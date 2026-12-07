@@ -40,16 +40,8 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import {
-  hostStreamRpcRegistry,
-  type HostStreamRpcRegistry,
-} from "@traycer/protocol/host/registry";
-import { canonicalForMethodVersionLine } from "@traycer/protocol/framework/compat-helpers";
-import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
-import {
-  prepareStreamSubscribeRequest,
-  selectStreamSubscribeVersion,
-} from "@traycer/protocol/host-transport/remote/stream-codec";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { NegotiatingChatClient, type WireOpen } from "./negotiating-chat-wire";
 import {
   CHAT_EXPECTATION_MISMATCH_CODE,
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
@@ -77,10 +69,7 @@ import {
 } from "@/lib/canvas/tile-open/open-tile";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
-import {
-  FakeStreamClient,
-  type FakeStreamSession,
-} from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import {
   poolEntry,
   teamSandboxEntry,
@@ -249,7 +238,7 @@ import {
   disposeAllChatSessions,
   getChatSessionRegistry,
   useChatSessionHandle,
-  useExistingChatSessionFatalClose,
+  useExistingChatSessionClosure,
   useTileSessionAddress,
 } from "@/lib/registries/chat-session-registry";
 import {
@@ -294,6 +283,7 @@ function openFiledChatTile(args: {
   readonly tabId: string;
   readonly instanceId: string;
   readonly hostId: string;
+  readonly ownerTag?: string;
 }): string {
   const { address, expected, tabId, instanceId, hostId } = args;
   const store = useEpicCanvasStore.getState();
@@ -307,13 +297,18 @@ function openFiledChatTile(args: {
   const { placement } = openTileReportingPlacement(
     {
       ...tileIntent(
-        makeOpenableNodeRef({
-          id: address.chatId,
-          instanceId,
-          type: "chat",
-          name: "Fix the build",
-          hostId,
-        }),
+        {
+          ...makeOpenableNodeRef({
+            id: address.chatId,
+            instanceId,
+            type: "chat",
+            name: "Fix the build",
+            hostId,
+          }),
+          ...(args.ownerTag === undefined
+            ? {}
+            : { ownerUserId: args.ownerTag }),
+        },
         { tabId },
         "explicit",
         "direct_ui",
@@ -1557,109 +1552,6 @@ describe("the production chat stream client factory forwards every probe", () =>
   );
 });
 
-/**
- * A transport that puts `chat.subscribe` on its wire as the real one does: the
- * params provider is told the line the peer negotiates, and the payload goes
- * through that line's own open-request schema. A subscribe pinned to a minor
- * the peer's line is below is refused: the session closes fatally
- * `INCOMPATIBLE` and no payload is sent.
- */
-class NegotiatingChatClient extends FakeStreamClient {
-  private readonly hostId: string;
-  private readonly peerMinor: () => number;
-  private readonly opened: WireOpen[];
-
-  /** `peerMinor` is read at each open: a peer can come back on another line. */
-  constructor(hostId: string, peerMinor: () => number, opened: WireOpen[]) {
-    super(true);
-    this.hostId = hostId;
-    this.peerMinor = peerMinor;
-    this.opened = opened;
-  }
-
-  override subscribeWithParamsProvider(
-    method: string,
-    paramsProvider: (onWireVersion: SchemaVersion | null) => unknown,
-  ): FakeStreamSession {
-    return this.open(method, null, paramsProvider);
-  }
-
-  override subscribeWithParamsProviderAtVersion(
-    method: string,
-    schemaVersion: SchemaVersion,
-    paramsProvider: (onWireVersion: SchemaVersion | null) => unknown,
-  ): FakeStreamSession {
-    return this.open(method, schemaVersion, paramsProvider);
-  }
-
-  private open(
-    method: string,
-    pinnedTo: SchemaVersion | null,
-    paramsProvider: (onWireVersion: SchemaVersion | null) => unknown,
-  ): FakeStreamSession {
-    const peer: SchemaVersion = { major: 1, minor: this.peerMinor() };
-    if (pinnedTo !== null && peer.minor < pinnedTo.minor) {
-      const refused = this.subscribe(method, null);
-      // The session does not replay a close it emitted before a handler was
-      // attached, so the refusal is delivered the moment the registry attaches
-      // its own.
-      const attachStatusHandler = refused.onStatusChange.bind(refused);
-      let delivered = false;
-      refused.onStatusChange = (handler) => {
-        attachStatusHandler(handler);
-        if (delivered) return;
-        delivered = true;
-        refused.emitFatalWithCode("INCOMPATIBLE", "the peer is below the pin");
-      };
-      this.opened.push({
-        hostId: this.hostId,
-        pinned: true,
-        requested: pinnedTo,
-        refused: true,
-        version: null,
-        params: null,
-        session: refused,
-      });
-      return refused;
-    }
-    const canonical = canonicalForMethodVersionLine(
-      hostStreamRpcRegistry["chat.subscribe"],
-      "chat.subscribe",
-    );
-    const prepared = prepareStreamSubscribeRequest(
-      hostStreamRpcRegistry,
-      method,
-      canonical,
-      peer,
-      paramsProvider(selectStreamSubscribeVersion(canonical, peer)),
-    );
-    const session = this.subscribe(method, prepared.onWirePayload);
-    this.opened.push({
-      hostId: this.hostId,
-      pinned: pinnedTo !== null,
-      requested: pinnedTo,
-      refused: false,
-      version: prepared.onWireVersion,
-      params: prepared.onWirePayload,
-      session,
-    });
-    return session;
-  }
-}
-
-interface WireOpen {
-  readonly hostId: string;
-  /** Whether the open was pinned to the expectation's minor. */
-  readonly pinned: boolean;
-  /** The `SchemaVersion` the open asked for; `null` for an unpinned open. */
-  readonly requested: SchemaVersion | null;
-  /** Whether the peer's line was below the pin, which closes the session. */
-  readonly refused: boolean;
-  readonly version: SchemaVersion | null;
-  readonly params: unknown;
-  readonly session: FakeStreamSession;
-}
-
 describe("a tile holding an open expectation follows the line of the peer serving the chat", () => {
   const CHAT_ID = "chat-expecting";
   const OWNER_HOST_ID = teamSandboxEntry.hostId;
@@ -1704,7 +1596,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
   }
 
   /** A team sandbox's chat, owner host at the expectation line and the pool below it. */
-  async function openExpectingTile() {
+  async function openExpectingTile(instanceId: string | undefined) {
     const servingClient = new FakeStreamClient(true);
     const opened: WireOpen[] = [];
     // The line each peer negotiates at its next open.
@@ -1729,8 +1621,30 @@ describe("a tile holding an open expectation follows the line of the peer servin
     readySessionHosts.value = new Set([OWNER_HOST_ID]);
     installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
 
+    const placed =
+      instanceId === undefined
+        ? undefined
+        : openFiledChatTile({
+            address: ADDRESS,
+            expected: EXPECTED,
+            tabId: "wire-tab",
+            instanceId,
+            hostId: OWNER_HOST_ID,
+            ownerTag: EXPECTED.ownerUserId,
+          });
     const { result, unmount } = renderHook(
-      () => useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true),
+      () =>
+        useChatSessionHandle(
+          CHAT_ID,
+          OWNER_HOST_ID,
+          placed === undefined
+            ? true
+            : {
+                instanceId: placed,
+                enabled: true,
+                ownerUserId: EXPECTED.ownerUserId,
+              },
+        ),
       { wrapper },
     );
     await waitFor(() => expect(servingClient.subscribes).toHaveLength(1));
@@ -1826,13 +1740,15 @@ describe("a tile holding an open expectation follows the line of the peer servin
         }, []);
         useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true);
         const expectation = useChatOpenExpectation(ADDRESS);
-        const fatalClose = useExistingChatSessionFatalClose(
+        const fatalClose = useExistingChatSessionClosure(
           ADDRESS.epicId,
           CHAT_ID,
           OWNER_HOST_ID,
           { expectation },
-        );
+        ).fatalClose;
         useCloseRefusedAddressOpen({
+          poolIdentityMismatch: false,
+          tagged: false,
           address: ADDRESS,
           instanceId,
           expectation,
@@ -1908,7 +1824,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
   );
 
   it("pins the first open to the expectation's minor, and the first frame of a 1.49 peer marks it checked, without resubscribing", async () => {
-    const { opened, serve } = await openExpectingTile();
+    const { opened, serve } = await openExpectingTile(undefined);
 
     serve("live");
     await waitFor(() => expect(opened).toHaveLength(1));
@@ -1931,7 +1847,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
   });
 
   it("goes unpinned, and without `expected`, to the pool once checked, and states it again when the chat is live again, keeping the expectation filed", async () => {
-    const { opened, serve } = await openExpectingTile();
+    const { opened, serve } = await openExpectingTile(undefined);
     serve("live");
     await waitFor(() => expect(opened).toHaveLength(1));
     firstFrame(opened[0]);
@@ -2028,7 +1944,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
   });
 
   it("is ordinary for the session of a tile tagged with another owner that forfeited the entry: no expectation, no pin, none stated, and the session scope names none", async () => {
-    const { opened, serve } = await openExpectingTile();
+    const { opened, serve } = await openExpectingTile(undefined);
     serve("live");
     await waitFor(() => expect(opened).toHaveLength(1));
     expect(opened[0]).toMatchObject({ pinned: true });
@@ -2070,31 +1986,41 @@ describe("a tile holding an open expectation follows the line of the peer servin
     expect(foreign.result.current?.store).toBeDefined();
   });
 
-  it("pins the first open when the chat is at rest too, so a pool below the line refuses it, and never checks the expectation", async () => {
-    const { result, opened, serve } = await openExpectingTile();
+  it("opens an unchecked tagged tile unpinned on a 1.48 pool and omits the expectation from its first OPEN", async () => {
+    const { opened, serve } = await openExpectingTile("tagged-pool-tile");
 
     serve("at-rest");
     await waitFor(() => expect(opened).toHaveLength(1));
-    // The registry saw the refusal: its session closed fatally INCOMPATIBLE.
-    await waitFor(() =>
-      expect(result.current?.store.getState().fatalClose?.code).toBe(
-        "INCOMPATIBLE",
-      ),
-    );
 
     expect(opened[0]).toMatchObject({
       hostId: POOL_HOST_ID,
-      pinned: true,
-      refused: true,
+      pinned: false,
+      refused: false,
+      version: { major: 1, minor: BELOW_THE_LINE },
     });
-    expect(states(opened[0])).toBe("none");
+    expect(states(opened[0])).toBe("no-key");
     expect(checked()).toBe(false);
-    expect(opened.some((open) => !open.pinned)).toBe(false);
-    expect(readChatOpenExpectation(ADDRESS)?.expected).toEqual(EXPECTED);
+  });
+
+  it("sends only the saved owner from a tagged member of an unchecked filing on 1.49", async () => {
+    const { opened, serve, peerMinors } =
+      await openExpectingTile("tagged-pool-49");
+    peerMinors.set(POOL_HOST_ID, AT_THE_LINE);
+    serve("at-rest");
+
+    await waitFor(() => expect(opened).toHaveLength(1));
+    expect(opened[0]).toMatchObject({
+      hostId: POOL_HOST_ID,
+      pinned: false,
+      version: { major: 1, minor: AT_THE_LINE },
+      params: {
+        expected: { ownerUserId: EXPECTED.ownerUserId, publicId: null },
+      },
+    });
   });
 
   it("keeps pinning, and checks nothing, when the first peer was below the line and the chat then goes live", async () => {
-    const { opened, serve } = await openExpectingTile();
+    const { opened, serve } = await openExpectingTile(undefined);
     serve("at-rest");
     await waitFor(() => expect(opened).toHaveLength(1));
 
@@ -2113,7 +2039,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
   describe("a checked expectation reissued because the peer's line is verified below 1.49", () => {
     /** The owner host accepted the pinned first open: the expectation is checked. */
     async function checkedTile() {
-      const tile = await openExpectingTile();
+      const tile = await openExpectingTile(undefined);
       tile.serve("live");
       await waitFor(() => expect(tile.opened).toHaveLength(1));
       firstFrame(tile.opened[0]);
@@ -2182,13 +2108,15 @@ describe("a tile holding an open expectation follows the line of the peer servin
       retire: (members: ReadonlySet<string>) => void,
     ): void {
       const addressEntry = useChatOpenExpectation(ADDRESS);
-      const fatalClose = useExistingChatSessionFatalClose(
+      const fatalClose = useExistingChatSessionClosure(
         ADDRESS.epicId,
         CHAT_ID,
         OWNER_HOST_ID,
         { expectation: addressEntry },
-      );
+      ).fatalClose;
       useCloseRefusedAddressOpen({
+        poolIdentityMismatch: false,
+        tagged: false,
         address: ADDRESS,
         instanceId,
         expectation: addressEntry,
@@ -2213,7 +2141,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
       onTestFinished(() => {
         toastError.mockRestore();
       });
-      const { result, opened, serve } = await openExpectingTile();
+      const { result, opened, serve } = await openExpectingTile(undefined);
       // The second tile joins: it files nothing of its own.
       const second = renderHook(
         () => useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true),
@@ -2295,13 +2223,15 @@ describe("a tile holding an open expectation follows the line of the peer servin
       const view = renderHook(
         () => {
           const addressEntry = useChatOpenExpectation(ADDRESS);
-          const fatalClose = useExistingChatSessionFatalClose(
+          const fatalClose = useExistingChatSessionClosure(
             ADDRESS.epicId,
             CHAT_ID,
             OWNER_HOST_ID,
             { expectation: addressEntry },
-          );
+          ).fatalClose;
           useCloseRefusedAddressOpen({
+            poolIdentityMismatch: false,
+            tagged: false,
             address: ADDRESS,
             instanceId: "inst-1",
             expectation: addressEntry,
@@ -2316,7 +2246,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
 
     it("does not close the new open, say anything or forget its expectation on the previous open's refusal", async () => {
       const toastError = vi.spyOn(toast, "error");
-      const { opened, serve } = await openExpectingTile();
+      const { opened, serve } = await openExpectingTile(undefined);
       serve("live");
       await waitFor(() => expect(opened).toHaveLength(1));
       openAddressTile("tab-1", "inst-1");
@@ -2371,13 +2301,15 @@ describe("a tile holding an open expectation follows the line of the peer servin
       /** What the view of a tile of the chat wires, as tab-group-view does: the peeked close, then the tile. */
       function Tile(props: { readonly instanceId: string }): ReactNode {
         const addressEntry = useChatOpenExpectation(ADDRESS);
-        const fatalClose = useExistingChatSessionFatalClose(
+        const fatalClose = useExistingChatSessionClosure(
           ADDRESS.epicId,
           CHAT_ID,
           OWNER_HOST_ID,
           { expectation: addressEntry },
-        );
+        ).fatalClose;
         useCloseRefusedAddressOpen({
+          poolIdentityMismatch: false,
+          tagged: false,
           address: ADDRESS,
           instanceId: props.instanceId,
           expectation: addressEntry,
@@ -2556,7 +2488,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
       result.current = {
         address,
         // As the tab reads it: nothing while the binding has selected none.
-        fatalClose: useExistingChatSessionFatalClose(
+        fatalClose: useExistingChatSessionClosure(
           EPIC_ID,
           address ?? CHAT_ID,
           address === null ? null : OWNER_HOST_ID,
@@ -2568,7 +2500,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
                   qualification: { ownerUserId, instanceId },
                 }),
           },
-        ),
+        ).fatalClose,
         addressEntry,
         otherInstance: useTileSessionAddress("inst-another-tile"),
       };
@@ -2666,10 +2598,12 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
           const entry = useChatOpenExpectation(ADDRESS);
           const address = useTileSessionAddress(INSTANCE);
           useCloseRefusedAddressOpen({
+            poolIdentityMismatch: false,
+            tagged: false,
             address: ADDRESS,
             instanceId: INSTANCE,
             expectation: entry,
-            fatalClose: useExistingChatSessionFatalClose(
+            fatalClose: useExistingChatSessionClosure(
               EPIC_ID,
               address ?? CHAT_ID,
               address === null ? null : OWNER_HOST_ID,
@@ -2680,7 +2614,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
                   instanceId: INSTANCE,
                 },
               },
-            ),
+            ).fatalClose,
             retire,
           });
         },
@@ -2755,7 +2689,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
     const read = renderHook(
       () => {
         const address = useTileSessionAddress(INSTANCE);
-        return useExistingChatSessionFatalClose(
+        return useExistingChatSessionClosure(
           EPIC_ID,
           address ?? CHAT_ID,
           address === null ? null : OWNER_HOST_ID,
@@ -2797,6 +2731,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
       expect(probe.sessionGeneration).not.toBe(selected?.sessionGeneration);
       if (probeEvents.closed === null) throw new Error("probe never acquired");
       probeEvents.closed();
+      probe.store.setState({ poolChatIdentityMismatch: true });
       expect(probe.store.getState().fatalClose?.code).toBe(
         "CHAT_INDEX_UNAVAILABLE",
       );
@@ -2807,7 +2742,10 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
       registry.peek(EPIC_ID, OWN, OWNER_HOST_ID)?.store.getState().fatalClose
         ?.code,
     ).toBe("CHAT_INDEX_UNAVAILABLE");
-    expect(read.result.current).toBeNull();
+    expect(read.result.current).toEqual({
+      fatalClose: null,
+      poolIdentityMismatch: false,
+    });
     expect(readChatOpenExpectation(ADDRESS)?.token).toBe(entry.token);
   });
 

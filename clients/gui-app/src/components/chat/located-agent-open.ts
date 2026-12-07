@@ -168,8 +168,11 @@ const NOT_CHECKED: AgentOpenVerdict = { kind: "not-checked" };
  *   expectation, unless the one held at the address contradicts it.
  * - A known public-ID disagreement refuses unpinned reuse and legacy opens.
  *   A new open on 1.49 or above can state its expectation for the host to check.
- * - A serving host whose `chat.subscribe` line is known and older than the
- *   expectation's would drop it unread. There the chip opens unpinned only
+ * - A chat the pool will serve opens with its expectation whatever the pool's
+ *   line: the pool is never pinned, and the tile
+ *   compares task, chat id and owner on the pool's first answer.
+ * - A serving computer whose `chat.subscribe` line is known and older than
+ *   the expectation's would drop it unread. There the chip opens unpinned only
  *   when the list drew it and the app's old lookup names this same chat
  *   (`legacyWinner`); otherwise it is not checked. At an address whose
  *   expectation is already filed it opens under that one
@@ -272,6 +275,7 @@ export function decideAgentChipClick(input: {
   readonly now: ResolveAgentReferenceResponse | null;
   readonly openTask: OpenTaskView | null;
   readonly servingChatSubscribeVersion: SchemaVersion | null;
+  readonly servingPeerIsPool: boolean;
 }): AgentOpenVerdict {
   if (input.now === null) return NOT_CHECKED;
   const answer = input.now.result;
@@ -290,7 +294,9 @@ export function decideAgentChipClick(input: {
     source: input.source,
     legacyWinner: input.legacyWinner,
     openTask: input.openTask,
-    servingChatSubscribeVersion: input.servingChatSubscribeVersion,
+    servingChatSubscribeVersion: input.servingPeerIsPool
+      ? null
+      : input.servingChatSubscribeVersion,
   });
 }
 

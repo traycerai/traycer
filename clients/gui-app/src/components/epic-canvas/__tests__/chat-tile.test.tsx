@@ -1,3 +1,35 @@
+import { toast } from "sonner";
+import { useReconfirmedAddressOwner } from "@/hooks/agent/use-agent-reference-query";
+import { AgentRolesEnabledContext } from "@/hooks/runner/use-runner-feature-settings-query";
+import { createReferenceHostClient } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
+import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+} from "@/lib/registries/epic-session-registry";
+import type { ChatRecordRefRow } from "@/stores/epics/open-epic/chat-record-refs";
+import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { ActiveTabBody } from "@/components/epic-canvas/canvas/tab-group-view";
+import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
+import { AgentReferenceChip } from "@/components/chat/agent-reference-chip";
+import { SwitcherLastTileRow } from "@/components/epic-canvas/mobile/switcher-last-tile-row";
+import { MobileCurrentTileBar } from "@/components/epic-canvas/mobile/mobile-current-tile-bar";
+import {
+  chatPlacementAuthority,
+  markOwnerlessReferenceTile,
+  readChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
+import {
+  NegotiatingChatClient,
+  type WireOpen,
+} from "@/lib/registries/__tests__/negotiating-chat-wire";
+import {
+  CHAT_EXPECTATION_MISMATCH_CODE,
+  CHAT_EXPECTATION_UNCONFIRMED_CODE,
+  CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm";
 import {
   mountTestSelectionAuthority,
@@ -39,6 +71,7 @@ import {
   createEvent,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -436,6 +469,7 @@ const MOCK_HOST_CLIENT = {
   // stream-runtime seam x #1227's in-tile fork dialog) - a partial client
   // mock fails every case in this file at once through the error boundary.
   getActiveHost: () => MOCK_HOST_ENTRY,
+  getRequestContext: () => null,
   getRequestContextUserId: () => "user-test",
   onChange: () => () => undefined,
 };
@@ -1229,7 +1263,6 @@ import {
   useAppLocalNotificationsStore,
 } from "@/stores/notifications/app-local-notifications-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   __getChatSessionRegistryForTests,
   __setChatStreamClientFactoryForTests,
@@ -5390,6 +5423,1635 @@ describe("<ChatTile />", () => {
         scrollHeight: scrollNode.scrollHeight,
       }),
     ).not.toBeNull();
+  });
+
+  function installPoolChatWire(minor: number): WireOpen[] {
+    chatHarness.teardown();
+    const opened: WireOpen[] = [];
+    poolComposerActionsTestState.openTransport.mockImplementation((hostId) => {
+      if (hostId !== POOL_HOST_ID && hostId !== HOST_ID)
+        return fakeDurableStreamTransports().opener(hostId);
+      const client = new NegotiatingChatClient(hostId, () => minor, opened);
+      const close = () => client.close();
+      return { wsStreamClient: client, close, closeWithReason: close };
+    });
+    return opened;
+  }
+
+  const noopCanvasCommand = () => undefined;
+  const sharedChatTabMenu = {
+    onClose: noopCanvasCommand,
+    onCloseOthers: noopCanvasCommand,
+    onCloseRight: noopCanvasCommand,
+    onCloseAll: noopCanvasCommand,
+    onSplit: noopCanvasCommand,
+    onRevealInSidebar: noopCanvasCommand,
+    onRename: noopCanvasCommand,
+  };
+
+  function SharedChatReferenceCanvas(props: {
+    readonly tabId: string;
+    readonly publicId: string;
+  }) {
+    const tiles = useEpicCanvasStore(
+      (state) => state.canvasByTabId[props.tabId]?.tilesByInstanceId,
+    );
+    const tile = Object.values(tiles ?? {}).find((ref) => ref?.type === "chat");
+    return (
+      <>
+        <div role="group" aria-label="Shared chat reference">
+          <AgentReferenceChip agentId={props.publicId} display="text" />
+        </div>
+        {tile?.type === "chat" ? (
+          <section aria-label="Opened shared chat">
+            <TabStrip
+              epicId={EPIC_ID}
+              tabId={props.tabId}
+              groupId="shared-chat-pane"
+              tabs={[tile]}
+              activeTabId={tile.instanceId}
+              onSelectTab={noopCanvasCommand}
+              onCloseTab={noopCanvasCommand}
+              onPromotePreview={noopCanvasCommand}
+              onSplit={noopCanvasCommand}
+              onCloseGroup={noopCanvasCommand}
+              onOpenBlankTab={noopCanvasCommand}
+              menuHandlers={sharedChatTabMenu}
+              canRenameTabs={false}
+            />
+            <SwitcherLastTileRow
+              epicId={EPIC_ID}
+              tabId={props.tabId}
+              onClose={noopCanvasCommand}
+            />
+            <MobileCurrentTileBar
+              epicId={EPIC_ID}
+              tabId={props.tabId}
+              tile={tile}
+              onSwitch={null}
+              trailing={null}
+            />
+            <ChatTile
+              node={tile}
+              viewTabId={props.tabId}
+              tileId="shared-chat-pane"
+              isActive
+            />
+          </section>
+        ) : null}
+      </>
+    );
+  }
+
+  function answerSharedChatOpen(
+    first: WireOpen,
+    reply: {
+      readonly minor: number;
+      readonly owner: string;
+      readonly publicId: string | null;
+      readonly title: string;
+      readonly message: string;
+    },
+  ): void {
+    const { minor, owner, publicId, title, message } = reply;
+    const frame = poolWindowedSnapshot({
+      ownerUserId: owner,
+      messageText: message,
+    });
+    const params = first.params;
+    const expected =
+      typeof params === "object" && params !== null && "expected" in params
+        ? params.expected
+        : null;
+    if (
+      minor === 49 &&
+      (typeof expected !== "object" ||
+        expected === null ||
+        !("ownerUserId" in expected) ||
+        expected.ownerUserId !== owner ||
+        !("publicId" in expected) ||
+        expected.publicId !== publicId)
+    ) {
+      first.session.emitFatalWithCode(
+        CHAT_EXPECTATION_MISMATCH_CODE,
+        "The pool could not confirm the shared chat address",
+      );
+      return;
+    }
+    first.session.emit(
+      {
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          chat: { ...frame.snapshot.chat, title },
+          access: { role: "viewer", ownerUserId: owner, canAct: false },
+        },
+      },
+      null,
+    );
+  }
+
+  function readSharedChatCanvas(tabId: string) {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas === undefined) throw new Error("missing shared chat canvas");
+    return canvas;
+  }
+
+  it.each([
+    [48, "with a drawn public ID", false],
+    [49, "with a drawn public ID", false],
+    [49, "before the list supplies a public ID", true],
+  ] as const)(
+    "opens and renders another owner's readable shared chat from its listed chip on pool 1.%i %s",
+    async (minor, _case, startsWithNoPublicId) => {
+      const viewer = "user-test";
+      const owner = "shared-chat-owner";
+      const publicId = "agt-shared-chat";
+      const label = "Previously listed title";
+      const title = "Shared owner's architecture notes";
+      const message = "Shared owner's transcript sentinel";
+      const tabId = "shared-chat-reference-tab";
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: viewer,
+          userName: "Viewer",
+          email: "viewer@example.test",
+        },
+        contextMetadata: { userId: viewer, username: "Viewer" },
+      });
+      poolChatRoutingTestState.enabled = true;
+      mountColdNamedChatOwner(HOST_ID, true);
+      harness.teardown();
+      const epic = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, viewer);
+      const listed = {
+        chatId: CHAT_ARTIFACT.id,
+        ownerUserId: owner,
+        originHostId: HOST_ID,
+        title: label,
+        publicId: startsWithNoPublicId ? null : publicId,
+        pendingMove: false,
+      };
+      epic.store.getState().applyChatRecordRefs([listed], null, true, viewer);
+      const canvas = useEpicCanvasStore.getState();
+      canvas.openEpicTabWithId(tabId, EPIC_ID, "Shared task");
+      canvas.setActiveTab(tabId);
+      const queryClient = createAppQueryClient();
+      onTestFinished(() => {
+        queryClient.clear();
+        useEpicCanvasStore.getState().discardTabState(tabId);
+        __resetChatOpenExpectationsForTests();
+      });
+      const opened = installPoolChatWire(minor);
+      const sharedCanvas = (referenceId: string) =>
+        chatTileProviders(
+          queryClient,
+          <SharedChatReferenceCanvas tabId={tabId} publicId={referenceId} />,
+          HOST_ID,
+        );
+      const view = render(sharedCanvas(listed.publicId ?? listed.chatId));
+      await advanceLegendListTime(0);
+      expect(opened).toHaveLength(0);
+      const reference = within(
+        screen.getByRole("group", { name: "Shared chat reference" }),
+      );
+      fireEvent.click(reference.getByRole("button", { name: label }));
+      await advanceLegendListTime(0);
+      const openedChat = within(
+        screen.getByRole("region", { name: "Opened shared chat" }),
+      );
+      act(() =>
+        epic.store.getState().applyChatRecords(
+          [
+            {
+              ...chatStarterRecord(null),
+              ownerUserId: owner,
+              title,
+              visibility: "task",
+            },
+          ],
+          null,
+        ),
+      );
+      await advanceLegendListTime(0);
+      expect(epic.store.getState().chats.byId[CHAT_ARTIFACT.id]?.title).toBe(
+        title,
+      );
+      expect(
+        openedChat.getByTestId("mobile-current-tile-title").textContent,
+      ).toBe(label);
+
+      expect(opened).toHaveLength(1);
+      const first = opened[0];
+      expect(first).toMatchObject({
+        hostId: POOL_HOST_ID,
+        pinned: false,
+        version: { major: 1, minor },
+        params: { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id },
+      });
+      const tile = Object.values(
+        readSharedChatCanvas(tabId).tilesByInstanceId,
+      ).find((ref) => ref?.type === "chat");
+      expect(tile).toMatchObject({ id: CHAT_ARTIFACT.id, hostId: HOST_ID });
+      if (tile === undefined)
+        throw new Error("Expected the chip to place a tile");
+      const handle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        { chatId: CHAT_ARTIFACT.id, tileInstanceId: tile.instanceId },
+        HOST_ID,
+      );
+      expect(handle).toMatchObject({ poolOwnerUserId: owner, userId: viewer });
+
+      act(() =>
+        answerSharedChatOpen(first, {
+          minor,
+          owner,
+          publicId: listed.publicId,
+          title,
+          message,
+        }),
+      );
+      if (minor === 49) {
+        expect(first.params).toMatchObject({
+          expected: { ownerUserId: owner, publicId: listed.publicId },
+        });
+      } else {
+        expect(first.params).not.toHaveProperty("expected");
+      }
+      await settleLegendList();
+
+      expect(openedChat.getByText(message)).toBeTruthy();
+      expect(
+        openedChat.getByTestId("mobile-current-tile-title").textContent,
+      ).toBe(title);
+      expect(openedChat.queryByText(label)).toBeNull();
+      expect(
+        openedChat.getByTestId(`tab-title-${tile.instanceId}`).textContent,
+      ).toBe(title);
+      expect(
+        readSharedChatCanvas(tabId).tilesByInstanceId[tile.instanceId]?.name,
+      ).toBe(title);
+      expect(handle?.store.getState().chat).toMatchObject({
+        userId: owner,
+        title,
+      });
+
+      const paneId = readSharedChatCanvas(tabId).activePaneId;
+      if (paneId === null) throw new Error("Expected the shared chat pane");
+      act(() =>
+        useEpicCanvasStore.getState().openBlankTabInPane(tabId, paneId),
+      );
+      const blankSelection = readSharedChatCanvas(tabId).root;
+      expect(
+        blankSelection?.kind === "pane" && blankSelection.activeTabId,
+      ).not.toBe(tile.instanceId);
+      const address = { ...CHAT_ADDRESS, hostId: HOST_ID };
+      const held = readChatOpenExpectation(address);
+      expect(held?.expected).toEqual({
+        ownerUserId: owner,
+        publicId: listed.publicId,
+      });
+      if (startsWithNoPublicId) {
+        act(() =>
+          epic.store
+            .getState()
+            .applyChatRecordRefs([{ ...listed, publicId }], null, true, viewer),
+        );
+        view.rerender(sharedCanvas(publicId));
+      }
+      fireEvent.click(reference.getByRole("button"));
+      await advanceLegendListTime(0);
+      const focused = readSharedChatCanvas(tabId);
+      expect(focused.root).toMatchObject({ activeTabId: tile.instanceId });
+      expect(
+        Object.values(focused.tilesByInstanceId).filter(
+          (ref) => ref?.type === "chat",
+        ),
+      ).toHaveLength(1);
+      expect(opened).toHaveLength(1);
+      expect(openedChat.getByText(message)).toBeTruthy();
+      expect(readChatOpenExpectation(address)).toBe(held);
+
+      assertNamesakeTitleSequence({
+        epic,
+        listed,
+        tabId,
+        paneId,
+        instanceId: tile.instanceId,
+        title,
+        viewer,
+      });
+    },
+  );
+
+  function assertNamesakeTitleSequence(input: {
+    readonly epic: OpenedStoreForTest;
+    readonly listed: ChatRecordRefRow;
+    readonly tabId: string;
+    readonly paneId: string;
+    readonly instanceId: string;
+    readonly title: string;
+    readonly viewer: string;
+  }): void {
+    const { epic, listed, tabId, paneId, instanceId, title, viewer } = input;
+    const openedChat = within(
+      screen.getByRole("region", { name: "Opened shared chat" }),
+    );
+    const otherTitle = "The namesake's title";
+    const projected = epic.store.getState().chats.byId[CHAT_ARTIFACT.id];
+    act(() => {
+      const store = useEpicCanvasStore.getState();
+      store.openBlankTabInPane(tabId, paneId);
+      store.setMobileSecondaryTile(tabId, {
+        instanceId: instanceId,
+        transient: false,
+      });
+      epic.store
+        .getState()
+        .applyChatRecordRefs(
+          [
+            listed,
+            { ...listed, ownerUserId: "namesake-owner", title: otherTitle },
+          ],
+          null,
+          true,
+          viewer,
+        );
+      epic.store.setState({
+        chats: {
+          allIds: [projected.id],
+          byId: {
+            [projected.id]: {
+              ...projected,
+              userId: "namesake-owner",
+              title: otherTitle,
+            },
+          },
+        },
+      });
+    });
+    const lastTile = openedChat.getByTestId("switcher-last-tile-select");
+    expect(lastTile.textContent).toContain(title);
+    expect(openedChat.getByTestId("tab-title-" + instanceId).textContent).toBe(
+      title,
+    );
+    expect(
+      openedChat.getByTestId("mobile-current-tile-title").textContent,
+    ).toBe(title);
+    expect(openedChat.queryByText(otherTitle)).toBeNull();
+    act(() =>
+      epic.store.getState().applyChatRecordRefs([listed], null, true, viewer),
+    );
+    expect(
+      readSharedChatCanvas(tabId).tilesByInstanceId[instanceId]?.name,
+    ).toBe(title);
+    act(() => epic.store.setState({ chats: { allIds: [], byId: {} } }));
+    expect(lastTile.textContent).toContain(title);
+  }
+
+  function MountedPoolCanvasTile(props: { readonly tabId: string }) {
+    const canvas = useEpicCanvasStore((state) =>
+      state.openTabOrder.includes(props.tabId)
+        ? state.canvasByTabId[props.tabId]
+        : undefined,
+    );
+    const node = Object.values(canvas?.tilesByInstanceId ?? {}).find(
+      (ref) => ref?.type === "chat",
+    );
+    const paneId = canvas?.activePaneId ?? null;
+    if (node?.type !== "chat" || paneId === null) return null;
+    return (
+      <>
+        <ActiveTabBody
+          activeTab={node}
+          epicId={EPIC_ID}
+          groupId={paneId}
+          tabId={props.tabId}
+          selected
+          globallyActive
+        />
+        <ChatTile
+          node={node}
+          viewTabId={props.tabId}
+          tileId={paneId}
+          isActive
+        />
+      </>
+    );
+  }
+
+  function FollowAgentFocusRequest(props: {
+    readonly tabId: string;
+    readonly publicId: string;
+  }) {
+    useEpicRouteSynchronization({
+      epicId: EPIC_ID,
+      tabId: props.tabId,
+      focusedAt: 123,
+      focusAgentPublicId: props.publicId,
+      focusArtifactId: undefined,
+      focusThreadId: undefined,
+      focusPaneId: undefined,
+      focusTileInstanceId: undefined,
+    });
+    return (
+      <>
+        <AgentFocusRequestEffects
+          epicId={EPIC_ID}
+          tabId={props.tabId}
+          publicId={props.publicId}
+          focusedAt={123}
+        />
+        <MountedPoolCanvasTile tabId={props.tabId} />
+      </>
+    );
+  }
+
+  it("places a cross-task focus request from a connected computer onto a sleeping chat's 1.48 pool", async () => {
+    const viewer = "user-test";
+    const ownerUserId = "owner-1";
+    const publicId = "agt-public-1";
+    const tabId = "cross-task-chat-focus";
+    const requestingHost = "app-serving-computer";
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: viewer,
+        userName: "Viewer",
+        email: "viewer@example.test",
+      },
+      contextMetadata: { userId: viewer, username: "Viewer" },
+    });
+    poolChatRoutingTestState.enabled = true;
+    mountColdNamedChatOwner(HOST_ID, true);
+    recordNegotiatedHostMethods(requestingHost, ["agent.resolveReference"]);
+    recordNegotiatedStreamMethodVersions(
+      POOL_HOST_ID,
+      new Map([["chat.subscribe", { major: 1, minor: 48 }]]),
+    );
+    harness.teardown();
+    const epic = newEmptyEpicSessionForUser(EPIC_ID, requestingHost, viewer);
+    const canvas = useEpicCanvasStore.getState();
+    canvas.openEpicTabWithId(tabId, EPIC_ID, "Requested task");
+    canvas.setActiveTab(tabId);
+    const lookup = vi.fn<(method: string, params: unknown) => Promise<unknown>>(
+      () =>
+        Promise.resolve({
+          result: {
+            match: "agent",
+            agent: {
+              identity: {
+                taskId: EPIC_ID,
+                chatId: CHAT_ARTIFACT.id,
+                ownerUserId,
+              },
+              ownerHostId: HOST_ID,
+              title: "An agent in another task",
+              publicId,
+            },
+          },
+        }),
+    );
+    const client = createReferenceHostClient(lookup, requestingHost);
+    const queryClient = createAppQueryClient();
+    onTestFinished(() => {
+      queryClient.clear();
+      __resetChatOpenExpectationsForTests();
+      useEpicCanvasStore.getState().discardTabState(tabId);
+    });
+    const opened = installPoolChatWire(48);
+    render(
+      chatTileProviders(
+        queryClient,
+        <EpicSessionContext value={epic}>
+          <EpicSessionHostClientContext value={client}>
+            <FollowAgentFocusRequest tabId={tabId} publicId={publicId} />
+          </EpicSessionHostClientContext>
+        </EpicSessionContext>,
+        HOST_ID,
+      ),
+    );
+    await settleLegendList();
+
+    expect(lookup).toHaveBeenCalledWith("agent.resolveReference", {
+      taskId: EPIC_ID,
+      text: publicId,
+    });
+    expect(opened).toHaveLength(1);
+    const first = opened[0];
+    expect(first).toMatchObject({
+      hostId: POOL_HOST_ID,
+      pinned: false,
+      version: { major: 1, minor: 48 },
+      params: { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id },
+    });
+    expect(first.params).not.toHaveProperty("expected");
+    act(() =>
+      first.session.emit(
+        poolWindowedSnapshot({
+          ownerUserId,
+          messageText: "Cross-task transcript sentinel",
+        }),
+        null,
+      ),
+    );
+    await settleLegendList();
+    expect(screen.getByText("Cross-task transcript sentinel")).toBeTruthy();
+    const tile = Object.values(
+      readSharedChatCanvas(tabId).tilesByInstanceId,
+    ).find((candidate) => candidate?.type === "chat");
+    expect(tile).toMatchObject({
+      id: CHAT_ARTIFACT.id,
+      hostId: HOST_ID,
+      ownerUserId,
+    });
+  });
+
+  function mountedPoolWire(
+    node: typeof CHAT_ARTIFACT & { readonly ownerUserId?: string },
+    team: boolean,
+    prewarmTabId: string | null,
+    siblingTabId: string | null,
+  ) {
+    return mountPoolWire(node, team, prewarmTabId, {
+      minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
+      holdServing: false,
+      extra: null,
+      siblingTabId,
+    });
+  }
+
+  function mountPoolWire(
+    node: typeof CHAT_ARTIFACT & { readonly ownerUserId?: string },
+    team: boolean,
+    prewarmTabId: string | null,
+    options: {
+      readonly siblingTabId: string | null;
+      readonly minor: number;
+      readonly holdServing: boolean;
+      readonly extra: ReactNode;
+    },
+  ) {
+    const { siblingTabId, minor, extra } = options;
+    poolChatRoutingTestState.enabled = true;
+    const authority = team ? null : mountColdNamedChatOwner(HOST_ID, true);
+    if (team) {
+      poolComposerActionsTestState.directoryEntry = sandboxHostEntry(HOST_ID, {
+        id: "team-1",
+        name: "Team",
+      });
+    }
+    const opened = installPoolChatWire(minor);
+    let teamServing: "unknown" | "at-rest" | "live" = options.holdServing
+      ? "unknown"
+      : "at-rest";
+    const teamStates = {
+      "at-rest": { ownerHostId: HOST_ID, state: "at-rest", catchingUp: null },
+      live: { ownerHostId: HOST_ID, state: "live", catchingUp: null },
+    } as const;
+    const listeners = new Set<() => void>();
+    const witness: RetainingChatServingWitness = {
+      verdictFor: () => teamServing,
+      servingFor: () =>
+        teamServing === "unknown" ? null : teamStates[teamServing],
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      retain: () => () => undefined,
+      reopen: () => undefined,
+      endedUnservedFor: () => false,
+    };
+    function setTeamServing(state: "at-rest" | "live"): void {
+      teamServing = state;
+      for (const listener of listeners) listener();
+    }
+    const queryClient = createAppQueryClient();
+    onTestFinished(() => queryClient.clear());
+    const view = render(
+      <ChatServingWitnessContext value={team ? witness : null}>
+        {chatTileProviders(
+          queryClient,
+          <>
+            {extra}
+            {prewarmTabId === null ? null : (
+              <PaneVisibilityContext.Provider value>
+                <ChatStreamPrewarm
+                  epicId={EPIC_ID}
+                  tabId={prewarmTabId}
+                  snapshotLoaded={false}
+                />
+              </PaneVisibilityContext.Provider>
+            )}
+            {prewarmTabId === null ? (
+              <ChatTile
+                node={node}
+                viewTabId="tab-test"
+                tileId="pane-test"
+                isActive
+              />
+            ) : (
+              <MountedPoolCanvasTile tabId={prewarmTabId} />
+            )}
+            {siblingTabId === null ? null : (
+              <MountedPoolCanvasTile tabId={siblingTabId} />
+            )}
+          </>,
+          HOST_ID,
+        )}
+      </ChatServingWitnessContext>,
+    );
+    return { opened, view, authority, setTeamServing };
+  }
+
+  async function reconfirmRoleWithoutRows(ownerUserId: string) {
+    const address = {
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      hostId: HOST_ID,
+    };
+    const queryClient = createAppQueryClient();
+    onTestFinished(() => queryClient.clear());
+    const lookup = vi.fn<(method: string, params: unknown) => Promise<unknown>>(
+      () =>
+        Promise.resolve({
+          result: {
+            match: "agent",
+            agent: {
+              identity: {
+                taskId: address.epicId,
+                chatId: address.chatId,
+                ownerUserId,
+              },
+              ownerHostId: HOST_ID,
+              title: "Verified role chat",
+              publicId: null,
+            },
+          },
+        }),
+    );
+    const client = createReferenceHostClient(lookup, HOST_ID);
+    recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
+    const entry = readChatOpenExpectation(address);
+    if (entry === null) throw new Error("missing role filing");
+    const { result } = renderHook(
+      () =>
+        useReconfirmedAddressOwner({
+          client,
+          hostId: HOST_ID,
+          address,
+          entry,
+          enabled: true,
+        }),
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            {children}
+          </QueryClientProvider>
+        ),
+      },
+    );
+    await settleLegendList();
+    expect(lookup.mock.calls).toEqual([
+      [
+        "agent.resolveReference",
+        { taskId: address.epicId, text: address.chatId },
+      ],
+    ]);
+    expect(result.current).toBe(ownerUserId);
+  }
+
+  it.each([
+    [48, false],
+    [49, false],
+    [49, true],
+  ] as const)(
+    "qualifies a person-keyed legacy team role on pool 1.%i, owner changed %s",
+    async (minor, changed) => {
+      const tabId = "person-keyed-team-role";
+      const viewer = "role-viewer";
+      const owner = "role-chat-owner";
+      const title =
+        "Review the shared build deployment and verify all release artifacts";
+      const claimId = "7c1d2e3f-1234-4bbb-8ccc-ddddeeeeffff";
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: viewer,
+          userName: "Viewer",
+          email: "role@example.test",
+        },
+        contextMetadata: { userId: viewer, username: "Viewer" },
+      });
+      harness.teardown();
+      const epic = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, viewer);
+      epic.store.getState().applyChatRecords(
+        [
+          {
+            ...chatStarterRecord(null),
+            ownerUserId: owner,
+            title,
+            visibility: "task",
+          },
+        ],
+        null,
+      );
+      epic.store.setState({
+        agentRoles: {
+          byAgentId: {
+            [CHAT_ARTIFACT.id]: [
+              {
+                claimId,
+                agentId: CHAT_ARTIFACT.id,
+                userId: viewer,
+                role: "reviewer",
+                scope: "Review",
+                claimedAt: 1,
+              },
+            ],
+          },
+        },
+      });
+      const canvas = useEpicCanvasStore.getState();
+      canvas.openEpicTabWithId(tabId, EPIC_ID, "Team task");
+      canvas.setActiveTab(tabId);
+      onTestFinished(() => {
+        __resetChatOpenExpectationsForTests();
+        useEpicCanvasStore.getState().discardTabState(tabId);
+      });
+      const { opened, setTeamServing } = mountPoolWire(
+        CHAT_ARTIFACT,
+        true,
+        tabId,
+        {
+          siblingTabId: null,
+          holdServing: true,
+          minor,
+          extra: (
+            <AgentRolesEnabledContext value>
+              <AgentReferenceChip agentId={claimId} display="text" />
+            </AgentRolesEnabledContext>
+          ),
+        },
+      );
+      await advanceLegendListTime(0);
+      const chip = screen.getByRole("button", { name: "reviewer" });
+      const notice = vi.spyOn(toast, "error");
+      onTestFinished(() => {
+        notice.mockRestore();
+      });
+      fireEvent.click(chip);
+      expect(opened).toHaveLength(0);
+      if (changed) {
+        act(() => {
+          const state = epic.store.getState();
+          const row = state.chats.byId[CHAT_ARTIFACT.id];
+          const replacement = "replacement-role-owner";
+          state.applyChatRecordRefs(
+            [
+              {
+                chatId: row.id,
+                originHostId: HOST_ID,
+                ownerUserId: replacement,
+                title,
+                publicId: null,
+                pendingMove: false,
+              },
+            ],
+            null,
+            true,
+            viewer,
+          );
+          epic.store.setState({
+            chats: {
+              ...state.chats,
+              byId: {
+                ...state.chats.byId,
+                [row.id]: { ...row, userId: replacement },
+              },
+            },
+          });
+        });
+        expect(screen.getByRole("button", { name: "reviewer" })).toBe(chip);
+      }
+      await act(() => {
+        setTeamServing("at-rest");
+        return Promise.resolve();
+      });
+      await advanceLegendListTime(0);
+      if (changed) {
+        expect(notice).toHaveBeenCalledWith(
+          "This agent could not be identified",
+        );
+        expect(
+          Object.values(readSharedChatCanvas(tabId).tilesByInstanceId).some(
+            (ref) => ref?.type === "chat",
+          ),
+        ).toBe(false);
+        expect(opened).toHaveLength(0);
+        return;
+      }
+      expect(opened).toHaveLength(1);
+      const first = opened[0];
+      expect(first).toMatchObject({
+        hostId: POOL_HOST_ID,
+        pinned: false,
+        version: { major: 1, minor },
+      });
+      const tile = Object.values(
+        readSharedChatCanvas(tabId).tilesByInstanceId,
+      ).find((ref) => ref?.type === "chat");
+      if (tile?.type !== "chat") throw new Error("missing role tile");
+      expect(tile.ownerUserId).toBeUndefined();
+      expect(
+        __getChatSessionRegistryForTests().peek(
+          EPIC_ID,
+          { chatId: tile.id, tileInstanceId: tile.instanceId },
+          HOST_ID,
+        ),
+      ).toMatchObject({ poolOwnerUserId: owner, userId: viewer });
+      if (minor === 49) {
+        act(() =>
+          answerSharedChatOpen(first, {
+            minor,
+            owner,
+            publicId: null,
+            title: "Owner role chat",
+            message: "Authorized role transcript",
+          }),
+        );
+        expect(first.params).toMatchObject({
+          expected: { ownerUserId: owner, publicId: null },
+        });
+        await settleLegendList();
+        expect(screen.getByText("Authorized role transcript")).toBeTruthy();
+        expect(tile.name).toBe(title);
+        act(() => {
+          epic.store.getState().applyChatRecordRefs([], null, true, viewer);
+          epic.store.setState({ chats: { allIds: [], byId: {} } });
+        });
+        await reconfirmRoleWithoutRows(owner);
+      } else {
+        expect(first.params).not.toHaveProperty("expected");
+        act(() =>
+          first.session.emit(
+            poolWindowedSnapshot({
+              ownerUserId: "namesake",
+              messageText: "Unrelated legacy role transcript",
+            }),
+            null,
+          ),
+        );
+        await settleLegendList();
+        expect(
+          screen.queryByText("Unrelated legacy role transcript"),
+        ).toBeNull();
+        expect(
+          readSharedChatCanvas(tabId).tilesByInstanceId[tile.instanceId],
+        ).toBeUndefined();
+      }
+    },
+  );
+
+  it("keeps the ownerless reference's pool acquisition closed when the pool takes over", async () => {
+    markOwnerlessReferenceTile(CHAT_ARTIFACT.instanceId);
+    onTestFinished(__resetChatOpenExpectationsForTests);
+    const { opened } = mountedPoolWire(CHAT_ARTIFACT, true, null, null);
+
+    await advanceLegendListTime(0);
+
+    expect(opened).toHaveLength(0);
+    expect(screen.getByTestId("chat-tile")).toBeTruthy();
+  });
+
+  it("keeps an ownerless reference off the pool after its computer OPEN", async () => {
+    markOwnerlessReferenceTile(CHAT_ARTIFACT.instanceId);
+    onTestFinished(__resetChatOpenExpectationsForTests);
+    const { opened, setTeamServing } = mountedPoolWire(
+      CHAT_ARTIFACT,
+      true,
+      null,
+      null,
+    );
+    act(() => setTeamServing("live"));
+    await advanceLegendListTime(0);
+
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatchObject({ hostId: HOST_ID, pinned: false });
+
+    act(() => setTeamServing("at-rest"));
+    await advanceLegendListTime(0);
+
+    expect(opened.map((open) => open.hostId)).toEqual([HOST_ID]);
+    expect(screen.getByTestId("chat-tile")).toBeTruthy();
+  });
+
+  it("keeps a restored tagged tile when its first qualified pool OPEN meets a namesake", async () => {
+    useAppLocalNotificationsStore.getState().activateIdentity("owner-1");
+    onTestFinished(__resetAppLocalNotificationsStoreForTests);
+    const before = [...useAppLocalNotificationsStore.getState().orderedIds];
+    const { opened } = mountedPoolWire(
+      { ...CHAT_ARTIFACT, ownerUserId: "owner-1" },
+      false,
+      null,
+      null,
+    );
+    await advanceLegendListTime(0);
+    expect(opened).toHaveLength(1);
+    const first = opened[0];
+    expect(first).toMatchObject({
+      hostId: POOL_HOST_ID,
+      pinned: false,
+      version: { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
+      params: { expected: { ownerUserId: "owner-1", publicId: null } },
+    });
+    act(() => {
+      first.session.emitFatalWithCode(
+        CHAT_EXPECTATION_MISMATCH_CODE,
+        "Another owner",
+      );
+    });
+    expect(screen.getByText("This chat could not be identified")).toBeTruthy();
+    expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual(before);
+  });
+
+  it("opens a team tile tagged with a person on a 1.49 pool without a qualified expectation", async () => {
+    const { opened } = mountedPoolWire(
+      { ...CHAT_ARTIFACT, ownerUserId: "owner-1" },
+      true,
+      null,
+      null,
+    );
+    await advanceLegendListTime(0);
+    expect(opened).toHaveLength(1);
+    const first = opened[0];
+    act(() => {
+      const params = first.params;
+      if (
+        typeof params === "object" &&
+        params !== null &&
+        "expected" in params &&
+        params.expected !== null
+      ) {
+        first.session.emitFatalWithCode(
+          CHAT_EXPECTATION_MISMATCH_CODE,
+          "The stated owner does not hold the team chat",
+        );
+        return;
+      }
+      first.session.emit(
+        poolWindowedSnapshot({
+          ownerUserId: "env_team",
+          messageText: "Team chat on the pool",
+        }),
+        null,
+      );
+    });
+    await settleLegendList();
+    expect(screen.queryByText("This chat could not be identified")).toBeNull();
+    expect(screen.getByText("Team chat on the pool")).toBeTruthy();
+    expect(first).toMatchObject({
+      hostId: POOL_HOST_ID,
+      pinned: false,
+      version: { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
+      params: { expected: null },
+    });
+  });
+
+  function placeFreshPoolTile(tabId: string, ownerUserId: string) {
+    return placePoolTile(tabId, ownerUserId, null);
+  }
+
+  function placePoolTile(
+    tabId: string,
+    ownerUserId: string,
+    pendingToken: string | null,
+  ) {
+    const address = { ...CHAT_ADDRESS, hostId: HOST_ID };
+    const expected = { ownerUserId, publicId: "public-agent-id" };
+    const filing =
+      pendingToken === null
+        ? installChatOpenExpectation(address, expected, expected.publicId)
+        : { kind: "joined" as const, token: pendingToken };
+    if (filing.kind !== "filed" && filing.kind !== "joined")
+      throw new Error("expected a filing");
+    const authority = chatPlacementAuthority({
+      address,
+      token: filing.token,
+      ownerUserId: expected.ownerUserId,
+      focusOnly: false,
+      checkDestination: () => true,
+    });
+    const canvas = useEpicCanvasStore.getState();
+    canvas.openEpicTabWithId(tabId, EPIC_ID, "Task");
+    canvas.ensureEmptyPaneInTab(tabId);
+    onTestFinished(() => {
+      __resetChatOpenExpectationsForTests();
+      useEpicCanvasStore.getState().discardTabState(tabId);
+    });
+    const paneId =
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.activePaneId;
+    if (paneId === null || paneId === undefined)
+      throw new Error("missing pane");
+    const { placement } = canvas.placeTileInPaneFromSource(
+      tabId,
+      paneId,
+      CHAT_ARTIFACT,
+      {
+        mode: "permanent",
+        index: null,
+        source: "direct_ui",
+        // Model two guarded placements that were already admitted before either OPEN answers.
+        authority:
+          pendingToken === null
+            ? authority
+            : { ...authority, allows: authority.isCurrent },
+      },
+    );
+    if (placement.kind !== "created") throw new Error("missing tile");
+    return {
+      address,
+      expected,
+      node: { ...CHAT_ARTIFACT, instanceId: placement.instanceId },
+    };
+  }
+
+  it("keeps a pending filing ahead of a viable unqualified pool prewarm", async () => {
+    const tabId = "pending-pool-prewarm";
+    const { node, expected } = placeFreshPoolTile(tabId, "env_team");
+    const { opened } = mountedPoolWire(node, true, tabId, null);
+
+    await advanceLegendListTime(0);
+
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatchObject({
+      hostId: POOL_HOST_ID,
+      pinned: false,
+      params: { expected },
+    });
+    expect(
+      __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        { chatId: node.id, tileInstanceId: node.instanceId },
+        HOST_ID,
+      ),
+    ).toMatchObject({ poolOwnerUserId: expected.ownerUserId });
+  });
+
+  it.each([
+    null,
+    CHAT_EXPECTATION_MISMATCH_CODE,
+    CHAT_EXPECTATION_UNCONFIRMED_CODE,
+  ])(
+    "retires the last fresh canvas tile after its first pool OPEN refuses with %s",
+    async (fatalCode) => {
+      useAppLocalNotificationsStore.getState().activateIdentity("owner-1");
+      onTestFinished(__resetAppLocalNotificationsStoreForTests);
+      const tabId = "fresh-pool-refusal";
+      const { address, expected, node } = placeFreshPoolTile(tabId, "owner-1");
+      const { opened } = mountedPoolWire(node, false, tabId, null);
+      await advanceLegendListTime(0);
+      expect(opened).toHaveLength(1);
+      const first = opened[0];
+      expect(first).toMatchObject({
+        hostId: POOL_HOST_ID,
+        pinned: false,
+        params: { expected },
+      });
+      const notifications = useAppLocalNotificationsStore.getState().orderedIds;
+      const namesake = "Wrong owner's private notes";
+      act(() => {
+        if (fatalCode === null) {
+          first.session.emit(
+            poolWindowedSnapshot({
+              ownerUserId: "namesake-owner",
+              messageText: namesake,
+            }),
+            null,
+          );
+        } else {
+          first.session.emitFatalWithCode(
+            fatalCode,
+            "Pool refused the opening identity",
+          );
+        }
+      });
+      await settleLegendList();
+
+      expect(screen.queryByText(namesake)).toBeNull();
+      expect(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+          node.instanceId
+        ],
+      ).toBeUndefined();
+      expect(readChatOpenExpectation(address)).toBeNull();
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual(
+        notifications,
+      );
+    },
+  );
+
+  it.each([
+    [48, null],
+    [49, CHAT_EXPECTATION_MISMATCH_CODE],
+  ] as const)(
+    "retires only a fresh pool 1.%i refusal and renders its pending sibling's own snapshot",
+    async (minor, code) => {
+      const tabId = "first-pending-refusal";
+      const siblingTabId = "second-pending-refusal";
+      const { address, expected, node } = placeFreshPoolTile(tabId, "owner-1");
+      const entry = readChatOpenExpectation(address);
+      if (entry === null) throw new Error("missing first filing");
+      const sibling = placePoolTile(
+        siblingTabId,
+        expected.ownerUserId,
+        entry.token,
+      ).node;
+      const notifications = useAppLocalNotificationsStore.getState();
+      notifications.activateIdentity("owner-1");
+      onTestFinished(__resetAppLocalNotificationsStoreForTests);
+      const priorNotifications =
+        useAppLocalNotificationsStore.getState().orderedIds;
+      const { opened } = mountPoolWire(node, false, tabId, {
+        siblingTabId,
+        holdServing: false,
+        minor,
+        extra: null,
+      });
+      await advanceLegendListTime(0);
+      expect(opened).toHaveLength(2);
+      expect(opened[0]).toMatchObject({
+        hostId: POOL_HOST_ID,
+        pinned: false,
+        version: { major: 1, minor },
+      });
+      expect(opened[0].session).not.toBe(opened[1].session);
+      const namesake = "Pending refusal namesake sentinel";
+      const painted: string[] = [];
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          for (const added of Array.from(record.addedNodes))
+            painted.push(added.textContent ?? "");
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      onTestFinished(() => observer.disconnect());
+      act(() => {
+        if (code === null) {
+          opened[0].session.emit(
+            poolWindowedSnapshot({
+              ownerUserId: "different-owner",
+              messageText: namesake,
+            }),
+            null,
+          );
+        } else {
+          opened[0].session.emitFatalWithCode(
+            code,
+            "Pool refused the opening owner",
+          );
+        }
+      });
+      await settleLegendList();
+      expect(painted.join(" ")).not.toContain(namesake);
+      expect(screen.queryByText(namesake)).toBeNull();
+      expect(
+        readSharedChatCanvas(tabId).tilesByInstanceId[node.instanceId],
+      ).toBeUndefined();
+      expect(
+        readSharedChatCanvas(siblingTabId).tilesByInstanceId[
+          sibling.instanceId
+        ],
+      ).toEqual(sibling);
+      expect(readChatOpenExpectation(address)?.token).toBe(entry.token);
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual(
+        priorNotifications,
+      );
+      act(() =>
+        opened[1].session.emit(
+          poolWindowedSnapshot({
+            messageText: "Sibling accepted its own snapshot",
+          }),
+          null,
+        ),
+      );
+      await settleLegendList();
+      expect(
+        screen.getByText("Sibling accepted its own snapshot"),
+      ).toBeTruthy();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps the computer OPEN pinned after a pool handoff, with a prior pool match: %s",
+    async (matchFirst) => {
+      const tabId = "pool-to-computer";
+      const { address, expected, node } = placeFreshPoolTile(tabId, "owner-1");
+      const { opened, authority } = mountedPoolWire(node, false, tabId, null);
+      if (authority === null) throw new Error("missing selection authority");
+      await advanceLegendListTime(0);
+      expect(opened).toHaveLength(1);
+      const first = opened[0];
+      expect(first).toMatchObject({
+        hostId: POOL_HOST_ID,
+        pinned: false,
+        params: { expected },
+      });
+      if (matchFirst) {
+        act(() =>
+          first.session.emit(
+            poolWindowedSnapshot({
+              messageText: "Accepted window before handoff",
+            }),
+            null,
+          ),
+        );
+        await settleLegendList();
+        expect(screen.getByText("Accepted window before handoff")).toBeTruthy();
+      }
+
+      act(() => {
+        authority.connectComputer(HOST_ID);
+      });
+      await advanceLegendListTime(0);
+      expect(opened).toHaveLength(2);
+      const computer = opened[1];
+      expect(computer).toMatchObject({
+        hostId: HOST_ID,
+        pinned: true,
+        params: { expected },
+      });
+      act(() => {
+        first.session.emit(
+          poolWindowedSnapshot({ messageText: "Late pool window" }),
+          null,
+        );
+        first.session.emitFatalWithCode(
+          CHAT_EXPECTATION_MISMATCH_CODE,
+          "Late pool refusal",
+        );
+      });
+      await advanceLegendListTime(0);
+      expect(screen.queryByText("Late pool window")).toBeNull();
+      expect(readChatOpenExpectation(address)?.checked).toBe(false);
+
+      expect(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+          node.instanceId
+        ],
+      ).toBeDefined();
+    },
+  );
+
+  it("moves the same pending team tile between peers and ignores the old computer refusal", async () => {
+    const tabId = "team-chat-handoffs";
+    const { address, expected, node } = placeFreshPoolTile(tabId, "env_team");
+    const { opened, setTeamServing } = mountedPoolWire(node, true, tabId, null);
+    await advanceLegendListTime(0);
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatchObject({
+      hostId: POOL_HOST_ID,
+      pinned: false,
+      params: { expected },
+    });
+
+    act(() => setTeamServing("live"));
+    await advanceLegendListTime(0);
+    expect(opened).toHaveLength(2);
+    expect(opened[1]).toMatchObject({
+      hostId: HOST_ID,
+      pinned: true,
+      params: { expected },
+    });
+
+    act(() => setTeamServing("at-rest"));
+    await advanceLegendListTime(0);
+    expect(opened).toHaveLength(3);
+    expect(opened[2]).toMatchObject({
+      hostId: POOL_HOST_ID,
+      pinned: false,
+      params: { expected },
+    });
+    act(() => {
+      opened[1].session.emitFatalWithCode(
+        CHAT_EXPECTATION_MISMATCH_CODE,
+        "Disposed computer refusal",
+      );
+      opened[1].session.emit(
+        poolWindowedSnapshot({
+          ownerUserId: expected.ownerUserId,
+          messageText: "Disposed computer window",
+        }),
+        null,
+      );
+    });
+    expect(screen.queryByText("Disposed computer window")).toBeNull();
+    expect(readChatOpenExpectation(address)).toMatchObject({
+      expected,
+      checked: false,
+    });
+    act(() =>
+      opened[2].session.emit(
+        poolWindowedSnapshot({
+          ownerUserId: expected.ownerUserId,
+          messageText: "Current team pool window",
+        }),
+        null,
+      ),
+    );
+    await settleLegendList();
+    expect(screen.getByText("Current team pool window")).toBeTruthy();
+    expect(
+      readSharedChatCanvas(tabId).tilesByInstanceId[node.instanceId],
+    ).toMatchObject({ ownerUserId: expected.ownerUserId });
+  });
+
+  it.each([
+    ["an eligible computer tile", false, "owner-1"],
+    ["an ineligible team tile", true, undefined],
+  ] as const)(
+    "reopens %s from the saved canvas after closing the task header",
+    async (_case, team, savedOwner) => {
+      const tabId = "pool-header-reopen";
+      const { address, expected, node } = placeFreshPoolTile(tabId, "owner-1");
+      const { opened } = mountedPoolWire(node, team, tabId, null);
+      await advanceLegendListTime(0);
+      expect(opened).toHaveLength(1);
+      expect(opened[0]).toMatchObject({
+        hostId: POOL_HOST_ID,
+        pinned: false,
+        params: { expected },
+      });
+      act(() =>
+        opened[0].session.emit(
+          poolWindowedSnapshot({ messageText: "Before the header closed" }),
+          null,
+        ),
+      );
+      await settleLegendList();
+      expect(screen.getByText("Before the header closed")).toBeTruthy();
+
+      act(() => useEpicCanvasStore.getState().closeTab(tabId));
+      expect(readChatOpenExpectation(address)).toBeNull();
+      expect(screen.queryByText("Before the header closed")).toBeNull();
+      act(() => {
+        useEpicCanvasStore.getState().openEpicTabWithId(tabId, EPIC_ID, "Task");
+      });
+      await advanceLegendListTime(0);
+
+      expect(opened).toHaveLength(2);
+      expect(opened[1]).toMatchObject({
+        hostId: POOL_HOST_ID,
+        pinned: false,
+        params: {
+          expected:
+            savedOwner === undefined
+              ? null
+              : { ownerUserId: savedOwner, publicId: null },
+        },
+      });
+      expect(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+          node.instanceId
+        ],
+      ).toMatchObject({ type: "chat", name: node.name });
+      const reopenedNode =
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+          node.instanceId
+        ];
+      expect(
+        reopenedNode?.type === "chat" ? reopenedNode.ownerUserId : null,
+      ).toBe(savedOwner);
+      act(() =>
+        opened[1].session.emit(
+          poolWindowedSnapshot({
+            ownerUserId: savedOwner ?? "env_team",
+            messageText: "After the header reopened",
+          }),
+          null,
+        ),
+      );
+      await settleLegendList();
+      expect(screen.getByText("After the header reopened")).toBeTruthy();
+    },
+  );
+
+  it("keeps a pre-existing matching pool occupant untagged through the next header open", async () => {
+    const tabId = "existing-pool-occupant";
+    const address = { ...CHAT_ADDRESS, hostId: HOST_ID };
+    const ownerUserId = "env_team";
+    const canvas = useEpicCanvasStore.getState();
+    canvas.openEpicTabWithId(tabId, EPIC_ID, "Task");
+    canvas.openTileInTab(tabId, CHAT_ARTIFACT);
+    onTestFinished(() => {
+      __resetChatOpenExpectationsForTests();
+      useEpicCanvasStore.getState().discardTabState(tabId);
+    });
+    const saved = () =>
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+        CHAT_ARTIFACT.instanceId
+      ];
+    expect(saved()).toEqual(CHAT_ARTIFACT);
+    function ExistingCopyProof() {
+      useChatTileCopySurface({
+        ...address,
+        instanceId: CHAT_ARTIFACT.instanceId,
+        ownerTag: undefined,
+        enabled: true,
+        hidden: false,
+        ref: makePublishedChatTileRef({
+          taskId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          ownerUserId,
+          ownerHostId: HOST_ID,
+          hostId: HOST_ID,
+          name: CHAT_ARTIFACT.name,
+        }),
+      });
+      return null;
+    }
+    const copy = render(<ExistingCopyProof />);
+    const expected = { ownerUserId, publicId: "public-agent-id" };
+    const filing = installChatOpenExpectation(
+      address,
+      expected,
+      expected.publicId,
+    );
+    expect(filing.kind).toBe("filed");
+    copy.unmount();
+
+    const { opened } = mountedPoolWire(CHAT_ARTIFACT, true, tabId, null);
+    await advanceLegendListTime(0);
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatchObject({
+      hostId: POOL_HOST_ID,
+      pinned: false,
+      params: { expected },
+    });
+    act(() =>
+      opened[0].session.emit(
+        poolWindowedSnapshot({
+          ownerUserId,
+          messageText: "Qualified occupant window",
+        }),
+        null,
+      ),
+    );
+    await settleLegendList();
+    expect(screen.getByText("Qualified occupant window")).toBeTruthy();
+    expect(saved()).toEqual(CHAT_ARTIFACT);
+
+    act(() => useEpicCanvasStore.getState().closeTab(tabId));
+    expect(readChatOpenExpectation(address)).toBeNull();
+    act(() => {
+      useEpicCanvasStore.getState().openEpicTabWithId(tabId, EPIC_ID, "Task");
+    });
+    await advanceLegendListTime(0);
+    expect(opened).toHaveLength(2);
+    expect(opened[1]).toMatchObject({
+      hostId: POOL_HOST_ID,
+      pinned: false,
+      params: { expected: null },
+    });
+    expect(saved()).toEqual(CHAT_ARTIFACT);
+  });
+
+  it("ignores late pool frames from a disposed scope after the viewer changes away and back", async () => {
+    const firstViewer = useAuthStore.getState().profile;
+    if (firstViewer === null) throw new Error("expected a signed-in viewer");
+    const context = useAuthStore.getState().contextMetadata;
+    const tabId = "pool-viewer-return";
+    const { address, expected, node } = placeFreshPoolTile(tabId, "owner-1");
+    const { opened } = mountedPoolWire(node, false, tabId, null);
+    await advanceLegendListTime(0);
+    expect(opened).toHaveLength(1);
+
+    act(() =>
+      useAuthStore.setState({
+        profile: { ...firstViewer, userId: "another-viewer" },
+        contextMetadata: { userId: "another-viewer", username: "Other viewer" },
+      }),
+    );
+    await advanceLegendListTime(0);
+    expect(opened).toHaveLength(2);
+
+    act(() =>
+      useAuthStore.setState({ profile: firstViewer, contextMetadata: context }),
+    );
+    await advanceLegendListTime(0);
+    expect(opened).toHaveLength(3);
+    expect(opened[2]).toMatchObject({
+      hostId: POOL_HOST_ID,
+      pinned: false,
+      params: { expected },
+    });
+    act(() => {
+      opened[0].session.emit(
+        poolWindowedSnapshot({ messageText: "Disposed viewer window" }),
+        null,
+      );
+      opened[1].session.emitFatalWithCode(
+        CHAT_EXPECTATION_MISMATCH_CODE,
+        "Disposed viewer refusal",
+      );
+    });
+    await settleLegendList();
+
+    expect(screen.queryByText("Disposed viewer window")).toBeNull();
+    expect(readChatOpenExpectation(address)?.expected).toEqual(expected);
+    const slot = () =>
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+        node.instanceId
+      ];
+    expect(slot()).toEqual(node);
+    act(() =>
+      opened[2].session.emit(
+        poolWindowedSnapshot({ messageText: "Returned viewer window" }),
+        null,
+      ),
+    );
+    await settleLegendList();
+    expect(screen.getByText("Returned viewer window")).toBeTruthy();
+    expect(slot()).toMatchObject({ ownerUserId: expected.ownerUserId });
+  });
+
+  it("keeps an accepted pool tile after UNCONFIRMED on reconnect", async () => {
+    const tabId = "pool-reconnect-tab";
+    const siblingTabId = "pending-pool-sibling";
+    const { address, expected, node } = placeFreshPoolTile(tabId, "owner-1");
+    const { opened } = mountedPoolWire(node, false, tabId, siblingTabId);
+    await advanceLegendListTime(0);
+    expect(opened).toHaveLength(1);
+    const first = opened[0];
+    expect(first).toMatchObject({
+      hostId: POOL_HOST_ID,
+      pinned: false,
+      params: { expected },
+    });
+    act(() =>
+      first.session.emit(
+        poolWindowedSnapshot({ messageText: "Accepted pool chat" }),
+        null,
+      ),
+    );
+    await settleLegendList();
+    expect(screen.getByText("Accepted pool chat")).toBeTruthy();
+    expect(opened).toHaveLength(1);
+    expect(readChatOpenExpectation(address)?.checked).toBe(false);
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+        node.instanceId
+      ],
+    ).toMatchObject({ ownerUserId: expected.ownerUserId });
+    act(() => {
+      placeFreshPoolTile(siblingTabId, expected.ownerUserId);
+    });
+    await advanceLegendListTime(0);
+    const sibling = Object.values(
+      useEpicCanvasStore.getState().canvasByTabId[siblingTabId]
+        ?.tilesByInstanceId ?? {},
+    ).find((tile) => tile?.type === "chat");
+    if (sibling === undefined) throw new Error("missing sibling tile");
+    expect(opened).toHaveLength(2);
+    expect(opened[1]).toMatchObject({
+      hostId: POOL_HOST_ID,
+      pinned: false,
+      params: { expected },
+    });
+    expect(opened[1].session).not.toBe(first.session);
+    act(() => {
+      if (first.reopen === null) throw new Error("the first open was refused");
+      first.reopen();
+    });
+    expect(opened).toHaveLength(3);
+    expect(opened[2].session).toBe(first.session);
+    expect(opened[2].params).toMatchObject({ expected });
+    act(() => {
+      first.session.emitFatalWithCode(
+        CHAT_EXPECTATION_UNCONFIRMED_CODE,
+        "Could not confirm",
+      );
+    });
+    expect(screen.getByText("This chat could not be identified")).toBeTruthy();
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+        node.instanceId
+      ],
+    ).toMatchObject({ ownerUserId: expected.ownerUserId });
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId[siblingTabId]
+        ?.tilesByInstanceId[sibling.instanceId],
+    ).toEqual(sibling);
+    act(() =>
+      opened[1].session.emit(
+        poolWindowedSnapshot({ messageText: "Independently accepted sibling" }),
+        null,
+      ),
+    );
+    await settleLegendList();
+    expect(screen.getByText("Independently accepted sibling")).toBeTruthy();
   });
 
   it.each([
@@ -12733,6 +14395,7 @@ describe("<ChatTile />", () => {
     async function announcedAfterCompletedTurn(input: {
       readonly liveTitle: string;
       readonly stateTitle: string;
+      readonly namesake: boolean;
     }): Promise<string> {
       harness.teardown();
       chatHarness.teardown();
@@ -12747,10 +14410,43 @@ describe("<ChatTile />", () => {
         chatTileTestTree(queryClient, true, {
           ...CHAT_ARTIFACT,
           name: REF_NAME,
+          ...(input.namesake ? { ownerUserId: "owner-1" } : {}),
         }),
       );
       await waitForChatTileLoaded();
 
+      if (input.namesake) {
+        const epic = __getOpenEpicRegistryForTests().get(EPIC_ID);
+        if (epic === null) throw new Error("missing epic");
+        const state = epic.store.getState();
+        const chat = state.chats.byId[CHAT_ARTIFACT.id];
+        act(() => {
+          state.applyChatRecordRefs(
+            [
+              {
+                chatId: chat.id,
+                ownerUserId: "namesake-owner",
+                originHostId: HOST_ID,
+                title: input.liveTitle,
+                publicId: null,
+                pendingMove: false,
+              },
+            ],
+            null,
+            true,
+            "owner-1",
+          );
+          epic.store.setState({
+            chats: {
+              ...state.chats,
+              byId: {
+                ...state.chats.byId,
+                [chat.id]: { ...chat, userId: "namesake-owner" },
+              },
+            },
+          });
+        });
+      }
       const callbacks = chatHarness.callbacks();
       const withStateTitle: ChatStreamCallbacks = {
         ...callbacks,
@@ -12786,6 +14482,7 @@ describe("<ChatTile />", () => {
       const text = await announcedAfterCompletedTurn({
         liveTitle: "Real Title",
         stateTitle: "State Title",
+        namesake: false,
       });
       expect(text).toBe("Real Title finished responding.");
     });
@@ -12794,6 +14491,7 @@ describe("<ChatTile />", () => {
       const text = await announcedAfterCompletedTurn({
         liveTitle: "",
         stateTitle: "State Title",
+        namesake: false,
       });
       expect(text).toBe("State Title finished responding.");
     });
@@ -12802,8 +14500,18 @@ describe("<ChatTile />", () => {
       const text = await announcedAfterCompletedTurn({
         liveTitle: "",
         stateTitle: "",
+        namesake: false,
       });
       expect(text).toBe("Untitled agent finished responding.");
+    });
+    it("uses the authorized in-tile title when the task projection holds a namesake", async () => {
+      expect(
+        await announcedAfterCompletedTurn({
+          liveTitle: "Namesake title",
+          stateTitle: "Authorized session title",
+          namesake: true,
+        }),
+      ).toBe("Authorized session title finished responding.");
     });
   });
 

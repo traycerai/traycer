@@ -125,6 +125,7 @@ vi.mock("@/lib/host/use-durable-stream-transport", () => ({
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: (hostId: string) =>
     hostId === "host-1" ? serving.entry : null,
+  onChange: () => ({ dispose: () => undefined }),
 }));
 
 // The directory the focus request reads the chat's own host from when it asks
@@ -134,6 +135,9 @@ vi.mock("@/lib/host", async (importOriginal) => {
   // the witness is rebuilt when the directory it reads changes.
   const binding = {
     directory: {
+      hasConcludedDiscovery: () => false,
+      hasFailedDiscovery: () => false,
+      onChange: () => ({ dispose: () => undefined }),
       findById: (hostId: string) =>
         hostId === "host-1" ? serving.entry : null,
     },
@@ -1474,7 +1478,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
     });
   });
 
-  it("refuses as not checked when the chat is at rest on a pool below the expectation line, though its own host is at it", async () => {
+  it("opens a cross-task public-id request when the lookup answers and a 1.48 pool serves the chat", async () => {
     const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
     answerWith(agentAnswer({ taskId: TASK_ID }));
     mount(route);
@@ -1484,14 +1488,13 @@ describe("a route that names an agent whose chat is served by another peer", () 
 
     state(client, "at-rest");
 
-    await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith(
-        "Couldn't check this agent",
-        expect.anything(),
-      );
+    await waitFor(() => expect(latestRequest().agentTarget).not.toBeNull());
+    expect(latestRequest().agentAnswer).toMatchObject({
+      expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
     });
-    expect(latestRequest().agentTarget).toBeNull();
     expect(expectationOf()).toBeNull();
+    expect(mocks.settleAttempt).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   it("says nothing and publishes no refusal when the pool's line reaches the expectation's as the verdict is published: the open goes ahead", async () => {
@@ -1610,8 +1613,8 @@ describe("a route that names an agent whose chat is served by another peer", () 
     expect(expectationOf()).toBeNull();
   });
 
-  it("reads the stream handshake's line, not the unary manifest, which says the pool is at the line", async () => {
-    const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+  it("reads the stream handshake's line, not the unary manifest, which says the computer is at the line", async () => {
+    const client = serveFrom({ owner: BELOW_LINE, pool: OWNER_AT_LINE });
     for (const hostId of [HOST_ID, POOL_HOST_ID]) {
       recordNegotiatedHostManifest(hostId, {
         "agent.resolveReference": { major: 1, minor: 0 },
@@ -1624,7 +1627,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
       expect(client.sessions).toHaveLength(1);
     });
 
-    state(client, "at-rest");
+    state(client, "live");
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
@@ -1649,7 +1652,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
       });
     }
 
-    async function mountAtRest(): Promise<void> {
+    async function mountWithLiveComputer(): Promise<void> {
       const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
       resetNegotiatedStreamVersions();
       answerWith(agentAnswer({ taskId: TASK_ID }));
@@ -1657,19 +1660,19 @@ describe("a route that names an agent whose chat is served by another peer", () 
       await waitFor(() => {
         expect(client.sessions).toHaveLength(1);
       });
-      state(client, "at-rest");
+      state(client, "live");
     }
 
     it("runs one attempt on the serving peer, and opens with the expectation, filing none, once it records the line", async () => {
       attemptRecords(OWNER_AT_LINE);
 
-      await mountAtRest();
+      await mountWithLiveComputer();
 
       await waitFor(() => {
         expect(latestRequest().agentTarget).not.toBeNull();
       });
       expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
-      expect(mocks.settleAttempt.mock.calls[0]?.[0]).toBe(POOL_HOST_ID);
+      expect(mocks.settleAttempt.mock.calls[0]?.[0]).toBe(HOST_ID);
       expect(latestRequest().agentAnswer).toMatchObject({
         expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
       });
@@ -1693,7 +1696,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
       });
       expect(mocks.settleAttempt).not.toHaveBeenCalled();
 
-      state(client, "at-rest");
+      state(client, "live");
       await waitFor(() => {
         expect(latestRequest().agentTarget).not.toBeNull();
       });
@@ -1710,7 +1713,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
         );
         return "settled";
       });
-      await mountAtRest();
+      await mountWithLiveComputer();
       await waitFor(() => {
         expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
       });
@@ -1756,7 +1759,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
       await waitFor(() => {
         expect(client.sessions).toHaveLength(1);
       });
-      state(client, "at-rest");
+      state(client, "live");
       await waitFor(() => {
         expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
       });
@@ -1796,7 +1799,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
         return "settled";
       });
 
-      await mountAtRest();
+      await mountWithLiveComputer();
       await waitFor(() => {
         expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
       });
@@ -1818,7 +1821,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
     it("refuses as not checked, once, when the attempt records a line below the expectation's", async () => {
       attemptRecords(BELOW_LINE);
 
-      await mountAtRest();
+      await mountWithLiveComputer();
 
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledWith(
@@ -1834,7 +1837,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
     it("refuses as not checked when the attempt ends with no line recorded", async () => {
       attemptRecords(null);
 
-      await mountAtRest();
+      await mountWithLiveComputer();
 
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledWith(
@@ -1844,58 +1847,6 @@ describe("a route that names an agent whose chat is served by another peer", () 
       });
       expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
       expect(latestRequest().agentTarget).toBeNull();
-      expect(expectationOf()).toBeNull();
-    });
-
-    it("does not count an attempt that ended on the peer serving at render for the peer serving when the refusal is published", async () => {
-      const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
-      resetNegotiatedStreamVersions();
-      answerWith(agentAnswer({ taskId: TASK_ID }));
-      const ended = { onPool: false };
-      mocks.settleAttempt.mockImplementation((hostId) =>
-        hostId === POOL_HOST_ID
-          ? new Promise((resolve) => {
-              queueMicrotask(() => {
-                ended.onPool = true;
-                resolve("settled");
-              });
-            })
-          : new Promise(() => undefined),
-      );
-      meanwhile.atCommit = {
-        when: () => ended.onPool,
-        change: () => {
-          client.sessions[0]?.emit(
-            {
-              kind: "serving",
-              hasBinaryPayload: false,
-              serving: {
-                ownerHostId: HOST_ID,
-                state: "live",
-                catchingUp: null,
-              },
-            },
-            null,
-          );
-        },
-        fired: false,
-      };
-      mount(route);
-      await waitFor(() => {
-        expect(client.sessions).toHaveLength(1);
-      });
-
-      state(client, "at-rest");
-
-      await waitFor(() => {
-        expect(mocks.settleAttempt.mock.calls.map(([host]) => host)).toEqual([
-          POOL_HOST_ID,
-          HOST_ID,
-        ]);
-      });
-      await quietWindow();
-      expect(toastError).not.toHaveBeenCalled();
-      expect(latestRequest()).toMatchObject({ agentTarget: null });
       expect(expectationOf()).toBeNull();
     });
 
@@ -1918,7 +1869,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
       await waitFor(() => {
         expect(client.sessions).toHaveLength(1);
       });
-      state(client, "at-rest");
+      state(client, "live");
       await waitFor(() => {
         expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
       });
@@ -1935,7 +1886,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
     });
 
     /**
-     * The chat of the answer served at rest by a peer whose line is not known,
+     * The chat of the answer served by a computer whose line is not known,
      * its state heard: the one place an attempt could start. `prepare` sets the
      * open task's store before the route mounts.
      */
@@ -1950,7 +1901,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
       await waitFor(() => {
         expect(client.sessions).toHaveLength(1);
       });
-      state(client, "at-rest");
+      state(client, "live");
     }
 
     it("starts no attempt for an answer whose public id differs from the one carried, whatever the peer states", async () => {
@@ -2071,7 +2022,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
         expect(client.sessions).toHaveLength(1);
       });
 
-      state(client, "at-rest");
+      state(client, "live");
 
       await waitFor(() => {
         expect(latestRequest().agentTarget).not.toBeNull();
@@ -2131,7 +2082,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
       await waitFor(() => {
         expect(client.sessions).toHaveLength(1);
       });
-      state(client, "at-rest");
+      state(client, "live");
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledTimes(1);
       });
@@ -2152,7 +2103,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
             hasBinaryPayload: false,
             serving: {
               ownerHostId: HOST_ID,
-              state: "at-rest",
+              state: "live",
               catchingUp: null,
             },
           },
@@ -2207,7 +2158,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
       await waitFor(() => {
         expect(client.sessions).toHaveLength(1);
       });
-      state(client, "at-rest");
+      state(client, "live");
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledTimes(1);
       });
@@ -2229,7 +2180,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
             hasBinaryPayload: false,
             serving: {
               ownerHostId: HOST_ID,
-              state: "at-rest",
+              state: "live",
               catchingUp: null,
             },
           },

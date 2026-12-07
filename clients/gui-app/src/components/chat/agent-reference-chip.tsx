@@ -1,5 +1,34 @@
+import type {
+  EpicArtifactRef,
+  PublishedChatTileRef,
+} from "@/stores/epics/canvas/types";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  chatOpenPlacementBinding,
+  chatPlacementAuthority,
+  deferOccupiedChatOpenExpectation,
+  discardUnplacedChatOpenExpectation,
+  installChatOpenExpectation,
+  markOwnerlessReferenceTile,
+  placeChatOpenTile,
+} from "@/lib/chats/chat-open-expectations";
+import { readChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import {
+  ChatServingWitnessContext,
+  type ChatServingForOpen,
+  readChatServingForOpen,
+  readChatServingNow,
+} from "@/lib/chats/chat-serving-witness";
+import { useHostBinding } from "@/lib/host";
+import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { Bot } from "lucide-react";
-import { useCallback, useLayoutEffect, useRef, type MouseEvent } from "react";
+import {
+  use,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type MouseEvent,
+} from "react";
 import { toast } from "sonner";
 import {
   resolveAgentReference,
@@ -7,7 +36,11 @@ import {
   type LegacyAgentReference,
   type ListedChatRow,
 } from "@/components/chat/agent-reference-resolution";
-import { AGENT_NOT_IDENTIFIED_NOTICE } from "@/components/chat/located-agent-open";
+import {
+  AGENT_NOT_CHECKED_NOTICE,
+  AGENT_NOT_IDENTIFIED_NOTICE,
+  listedAgentMatch,
+} from "@/components/chat/located-agent-open";
 import { referenceIdAsWritten } from "@/components/chat/reference-id-as-written";
 import { ThreadReferenceChip } from "@/components/chat/thread-reference-chip";
 import { useAgentAddressOpen } from "@/components/chat/use-agent-address-open";
@@ -114,34 +147,226 @@ function referenceTooltip(resolution: LegacyAgentReference): string {
   ].join("\n");
 }
 
-/** Opens the agent's tile directly, with no check: a role claim's or terminal agent's chip. */
+/** Opens a chat whose chip can only be validated against the current task. */
 function useDirectAgentOpen(
   agent: AgentTreeRecord,
   epicId: string,
-): (event: MouseEvent<HTMLButtonElement>) => void {
-  const { openTile } = useEpicTileNavigation();
+): (
+  event: MouseEvent<HTMLButtonElement>,
+  kind: "listed-ownerless" | "role" | "legacy",
+  stillDirect: () => boolean,
+) => void {
+  const { openTileReportingPlacement } = useEpicTileNavigation();
+  const handle = useOpenEpicHandle();
+  const directory = useHostBinding()?.directory ?? null;
+  const witness = use(ChatServingWitnessContext);
+  const pending = useRef<AbortController | null>(null);
+  useLayoutEffect(
+    () => () => pending.current?.abort(),
+    [agent.id, epicId, handle],
+  );
   const buildOpenRef = useEpicAgentOpenRef({
     epicId,
     nodeId: agent.id,
     name: agent.name,
   });
+  // Build the reference from the latest committed projection after the wait.
+  const latestOpenRef = useRef(buildOpenRef);
+  useLayoutEffect(() => {
+    latestOpenRef.current = buildOpenRef;
+  }, [buildOpenRef]);
   return useCallback(
-    (event: MouseEvent<HTMLButtonElement>) => {
-      openTile(
-        {
-          node: buildOpenRef(),
-          target: { epicId },
-          // A chip is a button, like every other agent-opening control here.
-          gesture: "explicit",
-          modifiers: modifiersFromMouseEvent(event),
-          placement: null,
-          dedupe: true,
-          source: "direct_ui",
+    (event, kind, stillDirect) => {
+      if (pending.current !== null && !pending.current.signal.aborted) return;
+      const modifiers = modifiersFromMouseEvent(event);
+      const intentFor = (node: EpicArtifactRef | PublishedChatTileRef) => ({
+        node,
+        target: { epicId },
+        gesture: "explicit" as const,
+        modifiers,
+        placement: null,
+        dedupe: true,
+        source: "direct_ui" as const,
+      });
+      const open = (
+        node: EpicArtifactRef | PublishedChatTileRef,
+        ownerless: boolean,
+      ): void => {
+        const { placement } = openTileReportingPlacement(
+          intentFor(node),
+          "user",
+        );
+        if (ownerless && placement.kind === "created") {
+          markOwnerlessReferenceTile(placement.instanceId);
+        }
+      };
+      const readRoleProjection = () => {
+        const chats = handle.store.getState().chats.byId;
+        return kind === "role" && Object.hasOwn(chats, agent.id)
+          ? chats[agent.id]
+          : null;
+      };
+      // A role can gain its first owner while serving is being resolved.
+      // A role already drawn for an owner must still name that owner.
+      const drawnRoleOwner = readRoleProjection()?.userId ?? null;
+      const roleOwnerUnchanged = (): boolean =>
+        drawnRoleOwner === null ||
+        readRoleProjection()?.userId === drawnRoleOwner;
+      const roleOwner = (node: EpicArtifactRef | PublishedChatTileRef) => {
+        if (kind !== "role") return null;
+        const state = handle.store.getState();
+        const projected = readRoleProjection();
+        const owner = projected?.userId ?? null;
+        const host =
+          node.type === "published-chat" ? node.ownerHostId : node.hostId;
+        const listHost = getEpicSessionHandleHostId(handle);
+        if (owner === null || (projected?.hostId ?? listHost) !== host)
+          return null;
+        return listedAgentMatch(
+          state,
+          {
+            identity: { taskId: epicId, chatId: agent.id, ownerUserId: owner },
+            ownerHostId: host,
+            publicId: null,
+          },
+          listHost ?? host,
+        ) === "collides"
+          ? null
+          : owner;
+      };
+      const qualifiedRole = (
+        node: EpicArtifactRef | PublishedChatTileRef,
+      ): boolean => {
+        const owner = roleOwner(node);
+        if (owner === null) return false;
+        if (node.type === "published-chat") return node.ownerUserId === owner;
+        return (
+          node.type === "chat" &&
+          node.ownerUserId === owner &&
+          (owner.startsWith("env_") ||
+            readChatOwnerPoolState(node.hostId, directory) !== "legacy")
+        );
+      };
+      const node = latestOpenRef.current();
+      if (kind === "legacy" || qualifiedRole(node)) {
+        if (stillDirect()) open(node, false);
+        return;
+      }
+      const chat = { epicId, chatId: node.id, hostId: node.hostId };
+      const readFacts = () => ({
+        chatHost: directory?.findById(chat.hostId) ?? null,
+        listedStore: handle.store,
+        listHostId: getEpicSessionHandleHostId(handle),
+      });
+      const control = new AbortController();
+      pending.current = control;
+      const openQualifiedPoolRole = (
+        latest: EpicArtifactRef,
+        owner: string,
+      ): void => {
+        const expected = { ownerUserId: owner, publicId: null };
+        const install =
+          deferOccupiedChatOpenExpectation(chat, expected, chat.chatId) ??
+          installChatOpenExpectation(chat, expected, chat.chatId);
+        if (install.kind === "refused") {
+          toast.error(AGENT_NOT_CHECKED_NOTICE);
+          return;
+        }
+        const addressAuthority = chatPlacementAuthority({
+          address: chat,
+          ...chatOpenPlacementBinding(install, null),
+          ownerUserId: owner,
+          focusOnly: false,
+          checkDestination: () =>
+            stillDirect() &&
+            roleOwnerUnchanged() &&
+            roleOwner(latest) === owner,
+        });
+        const { placement } = placeChatOpenTile(install, () =>
+          openTileReportingPlacement(
+            {
+              ...intentFor(latest),
+              addressOwnerUserId: owner,
+              addressAuthority,
+            },
+            "user",
+          ),
+        );
+        discardUnplacedChatOpenExpectation(install, placement);
+        // A legacy ref has no saved owner after its filing goes away.
+        if (placement.kind === "created")
+          markOwnerlessReferenceTile(placement.instanceId);
+        else if (placement.kind === "authority-refused")
+          toast.error(AGENT_NOT_CHECKED_NOTICE);
+      };
+      const place = (peer: ChatServingForOpen | null): void => {
+        if (control.signal.aborted || !stillDirect()) return;
+        const latest = latestOpenRef.current();
+        if (
+          latest.id !== chat.chatId ||
+          latest.hostId !== chat.hostId ||
+          latest.type !== node.type ||
+          !roleOwnerUnchanged()
+        ) {
+          toast.error(AGENT_NOT_IDENTIFIED_NOTICE);
+          return;
+        }
+        if (qualifiedRole(latest)) {
+          open(latest, false);
+          return;
+        }
+        if (
+          peer?.kind === "served" &&
+          peer.hostId !== POOL_HOST_ID &&
+          latest.type === "chat"
+        ) {
+          open(latest, true);
+          return;
+        }
+        const owner = roleOwner(latest);
+        if (
+          peer?.kind !== "served" ||
+          latest.type !== "chat" ||
+          owner === null
+        ) {
+          toast.error(AGENT_NOT_CHECKED_NOTICE);
+          return;
+        }
+        openQualifiedPoolRole(latest, owner);
+      };
+      const readServingNow = () =>
+        readChatServingNow({ chat, witness, readFacts });
+      const current = readServingNow();
+      if (current !== null) {
+        try {
+          place(current);
+        } finally {
+          pending.current = null;
+        }
+        return;
+      }
+      void readChatServingForOpen({
+        chat,
+        witness,
+        readFacts,
+        subscribeFacts: (listener) => {
+          const offDirectory = directory?.onChange(listener);
+          const offStore = handle.store.subscribe(listener);
+          return () => {
+            offDirectory?.dispose();
+            offStore();
+          };
         },
-        "user",
-      );
+        signal: control.signal,
+        retainUntil: control.signal,
+      })
+        .then(() => place(readServingNow()))
+        .finally(() => {
+          control.abort();
+          if (pending.current === control) pending.current = null;
+        });
     },
-    [epicId, buildOpenRef, openTile],
+    [agent.id, directory, epicId, handle, openTileReportingPlacement, witness],
   );
 }
 
@@ -153,13 +378,29 @@ function LegacyAgentReferenceButton(props: {
   readonly roleClaimId: string | null;
 }) {
   const openAgent = useDirectAgentOpen(props.agent, props.epicId);
+  const handle = useOpenEpicHandle();
+  function onOpen(event: MouseEvent<HTMLButtonElement>): void {
+    openAgent(event, props.roleClaimId === null ? "legacy" : "role", () => {
+      const claimId = props.roleClaimId;
+      if (claimId === null) return true;
+      const claims = handle.store.getState().agentRoles.byAgentId;
+      const matching = Object.values(claims)
+        .flat()
+        .filter((claim) => claim.claimId === claimId);
+      if (matching.length === 1 && matching[0].agentId === props.agent.id) {
+        return true;
+      }
+      toast.error(AGENT_NOT_IDENTIFIED_NOTICE);
+      return false;
+    });
+  }
   return (
     <AgentReferenceButton
       agent={props.agent}
       label={props.label}
       tooltip={props.tooltip}
       roleClaimId={props.roleClaimId}
-      onOpen={openAgent}
+      onOpen={onOpen}
     />
   );
 }
@@ -216,29 +457,39 @@ function ListedChatReferenceButton(props: {
           chatId: record.id,
           roleClaimsEnabled,
         });
-      const row = listedChatAtClick({
-        state: handle.store.getState(),
-        epicId,
-        drawn,
-        askedText,
-      });
+      const readRow = () =>
+        listedChatAtClick({
+          state: handle.store.getState(),
+          epicId,
+          drawn,
+          askedText,
+        });
+      const row = readRow();
       switch (row.kind) {
         case "gone":
           toast.error(AGENT_NOT_IDENTIFIED_NOTICE);
           return;
         case "ownerless":
-          if (
-            !ownerlessChipStillNamedAt({
-              state: handle.store.getState(),
-              text: askedText,
-              chatId: record.id,
-              roleClaimsEnabled,
-            })
-          ) {
+          openDirectly(event, "listed-ownerless", () => {
+            const current = readRow();
+            if (current.kind === "owned") {
+              openByAddress(event, current.shown, readLegacyWinner);
+              return false;
+            }
+            if (
+              current.kind === "ownerless" &&
+              roleSetting.current.changes === roleChangesAtClick &&
+              ownerlessChipStillNamedAt({
+                state: handle.store.getState(),
+                text: askedText,
+                chatId: record.id,
+                roleClaimsEnabled,
+              })
+            )
+              return true;
             toast.error(AGENT_NOT_IDENTIFIED_NOTICE);
-            return;
-          }
-          openDirectly(event);
+            return false;
+          });
           return;
         case "owned":
           openByAddress(event, row.shown, readLegacyWinner);

@@ -10,7 +10,14 @@ import {
 import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
+import type {
+  ReferencedAgent,
+  ResolveAgentReferenceResponse,
+} from "@traycer/protocol/host/agent/reference";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { readChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import { useTracyTranscriptOrigin } from "@/components/bots/tracy-transcript-origin-context";
@@ -67,6 +74,7 @@ import {
   AGENT_NOT_CHECKED_NOTICE,
   AGENT_NOT_IDENTIFIED_NOTICE,
   decideAgentChipClick,
+  decideAgentOpen,
   decideOfflineAgentChipClick,
   listedAgentMatch,
   type AgentChipSource,
@@ -75,6 +83,34 @@ import {
 } from "./located-agent-open";
 
 const METHOD = "agent.resolveReference";
+
+/** A click whose lookup could not answer it: offline, unchecked or a fault. */
+type WithoutLookup =
+  | { readonly kind: "offline" }
+  | { readonly kind: "unchecked" }
+  | { readonly kind: "fault"; readonly error: HostRpcError };
+
+type AddressLookup =
+  | WithoutLookup
+  | {
+      readonly kind: "answered";
+      readonly response: ResolveAgentReferenceResponse;
+    };
+
+/**
+ * Whether the tile this click places reads the chat from the pool: the
+ * serving witness names it, or the owner's computer is away, which routes a
+ * tile that knows its owner there.
+ */
+function servesFromPool(
+  servingHostId: string,
+  ownerHostId: string,
+  directory: HostDirectoryService | null,
+): boolean {
+  if (servingHostId === POOL_HOST_ID) return true;
+  const ownerState = readChatOwnerPoolState(ownerHostId, directory);
+  return ownerState === "offline" || ownerState === "connecting";
+}
 
 function addressOf(agent: ReferencedAgent) {
   return {
@@ -152,10 +188,12 @@ function releaseServingAfterDecision(
  *
  * Every click checks with this computer's host first, an open tile included,
  * asking with the text as written and the open task. Whether the host can be
- * asked is decided before the click: a host that is not connected, or does
- * not have the method, takes {@link decideOfflineAgentChipClick}; a host whose
- * method support is not known yet opens nothing. A re-check that cannot answer
- * is not tried again. `shown` is the agent the chip stands for: the host's
+ * asked is decided before the click; a host whose method support is not known
+ * yet opens nothing. A re-check that cannot answer is not tried again. When no
+ * lookup answered (no host to ask, a method it lacks, a check it could not
+ * make, a fault), a chat the pool will serve still opens on the drawn identity
+ * and is compared on the pool's first answer; a chat a computer serves takes
+ * {@link decideOfflineAgentChipClick}, or the lookup's own notice. `shown` is the agent the chip stands for: the host's
  * draw-time answer, or the address and public id of the list row it was drawn
  * from.
  */
@@ -395,8 +433,74 @@ export function useAgentAddressOpen(args: {
             return;
         }
       };
-      if (askClient === null) {
-        if (!offline) {
+      if (askClient === null && !offline) {
+        toast.error(AGENT_NOT_CHECKED_NOTICE);
+        return;
+      }
+      // The task as it stands when asked, not at the click: the re-check,
+      // and the wait for the serving peer below, may outlast a move of the
+      // session to another host.
+      const taskHostNow = (): string | null =>
+        handle === null
+          ? null
+          : (getEpicSessionHandleHostId(handle) ?? canvasHostId);
+      // `null` while the open task's list cannot be read against a host not
+      // yet known: the collision rule needs it.
+      const openTaskNow = (): OpenTaskView | null | "unknown" => {
+        const taskHostId = taskHostNow();
+        const sameTask =
+          handle !== null && handle.epicId === shown.identity.taskId;
+        if (sameTask && taskHostId === null) return "unknown";
+        return handle === null || taskHostId === null
+          ? null
+          : {
+              epicId: handle.epicId,
+              matchFor: (agent) =>
+                listedAgentMatch(handle.store.getState(), agent, taskHostId),
+              opensOntoOpenTile: (agent) =>
+                openTileLandsOnOpenTile(chatOpenIntent(agent)),
+              heldExpectation: heldExpectationAt,
+              heldByOtherOwner: hasUnprovenAgentOccupant,
+            };
+      };
+      const decideAnswered = (
+        now: ResolveAgentReferenceResponse,
+        servingChatSubscribeVersion: SchemaVersion | null,
+        servingPeerIsPool: boolean,
+      ): AgentOpenVerdict | null => {
+        const openTask = openTaskNow();
+        if (openTask === "unknown") return null;
+        return decideAgentChipClick({
+          shown,
+          source,
+          legacyWinner: readLegacyWinner(),
+          now,
+          openTask,
+          servingChatSubscribeVersion,
+          servingPeerIsPool,
+        });
+      };
+      // A chat only the pool serves opens on the drawn identity when no
+      // lookup could answer: the tile compares it on the pool's first answer.
+      const decideDrawnOnPool = (): AgentOpenVerdict | null => {
+        const openTask = openTaskNow();
+        if (openTask === "unknown") return null;
+        return decideAgentOpen({
+          agent: shown,
+          source,
+          legacyWinner: readLegacyWinner(),
+          openTask,
+          servingChatSubscribeVersion: null,
+        });
+      };
+      // What a click does when no lookup answered and a computer serves the
+      // chat: the committed rule for each.
+      const actWithoutLookup = (lookup: WithoutLookup): void => {
+        if (lookup.kind === "fault") {
+          toastFromHostError(lookup.error, AGENT_NOT_CHECKED_NOTICE);
+          return;
+        }
+        if (lookup.kind === "unchecked") {
           toast.error(AGENT_NOT_CHECKED_NOTICE);
           return;
         }
@@ -417,156 +521,145 @@ export function useAgentAddressOpen(args: {
                   ),
           }),
         );
-        return;
-      }
+      };
+      const actOnServingPeer = async (
+        lookup: AddressLookup,
+        servingNow: () => ChatServingForOpen | null,
+      ): Promise<void> => {
+        const peer = servingNow();
+        if (peer?.kind !== "served") {
+          act({ kind: "not-checked" });
+          return;
+        }
+        if (servesFromPool(peer.hostId, shown.ownerHostId, directory)) {
+          act(
+            (lookup.kind === "answered"
+              ? decideAnswered(lookup.response, null, true)
+              : decideDrawnOnPool()) ?? { kind: "not-checked" },
+          );
+          return;
+        }
+        if (lookup.kind !== "answered") {
+          actWithoutLookup(lookup);
+          return;
+        }
+        // The line a subscribe on that computer negotiates, from its stream
+        // handshake. Not known yet: bring the peer's shared session to the
+        // end of one attach attempt, which records it. A peer that is not
+        // the one serving the chat after the attempt is not the one the tile
+        // will dial: not checked. The open is decided once, on a known line;
+        // a peer whose handshake names no `chat.subscribe` line is not
+        // checked.
+        const known = getNegotiatedStreamMethodVersion(
+          peer.hostId,
+          "chat.subscribe",
+        );
+        if (known !== null) {
+          act(
+            decideAnswered(lookup.response, known, false) ?? {
+              kind: "not-checked",
+            },
+          );
+          return;
+        }
+        await settleSharedSessionAttempt(peer.hostId, click.signal);
+        const peerNow = servingNow();
+        const line =
+          peerNow?.kind === "served" && peerNow.hostId === peer.hostId
+            ? getNegotiatedStreamMethodVersion(peerNow.hostId, "chat.subscribe")
+            : null;
+        act(
+          line === null
+            ? { kind: "not-checked" }
+            : (decideAnswered(lookup.response, line, false) ?? {
+                kind: "not-checked",
+              }),
+        );
+      };
+      const decideAndAct = async (lookup: AddressLookup): Promise<void> => {
+        if (click.signal.aborted) return;
+        // Decided first with no line known. Only an open that files an
+        // expectation depends on the serving peer; every other verdict (a
+        // refusal, another task, a tile focused as it is) is acted on at once.
+        if (lookup.kind === "answered") {
+          const unlined = decideAnswered(lookup.response, null, false);
+          if (unlined?.kind !== "open-here" || unlined.expected === null) {
+            act(unlined ?? { kind: "not-checked" });
+            return;
+          }
+        }
+        const servingChat = {
+          hostId: shown.ownerHostId,
+          epicId: shown.identity.taskId,
+          chatId: shown.identity.chatId,
+        };
+        const readFacts = (): ChatServingFacts => ({
+          chatHost: directory?.findById(shown.ownerHostId) ?? null,
+          listedStore: handle?.store ?? null,
+          listHostId: taskHostNow(),
+        });
+        const servingNow = (): ChatServingForOpen | null =>
+          readChatServingNow({
+            chat: servingChat,
+            witness: servingWitness,
+            readFacts,
+          });
+        const current = servingNow();
+        // The offline computer case has no asynchronous check to wait for.
+        if (
+          lookup.kind === "offline" &&
+          current?.kind === "served" &&
+          !servesFromPool(current.hostId, shown.ownerHostId, directory)
+        ) {
+          actWithoutLookup(lookup);
+          return;
+        }
+        // Keep the witness retained from the serving decision through placement.
+        const decided = new AbortController();
+        try {
+          // The peer that matters is the one the tile will dial: the chat's
+          // host while it is live, the pool at rest or while its owner is
+          // away. Waiting only brings the click to a point where that peer is
+          // known; the peer is then read as it stands, in the same
+          // continuation that acts.
+          const serving = await readChatServingForOpen({
+            chat: servingChat,
+            witness: servingWitness,
+            readFacts,
+            subscribeFacts: (listener) => {
+              const offDirectory = directory?.onChange(listener) ?? null;
+              const offStore = handle?.store.subscribe(listener) ?? null;
+              return () => {
+                offDirectory?.dispose();
+                offStore?.();
+              };
+            },
+            signal: click.signal,
+            retainUntil: decided.signal,
+          });
+          if (serving.kind === "aborted") return;
+          await actOnServingPeer(lookup, servingNow);
+        } finally {
+          releaseServingAfterDecision(placed.instanceId, decided);
+        }
+      };
       asking.current = true;
       pendingClicks.current.add(click);
-      // Once started, a re-check that cannot answer opens nothing: there is
-      // no second, unpinned attempt.
-      void reaskAgentReference(askClient, askedTaskId, askedText, click.signal)
-        .then(async (reask) => {
-          if (click.signal.aborted) return;
-          if (reask.kind === "fault") {
-            toastFromHostError(reask.error, AGENT_NOT_CHECKED_NOTICE);
-            return;
-          }
-          // The task as it stands when asked, not at the click: the re-check,
-          // and the wait for the serving peer below, may outlast a move of the
-          // session to another host.
-          const taskHostNow = (): string | null =>
-            handle === null
-              ? null
-              : (getEpicSessionHandleHostId(handle) ?? canvasHostId);
-          const decide = (
-            servingChatSubscribeVersion: SchemaVersion | null,
-          ): AgentOpenVerdict | null => {
-            const taskHostId = taskHostNow();
-            const sameTask =
-              handle !== null && handle.epicId === shown.identity.taskId;
-            // The open task's list cannot be read against a host not yet
-            // known, and the collision rule needs it.
-            if (sameTask && taskHostId === null) return null;
-            const openTask: OpenTaskView | null =
-              handle === null || taskHostId === null
-                ? null
-                : {
-                    epicId: handle.epicId,
-                    matchFor: (agent) =>
-                      listedAgentMatch(
-                        handle.store.getState(),
-                        agent,
-                        taskHostId,
-                      ),
-                    opensOntoOpenTile: (agent) =>
-                      openTileLandsOnOpenTile(chatOpenIntent(agent)),
-                    heldExpectation: heldExpectationAt,
-                    heldByOtherOwner: hasUnprovenAgentOccupant,
-                  };
-            return decideAgentChipClick({
-              shown,
-              source,
-              legacyWinner: readLegacyWinner(),
-              now: reask.kind === "answered" ? reask.response : null,
-              openTask,
-              servingChatSubscribeVersion,
-            });
-          };
-          // Decided first with no line known. Only an open that files an
-          // expectation depends on the serving peer's line; every other
-          // verdict (a refusal, another task, a tile focused as it is) is
-          // acted on at once.
-          const unlined = decide(null);
-          if (unlined === null) {
-            toast.error(AGENT_NOT_CHECKED_NOTICE);
-            return;
-          }
-          if (unlined.kind !== "open-here" || unlined.expected === null) {
-            act(unlined);
-            return;
-          }
-          // The chat's serving state is kept on the witness until the open is
-          // decided, so the peer read again after the wait below is current.
-          const decided = new AbortController();
-          try {
-            const servingChat = {
-              hostId: shown.ownerHostId,
-              epicId: shown.identity.taskId,
-              chatId: shown.identity.chatId,
-            };
-            const readFacts = (): ChatServingFacts => ({
-              chatHost: directory?.findById(shown.ownerHostId) ?? null,
-              listedStore: handle?.store ?? null,
-              listHostId: taskHostNow(),
-            });
-            // The line that matters is the one of the peer the tile will
-            // dial: the chat's host while it is live, the pool at rest.
-            // Waiting only brings the click to a point where that peer is
-            // known; the peer is then read from the witness as it stands, in
-            // the same continuation that reads its line and acts.
-            const serving = await readChatServingForOpen({
-              chat: servingChat,
-              witness: servingWitness,
-              readFacts,
-              subscribeFacts: (listener) => {
-                const offDirectory = directory?.onChange(listener) ?? null;
-                const offStore = handle?.store.subscribe(listener) ?? null;
-                return () => {
-                  offDirectory?.dispose();
-                  offStore?.();
-                };
-              },
-              signal: click.signal,
-              retainUntil: decided.signal,
-            });
-            if (serving.kind === "aborted") return;
-            const servingNow = (): ChatServingForOpen | null =>
-              readChatServingNow({
-                chat: servingChat,
-                witness: servingWitness,
-                readFacts,
-              });
-            const peer = servingNow();
-            if (peer?.kind !== "served") {
-              act({ kind: "not-checked" });
-              return;
-            }
-            // The line a subscribe on that peer negotiates, from its stream
-            // handshake. Not known yet: bring the peer's shared session to
-            // the end of one attach attempt, which records it. A peer that is
-            // not the one serving the chat after the attempt is not the one
-            // the tile will dial: not checked. The open is decided once, on a
-            // known line; a peer whose handshake names no `chat.subscribe`
-            // line is not checked.
-            const known = getNegotiatedStreamMethodVersion(
-              peer.hostId,
-              "chat.subscribe",
-            );
-            if (known !== null) {
-              act(decide(known) ?? { kind: "not-checked" });
-              return;
-            }
-            await settleSharedSessionAttempt(peer.hostId, click.signal);
-            const peerNow = servingNow();
-            const line =
-              peerNow?.kind === "served" && peerNow.hostId === peer.hostId
-                ? getNegotiatedStreamMethodVersion(
-                    peerNow.hostId,
-                    "chat.subscribe",
-                  )
-                : null;
-            act(
-              line === null
-                ? { kind: "not-checked" }
-                : (decide(line) ?? { kind: "not-checked" }),
-            );
-          } finally {
-            releaseServingAfterDecision(placed.instanceId, decided);
-          }
-        })
-        .finally(() => {
-          pendingClicks.current.delete(click);
-          asking.current = false;
-        });
+      // Once started, a re-check that cannot answer is not tried again. It
+      // refuses only once the chat is known to be served by a computer.
+      const result =
+        askClient === null
+          ? decideAndAct({ kind: "offline" })
+          : reaskAgentReference(
+              askClient,
+              askedTaskId,
+              askedText,
+              click.signal,
+            ).then(decideAndAct);
+      void result.finally(() => {
+        pendingClicks.current.delete(click);
+        asking.current = false;
+      });
     },
     [
       source,

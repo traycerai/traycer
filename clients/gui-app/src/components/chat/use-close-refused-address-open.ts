@@ -8,6 +8,7 @@ import {
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
   reissueCheckedChatOpenExpectation,
+  retireUnmatchedChatOpenInstance,
   sealRefusedChatOpenExpectation,
   type ChatOpenAddress,
   type ChatOpenExpectationEntry,
@@ -81,6 +82,11 @@ function closeVerifiesLineBelowExpectation(
  *
  * Only while an expectation is held: the same codes on a session that stated
  * none are not this tile's to act on.
+ *
+ * The pool answering another chat, or refusing the stated owner, is the
+ * identity outcome of this one instance, never a refusal of the address's
+ * computer check: an instance that never matched closes alone with its own
+ * notice, and one that had matched keeps the identity notice in its body.
  */
 export function useCloseRefusedAddressOpen(input: {
   readonly address: ChatOpenAddress;
@@ -90,18 +96,39 @@ export function useCloseRefusedAddressOpen(input: {
   readonly fatalClose: FatalErrorDetails | null;
   /** Retires the instances, moving the observer's focus as its close would. */
   readonly retire: (members: ReadonlySet<string>) => void;
+  /** The observer's own pool session answered for another chat or owner. */
+  readonly poolIdentityMismatch: boolean;
+  readonly tagged: boolean;
 }): void {
-  const { expectation, retire, instanceId } = input;
+  const { expectation, retire, instanceId, poolIdentityMismatch, tagged } =
+    input;
   const { epicId, chatId, hostId } = input.address;
+  const fatalCode = input.fatalClose?.code ?? null;
   const notice =
-    expectation === null
+    expectation === null || poolIdentityMismatch
       ? null
-      : addressOpenRefusalNotice(input.fatalClose?.code ?? null);
+      : addressOpenRefusalNotice(fatalCode);
   const unpin =
     expectation !== null &&
     expectation.checked &&
     closeVerifiesLineBelowExpectation(input.fatalClose);
   const token = expectation?.token ?? null;
+  const poolNotice = poolIdentityMismatch
+    ? (addressOpenRefusalNotice(fatalCode) ?? AGENT_NOT_IDENTIFIED_NOTICE)
+    : null;
+  useEffect(() => {
+    if (token === null || poolNotice === null || tagged) return;
+    const retired = retireUnmatchedChatOpenInstance(
+      { epicId, chatId, hostId },
+      token,
+      instanceId,
+    );
+    if (retired === null) return;
+    retire(retired);
+    toast.error(poolNotice, {
+      id: `address-open-refused:${token}:${instanceId}`,
+    });
+  }, [poolNotice, token, retire, epicId, chatId, hostId, instanceId, tagged]);
   useEffect(() => {
     if (token === null) return;
     if (unpin) {

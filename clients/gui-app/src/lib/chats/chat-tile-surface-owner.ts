@@ -12,6 +12,7 @@ import {
   subscribeChatOpenExpectations,
 } from "@/lib/chats/chat-open-expectations";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
 /**
  * One chat tile occurrence: the instance at its address, under the owner tag it
@@ -93,6 +94,17 @@ function committedLiveOwner(
   return { connectionEpoch: state.connectionEpoch, ownerUserId };
 }
 
+/** A pool session proves its chat by its own accepted snapshot for that owner. */
+function poolReadProves(
+  handle: ChatSessionStoreHandle,
+  ownerUserId: string,
+): boolean {
+  return (
+    handle.poolOwnerUserId === ownerUserId &&
+    handle.store.getState().poolSnapshotSubscriptionId !== null
+  );
+}
+
 function readSurface(surface: ChatTileSurface): string | null {
   const { occurrence } = surface;
   if (
@@ -119,11 +131,14 @@ function readLiveSurface(
   const heldToken =
     readChatOpenExpectation({ epicId, chatId, hostId })?.token ?? null;
   const servingHostId = surface.handle.servingHostId;
+  // The pool holds no lease: its proof is this session's own accepted
+  // snapshot for the owner it was read for (below).
+  const fromPool = servingHostId === POOL_HOST_ID;
   const lease = useSelectionAuthorityStore
     .getState()
     .leases.find((item) => item.hostId === servingHostId);
   if (
-    lease?.status !== "ready" ||
+    (!fromPool && lease?.status !== "ready") ||
     surface.handle.epicId !== epicId ||
     surface.handle.chatId !== chatId ||
     surface.handle.userId !== occurrence.viewerUserId ||
@@ -140,7 +155,8 @@ function readLiveSurface(
   const committed = committedLiveOwner(surface.handle);
   return committed !== null &&
     committed.connectionEpoch === surface.connectionEpoch &&
-    committed.ownerUserId === surface.ownerUserId
+    committed.ownerUserId === surface.ownerUserId &&
+    (!fromPool || poolReadProves(surface.handle, committed.ownerUserId))
     ? surface.ownerUserId
     : null;
 }

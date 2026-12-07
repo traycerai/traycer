@@ -59,13 +59,15 @@ import {
 } from "@/lib/chats/chat-serving-witness";
 import {
   chatTileSessionStillServes,
-  useExistingChatSessionFatalClose,
+  useExistingChatSessionClosure,
+  type ChatSessionClosure,
   useExistingChatSessionHandle,
   useTileSessionAddress,
   useChatSessionHandle,
   usePoolChatLeaseTakenOver,
 } from "@/lib/registries/chat-session-registry";
 import {
+  useAdmittedChatOpenMember,
   useChatOpenExpectation,
   useConfirmedChatOpenMember,
   QualifiedPublishedCopyContext,
@@ -689,7 +691,7 @@ const noopClone = (): void => undefined;
  * collapsed signal would reopen the enumeration oracle noted above) - the
  * only source of truth is `chat.subscribe`'s own terminate, already
  * surfaced as `fatalClose` on the session store `chat-tile.tsx` creates via
- * `useChatSessionHandle`. `useExistingChatSessionFatalClose` peeks that
+ * `useChatSessionHandle`. `useExistingChatSessionClosure` peeks that
  * SAME session from here without acquiring a second one, so this is a
  * two-phase decision (render live first, substitute once the terminate
  * lands) rather than the reachability arm's upfront one - `chat-tile.tsx`
@@ -1358,9 +1360,13 @@ function openedChatOwnerUserId(activeTab: EpicCanvasTileRef): string | null {
 
 function useScopedPoolChatFallback(
   activeTab: EpicCanvasTileRef,
-  member: ChatOpenExpectationEntry | null,
+  admitted: ChatOpenExpectationEntry | null,
+  confirmed: ChatOpenExpectationEntry | null,
 ): Omit<ScopedPoolChatFallback, "ownerRefusesStore"> {
-  const openedOwnerUserId = openedChatOwnerUserId(activeTab);
+  // An untagged tile opened by reference routes by the owner its expectation
+  // names from placement on, as the tile body does.
+  const openedOwnerUserId =
+    openedChatOwnerUserId(activeTab) ?? admitted?.expected.ownerUserId ?? null;
   const ownerPoolState = useChatOwnerPoolState(
     openedOwnerUserId === null ? null : activeTab.hostId,
   );
@@ -1370,9 +1376,9 @@ function useScopedPoolChatFallback(
     ownerUserId:
       managedPoolRead || openedOwnerUserId?.startsWith("env_") === true
         ? openedOwnerUserId
-        : (member?.expected.ownerUserId ?? null),
+        : (admitted?.expected.ownerUserId ?? null),
     ownerState: ownerPoolState,
-    confirmedToken: member?.token ?? null,
+    confirmedToken: confirmed?.token ?? null,
   };
 }
 
@@ -1582,11 +1588,13 @@ function poolCopyFallbackEnabled(args: {
   readonly isRemoteDeleted: boolean;
   readonly retractedAsRevoked: boolean;
   readonly addressEntry: ChatOpenExpectationEntry | null;
+  /** This instance's own confirmation, never a sibling's. */
+  readonly instanceConfirmed: boolean;
 }): boolean {
   if (!args.isChat || args.isRemoteDeleted || args.retractedAsRevoked) {
     return false;
   }
-  return args.addressEntry === null || args.addressEntry.checked;
+  return args.addressEntry === null || args.instanceConfirmed;
 }
 
 type PublishedChatFallbackOptions = {
@@ -1628,6 +1636,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   readonly onPoolAdopted: (handshake: PoolChatStreamHandshake) => void;
   /** The chat session's fatal close, for a chat tab. */
   readonly fatalClose: FatalErrorDetails | null;
+  readonly poolIdentityMismatch: boolean;
   /** What this chat tab's open by address expects, while it is held. */
   readonly addressOpen: ChatOpenExpectationEntry | null;
 } {
@@ -1641,8 +1650,10 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   const tabServing = useChatTabServing(activeTab, epicId);
   const {
     addressEntry,
+    instanceConfirmed,
     expectedOwner,
     fatalClose,
+    poolIdentityMismatch,
     confirmedAbsent,
     cloudChatRecord,
     cloudChats,
@@ -1686,6 +1697,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
       isRemoteDeleted,
       retractedAsRevoked: args.retractedAsRevoked,
       addressEntry,
+      instanceConfirmed,
     }),
   });
   const decision = resolveChatFallbackDecision({
@@ -1710,6 +1722,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
     activeHostId,
     epicId,
     addressEntry,
+    instanceConfirmed,
     expectedOwner,
   });
   const poolCopySurface = poolCopySurfaceProps(poolCopy, scoped.ownerUserId);
@@ -1725,6 +1738,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
       ? { poolProbeHandshake: null, probePoolCopyOwner: false }
       : {}),
     fatalClose: isChat ? fatalClose : null,
+    poolIdentityMismatch: isChat && poolIdentityMismatch,
     addressOpen: addressOpen.entry,
   };
 }
@@ -1737,16 +1751,16 @@ function useFallbackIdentity(
   const isChat = activeTab.type === "chat";
   const isSameHost = activeHostId === activeTab.hostId;
   const addressEntry = useTabAddressOpen(activeTab, epicId);
-  const member = useConfirmedChatOpenMember(
-    { epicId, chatId: activeTab.id, hostId: activeTab.hostId },
-    isChat ? activeTab.instanceId : undefined,
-  );
-  // Saved qualification still decides the managed owner's route. A confirmed
-  // untagged member gains the identity check without changing that route.
-  const ownerScope = useScopedPoolChatFallback(activeTab, member);
+  const address = { epicId, chatId: activeTab.id, hostId: activeTab.hostId };
+  const instanceId = isChat ? activeTab.instanceId : undefined;
+  const admitted = useAdmittedChatOpenMember(address, instanceId);
+  const confirmed = useConfirmedChatOpenMember(address, instanceId);
+  // An admitted instance reads qualified by its drawn owner from placement
+  // on; only its own confirmation opens its copy arms.
+  const ownerScope = useScopedPoolChatFallback(activeTab, admitted, confirmed);
   const expectedOwner =
     addressEntry?.expected.ownerUserId ?? ownerScope.ownerUserId;
-  const fatalClose = useTabFatalClose(
+  const { fatalClose, poolIdentityMismatch } = useTabSessionClosure(
     epicId,
     activeTab,
     addressEntry,
@@ -1792,8 +1806,10 @@ function useFallbackIdentity(
   });
   return {
     addressEntry,
+    instanceConfirmed: confirmed !== null,
     expectedOwner,
     fatalClose,
+    poolIdentityMismatch,
     confirmedAbsent,
     cloudChatRecord,
     cloudChats,
@@ -1815,16 +1831,16 @@ function useFallbackIdentity(
  * tile's binding selected, and nothing before the binding selects one, so a
  * new, restored or duplicated tile never takes another session's close.
  */
-function useTabFatalClose(
+function useTabSessionClosure(
   epicId: string,
   activeTab: EpicCanvasTileRef,
   addressEntry: ChatOpenExpectationEntry | null,
   qualifiedOwner: string | null,
-): FatalErrorDetails | null {
+): ChatSessionClosure {
   const selected = useTileSessionAddress(activeTab.instanceId);
   const address =
     addressEntry === null && qualifiedOwner === null ? activeTab.id : selected;
-  return useExistingChatSessionFatalClose(
+  return useExistingChatSessionClosure(
     epicId,
     address ?? activeTab.id,
     address === null ? null : activeTab.hostId,
@@ -1955,12 +1971,16 @@ function substitutionOwner(
   decided: string | null,
   activeTab: EpicCanvasTileRef,
   addressEntry: ChatOpenExpectationEntry | null,
-  expectedOwner: string | null,
+  confirmation: {
+    readonly expectedOwner: string | null;
+    readonly instanceConfirmed: boolean;
+  },
 ): string | null {
+  const { expectedOwner, instanceConfirmed } = confirmation;
   if (addressEntry === null) {
     return expectedOwner === null || decided === expectedOwner ? decided : null;
   }
-  if (!addressEntry.checked) return null;
+  if (!instanceConfirmed) return null;
   const verified = addressEntry.expected.ownerUserId;
   const tag = openedChatOwnerUserId(activeTab);
   if (tag !== null && tag !== verified) return null;
@@ -1973,6 +1993,7 @@ function usePublishedFallbackTileRef(args: {
   readonly activeHostId: string | null;
   readonly epicId: string;
   readonly addressEntry: ChatOpenExpectationEntry | null;
+  readonly instanceConfirmed: boolean;
   readonly expectedOwner: string | null;
 }): PublishedChatTileRef | null {
   const { decision, activeTab, activeHostId, epicId, addressEntry } = args;
@@ -1981,7 +2002,10 @@ function usePublishedFallbackTileRef(args: {
     decision.ownerUserId,
     activeTab,
     addressEntry,
-    args.expectedOwner,
+    {
+      expectedOwner: args.expectedOwner,
+      instanceConfirmed: args.instanceConfirmed,
+    },
   );
   // The SERVING host is chosen once, when this fallback first opens, and then
   // held. `activeHostId` has to stay reactive for the decision above it (the
@@ -2123,6 +2147,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     poolHandingOff,
     onPoolAdopted,
     fatalClose,
+    poolIdentityMismatch,
     addressOpen,
   } = usePublishedChatFallbackRef({
     activeTab,
@@ -2158,6 +2183,8 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     expectation: addressOpen,
     fatalClose,
     retire: retireRefusedAddressOpen,
+    poolIdentityMismatch,
+    tagged: activeTab.type === "chat" && activeTab.ownerUserId !== undefined,
   });
   const isActive = role !== null && props.selected && props.globallyActive;
 

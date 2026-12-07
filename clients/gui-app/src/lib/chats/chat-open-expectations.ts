@@ -1,6 +1,7 @@
-import { createContext, useSyncExternalStore } from "react";
+import { createContext, useMemo, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatTitleOwner } from "@/lib/epic-selectors";
 import type {
   ChatPlacementAuthority,
   ChatPlacementReceipt,
@@ -16,6 +17,7 @@ import {
   type TilePlacement,
 } from "@/stores/epics/canvas/actions";
 import {
+  noteCreatedChatPlacementsWith,
   ruleCanvasWritesWith,
   useEpicCanvasStore,
   type CanvasTiles,
@@ -28,9 +30,15 @@ import {
  * An open that resolved an agent by its public id installs the expectation
  * here in the step that places its tile, and the chat session reads it when it builds
  * the stream, so the serving host can refuse a chat that is not the named one
- * (`chat.subscribe@1.49`). It never reaches a tile reference, a URL, a log or
- * anything persisted: `ownerUserId` is an account identifier. A tile restored
- * after a reload therefore has none and opens as it always did.
+ * (`chat.subscribe@1.49`). The entry itself never reaches a URL, a log or
+ * anything persisted: `ownerUserId` is an account identifier. A tile this
+ * entry's placement created whose own pool read matched is tagged with the
+ * owner, as an ordinary owner-tagged tile is; every other tile restored after
+ * a reload has no entry and opens as it always did.
+ *
+ * A computer's acceptance confirms the address (`checked`): it serves one
+ * session per address. A pool match confirms only the instance whose own read
+ * matched (`matchedUnder`).
  *
  * Keyed as the chat session is, by task, chat and the chat's own host. The
  * session scope reads an opaque {@link ChatOpenExpectationEntry.token} rather
@@ -56,11 +64,11 @@ export interface ChatOpenExpectationEntry {
   readonly askedText: string;
   readonly token: string;
   /**
-   * Whether a serving peer at `chat.subscribe@1.49` or later has accepted an
-   * open stating this expectation. Until then every open is pinned at 1.49;
-   * after it, a session rebuilt for a peer whose line is verified below 1.49
-   * (the server pool for a chat at rest) goes unpinned, without the
-   * expectation, and states it again on a 1.49 line.
+   * Whether a computer at `chat.subscribe@1.49` or later has accepted an open
+   * stating this expectation. Until then every open on a computer is pinned
+   * at 1.49; after it, a session rebuilt for a computer whose line is
+   * verified below 1.49 goes unpinned and states it again on a 1.49 line. An
+   * open on the pool is never pinned and never sets this.
    */
   readonly checked: boolean;
 }
@@ -83,10 +91,37 @@ const hiddenAdmissions = new Map<
   { readonly token: string; readonly tiles: ReadonlyMap<string, AddressTile> }
 >();
 
+/** Instances whose own pool read matched the held expectation. */
+const matchedUnder = new Map<string, Set<string>>();
+/** Instances this entry's own placement created, the only ones ever tagged. */
+const createdUnder = new Map<string, Set<string>>();
+/**
+ * Tiles an ownerless or role chip opened with no owner to qualify a pool read
+ * by. Renderer memory: a restored tile is an ordinary untagged tile.
+ */
+const ownerlessReferenceTiles = new Set<string>();
+
 function forgetEntry(key: string): void {
   entries.delete(key);
   instancesUnder.delete(key);
   hiddenAdmissions.delete(key);
+  matchedUnder.delete(key);
+  createdUnder.delete(key);
+}
+
+function confirmedFor(
+  key: string,
+  entry: ChatOpenExpectationEntry,
+  instanceId: string,
+): boolean {
+  return entry.checked || matchedUnder.get(key)?.has(instanceId) === true;
+}
+
+function holdsConfirmation(
+  key: string,
+  entry: ChatOpenExpectationEntry,
+): boolean {
+  return entry.checked || (matchedUnder.get(key)?.size ?? 0) > 0;
 }
 const listeners = new Set<() => void>();
 let nextToken = 0;
@@ -198,12 +233,13 @@ export function deferOccupiedChatOpenExpectation(
  * Holds `expected` at the address for an open about to be placed, called in
  * the same synchronous step that places it, and the only write that files one:
  * files it when none is held (a tile that closed since the open was decided
- * took its entry with it), keeps an equal one as it is (token, asked text,
- * checked state and the public id's spelling as first filed: a new token is a
- * new session, and opening the same agent again must not resubscribe a tile
- * already open; public ids are equal ignoring letter case), and refuses when
- * a different one is held or any tile at the address lacks matching
- * evidence of the displayed owner.
+ * took its entry with it), keeps one that agrees as it is (same owner, and the
+ * same public id where both state one: token, asked text, checked state and
+ * the public id as first filed stay, since a new token is a new session and
+ * opening the same agent again must not resubscribe a tile already open;
+ * public ids are equal ignoring letter case), and refuses when one that
+ * disagrees is held or any tile at the address lacks matching evidence of the
+ * displayed owner.
  */
 export function installChatOpenExpectation(
   address: ChatOpenAddress,
@@ -218,11 +254,9 @@ export function installChatOpenExpectation(
   }
   const held = entries.get(key);
   if (held !== undefined) {
-    const samePublicId =
-      held.expected.publicId === null || expected.publicId === null
-        ? held.expected.publicId === expected.publicId
-        : publicIdsEqual(held.expected.publicId, expected.publicId);
-    return held.expected.ownerUserId === expected.ownerUserId && samePublicId
+    // A null public id on either side states nothing about it: a chip drawn
+    // while only the pool served the chat carries none.
+    return openAgreesWithHeldExpectation(held.expected, expected)
       ? { kind: "joined", address, token: held.token }
       : CHAT_OPEN_EXPECTATION_REFUSED;
   }
@@ -466,7 +500,7 @@ function rejoinsFromPreservedHeader(
 ): boolean {
   const hidden = hiddenAdmissions.get(key);
   return (
-    entry.checked &&
+    confirmedFor(key, entry, tile.instanceId) &&
     hidden?.token === entry.token &&
     samePreservedOccurrence(hidden.tiles.get(tile.instanceId), tile)
   );
@@ -617,7 +651,7 @@ function closedHeadersForRuling(
   const needsClosedHeaders =
     previous.openTabOrder !== candidate.openTabOrder ||
     hiddenAdmissions.size > 0 ||
-    [...entries.values()].some((entry) => entry.checked);
+    [...entries].some(([key, entry]) => holdsConfirmation(key, entry));
   return needsClosedHeaders ? closedChatTiles(candidate) : new Map();
 }
 
@@ -625,7 +659,7 @@ function confirmedMembershipChanged(
   plan: ArrivalPlan,
   members: ReadonlySet<string>,
 ): boolean {
-  if (!plan.entry.checked) return false;
+  if (!holdsConfirmation(plan.key, plan.entry)) return false;
   const prior = instancesUnder.get(plan.key);
   return (
     prior === undefined ||
@@ -658,16 +692,20 @@ function forfeitOnForeignArrival(
       [...plan.present].filter((id) => !protectedIds.has(id)),
     );
     const forfeit = plan.ordinary.size > 0;
-    const eligible = plan.entry.checked
-      ? [
-          ...present,
-          ...admittedOnClosedHeaders(
-            closed.get(plan.key),
-            plan.entry.expected.ownerUserId,
-            plan.admitted,
-          ),
-        ]
-      : [...plan.admitted];
+    const isConfirmed = (id: string): boolean =>
+      confirmedFor(plan.key, plan.entry, id);
+    // A confirmed member keeps its place on an open or a preserved header; an
+    // unconfirmed one stays under the entry wherever it was admitted, so its
+    // retirement reaches every copy of it.
+    const eligible = [
+      ...[...present].filter(isConfirmed),
+      ...admittedOnClosedHeaders(
+        closed.get(plan.key),
+        plan.entry.expected.ownerUserId,
+        plan.admitted,
+      ).filter(isConfirmed),
+      ...[...plan.admitted].filter((id) => !isConfirmed(id)),
+    ];
     const members = new Set(eligible.filter((id) => !protectedIds.has(id)));
     if (!forfeit && (present.size > 0 || !plan.wasOccupied)) {
       rememberHiddenAdmissions(plan, closed.get(plan.key));
@@ -675,12 +713,18 @@ function forfeitOnForeignArrival(
       instancesUnder.set(plan.key, members);
       continue;
     }
+    // Read before the entry is forgotten: a confirmed member survives as an
+    // ordinary tile unless an ordinary arrival forfeited the entry.
+    const retiring = forfeit
+      ? members
+      : new Set([...members].filter((id) => !isConfirmed(id)));
     forgetEntry(plan.key);
     dropped = true;
     if (forfeit) forfeited.push(plan.entry.token);
-    if (plan.entry.checked && !forfeit) continue;
-    for (const id of members) retiredInstances.add(id);
-    if (members.size > 0) retire.push({ epicId: plan.epicId, members });
+    for (const id of retiring) retiredInstances.add(id);
+    if (retiring.size > 0) {
+      retire.push({ epicId: plan.epicId, members: retiring });
+    }
   }
   return dropped || membersChanged
     ? { retire, afterPublish: () => announceForfeits(forfeited) }
@@ -703,6 +747,7 @@ function watchCanvasOnce(): void {
   if (watchingCanvas) return;
   watchingCanvas = true;
   ruleCanvasWritesWith(forfeitOnForeignArrival, retiredInstances);
+  noteCreatedChatPlacementsWith(recordCreatedPlacement);
 }
 
 /**
@@ -731,6 +776,100 @@ export function markChatOpenExpectationChecked(
     ]),
   );
   notify();
+}
+
+/**
+ * Records that the pool read of `instanceId`, admitted under the expectation
+ * `token`, matched it: task, chat id and owner. Confirms that instance only,
+ * never the address: a sibling still waits for its own read, and a later open
+ * on a computer stays pinned.
+ */
+export function markChatOpenInstanceMatched(
+  address: ChatOpenAddress,
+  token: string,
+  instanceId: string,
+): void {
+  const key = keyOf(address);
+  const held = entries.get(key);
+  if (held === undefined || held.token !== token) return;
+  if (instancesUnder.get(key)?.has(instanceId) !== true) return;
+  const matched = matchedUnder.get(key) ?? new Set<string>();
+  if (matched.has(instanceId)) return;
+  matchedUnder.set(key, new Set([...matched, instanceId]));
+  notify();
+}
+
+/**
+ * Takes one instance that never matched out from under its expectation, for
+ * the pool answering another chat. The entry and every other member stay:
+ * unlike {@link sealRefusedChatOpenExpectation}, which ends the address's one
+ * computer check for all of them. `null` when the instance is not an
+ * unconfirmed member under `token`.
+ */
+export function retireUnmatchedChatOpenInstance(
+  address: ChatOpenAddress,
+  token: string,
+  instanceId: string,
+): ReadonlySet<string> | null {
+  const key = keyOf(address);
+  const held = entries.get(key);
+  const admitted = instancesUnder.get(key);
+  if (held?.token !== token || admitted?.has(instanceId) !== true) return null;
+  if (confirmedFor(key, held, instanceId)) return null;
+  const remaining = new Set([...admitted].filter((id) => id !== instanceId));
+  retiredInstances.add(instanceId);
+  if (remaining.size === 0) {
+    forgetEntry(key);
+    notify();
+  } else {
+    instancesUnder.set(key, remaining);
+  }
+  return new Set([instanceId]);
+}
+
+function recordCreatedPlacement(receipt: {
+  readonly address: ChatOpenAddress;
+  readonly token: string;
+  readonly instanceId: string;
+}): void {
+  const key = keyOf(receipt.address);
+  if (entries.get(key)?.token !== receipt.token) return;
+  const created = createdUnder.get(key) ?? new Set<string>();
+  createdUnder.set(key, new Set([...created, receipt.instanceId]));
+}
+
+/**
+ * The expectation `instanceId` is admitted under while it has not been
+ * confirmed, read when its stream client is built: only such a read states
+ * the public id.
+ */
+export function readUnconfirmedChatOpenMember(
+  address: ChatOpenAddress,
+  instanceId: string,
+): ChatOpenExpectationEntry | null {
+  const key = keyOf(address);
+  const entry = entries.get(key);
+  const state = useEpicCanvasStore.getState();
+  const tagged = state.openTabOrder.some((tabId) => {
+    const tile = state.canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
+    return tile?.type === "chat" && tile.ownerUserId !== undefined;
+  });
+  if (tagged) return null;
+  return entry !== undefined &&
+    instancesUnder.get(key)?.has(instanceId) === true &&
+    !confirmedFor(key, entry, instanceId)
+    ? entry
+    : null;
+}
+
+/** Marks a tile an ownerless or role chip placed with no owner on record. */
+export function markOwnerlessReferenceTile(instanceId: string): void {
+  ownerlessReferenceTiles.add(instanceId);
+}
+
+/** Whether a pool read for this tile has no owner to be qualified by. */
+export function isOwnerlessReferenceTile(instanceId: string): boolean {
+  return ownerlessReferenceTiles.has(instanceId);
 }
 
 /**
@@ -800,7 +939,10 @@ export function useChatOpenExpectation(
   );
 }
 
-/** Confirmation belongs to the instances admitted under the held address. */
+/**
+ * Confirmation belongs to an instance admitted under the held address: by a
+ * computer's acceptance of the address, or by that instance's own pool match.
+ */
 export function useConfirmedChatOpenMember(
   address: ChatOpenAddress,
   instanceId: string | undefined,
@@ -808,12 +950,72 @@ export function useConfirmedChatOpenMember(
   const key = keyOf(address);
   return useSyncExternalStore(subscribeChatOpenExpectations, () => {
     const entry = entries.get(key);
-    return entry?.checked === true &&
+    return entry !== undefined &&
+      instanceId !== undefined &&
+      instancesUnder.get(key)?.has(instanceId) === true &&
+      confirmedFor(key, entry, instanceId)
+      ? entry
+      : null;
+  });
+}
+
+/**
+ * The expectation an instance was admitted under, confirmed or not: the owner
+ * its reads are qualified by from placement on.
+ */
+export function useAdmittedChatOpenMember(
+  address: ChatOpenAddress,
+  instanceId: string | undefined,
+): ChatOpenExpectationEntry | null {
+  const key = keyOf(address);
+  return useSyncExternalStore(subscribeChatOpenExpectations, () => {
+    const entry = entries.get(key);
+    return entry !== undefined &&
       instanceId !== undefined &&
       instancesUnder.get(key)?.has(instanceId) === true
       ? entry
       : null;
   });
+}
+
+/** Whether this entry's own placement created the instance. */
+export function useChatOpenInstanceCreatedHere(
+  address: ChatOpenAddress,
+  instanceId: string,
+): boolean {
+  const key = keyOf(address);
+  return useSyncExternalStore(
+    subscribeChatOpenExpectations,
+    () => createdUnder.get(key)?.has(instanceId) === true,
+  );
+}
+
+/**
+ * Whose chat a chat tab's titles must belong to: the saved tag, else the
+ * owner its expectation names; withheld while this instance, admitted under
+ * that expectation, has not been confirmed. `address` is null for a tab that
+ * is not a chat.
+ */
+export function useChatTitleOwner(
+  address: ChatOpenAddress | null,
+  instanceId: string,
+  tagOwner: string | undefined,
+): ChatTitleOwner {
+  const key = address === null ? null : keyOf(address);
+  const heldOwner = useSyncExternalStore(subscribeChatOpenExpectations, () =>
+    key === null ? null : (entries.get(key)?.expected.ownerUserId ?? null),
+  );
+  const withheld = useSyncExternalStore(subscribeChatOpenExpectations, () => {
+    if (key === null) return false;
+    const entry = entries.get(key);
+    return (
+      entry !== undefined &&
+      instancesUnder.get(key)?.has(instanceId) === true &&
+      !confirmedFor(key, entry, instanceId)
+    );
+  });
+  const ownerUserId = key === null ? null : (tagOwner ?? heldOwner);
+  return useMemo(() => ({ ownerUserId, withheld }), [ownerUserId, withheld]);
 }
 
 /** {@link useChatOpenExpectation} for an address that may be absent. */
@@ -831,6 +1033,9 @@ export function __resetChatOpenExpectationsForTests(): void {
   instancesUnder.clear();
   hiddenAdmissions.clear();
   retiredInstances.clear();
+  matchedUnder.clear();
+  createdUnder.clear();
+  ownerlessReferenceTiles.clear();
   nextToken = 0;
   notify();
 }

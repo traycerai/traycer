@@ -254,6 +254,7 @@ describe("decideAgentChipClick", () => {
     readonly servingChatSubscribeVersion: SchemaVersion | null;
   }): AgentOpenVerdict {
     return decideAgentChipClick({
+      servingPeerIsPool: false,
       shown: input.shown,
       source: input.source,
       legacyWinner: input.legacyWinner,
@@ -434,6 +435,7 @@ describe("decideAgentChipClick", () => {
     it("opens nothing for the old lookup's winner once the task no longer lists that one row under the chat", () => {
       expect(
         decideAgentChipClick({
+          servingPeerIsPool: false,
           shown: agent({}),
           source: "list",
           legacyWinner: true,
@@ -567,6 +569,7 @@ describe("decideAgentOpen when the open's tab holds a tile of another owner at t
   it("is not checked on a chip click whose re-check names the agent, with the tab holding another owner's tile", () => {
     expect(
       decideAgentChipClick({
+        servingPeerIsPool: false,
         ...LIST,
         shown: agent({}),
         legacyWinner: false,

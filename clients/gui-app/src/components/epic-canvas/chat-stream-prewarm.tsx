@@ -4,7 +4,10 @@ import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { selectChatPrewarmRefs } from "@/components/epic-canvas/chat-prewarm-selection";
 import { subscribeChatTileSessionAcquired } from "@/components/epic-canvas/chat-prewarm-handoff";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useConfirmedChatOpenMember } from "@/lib/chats/chat-open-expectations";
+import {
+  isOwnerlessReferenceTile,
+  useAdmittedChatOpenMember,
+} from "@/lib/chats/chat-open-expectations";
 import { useEpicParked } from "@/lib/epics/epic-parking";
 import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { useEpicCanvas, useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -144,13 +147,17 @@ function ChatStreamPrewarmLease(props: {
     const timer = setTimeout(() => setHandedOff(true), 30_000);
     return () => clearTimeout(timer);
   }, [props.snapshotLoaded, handedOff, startedBeforeSnapshot]);
-  const member = useConfirmedChatOpenMember(props, props.instanceId);
-  // The real tile selects the owner-qualified pool binding. The speculative
-  // shared lease has no owner and must not hydrate or fill its resume cache.
+  const member = useAdmittedChatOpenMember(props, props.instanceId);
+  // The real tile selects the owner-qualified pool binding from placement on,
+  // confirmed or not. The speculative shared lease has no owner and must not
+  // open first, hydrate or fill its resume cache.
   useChatSessionHandle(
     props.chatId,
     props.hostId,
-    startedBeforeSnapshot && !handedOff && member === null,
+    startedBeforeSnapshot &&
+      !handedOff &&
+      member === null &&
+      !isOwnerlessReferenceTile(props.instanceId),
   );
   return null;
 }

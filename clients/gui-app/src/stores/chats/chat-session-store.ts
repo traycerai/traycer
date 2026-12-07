@@ -2622,6 +2622,8 @@ export interface ChatSessionStoreOptions {
   readonly poolRead?: {
     readonly expectedOwnerUserId: string | null;
     readonly requiredHandshake?: PoolChatStreamHandshake;
+    /** Called once, on the first snapshot that matched the expected owner. */
+    readonly onIdentityMatched?: () => void;
   };
   readonly servingHostId?: string;
 }
@@ -9125,6 +9127,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       chatId: options.chatId,
     };
 
+    let identityMatchReported = false;
+
     function mayUsePoolChatIdentity(): boolean {
       return (
         expectedPoolOwner === null || get().poolSnapshotSubscriptionId !== null
@@ -9139,16 +9143,21 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly chat: { readonly id: string; readonly userId: string };
       readonly access: { readonly ownerUserId: string };
     }): boolean {
+      if (expectedPoolOwner === null) return true;
       // The access owner comes from the cloud row and the payload identity
       // from its indexed head. The head's host is only capture provenance:
       // an authority transfer can leave the same head on a different host.
       if (
-        expectedPoolOwner === null ||
-        (snapshot.access.ownerUserId === expectedPoolOwner &&
-          snapshot.chat.userId === expectedPoolOwner &&
-          snapshot.chat.id === options.chatId)
-      )
+        snapshot.access.ownerUserId === expectedPoolOwner &&
+        snapshot.chat.userId === expectedPoolOwner &&
+        snapshot.chat.id === options.chatId
+      ) {
+        if (!identityMatchReported && !disposed) {
+          identityMatchReported = true;
+          options.poolRead?.onIdentityMatched?.();
+        }
         return true;
+      }
       set({
         connectionStatus: "closed",
         snapshotLoaded: false,
@@ -11373,19 +11382,39 @@ export function createChatSessionStoreWithNotificationDependencies(
        * that one decision at the boundary instead of growing a second,
        * construction-time copy of this logic.
        */
+      // The pool refusing the stated owner is the identity outcome, not a
+      // refusal of an address's computer check: the tile shows the identity
+      // notice, or a fresh tile closes alone, and nothing is notified.
+      const poolExpectationClose = (
+        reason: StreamCloseReason | null,
+      ): boolean =>
+        poolSessionId !== null &&
+        reason?.kind === "fatalError" &&
+        ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code);
       // A sandbox a member destroyed ends its session as a revocation; the
       // chat says who destroyed it, and nothing needs attention. A refused
       // open by address closes its own tile with its own notice.
       const fatalCloseHasOwnSurface = (reason: StreamCloseReason): boolean =>
         poolIndexCloseCode(reason) !== null ||
         endedSandboxHost(options.hostId) !== null ||
+        poolExpectationClose(reason) ||
         (options.openedByAddress === true &&
           reason.kind === "fatalError" &&
           ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code));
+      const recordPoolExpectationClose = (event: ChatStreamStatus): void => {
+        if (
+          storeReady &&
+          event.status === "closed" &&
+          poolExpectationClose(event.reason)
+        ) {
+          set({ poolChatIdentityMismatch: true });
+        }
+      };
       const applyConnectionStatus = (event: ChatStreamStatus): void => {
         if (!streamGuard.isCurrent(streamGeneration)) return;
         const { status, reason, poolHandshake } = event;
         trackAttemptOpen(attempt, status);
+        recordPoolExpectationClose(event);
         const poolCopyRefusal =
           poolSessionId !== null &&
           status === "closed" &&

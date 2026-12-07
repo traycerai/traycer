@@ -35,6 +35,7 @@ import {
 import {
   __resetChatOpenExpectationsForTests,
   markChatOpenExpectationChecked,
+  markChatOpenInstanceMatched,
   readChatOpenExpectation,
   installChatOpenExpectation,
   chatPlacementAuthority,
@@ -212,7 +213,7 @@ interface TestState {
   /** Value the `useAddressableHostId` mock returns; null matches the
    * provider-less default the older fixtures render under. */
   sessionHostId: string | null;
-  /** Per-chat `fatalClose.code` the `useExistingChatSessionFatalClose` mock
+  /** Per-chat `fatalClose.code` the `useExistingChatSessionClosure` mock
    * answers; unlisted chat ids answer `null` (no fatal close observed). */
   readonly fatalCloseCodeByChatId: Map<string, string>;
   /** Per-chat full `fatalClose` the same mock answers while the open
@@ -387,7 +388,10 @@ vi.mock("@/lib/epic-selectors", () => ({
     chatId === null
       ? null
       : (testState.chatRetractionByChatId.get(chatId) ?? null),
-  useEpicTabDisplayTitle: (node: { readonly name: string }) => node.name,
+  useEpicTabDisplayTitle: (node: { readonly name: string }) => ({
+    display: node.name,
+    saveable: node.name,
+  }),
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => true,
@@ -433,33 +437,29 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
       const recorded = actual.useTileSessionAddress(instanceId);
       return testState.tileSessionAddresses.get(instanceId) ?? recorded;
     },
-    useExistingChatSessionFatalClose: (
-      ...args: Parameters<typeof actual.useExistingChatSessionFatalClose>
+    useExistingChatSessionClosure: (
+      ...args: Parameters<typeof actual.useExistingChatSessionClosure>
     ) => {
       if (testState.useActualChatSessionRegistry) {
-        return actual.useExistingChatSessionFatalClose(...args);
+        return actual.useExistingChatSessionClosure(...args);
       }
       const [epicId, chat, hostId] = args;
-      if (hostId === null) return null;
       const chatId = typeof chat === "string" ? chat : chat.chatId;
       const full = testState.fatalCloseByChatId.get(chatId);
-      if (full !== undefined) {
-        const held = readChatOpenExpectation({
-          epicId,
-          chatId,
-          hostId,
-        });
-        return held?.token === full.token ? full.details : null;
-      }
       const code = testState.fatalCloseCodeByChatId.get(chatId);
-      return code === undefined
-        ? null
-        : {
-            code,
-            reason: code,
-            incompatibleMethods: null,
-            upgradeGuidance: null,
-          };
+      let fatalClose: FatalErrorDetails | null = null;
+      if (hostId !== null && full !== undefined) {
+        const held = readChatOpenExpectation({ epicId, chatId, hostId });
+        if (held?.token === full.token) fatalClose = full.details;
+      } else if (hostId !== null && code !== undefined) {
+        fatalClose = {
+          code,
+          reason: code,
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        };
+      }
+      return { fatalClose, poolIdentityMismatch: false };
     },
   };
 });
@@ -2204,7 +2204,7 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     // Host is NOT in unreachableHostIds - reachable, but this chat's own
     // session already terminated CHAT_NOT_VISIBLE (chat-tile.tsx would
     // have attempted the open first; this test starts from that landed
-    // state, the same way `useExistingChatSessionFatalClose` observes it).
+    // state, the same way `useExistingChatSessionClosure` observes it).
     testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
     testState.sessionHostId = "host-B";
     seedCanvas([CHAT], CHAT.instanceId);
@@ -2614,6 +2614,30 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
     afterEach(() => {
       testState.artifactRows.clear();
       testState.unreachableHostIds.clear();
+    });
+
+    it("withholds a pending sibling's copy after the other instance matches", async () => {
+      seedCanvas([CHAT], CHAT.instanceId);
+      holdAddress(false);
+      const sibling = placeSecondTileOfSeededAddress({
+        ...CHAT,
+        instanceId: "pending-copy-sibling",
+      });
+      const entry = readChatOpenExpectation(ADDRESS);
+      if (entry === null) throw new Error("no expectation is held");
+      markChatOpenInstanceMatched(ADDRESS, entry.token, CHAT.instanceId);
+      servedByAnotherHost();
+      testState.fatalCloseCodeByChatId.clear();
+      testState.unreachableHostIds.add(CHAT.hostId);
+      const tabs = [CHAT, sibling];
+      const { container, rerender } = render(
+        groupView(tabs, sibling.instanceId, true),
+      );
+
+      await settledOn(container, false, OWNER_B_COPY);
+
+      rerender(groupView(tabs, CHAT.instanceId, true));
+      await settledOn(container, true, OWNER_B_COPY);
     });
 
     it.each(CONFIRMATIONS)(

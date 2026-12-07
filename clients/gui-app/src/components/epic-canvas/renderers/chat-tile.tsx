@@ -173,8 +173,9 @@ import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   useChatById,
   useEpicChatPendingMove,
-  useEpicLiveArtifactTitle,
   useOpenEpicId,
+  useOwnerCheckedLiveChatTitle,
+  type ChatTitleOwner,
 } from "@/lib/epic-selectors";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import {
@@ -336,7 +337,14 @@ import {
   useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { cloudRowKeepsChatTileLive } from "@/lib/chats/unified-chat-list";
-import { useChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import {
+  readChatOpenExpectation,
+  useAdmittedChatOpenMember,
+  useChatOpenExpectation,
+  useChatOpenInstanceCreatedHere,
+  useChatTitleOwner,
+  useConfirmedChatOpenMember,
+} from "@/lib/chats/chat-open-expectations";
 import { flattenCollaborators } from "@/hooks/epics/use-epic-collaborators-query";
 import {
   canReadCachedCollaborators,
@@ -403,7 +411,10 @@ import {
 } from "@/stores/tabs/use-system-tab-modal";
 import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
 import { autoModeRuleDraftWorkspace } from "@/lib/auto-mode/auto-mode-rule-copy";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  tagMatchedChatTile,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
 import {
   makeSnapshotCumulativeBundleDiffTile,
   makeSnapshotCumulativeDiffTile,
@@ -519,6 +530,7 @@ interface ChatTileProps {
 }
 
 interface ChatTileSessionViewProps {
+  readonly titleOwner?: ChatTitleOwner;
   readonly cloudChat?: CloudChatSummary;
   readonly ownerHostId?: string;
   readonly restingSandbox?: RestingChatSandbox;
@@ -631,24 +643,85 @@ function beginChatTileWait(hostId: string): {
   };
 }
 
-function useChatTileOwnerScope(node: EpicNodeRef, hostId: string) {
+function useChatTileOwnerScope(node: EpicNodeRef, servingKey: ChatServingKey) {
+  const { hostId } = servingKey;
   const ownerUserId = node.type === "chat" ? node.ownerUserId : undefined;
+  // A tile opened by reference is untagged until its own pool read matches;
+  // it routes by the owner its expectation names from placement on.
+  const admitted = useAdmittedChatOpenMember(servingKey, node.instanceId);
+  const routingOwnerUserId = ownerUserId ?? admitted?.expected.ownerUserId;
   const ownerEntry = useHostDirectoryEntry(hostId);
   const ownerIsTeamSandbox =
     ownerEntry !== null && isTeamSandboxHostDirectoryEntry(ownerEntry);
   const ownerPoolState = useChatOwnerPoolState(
-    ownerUserId === undefined ? null : hostId,
+    routingOwnerUserId === undefined ? null : hostId,
   );
+  // The registry supplies an admitted instance's owner. This arm supplies
+  // only a saved tag, under the same legacy eligibility as an ordinary tile.
   const sessionOwnerUserId =
     ownerPoolState === "legacy" && !ownerUserId?.startsWith("env_")
       ? undefined
       : ownerUserId;
+  useTagMatchedChatTile({
+    servingKey,
+    instanceId: node.instanceId,
+    tagged: ownerUserId !== undefined,
+    eligible:
+      ownerPoolState !== "legacy" ||
+      (routingOwnerUserId?.startsWith("env_") === true && ownerIsTeamSandbox),
+  });
   return {
     ownerUserId,
+    routingOwnerUserId,
     ownerIsTeamSandbox,
     ownerPoolState,
     sessionOwnerUserId,
   };
+}
+
+/**
+ * Tags a tile this instance's own placement created once its own pool read
+ * matched, by the ordinary constructor's eligibility, so it keeps its owner as
+ * an ordinary owner-tagged tile after the expectation is gone. A tile that was
+ * already open when the expectation was filed is never retagged.
+ */
+function useTagMatchedChatTile(input: {
+  readonly servingKey: ChatServingKey;
+  readonly instanceId: string;
+  readonly tagged: boolean;
+  readonly eligible: boolean;
+}): void {
+  const { servingKey, instanceId, tagged, eligible } = input;
+  const confirmed = useConfirmedChatOpenMember(servingKey, instanceId);
+  const createdHere = useChatOpenInstanceCreatedHere(servingKey, instanceId);
+  // A computer's acceptance confirms the address and tags nothing.
+  const matchedOnPool = confirmed !== null && !confirmed.checked;
+  const token = confirmed?.token ?? null;
+  const ownerUserId = confirmed?.expected.ownerUserId ?? null;
+  const { epicId, chatId, hostId } = servingKey;
+  useEffect(() => {
+    if (!matchedOnPool || !createdHere || tagged || !eligible) return;
+    if (token === null || ownerUserId === null) return;
+    const address = { epicId, chatId, hostId };
+    tagMatchedChatTile({
+      address,
+      token,
+      instanceId,
+      ownerUserId,
+      isCurrent: () => readChatOpenExpectation(address)?.token === token,
+    });
+  }, [
+    matchedOnPool,
+    createdHere,
+    tagged,
+    eligible,
+    token,
+    ownerUserId,
+    epicId,
+    chatId,
+    hostId,
+    instanceId,
+  ]);
 }
 
 function useChatTileTranscript(
@@ -660,10 +733,11 @@ function useChatTileTranscript(
   const { hostId, chatId } = servingKey;
   const {
     ownerUserId,
+    routingOwnerUserId,
     ownerIsTeamSandbox,
     ownerPoolState,
     sessionOwnerUserId,
-  } = useChatTileOwnerScope(node, hostId);
+  } = useChatTileOwnerScope(node, servingKey);
   const enabled = !parked && (canOpen || ownerPoolState !== "legacy");
   const binding = useChatTileSessionBinding(chatId, hostId, {
     enabled,
@@ -694,7 +768,7 @@ function useChatTileTranscript(
   const eviction = useChatEvictionServing({
     ...servingKey,
     offlineOwner:
-      ownerUserId !== undefined &&
+      routingOwnerUserId !== undefined &&
       !ownerIsTeamSandbox &&
       servingHostId === POOL_HOST_ID,
     activeServingHostId: servingHostId,
@@ -789,6 +863,13 @@ function useRecordlessOpenEvidence(args: {
 function LiveChatTile(props: ChatTileProps) {
   const { node, viewTabId, isActive } = props;
   const epicId = useOpenEpicId();
+  const titleOwner = useChatTitleOwner(
+    node.type === "chat"
+      ? { epicId, chatId: node.id, hostId: node.hostId }
+      : null,
+    node.instanceId,
+    node.type === "chat" ? node.ownerUserId : undefined,
+  );
   // Gate the host `chat.subscribe` on this tile having some EVIDENCE that the
   // chat exists (mirrors the terminal tile's `enabled: agent !== null`). The
   // gate exists for exactly one race - a chat created here, subscribed to
@@ -1087,6 +1168,7 @@ function LiveChatTile(props: ChatTileProps) {
               <PaneActivationFocusIntentContext value={loadFocusHold.intent}>
                 <ChatLoadAutofocusContext value={loadFocusHold.loadAutofocus}>
                   <ChatTileSessionView
+                    titleOwner={titleOwner}
                     handle={handle}
                     node={node}
                     viewTabId={viewTabId}
@@ -2650,7 +2732,15 @@ function useChatTileSessionViewModel(
   const { handle, node, viewTabId, tileId, isActive, currentEpicId } = props;
   const isCopy = !props.isLiveSession;
   const viewModelHostId = useTabHostId();
-  const projectedChatTitle = useEpicLiveArtifactTitle(node.id);
+  const titleOwner = props.titleOwner ?? {
+    ownerUserId: props.cloudChat?.identity.ownerUserId ?? null,
+    withheld: false,
+  };
+  const ownerCheckedTitle = useOwnerCheckedLiveChatTitle(node.id, titleOwner);
+  // Before this tile's own read matched, only its saved name: the drawn row's.
+  const projectedChatTitle = titleOwner.withheld
+    ? node.name
+    : ownerCheckedTitle;
   // Surface visibility for the stream-flush coordinator's tiered flush rate:
   // on screen = the pane is shown AND this tab is the pane's front tab. Pane
   // focus (`isActive`'s `globallyActive` half) is deliberately excluded - an

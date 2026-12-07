@@ -979,6 +979,10 @@ let canvasWriteRule: {
 } | null = null;
 /** The ruling a hydration merged in, run once the hydration is published. */
 let hydrationRulingOwed: (() => void) | null = null;
+/** Told of every chat tile a by-reference placement created under its token. */
+let createdChatPlacementListener:
+  | ((receipt: Omit<ChatPlacementReceipt, "filing" | "isCurrent">) => void)
+  | null = null;
 const serializedCanvasByReference = new WeakMap<
   EpicCanvasState,
   DesktopJsonValue
@@ -1896,6 +1900,9 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         }
         if (receipt === null || receipt === undefined) return { placement };
         const { address, token, instanceId, isCurrent } = receipt;
+        if (placement.kind === "created") {
+          createdChatPlacementListener?.({ address, token, instanceId });
+        }
         return {
           placement,
           receipt: { address, token, instanceId, isCurrent },
@@ -4062,6 +4069,97 @@ type CanvasWriteRule = (
   candidate: CanvasTiles,
   receipt: ChatPlacementReceipt | undefined,
 ) => CanvasWriteRuling | "refused" | null;
+
+/** One listener: the chat open expectations', which records what it created. */
+export function noteCreatedChatPlacementsWith(
+  listener: (
+    receipt: Omit<ChatPlacementReceipt, "filing" | "isCurrent">,
+  ) => void,
+): void {
+  createdChatPlacementListener = listener;
+}
+
+/** Updates the saved fallback for the chat whose title the strip resolved. */
+export function persistChatTileTitle(
+  tabId: string,
+  observed: EpicCanvasTileRef,
+  name: string,
+): void {
+  if (observed.type !== "chat") return;
+  setGuardedCanvasState(
+    (state) =>
+      updateTabCanvas(state, tabId, (canvas) => {
+        const current = canvas.tilesByInstanceId[observed.instanceId];
+        if (
+          current?.type !== "chat" ||
+          current.id !== observed.id ||
+          current.hostId !== observed.hostId ||
+          current.ownerUserId !== observed.ownerUserId ||
+          current.name === name
+        )
+          return canvas;
+        return {
+          ...canvas,
+          tilesByInstanceId: {
+            ...canvas.tilesByInstanceId,
+            [current.instanceId]: { ...current, name },
+          },
+        };
+      }),
+    undefined,
+    undefined,
+  );
+}
+
+/**
+ * Tags the untagged chat tile `instanceId`, created under the expectation
+ * `token`, with the owner its own pool read matched, in one guarded write the
+ * expectation admits by receipt. From then on it is an ordinary owner-tagged
+ * tile. `false` when the tile is gone, already tagged, or the token moved.
+ */
+export function tagMatchedChatTile(input: {
+  readonly address: ChatPlacementReceipt["address"];
+  readonly token: string;
+  readonly instanceId: string;
+  readonly ownerUserId: string;
+  readonly isCurrent: () => boolean;
+}): boolean {
+  const { address, token, instanceId, ownerUserId, isCurrent } = input;
+  const state = useEpicCanvasStore.getState();
+  const tabId = Object.keys(state.canvasByTabId).find(
+    (id) =>
+      state.canvasByTabId[id]?.tilesByInstanceId[instanceId] !== undefined,
+  );
+  if (tabId === undefined) return false;
+  const tile = state.canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
+  if (
+    tile?.type !== "chat" ||
+    tile.ownerUserId !== undefined ||
+    tile.id !== address.chatId ||
+    tile.hostId !== address.hostId ||
+    state.tabsById[tabId]?.epicId !== address.epicId
+  ) {
+    return false;
+  }
+  return setGuardedCanvasState(
+    (current) =>
+      updateTabCanvas(current, tabId, (canvas) => {
+        const held = canvas.tilesByInstanceId[instanceId];
+        if (held?.type !== "chat" || held.ownerUserId !== undefined) {
+          return canvas;
+        }
+        return {
+          ...canvas,
+          tilesByInstanceId: {
+            ...canvas.tilesByInstanceId,
+            [instanceId]: { ...held, ownerUserId },
+          },
+        };
+      }),
+    undefined,
+    () => (isCurrent() ? { address, token, instanceId, isCurrent } : null),
+  );
+}
 
 /**
  * Puts every accepted canvas write, from any ingress (an action, a desktop

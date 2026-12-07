@@ -1,3 +1,8 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  readChatOwnerPoolState,
+  useChatOwnerPoolState,
+} from "@/lib/chats/chat-owner-pool-state";
 import { useChatTileSurfaceRevision } from "@/lib/chats/chat-tile-surface-owner";
 import {
   hasUnprovenChatOccupant,
@@ -371,6 +376,7 @@ interface FocusVerdictFacts {
   readonly heldExpectation: ChatOpenExpectationEntry | null;
   readonly servingSettled: boolean;
   readonly servingUnserved: boolean;
+  readonly servingPeerIsPool: boolean;
   readonly servingVersion: SchemaVersion | null;
 }
 
@@ -430,6 +436,7 @@ function decideFocusVerdict(input: {
     heldExpectation: facts.heldExpectation,
     servingSettled: facts.servingSettled,
     servingUnserved: facts.servingUnserved,
+    servingPeerIsPool: facts.servingPeerIsPool,
     servingVersion: facts.servingVersion,
   });
 }
@@ -446,6 +453,7 @@ function useAnsweredServingLine(input: {
 }): {
   readonly servingSettled: boolean;
   readonly servingUnserved: boolean;
+  readonly servingPeerIsPool: boolean;
   /** The serving decision as it stands now; null while it waits. */
   readonly readServingNow: () => ChatServingForOpen | null;
   readonly servingHostId: string;
@@ -454,7 +462,13 @@ function useAnsweredServingLine(input: {
   const { answered, sessionHostId } = input;
   const servingKey = answered ?? { hostId: "", epicId: "", chatId: "" };
   const servingSettled = useChatServingSettled(servingKey);
-  const servingHostId = useChatServingHostId(servingKey);
+  const witnessHostId = useChatServingHostId(servingKey);
+  const ownerPoolState = useChatOwnerPoolState(answered?.hostId ?? null);
+  const servingPeerIsPool =
+    (servingSettled && witnessHostId === POOL_HOST_ID) ||
+    ownerPoolState === "offline" ||
+    ownerPoolState === "connecting";
+  const servingHostId = servingPeerIsPool ? POOL_HOST_ID : witnessHostId;
   const servingVersion = useNegotiatedStreamMethodVersion(
     answered === null ? null : servingHostId,
     "chat.subscribe",
@@ -471,28 +485,30 @@ function useAnsweredServingLine(input: {
   );
   // Read by the chip's own reader: a stream the pool ended before any state
   // is the one outcome after which the peer is never decided.
-  const readServingNow = useCallback(
-    (): ChatServingForOpen | null =>
-      answered === null
-        ? null
-        : readChatServingNow({
-            chat: answered,
-            witness: servingWitness,
-            readFacts: () => ({
-              chatHost: directory?.findById(answered.hostId) ?? null,
-              listedStore: handle.store,
-              listHostId: getEpicSessionHandleHostId(handle) ?? sessionHostId,
-            }),
-          }),
-    [answered, servingWitness, directory, handle, sessionHostId],
-  );
+  const readServingNow = useCallback((): ChatServingForOpen | null => {
+    if (answered === null) return null;
+    const ownerState = readChatOwnerPoolState(answered.hostId, directory);
+    if (ownerState === "offline" || ownerState === "connecting") {
+      return { kind: "served", hostId: POOL_HOST_ID };
+    }
+    return readChatServingNow({
+      chat: answered,
+      witness: servingWitness,
+      readFacts: () => ({
+        chatHost: directory?.findById(answered.hostId) ?? null,
+        listedStore: handle.store,
+        listHostId: getEpicSessionHandleHostId(handle) ?? sessionHostId,
+      }),
+    });
+  }, [answered, servingWitness, directory, handle, sessionHostId]);
   const servingUnserved = useSyncExternalStore(
     subscribeWitness,
     () => readServingNow()?.kind === "unserved",
   );
   return {
-    servingSettled,
+    servingSettled: servingSettled || servingPeerIsPool,
     servingUnserved,
+    servingPeerIsPool,
     readServingNow,
     servingHostId,
     servingVersion,
@@ -541,6 +557,7 @@ interface FocusOpenInput {
   readonly heldExpectation: ChatOpenExpectationEntry | null;
   readonly servingSettled: boolean;
   readonly servingUnserved: boolean;
+  readonly servingPeerIsPool: boolean;
   readonly servingVersion: SchemaVersion | null;
 }
 
@@ -577,7 +594,10 @@ function decideFocusOpen(input: FocusOpenInput): Verdict {
       servingChatSubscribeVersion,
     });
   const unlined = decideAt(null);
-  const needsLine = unlined.kind === "open-here" && unlined.expected !== null;
+  const needsLine =
+    !input.servingPeerIsPool &&
+    unlined.kind === "open-here" &&
+    unlined.expected !== null;
   if (needsLine && !input.servingSettled) {
     return input.servingUnserved
       ? { kind: "refused", notice: AGENT_NOT_CHECKED_NOTICE }
@@ -712,6 +732,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   const {
     servingSettled,
     servingUnserved,
+    servingPeerIsPool,
     readServingNow,
     servingHostId,
     servingVersion,
@@ -737,6 +758,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
           heldExpectation,
           servingSettled,
           servingUnserved,
+          servingPeerIsPool,
           servingVersion,
         },
       }),
@@ -752,6 +774,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       heldExpectation,
       servingSettled,
       servingUnserved,
+      servingPeerIsPool,
       servingVersion,
     ],
   );
@@ -795,6 +818,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
             : readChatOpenExpectation(answeredServingKey),
         servingSettled: peer !== null,
         servingUnserved: serving?.kind === "unserved",
+        servingPeerIsPool: peer === POOL_HOST_ID,
         servingVersion:
           peer === null
             ? null

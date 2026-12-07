@@ -13,6 +13,7 @@ import {
 import {
   __resetChatOpenExpectationsForTests,
   markChatOpenExpectationChecked,
+  markChatOpenInstanceMatched,
   sealRefusedChatOpenExpectation,
   readChatOpenExpectation,
   installChatOpenExpectation,
@@ -43,6 +44,7 @@ import {
 } from "@/lib/tab-recovery/history";
 import { reopenClosedTab } from "@/lib/tab-recovery/reopen";
 import {
+  tagMatchedChatTile,
   useEpicCanvasStore,
   type EpicCanvasStore,
 } from "@/stores/epics/canvas/store";
@@ -378,6 +380,8 @@ function mountObservedBy(
   const view = renderHook(
     (props: { readonly fatalClose: FatalErrorDetails | null }) =>
       useCloseRefusedAddressOpen({
+        poolIdentityMismatch: false,
+        tagged: false,
         address: ADDRESS,
         instanceId,
         expectation: held ? readChatOpenExpectation(ADDRESS) : null,
@@ -392,6 +396,144 @@ function mountObservedBy(
     },
   };
 }
+
+describe("a pool identity refusal", () => {
+  const expected = { ownerUserId: "owner-1", publicId: "agt-public-1" };
+
+  it("clears the filing after its last fresh pool tile refuses", () => {
+    const instanceId = openChatTileExpecting("tab-x", "last-fresh", expected);
+    const held = readChatOpenExpectation(ADDRESS);
+    expect(held).not.toBeNull();
+
+    renderHook(() =>
+      useCloseRefusedAddressOpen({
+        address: ADDRESS,
+        instanceId,
+        expectation: held,
+        fatalClose: fatal(CHAT_EXPECTATION_MISMATCH_CODE, null),
+        retire: retireThrough("tab-x"),
+        poolIdentityMismatch: true,
+        tagged: false,
+      }),
+    );
+
+    expect(chatInstances()).toEqual([]);
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    const replacement = installChatOpenExpectation(
+      ADDRESS,
+      { ownerUserId: "replacement-owner", publicId: null },
+      "replacement",
+    );
+    expect(replacement.kind).toBe("filed");
+  });
+
+  it.each([
+    [null, "This agent could not be identified"],
+    [CHAT_EXPECTATION_MISMATCH_CODE, "This agent could not be identified"],
+    [CHAT_EXPECTATION_UNCONFIRMED_CODE, "Couldn't check this agent"],
+  ] as const)(
+    "retires only the fresh pool tile and keeps its pending sibling on %s",
+    (code, notice) => {
+      const fresh = openChatTileExpecting("tab-x", "inst-fresh", expected);
+      const sibling = openChatTileExpecting("tab-y", "inst-sibling", expected);
+      const held = readChatOpenExpectation(ADDRESS);
+      expect(held).not.toBeNull();
+
+      renderHook(() =>
+        useCloseRefusedAddressOpen({
+          address: ADDRESS,
+          instanceId: fresh,
+          expectation: held,
+          fatalClose: code === null ? null : fatal(code, null),
+          retire: retireThrough("tab-x"),
+          poolIdentityMismatch: true,
+          tagged: false,
+        }),
+      );
+
+      expect(chatInstances()).toEqual([["tab-y", sibling]]);
+      expect(readChatOpenExpectation(ADDRESS)).toBe(held);
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(notice, {
+        id: `address-open-refused:${held?.token}:${fresh}`,
+      });
+    },
+  );
+
+  it("keeps the original filing when a later reference supplies the public id", () => {
+    const first = openChatTileExpecting("tab-x", "inst-first", {
+      ...expected,
+      publicId: null,
+    });
+    const held = readChatOpenExpectation(ADDRESS);
+    const next = openChatTileExpecting("tab-y", "inst-next", expected);
+
+    expect(chatInstances()).toEqual([
+      ["tab-x", first],
+      ["tab-y", next],
+    ]);
+    expect(readChatOpenExpectation(ADDRESS)).toBe(held);
+  });
+
+  it("preserves the matched owner's tile across a task header close and reopen", () => {
+    const tabId = "tab-x";
+    const instanceId = openChatTileExpecting(tabId, "inst-matched", expected);
+    const held = readChatOpenExpectation(ADDRESS);
+    if (held === null) throw new Error("no expectation");
+    markChatOpenInstanceMatched(ADDRESS, held.token, instanceId);
+    expect(
+      tagMatchedChatTile({
+        address: ADDRESS,
+        token: held.token,
+        instanceId,
+        ownerUserId: expected.ownerUserId,
+        isCurrent: () => tokenHeld() === held.token,
+      }),
+    ).toBe(true);
+    seedEpicStripInTabsStore(tabId);
+
+    expect(
+      tabCommandCoordinator.closeRefAfterConfirmed({ kind: "epic", id: tabId }),
+    ).toBe(true);
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(tabId, ADDRESS.epicId, "Task");
+
+    expect(chatInstances()).toEqual([[tabId, instanceId]]);
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+        instanceId
+      ],
+    ).toMatchObject({ ownerUserId: expected.ownerUserId });
+  });
+
+  it("keeps the matched pool tile and its sibling on UNCONFIRMED", () => {
+    const matched = openChatTileExpecting("tab-x", "inst-matched", expected);
+    const sibling = openChatTileExpecting("tab-y", "inst-sibling", expected);
+    const held = readChatOpenExpectation(ADDRESS);
+    if (held === null) throw new Error("no expectation");
+    markChatOpenInstanceMatched(ADDRESS, held.token, matched);
+
+    renderHook(() =>
+      useCloseRefusedAddressOpen({
+        address: ADDRESS,
+        instanceId: matched,
+        expectation: held,
+        fatalClose: fatal(CHAT_EXPECTATION_UNCONFIRMED_CODE, null),
+        retire: retireThrough("tab-x"),
+        poolIdentityMismatch: true,
+        tagged: false,
+      }),
+    );
+
+    expect(chatInstances()).toEqual([
+      ["tab-x", matched],
+      ["tab-y", sibling],
+    ]);
+    expect(readChatOpenExpectation(ADDRESS)).toBe(held);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+});
 
 describe("a tile opened by address whose open the serving host refused", () => {
   it.each([
@@ -659,6 +801,8 @@ describe("a refusal of an address opened in more than one place", () => {
 
     renderHook(() =>
       useCloseRefusedAddressOpen({
+        poolIdentityMismatch: false,
+        tagged: false,
         address: ADDRESS,
         instanceId: OBSERVER_INSTANCE,
         expectation: refused,

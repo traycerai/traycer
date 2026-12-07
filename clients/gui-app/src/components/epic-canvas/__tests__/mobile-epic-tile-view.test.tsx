@@ -84,7 +84,10 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicTitle: () => "Epic 1",
   useEpicChatRecordListAuthoritative: () => true,
   useEpicChatRetraction: () => null,
-  useEpicTabDisplayTitle: (node: { readonly name: string }) => node.name,
+  useEpicTabDisplayTitle: (node: { readonly name: string }) => ({
+    display: node.name,
+    saveable: node.name,
+  }),
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => epicSession.value.snapshotLoaded,
