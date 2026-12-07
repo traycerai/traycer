@@ -12,6 +12,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
+import io.sentry.Breadcrumb;
 import io.sentry.DataCategory;
 import io.sentry.EnvelopeSender;
 import io.sentry.EventProcessor;
@@ -29,6 +30,7 @@ import io.sentry.SentryEvent;
 import io.sentry.SentryItemType;
 import io.sentry.SentryLevel;
 import io.sentry.SentryOptions;
+import io.sentry.android.core.AppState;
 import io.sentry.android.core.SentryAndroid;
 import io.sentry.android.core.SentryAndroidOptions;
 import io.sentry.android.core.cache.AndroidEnvelopeCache;
@@ -59,6 +61,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -106,6 +109,9 @@ public class NativeCrashReportingTest {
     public void clearCachedEnvelopes() throws Exception {
         flushTimeoutMillis = null;
         setStarted(null);
+        // A report's background word is this process-wide flag. Leave it in use
+        // so one test cannot change the message every later test stores.
+        setAppInBackground(false);
         deleteEnvelopes(RuntimeEnvironment.getApplication().getCacheDir());
     }
 
@@ -675,6 +681,107 @@ public class NativeCrashReportingTest {
         assertFalse(handled);
     }
 
+    @Test
+    public void reportWebContentProcessGone_storesTheScreenTheCountsAndThePageTrail() throws Exception {
+        Started started = start(true, "abc123", null);
+        Sentry.configureScope(scope -> {
+            scope.setTag(CrashReportProjection.TAG_SCREEN, "canvas");
+            Map<String, Object> counts = new HashMap<>();
+            counts.put("boards", 200);
+            counts.put("live_boards", 8);
+            counts.put("title", "Canvas stress");
+            scope.setContexts(CrashReportProjection.CONTEXT_SCREEN_DETAILS, counts);
+            Breadcrumb breadcrumb = new Breadcrumb();
+            breadcrumb.setOrigin(CrashContextPlugin.PAGE_ORIGIN);
+            breadcrumb.setType("http");
+            breadcrumb.setCategory("fetch");
+            breadcrumb.setLevel(SentryLevel.INFO);
+            breadcrumb.setMessage("GET");
+            breadcrumb.setData("url", "https://api.example");
+            breadcrumb.setData("status_code", 200);
+            breadcrumb.setData("arguments", Arrays.asList("board", "open"));
+            scope.addBreadcrumb(breadcrumb);
+        });
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+
+        SentryEvent event = readStoredEvent(started.options, onlyEnvelope(cacheDirectory(started.options)));
+        assertEquals("Web view content process ended: canvas", event.getMessage().getFormatted());
+        assertEquals("canvas", event.getTag(CrashReportProjection.TAG_SCREEN));
+        assertEquals("in_use", event.getTag(WebContentProcessGone.TAG_APP_STATE));
+        assertEquals(
+                Arrays.asList(WebContentProcessGone.FINGERPRINT_PREFIX, "android", "canvas", "crashed", "in_use"),
+                event.getFingerprints());
+        Map<?, ?> details = (Map<?, ?>) event.getContexts().get(CrashReportProjection.CONTEXT_SCREEN_DETAILS);
+        assertNotNull(details);
+        assertEquals(200, ((Number) details.get("boards")).intValue());
+        assertEquals(8, ((Number) details.get("live_boards")).intValue());
+        assertFalse(details.containsKey("title"));
+        assertNotNull(event.getBreadcrumbs());
+        assertEquals(1, event.getBreadcrumbs().size());
+        Breadcrumb kept = event.getBreadcrumbs().get(0);
+        assertEquals("fetch", kept.getCategory());
+        assertEquals("https://api.example", kept.getData("url"));
+        assertEquals(200, ((Number) kept.getData("status_code")).intValue());
+        assertEquals(Arrays.asList("board", "open"), kept.getData("arguments"));
+    }
+
+    @Test
+    public void reportWebContentProcessGone_usesUnknownWhenTheScopeNamesNoScreen() throws Exception {
+        Started started = start(true, "abc123", null);
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, false);
+        SentryEvent event = readStoredEvent(started.options, onlyEnvelope(cacheDirectory(started.options)));
+        assertEquals("Web view content process ended: unknown", event.getMessage().getFormatted());
+        assertEquals(WebContentProcessGone.SCREEN_UNKNOWN, event.getTag(CrashReportProjection.TAG_SCREEN));
+        assertEquals(
+                Arrays.asList(WebContentProcessGone.FINGERPRINT_PREFIX, "android", "unknown", "killed", "in_use"),
+                event.getFingerprints());
+    }
+
+    @Test
+    public void reportWebContentProcessGone_namesTheHostPageEvenWhenTheScopeSaysCanvas() throws Exception {
+        Started started = start(false, "abc123", null);
+        Sentry.configureScope(scope -> scope.setTag(CrashReportProjection.TAG_SCREEN, "canvas"));
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, true);
+        SentryEvent event = readStoredEvent(started.options, onlyEnvelope(new File(started.options.getCacheDirPath())));
+        assertEquals("Web view content process ended: host_page", event.getMessage().getFormatted());
+        assertEquals(WebContentProcessGone.SCREEN_HOST_PAGE, event.getTag(CrashReportProjection.TAG_SCREEN));
+        assertEquals(
+                Arrays.asList(WebContentProcessGone.FINGERPRINT_PREFIX, "android", "host_page", "crashed", "in_use"),
+                event.getFingerprints());
+    }
+
+    @Test
+    public void reportWebContentProcessGone_namesABackgroundEnd() throws Exception {
+        Started started = start(true, "abc123", null);
+        setAppInBackground(true);
+        try {
+            Sentry.configureScope(scope -> scope.setTag(CrashReportProjection.TAG_SCREEN, "chat"));
+            NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, false);
+            SentryEvent event = readStoredEvent(started.options, onlyEnvelope(cacheDirectory(started.options)));
+            assertEquals("Web view content process ended: chat (in background)", event.getMessage().getFormatted());
+            assertEquals("background", event.getTag(WebContentProcessGone.TAG_APP_STATE));
+            assertEquals("chat", event.getTag(CrashReportProjection.TAG_SCREEN));
+            assertEquals(
+                    Arrays.asList(WebContentProcessGone.FINGERPRINT_PREFIX, "android", "chat", "killed", "background"),
+                    event.getFingerprints());
+        } finally {
+            setAppInBackground(false);
+        }
+    }
+
+    /**
+     * {@code setInBackground} is package-private. The observer's owner is unused,
+     * so these callbacks are how a test in this package sets the process-wide flag.
+     */
+    private static void setAppInBackground(boolean inBackground) {
+        AppState.LifecycleObserver observer = AppState.getInstance().new LifecycleObserver();
+        if (inBackground) {
+            observer.onStop(null);
+        } else {
+            observer.onStart(null);
+        }
+    }
+
     /**
      * {@code reportWebContentProcessGone} stores with the options {@code start} saved.
      * {@code start} reads the generated Capacitor config, so a test saves the
@@ -705,6 +812,9 @@ public class NativeCrashReportingTest {
         // Wait that scan out before a test writes an envelope of its own.
         executor.idle();
         setStarted(configured[0]);
+        // The page's screen lives on the SDK scope. A previous test's tags
+        // would otherwise name this report.
+        Sentry.configureScope(scope -> scope.clear());
         return new Started(configured[0]);
     }
 
@@ -712,11 +822,22 @@ public class NativeCrashReportingTest {
         File stored = onlyEnvelope(cacheDirectory(started.options));
         SentryEvent event = readStoredEvent(started.options, stored);
         assertEquals(event.getEventId() + EnvelopeCache.SUFFIX_ENVELOPE_FILE, stored.getName());
-        assertEquals(WebContentProcessGone.MESSAGE, event.getMessage().getFormatted());
+        assertEquals(
+                WebContentProcessGone.MESSAGE + ": " + WebContentProcessGone.SCREEN_UNKNOWN,
+                event.getMessage().getFormatted());
         assertEquals(SentryLevel.ERROR, event.getLevel());
-        assertEquals(WebContentProcessGone.FINGERPRINT, event.getFingerprints());
+        assertEquals(
+                Arrays.asList(
+                        WebContentProcessGone.FINGERPRINT_PREFIX,
+                        "android",
+                        WebContentProcessGone.SCREEN_UNKNOWN,
+                        renderProcess,
+                        "in_use"),
+                event.getFingerprints());
         assertEquals(webView, event.getTag(WebContentProcessGone.TAG_WEBVIEW));
+        assertEquals(WebContentProcessGone.SCREEN_UNKNOWN, event.getTag(CrashReportProjection.TAG_SCREEN));
         assertEquals(renderProcess, event.getTag(WebContentProcessGone.TAG_RENDER_PROCESS));
+        assertEquals("in_use", event.getTag(WebContentProcessGone.TAG_APP_STATE));
         assertEquals(RELEASE, event.getRelease());
         assertEquals(ENVIRONMENT, event.getEnvironment());
         assertEquals(commit, event.getTag(NativeCrashReporting.TAG_COMMIT));
@@ -724,7 +845,9 @@ public class NativeCrashReportingTest {
                 new HashSet<>(Arrays.asList(
                         NativeCrashReporting.TAG_COMMIT,
                         WebContentProcessGone.TAG_WEBVIEW,
-                        WebContentProcessGone.TAG_RENDER_PROCESS)),
+                        CrashReportProjection.TAG_SCREEN,
+                        WebContentProcessGone.TAG_RENDER_PROCESS,
+                        WebContentProcessGone.TAG_APP_STATE)),
                 new HashSet<>(event.getTags().keySet()));
     }
 
