@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -27,18 +27,21 @@ const CREATE_CHAT_REQUEST =
 
 const PREFLIGHT_CALL = /\brefuseChatOnOlderTaskComputer\(/g;
 
-function sourceFiles(dir: string): string[] {
-  return readdirSync(dir).flatMap((entry) => {
-    const full = path.join(dir, entry);
-    if (statSync(full).isDirectory())
-      return entry === "__tests__" || entry === "node_modules"
-        ? []
-        : sourceFiles(full);
-    return /\.tsx?$/.test(entry) && !/\.test\.tsx?$/.test(entry) ? [full] : [];
-  });
-}
+/** Each root's own source files: no test, no test folder, no installed package. */
+const ROOT_SOURCES = ROOTS.map((root) => ({
+  root,
+  files: globSync(["**/*.ts", "**/*.tsx"], {
+    cwd: root,
+    exclude: [
+      "**/node_modules",
+      "**/__tests__",
+      "**/*.test.ts",
+      "**/*.test.tsx",
+    ],
+  }).map((file) => path.join(root, file)),
+}));
 
-const createChatCallers = ROOTS.flatMap((root) => sourceFiles(root)).flatMap(
+const createChatCallers = ROOT_SOURCES.flatMap(({ files }) => files).flatMap(
   (file) => {
     const text = readFileSync(file, "utf8");
     const requests = text.match(CREATE_CHAT_REQUEST)?.length ?? 0;
@@ -55,7 +58,8 @@ const createChatCallers = ROOTS.flatMap((root) => sourceFiles(root)).flatMap(
 
 describe("every chat this app starts", () => {
   it("is found where it is sent, in every package that sends for the app: the create mutation and the task panel's bots and threads", () => {
-    for (const root of ROOTS) expect(sourceFiles(root), root).not.toEqual([]);
+    for (const { root, files } of ROOT_SOURCES)
+      expect(files, root).not.toEqual([]);
     expect(createChatCallers.map(({ file }) => file).sort()).toEqual([
       path.join(
         "gui-app",
