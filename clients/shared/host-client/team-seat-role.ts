@@ -1,11 +1,6 @@
-import type { z } from "zod";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import { authnOwnSeatSchema } from "../environment/authn-environment-schemas";
 import { environmentPath } from "../environment/environment-cloud";
-
-export type TeamSeatRole = z.infer<
-  typeof authnOwnSeatSchema
->["viewer"]["effectiveRole"];
 
 /**
  * The role of the bearer's own seat on a team's environment, from the team's
@@ -17,7 +12,7 @@ export async function readOwnTeamSeatRoleViaHttp(
   authnBaseUrl: string,
   bearer: string,
   environmentId: string,
-): Promise<TeamSeatRole | null> {
+): Promise<"admin" | "editor" | "viewer" | null> {
   const base = authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`;
   const url = new URL(`${environmentPath(environmentId)}/members`, base);
   const abort = composeRequestAbort(null, 10_000);

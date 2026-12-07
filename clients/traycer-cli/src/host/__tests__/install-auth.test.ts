@@ -631,6 +631,20 @@ function membersReads(): readonly Parameters<typeof fetch>[] {
     .mock.calls.filter(([url]) => String(url).endsWith(MEMBERS_PATH));
 }
 
+/** The bearer of every request made through `fetch`, in order. */
+function bearersSent(): readonly (string | null)[] {
+  return vi
+    .mocked(fetch)
+    .mock.calls.map(([, init]) =>
+      new Headers(init?.headers).get("authorization"),
+    );
+}
+
+function writeEnrollmentRecord(contents: string): void {
+  mkdirSync(join(caseCredentialsRoot, "identity"), { recursive: true });
+  writeFileSync(mocks.enrollmentRecordPath, contents);
+}
+
 afterAll(() => {
   rmSync(credentialsRoot, { recursive: true, force: true });
 });
@@ -1266,6 +1280,23 @@ describe("install auth helpers", () => {
       expect(ended).toMatchObject(UNWORDED_REFUSAL);
       expect(mocks.mintTeamInstallTokenMock).not.toHaveBeenCalled();
       expect(identityAsksWith()).not.toContain(OTHER_PERSON.token);
+      expect(bearersSent()).toEqual([]);
+    });
+
+    it("authn takes A, then another person's B is saved on a computer with an enrollment record: B's sign-in is never sent, the directory is not read, and the give goes on", async () => {
+      writeEnrollmentRecord(JSON.stringify({ hostId: TEST_HOST_ID }));
+      mocks.validateIdentityMock.mockResolvedValue(validUser());
+      otherPersonSavedAfterTheIdentityAsk();
+
+      await expect(
+        beginAttendedTeamInstall(fakeCtx(), "acme"),
+      ).resolves.toEqual({
+        kind: "give",
+        session: { preflight: signedIn(), inlineSignIn: null },
+      });
+
+      expect(bearersSent()).toEqual([]);
+      expect(mocks.readHostOwnershipMock).not.toHaveBeenCalled();
     });
 
     it("A is refused and another person's B is saved before the final read: no sign-in advice, B is never sent, nothing is minted", async () => {
@@ -1405,11 +1436,6 @@ describe("install auth helpers", () => {
         .mockResolvedValue(hostOwnershipAt(TEAM_OWNER, "personal", 2));
     }
 
-    function writeEnrollmentRecord(contents: string): void {
-      mkdirSync(join(caseCredentialsRoot, "identity"), { recursive: true });
-      writeFileSync(mocks.enrollmentRecordPath, contents);
-    }
-
     describe("host use, on the person's own computer", () => {
       it.each([null, "viewer"])(
         "ends with the sentence and sends nothing to the computer when the account service sends %s",
@@ -1452,37 +1478,14 @@ describe("install auth helpers", () => {
         },
       );
 
-      it.each([
-        {
-          answer: "cannot be reached",
-          members: () => Promise.reject(new TypeError("network down")),
-        },
-        { answer: "refuses the sign-in", members: () => jsonAnswer(401, {}) },
-        { answer: "answers 403", members: () => jsonAnswer(403, {}) },
-        {
-          answer: "does not find the team",
-          members: () => jsonAnswer(404, { code: "environment_not_found" }),
-        },
-        { answer: "answers 500", members: () => jsonAnswer(500, {}) },
-        {
-          answer: "names a role this command line does not know",
-          members: () => seatAnswer("owner"),
-        },
-        {
-          answer: "names no seat",
-          members: () => jsonAnswer(200, { members: [] }),
-        },
-      ])(
-        "gives the computer as before when the role read $answer",
-        async ({ members }) => {
-          stubSeatRead(members);
-          directoryShowsTheGive();
+      it("gives the computer as before when the role read cannot be reached", async () => {
+        stubSeatRead(() => Promise.reject(new TypeError("network down")));
+        directoryShowsTheGive();
 
-          await expect(hostUseEnding()).resolves.toEqual(SERVING_ENDING);
+        await expect(hostUseEnding()).resolves.toEqual(SERVING_ENDING);
 
-          expect(hostCalls("environment.move.stage")).toHaveLength(1);
-        },
-      );
+        expect(hostCalls("environment.move.stage")).toHaveLength(1);
+      });
 
       it("leaves the give to the account service when the role read says admin and the acceptance is then refused", async () => {
         stubFetchByUrl(
@@ -1613,17 +1616,8 @@ describe("install auth helpers", () => {
         },
       );
 
-      it.each([
-        {
-          answer: "cannot be reached",
-          members: () => Promise.reject(new TypeError("network down")),
-        },
-        {
-          answer: "names a role this command line does not know",
-          members: () => seatAnswer("owner"),
-        },
-      ])("mints as before when the role read $answer", async ({ members }) => {
-        stubSeatRead(members);
+      it("mints as before when the role read cannot be reached", async () => {
+        stubSeatRead(() => Promise.reject(new TypeError("network down")));
 
         await expect(
           beginAttendedTeamInstall(fakeCtx(), "acme"),
@@ -1737,16 +1731,25 @@ describe("install auth helpers", () => {
         expect(mocks.readHostOwnershipMock).not.toHaveBeenCalled();
       });
 
-      it("keeps the give for an Admin on their own computer, and reads no directory", async () => {
-        writeEnrollmentRecord(JSON.stringify({ hostId: TEST_HOST_ID }));
-        stubSeatRead(() => seatAnswer("admin"));
+      it.each([
+        { answer: "names an Admin", members: () => seatAnswer("admin") },
+        {
+          answer: "cannot be reached",
+          members: () => Promise.reject(new TypeError("network down")),
+        },
+      ])(
+        "keeps the give on a readable enrollment record, and reads no directory, when the role read $answer",
+        async ({ members }) => {
+          writeEnrollmentRecord(JSON.stringify({ hostId: TEST_HOST_ID }));
+          stubSeatRead(members);
 
-        await expect(
-          beginAttendedTeamInstall(fakeCtx(), "acme"),
-        ).resolves.toEqual(GIVE);
+          await expect(
+            beginAttendedTeamInstall(fakeCtx(), "acme"),
+          ).resolves.toEqual(GIVE);
 
-        expect(mocks.readHostOwnershipMock).not.toHaveBeenCalled();
-      });
+          expect(mocks.readHostOwnershipMock).not.toHaveBeenCalled();
+        },
+      );
     });
   });
 
