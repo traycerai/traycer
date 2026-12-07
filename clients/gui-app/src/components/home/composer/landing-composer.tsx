@@ -1,3 +1,4 @@
+import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import {
   accountPreferencesServedByMainProcess,
@@ -1692,7 +1693,7 @@ function resolveLandingSubmitBlock(args: {
   }
   let reasonHint = args.packPreparingHint;
   if (args.profileDisabled) {
-    reasonHint = "Profile disabled — enable it or choose another profile";
+    reasonHint = PROFILE_DISABLED_HINT;
   } else if (args.signedOut) {
     reasonHint = SIGNED_OUT_SEND_HINT;
   }

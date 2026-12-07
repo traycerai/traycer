@@ -1,3 +1,4 @@
+import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { recordComposerAuthoredEdit } from "@/stores/composer/composer-draft-store";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
@@ -1578,7 +1579,7 @@ function resolveSendBlockedHint(args: {
 }): string | null {
   if (args.workspaceDisabledHint !== null) return args.workspaceDisabledHint;
   if (args.profileDisabled) {
-    return "Profile disabled — enable it or choose another profile";
+    return PROFILE_DISABLED_HINT;
   }
   if (args.profileMissing) return SIGNED_OUT_SEND_HINT;
   if (args.packPreparingHint !== null) return args.packPreparingHint;
