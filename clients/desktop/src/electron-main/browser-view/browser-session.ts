@@ -271,6 +271,7 @@ function observePrimaryProfileCookieChanges(
     now: () => Date.now(),
     monotonicNow: () => performance.now(),
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+    includeSessionCookieRemovals: false,
     // The handler is synchronous, so the promise cannot be awaited here. It
     // is not dropped work: the transfer is in memory the moment the call
     // returns, the file write behind it is queued on the ledger's own write

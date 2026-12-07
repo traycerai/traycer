@@ -24,6 +24,11 @@ interface FakeSession {
   setProxy(config: ProxyConfig): Promise<void>;
   clearStorageData(): Promise<void>;
   clearCache(): Promise<void>;
+  readonly cookies: {
+    get(): Promise<never[]>;
+    on(): void;
+    off(): void;
+  };
 }
 
 const state = vi.hoisted(() => ({
@@ -42,6 +47,11 @@ function getOrCreateSession(partition: string): FakeSession {
     },
     clearStorageData: async () => undefined,
     clearCache: async () => undefined,
+    cookies: {
+      get: async () => [],
+      on: () => undefined,
+      off: () => undefined,
+    },
   };
   state.sessions.set(partition, created);
   return created;
@@ -75,6 +85,8 @@ vi.mock("../logger", () => ({
     error: vi.fn(),
   },
   describeLogError: (error: unknown) => String(error),
+  isDebugEnabled: () => false,
+  sanitizeLogFields: (fields: unknown) => fields,
 }));
 
 vi.mock("../../browser-view/browser-session", () => ({
@@ -183,6 +195,7 @@ describe("installProductionProxyAuthHandler with remote partition proxies", () =
       openSession: () => new FakeTunnelSessionPort(true, "supported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
+      onPartitionDelta: () => false,
     });
     networksList.push(networks);
 

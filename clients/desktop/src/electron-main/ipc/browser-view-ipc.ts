@@ -5,6 +5,7 @@ import {
   isBackgroundRenderingRequired,
 } from "../windows/background-rendering";
 import { localStreamOwnerIdentity } from "@traycer-clients/shared/host-transport/local-stream-owner-identity";
+import type { BrowserCookieKey } from "@traycer/protocol/host/browser/contracts";
 import type { BrowserSessionsRegistryDeps } from "../browser-sessions/browser-sessions-owner";
 import {
   BrowserWindow,
@@ -75,6 +76,7 @@ import {
   clearBrowserSite,
   clearBrowserSiteLocalStorage,
   type BrowserPrimaryProfileCaptureResult,
+  type BrowserStorageSession,
 } from "../browser-view/storage/browser-storage-state";
 import {
   applyBrowserObservedProfile,
@@ -128,7 +130,9 @@ import {
   RemoteNetworks,
 } from "../browser-view/remote-network/remote-networks";
 import {
+  flushPendingRemotePartitionWriteBack,
   isRemoteIsolatedPartition,
+  recordPendingRemotePartitionRemovals,
   removeRemotePartitions,
   setRemotePartitionRemovalHook,
 } from "../browser-view/remote-network/remote-partition-store";
@@ -162,6 +166,7 @@ export interface BrowserViewIpcRegistration {
   readonly manager: BrowserViewManager;
   readonly sessions: BrowserSessionsRegistry;
   readonly preparation: BrowserDesktopControl;
+  readonly flushRemotePartitions: () => Promise<void>;
 }
 
 export function registerBrowserViewIpc(
@@ -365,6 +370,7 @@ export function registerBrowserViewIpc(
   const nativeCaptureDrawSignal = createNativeCaptureDrawSignal(
     () => powerMonitor,
   );
+  let remoteNetworks: RemoteNetworks | null = null;
   const electronWindow = (windowId: string): BrowserWindow | null => {
     const window = bridge.windowRegistry.getRecordById(windowId)?.window;
     return isElectronBrowserWindow(window) ? window : null;
@@ -472,6 +478,9 @@ export function registerBrowserViewIpc(
       if (!input.remoteRoute) {
         return partitionForProfile(input.profile, input.sessionId);
       }
+      if (remoteNetworks === null) {
+        throw new Error("The remote browser network is not ready.");
+      }
       const ensured =
         input.profile === "isolated"
           ? remoteNetworks.ensureIsolated(input.hostId, input.sessionId)
@@ -505,6 +514,24 @@ export function registerBrowserViewIpc(
       const origins = input.seedStorageState.origins.filter(
         (origin) => registrableDomainForUrl(origin.origin) === scope,
       );
+      const primaryDurableSession = ensureBrowserViewSessionForPartition(
+        BROWSER_VIEW_PARTITION,
+      );
+      const isPrimaryDurable = webContents.session === primaryDurableSession;
+      const networks = remoteNetworks;
+      const isObservedRemote =
+        !isPrimaryDurable &&
+        (networks?.isObservedSession(webContents.session) ?? false);
+      const seedTargetSession: BrowserStorageSession = isObservedRemote
+        ? wrapObservedRemoteSeedSession(webContents.session, {
+            noteAppliedKeys: (keys) => {
+              networks?.noteAppliedKeysForSession(webContents.session, keys);
+            },
+            forgetAppliedKeys: (keys) => {
+              networks?.forgetAppliedKeysForSession(webContents.session, keys);
+            },
+          })
+        : webContents.session;
       const result = await applyHostContributedCookies(
         {
           source: "seed",
@@ -524,10 +551,8 @@ export function registerBrowserViewIpc(
         // guest is on a throwaway partition, and the custody marks the applier
         // records are only meaningful for the durable jar.
         () => ({
-          session: webContents.session,
-          durableJar:
-            webContents.session ===
-            ensureBrowserViewSessionForPartition(BROWSER_VIEW_PARTITION),
+          session: seedTargetSession,
+          durableJar: isPrimaryDurable,
         }),
       );
       // One verdict for the whole seed. The frame-level refusals are the ones
@@ -568,7 +593,7 @@ export function registerBrowserViewIpc(
       //
       // Isolated guests are never seeded (the host forces `seedStorageState`
       // to null at the placement seam), so nothing throwaway enters here.
-      if (!remoteNetworks.isRemoteSession(webContents.session)) {
+      if (!(remoteNetworks?.isRemoteSession(webContents.session) ?? false)) {
         primaryProfileSnapshots.retainSeededOrigins({ cookies: [], origins });
       }
       return { cookies: [], origins };
@@ -578,7 +603,7 @@ export function registerBrowserViewIpc(
       // partitions must never enter it.
       if (
         profile !== "primary" ||
-        remoteNetworks.isRemoteSession(webContents.session)
+        (remoteNetworks?.isRemoteSession(webContents.session) ?? false)
       ) {
         return;
       }
@@ -589,7 +614,8 @@ export function registerBrowserViewIpc(
     // and the partition release barrier is awaited before the next guest birth.
     releaseSessionStorage: (request) => {
       const release = isRemoteIsolatedPartition(request.partition)
-        ? remoteNetworks.releaseIsolatedPartition(request.partition)
+        ? (remoteNetworks?.releaseIsolatedPartition(request.partition) ??
+          Promise.resolve())
         : releaseBrowserViewSession(request.partition);
       void release.catch((error: unknown) => {
         log.warn("[browser-view] isolated session release failed", {
@@ -597,6 +623,9 @@ export function registerBrowserViewIpc(
           error: describeLogError(error),
         });
       });
+    },
+    onPartitionLastTabClosed: async (partition) => {
+      await remoteNetworks?.flushPartition(partition);
     },
     hostPlatform: hostPlatformFromProcessPlatform(process.platform),
   });
@@ -837,6 +866,30 @@ export function registerBrowserViewIpc(
         return { dispose: stop };
       },
     },
+    remotePartitions: {
+      flushPartition: async (userId, hostId) => {
+        await remoteNetworks?.flushPartitionByHost(userId, hostId);
+      },
+      forgetEpoch: (userId, hostId) =>
+        remoteNetworks?.forgetEpoch(userId, hostId) ?? 0,
+      captureCookies: async (userId, hostId) =>
+        (await remoteNetworks?.capturePersistedPartitionCookies(
+          userId,
+          hostId,
+        )) ?? null,
+      flushPendingWriteBack: (userId, hostId, send) =>
+        flushPendingRemotePartitionWriteBack(userId, hostId, send),
+      recordPendingRemovals: async ({ userId, hostId, delta }) => {
+        await recordPendingRemotePartitionRemovals({
+          userId,
+          hostId,
+          domain: delta.domain,
+          removedKeys: delta.removedKeys,
+          presentCookies: delta.cookies,
+          capturedAt: delta.capturedAt,
+        });
+      },
+    },
     tabs: manager,
     nativeCapture: manager,
     readDevToolsPort: readDevToolsActivePort,
@@ -924,7 +977,7 @@ export function registerBrowserViewIpc(
    * partition, each connection a stream on main's own session to that
    * computer, opened for main's verified account and main's directory row.
    */
-  const remoteNetworks = new RemoteNetworks({
+  const createdRemoteNetworks = new RemoteNetworks({
     userId: () => jarPlanePrincipal()?.userId ?? null,
     directory: browserSessionsDirectory,
     openSession: (target, userId) =>
@@ -932,9 +985,12 @@ export function registerBrowserViewIpc(
     closeGuests: (partitionSession) =>
       manager.closeGuestsInSession(partitionSession),
     lookup: (host) => lookupHost(host, { all: true, verbatim: true }),
+    onPartitionDelta: ({ userId, hostId, delta }) =>
+      sessions.sendRemotePartitionCookiesDelta(userId, hostId, delta),
   });
+  remoteNetworks = createdRemoteNetworks;
   setRemotePartitionRemovalHook((partition) =>
-    remoteNetworks.removePartition(partition),
+    createdRemoteNetworks.removePartition(partition),
   );
   /**
    * A network belongs to main's verified account: any other state ends it.
@@ -943,7 +999,9 @@ export function registerBrowserViewIpc(
    * merely not verified yet removes nothing.
    */
   const followAccountForRemoteTabs = (): void => {
-    remoteNetworks.endNetworksExcept(jarPlanePrincipal()?.userId ?? null);
+    createdRemoteNetworks.endNetworksExcept(
+      jarPlanePrincipal()?.userId ?? null,
+    );
     const snapshot = bridge.authSession.get();
     const accountId =
       snapshot.status === "signed-out" ? null : snapshot.profile?.userId;
@@ -962,7 +1020,7 @@ export function registerBrowserViewIpc(
   bridge.authSession.on("change", followAccountForRemoteTabs);
   const stopFollowingDirectoryForRemoteTabs =
     browserSessionsDirectory.subscribe(() => {
-      remoteNetworks.followDirectory();
+      createdRemoteNetworks.followDirectory();
     });
 
   bridge.handleInvoke(
@@ -1245,7 +1303,7 @@ export function registerBrowserViewIpc(
           log.info("[browser-view] clearing one site was not confirmed");
           return;
         }
-        await remoteNetworks.clearSiteInTab(
+        await createdRemoteNetworks.clearSiteInTab(
           realTab.domain,
           realTab.guestSession,
         );
@@ -1380,7 +1438,13 @@ export function registerBrowserViewIpc(
       await forgetEveryBrowserLogin();
       const forgettingUserId = jarPlanePrincipal()?.userId ?? null;
       if (forgettingUserId !== null) {
-        await forgetRemoteLoginsForUser(forgettingUserId);
+        await forgetRemoteLoginsForUser(forgettingUserId, (hostId, forget) =>
+          sessions.sendForgetRemotePartitionCookies(
+            forgettingUserId,
+            hostId,
+            forget,
+          ),
+        );
       }
       // Only once the jars are actually empty. Recorded after rather than with
       // the forget, so a crash in between leaves the clear pending and the
@@ -1548,12 +1612,52 @@ export function registerBrowserViewIpc(
     desktopControl.dispose();
     bridge.authSession.off("change", followAccountForRemoteTabs);
     stopFollowingDirectoryForRemoteTabs();
-    remoteNetworks.dispose();
+    createdRemoteNetworks.dispose();
     sessions.dispose();
     manager.dispose();
     clearAllAttachmentGrants();
   });
-  return { manager, sessions, preparation: desktopControl };
+  return {
+    manager,
+    sessions,
+    preparation: desktopControl,
+    flushRemotePartitions: () => createdRemoteNetworks.flushAllPartitions(),
+  };
+}
+
+function wrapObservedRemoteSeedSession(
+  baseSession: BrowserStorageSession,
+  observer: {
+    readonly noteAppliedKeys: (keys: readonly BrowserCookieKey[]) => void;
+    readonly forgetAppliedKeys: (keys: readonly BrowserCookieKey[]) => void;
+  },
+): BrowserStorageSession {
+  return {
+    cookies: {
+      get: (filter) => baseSession.cookies.get(filter),
+      flushStore: () => baseSession.cookies.flushStore(),
+      set: async (details) => {
+        const cookieName = details.name;
+        if (cookieName === undefined) {
+          await baseSession.cookies.set(details);
+          return;
+        }
+        const url = new URL(details.url);
+        const key: BrowserCookieKey = {
+          domain: details.domain ?? url.hostname,
+          name: cookieName,
+          path: details.path ?? url.pathname,
+        };
+        observer.noteAppliedKeys([key]);
+        try {
+          await baseSession.cookies.set(details);
+        } catch (error) {
+          observer.forgetAppliedKeys([key]);
+          throw error;
+        }
+      },
+    },
+  };
 }
 
 export function requestRendererGuestMount(

@@ -986,6 +986,7 @@ export class RunnerIpcBridge {
   private browserViewManager: BrowserViewManager | null = null;
   private browserSessions: BrowserSessionsRegistry | null = null;
   private browserPreparation: BrowserDesktopControl | null = null;
+  private flushRemotePartitions: (() => Promise<void>) | null = null;
   private finishRecordings: FinishSoundtrackRecordings | null = null;
   private endLandingPickCopy: (() => Promise<void>) | null = null;
   private readonly systemResumedListeners = new Set<() => void>();
@@ -1120,6 +1121,7 @@ export class RunnerIpcBridge {
     this.browserViewManager = browserView.manager;
     this.browserSessions = browserView.sessions;
     this.browserPreparation = browserView.preparation;
+    this.flushRemotePartitions = browserView.flushRemotePartitions;
     registerPipCaptureIpc(this, browserView.manager);
     registerMenuIpc(this);
     // Power IPC (renderer-driven sleep prevention) registers a `disposeFn`
@@ -1414,7 +1416,25 @@ export class RunnerIpcBridge {
    * process that was being torn down.
    */
   async captureFinalBrowserState(): Promise<void> {
-    await this.browserSessions?.captureFinalPrimaryProfiles(null);
+    await Promise.all([
+      this.browserSessions?.captureFinalPrimaryProfiles(null),
+      this.flushRemotePartitions?.(),
+    ]);
+  }
+
+  /**
+   * Flushes pending remote-partition cookie observer windows when the host OS
+   * announces suspend or screen lock (best effort before process freeze).
+   */
+  async flushBrowserStateForSleep(): Promise<void> {
+    try {
+      await this.flushRemotePartitions?.();
+    } catch (error) {
+      log.warn(
+        "[desktop] flushing remote partition cookies for sleep failed",
+        error,
+      );
+    }
   }
 
   /**
@@ -1454,7 +1474,10 @@ export class RunnerIpcBridge {
 
   /** The window's own last capture. Its close can still be called off after. */
   async captureFinalBrowserStateForWindow(windowId: string): Promise<void> {
-    await this.browserSessions?.captureFinalPrimaryProfiles(windowId);
+    await Promise.all([
+      this.browserSessions?.captureFinalPrimaryProfiles(windowId),
+      this.flushRemotePartitions?.(),
+    ]);
   }
 
   /**

@@ -13,6 +13,11 @@ interface FakeSession {
   clearCacheCalls: number;
   clearStorageData(): Promise<void>;
   clearCache(): Promise<void>;
+  readonly cookies: {
+    get(): Promise<never[]>;
+    on(): void;
+    off(): void;
+  };
 }
 
 const state = vi.hoisted(() => ({
@@ -65,6 +70,11 @@ function getOrCreateSession(partition: string): FakeSession {
     },
     clearCache: async () => {
       created.clearCacheCalls += 1;
+    },
+    cookies: {
+      get: async () => [],
+      on: () => undefined,
+      off: () => undefined,
     },
   };
   state.sessions.set(partition, created);
@@ -122,6 +132,8 @@ vi.mock("../../app/logger", () => ({
     error: vi.fn(),
   },
   describeLogError: (error: unknown) => String(error),
+  isDebugEnabled: () => false,
+  sanitizeLogFields: (fields: unknown) => fields,
 }));
 
 vi.mock("../../app/cert-trust", () => ({
@@ -204,6 +216,12 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
     forgetLoginsOnEveryHost(): number {
       return 0;
     }
+    sendRemotePartitionCookiesDelta(): boolean {
+      return false;
+    }
+    sendForgetRemotePartitionCookies(): boolean {
+      return false;
+    }
     dispose(): void {}
   },
 }));
@@ -256,6 +274,7 @@ vi.mock("../../browser-view/storage/browser-storage-state", () => ({
       state.siteClears.push({ domain, partition: browserSession.partition });
     },
   ),
+  browserStorageCookies: vi.fn(() => []),
   cookieKeyId: (key: {
     readonly domain: string;
     readonly name: string;

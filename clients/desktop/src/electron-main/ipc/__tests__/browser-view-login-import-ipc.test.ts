@@ -61,8 +61,10 @@ vi.mock("electron", () => {
 });
 
 vi.mock("../../app/logger", () => ({
-  log: { info: vi.fn(), warn: vi.fn() },
+  log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
   describeLogError: (error: unknown) => String(error),
+  isDebugEnabled: () => false,
+  sanitizeLogFields: (fields: unknown) => fields,
 }));
 
 vi.mock("../../app/cert-trust", () => ({
@@ -176,6 +178,7 @@ vi.mock("../../browser-view/storage/browser-storage-state", () => ({
     }),
   ),
   clearBrowserSite: vi.fn(() => Promise.resolve()),
+  browserStorageCookies: vi.fn(() => []),
   cookieKeyId: (key: {
     readonly domain: string;
     readonly name: string;

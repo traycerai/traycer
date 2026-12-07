@@ -2,12 +2,19 @@ import { app, session } from "electron";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
+import {
+  browserCookieKeySchema,
+  type BrowserCookieKey,
+  type BrowserRemotePartitionCookiesDelta,
+  type BrowserStorageCookie,
+} from "@traycer/protocol/host/browser/contracts";
 import { describeLogError, log } from "../../app/logger";
 import {
   createJsonFileStore,
   type StrictJsonFileStore,
 } from "../../app/json-file-store";
 import { isBrowserSavedLoginsEnabled } from "../storage/browser-saved-logins";
+import { cookieKeyId } from "../storage/browser-storage-state";
 
 /**
  * The browser profile of one (account, home computer): the partition a real
@@ -28,6 +35,14 @@ const REMOTE_PARTITION_FILE_NAME = "browser-remote-partitions.json";
 const PERSISTED_PREFIX = "persist:traycer-remote-";
 const IN_MEMORY_PREFIX = "traycer-remote-mem-";
 const REMOTE_ISOLATED_PARTITION_PREFIX = `${IN_MEMORY_PREFIX}isolated-`;
+const MAX_PENDING_REMOTE_REMOVALS = 2_048;
+
+const pendingRemovalSchema = z.strictObject({
+  domain: z.string().min(1),
+  key: browserCookieKeySchema,
+  capturedAt: z.number(),
+});
+type PendingRemotePartitionRemoval = z.infer<typeof pendingRemovalSchema>;
 
 const indexSchema = z.strictObject({
   entries: z.array(
@@ -35,11 +50,25 @@ const indexSchema = z.strictObject({
       userId: z.string().min(1),
       hostId: z.string().min(1),
       partition: z.string().startsWith(PERSISTED_PREFIX),
+      pendingForgetAt: z.number().nullable().default(null),
+      pendingRemovals: z.array(pendingRemovalSchema).default([]),
     }),
   ),
 });
 type RemotePartitionIndex = z.infer<typeof indexSchema>;
 export type RemotePartitionEntry = RemotePartitionIndex["entries"][number];
+
+export interface RemotePartitionRecordInput {
+  readonly userId: string;
+  readonly hostId: string;
+  readonly partition: string;
+}
+
+export interface PendingRemotePartitionWriteBack {
+  readonly partition: string;
+  readonly pendingForgetAt: number | null;
+  readonly pendingRemovalDeltas: readonly BrowserRemotePartitionCookiesDelta[];
+}
 
 const EMPTY_INDEX: RemotePartitionIndex = { entries: [] };
 
@@ -89,6 +118,10 @@ export function isRemoteIsolatedPartition(partition: string): boolean {
   return partition.startsWith(REMOTE_ISOLATED_PARTITION_PREFIX);
 }
 
+export function isPersistedRemotePartition(partition: string): boolean {
+  return partition.startsWith(PERSISTED_PREFIX);
+}
+
 /**
  * Per-session in-memory partition for an `isolated` session whose home is a
  * remote computer. Not persisted and never written to the remote partition
@@ -126,21 +159,38 @@ export function remotePartitionFor(userId: string, hostId: string): string {
     : `${IN_MEMORY_PREFIX}${digest}`;
 }
 
+function runSerialized<T>(action: () => Promise<T>): Promise<T> {
+  const run = storeChain.then(action);
+  storeChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+function emptyEntry(entry: RemotePartitionRecordInput): RemotePartitionEntry {
+  return {
+    userId: entry.userId,
+    hostId: entry.hostId,
+    partition: entry.partition,
+    pendingForgetAt: null,
+    pendingRemovals: [],
+  };
+}
+
 /**
  * Records a partition before it is first opened. A persisted one is on disk
  * in the index once this resolves; an in-memory one is remembered for this
  * run only.
  */
 export function recordRemotePartition(
-  entry: RemotePartitionEntry,
+  entry: RemotePartitionRecordInput,
 ): Promise<void> {
   if (!entry.partition.startsWith(PERSISTED_PREFIX)) {
-    inMemory.set(entry.partition, entry);
+    inMemory.set(entry.partition, emptyEntry(entry));
     return Promise.resolve();
   }
-  const run = storeChain.then(() => recordNow(entry));
-  storeChain = run.catch(() => undefined);
-  return run;
+  return runSerialized(() => recordNow(emptyEntry(entry)));
 }
 
 async function recordNow(entry: RemotePartitionEntry): Promise<void> {
@@ -153,11 +203,269 @@ async function recordNow(entry: RemotePartitionEntry): Promise<void> {
   persisted = next;
 }
 
+/** Every remote partition entry of one account this Mac holds, on disk or in memory. */
+export function remotePartitionEntriesOfUser(
+  userId: string,
+): readonly RemotePartitionEntry[] {
+  return [...persisted, ...inMemory.values()].filter(
+    (entry) => entry.userId === userId,
+  );
+}
+
 /** Every remote partition of one account this Mac holds, on disk or in memory. */
 export function remotePartitionsOfUser(userId: string): readonly string[] {
-  return [...persisted, ...inMemory.values()]
-    .filter((entry) => entry.userId === userId)
-    .map((entry) => entry.partition);
+  return remotePartitionEntriesOfUser(userId).map((entry) => entry.partition);
+}
+
+export function remotePartitionEntryFor(
+  userId: string,
+  hostId: string,
+): RemotePartitionEntry | null {
+  return (
+    persisted.find(
+      (entry) => entry.userId === userId && entry.hostId === hostId,
+    ) ?? null
+  );
+}
+
+/**
+ * Queues a pending forget for `(userId, hostId)` across disconnects/restarts.
+ * Supersedes any earlier individual pending cookie removals for that home.
+ */
+export function recordPendingRemotePartitionForget(
+  userId: string,
+  hostId: string,
+  forgottenAt: number,
+): Promise<void> {
+  return runSerialized(async () => {
+    const index = persisted.findIndex(
+      (entry) => entry.userId === userId && entry.hostId === hostId,
+    );
+    if (index < 0) return;
+    const existing = persisted[index];
+    if (existing === undefined) return;
+    if (store === null) {
+      throw new Error("remote partition store is not initialised");
+    }
+    const nextForgetAt =
+      existing.pendingForgetAt === null
+        ? forgottenAt
+        : Math.max(existing.pendingForgetAt, forgottenAt);
+    const updated: RemotePartitionEntry = {
+      ...existing,
+      pendingForgetAt: nextForgetAt,
+      pendingRemovals: [],
+    };
+    const next = persisted.map((entry, idx) =>
+      idx === index ? updated : entry,
+    );
+    await store.saveStrict({ entries: next });
+    persisted = next;
+  });
+}
+
+/**
+ * Clears queued pending write-back state for `(userId, hostId)` up to a live
+ * forget that already went on the wire.
+ */
+export function clearPendingRemotePartitionWriteBack(
+  userId: string,
+  hostId: string,
+): Promise<void> {
+  return runSerialized(async () => {
+    const index = persisted.findIndex(
+      (entry) => entry.userId === userId && entry.hostId === hostId,
+    );
+    if (index < 0) return;
+    const existing = persisted[index];
+    if (existing === undefined) return;
+    if (
+      existing.pendingForgetAt === null &&
+      existing.pendingRemovals.length === 0
+    ) {
+      return;
+    }
+    if (store === null) {
+      throw new Error("remote partition store is not initialised");
+    }
+    const updated: RemotePartitionEntry = {
+      ...existing,
+      pendingForgetAt: null,
+      pendingRemovals: [],
+    };
+    const next = persisted.map((entry, idx) =>
+      idx === index ? updated : entry,
+    );
+    await store.saveStrict({ entries: next });
+    persisted = next;
+  });
+}
+
+/**
+ * Records pending cookie removals for a persisted remote partition while no
+ * live write-back stream can carry them, and prunes any pending removal whose
+ * key reappeared in `presentCookies`.
+ */
+export function recordPendingRemotePartitionRemovals(input: {
+  readonly userId: string;
+  readonly hostId: string;
+  readonly domain: string;
+  readonly removedKeys: readonly BrowserCookieKey[];
+  readonly presentCookies: readonly BrowserStorageCookie[];
+  readonly capturedAt: number;
+}): Promise<void> {
+  return runSerialized(async () => {
+    const index = persisted.findIndex(
+      (entry) => entry.userId === input.userId && entry.hostId === input.hostId,
+    );
+    if (index < 0) return;
+    const existing = persisted[index];
+    if (existing === undefined) return;
+    if (
+      existing.pendingRemovals.length === 0 &&
+      input.removedKeys.length === 0
+    ) {
+      return;
+    }
+    const presentIds = new Set(
+      input.presentCookies.map((cookie) => cookieKeyId(cookie)),
+    );
+    const merged = new Map<string, PendingRemotePartitionRemoval>();
+    let pruned = false;
+    for (const item of existing.pendingRemovals) {
+      const id = cookieKeyId(item.key);
+      if (
+        item.domain === input.domain &&
+        presentIds.has(id) &&
+        item.capturedAt <= input.capturedAt
+      ) {
+        pruned = true;
+        continue;
+      }
+      merged.set(`${item.domain}\u0000${id}`, item);
+    }
+    let added = false;
+    for (const key of input.removedKeys) {
+      const id = cookieKeyId(key);
+      if (presentIds.has(id)) continue;
+      const mapKey = `${input.domain}\u0000${id}`;
+      const prior = merged.get(mapKey);
+      const capturedAt =
+        prior === undefined
+          ? input.capturedAt
+          : Math.max(prior.capturedAt, input.capturedAt);
+      merged.set(mapKey, {
+        domain: input.domain,
+        key,
+        capturedAt,
+      });
+      added = true;
+    }
+    if (!pruned && !added) return;
+    if (store === null) {
+      throw new Error("remote partition store is not initialised");
+    }
+    const sorted = [...merged.values()].sort(
+      (a, b) => a.capturedAt - b.capturedAt || a.domain.localeCompare(b.domain),
+    );
+    const capped =
+      sorted.length > MAX_PENDING_REMOTE_REMOVALS
+        ? sorted.slice(sorted.length - MAX_PENDING_REMOTE_REMOVALS)
+        : sorted;
+    const updated: RemotePartitionEntry = {
+      ...existing,
+      pendingRemovals: capped,
+    };
+    const next = persisted.map((entry, idx) =>
+      idx === index ? updated : entry,
+    );
+    await store.saveStrict({ entries: next });
+    persisted = next;
+  });
+}
+
+function groupPendingRemovalsByDomain(
+  removals: readonly PendingRemotePartitionRemoval[],
+): readonly BrowserRemotePartitionCookiesDelta[] {
+  const buckets = new Map<
+    string,
+    {
+      readonly domain: string;
+      readonly capturedAt: number;
+      readonly removedKeys: BrowserCookieKey[];
+    }
+  >();
+  for (const item of removals) {
+    const key = `${item.domain}\u0000${item.capturedAt}`;
+    const existing = buckets.get(key);
+    if (existing === undefined) {
+      buckets.set(key, {
+        domain: item.domain,
+        capturedAt: item.capturedAt,
+        removedKeys: [item.key],
+      });
+    } else {
+      existing.removedKeys.push(item.key);
+    }
+  }
+  return [...buckets.values()]
+    .sort(
+      (a, b) => a.capturedAt - b.capturedAt || a.domain.localeCompare(b.domain),
+    )
+    .map((bucket) => ({
+      domain: bucket.domain,
+      cookies: [],
+      removedKeys: bucket.removedKeys,
+      capturedAt: bucket.capturedAt,
+    }));
+}
+
+/**
+ * Serializes delivery of any persisted pending forget and removal deltas for
+ * `(userId, hostId)` and clears them from disk only when `send` returns `true`.
+ */
+export function flushPendingRemotePartitionWriteBack(
+  userId: string,
+  hostId: string,
+  send: (pending: PendingRemotePartitionWriteBack) => boolean,
+): Promise<boolean> {
+  return runSerialized(async () => {
+    const index = persisted.findIndex(
+      (entry) => entry.userId === userId && entry.hostId === hostId,
+    );
+    if (index < 0) return true;
+    const existing = persisted[index];
+    if (existing === undefined) return true;
+    const pendingRemovalDeltas = groupPendingRemovalsByDomain(
+      existing.pendingRemovals,
+    );
+    if (
+      existing.pendingForgetAt === null &&
+      pendingRemovalDeltas.length === 0
+    ) {
+      return true;
+    }
+    const sent = send({
+      partition: existing.partition,
+      pendingForgetAt: existing.pendingForgetAt,
+      pendingRemovalDeltas,
+    });
+    if (!sent) return false;
+    if (store === null) {
+      throw new Error("remote partition store is not initialised");
+    }
+    const updated: RemotePartitionEntry = {
+      ...existing,
+      pendingForgetAt: null,
+      pendingRemovals: [],
+    };
+    const next = persisted.map((entry, idx) =>
+      idx === index ? updated : entry,
+    );
+    await store.saveStrict({ entries: next });
+    persisted = next;
+    return true;
+  });
 }
 
 /**
@@ -172,9 +480,7 @@ export function remotePartitionsOfUser(userId: string): readonly string[] {
 export function removeRemotePartitions(
   select: (entry: RemotePartitionEntry) => boolean,
 ): Promise<void> {
-  const run = storeChain.then(() => removeNow(select));
-  storeChain = run.catch(() => undefined);
-  return run;
+  return runSerialized(() => removeNow(select));
 }
 
 async function removeNow(

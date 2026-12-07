@@ -172,6 +172,7 @@ vi.mock("../../browser-view/storage/browser-storage-state", () => ({
   }),
   // The real one: the forget ledger's headless-origin custody set is keyed by
   // it, and a stub id would make the ownership rule untestable from here.
+  browserStorageCookies: vi.fn(() => []),
   cookieKeyId: (key: {
     readonly domain: string;
     readonly name: string;

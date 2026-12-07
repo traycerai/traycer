@@ -493,6 +493,13 @@ export function createRegistryHarness(): RegistryHarness {
       },
       openTransport,
       jar: jar.port,
+      remotePartitions: {
+        flushPartition: async () => undefined,
+        forgetEpoch: () => 0,
+        captureCookies: async () => null,
+        flushPendingWriteBack: async () => true,
+        recordPendingRemovals: async () => undefined,
+      },
       tabs: tabs.port,
       nativeCapture: null,
       readDevToolsPort: async () => null,

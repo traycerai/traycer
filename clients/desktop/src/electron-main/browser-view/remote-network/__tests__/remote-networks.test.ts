@@ -30,6 +30,11 @@ interface FakeBrowserSession {
   setProxy(config: ProxyConfig): Promise<void>;
   clearStorageData(): Promise<void>;
   clearCache(): Promise<void>;
+  readonly cookies: {
+    get(): Promise<never[]>;
+    on(): void;
+    off(): void;
+  };
 }
 
 const state = vi.hoisted(() => ({
@@ -57,6 +62,11 @@ function getOrCreateSession(partition: string): FakeBrowserSession {
       if (state.clearHook !== null) await state.clearHook(partition);
     },
     clearCache: async () => undefined,
+    cookies: {
+      get: async () => [],
+      on: () => undefined,
+      off: () => undefined,
+    },
   };
   state.sessions.set(partition, created);
   return created;
@@ -121,6 +131,8 @@ vi.mock("../../../app/logger", () => ({
     error: vi.fn(),
   },
   describeLogError: (error: unknown) => String(error),
+  isDebugEnabled: () => false,
+  sanitizeLogFields: (fields: unknown) => fields,
 }));
 
 vi.mock("../../browser-session", () => ({
@@ -308,6 +320,7 @@ describe("RemoteNetworks", () => {
       openSession: (target) => sessionsByHost.get(target.hostId) ?? null,
       closeGuests,
       lookup: async () => [],
+      onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
 
@@ -431,6 +444,7 @@ describe("RemoteNetworks", () => {
         target.hostId === "host-personal" ? sessionP : sessionS,
       closeGuests: async () => undefined,
       lookup,
+      onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
 
@@ -525,6 +539,7 @@ describe("RemoteNetworks", () => {
       },
       closeGuests: async () => undefined,
       lookup: async () => [],
+      onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
 
@@ -619,6 +634,7 @@ describe("RemoteNetworks", () => {
       openSession: () => new FakeTunnelSessionPort(true, "supported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
+      onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
 
@@ -693,6 +709,7 @@ describe("RemoteNetworks", () => {
       },
       closeGuests: async () => undefined,
       lookup: async () => [],
+      onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
 
@@ -746,6 +763,7 @@ describe("RemoteNetworks", () => {
       openSession: () => session,
       closeGuests: async () => undefined,
       lookup: async () => [],
+      onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
 
@@ -835,6 +853,7 @@ describe("RemoteNetworks", () => {
       },
       closeGuests: async () => undefined,
       lookup: async () => [],
+      onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
 
@@ -897,6 +916,7 @@ describe("RemoteNetworks", () => {
       openSession: () => tunnelSession,
       closeGuests: async () => undefined,
       lookup: async () => [],
+      onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
 
@@ -990,6 +1010,7 @@ describe("RemoteNetworks", () => {
       openSession: () => new FakeTunnelSessionPort(true, "supported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
+      onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
 
@@ -1068,6 +1089,7 @@ describe("RemoteNetworks", () => {
       openSession: () => new FakeTunnelSessionPort(true, "supported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
+      onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
 

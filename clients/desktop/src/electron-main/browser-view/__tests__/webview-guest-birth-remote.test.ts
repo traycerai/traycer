@@ -23,6 +23,11 @@ interface FakeSession {
   setProxy(config: ProxyConfig): Promise<void>;
   clearStorageData(): Promise<void>;
   clearCache(): Promise<void>;
+  readonly cookies: {
+    get(): Promise<never[]>;
+    on(): void;
+    off(): void;
+  };
 }
 
 const state = vi.hoisted(() => ({
@@ -48,6 +53,11 @@ function getOrCreateSession(partition: string): FakeSession {
     },
     clearStorageData: async () => undefined,
     clearCache: async () => undefined,
+    cookies: {
+      get: async () => [],
+      on: () => undefined,
+      off: () => undefined,
+    },
   };
   state.sessions.set(partition, created);
   return created;
@@ -81,6 +91,8 @@ vi.mock("../../app/logger", () => ({
     error: vi.fn(),
   },
   describeLogError: (error: unknown) => String(error),
+  isDebugEnabled: () => false,
+  sanitizeLogFields: (fields: unknown) => fields,
 }));
 
 vi.mock("../browser-session", () => ({
@@ -225,6 +237,7 @@ describe("webview guest birth remote partition proxy gate", () => {
       openSession: () => new FakeTunnelSessionPort(true, "supported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
+      onPartitionDelta: () => false,
     });
     networksList.push(networks);
 
@@ -301,6 +314,7 @@ describe("webview guest birth remote partition proxy gate", () => {
       openSession: () => null,
       closeGuests: async () => undefined,
       lookup: async () => [],
+      onPartitionDelta: () => false,
     });
     networksList.push(networks);
 

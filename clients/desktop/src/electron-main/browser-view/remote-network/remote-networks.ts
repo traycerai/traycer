@@ -1,4 +1,12 @@
 import type { AuthInfo, Session } from "electron";
+import type {
+  BrowserCookieKey,
+  BrowserForgetRemotePartitionCookies,
+  BrowserPrimaryProfileDelta,
+  BrowserRemotePartitionCookiesDelta,
+  BrowserStorageCookie,
+} from "@traycer/protocol/host/browser/contracts";
+import { cookieDomainInScope } from "@traycer/protocol/host/browser/registrable-domain";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isPersonalRemoteHost } from "@traycer-clients/shared/host-client/personal-remote-host";
 import {
@@ -7,7 +15,15 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { describeLogError, log } from "../../app/logger";
 import { ensureBrowserViewSessionForPartition } from "../browser-session";
-import { clearBrowserSite } from "../storage/browser-storage-state";
+import {
+  BROWSER_COOKIE_DELTA_WINDOW_MS,
+  BrowserCookieChangeObserver,
+} from "../storage/browser-cookie-change-observer";
+import {
+  browserStorageCookies,
+  clearBrowserSite,
+  cookieKeyId,
+} from "../storage/browser-storage-state";
 import type { RemoteEgressMode } from "./remote-destination";
 import {
   REMOTE_CONNECT_TIMEOUT_MS,
@@ -15,13 +31,19 @@ import {
   type TunnelSessionPort,
 } from "./remote-host-link";
 import {
+  clearPendingRemotePartitionWriteBack,
+  isPersistedRemotePartition,
   isRemoteIsolatedPartition,
   isRemotePartition,
+  recordPendingRemotePartitionForget,
+  recordPendingRemotePartitionRemovals,
   recordRemotePartition,
   remoteIsolatedPartitionFor,
+  remotePartitionEntriesOfUser,
+  remotePartitionEntryFor,
   remotePartitionFor,
-  remotePartitionsOfUser,
   removeRemotePartitions,
+  type RemotePartitionEntry,
 } from "./remote-partition-store";
 import {
   mintProxyCredential,
@@ -51,6 +73,13 @@ export type RemoteNetworkAnswer =
   | { readonly kind: "unsupported" }
   | { readonly kind: "unavailable" };
 
+export interface RemotePartitionObservedDelta {
+  readonly userId: string;
+  readonly hostId: string;
+  readonly partition: string;
+  readonly delta: BrowserRemotePartitionCookiesDelta;
+}
+
 export interface RemoteNetworksDeps {
   /** Main's verified account, never a renderer's word; `null` while none. */
   readonly userId: () => string | null;
@@ -70,6 +99,12 @@ export interface RemoteNetworksDeps {
   /** Closes every guest drawn in `partitionSession`, in every window. */
   readonly closeGuests: (partitionSession: Session) => Promise<void>;
   readonly lookup: (host: string) => Promise<readonly ResolvedAddress[]>;
+  /**
+   * Delivers one coalesced delta from a persisted personal remote partition to
+   * its home connection, or returns `false` when offline / unattached so
+   * `removedKeys` are queued in the index.
+   */
+  readonly onPartitionDelta: (event: RemotePartitionObservedDelta) => boolean;
 }
 
 interface PartitionNetwork {
@@ -117,6 +152,35 @@ function asRemoteEntry(
     : null;
 }
 
+/**
+ * Persisted personal remote homes (physical remotes and personal sandboxes) are
+ * eligible for partition cookie observation and write-back; team homes and team
+ * sandboxes never are.
+ */
+function isPersonalRemoteWriteBackTarget(
+  entry: HostDirectoryEntry | null,
+): entry is RemoteHostDirectoryEntry {
+  const remote = asRemoteEntry(entry);
+  if (remote === null) return false;
+  if (remote.owner?.kind === "team") return false;
+  if (remote.sandbox !== null && remote.sandbox.ownerTeamId !== null) {
+    return false;
+  }
+  return true;
+}
+
+interface PartitionObserverRecord {
+  readonly userId: string;
+  readonly hostId: string;
+  readonly partition: string;
+  readonly session: Session;
+  readonly observer: BrowserCookieChangeObserver;
+}
+
+function hostKeyOf(userId: string, hostId: string): string {
+  return `${userId}\u0000${hostId}`;
+}
+
 let active: RemoteNetworks | null = null;
 
 /**
@@ -132,6 +196,17 @@ export class RemoteNetworks {
   private readonly pending = new Map<string, Promise<RemoteNetworkAnswer>>();
   private readonly pendingIsolatedReleases = new Map<string, Promise<void>>();
   private readonly sessions = new WeakMap<object, Session>();
+  private readonly observers = new Map<string, PartitionObserverRecord>();
+  private readonly observersBySession = new WeakMap<
+    object,
+    BrowserCookieChangeObserver
+  >();
+  private readonly observersByHostKey = new Map<
+    string,
+    PartitionObserverRecord
+  >();
+  private readonly pendingEmitWrites = new Map<string, Set<Promise<void>>>();
+  private readonly forgetEpochs = new Map<string, number>();
   private disposed = false;
 
   constructor(private readonly deps: RemoteNetworksDeps) {
@@ -225,6 +300,14 @@ export class RemoteNetworks {
       ) {
         return { kind: "unavailable" };
       }
+      if (!isolated) {
+        this.attachObserverIfPersonalPersisted(
+          userId,
+          target,
+          partition,
+          ensureBrowserViewSessionForPartition(partition),
+        );
+      }
       return { kind: "ready", partition, mode: existing.mode };
     }
     if (existing !== undefined && existing.mode !== egressModeFor(target)) {
@@ -306,6 +389,14 @@ export class RemoteNetworks {
     ) {
       return { kind: "unavailable" };
     }
+    if (!isolated) {
+      this.attachObserverIfPersonalPersisted(
+        userId,
+        liveTarget,
+        partition,
+        ensureBrowserViewSessionForPartition(partition),
+      );
+    }
     log.info("[remote-network] partition network ready", {
       computer: liveTarget.label,
       partition,
@@ -365,6 +456,14 @@ export class RemoteNetworks {
     }
     const partitionSession = ensureBrowserViewSessionForPartition(partition);
     this.sessions.set(partitionSession, partitionSession);
+    if (!isolated) {
+      this.attachObserverIfPersonalPersisted(
+        userId,
+        target,
+        partition,
+        partitionSession,
+      );
+    }
     const network: PartitionNetwork = {
       partition,
       userId,
@@ -450,9 +549,112 @@ export class RemoteNetworks {
     return this.sessions.has(candidate);
   }
 
+  isObservedSession(candidate: object): boolean {
+    return this.observersBySession.has(candidate);
+  }
+
+  noteAppliedKeysForSession(
+    candidate: object,
+    keys: readonly BrowserCookieKey[],
+  ): void {
+    this.observersBySession.get(candidate)?.noteAppliedKeys(keys);
+  }
+
+  forgetAppliedKeysForSession(
+    candidate: object,
+    keys: readonly BrowserCookieKey[],
+  ): void {
+    this.observersBySession.get(candidate)?.forgetAppliedKeys(keys);
+  }
+
+  forgetEpoch(userId: string, hostId: string): number {
+    return this.forgetEpochs.get(hostKeyOf(userId, hostId)) ?? 0;
+  }
+
+  bumpForgetEpoch(userId: string, hostId: string): void {
+    const key = hostKeyOf(userId, hostId);
+    this.forgetEpochs.set(key, (this.forgetEpochs.get(key) ?? 0) + 1);
+  }
+
+  async flushPartition(partition: string): Promise<void> {
+    const record = this.observers.get(partition);
+    if (record !== undefined) {
+      await record.observer.flush();
+    }
+    await this.awaitPendingEmitWrites(partition);
+  }
+
+  async flushPartitionByHost(userId: string, hostId: string): Promise<void> {
+    const record = this.observersByHostKey.get(hostKeyOf(userId, hostId));
+    if (record === undefined) return;
+    await this.flushPartition(record.partition);
+  }
+
+  async flushAllPartitions(): Promise<void> {
+    await Promise.allSettled(
+      [...this.observers.keys()].map((partition) =>
+        this.flushPartition(partition),
+      ),
+    );
+  }
+
+  async capturePersistedPartitionCookies(
+    userId: string,
+    hostId: string,
+  ): Promise<readonly BrowserStorageCookie[] | null> {
+    if (this.isKnownTeamHost(hostId)) return null;
+    const entry = remotePartitionEntryFor(userId, hostId);
+    if (entry === null) return null;
+    const partitionSession = ensureBrowserViewSessionForPartition(
+      entry.partition,
+    );
+    return browserStorageCookies(await partitionSession.cookies.get({}));
+  }
+
+  hasObserver(partition: string): boolean {
+    return this.observers.has(partition);
+  }
+
+  observerForPartition(partition: string): BrowserCookieChangeObserver | null {
+    return this.observers.get(partition)?.observer ?? null;
+  }
+
+  isKnownTeamHost(hostId: string): boolean {
+    const row = this.deps.directory.peek(hostId);
+    return row !== null && !isPersonalRemoteWriteBackTarget(row);
+  }
+
+  dispatchOrQueueDelta(
+    userId: string,
+    hostId: string,
+    partition: string,
+    delta: BrowserRemotePartitionCookiesDelta,
+  ): Promise<void> {
+    if (this.disposed || this.isKnownTeamHost(hostId)) return Promise.resolve();
+    if (this.deps.userId() !== userId) return Promise.resolve();
+    const sent = this.deps.onPartitionDelta({
+      userId,
+      hostId,
+      partition,
+      delta,
+    });
+    if (sent) return Promise.resolve();
+    const queued = recordPendingRemotePartitionRemovals({
+      userId,
+      hostId,
+      domain: delta.domain,
+      removedKeys: delta.removedKeys,
+      presentCookies: delta.cookies,
+      capturedAt: delta.capturedAt,
+    });
+    this.trackEmitWrite(partition, queued);
+    return queued;
+  }
+
   /**
    * "Clear" one site on a real tab: the site's cookies in that tab's own
-   * partition, and nowhere else.
+   * partition, and nowhere else. Removals are never suppressed so real-tab clears
+   * flow to that home's slice.
    */
   async clearSiteInTab(domain: string, guestSession: object): Promise<void> {
     const partitionSession = this.sessions.get(guestSession);
@@ -463,27 +665,51 @@ export class RemoteNetworks {
   /**
    * Ends every network not of `userId` (every network for `null`): its
    * sockets are destroyed, its held connections fail, its credential is
-   * invalidated. Listeners and data stay.
+   * invalidated, and its cookie observer is disposed. Listeners and data stay.
    */
   endNetworksExcept(userId: string | null): void {
     for (const network of [...this.networks.values()]) {
       if (network.userId !== userId) {
+        this.disposeObserver(network.partition);
         this.tearDown(network, "account");
         if (network.isolated) this.retireListener(network);
+      }
+    }
+    for (const record of [...this.observers.values()]) {
+      if (record.userId !== userId) {
+        this.disposeObserver(record.partition);
       }
     }
   }
 
   /**
    * Follows main's directory after a completed read: a computer that left the
-   * account's list, or changed owner, ends its network for good; a new relay
-   * address or key replaces its session.
+   * account's list, changed owner, or lost personal write-back eligibility ends
+   * its network and disposes its cookie observer; a new relay address or key
+   * replaces its session.
    */
   followDirectory(): void {
     for (const network of [...this.networks.values()]) {
-      if (network.credential === null) continue;
+      if (network.credential === null) {
+        const currentRow = asRemoteEntry(
+          this.deps.directory.peek(network.hostId),
+        );
+        if (
+          currentRow === null ||
+          ownerKeyOf(currentRow) !== network.ownerKey ||
+          !isPersonalRemoteWriteBackTarget(currentRow)
+        ) {
+          this.disposeObserver(network.partition);
+        }
+        continue;
+      }
       const row = asRemoteEntry(this.deps.directory.peek(network.hostId));
-      if (row === null || ownerKeyOf(row) !== network.ownerKey) {
+      if (
+        row === null ||
+        ownerKeyOf(row) !== network.ownerKey ||
+        !isPersonalRemoteWriteBackTarget(row)
+      ) {
+        this.disposeObserver(network.partition);
         this.tearDown(network, "computer-removed");
         if (network.isolated) this.retireListener(network);
         continue;
@@ -537,6 +763,7 @@ export class RemoteNetworks {
    * its listener closes, and its credential is never accepted again.
    */
   async removePartition(partition: string): Promise<void> {
+    this.disposeObserver(partition);
     const network = this.networks.get(partition);
     if (network === undefined) return;
     this.tearDown(network, "removed");
@@ -548,14 +775,18 @@ export class RemoteNetworks {
 
   /** The listener stops accepting and its port names no partition again. */
   private retireListener(network: PartitionNetwork): void {
+    this.disposeObserver(network.partition);
     this.networks.delete(network.partition);
     this.networksByPort.delete(network.port);
     network.listener.close();
   }
 
-  /** Quit: every network ends and every listener closes; data stays on disk. */
+  /** Quit: every network ends, every observer stops, and every listener closes; data stays on disk. */
   dispose(): void {
     this.disposed = true;
+    for (const partition of [...this.observers.keys()]) {
+      this.disposeObserver(partition);
+    }
     for (const network of this.networks.values()) {
       this.tearDown(network, "quit");
       network.listener.close();
@@ -563,6 +794,89 @@ export class RemoteNetworks {
     this.networks.clear();
     this.networksByPort.clear();
     if (active === this) active = null;
+  }
+
+  private attachObserverIfPersonalPersisted(
+    userId: string,
+    target: RemoteHostDirectoryEntry,
+    partition: string,
+    partitionSession: Session,
+  ): void {
+    if (
+      this.disposed ||
+      this.observers.has(partition) ||
+      !isPersistedRemotePartition(partition) ||
+      !isPersonalRemoteWriteBackTarget(target)
+    ) {
+      return;
+    }
+    const observer = new BrowserCookieChangeObserver({
+      cookies: partitionSession.cookies,
+      includeSessionCookieRemovals: true,
+      coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+      now: () => Date.now(),
+      monotonicNow: () => performance.now(),
+      onLocalCookieWrite: () => undefined,
+      emit: (delta: BrowserPrimaryProfileDelta) => {
+        if (this.observers.get(partition)?.observer !== observer) return;
+        void this.dispatchOrQueueDelta(userId, target.hostId, partition, {
+          domain: delta.domain,
+          cookies: delta.cookies,
+          removedKeys: delta.removedKeys,
+          capturedAt: delta.issuedAt,
+        });
+      },
+    });
+    const record: PartitionObserverRecord = {
+      userId,
+      hostId: target.hostId,
+      partition,
+      session: partitionSession,
+      observer,
+    };
+    this.observers.set(partition, record);
+    this.observersBySession.set(partitionSession, observer);
+    this.observersByHostKey.set(hostKeyOf(userId, target.hostId), record);
+    observer.attach();
+  }
+
+  private disposeObserver(partition: string): void {
+    const record = this.observers.get(partition);
+    if (record === undefined) return;
+    record.observer.dispose();
+    this.observers.delete(partition);
+    this.observersBySession.delete(record.session);
+    const key = hostKeyOf(record.userId, record.hostId);
+    if (this.observersByHostKey.get(key) === record) {
+      this.observersByHostKey.delete(key);
+    }
+  }
+
+  private trackEmitWrite(partition: string, promise: Promise<void>): void {
+    let set = this.pendingEmitWrites.get(partition);
+    if (set === undefined) {
+      set = new Set();
+      this.pendingEmitWrites.set(partition, set);
+    }
+    const tracked = promise.catch((error: unknown) => {
+      log.warn("[remote-network] persisting pending removals failed", {
+        partition,
+        error: describeLogError(error),
+      });
+    });
+    const entry = tracked.finally(() => {
+      const current = this.pendingEmitWrites.get(partition);
+      if (current === undefined) return;
+      current.delete(entry);
+      if (current.size === 0) this.pendingEmitWrites.delete(partition);
+    });
+    set.add(entry);
+  }
+
+  private async awaitPendingEmitWrites(partition: string): Promise<void> {
+    const pending = this.pendingEmitWrites.get(partition);
+    if (pending === undefined || pending.size === 0) return;
+    await Promise.all([...pending]);
   }
 
   private tearDown(network: PartitionNetwork, reason: string): void {
@@ -588,30 +902,120 @@ export async function clearRemoteSiteForUser(
   userId: string,
   domain: string,
 ): Promise<void> {
-  await everyPartitionOf(userId, (partitionSession) =>
-    clearBrowserSite(domain, partitionSession, () => []),
-  );
+  await everyPartitionOf(userId, async (entry, partitionSession) => {
+    if (
+      active?.hasObserver(entry.partition) === true ||
+      !isPersistedRemotePartition(entry.partition) ||
+      active?.isKnownTeamHost(entry.hostId) === true
+    ) {
+      await clearBrowserSite(domain, partitionSession, () => []);
+      return;
+    }
+    const before = browserStorageCookies(
+      await partitionSession.cookies.get({ domain }),
+    ).filter((cookie) => cookieDomainInScope(cookie.domain, domain));
+    await clearBrowserSite(domain, partitionSession, () => []);
+    if (before.length === 0) return;
+    const after = browserStorageCookies(
+      await partitionSession.cookies.get({ domain }),
+    ).filter((cookie) => cookieDomainInScope(cookie.domain, domain));
+    const afterIds = new Set(after.map((cookie) => cookieKeyId(cookie)));
+    const seenRemoved = new Map<string, BrowserCookieKey>();
+    for (const cookie of before) {
+      const id = cookieKeyId(cookie);
+      if (!afterIds.has(id) && !seenRemoved.has(id)) {
+        seenRemoved.set(id, {
+          domain: cookie.domain,
+          name: cookie.name,
+          path: cookie.path,
+        });
+      }
+    }
+    const removedKeys = [...seenRemoved.values()];
+    if (removedKeys.length === 0) return;
+    const delta: BrowserRemotePartitionCookiesDelta = {
+      domain,
+      cookies: after,
+      removedKeys,
+      capturedAt: Date.now(),
+    };
+    if (active !== null) {
+      await active.dispatchOrQueueDelta(
+        entry.userId,
+        entry.hostId,
+        entry.partition,
+        delta,
+      );
+      return;
+    }
+    await recordPendingRemotePartitionRemovals({
+      userId: entry.userId,
+      hostId: entry.hostId,
+      domain,
+      removedKeys,
+      presentCookies: after,
+      capturedAt: delta.capturedAt,
+    });
+  });
 }
 
-/** "Forget all browser logins": every remote partition of `userId`, emptied. */
-export async function forgetRemoteLoginsForUser(userId: string): Promise<void> {
-  await everyPartitionOf(userId, (partitionSession) =>
-    partitionSession.clearStorageData(),
-  );
+/**
+ * "Forget all browser logins": empties every remote partition of `userId` under
+ * whole-jar suppression and sends `forgetRemotePartitionCookies` (or queues
+ * it offline) to each non-team home this account holds a partition for.
+ */
+export async function forgetRemoteLoginsForUser(
+  userId: string,
+  sendForgetToHost: (
+    hostId: string,
+    forget: BrowserForgetRemotePartitionCookies,
+  ) => boolean,
+): Promise<void> {
+  const forgottenAt = Date.now();
+  await everyPartitionOf(userId, async (entry, partitionSession) => {
+    active?.bumpForgetEpoch(userId, entry.hostId);
+    const observer = active?.observerForPartition(entry.partition) ?? null;
+    if (observer !== null) {
+      await observer.suppressAll(() => partitionSession.clearStorageData());
+    } else {
+      await partitionSession.clearStorageData();
+    }
+    if (active?.isKnownTeamHost(entry.hostId) === true) return;
+    if (!isPersistedRemotePartition(entry.partition)) {
+      sendForgetToHost(entry.hostId, { forgottenAt });
+      return;
+    }
+    const sent = sendForgetToHost(entry.hostId, { forgottenAt });
+    if (sent) {
+      await clearPendingRemotePartitionWriteBack(userId, entry.hostId);
+    } else {
+      await recordPendingRemotePartitionForget(
+        userId,
+        entry.hostId,
+        forgottenAt,
+      );
+    }
+  });
 }
 
 async function everyPartitionOf(
   userId: string,
-  action: (partitionSession: Session) => Promise<void>,
+  action: (
+    entry: RemotePartitionEntry,
+    partitionSession: Session,
+  ) => Promise<void>,
 ): Promise<void> {
   let failure: { readonly error: unknown } | null = null;
-  for (const partition of remotePartitionsOfUser(userId)) {
+  for (const entry of remotePartitionEntriesOfUser(userId)) {
     try {
-      await action(ensureBrowserViewSessionForPartition(partition));
+      await action(
+        entry,
+        ensureBrowserViewSessionForPartition(entry.partition),
+      );
     } catch (error) {
       failure ??= { error };
       log.warn("[remote-network] clearing a remote partition failed", {
-        partition,
+        partition: entry.partition,
         error: describeLogError(error),
       });
     }

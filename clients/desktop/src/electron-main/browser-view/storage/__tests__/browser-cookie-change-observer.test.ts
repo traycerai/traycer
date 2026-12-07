@@ -172,6 +172,7 @@ function makeObserverAtAttach(
     now: () => Date.now(),
     monotonicNow: () => Date.now(),
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+    includeSessionCookieRemovals: false,
     onLocalCookieWrite: (key) => localWrites.push(key),
   });
   observer.attach();
