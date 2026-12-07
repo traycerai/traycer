@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import {
   queryOptions,
   skipToken,
@@ -14,6 +14,8 @@ import {
   type EnvironmentCloud,
   type EnvironmentCloudSource,
 } from "@traycer-clients/shared/environment/environment-cloud";
+import type { ConfigurationItemWrite } from "@traycer-clients/shared/environment/configuration-settings";
+import { writeForExpectedHost } from "@traycer-clients/shared/environment/expected-host";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   ENVIRONMENT_WRITE_STALE_CODE,
@@ -30,7 +32,10 @@ import {
   canonicalSettingValue,
   settingsSaveBaseAddress,
   settingsSaveItemEdit,
+  settingsSaveNamedItem,
+  settingsSaveNamedItemEdit,
   settingsSaveUnchangedPut,
+  type ComputerNamedSave,
   type SettingsItemEdit,
   type SettingsSave,
   type SettingsSaveBase,
@@ -39,12 +44,13 @@ import { useEnvironmentHostReadQuery } from "@/hooks/bots/use-environment-host-r
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import {
-  beginEnvironmentCloudOperation,
+  beginEnvironmentItemWriteForHost,
   useEnvironmentCloud,
   useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { HostRpcRegistry } from "@/lib/host";
+import { expectedHostOf } from "@/lib/host/expected-host";
 import type { SettingsSaveCoordinator } from "@/lib/environment/settings-save-coordinator";
 import type {
   PendingSettingsSave,
@@ -56,6 +62,10 @@ import type { SettingsSaveOrigin } from "@/lib/environment/settings-save-origin"
 import { environmentQueryKeys } from "@/lib/query-keys";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useSettingsSaveCoordinator } from "@/providers/settings-save-coordinator-context";
+import {
+  useSettingsSaveEditor,
+  type SaveLedger,
+} from "@/providers/settings-save-editor-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
@@ -180,25 +190,8 @@ interface SaveScope {
   /** The host runs the person's own environment, which takes its saves from the service. */
   readonly runsPersonal: boolean;
   readonly handOver: EnvironmentHandOver;
-}
-
-/** A delete is ordered as a put: an absent row says nothing of which save removed it. */
-interface SaveLedger {
-  readonly take: () => number;
-  readonly publish: (address: string, order: number) => boolean;
-}
-
-function createSaveLedger(): SaveLedger {
-  let next = 0;
-  const published = new Map<string, number>();
-  return {
-    take: () => next++,
-    publish: (address, order) => {
-      if ((published.get(address) ?? -1) > order) return false;
-      published.set(address, order);
-      return true;
-    },
-  };
+  /** The requester host, which names the item of an act only it can name. */
+  readonly client: HostClient<HostRpcRegistry>;
 }
 
 function rowAddress(edit: SettingsItemEdit): string {
@@ -228,7 +221,7 @@ function withOwnWrite(
 }
 
 /**
- * Only a row this session's own applied save wrote moves the base; a row anyone
+ * Only a row this editor's own applied save wrote moves the base; a row anyone
  * else wrote leaves it, so the next edit waits in review. A read answered after a
  * later save moved the same row's base leaves it there.
  */
@@ -265,6 +258,45 @@ interface SaveOperation {
   readonly order: number;
 }
 
+/** A base read a save makes goes out on the save's own sign-in. */
+function saveReads(scope: SaveScope, operation: SaveOperation): EditBaseScope {
+  return { ...scope, source: () => operation.cloud };
+}
+
+function rowsReader(
+  queryClient: QueryClient,
+  reads: EditBaseScope,
+): (kind: string, key: string) => Promise<AuthnItemRow[]> {
+  return async (kind, key) =>
+    (await queryClient.fetchQuery(saveItemsQuery(reads, kind))).filter(
+      (row) => row.key === key,
+    );
+}
+
+async function followPress(
+  scope: SaveScope,
+  operation: SaveOperation,
+  save: SettingsSave,
+  accountId: string | null,
+): Promise<PendingSettingsSave> {
+  // Where such an act goes is the computer's to say, never authn's host row,
+  // which a move or a Stop clears before the act reaches the computer. It
+  // remembers nothing, so the account's memory has no say in it.
+  if (scope.runsPersonal && isComputerNamedSave(save)) {
+    return followNamedItem(scope, operation, save);
+  }
+  // A hold is remembered in the signed-in account's memory: until that memory
+  // is installed, no other save is followed, and once it is no longer
+  // installed, the hold is not sent.
+  if (accountId === null) return NOTHING_TO_FOLLOW;
+  const pending = await followSave(scope, operation, save, accountId).catch(
+    () => NOTHING_TO_FOLLOW,
+  );
+  if (scope.coordinator.account() === accountId) return pending;
+  if (pending.kind === "send") pending.failed();
+  return { kind: "abandoned", method: save.method };
+}
+
 async function followSave(
   scope: SaveScope,
   operation: SaveOperation,
@@ -272,17 +304,10 @@ async function followSave(
   accountId: string,
 ): Promise<PendingSettingsSave> {
   const { coordinator, queryClient, environmentId, hostId } = scope;
-  // A base read this save makes goes out on the save's own sign-in.
-  const reads: EditBaseScope = { ...scope, source: () => operation.cloud };
-  const rowsOf = async (kind: string, key: string) =>
-    (await queryClient.fetchQuery(saveItemsQuery(reads, kind))).filter(
-      (row) => row.key === key,
-    );
+  const reads = saveReads(scope, operation);
+  const rowsOf = rowsReader(queryClient, reads);
   const host = await queryClient.fetchQuery(saveHostQuery(reads, hostId));
   if (host === null) return NOTHING_TO_FOLLOW;
-  if (scope.runsPersonal && itemNamedByTheComputer(save)) {
-    return NOTHING_TO_FOLLOW;
-  }
   const address = settingsSaveBaseAddress(save);
   const baseRows =
     address === null ? [] : await rowsOf(address.kind, address.key);
@@ -346,17 +371,108 @@ async function followSave(
   };
 }
 
-/**
- * Which Personal item an account or a provider's MCP server is, only the
- * computer decides: it proves a folder signed in to another account is not the
- * item's, and which provider's copy holds a server and under which key. Those
- * saves stay the computer's.
- */
-function itemNamedByTheComputer(save: SettingsSave): boolean {
+function isComputerNamedSave(save: SettingsSave): save is ComputerNamedSave {
   return (
     save.method === "providers.setEnabled" ||
     save.method === "providers.nativeMutate"
   );
+}
+
+/**
+ * An account's act, or a provider's MCP server remove or tool toggle, on a
+ * computer running Personal. Which item it edits only the computer decides: it
+ * proves a folder signed in to another account is not the item's, and which
+ * provider's entry holds a server, under which key. It is written to the
+ * service by the item the computer names in its list (`environmentItems`).
+ * Only an answer hands the act to the computer: one that names no item for it
+ * in the save's environment, or a computer too old to say. Any other, and any
+ * read that fails, sends it nowhere: the computer's own act where it is now
+ * could remove what its move kept.
+ */
+async function followNamedItem(
+  scope: SaveScope,
+  operation: SaveOperation,
+  save: ComputerNamedSave,
+): Promise<PendingSettingsSave> {
+  const failedText = actFailedText(save);
+  // A provider's own switch is no account's act: it names no item.
+  if (failedText === null) return NOTHING_TO_FOLLOW;
+  const refused: PendingSettingsSave = {
+    kind: "refused",
+    error: new HostRpcError({
+      code: "RPC_ERROR",
+      message: failedText,
+      requestId: "",
+      method: save.method,
+      fatalDetails: null,
+    }),
+  };
+  try {
+    return (await namedItemSave(scope, operation, save)) ?? refused;
+  } catch {
+    return refused;
+  }
+}
+
+/** The line the act's page gives a failed save of it (its toast's fallback). */
+function actFailedText(save: ComputerNamedSave): string | null {
+  if (save.method === "providers.nativeMutate")
+    return "Couldn't update MCP server.";
+  switch (save.request.profileAction?.type) {
+    case "remove":
+      return "Couldn't remove profile.";
+    case "rename":
+      return "Couldn't rename profile.";
+    case "recolor":
+      return "Couldn't recolor profile.";
+    default:
+      return null;
+  }
+}
+
+/** Null for an item the computer names that the service holds no editable row of. */
+async function namedItemSave(
+  scope: SaveScope,
+  operation: SaveOperation,
+  save: ComputerNamedSave,
+): Promise<PendingSettingsSave | null> {
+  const { environmentItems } = await scope.client.request("providers.list", {
+    native: null,
+  });
+  if (environmentItems === undefined) return NOTHING_TO_FOLLOW;
+  const { placement } = environmentItems;
+  if (placement.kind === "unsettled")
+    return { kind: "refused", error: notReadYet(save.method) };
+  if (
+    placement.kind === "none" ||
+    placement.environmentId !== scope.environmentId
+  )
+    return { kind: "refused", error: computerLeft(save.method) };
+  const address = settingsSaveNamedItem(save, environmentItems);
+  if (address === null) return NOTHING_TO_FOLLOW;
+  const rows = await rowsReader(scope.queryClient, saveReads(scope, operation))(
+    address.kind,
+    address.key,
+  );
+  // Neither an account's nor a server's item has per-OS rows.
+  const mapping = settingsSaveNamedItemEdit(save, address.key, {
+    rows: rows.map((row) => ({ os: row.os, value: row.value })),
+    hostOs: null,
+  });
+  if (mapping.kind !== "proposal") return null;
+  if (!operation.cloud.onOriginSignIn()) {
+    return { kind: "abandoned", method: save.method };
+  }
+  const { edit } = mapping;
+  return {
+    kind: "service",
+    write: () =>
+      writeToService(scope, operation, {
+        edit,
+        revision: liveRowAt(rows, edit.os)?.revision ?? null,
+        method: save.method,
+      }),
+  };
 }
 
 /**
@@ -404,7 +520,8 @@ interface ServiceWrite {
 /**
  * The edit the computer would refuse, written as the cloud page writes it: on
  * the press's sign-in, at the revision the editor read, and handed to the
- * computer before it answers.
+ * computer before it answers. It holds only while the computer is still in the
+ * environment its placement named: one that has left saves nothing there.
  */
 async function writeToService(
   scope: SaveScope,
@@ -412,7 +529,7 @@ async function writeToService(
   { edit, revision, method }: ServiceWrite,
 ): Promise<ServiceSave> {
   const { environmentId, queryClient } = scope;
-  const send = beginEnvironmentCloudOperation(
+  const send = beginEnvironmentItemWriteForHost(
     () => operation.cloud,
     scope.handOver,
   );
@@ -423,14 +540,19 @@ async function writeToService(
     os: edit.os,
     revision,
   };
-  const answer =
+  const write: ConfigurationItemWrite =
     edit.operation === "put"
-      ? await send("environment.configuration.items.put", {
-          ...address,
-          value: edit.value,
-          from: null,
-        })
-      : await send("environment.configuration.items.delete", address);
+      ? {
+          method: "PUT",
+          request: { ...address, value: edit.value, from: null },
+        }
+      : { method: "DELETE", request: address };
+  const answer = await writeForExpectedHost(
+    environmentId,
+    expectedHostOf(scope.client, scope.hostId, queryClient),
+    (hostId) => send(write, hostId),
+    (written) => written.outcome === "host_not_bound",
+  );
   invalidateConfigurationReads(queryClient, environmentId, [
     "environment.configuration.items",
   ]);
@@ -438,12 +560,36 @@ async function writeToService(
     await keepOwnWrite(scope, operation, edit).catch(() => undefined);
     return { environmentId, revision: answer.revision };
   }
+  if (answer.outcome === "host_not_bound") throw computerLeft(method);
   // The revision edited over is no longer the row's: the next save reads it again.
   void queryClient.invalidateQueries({
     queryKey: saveItemsQuery(scope, edit.kind).queryKey,
     exact: true,
   });
   throw refusedServiceSave(answer, method);
+}
+
+function computerLeft(method: string): HostRpcError {
+  return new HostRpcError({
+    code: "host-left-environment",
+    message:
+      "This computer is no longer in this environment. Nothing was saved.",
+    requestId: "",
+    method,
+    fatalDetails: null,
+  });
+}
+
+/** The computer's own answer to an edit made before it has read its configuration. */
+function notReadYet(method: string): HostRpcError {
+  return new HostRpcError({
+    code: "RPC_ERROR",
+    message:
+      "This computer hasn't read your configuration yet. Try again in a moment.",
+    requestId: "",
+    method,
+    fatalDetails: null,
+  });
 }
 
 /** The refusal a host gives the same answer, so the page's own handling reads it. */
@@ -481,8 +627,7 @@ function useSaveScope(
   client: HostClient<HostRpcRegistry> | null,
   kinds: readonly string[],
 ): SaveScope | null {
-  const [session] = useState(() => crypto.randomUUID());
-  const [ledger] = useState(createSaveLedger);
+  const { session, ledger } = useSettingsSaveEditor();
   const coordinator = useSettingsSaveCoordinator();
   const hostId = useRequesterHostId(client);
   const environmentRead = useEnvironmentHostReadQuery(
@@ -503,6 +648,7 @@ function useSaveScope(
   const scope = useMemo<SaveScope | null>(
     () =>
       coordinator === null ||
+      client === null ||
       source === null ||
       environmentId === null ||
       hostId === null ||
@@ -519,6 +665,7 @@ function useSaveScope(
             ledger,
             runsPersonal,
             handOver,
+            client,
           },
     [
       coordinator,
@@ -531,6 +678,7 @@ function useSaveScope(
       ledger,
       runsPersonal,
       handOver,
+      client,
     ],
   );
 
@@ -583,25 +731,17 @@ export function useSettingsSave(
         return { kind: "abandoned", method: save.method };
       }
       if (sentOn !== scope.hostId) return NOTHING_TO_FOLLOW;
-      const accountId = scope.coordinator.account();
-      if (accountId === null) return NOTHING_TO_FOLLOW;
       const operation: SaveOperation = {
         cloud: pressedOn,
         order: scope.ledger.take(),
       };
-      let pending: PendingSettingsSave;
-      try {
-        pending = await followSave(scope, operation, save, accountId);
-      } catch {
-        pending = NOTHING_TO_FOLLOW;
-      }
-      if (
-        pressedOn.onOriginSignIn() &&
-        isEditorsAccount() &&
-        scope.coordinator.account() === accountId
-      ) {
-        return pending;
-      }
+      const pending = await followPress(
+        scope,
+        operation,
+        save,
+        scope.coordinator.account(),
+      );
+      if (pressedOn.onOriginSignIn() && isEditorsAccount()) return pending;
       // Pressed on a sign-in that has ended: not sent, and its remembered record is not out.
       if (pending.kind === "send") pending.failed();
       return { kind: "abandoned", method: save.method };

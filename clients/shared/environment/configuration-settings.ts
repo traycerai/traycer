@@ -226,48 +226,84 @@ function refusalOf(
     : "key";
 }
 
+/** One row's put or delete. */
+export type ConfigurationItemWrite =
+  | {
+      readonly method: "PUT";
+      readonly request: EnvironmentConfigurationItemPutRequest;
+    }
+  | {
+      readonly method: "DELETE";
+      readonly request: EnvironmentConfigurationItemDeleteRequest;
+    };
+
+function sendItemWrite(
+  cloud: EnvironmentCloud,
+  { method, request }: ConfigurationItemWrite,
+  hostId: string | null,
+): Promise<EnvironmentAnswer> {
+  const { environmentId, kind, ...body } = request;
+  const path = `${environmentPath(environmentId)}/items/${encodeURIComponent(kind)}`;
+  // Only a rename names `from`: an authn from before renames refuses a body
+  // that carries it, and a plain put must still reach that one.
+  const sent = Object.fromEntries(
+    Object.entries({ ...body, upload: null }).filter(
+      ([field, value]) => field !== "from" || value !== null,
+    ),
+  );
+  return hostId === null
+    ? sendSettings(cloud, method, path, sent)
+    : writeSettingsForHost(cloud, method, path, sent, hostId);
+}
+
 export async function putConfigurationItem(
   cloud: EnvironmentCloud,
   request: EnvironmentConfigurationItemPutRequest,
 ): Promise<
   EnvironmentConfigurationItemWriteResponse & ConfigurationItemPutRefusal
 > {
-  const { environmentId, kind, from, ...body } = request;
   const answer = await itemWriteOutcome(
     cloud,
-    environmentId,
-    kind,
-    await sendSettings(
-      cloud,
-      "PUT",
-      `${environmentPath(environmentId)}/items/${encodeURIComponent(kind)}`,
-      // Only a rename names `from`: an authn from before renames refuses a
-      // body that carries it, and a plain put must still reach that one.
-      from === null
-        ? { ...body, upload: null }
-        : { ...body, upload: null, from },
-    ),
+    request.environmentId,
+    request.kind,
+    await sendItemWrite(cloud, { method: "PUT", request }, null),
   );
-  return { ...answer.response, refusedAt: refusalOf(answer, from) };
+  return { ...answer.response, refusedAt: refusalOf(answer, request.from) };
 }
 
 export async function deleteConfigurationItem(
   cloud: EnvironmentCloud,
   request: EnvironmentConfigurationItemDeleteRequest,
 ): Promise<EnvironmentConfigurationItemWriteResponse> {
-  const { environmentId, kind, ...body } = request;
   const answer = await itemWriteOutcome(
     cloud,
-    environmentId,
-    kind,
-    await sendSettings(
-      cloud,
-      "DELETE",
-      `${environmentPath(environmentId)}/items/${encodeURIComponent(kind)}`,
-      { ...body, upload: null },
-    ),
+    request.environmentId,
+    request.kind,
+    await sendItemWrite(cloud, { method: "DELETE", request }, null),
   );
   return answer.response;
+}
+
+/** An item write's answer, or authn's refusal of one whose computer left its environment. */
+export type ConfigurationItemWriteForHostAnswer =
+  | EnvironmentConfigurationItemWriteResponse
+  | { readonly outcome: "host_not_bound" };
+
+/**
+ * The same write, held to `hostId` still being in the write's environment
+ * when one is named. Authn's `host_not_bound` refusal is answered apart from
+ * any other 409.
+ */
+export async function writeConfigurationItemForHost(
+  cloud: EnvironmentCloud,
+  write: ConfigurationItemWrite,
+  hostId: string | null,
+): Promise<ConfigurationItemWriteForHostAnswer> {
+  const answer = await sendItemWrite(cloud, write, hostId);
+  if (isHostNotBound(answer.status, answer.body))
+    return { outcome: "host_not_bound" };
+  const { environmentId, kind } = write.request;
+  return (await itemWriteOutcome(cloud, environmentId, kind, answer)).response;
 }
 
 interface McpServerItem {

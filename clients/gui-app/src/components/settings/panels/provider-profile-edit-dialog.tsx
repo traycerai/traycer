@@ -38,6 +38,7 @@ import { useAccountProfileRecolorForClient } from "@/hooks/providers/use-account
 import { useRemoveProviderProfile } from "@/hooks/providers/use-remove-provider-profile-mutation";
 import { useNameProfileRecordForClient } from "@/hooks/providers/use-name-profile-record-mutation";
 import { useRenameProviderProfile } from "@/hooks/providers/use-rename-provider-profile-mutation";
+import { SettingsSaveEditorProvider } from "@/providers/settings-save-editor-provider";
 import { useProvidersAnswerProfileNameForClient } from "@/hooks/providers/use-providers-answer-profile-name-mutation";
 import {
   listOffersSignIns,
@@ -786,7 +787,7 @@ function showUnavailableProfile(
   return unavailable && !switchingAccount && !removePending;
 }
 
-export function ProfileEditDialog(props: {
+interface ProfileEditDialogProps {
   readonly state: ProviderCliState;
   readonly profileRecordsEnvironmentId?: string;
   /** The account this edit was opened on, for the edit's whole life. */
@@ -807,7 +808,18 @@ export function ProfileEditDialog(props: {
     profileId: string | null,
     enabled: boolean,
   ) => void;
-}): ReactNode {
+}
+
+/** One editor: a Save that renames and recolours edits the colour over its own rename. */
+export function ProfileEditDialog(props: ProfileEditDialogProps): ReactNode {
+  return (
+    <SettingsSaveEditorProvider>
+      <ProfileEditDialogContent {...props} />
+    </SettingsSaveEditorProvider>
+  );
+}
+
+function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
   const providerId = props.state.providerId;
   const [signInSettled, setSignInSettled] = useState(false);
   const signInOutcomes = useReauthSignInOutcomes(
