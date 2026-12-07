@@ -214,20 +214,17 @@ export function useProvidersMcpMutate(
           ),
         });
         // The list as this computer holds it once it has the service's value.
-        // A server a Remove left listed is this computer's own copy, which it
-        // now removes as its own act.
-        const savedByService = async (): Promise<McpMutateAnswer> => {
-          const data = mapProvidersListToMcpServers({
+        // A server the computer kept through a Remove (a local edit made
+        // since) stays listed; its own Remove of it is a later press.
+        const savedByService = async (): Promise<McpMutateAnswer> => ({
+          kind: "service",
+          data: mapProvidersListToMcpServers({
             response: await pressedClient.request(
               "providers.list",
               nativeMcpListParams(listParams),
             ),
-          });
-          const removed = mutation.action === "remove" ? mutation.name : null;
-          return data.servers.some((server) => server.name === removed)
-            ? sendToComputer()
-            : { kind: "service", data };
-        };
+          }),
+        });
         const answer = await sendFollowedSave<McpMutateAnswer>(
           await pressed.prepare(save, hostId, pressed.origin),
           sendToComputer,

@@ -2848,6 +2848,11 @@ export const providersListResponseSchemaV1014Preimage = lazySchema(() =>
 export const providersListEnvironmentItemsSchema = lazySchema(() =>
   z.object({
     /**
+     * The environment these items are of: the one whose configuration this
+     * computer holds. Null, with no items, while it holds none.
+     */
+    environmentId: z.string().min(1).nullable(),
+    /**
      * By the id an account's acts name. Its Remove deletes `itemKey`; its rename
      * and colour edit that item only when `renames`.
      */

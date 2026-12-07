@@ -1365,6 +1365,7 @@ describe("settingsSaveUnchangedPut", () => {
 });
 
 const NAMED_ITEMS: ProvidersListEnvironmentItems = {
+  environmentId: "environment-a",
   profiles: [
     {
       providerId: "claude-code",
@@ -1437,6 +1438,7 @@ describe("settingsSaveNamedItem", () => {
 
   it("names nothing the computer lists only under another provider", () => {
     const otherProvider: ProvidersListEnvironmentItems = {
+      ...NAMED_ITEMS,
       profiles: NAMED_ITEMS.profiles.map((profile) => ({
         ...profile,
         providerId: "codex",

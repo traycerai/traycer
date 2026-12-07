@@ -16,7 +16,7 @@ import { toastFromHostError } from "@/lib/host-error-toast";
 import { useSettingsSave } from "@/hooks/environment/use-settings-save";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { PROFILE_SAVE_KINDS } from "@/hooks/providers/provider-profile-save-request";
-import { profileRemovalAnswer } from "@/hooks/providers/provider-state-answer";
+import { providerStateAnswer } from "@/hooks/providers/provider-state-answer";
 
 export interface RemoveProviderProfileRequest {
   readonly providerId: RequestOfMethod<
@@ -70,8 +70,12 @@ export function useRemoveProviderProfileForClient(
           pressedOn,
         ),
       proposes: everyAnswerProposes,
-      answerSaved: ({ request, client: savedOn, send }) =>
-        profileRemovalAnswer(savedOn, request, send),
+      answerSaved: ({ request, client: savedOn }) =>
+        providerStateAnswer(
+          savedOn,
+          request.providerId,
+          "providers.setEnabled",
+        ),
     },
     options: {
       mutationKey: providersMutationKeys.removeProfile(),

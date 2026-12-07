@@ -88640,6 +88640,17 @@ export const FROZEN_CATALOG_LINE_SNAPSHOTS = {
         "environmentItems": {
           "type": "object",
           "properties": {
+            "environmentId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "profiles": {
               "type": "array",
               "items": {
@@ -88702,6 +88713,7 @@ export const FROZEN_CATALOG_LINE_SNAPSHOTS = {
             }
           },
           "required": [
+            "environmentId",
             "profiles",
             "mcpServers"
           ],

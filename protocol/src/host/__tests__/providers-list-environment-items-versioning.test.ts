@@ -13,6 +13,7 @@ import {
  */
 
 const ENVIRONMENT_ITEMS = {
+  environmentId: "environment-a",
   profiles: [
     {
       providerId: "claude-code",
