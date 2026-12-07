@@ -57,8 +57,13 @@ public class CrashReportProjectionTest {
     private static final String DEBUG_FILE = INSTALL_DIR + "TrichromeLibrary.apk!libmonochrome_64.so";
     private static final String FRAME_PACKAGE = "/data/app/~~K7Vt==/com.traycer/base.apk";
 
+    private static final String WORDING =
+            "Failed for a.b@c.com at https://h.example/p?q=1 (id 42)";
+    private static final String MASKED_WORDING =
+            "Failed for [email] at https://h.example/p?q=1 (id 42)";
+
     private static final String[] DROPPED = {
-        "the wording of the crash",
+        "a.b@c.com",
         "a@b.c",
         "https://authn.example/api/v3/user",
         "secret-token",
@@ -70,7 +75,9 @@ public class CrashReportProjectionTest {
         "should-drop",
         "install-id",
         "Ada's phone",
-        "8123456789",
+        "google-brand",
+        "64000000000",
+        "en_IN",
         "UP1A.231005.007",
         "6.1.43",
         "Traycer",
@@ -83,7 +90,6 @@ public class CrashReportProjectionTest {
         "0xheld",
         "0xreg",
         "RUNNABLE",
-        "thread-name-drop",
         "daemon",
         "raw-function",
         "mangled-symbol",
@@ -168,6 +174,19 @@ public class CrashReportProjectionTest {
         JSONArray fingerprint = json(CrashReportProjection.project(event)).getJSONArray("fingerprint");
         assertEquals(1, fingerprint.length());
         assertEquals("web-view-content-process-ended", fingerprint.getString(0));
+    }
+
+    @Test
+    public void project_omitsANullExceptionValue() throws Exception {
+        SentryEvent event = new SentryEvent(EVENT_TIME);
+        SentryException exception = new SentryException();
+        exception.setType("SIGTRAP");
+        event.setExceptions(Collections.singletonList(exception));
+
+        JSONObject value = json(CrashReportProjection.project(event))
+                .getJSONObject("exception").getJSONArray("values").getJSONObject(0);
+        assertEquals("SIGTRAP", value.getString("type"));
+        assertFalse(value.has("value"));
     }
 
     @Test
@@ -283,7 +302,7 @@ public class CrashReportProjectionTest {
         mechanism.setMeta(mechanismMeta);
         SentryException exception = new SentryException();
         exception.setType("SIGTRAP");
-        exception.setValue("the wording of the crash");
+        exception.setValue(WORDING);
         exception.setModule("libc.so");
         exception.setThreadId(12L);
         exception.setMechanism(mechanism);
@@ -292,7 +311,7 @@ public class CrashReportProjectionTest {
 
         SentryThread thread = new SentryThread();
         thread.setId(12L);
-        thread.setName("thread-name-drop");
+        thread.setName("RenderThread");
         thread.setState("RUNNABLE");
         thread.setCrashed(Boolean.TRUE);
         thread.setCurrent(Boolean.TRUE);
@@ -326,6 +345,11 @@ public class CrashReportProjectionTest {
         device.setId("install-id");
         device.setName("Ada's phone");
         device.setMemorySize(8123456789L);
+        device.setFreeMemory(123456789L);
+        device.setLowMemory(Boolean.TRUE);
+        device.setBrand("google-brand");
+        device.setStorageSize(64000000000L);
+        device.setLocale("en_IN");
         device.setBatteryLevel(0.42f);
         device.setTimezone(TimeZone.getTimeZone("Asia/Kolkata"));
         event.getContexts().setDevice(device);
@@ -440,12 +464,14 @@ public class CrashReportProjectionTest {
                 .put("sdk", new JSONObject().put("name", "sentry.java.android").put("version", "8.67.0"))
                 .put("exception", new JSONObject().put("values", new JSONArray().put(new JSONObject()
                         .put("type", "SIGTRAP")
+                        .put("value", MASKED_WORDING)
                         .put("module", "libc.so")
                         .put("thread_id", 12)
                         .put("mechanism", new JSONObject().put("type", "signal").put("handled", false))
                         .put("stacktrace", stack))))
                 .put("threads", new JSONObject().put("values", new JSONArray().put(new JSONObject()
                         .put("id", 12)
+                        .put("name", "RenderThread")
                         .put("crashed", true)
                         .put("current", true)
                         .put("main", true)
@@ -468,7 +494,10 @@ public class CrashReportProjectionTest {
                         .put("device", new JSONObject()
                                 .put("manufacturer", "Google")
                                 .put("model", "Pixel 8")
-                                .put("simulator", false))
+                                .put("simulator", false)
+                                .put("memory_size", 8123456789L)
+                                .put("free_memory", 123456789L)
+                                .put("low_memory", true))
                         .put("os", new JSONObject().put("name", "Android").put("version", "14"))
                         .put("app", new JSONObject()
                                 .put("app_identifier", "ai.traycer.app.android")
