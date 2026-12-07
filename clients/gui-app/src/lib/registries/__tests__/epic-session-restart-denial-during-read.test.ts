@@ -5,13 +5,13 @@ import {
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { BridgeMessageEventLike } from "@traycer-clients/shared/replica-runtime/worker/bridge-transports";
 import { expect, it, onTestFinished, vi } from "vitest";
+import * as Y from "yjs";
+import { artifactSubscribeServerFrameSchemaV15 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
-import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
-import { deliverTestLegacyEpicSnapshot } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import type { CapturedPoolTaskSession } from "@/lib/registries/test-support/epic-session-pool-test-support";
-import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   openReleaseRig,
@@ -212,6 +212,44 @@ it("keeps the mounted editor usable when a provisional pool successor loses proo
   await waitFor(() => expect(chatReadSent).toBe(true));
   expect(registry.peek(epicId)).toBe(original);
 
+  const outgoingBody = outgoing.bodyLanes.find(
+    (lane) => lane.artifactId === rig.artifactId,
+  );
+  assertTestFixture(outgoingBody, "expected the outgoing computer body lane");
+  const writerProjectionSamples = [displayedWriter(original) ?? "missing"];
+  const stopObservingWriterProjection = original.store.subscribe((state) => {
+    writerProjectionSamples.push(
+      state.displayedWriterByArtifactId[rig.artifactId] ?? "missing",
+    );
+  });
+  onTestFinished(stopObservingWriterProjection);
+  const readOnlyDoc = new Y.Doc();
+  onTestFinished(() => readOnlyDoc.destroy());
+  const sourceSeed = rig.saveSourceSeed(0);
+  Y.applyUpdate(readOnlyDoc, sourceSeed.update);
+  const readOnlyFrame = artifactSubscribeServerFrameSchemaV15.parse({
+    kind: "doc",
+    hasBinaryPayload: true,
+    authorityEpoch: outgoingBody.authorityEpoch,
+    artifactId: rig.artifactId,
+    docGuid: sourceSeed.receipt.docGuid,
+    stateVectorBase64: encodeDocStateVectorBase64(readOnlyDoc),
+    readOnly: true,
+  });
+  if (readOnlyFrame.kind !== "doc")
+    throw new Error("expected a read-only doc frame");
+  await act(async () => {
+    outgoingBody.callbacks.onDoc(
+      readOnlyFrame,
+      Y.encodeStateAsUpdate(readOnlyDoc),
+    );
+    await outgoingWorker.flush();
+  });
+  const outgoingWasReadOnlyAtProofLoss =
+    original.store.getState().artifactRooms.readOnlyByArtifactId?.[
+      rig.artifactId
+    ] === true;
+
   // A higher security epoch with the same permission is an in-band proof
   // change. It must not be mistaken for a terminal loss, and the status socket
   // remains open while the controller resolves the successor.
@@ -224,24 +262,23 @@ it("keeps the mounted editor usable when a provisional pool successor loses proo
   });
   if (retainedPermission.kind !== "permissionChanged")
     throw new Error("expected a retained permission transition");
-  const sessionsBeforeProofLoss = sessions.length;
   expect(candidate.statusClosed).toBe(false);
-  act(() => candidateStatus.onTransition(retainedPermission, true));
-  expect(registry.peek(epicId)).toBe(original);
+  const attemptsBeforeProofLoss = sessions.length;
+  await act(async () => {
+    candidateStatus.onTransition(retainedPermission, true);
+    await candidateWorker.flush();
+  });
   expect(original.mountedBodyIds?.()).toContain(rig.artifactId);
   expect(displayedWriter(original)).toBe("writable");
 
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 1);
-  });
   await waitFor(() =>
-    expect(sessions.length).toBeGreaterThan(sessionsBeforeProofLoss),
+    expect(sessions.length).toBeGreaterThan(attemptsBeforeProofLoss),
   );
   expect(registry.peek(epicId)).toBe(original);
   const retryCandidate = sessions.at(-1);
   assertPoolTaskLanes(
     retryCandidate,
-    "expected a post-deadline recovery candidate",
+    "expected a recovery candidate after proof loss",
   );
   act(() => {
     retryCandidate.status.onConnectionStatus("open", null, null, null);
@@ -264,132 +301,13 @@ it("keeps the mounted editor usable when a provisional pool successor loses proo
   assertTestFixture(installed, "expected the retry candidate to install");
   expect(installed.hostId).toBe(POOL_HOST_ID);
   expect(installed.store.getState().holdsPendingChatCreations).toBe(true);
-});
-
-it("keeps the mounted editor and Retry path when a same-computer restart falls back to legacy", async () => {
-  onTestFinished(prepareHeldBodyReleaseWorld());
-  const name = "synthetic-legacy-restart-with-mounted-editor";
-  const epicId = "epic-" + name;
-  const tabId = "tab-" + name;
-  const epoch = "synthetic-legacy-candidate";
-  const rig = await openReleaseRig({
-    name,
-    paragraphs: ["Synthetic paragraph"],
-    minors: { pool: 5, computer: 5 },
-    staysOnComputer: true,
+  expect({
+    outgoingWasReadOnlyAtProofLoss,
+    writerStayedWritable: writerProjectionSamples.every(
+      (projection) => projection === "writable",
+    ),
+  }).toEqual({
+    outgoingWasReadOnlyAtProofLoss: true,
+    writerStayedWritable: true,
   });
-  const controller = getEpicSessionController();
-  const registry = __getOpenEpicRegistryForTests();
-  const original = registry.peek(epicId);
-  assertTestFixture(original, "expected the mounted source");
-  expect(original.mountedBodyIds?.()).toContain(rig.artifactId);
-  const displayedWriter = () =>
-    original.store.getState().displayedWriterByArtifactId[rig.artifactId];
-  expect(displayedWriter()).toBe("writable");
-
-  const { sessions, workers, legacyStreams } = rig.transportSpy;
-  const outgoing = sessions.at(0);
-  const outgoingWorker = workers.at(0);
-  assertPoolTaskLanes(outgoing, "expected outgoing lanes");
-  assertTestFixture(outgoingWorker, "expected outgoing worker");
-  act(() => {
-    beginPendingChatCreation(epicId, {
-      chatId: "synthetic-legacy-pending-chat",
-      hostId: original.hostId,
-      parentChatId: null,
-      title: "",
-      ownerUserId: "synthetic-user",
-    });
-  });
-  await waitFor(() =>
-    expect(original.store.getState().holdsPendingChatCreations).toBe(true),
-  );
-  let chatReadSent = false;
-  const releaseRead = outgoingWorker.holdNextMainFrame((data) => {
-    if (
-      !isMainToWorkerFrame(data) ||
-      data.frame !== "call" ||
-      data.call.kind !== "chat-creations/read"
-    )
-      return false;
-    chatReadSent = true;
-    return true;
-  });
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  onTestFinished(() => {
-    vi.useRealTimers();
-  });
-  act(() => outgoing.status.onSnapshot(poolStatusLaneSnapshot(epoch), true));
-  await waitFor(() => expect(sessions).toHaveLength(2));
-  const candidate = sessions.at(1);
-  const candidateWorker = workers.at(1);
-  assertPoolTaskLanes(candidate, "expected same-computer candidate lanes");
-  assertTestFixture(candidateWorker, "expected candidate worker");
-  let installedLegacyArm = false;
-  const target = candidateWorker.createWorker();
-  target.addEventListener("message", ({ data }: BridgeMessageEventLike) => {
-    if (
-      isWorkerToMainFrame(data) &&
-      data.frame === "event" &&
-      data.event.kind === "projection" &&
-      typeof data.event.value === "object" &&
-      data.event.value !== null &&
-      Reflect.get(data.event.value, "installedArm") === "legacy"
-    )
-      installedLegacyArm = true;
-  });
-  act(() => {
-    candidate.status.onConnectionStatus("open", null, null, null);
-    candidate.state.onConnectionStatus("open", null, null, null);
-    candidate.status.onSnapshot(poolStatusLaneSnapshot(epoch), true);
-    candidate.state.onSnapshot(poolStateLaneSnapshot(epoch, "Synthetic task"));
-  });
-  await waitFor(() => expect(chatReadSent).toBe(true));
-  candidate.state.onConnectionStatus(
-    "closed",
-    {
-      kind: "fatalError",
-      details: {
-        code: "INCOMPATIBLE",
-        reason: "Host does not implement epic.state.subscribe",
-        incompatibleMethods: [
-          {
-            method: "epic.state.subscribe",
-            clientCanonical: { major: 1, minor: 1 },
-            hostCanonical: null,
-            blocking: "host-missing-method",
-          },
-        ],
-        upgradeGuidance: null,
-        retryable: false,
-      },
-      signInVerdict: null,
-    },
-    null,
-    null,
-  );
-  await waitFor(() => expect(legacyStreams).toHaveLength(1));
-  const legacyStream = legacyStreams.at(0);
-  assertTestFixture(legacyStream, "expected legacy fallback stream");
-  deliverTestLegacyEpicSnapshot(legacyStream, "legacy-restart-room");
-  await act(async () => candidateWorker.flush());
-  await waitFor(() => expect(installedLegacyArm).toBe(true));
-  expect(registry.peek(epicId)).toBe(original);
-  expect(original.mountedBodyIds?.()).toContain(rig.artifactId);
-  expect(displayedWriter()).toBe("writable");
-
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 1);
-  });
-  expect(controller.readTabSnapshot(epicId, tabId).presentation).toMatchObject({
-    kind: "failed",
-    successorPending: true,
-  });
-  expect(registry.peek(epicId)).toBe(original);
-  expect(displayedWriter()).toBe("writable");
-  act(() => controller.retry(epicId));
-  expect(sessions.length).toBeGreaterThan(2);
-  expect(registry.peek(epicId)).toBe(original);
-  expect(original.mountedBodyIds?.()).toContain(rig.artifactId);
-  releaseRead();
 });

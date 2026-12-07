@@ -2303,19 +2303,8 @@ function createEpicSessionController(): EpicSessionController {
     // stays presented as ready - typeable - until the swap, whoever asked for
     // the move. `establishing` (read-only) is for a re-point with no pool that
     // serves.
-    if (
-      poolWinner === undefined &&
-      !presentOnPool() &&
-      !keepsRestartFailure()
-    ) {
+    if (poolWinner === undefined && !presentOnPool()) {
       present(entry, "establishing", targetHostId);
-    }
-    function keepsRestartFailure(): boolean {
-      return (
-        restartingComputer &&
-        entry.presentation.kind === "failed" &&
-        entry.presentation.targetHostId === targetHostId
-      );
     }
     let settled = false;
     let installPhase: "reading" | "installing" | null = null;
@@ -2403,8 +2392,7 @@ function createEpicSessionController(): EpicSessionController {
       lostReturn = true;
       disposeRepointCandidate();
       current?.handle.refreshDisplayedWriterAuthority?.();
-      if (!presentOnPool() && restartingComputer)
-        present(entry, "failed", targetHostId);
+      presentOnPool();
       const again = (): void => {
         if (!run.cancelled) bumpRetry(entry);
       };
@@ -2636,11 +2624,12 @@ function createEpicSessionController(): EpicSessionController {
         return false;
       // Selection is provisional until the outgoing read and handoff finish.
       settled = false;
-      run.cleanup();
       entry.poolRetry = {
         deadline: deadlineAt ?? Date.now(),
         mayRedial: poolRetry?.mayRedial ?? false,
       };
+      // Reconciliation cancels this run while the pending-move grant still
+      // covers the outgoing writer projection.
       bumpRetry(entry);
       return true;
     }
