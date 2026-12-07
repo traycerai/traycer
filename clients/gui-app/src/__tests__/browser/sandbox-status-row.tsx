@@ -26,6 +26,7 @@ import "@/index.css";
 const NOW = Date.now();
 const LINUX = ["Linux", "4 vCPU", "8 GB"];
 const WINDOWS = ["Windows", "8 vCPU", "16 GB"];
+// Only while the idle clock runs: up, or on its way up.
 const IDLE = ["Destroys itself after 45 idle min"];
 
 // What the card offers its owner, as `sandboxCardOffer` answers for each state.
@@ -76,7 +77,7 @@ const CASES: readonly Case[] = [
     name: "api-tests",
     pills: [{ word: "Suspended", tone: "muted", dot: "ring" }],
     timer: null,
-    details: [...LINUX, ...IDLE],
+    details: LINUX,
     actions: RESTING,
     quiet: false,
   },
@@ -90,7 +91,7 @@ const CASES: readonly Case[] = [
       { word: "Out of credits", tone: "warning", dot: "solid" },
     ],
     timer: null,
-    details: [...WINDOWS, ...IDLE],
+    details: WINDOWS,
     actions: RESTING,
     quiet: false,
   },
@@ -101,7 +102,7 @@ const CASES: readonly Case[] = [
     name: "api-tests",
     pills: [{ word: "Stopping", tone: "muted", dot: "pulse" }],
     timer: null,
-    details: [...LINUX, ...IDLE],
+    details: LINUX,
     actions: RESTING,
     quiet: false,
   },
@@ -112,7 +113,7 @@ const CASES: readonly Case[] = [
     name: "api-tests",
     pills: [{ word: "Stopped", tone: "muted", dot: "ring" }],
     timer: null,
-    details: [...LINUX, ...IDLE],
+    details: LINUX,
     actions: RESTING,
     quiet: false,
   },
