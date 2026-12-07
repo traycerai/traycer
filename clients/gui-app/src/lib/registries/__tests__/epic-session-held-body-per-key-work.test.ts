@@ -1,5 +1,6 @@
-// Counting tests (never times): the work a held display's keys cost the
-// successor's staging does not grow with how many keys are already held.
+// Counting tests (never times): a held display that keeps typing while the
+// successor cannot commit is recaptured once per key. Each attempt stages only
+// the key it adds, however many keys are already held.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 import * as Y from "yjs";
@@ -13,6 +14,7 @@ import {
   makeBodyFromUpdate,
   prepareHeldBodyReleaseWorld,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
+import { OwedBodyWork } from "@/stores/epics/open-epic/runtime/worker/owed-body-work";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import {
   isMainToWorkerFrame,
@@ -21,9 +23,11 @@ import {
 import type { BridgeMessageEventLike } from "@traycer-clients/shared/replica-runtime/worker/bridge-transports";
 
 interface Counts {
+  /** Calls of `OwedBodyWork.place`: one per carry staged. */
+  places: number;
   inspections: number;
   captures: number;
-  /** Merged input bytes of the staging merges only. */
+  /** Merged input bytes of the staging merges only: placement and replay. */
   mergeInBytes: number;
   /** The display's history compaction merges the whole frame chain once per
    * batch of acknowledgements; it is not staging work and is reported apart. */
@@ -31,6 +35,7 @@ interface Counts {
   containment: number;
 }
 const zero = (): Counts => ({
+  places: 0,
   inspections: 0,
   captures: 0,
   mergeInBytes: 0,
@@ -38,6 +43,8 @@ const zero = (): Counts => ({
   containment: 0,
 });
 let counts = zero();
+// Merges are told apart by who asked, which needs the whole stack.
+Error.stackTraceLimit = 60;
 
 vi.mock("yjs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("yjs")>();
@@ -45,9 +52,15 @@ vi.mock("yjs", async (importOriginal) => {
     ...actual,
     mergeUpdates: (updates: Uint8Array[]) => {
       const bytes = updates.reduce((n, u) => n + u.byteLength, 0);
-      if (/renderer-body-cut/.test(new Error().stack ?? ""))
+      const stack = new Error().stack ?? "";
+      if (
+        /owed-body-work|stage-body-carries|stage-artifact-body-replay/.test(
+          stack,
+        )
+      )
+        counts.mergeInBytes += bytes;
+      else if (/renderer-body-cut/.test(stack))
         counts.compactionInBytes += bytes;
-      else counts.mergeInBytes += bytes;
       return actual.mergeUpdates(updates);
     },
     encodeStateAsUpdate: (doc: Y.Doc, sv: Uint8Array | undefined) => {
@@ -109,24 +122,27 @@ beforeEach(() => {
   restoreWorld = prepareHeldBodyReleaseWorld();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   cleanup();
   restoreWorld?.();
   restoreWorld = null;
 });
 
-/** Keeps the first prepare result until the test lets it through. */
-function holdFirstPrepareResult(): {
-  ready: Promise<void>;
-  release: () => void;
+/** A prepare result the test holds: it lets the result in. */
+interface HeldPrepare {
+  readonly release: () => void;
+}
+
+/** Holds every prepare result until the test lets it in. */
+function holdPrepareResults(): {
+  next: () => Promise<HeldPrepare>;
+  passThrough: () => void;
 } {
   const spawn = getEpicRuntimeWorkerFactoryOverride();
   assertTestFixture(spawn, "expected an installed worker factory");
-  let notify: () => void = () => {};
-  const ready = new Promise<void>((resolve) => {
-    notify = resolve;
-  });
-  let held: (() => void) | null = null;
-  let used = false;
+  const waiting: ((held: HeldPrepare) => void)[] = [];
+  const held: HeldPrepare[] = [];
+  let open = false;
   __setEpicRuntimeWorkerFactoryForTests(() => {
     const worker = spawn();
     const prepared = new Set<number>();
@@ -146,14 +162,15 @@ function holdFirstPrepareResult(): {
         worker.addEventListener(type, (event: BridgeMessageEventLike) => {
           const frame = event.data;
           if (
-            !used &&
+            !open &&
             isWorkerToMainFrame(frame) &&
             frame.frame === "result" &&
             prepared.has(frame.callId)
           ) {
-            used = true;
-            held = () => listener(event);
-            notify();
+            const pending: HeldPrepare = { release: () => listener(event) };
+            const waiter = waiting.shift();
+            if (waiter) waiter(pending);
+            else held.push(pending);
             return;
           }
           listener(event);
@@ -162,24 +179,28 @@ function holdFirstPrepareResult(): {
     };
   });
   return {
-    ready,
-    release: () => {
-      assertTestFixture(held, "expected a held prepare result");
-      const release = held;
-      held = null;
-      release();
+    next: () => {
+      const ready = held.shift();
+      if (ready) return Promise.resolve(ready);
+      return new Promise((resolve) => waiting.push(resolve));
+    },
+    passThrough: () => {
+      open = true;
+      for (const pending of held.splice(0)) pending.release();
     },
   };
 }
 
 const LINE = "published words vn2a vn2b vn2c";
+const sizes = [20, 100, 300] as const;
 
 /**
- * The held display types `n` keys while the successor's prepare is unanswered.
- * The commit that follows drains them, places them on the staged candidate
- * and carries them. Returns the work from the reply to the settled text.
+ * A held display types one key at each attempt: the prepare is held, the key
+ * lands, the result is let in, and the commit finds the key and waits for a
+ * new capture. Returns the work of each attempt after the first.
  */
-async function heldKeyRun(n: number): Promise<Counts> {
+async function heldKeyRun(n: number): Promise<Counts[]> {
+  const place = vi.spyOn(OwedBodyWork.prototype, "place");
   const rig = await openReleaseRig({
     name: `per-key-${n}`,
     paragraphs: ["published words"],
@@ -193,7 +214,7 @@ async function heldKeyRun(n: number): Promise<Counts> {
   const applySavedB = edits.applyUpdate(rig.poolSavedUpdate());
   await rig.poolLeaves();
   rig.typeWithoutSending(edits.append(0, "vn2c"));
-  const prepare = holdFirstPrepareResult();
+  const gate = holdPrepareResults();
   await rig.computerSeeds({
     paragraphs: ["published words vn2a"],
     position: 71,
@@ -201,54 +222,57 @@ async function heldKeyRun(n: number): Promise<Counts> {
   });
   await rig.computerEdits(applySavedB, 72, "frame-only");
   const moved = rig.drive();
-  await prepare.ready;
-  const keys = Array.from({ length: n }, (_, i) => `k${i}`);
-  for (const key of keys) rig.typeWithoutSending(edits.append(0, key));
+  const attempts: Counts[] = [];
+  const mark = () => {
+    counts.places = place.mock.calls.length;
+    attempts.push(counts);
+    counts = zero();
+    place.mockClear();
+  };
   counts = zero();
-  prepare.release();
+  for (let i = 0; i < n; i++) {
+    const prepare = await gate.next();
+    mark();
+    rig.typeWithoutSending(edits.append(0, `k${i}`));
+    prepare.release();
+  }
+  gate.passThrough();
   await moved;
+  const keys = Array.from({ length: n }, (_, i) => `k${i}`);
   await rig.reaches({ text: [`${LINE} ${keys.join(" ")}`], order: "exact" });
   expect(rig.snapshot().unsynced).toBe(false);
-  expect(rig.snapshot().computerWrites).toBe(1);
-  return counts;
+  return attempts.slice(1);
 }
 
-const sizes = [20, 100, 300] as const;
 const metrics = [
+  "places",
   "inspections",
   "captures",
   "mergeInBytes",
   "containment",
 ] as const;
-const reported = [...metrics, "compactionInBytes"] as const;
-const perKey = new Map<number, Counts>();
+
+/** Per attempt, over the last 10 attempts: the most any one attempt did. A
+ * kept staging stages the one key an attempt adds; restaging every carry
+ * would make `places` and the other counts grow with the keys held. */
+const limits: Record<(typeof metrics)[number], number> = {
+  places: 2,
+  inspections: 2,
+  captures: 2,
+  mergeInBytes: 60,
+  containment: 24,
+};
 
 it.each(sizes)(
-  "carries %i keys typed during the attempt in the commit, each once",
+  "each attempt stages only the key it adds with %i keys held",
   async (n) => {
-    const total = await heldKeyRun(n);
-    const each = zero();
-    for (const key of reported) each[key] = total[key] / n;
-    perKey.set(n, each);
+    const last = (await heldKeyRun(n)).slice(-10);
+    expect(last).toHaveLength(10);
+    for (const key of metrics)
+      for (const row of last)
+        expect
+          .soft(row[key], `${key} at ${n}`)
+          .toBeLessThanOrEqual(limits[key]);
   },
   60_000,
 );
-
-it("a key typed during the attempt costs the same work however many are typed", () => {
-  const at = (n: number): Counts => {
-    const row = perKey.get(n);
-    assertTestFixture(row, `expected the run of ${n} keys`);
-    return row;
-  };
-  const table = reported.map(
-    (key) => `${key}: ${sizes.map((n) => at(n)[key].toFixed(2)).join(" / ")}`,
-  );
-  console.warn(
-    `per key, over the window, at 20 / 100 / 300 keys\n${table.join("\n")}`,
-  );
-  for (const key of metrics)
-    for (const n of [100, 300])
-      expect
-        .soft(at(n)[key], `${key} at ${n} vs 20`)
-        .toBeLessThanOrEqual(1.5 * at(20)[key] + 0.5);
-});

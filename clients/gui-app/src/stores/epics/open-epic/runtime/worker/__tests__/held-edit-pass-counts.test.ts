@@ -11,6 +11,8 @@ type Counts = {
   mergeInBytes: number;
   snapshots: number;
   containment: number;
+  /** Containment checks asked by `canReuse`: one per predecessor visited. */
+  visits: number;
 };
 const zero = (): Counts => ({
   mergeCalls: 0,
@@ -18,9 +20,21 @@ const zero = (): Counts => ({
   mergeInBytes: 0,
   snapshots: 0,
   containment: 0,
+  visits: 0,
 });
 let counts = zero();
 let tracing = false;
+
+/** The first frame outside `body-update-coverage` names who asked. */
+function askedByCanReuse(): boolean {
+  const frames = (new Error().stack ?? "").split("\n").slice(1);
+  const asker = frames.find(
+    (frame) =>
+      !frame.includes("body-update-coverage") &&
+      !frame.includes("held-edit-pass-counts"),
+  );
+  return asker?.includes("canReuse") === true;
+}
 
 vi.mock("yjs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("yjs")>();
@@ -47,13 +61,19 @@ vi.mock("../../body-update-coverage", async (importOriginal) => {
   return {
     ...actual,
     snapshotContainsSnapshot: (a: Y.Snapshot, b: Y.Snapshot) => {
-      if (tracing) counts.containment += 1;
+      if (tracing) {
+        counts.containment += 1;
+        if (askedByCanReuse()) counts.visits += 1;
+      }
       return actual.snapshotContainsSnapshot(a, b);
     },
     snapshotContainsBodyProof: (
       ...args: Parameters<typeof actual.snapshotContainsBodyProof>
     ) => {
-      if (tracing) counts.containment += 1;
+      if (tracing) {
+        counts.containment += 1;
+        if (askedByCanReuse()) counts.visits += 1;
+      }
       return actual.snapshotContainsBodyProof(...args);
     },
   };
@@ -321,8 +341,6 @@ const rebuiltLimits: Limits = {
 };
 const slack = 20;
 
-const table: string[] = [];
-
 function assertLinear(
   label: string,
   by: Record<number, Counts>,
@@ -331,8 +349,6 @@ function assertLinear(
   for (const key of Object.keys(limits) as (keyof Limits)[]) {
     const limit = limits[key];
     const q = (n: number) => by[n][key];
-    const row = `${label} ${key}: ${q(20)} / ${q(100)} / ${q(300)}`;
-    table.push(row);
     if (limit === null) continue;
     expect
       .soft(q(300), `${label} ${key} 300 vs 100`)
@@ -407,6 +423,24 @@ for (const kind of ["native", "rebuilt"] as const) {
   });
 }
 
-it("prints the counts table", () => {
-  console.warn(`counts at N = 20 / 100 / 300\n${table.join("\n")}`);
-});
+for (const kind of ["native", "rebuilt"] as const) {
+  it(`the install on a ${kind} seed visits each earlier write a fixed number of times`, () => {
+    for (const n of sizes) {
+      const run = install(heldTyping(n), kind, new OwedBodyWork());
+      // Before this pass every key visited every earlier write: n(n-1)/2.
+      expect(run.counts.visits, `visits at ${n}`).toBeLessThanOrEqual(2 * n);
+      // A rebuilt seed's translated writes are each visited twice.
+      expect(run.counts.visits, `visits at ${n}`).toBe(
+        kind === "native" ? n - 1 : 2 * (n - 1),
+      );
+    }
+  });
+
+  for (const retained of [false, true])
+    it(`the carry on a ${kind} seed${retained ? " after the binding retains writes" : ""} visits at most two predecessors per key`, () => {
+      for (const n of sizes) {
+        const run = carry(heldTyping(n), kind, retained);
+        expect(run.counts.visits, `visits at ${n}`).toBeLessThanOrEqual(2 * n);
+      }
+    });
+}
