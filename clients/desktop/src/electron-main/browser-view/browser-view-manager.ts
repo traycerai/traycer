@@ -269,6 +269,11 @@ interface BrowserViewManagerOptions {
   readonly releaseSessionStorage: (
     request: BrowserSessionReleaseRequest,
   ) => void;
+  /**
+   * Flushes any pending remote-partition cookie observer window when the last
+   * live guest tab using `partition` closes.
+   */
+  readonly onPartitionLastTabClosed: (partition: string) => Promise<void>;
   /** Platform used to resolve reserved chords (BT-301). */
   readonly hostPlatform: HostPlatform;
 }
@@ -292,6 +297,9 @@ export class BrowserViewManager {
   private readonly releaseSessionStorage: (
     request: BrowserSessionReleaseRequest,
   ) => void;
+  private readonly onPartitionLastTabClosed: (
+    partition: string,
+  ) => Promise<void>;
   /**
    * Isolated sessions whose partition has been released and that have had no
    * guest born since. Two paths can decide "the last guest is gone" for one
@@ -347,6 +355,7 @@ export class BrowserViewManager {
     this.send = options.send;
     this.releaseRendererGuest = options.releaseRendererGuest;
     this.releaseSessionStorage = options.releaseSessionStorage;
+    this.onPartitionLastTabClosed = options.onPartitionLastTabClosed;
     this.localHostId = options.localHostId;
     this.isWindowShown = options.isWindowShown;
     this.debugSessions = new BrowserViewDebugSessions({
@@ -1746,6 +1755,21 @@ export class BrowserViewManager {
     this.entries.remove(entry);
     step("isolated-storage", () => this.releaseIsolatedSessionStorage(entry));
     log.info("[browser-view] view destroy requested", { keyId });
+    if (
+      !entry.succeededByReplacement &&
+      ![...this.entries.guestValues()].some(
+        (remaining) => remaining.partition === entry.partition,
+      )
+    ) {
+      try {
+        await this.onPartitionLastTabClosed(entry.partition);
+      } catch (error) {
+        log.warn("[browser-view] last-tab cookie observer flush failed", {
+          keyId,
+          error: describeLogError(error),
+        });
+      }
+    }
   }
 
   /**

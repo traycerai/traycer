@@ -143,8 +143,10 @@ vi.mock("electron", () => {
 });
 
 vi.mock("../../app/logger", () => ({
-  log: { info: vi.fn(), warn: vi.fn() },
+  log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
   describeLogError: (error: unknown) => String(error),
+  isDebugEnabled: () => false,
+  sanitizeLogFields: (fields: unknown) => fields,
 }));
 
 vi.mock("../../app/cert-trust", () => ({
@@ -273,6 +275,12 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
       fixture.hostFrames.push(frame.kind);
     }
 
+    sendRemotePartitionCookiesDelta(): boolean {
+      return false;
+    }
+    sendForgetRemotePartitionCookies(): boolean {
+      return false;
+    }
     forgetLoginsOnEveryHost(): number {
       fixture.hostFrames.push("forgetLogins");
       return 0;
@@ -354,6 +362,7 @@ vi.mock("../../browser-view/storage/browser-storage-state", () => ({
   // The real one: the forget ledger keys its headless-origin custody set by it
   // (universal-sign-in ticket 08), and a stub id would make the set's own
   // behaviour untestable from here rather than merely unexercised.
+  browserStorageCookies: vi.fn(() => []),
   cookieKeyId: (key: {
     readonly domain: string;
     readonly name: string;

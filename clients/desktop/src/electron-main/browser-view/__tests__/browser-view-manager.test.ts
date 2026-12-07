@@ -1373,6 +1373,7 @@ function createHarnessWithOptions(
       });
       changed();
     },
+    onPartitionLastTabClosed: async () => undefined,
     hostPlatform: harnessOptions?.hostPlatform ?? "darwin",
   };
   manager = new BrowserViewManager(options);

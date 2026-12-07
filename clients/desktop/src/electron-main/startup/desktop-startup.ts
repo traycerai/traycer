@@ -1573,9 +1573,12 @@ function runDeferredBackground(state: BootState, services: AppServices): void {
         }
       },
       // The leave edge (suspend, screen lock): a live voice session ends so
-      // its microphone never outlives the person at the machine.
+      // its microphone never outlives the person at the machine, and pending
+      // remote partition cookie windows flush best-effort before sleep freezes
+      // the process.
       () => {
         state.bridge?.fanOut(RunnerHostEvent.systemSuspended, undefined);
+        void state.bridge?.flushBrowserStateForSleep();
       },
     ),
   );
