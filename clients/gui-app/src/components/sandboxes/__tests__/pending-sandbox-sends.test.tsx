@@ -1,4 +1,7 @@
-import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import type {
+  BrowserAnnotationRecord,
+  CanvasAnnotationRecord,
+} from "@traycer/protocol/persistence/epic/messages";
 // Load the shared boundary mocks before importing the components under test.
 import {
   toastSpies,
@@ -3704,7 +3707,9 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
 
   async function capturedMessage(
     format: "png" | "webp",
-  ): Promise<BrowserAnnotationRecord> {
+  ): Promise<
+    CanvasAnnotationRecord & { imageHash: string; imageFileName: string }
+  > {
     const bytes =
       format === "png"
         ? IMAGE_BYTES
@@ -3770,6 +3775,79 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     );
   });
 
+  it("retries a pending capture after its crop read stops responding", async () => {
+    const capture = await capturedMessage("png");
+    const hash = capture.imageHash;
+    landingImageStore.releaseSession(hash);
+    const held = Promise.withResolvers<Uint8Array<ArrayBuffer> | undefined>();
+    const started = Promise.withResolvers<void>();
+    const read = vi.spyOn(landingImageStore, "getImageBytes");
+    read.mockImplementationOnce(() => {
+      started.resolve();
+      return held.promise;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      held.resolve(undefined);
+      read.mockRestore();
+      vi.useRealTimers();
+    });
+    seedCapture(capture, false);
+    recordNegotiatedHostManifest(SANDBOX_HOST, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+    await started.promise;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    vi.useRealTimers();
+
+    expect(createChatCalls()).toEqual([]);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.request,
+    ).toMatchObject({ browserAnnotations: [capture] });
+    fireEvent.click(screen.getByTestId("sandbox-refusal-send-again"));
+    await waitFor(() => expect(createChatCalls()).toHaveLength(1));
+    expect(
+      imageNodes(sentMessage().content).map((node) => node.attrs?.hash),
+    ).toEqual([hash]);
+  });
+
+  it("shows the host update on an unclaimed capture after reload and sends after upgrading", async () => {
+    const capture = await capturedMessage("png");
+    seedCapture(capture, false);
+    recordNegotiatedHostManifest(SANDBOX_HOST, {
+      "epic.createChat": { major: 1, minor: 4 },
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+    await screen.findByTestId("sandbox-refusal-send-again");
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+    ).toBeUndefined();
+    await reloadPendingSandboxStores();
+    mount();
+    expect(
+      await within(screen.getByTestId("sandbox-refusal-line")).findByText(
+        "Update the host to start a chat with this capture.",
+      ),
+    ).toBeDefined();
+    expect(createChatCalls()).toEqual([]);
+
+    act(() => {
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 5 },
+      });
+    });
+    fireEvent.click(screen.getByTestId("sandbox-refusal-send-again"));
+    await waitFor(() => expect(createChatCalls()).toHaveLength(1));
+    expect(createChatCalls()[0]?.input).toMatchObject({
+      initialMessage: { browserAnnotations: [capture] },
+    });
+  });
+
   it("returns a failed sandbox create's capture to the original owner's task draft across reload and sign-in", async () => {
     const restoreLocks = installImmediateExclusiveLocks();
     onTestFinished(restoreLocks);
@@ -3813,9 +3891,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     expect(readNewConversationAnnotations("epic-1")).toEqual([]);
     act(() => userSignedIn());
     expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
-    expect(landingLiveImageRootHashes().has(capture.imageHash ?? "")).toBe(
-      true,
-    );
+    expect(landingLiveImageRootHashes().has(capture.imageHash)).toBe(true);
   });
 
   it.each(["Save in Drafts", "occupied task draft"] as const)(
@@ -3823,9 +3899,25 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     async (destination) => {
       const restoreLocks = installImmediateExclusiveLocks();
       onTestFinished(restoreLocks);
-      const capture = await capturedMessage(
+      const canvas = await capturedMessage(
         destination === "Save in Drafts" ? "webp" : "png",
       );
+      const browser = {
+        tabId: "capture-tab",
+        sessionId: "capture-session",
+        origin: "https://example.test",
+        pageUrl: "https://example.test/details",
+        pageTitle: "Details",
+      };
+      const capture: BrowserAnnotationRecord =
+        destination === "Save in Drafts"
+          ? {
+              ...canvas,
+              ...browser,
+              source: { kind: "browser", ...browser },
+              elements: [],
+            }
+          : canvas;
       seedCapture(capture, true);
       mocks.createSandbox.mockResolvedValue(CREDITS_REFUSED);
       if (destination === "occupied task draft") {
@@ -3860,7 +3952,11 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
         imageNodes(recovered.content).map((node) => node.attrs?.hash),
       ).toEqual([capture.imageHash]);
       const caption = composerDisplayPlainText(recovered.content);
-      expect(caption).toContain("Check this element — Board");
+      expect(caption).toContain(
+        destination === "Save in Drafts"
+          ? "Check this element — Details — https://example.test/details"
+          : "Check this element — Board — board.html",
+      );
       expect(caption).toContain("The capture is kept as an image.");
       if (destination === "occupied task draft")
         expect(
@@ -3876,7 +3972,6 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       onTestFinished(installImmediateExclusiveLocks());
       const capture = await capturedMessage("png");
       const hash = capture.imageHash;
-      if (hash === null) throw new Error("Expected a capture crop");
       seedCapture(capture, true);
       mocks.createSandbox.mockResolvedValue(CREDITS_REFUSED);
       mount();

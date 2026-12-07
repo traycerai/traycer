@@ -771,6 +771,17 @@ function returnPendingChat(
   saveInDrafts: boolean,
   destination: ReturnedSandbox | null,
 ): ReturnedPendingSandboxSend {
+  const desktopCapture =
+    (request.browserAnnotations?.length ?? 0) > 0 && desktopLandingSends();
+  // Main can restore its taken draft slot before the renderer fills in the crop.
+  // Put the send out of dispatch in durable storage before asking it to do that.
+  if (
+    desktopCapture &&
+    !usePendingSandboxSendStore
+      .getState()
+      .beginReturn(send.id, saveInDrafts, destination)
+  )
+    return { kind: "none" };
   const returned = restorePendingMessage(
     send,
     request,
@@ -778,11 +789,7 @@ function returnPendingChat(
     destination,
   );
   if (returned === null) return { kind: "none" };
-  if (
-    returned.kind === "task" &&
-    request.browserAnnotations?.length &&
-    desktopLandingSends()
-  ) {
+  if (returned.kind === "task" && desktopCapture) {
     queueCaptureReturn(send, false, destination);
     return returned;
   }
@@ -1258,11 +1265,13 @@ async function saveCapturedLandingDraft(
     imageHash,
     imageFileName,
   } of records) {
-    const label =
+    const [title, location] =
       source.kind === "canvas"
-        ? source.artifactTitle || source.boardPath
-        : source.pageTitle || source.pageUrl;
-    const caption = [comment, label].filter(Boolean).join(" — ");
+        ? [source.artifactTitle, source.boardPath]
+        : [source.pageTitle, source.pageUrl];
+    const caption = [comment, title === location ? null : title, location]
+      .filter(Boolean)
+      .join(" — ");
     if (caption !== "") content = appendPromptQualification(content, caption);
     if (imageHash !== null && imageFileName !== null) {
       hasCrop = true;

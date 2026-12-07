@@ -1486,13 +1486,14 @@ function prepareAndDeliverSend(input: {
     .finally(() => deliveriesPreparing.delete(send.id));
 }
 
+const CAPTURE_HOST_UPDATE_LINE =
+  "Update the host to start a chat with this capture.";
+
 function reportPendingCapturePreparationFailure(
   needsHostUpdate: boolean,
 ): void {
   reportableErrorToast(
-    needsHostUpdate
-      ? "Update the host to start a chat with this capture."
-      : "Couldn't attach an image.",
+    needsHostUpdate ? CAPTURE_HOST_UPDATE_LINE : "Couldn't attach an image.",
     needsHostUpdate
       ? {}
       : { description: "Re-add the image and try sending again." },
@@ -2492,8 +2493,7 @@ function PendingDispatchItem(props: {
   if (stage !== null && (view.line === "waiting" || view.line === "creating"))
     return <PendingStagedSendItem send={send} tabId={props.tabId} />;
   let title: ReactNode;
-  if (captureNeedsUpdate)
-    title = "Update the host to start a chat with this capture.";
+  if (captureNeedsUpdate) title = CAPTURE_HOST_UPDATE_LINE;
   else if (view.line === "settings")
     title = pendingSettingsTitle(row.row, settings.data);
   else
@@ -2557,18 +2557,26 @@ const STATIONARY_DISPATCH_LINES: ReadonlySet<PendingSendView["line"]> = new Set(
   ["uncertain", "credits", "settings", "not-sent"],
 );
 
-function usePendingCaptureNeedsHostUpdate(
-  input: PendingSandboxSendDispatch["input"],
-): boolean {
+function usePendingCaptureNeedsHostUpdate(input: {
+  readonly hostId: string | null;
+  readonly initialMessage?:
+    | {
+        readonly browserAnnotations?:
+          | readonly BrowserAnnotationRecord[]
+          | undefined;
+      }
+    | null
+    | undefined;
+}): boolean {
   const { hostId } = input;
-  const version =
-    useHostNegotiatedMethodVersions([hostId], "epic.createChat").get(hostId) ??
-    null;
-  return (
-    (input.initialMessage?.browserAnnotations?.length ?? 0) > 0 &&
-    version !== null &&
-    !supportsCreateChatAnnotations(version)
+  const hasCapture =
+    (input.initialMessage?.browserAnnotations?.length ?? 0) > 0;
+  const versions = useHostNegotiatedMethodVersions(
+    hostId === null || !hasCapture ? [] : [hostId],
+    "epic.createChat",
   );
+  const version = hostId === null ? null : (versions.get(hostId) ?? null);
+  return version !== null && !supportsCreateChatAnnotations(version);
 }
 
 function pendingSettingsTitle(
@@ -3430,7 +3438,7 @@ function PendingStagedSendItem(props: {
         />
       ) : (
         <PendingSendSetupLine
-          requestKind={send.request.kind}
+          request={send.request}
           harnessId={send.settings.harnessId}
           withdrawalAllowed={canWithdraw}
           stage={stage}
@@ -3492,7 +3500,7 @@ function PendingSendMessage(props: {
 
 /** An existing chat keeps its binding, so its message changes no shape. */
 function PendingSendSetupLine(props: {
-  readonly requestKind: PendingSandboxSendRequest["kind"];
+  readonly request: PendingSandboxSendRequest;
   readonly harnessId: GuiHarnessId;
   readonly stage: StagedSandbox;
   readonly name: string;
@@ -3500,11 +3508,21 @@ function PendingSendSetupLine(props: {
   readonly withdrawalAllowed: boolean;
   readonly actions: SandboxSetupLineActions;
 }): ReactNode {
-  const { requestKind, actions, ...line } = props;
-  if (requestKind !== "message")
-    return <SandboxSetupLine {...line} actions={actions} />;
+  const { request, actions, ...line } = props;
+  const captureNeedsUpdate = usePendingCaptureNeedsHostUpdate({
+    hostId: line.stage.createdHostId,
+    initialMessage: request.kind === "chat" ? request : null,
+  });
   return (
-    <SandboxSetupLine {...line} actions={{ ...actions, onChangeShape: null }} />
+    <SandboxSetupLine
+      {...line}
+      actions={
+        request.kind === "message"
+          ? { ...actions, onChangeShape: null }
+          : actions
+      }
+      notSentMessage={captureNeedsUpdate ? CAPTURE_HOST_UPDATE_LINE : undefined}
+    />
   );
 }
 
