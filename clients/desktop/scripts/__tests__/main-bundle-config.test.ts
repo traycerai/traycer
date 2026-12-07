@@ -1,8 +1,16 @@
 // @vitest-environment node
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 
 interface DesktopBundle {
@@ -18,6 +26,7 @@ interface BundleConfig {
     outfile: string;
     plugins: never[];
   }) => Promise<void>;
+  writeMainEntry: (distDir: string) => void;
 }
 
 const require = createRequire(import.meta.url);
@@ -30,14 +39,16 @@ function isBundleConfig(value: unknown): value is BundleConfig {
     "desktopBundles" in value &&
     Array.isArray(value.desktopBundles) &&
     "buildDesktopBundle" in value &&
-    typeof value.buildDesktopBundle === "function"
+    typeof value.buildDesktopBundle === "function" &&
+    "writeMainEntry" in value &&
+    typeof value.writeMainEntry === "function"
   );
 }
 
 if (!isBundleConfig(config)) {
   throw new Error("main-bundle-config.cjs has an unexpected export shape");
 }
-const { desktopBundles, buildDesktopBundle } = config;
+const { desktopBundles, buildDesktopBundle, writeMainEntry } = config;
 
 const desktopRoot = join(__dirname, "..", "..");
 const tempDir = mkdtempSync(join(tmpdir(), "main-bundle-config-"));
@@ -50,6 +61,19 @@ function fixture(name: string, source: string): string {
   const entry = join(tempDir, `${name}-entry.js`);
   writeFileSync(entry, source, "utf8");
   return entry;
+}
+
+function packageMain(): string {
+  const manifest: unknown = require("../../package.json");
+  if (
+    typeof manifest !== "object" ||
+    manifest === null ||
+    !("main" in manifest) ||
+    typeof manifest.main !== "string"
+  ) {
+    throw new Error('the desktop package.json names no "main"');
+  }
+  return manifest.main;
 }
 
 function hasNonAscii(bytes: Uint8Array): boolean {
@@ -113,5 +137,28 @@ describe("desktop bundle build", () => {
         `${outfile}:${line}:${column} holds U+2026; desktop bundles must be ASCII, because one character above U+00FF makes V8 keep a whole bundle as UTF-16. esbuild prints regular expression literals and tagged templates as written.`,
       ),
     );
+  });
+
+  it("writes the entry package.json names, and importing it runs the main bundle", () => {
+    const appRoot = join(tempDir, "app");
+    const mainDir = join(appRoot, "dist", "main");
+    mkdirSync(mainDir, { recursive: true });
+    writeFileSync(
+      join(mainDir, "index.js"),
+      'require("node:fs").writeFileSync(require("node:path").join(__dirname, "ran"), "main bundle");\n',
+      "utf8",
+    );
+
+    writeMainEntry(join(appRoot, "dist"));
+    const entry = pathToFileURL(join(appRoot, packageMain())).href;
+    // A child Node, because Vitest evaluates an `import()` here itself:
+    // Electron reaches its entry through Node's ESM loader.
+    execFileSync(process.execPath, [
+      "--input-type=module",
+      "--eval",
+      `await import(${JSON.stringify(entry)});`,
+    ]);
+
+    expect(readFileSync(join(mainDir, "ran"), "utf8")).toBe("main bundle");
   });
 });

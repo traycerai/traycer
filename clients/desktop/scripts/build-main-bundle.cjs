@@ -28,6 +28,7 @@ const {
 const {
   buildDesktopBundle,
   desktopBundles,
+  writeMainEntry,
 } = require("./main-bundle-config.cjs");
 
 const workspaceRoot = path.resolve(__dirname, "..");
@@ -86,6 +87,7 @@ async function build() {
       `[desktop] bundled ${label} → ${path.relative(workspaceRoot, outfile)} (${ms}ms)`,
     );
   }
+  writeMainEntry(distDir);
 }
 
 build().catch((err) => {

@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 "use strict";
 
-const { readFileSync } = require("node:fs");
+const { readFileSync, writeFileSync } = require("node:fs");
 const path = require("node:path");
 const esbuild = require("esbuild");
 
@@ -11,8 +11,8 @@ const workspaceRoot = path.resolve(__dirname, "..");
  * Every bundle the main process and its windows load: `entry` from the
  * desktop root, `output` from `dist/`. Output layout matches what
  * `main-process.ts:resolvePreloadPath`,
- * `first-launch-setup.ts:resolveSplashPreloadPath`, and `package.json:main`
- * expect.
+ * `first-launch-setup.ts:resolveSplashPreloadPath`, and the entry stub
+ * `package.json:main` names ({@link writeMainEntry}) expect.
  */
 const desktopBundles = [
   {
@@ -116,4 +116,19 @@ async function buildDesktopBundle({ entry, outfile, plugins }) {
   assertAsciiBundle(outfile);
 }
 
-module.exports = { desktopBundles, buildDesktopBundle };
+/**
+ * Writes the app's entry, `dist/main/entry.cjs` (`package.json` "main").
+ *
+ * Electron imports its entry as an ES module, and importing a CommonJS file
+ * lexes all of it for export names; a `.cjs` stub keeps that to the stub, and
+ * `require` loads the bundle through the CommonJS loader, which only compiles
+ * it.
+ */
+function writeMainEntry(distDir) {
+  writeFileSync(
+    path.resolve(distDir, "main", "entry.cjs"),
+    '"use strict";\nrequire("./index.js");\n',
+  );
+}
+
+module.exports = { desktopBundles, buildDesktopBundle, writeMainEntry };

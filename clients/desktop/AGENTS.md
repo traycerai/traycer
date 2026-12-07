@@ -70,7 +70,8 @@ local checks and watch automatic CI.
 ## Invariants
 
 - Bundle CLI only, not the host. Host lives under `~/.traycer/host/` via CLI.
-- Main entry: `dist/main/index.js`.
+- Main entry: `dist/main/entry.cjs`, a stub that `require`s the main bundle
+  `dist/main/index.js`.
 - Preload stays CommonJS and imports only from `src/ipc-contracts/` — with one
   governed exception, `electron-preload/selection-authority-bridge.ts`, which
   also imports the selection-authority **contract parsers** and the

@@ -9,7 +9,7 @@
     "name": "Traycer AI",
     "email": "support@traycer.ai"
   },
-  "main": "dist/main/index.js",
+  "main": "dist/main/entry.cjs",
   "scripts": {
     "clean": "rimraf dist",
     "clean:main": "rimraf dist/main dist/packages dist/protocol dist/clients",
