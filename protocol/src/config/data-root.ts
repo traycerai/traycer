@@ -330,10 +330,7 @@ let cachedResolution: {
  * {@link DataRootError} instead of ever returning a fallback.
  */
 export function currentDataRootResolution(): DataRootResolution {
-  // probe/rt-p1 only: the probe desktop's own data lives in a probe home.
-  const probeHome = process.env.TRAYCER_RT_PROBE_HOME;
-  const homeDir =
-    probeHome !== undefined && probeHome.length > 0 ? probeHome : homedir();
+  const homeDir = homedir();
   if (cachedResolution !== null && cachedResolution.homeDir === homeDir) {
     return cachedResolution.resolution;
   }
