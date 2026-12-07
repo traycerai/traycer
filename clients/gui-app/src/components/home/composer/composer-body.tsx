@@ -199,7 +199,6 @@ export function ComposerBody({
             onDragOver={paste.onDragOver}
             onDrop={paste.onDrop}
             onKeyDown={undefined}
-            interceptKeyDown={null}
             onFocus={NOOP}
             onBlur={NOOP}
             onEditorReady={onEditorReady}

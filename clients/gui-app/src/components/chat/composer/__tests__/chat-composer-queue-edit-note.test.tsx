@@ -120,7 +120,6 @@ vi.mock("../use-chat-composer-draft", () => ({
     draftHasImages: false,
     draftHasFiles: false,
     draftHasPendingFile: false,
-    draftIsPlaceholder: true,
     handleDocumentChange: () => undefined,
     handleSelectionChange: () => undefined,
   }),
@@ -326,7 +325,6 @@ function mountEditingComposer(input: {
         workspaceAvailability={{ status: "ready", disabledHint: null }}
         topSpacing="normal"
         topSlot={null}
-        suggestedPrompt={undefined}
         restingSandbox={null}
       />
     </QueryClientProvider>,

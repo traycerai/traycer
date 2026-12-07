@@ -17149,12 +17149,12 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         19: {
           contract: chatSubscribeV119,
         },
-        // @1.20 is the Claude-parity line: the suggested prompt, the
-        // thinking-token estimate and its light frame, the `cron` background
-        // kind, and the approval card's display facts / `cautious` /
-        // `ruleForced`. All live-only; the host PROJECTS every one of them
-        // away below this minor (keys deleted, the frame dropped, the item
-        // omitted) rather than refusing the subscribe.
+        // @1.20 is the Claude-parity line: the suggested prompt (no current
+        // host sets it), the thinking-token estimate and its light frame, the
+        // `cron` background kind, and the approval card's display facts /
+        // `cautious` / `ruleForced`. All live-only; the host PROJECTS each one
+        // it sets away below this minor (keys deleted, the frame dropped, the
+        // item omitted) rather than refusing the subscribe.
         20: {
           contract: chatSubscribeV120,
         },

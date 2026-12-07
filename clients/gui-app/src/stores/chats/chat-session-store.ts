@@ -633,12 +633,9 @@ type DeferredWindowedSnapshotAux = Pick<
   // consumer that must speak it EXACTLY ONCE. A stale replay is not a stale
   // card there, it is a false announcement of a result that was superseded.
   | "lastFallbackOutcome"
-  // The two `1.20` live-only keys, under this type's own rule: a
-  // `turnStateChanged` supersedes the suggestion (an absent key clears it, and
-  // nothing re-sends a cleared chip), and a `thinkingTokens` frame or a turn
-  // end supersedes the estimate. Replaying either would put back a chip for a
-  // conversation that moved on, or a number from before the newest one.
-  | "suggestedPrompt"
+  // The `1.20` live-only estimate, under this type's own rule: a
+  // `thinkingTokens` frame or a turn end supersedes it, and replaying it would
+  // put back a number from before the newest one.
   | "thinkingTokensEstimate"
 >;
 
@@ -665,7 +662,6 @@ function deferredWindowedSnapshotAuxOf(
     pendingReturn: snapshot.pendingReturn,
     lastFailedAttempt: snapshot.lastFailedAttempt,
     lastFallbackOutcome: snapshot.lastFallbackOutcome,
-    suggestedPrompt: snapshot.suggestedPrompt,
     thinkingTokensEstimate: snapshot.thinkingTokensEstimate,
   };
 }
@@ -1800,17 +1796,6 @@ export interface ChatSessionState {
    * never as a row readable from the frame that carried it.
    */
   readonly lastFallbackOutcome: LastFallbackOutcome | undefined;
-  /**
-   * The provider's predicted next prompt (`chat.subscribe@1.20`), for the
-   * composer's click-to-fill chip - which fills and never sends.
-   *
-   * Carried like {@link lastFallbackOutcome}: on every snapshot and every
-   * `turnStateChanged`, where an ABSENT key CLEARS. The host drops it on any
-   * send, any run opening and teardown, so a renderer that kept its last value
-   * would offer a prompt for a conversation that has moved on. `undefined`
-   * against a host below `1.20`, which never suggests anything.
-   */
-  readonly suggestedPrompt: string | undefined;
   /**
    * Why the host keeps this chat on its recorded OpenCode line although the
    * saved selection names the other one (`chat.subscribe@1.38`), for the
@@ -5781,11 +5766,6 @@ export function createChatSessionStoreWithNotificationDependencies(
           pendingReturn: frame.snapshot.pendingReturn,
           lastFailedAttempt: frame.snapshot.lastFailedAttempt,
           lastFallbackOutcome: frame.snapshot.lastFallbackOutcome,
-          // Straight across for the same reason as the four above: absent is
-          // "no suggestion", and it is the value that clears the chip. This is
-          // also the reconnect path - a chip the host still holds comes back
-          // from here.
-          suggestedPrompt: frame.snapshot.suggestedPrompt,
           // Absent unless the caller's `extra` seats it: the full snapshot
           // this fold reads carries no hold, and only a windowed snapshot on
           // `1.38` does. So every other replacement - a legacy snapshot, or a
@@ -7649,7 +7629,6 @@ export function createChatSessionStoreWithNotificationDependencies(
           pendingReturn: current.pendingReturn,
           lastFailedAttempt: current.lastFailedAttempt,
           lastFallbackOutcome: current.lastFallbackOutcome,
-          suggestedPrompt: current.suggestedPrompt,
           thinkingTokensEstimate: current.thinkingTokensEstimate,
         },
       };
@@ -10536,9 +10515,6 @@ export function createChatSessionStoreWithNotificationDependencies(
             pendingReturn: frame.pendingReturn,
             lastFailedAttempt: frame.lastFailedAttempt,
             lastFallbackOutcome: frame.lastFallbackOutcome,
-            // Same no-`??` rule: a live `1.20` host sets the key on every
-            // frame, and `undefined` is the clear (a send, a run opening).
-            suggestedPrompt: frame.suggestedPrompt,
             // The turn-end state this frame already carries is the estimate's
             // clear: it survives only while the same turn is still live.
             thinkingTokens: thinkingTokensAfterTurnState(
@@ -10626,9 +10602,6 @@ export function createChatSessionStoreWithNotificationDependencies(
           // replays the outcome it was sent with even after this frame cleared
           // it, and the announcer speaks a result that was withdrawn.
           lastFallbackOutcome: frame.lastFallbackOutcome,
-          // Without this a held snapshot would put back a chip this frame
-          // cleared, and nothing re-sends a cleared chip.
-          suggestedPrompt: frame.suggestedPrompt,
           // Kept only while the held snapshot's turn is still this frame's
           // live turn; a turn end or a new turn drops the held number.
           thinkingTokensEstimate: thinkingTokensAfterTurnState(
@@ -11696,7 +11669,6 @@ export function createChatSessionStoreWithNotificationDependencies(
       pendingReturn: undefined,
       lastFailedAttempt: undefined,
       lastFallbackOutcome: undefined,
-      suggestedPrompt: undefined,
       opencodeLineHeld: undefined,
       thinkingTokens: null,
       managedCommands: [],

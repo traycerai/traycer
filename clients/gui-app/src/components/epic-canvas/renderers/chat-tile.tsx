@@ -164,7 +164,6 @@ import type {
   ChatComposerSideChatInput,
   ChatComposerSubmitInput,
 } from "@/components/chat/composer/chat-composer";
-import { suggestionOfferableWhilePending } from "@/components/chat/composer/prompt-suggestion";
 import {
   sideChatPlacementForTile,
   startSideChat,
@@ -2797,9 +2796,6 @@ function useChatTileSessionViewModel(
       // ride this slice rather than earning a second subscription path.
       pendingFallback: s.pendingFallback,
       pendingReturn: s.pendingReturn,
-      // Changes a handful of times per turn at most (set after a turn, cleared
-      // on the next send), so it rides this slice too.
-      suggestedPrompt: s.suggestedPrompt,
       pendingBackgroundStops: s.pendingBackgroundStops,
       pendingBackgroundStopAll: s.pendingBackgroundStopAll,
       pendingBackgroundSessionStop: s.pendingBackgroundSessionStop,
@@ -5158,10 +5154,6 @@ function useChatTileSessionViewModel(
       workspaceControls,
       workspaceAvailability,
       onContinueOnTeamHosts: continueOnTeamHosts,
-      suggestedPrompt: suggestionOfferableWhilePending(
-        state.suggestedPrompt,
-        state.pendingActions,
-      ),
     }),
     [
       state.currentComposerSettings,
@@ -5181,8 +5173,6 @@ function useChatTileSessionViewModel(
       workspaceControls,
       workspaceAvailability,
       continueOnTeamHosts,
-      state.suggestedPrompt,
-      state.pendingActions,
     ],
   );
 
