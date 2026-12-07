@@ -231,10 +231,14 @@ device. Android sets no `android:screenOrientation`.
   (`in_use` / `background`; Android adds `render_process`: `crashed` /
   `killed`), grouped by platform, screen and those states, when a web view's
   content process dies. iOS states no reason, and counts an end as in the
-  background when it is reported while the app is in the background or within 10
-  s of the app's return from it (iOS reports a process it reclaimed while the
-  app was suspended only once the app is back), so an end in use within 10 s of
-  a return reads as background. Android counts it as in the background when the
+  background when it is reported while the app is in the background, or within
+  10 s of the app's return from it (iOS reports a process it reclaimed while the
+  app was suspended only once the app is back) unless the main page has called
+  `TraycerCrashContext` since that return, which shows its process was alive
+  after it; so an end in use within those 10 s before the page has called, and
+  any such end of the host page, which never calls, reads as background. The
+  host page's report drops the main page's `screen_details` and `browser` and
+  keeps its trail. Android counts it as in the background when the
   SDK's app state, which follows the app's activities, says so as the callback
   runs: Android calls it at once. Before the page names a screen the report's is
   `unknown`, and `:hostpage`'s is always `host_page`. Recovery is what it was

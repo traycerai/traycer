@@ -46,6 +46,11 @@ enum CrashReporting {
 
     /// When the app last came back from the background; main thread only.
     private static var lastReturnFromBackground: Date?
+    /// When the main page last called `CrashContextPlugin`: its content
+    /// process was alive then. Set on Capacitor's plugin queue, read on the
+    /// main thread.
+    private static var lastPageCall: Date?
+    private static let lastPageCallLock = NSLock()
     private static var returnObserver: NSObjectProtocol?
     /// How long after the app's return from the background the end of a page
     /// process still counts as one in the background. iOS delivers the end of
@@ -132,10 +137,17 @@ enum CrashReporting {
     /// grouped by both (`project`). The caller then recovers exactly as it did
     /// before. Called on the main thread, as WebKit calls its delegate.
     static func reportWebContentProcessEnded(_ webView: WebView) {
-        let appState = endedInBackground(now: Date()) ? AppState.background : .inUse
+        let appState = endedInBackground(webView, now: Date()) ? AppState.background : .inUse
         SentrySDK.capture(message: webContentProcessEndedMessage) { scope in
             let pageScreen = (scope.serialize()["tags"] as? [String: String])?["screen"]
             let screen = webView == .hostPage ? hostPageScreen : pageScreen ?? unknownScreen
+            if webView == .hostPage {
+                // The main page's counts and engine describe the page under
+                // the host page, not the one that ended. Its trail stays: it is
+                // what the person did before opening the host page.
+                scope.removeContext(key: screenContextName)
+                scope.removeContext(key: "browser")
+            }
             scope.setLevel(.error)
             scope.setTag(value: webView.rawValue, key: "webview")
             scope.setTag(value: screen, key: "screen")
@@ -150,15 +162,31 @@ enum CrashReporting {
         }
     }
 
+    /// The page has called `CrashContextPlugin`: a sign its content process is
+    /// alive.
+    static func notePageCall() {
+        lastPageCallLock.lock()
+        lastPageCall = Date()
+        lastPageCallLock.unlock()
+    }
+
     /// The background rule: a page process counts as ended in the background
     /// when its end is reported while the app is in the background, or within
-    /// `backgroundReturnWindow` of the app's return from the background; so a
-    /// page that ends in use within that window after a return reads as
-    /// ended in the background.
-    private static func endedInBackground(now: Date) -> Bool {
+    /// `backgroundReturnWindow` of the app's return from the background unless
+    /// the main page has called the native side since that return, which shows
+    /// its process was alive after it; so an end in use within that window
+    /// before the page has called (and any such end of the host page, which
+    /// never calls) reads as ended in the background.
+    private static func endedInBackground(_ webView: WebView, now: Date) -> Bool {
         if UIApplication.shared.applicationState == .background { return true }
-        guard let lastReturnFromBackground else { return false }
-        return now.timeIntervalSince(lastReturnFromBackground) <= backgroundReturnWindow
+        guard let lastReturnFromBackground,
+              now.timeIntervalSince(lastReturnFromBackground) <= backgroundReturnWindow
+        else { return false }
+        guard webView == .main else { return true }
+        lastPageCallLock.lock()
+        let pageCalledSinceReturn = lastPageCall.map { $0 > lastReturnFromBackground } ?? false
+        lastPageCallLock.unlock()
+        return !pageCalledSinceReturn
     }
 
     private static func readSettings() -> Settings? {

@@ -14,7 +14,9 @@ import Sentry
 /// `beforeBreadcrumb` left it, and goes onto the scope as it is, the way the
 /// package adds it (past the native `beforeBreadcrumb`). What leaves the phone
 /// is decided once, by the allow-list in `CrashReporting.project`. While the
-/// native SDK is off (no DSN), each call does nothing.
+/// native SDK is off (no DSN), each call does nothing to it. Every call is
+/// also the page's sign of life for the background rule
+/// (`CrashReporting.notePageCall`).
 @objc(CrashContextPlugin)
 public class CrashContextPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "CrashContextPlugin"
@@ -28,6 +30,7 @@ public class CrashContextPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// A tag; no value removes it.
     @objc func setTag(_ call: CAPPluginCall) {
+        CrashReporting.notePageCall()
         guard let key = call.getString("key") else {
             call.reject("key is required")
             return
@@ -46,6 +49,7 @@ public class CrashContextPlugin: CAPPlugin, CAPBridgedPlugin {
     /// A context, its values as typed as the page sent them (`screen_details`
     /// holds numbers); a `null` value removes it.
     @objc func setContext(_ call: CAPPluginCall) {
+        CrashReporting.notePageCall()
         guard let key = call.getString("key") else {
             call.reject("key is required")
             return
@@ -65,6 +69,7 @@ public class CrashContextPlugin: CAPPlugin, CAPBridgedPlugin {
     /// and its `data` as typed as the page sent it (a status code a number, a
     /// console line's arguments an array).
     @objc func addBreadcrumb(_ call: CAPPluginCall) {
+        CrashReporting.notePageCall()
         let breadcrumb = Breadcrumb()
         if let timestamp = call.getDouble("timestamp") {
             breadcrumb.timestamp = Date(timeIntervalSince1970: timestamp)
@@ -88,6 +93,7 @@ public class CrashContextPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func clearBreadcrumbs(_ call: CAPPluginCall) {
+        CrashReporting.notePageCall()
         SentrySDK.configureScope { scope in
             scope.clearBreadcrumbs()
         }
