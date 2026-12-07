@@ -26,8 +26,8 @@ import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { cn } from "@/lib/utils";
 import {
   hasLineBreak,
-  useLineBreakPaste,
-} from "@/components/settings/use-line-break-paste";
+  useLineBreakField,
+} from "@/components/settings/use-line-break-field";
 import { useCanEditConfiguration } from "./configuration-source";
 
 import {
@@ -752,7 +752,7 @@ function InlineTeamTextEditor(props: TeamTextEditorProps): ReactNode {
           name={name}
           value={value}
           displayName={displayName}
-          multiline={hasLineBreak(saved)}
+          lineBreak={hasLineBreak(saved) || hasLineBreak(value)}
           osLabel={props.osLabel}
           busy={props.busy}
           removing={removing}
@@ -902,11 +902,11 @@ function EditableTextRow(props: {
   readonly value: string;
   readonly displayName: string;
   /**
-   * The saved value has a line break: a field that keeps it, Enter a newline.
-   * That field reads every line break as LF, so an edited value is saved with
-   * LF; an untouched one is never written.
+   * The saved value or the draft has a line break: a field that keeps it,
+   * Enter a newline. That field reads every line break as LF, so an edited
+   * value is saved with LF; an untouched one is never written.
    */
-  readonly multiline: boolean;
+  readonly lineBreak: boolean;
   readonly osLabel: string | null;
   readonly busy: boolean;
   readonly removing: boolean;
@@ -919,7 +919,10 @@ function EditableTextRow(props: {
   readonly onDismiss: () => void;
 }): ReactNode {
   const isNew = props.item === null;
-  const { pasted, onPaste, placeCaret } = useLineBreakPaste(props.onValue);
+  const { multiline, onPaste, placeCaret } = useLineBreakField(
+    props.lineBreak,
+    props.onValue,
+  );
   const valueLabel = isNew
     ? "New variable value"
     : `Value for ${props.displayName}`;
@@ -961,7 +964,7 @@ function EditableTextRow(props: {
           </Badge>
         )}
       </div>
-      {props.multiline || pasted ? (
+      {multiline ? (
         <Textarea
           ref={placeCaret}
           value={props.value}

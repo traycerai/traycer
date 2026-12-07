@@ -696,6 +696,51 @@ describe("EnvOverrideEditor saved multi-line value", () => {
     expect(field).toHaveProperty("value", "new");
   });
 
+  it("keeps an edited multi-line draft in a multi-line field when the stored value turns single-line", () => {
+    const onCommit = vi.fn<EnvCommit>();
+    const input = { onCommit, onDelete: vi.fn<EnvDelete>() };
+    const view = renderEditor({
+      ...input,
+      overrides: [{ key: "NOTES", value: "p\nq" }],
+    });
+    fireEvent.change(screen.getByLabelText("Value for NOTES"), {
+      target: { value: "a\nb" },
+    });
+
+    view.rerender(
+      editorElement({ ...input, overrides: [{ key: "NOTES", value: "x" }] }),
+    );
+
+    const field = screen.getByLabelText("Value for NOTES");
+    expect(field).toBeInstanceOf(HTMLTextAreaElement);
+    expect(field).toHaveProperty("value", "a\nb");
+    fireEvent.blur(field);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith("NOTES", "NOTES", "a\nb");
+  });
+
+  it("keeps the same multi-line field when its saved value turns single-line after the line break is removed", () => {
+    const input = {
+      onCommit: vi.fn<EnvCommit>(),
+      onDelete: vi.fn<EnvDelete>(),
+    };
+    const view = renderEditor({
+      ...input,
+      overrides: [{ key: "NOTES", value: "p\nq" }],
+    });
+    const field = screen.getByLabelText("Value for NOTES");
+    fireEvent.change(field, { target: { value: "pq" } });
+    fireEvent.blur(field);
+
+    view.rerender(
+      editorElement({ ...input, overrides: [{ key: "NOTES", value: "pq" }] }),
+    );
+
+    expect(screen.getByLabelText("Value for NOTES")).toBe(field);
+    expect(document.body.contains(field)).toBe(true);
+    expect(field).toBeInstanceOf(HTMLTextAreaElement);
+  });
+
   it("shows a saved value with only a CR in a multi-line field", () => {
     renderEditor({
       overrides: [{ key: "NOTES", value: "a\rb" }],
