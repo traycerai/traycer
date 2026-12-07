@@ -928,14 +928,40 @@ public class NativeCrashReportingTest {
         Started started = start(true, "abc123", null);
         Sentry.startSession();
         assertNotNull(currentSession());
+        // In front, with a session: the marker is the next start's crashed close.
         reportGone(WebContentProcessGone.WEBVIEW_MAIN, true);
         SentryEvent event = readStoredEvent(started.options, onlyEnvelope(cacheDirectory(started.options)));
-        // `.sentry-native/last_crash`, directly under this start's cache folder.
         File marker = crashMarker(started.options);
         assertTrue(marker.getAbsolutePath(), marker.isFile());
         String text = new String(Files.readAllBytes(marker.toPath()), StandardCharsets.UTF_8);
         assertEquals(DateUtils.getTimestamp(event.getTimestamp()), text);
         assertFalse(text.contains("\n"));
+
+        // Paused or stopped, the run is left for the SDK to close. No marker.
+        deleteEnvelopes(new File(started.options.getCacheDirPath()));
+        NativeCrashReporting.reportWebContentProcessGone(
+                WebContentProcessGone.WEBVIEW_MAIN, true, activityIn(Lifecycle.State.STARTED));
+        assertFalse(crashMarker(started.options).exists());
+        deleteEnvelopes(new File(started.options.getCacheDirPath()));
+        NativeCrashReporting.reportWebContentProcessGone(
+                WebContentProcessGone.WEBVIEW_MAIN, true, activityIn(Lifecycle.State.CREATED));
+        assertFalse(crashMarker(started.options).exists());
+    }
+
+    @Test
+    public void reportWebContentProcessGone_dropsCountsWhenTheScreenIsNotACanvas() throws Exception {
+        Started started = start(true, "abc123", null);
+        Sentry.configureScope(scope -> {
+            scope.setTag(CrashReportProjection.TAG_SCREEN, "notifications");
+            Map<String, Object> counts = new HashMap<>();
+            counts.put("boards", 200);
+            counts.put("live_boards", 8);
+            scope.setContexts(CrashReportProjection.CONTEXT_SCREEN_DETAILS, counts);
+        });
+        reportGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        SentryEvent event = readStoredEvent(started.options, onlyEnvelope(cacheDirectory(started.options)));
+        assertEquals("notifications", event.getTag(CrashReportProjection.TAG_SCREEN));
+        assertNull(event.getContexts().get(CrashReportProjection.CONTEXT_SCREEN_DETAILS));
     }
 
     @Test

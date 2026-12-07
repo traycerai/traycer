@@ -384,6 +384,7 @@ public class CrashReportProjectionTest {
     @Test
     public void project_keepsScreenDetailCounts() throws Exception {
         SentryEvent event = new SentryEvent(EVENT_TIME);
+        event.setTag(CrashReportProjection.TAG_SCREEN, "canvas");
         Map<String, Object> details = new HashMap<>();
         details.put("boards", 200);
         details.put("live", Boolean.TRUE);
@@ -400,12 +401,41 @@ public class CrashReportProjectionTest {
         assertEquals(2, kept.length());
 
         SentryEvent empty = new SentryEvent(EVENT_TIME);
+        empty.setTag(CrashReportProjection.TAG_SCREEN, "canvas");
         Map<String, Object> dropped = new HashMap<>();
         dropped.put("title", "Canvas stress");
         dropped.put("Board Count", 4);
         empty.getContexts().put(CrashReportProjection.CONTEXT_SCREEN_DETAILS, dropped);
         JSONObject projected = json(CrashReportProjection.project(empty));
         assertFalse(projected.has("contexts") && projected.getJSONObject("contexts").has("screen_details"));
+    }
+
+    @Test
+    public void project_dropsScreenDetailsUnlessTheScreenIsACanvas() throws Exception {
+        Map<String, Object> counts = new HashMap<>();
+        counts.put("boards", 200);
+        counts.put("live_boards", 8);
+
+        SentryEvent notifications = new SentryEvent(EVENT_TIME);
+        notifications.setTag(CrashReportProjection.TAG_SCREEN, "notifications");
+        notifications.getContexts().put(CrashReportProjection.CONTEXT_SCREEN_DETAILS, counts);
+        JSONObject otherScreen = json(CrashReportProjection.project(notifications));
+        assertEquals("notifications", otherScreen.getJSONObject("tags").getString("screen"));
+        assertFalse(otherScreen.has("contexts") && otherScreen.getJSONObject("contexts").has("screen_details"));
+
+        SentryEvent canvas = new SentryEvent(EVENT_TIME);
+        canvas.setTag(CrashReportProjection.TAG_SCREEN, "canvas");
+        canvas.getContexts().put(CrashReportProjection.CONTEXT_SCREEN_DETAILS, new HashMap<>(counts));
+        JSONObject kept = json(CrashReportProjection.project(canvas))
+                .getJSONObject("contexts").getJSONObject("screen_details");
+        assertEquals(200, kept.getInt("boards"));
+        assertEquals(8, kept.getInt("live_boards"));
+
+        SentryEvent untagged = new SentryEvent(EVENT_TIME);
+        untagged.getContexts().put(CrashReportProjection.CONTEXT_SCREEN_DETAILS, new HashMap<>(counts));
+        JSONObject noScreen = json(CrashReportProjection.project(untagged));
+        assertFalse(noScreen.has("tags") && noScreen.getJSONObject("tags").has("screen"));
+        assertFalse(noScreen.has("contexts") && noScreen.getJSONObject("contexts").has("screen_details"));
     }
 
     @Test
