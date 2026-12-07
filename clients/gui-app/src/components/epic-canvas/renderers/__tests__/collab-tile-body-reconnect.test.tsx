@@ -2743,10 +2743,16 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     );
     expect(latestBodyEditor()).toBe(editor);
 
+    // The port every renderer-to-worker call frame is posted through.
+    const workerCalls = vi.spyOn(rig.handle.workerPort, "call");
+    onTestFinished(() => workerCalls.mockRestore());
     act(() => {
       editor.commands.insertContentAt(1, "two ");
     });
     await settleLeaseAttach(rig.handle);
+    expect(
+      workerCalls.mock.calls.filter(([kind]) => kind === "body/update"),
+    ).toEqual([]);
     expect(rig.outboundWrites).toHaveLength(0);
     expect(loggedMessages(refusals)).toEqual([
       "[open-epic] body obligation could not advance",
