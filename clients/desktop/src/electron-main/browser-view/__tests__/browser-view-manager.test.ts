@@ -20,6 +20,7 @@ import {
   type BrowserDownloadItem,
 } from "../browser-download";
 import { BrowserViewManager } from "../browser-view-manager";
+import { observeNativeTabClosed } from "../native-tab-close-observer";
 import type { BrowserViewNativeDialogEvent } from "../manager/browser-view-native-capture";
 import { BrowserSessionsRegistry } from "../../browser-sessions/browser-sessions-owner";
 import { createRegistryHarness } from "../../browser-sessions/__tests__/browser-sessions-stream-fixture";
@@ -9456,7 +9457,11 @@ describe("BrowserViewManager last-tab cookie observer flush (RT-5B)", () => {
     expect(flushCalls).toEqual([]);
     expect(deltas).toEqual([]);
 
-    // Closing the last tab triggers onPartitionLastTabClosed and releaseTab awaits it.
+    // Closing the last tab triggers onPartitionLastTabClosed BEFORE notifyNativeTabClosedObserver fires.
+    const nativeClosedCapabilities: BrowserViewNativeTabCapability[] = [];
+    const stopNativeClose = observeNativeTabClosed(harness.manager, (cap) => {
+      nativeClosedCapabilities.push(cap);
+    });
     let releaseSettled = false;
     const releasingLast = harness.manager.releaseTab(second).then((res) => {
       releaseSettled = true;
@@ -9465,10 +9470,13 @@ describe("BrowserViewManager last-tab cookie observer flush (RT-5B)", () => {
     await flushStarted.promise;
     expect(flushCalls).toEqual([remotePartition]);
     expect(releaseSettled).toBe(false);
+    expect(nativeClosedCapabilities).toEqual([]);
 
     releaseFlush.resolve();
     expect(await releasingLast).toBe(true);
     expect(releaseSettled).toBe(true);
+    expect(nativeClosedCapabilities).toEqual([second]);
+    stopNativeClose();
     expect(deltas).toHaveLength(1);
     const flushedDelta = deltas[0];
     if (flushedDelta === undefined) throw new Error("expected flushed delta");

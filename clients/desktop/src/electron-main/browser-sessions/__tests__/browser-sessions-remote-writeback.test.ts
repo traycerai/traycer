@@ -9,11 +9,16 @@ import type {
   BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import type {
+  BrowserSessionsStreamKey,
+  BrowserViewNativeTabCapability,
+} from "@traycer-clients/shared/platform/browser-view";
 import {
   hostListItemToDirectoryEntry,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import {
   createRegistryHarness,
   LOCAL_HOST_ENTRY,
@@ -187,16 +192,135 @@ async function openRemoteStream(
     readonly windowId: string;
     readonly hostId: string;
     readonly minor: number;
+    readonly scope: BrowserSessionsStreamKey["scope"];
   },
 ): Promise<FakeStreamSession> {
   const next = harness.nextClient();
-  registry.open(options.windowId, { ...OPEN_BASE, hostId: options.hostId });
+  registry.open(options.windowId, {
+    scope: options.scope,
+    hostId: options.hostId,
+    identityKey: OPEN_BASE.identityKey,
+  });
   const client = await next;
   const session = client.sessions[0];
   if (session === undefined) throw new Error("expected FakeStreamSession");
   session.negotiatedSchemaVersion = { major: 2, minor: options.minor };
   session.emitStatus("open");
   return session;
+}
+
+async function acceptRemoteDesktop(
+  session: FakeStreamSession,
+  windowId: string,
+  accepted: boolean,
+): Promise<void> {
+  await vi.waitFor(() =>
+    expect(
+      session.framesOfKind("remoteDesktopLifecycleReady"),
+    ).not.toHaveLength(0),
+  );
+  session.emit(acceptanceFrame(windowId, accepted), null);
+}
+
+async function provisionRemoteTab(
+  session: FakeStreamSession,
+  options: {
+    readonly hostId: string;
+    readonly requestId: string;
+    readonly sessionId: string;
+    readonly tabId: string;
+    readonly requestedUrl: string;
+    readonly profile: "primary" | "isolated";
+    readonly accept: boolean;
+  },
+): Promise<BrowserViewNativeTabCapability> {
+  session.emit(
+    {
+      kind: "createElectronTab",
+      hasBinaryPayload: false,
+      requestId: options.requestId,
+      sessionId: options.sessionId,
+      tabId: options.tabId,
+      requestedUrl: options.requestedUrl,
+      reason: "session-bootstrap",
+      profile: options.profile,
+      seedStorageState: null,
+    },
+    null,
+  );
+  const provisionedSchema = z.object({
+    kind: z.literal("electronTabProvisioned"),
+    requestId: z.string(),
+    sessionId: z.string(),
+    tabId: z.string(),
+    registrationId: z.string(),
+  });
+  let provisioned: z.infer<typeof provisionedSchema> | undefined;
+  await vi.waitFor(() => {
+    provisioned = session
+      .framesOfKind("electronTabProvisioned")
+      .flatMap((frame) => {
+        const parsed = provisionedSchema.safeParse(frame);
+        return parsed.success && parsed.data.requestId === options.requestId
+          ? [parsed.data]
+          : [];
+      })[0];
+    expect(provisioned).toBeDefined();
+  });
+  if (provisioned === undefined) {
+    throw new Error(`expected electronTabProvisioned for ${options.requestId}`);
+  }
+  if (options.accept) {
+    session.emit(
+      {
+        kind: "electronTabAccepted",
+        hasBinaryPayload: false,
+        requestId: provisioned.requestId,
+        sessionId: provisioned.sessionId,
+        tabId: provisioned.tabId,
+        registrationId: provisioned.registrationId,
+      },
+      null,
+    );
+  }
+  return {
+    hostId: options.hostId,
+    sessionId: provisioned.sessionId,
+    tabId: provisioned.tabId,
+    registrationId: provisioned.registrationId,
+  };
+}
+
+async function openAcceptedPrimaryRemoteStream(
+  harness: RegistryHarness,
+  registry: BrowserSessionsRegistry,
+  options: {
+    readonly windowId: string;
+    readonly hostId: string;
+    readonly minor: number;
+    readonly tabId: string;
+  },
+): Promise<{
+  readonly session: FakeStreamSession;
+  readonly capability: BrowserViewNativeTabCapability;
+}> {
+  const session = await openRemoteStream(harness, registry, {
+    windowId: options.windowId,
+    hostId: options.hostId,
+    minor: options.minor,
+    scope: OPEN_BASE.scope,
+  });
+  await acceptRemoteDesktop(session, options.windowId, true);
+  const capability = await provisionRemoteTab(session, {
+    hostId: options.hostId,
+    requestId: `req-${options.windowId}-${options.tabId}`,
+    sessionId: `sess-${options.windowId}`,
+    tabId: options.tabId,
+    requestedUrl: `https://${options.hostId}.test/`,
+    profile: "primary",
+    accept: true,
+  });
+  return { session, capability };
 }
 
 describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
@@ -265,17 +389,28 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       windowId: "win-local",
       hostId: LOCAL_HOST_ENTRY.hostId,
       minor: 5,
+      scope: OPEN_BASE.scope,
     });
-    const remoteASession = await openRemoteStream(harness, registry, {
-      windowId: "win-a",
-      hostId: "remote-a",
-      minor: 5,
-    });
-    const remoteBSession = await openRemoteStream(harness, registry, {
-      windowId: "win-b",
-      hostId: "remote-b",
-      minor: 5,
-    });
+    const { session: remoteASession } = await openAcceptedPrimaryRemoteStream(
+      harness,
+      registry,
+      {
+        windowId: "win-a",
+        hostId: "remote-a",
+        minor: 5,
+        tabId: "tab-a",
+      },
+    );
+    const { session: remoteBSession } = await openAcceptedPrimaryRemoteStream(
+      harness,
+      registry,
+      {
+        windowId: "win-b",
+        hostId: "remote-b",
+        minor: 5,
+        tabId: "tab-b",
+      },
+    );
 
     await vi.waitFor(() => {
       expect(
@@ -423,21 +558,33 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     const registry = new BrowserSessionsRegistry(harness.deps);
     registries.push(registry);
 
-    const sandboxSession = await openRemoteStream(harness, registry, {
-      windowId: "win-sb",
-      hostId: "personal-sandbox",
-      minor: 5,
-    });
-    const teamHomeSession = await openRemoteStream(harness, registry, {
-      windowId: "win-th",
-      hostId: "team-home",
-      minor: 5,
-    });
-    const teamSandboxSession = await openRemoteStream(harness, registry, {
-      windowId: "win-tsb",
-      hostId: "team-sandbox",
-      minor: 5,
-    });
+    const { session: sandboxSession } = await openAcceptedPrimaryRemoteStream(
+      harness,
+      registry,
+      {
+        windowId: "win-sb",
+        hostId: "personal-sandbox",
+        minor: 5,
+        tabId: "tab-sb",
+      },
+    );
+    const { session: teamHomeSession } = await openAcceptedPrimaryRemoteStream(
+      harness,
+      registry,
+      {
+        windowId: "win-th",
+        hostId: "team-home",
+        minor: 5,
+        tabId: "tab-th",
+      },
+    );
+    const { session: teamSandboxSession } =
+      await openAcceptedPrimaryRemoteStream(harness, registry, {
+        windowId: "win-tsb",
+        hostId: "team-sandbox",
+        minor: 5,
+        tabId: "tab-tsb",
+      });
 
     await vi.waitFor(() =>
       expect(
@@ -580,9 +727,19 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       windowId: "win-1",
       hostId: "remote-attach",
       minor: 5,
+      scope: OPEN_BASE.scope,
     });
-
+    await acceptRemoteDesktop(session, "win-1", true);
     await vi.waitFor(() => expect(flushObserverCalls).toBe(1));
+    await provisionRemoteTab(session, {
+      hostId: "remote-attach",
+      requestId: "tab-req-init",
+      sessionId: "sess-1",
+      tabId: "tab-init",
+      requestedUrl: "https://snap.test/init",
+      profile: "primary",
+      accept: true,
+    });
 
     // A live delta arriving while captureCookies is in flight must be buffered, NOT sent before snapshot!
     const liveDelta = makeDelta(
@@ -662,7 +819,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       },
       null,
     );
-    await vi.waitFor(() => expect(harness.tabs.ensured).toHaveLength(2));
+    await vi.waitFor(() => expect(harness.tabs.ensured).toHaveLength(3));
     expect(session.framesOfKind("remotePartitionCookiesSnapshot")).toHaveLength(
       1,
     );
@@ -674,9 +831,18 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     expect(reloaded.pendingForgetAt).toBeNull();
     expect(reloaded.pendingRemovals).toEqual([]);
 
-    // Fresh non-continued reconnect sends a new snapshot once for the new connection.
+    // Fresh non-continued reconnect waits for remoteDesktopLifecycleAcceptance, then sends one new snapshot.
     session.emitStatus("reconnecting");
     session.emitStatus("open");
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("remoteDesktopLifecycleReady")).toHaveLength(
+        2,
+      ),
+    );
+    expect(session.framesOfKind("remotePartitionCookiesSnapshot")).toHaveLength(
+      1,
+    );
+    session.emit(acceptanceFrame("win-1", true), null);
     await vi.waitFor(() =>
       expect(
         session.framesOfKind("remotePartitionCookiesSnapshot"),
@@ -737,6 +903,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       windowId: "win-24",
       hostId: "remote-v24",
       minor: 4,
+      scope: OPEN_BASE.scope,
     });
     await vi.waitFor(() =>
       expect(
@@ -812,8 +979,19 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       windowId: "win-race",
       hostId: "remote-race",
       minor: 5,
+      scope: OPEN_BASE.scope,
     });
+    await acceptRemoteDesktop(session, "win-race", true);
     await vi.waitFor(() => expect(captureAttempt).toBe(1));
+    await provisionRemoteTab(session, {
+      hostId: "remote-race",
+      requestId: "req-race-init",
+      sessionId: "sess-race",
+      tabId: "tab-race",
+      requestedUrl: "https://fresh.test/",
+      profile: "primary",
+      accept: true,
+    });
 
     // A forget bumps forgetEpoch while first capture is in flight: stale snapshot must be dropped and retried!
     epoch = 1;
@@ -834,9 +1012,15 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       cookies: [freshCookie],
     });
 
-    // Reconnect and have capture reject while a live delta is buffered: delta is persisted as pending.
+    // Reconnect, accept placement, and have capture reject while a live delta is buffered: delta is persisted as pending.
     session.emitStatus("reconnecting");
     session.emitStatus("open");
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("remoteDesktopLifecycleReady")).toHaveLength(
+        2,
+      ),
+    );
+    session.emit(acceptanceFrame("win-race", true), null);
     await vi.waitFor(() => expect(captureAttempt).toBe(3));
     const bufferedDelta = makeDelta(
       "buffered.test",
@@ -856,5 +1040,454 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       1,
     );
     await vi.waitFor(() => expect(recordedPending).toEqual([bufferedDelta]));
+  });
+  it("never runs attach sync before @2.5 remoteDesktopLifecycleAcceptance and keeps pending queue on disk on accepted: false", async () => {
+    const harness = createRegistryHarness();
+    const remoteEntry = makeRemoteDirectoryEntry({
+      hostId: "remote-accept",
+      kind: "personal",
+      ownerId: "user-1",
+      ownerKind: "user",
+    });
+    harness.publishDirectoryEntry("remote-accept", remoteEntry);
+    harness.resolveHost = async () => remoteEntry;
+
+    const partition = remotePartitionFor("user-1", "remote-accept");
+    await recordRemotePartition({
+      userId: "user-1",
+      hostId: "remote-accept",
+      partition,
+    });
+    await recordPendingRemotePartitionForget("user-1", "remote-accept", 777);
+    await recordPendingRemotePartitionRemovals({
+      userId: "user-1",
+      hostId: "remote-accept",
+      domain: "queued.test",
+      removedKeys: [{ domain: "queued.test", name: "queued_sid", path: "/" }],
+      presentCookies: [],
+      capturedAt: 888,
+    });
+
+    let captureCalls = 0;
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: async () => {
+          captureCalls += 1;
+          return [makeCookie("accept_sid", "accept.test")];
+        },
+        flushPendingWriteBack: (userId, hostId, send) =>
+          flushPendingRemotePartitionWriteBack(userId, hostId, (pending) =>
+            send({
+              pendingForgetAt: pending.pendingForgetAt,
+              pendingRemovalDeltas: pending.pendingRemovalDeltas,
+            }),
+          ),
+      },
+    };
+
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    registries.push(registry);
+
+    const session = await openRemoteStream(harness, registry, {
+      windowId: "win-accept",
+      hostId: "remote-accept",
+      minor: 5,
+      scope: OPEN_BASE.scope,
+    });
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("remoteDesktopLifecycleReady")).toHaveLength(
+        1,
+      ),
+    );
+    // Even if the host sends createElectronTab before acceptance, it is buffered until accepted: true.
+
+    // While waiting for remoteDesktopLifecycleAcceptance, attach sync and write-back frames must not run.
+    expect(captureCalls).toBe(0);
+    expect(session.framesOfKind("remotePartitionCookiesSnapshot")).toEqual([]);
+    expect(session.framesOfKind("forgetRemotePartitionCookies")).toEqual([]);
+    expect(session.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
+    expect(
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-accept",
+        makeDelta("accept.test", [], [], 1_000),
+      ),
+    ).toBe(false);
+    expect(
+      registry.sendForgetRemotePartitionCookies("user-1", "remote-accept", {
+        forgottenAt: 1_001,
+      }),
+    ).toBe(false);
+
+    // Explicit refusal (accepted: false) leaves attach unrun and pending queue intact on disk.
+    session.emit(acceptanceFrame("win-accept", false), null);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(captureCalls).toBe(0);
+    expect(session.framesOfKind("remotePartitionCookiesSnapshot")).toEqual([]);
+    expect(
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-accept",
+        makeDelta("accept.test", [], [], 1_002),
+      ),
+    ).toBe(false);
+    expect(
+      registry.sendForgetRemotePartitionCookies("user-1", "remote-accept", {
+        forgottenAt: 1_003,
+      }),
+    ).toBe(false);
+
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    const reloaded = remotePartitionEntryFor("user-1", "remote-accept");
+    expect(reloaded?.pendingForgetAt).toBe(777);
+    expect(reloaded?.pendingRemovals).toHaveLength(1);
+  });
+
+  it("refuses sendRemotePartitionCookiesDelta when no stream holds an accepted primary tab (0 primary tabs or isolated-only)", async () => {
+    const harness = createRegistryHarness();
+    const remoteEntry = makeRemoteDirectoryEntry({
+      hostId: "remote-no-primary",
+      kind: "personal",
+      ownerId: "user-1",
+      ownerKind: "user",
+    });
+    harness.publishDirectoryEntry("remote-no-primary", remoteEntry);
+    harness.resolveHost = async () => remoteEntry;
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: async () => [],
+      },
+    };
+
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    registries.push(registry);
+
+    const session = await openRemoteStream(harness, registry, {
+      windowId: "win-np",
+      hostId: "remote-no-primary",
+      minor: 5,
+      scope: OPEN_BASE.scope,
+    });
+    await acceptRemoteDesktop(session, "win-np", true);
+    await vi.waitFor(() =>
+      expect(
+        session.framesOfKind("remotePartitionCookiesSnapshot"),
+      ).toHaveLength(1),
+    );
+
+    const delta = makeDelta(
+      "np.test",
+      [makeCookie("np_sid", "np.test")],
+      [],
+      500,
+    );
+    expect(
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-no-primary",
+        delta,
+      ),
+    ).toBe(false);
+
+    // An isolated-only tab (and even an unaccepted primary tab) still does not hold primary ownership.
+    await provisionRemoteTab(session, {
+      hostId: "remote-no-primary",
+      requestId: "req-iso",
+      sessionId: "sess-iso",
+      tabId: "tab-iso",
+      requestedUrl: "https://np.test/iso",
+      profile: "isolated",
+      accept: true,
+    });
+    await provisionRemoteTab(session, {
+      hostId: "remote-no-primary",
+      requestId: "req-unaccepted-prim",
+      sessionId: "sess-up",
+      tabId: "tab-up",
+      requestedUrl: "https://np.test/up",
+      profile: "primary",
+      accept: false,
+    });
+
+    expect(
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-no-primary",
+        delta,
+      ),
+    ).toBe(false);
+    expect(session.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
+  });
+
+  it("routes deltas strictly to the stream holding a live primary tab when an independent or isolated-only stream connected first", async () => {
+    const harness = createRegistryHarness();
+    const remoteEntry = makeRemoteDirectoryEntry({
+      hostId: "remote-multi",
+      kind: "personal",
+      ownerId: "user-1",
+      ownerKind: "user",
+    });
+    harness.publishDirectoryEntry("remote-multi", remoteEntry);
+    harness.resolveHost = async () => remoteEntry;
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: async () => [],
+      },
+    };
+
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    registries.push(registry);
+
+    // First stream: independent scope, accepted, no primary tab.
+    const indepSession = await openRemoteStream(harness, registry, {
+      windowId: "win-indep",
+      hostId: "remote-multi",
+      minor: 5,
+      scope: { kind: "independent" },
+    });
+    await acceptRemoteDesktop(indepSession, "win-indep", true);
+
+    // Second stream: epic window holding ONLY an isolated tab.
+    const isolatedWindowSession = await openRemoteStream(harness, registry, {
+      windowId: "win-iso",
+      hostId: "remote-multi",
+      minor: 5,
+      scope: OPEN_BASE.scope,
+    });
+    await acceptRemoteDesktop(isolatedWindowSession, "win-iso", true);
+    await provisionRemoteTab(isolatedWindowSession, {
+      hostId: "remote-multi",
+      requestId: "req-win-iso",
+      sessionId: "sess-iso",
+      tabId: "tab-iso",
+      requestedUrl: "https://multi.test/iso",
+      profile: "isolated",
+      accept: true,
+    });
+
+    // Third stream: epic window holding an accepted primary tab.
+    const { session: primaryWindowSession } =
+      await openAcceptedPrimaryRemoteStream(harness, registry, {
+        windowId: "win-prim",
+        hostId: "remote-multi",
+        minor: 5,
+        tabId: "tab-prim",
+      });
+
+    const delta = makeDelta(
+      "multi.test",
+      [makeCookie("multi_sid", "multi.test")],
+      [],
+      3_000,
+    );
+    expect(
+      registry.sendRemotePartitionCookiesDelta("user-1", "remote-multi", delta),
+    ).toBe(true);
+
+    expect(indepSession.framesOfKind("remotePartitionCookiesDelta")).toEqual(
+      [],
+    );
+    expect(
+      isolatedWindowSession.framesOfKind("remotePartitionCookiesDelta"),
+    ).toEqual([]);
+    expect(
+      primaryWindowSession.framesOfKind("remotePartitionCookiesDelta"),
+    ).toHaveLength(1);
+  });
+
+  it("keeps primary ownership live across host releaseElectronTab while releaseTab is in flight, and retires local ownership on notifyNativeTabClosed", async () => {
+    const harness = createRegistryHarness();
+    const remoteEntry = makeRemoteDirectoryEntry({
+      hostId: "remote-rel",
+      kind: "personal",
+      ownerId: "user-1",
+      ownerKind: "user",
+    });
+    harness.publishDirectoryEntry("remote-rel", remoteEntry);
+    harness.resolveHost = async () => remoteEntry;
+
+    let pendingReleaseGate = Promise.withResolvers<boolean>();
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: async () => [],
+      },
+      tabs: {
+        ...harness.tabs.port,
+        releaseTab: async (input) => {
+          harness.tabs.released.push(input);
+          return await pendingReleaseGate.promise;
+        },
+      },
+    };
+
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    registries.push(registry);
+
+    const { session, capability } = await openAcceptedPrimaryRemoteStream(
+      harness,
+      registry,
+      {
+        windowId: "win-rel",
+        hostId: "remote-rel",
+        minor: 5,
+        tabId: "tab-host-close",
+      },
+    );
+
+    // Host releases the last primary tab: primaryReleasesInFlight keeps holdsLivePrimaryTab true
+    // until releaseTab finishes (including onPartitionLastTabClosed inside BrowserViewManager.releaseTab).
+    session.emit(
+      {
+        kind: "releaseElectronTab",
+        hasBinaryPayload: false,
+        sessionId: capability.sessionId,
+        tabId: capability.tabId,
+        registrationId: capability.registrationId,
+      },
+      null,
+    );
+    await vi.waitFor(() => expect(harness.tabs.released).toHaveLength(1));
+
+    const inFlightDelta = makeDelta(
+      "inflight.test",
+      [makeCookie("inflight_sid", "inflight.test")],
+      [],
+      4_000,
+    );
+    expect(
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-rel",
+        inFlightDelta,
+      ),
+    ).toBe(true);
+    expect(session.framesOfKind("remotePartitionCookiesDelta")).toHaveLength(1);
+
+    pendingReleaseGate.resolve(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-rel",
+        makeDelta("after-host-close.test", [], [], 4_001),
+      ),
+    ).toBe(false);
+
+    // Local tab close: stream holds primary ownership until notifyNativeTabClosed runs after flush.
+    pendingReleaseGate = Promise.withResolvers<boolean>();
+    const localCap = await provisionRemoteTab(session, {
+      hostId: "remote-rel",
+      requestId: "req-local-close",
+      sessionId: "sess-local",
+      tabId: "tab-local-close",
+      requestedUrl: "https://localclose.test/",
+      profile: "primary",
+      accept: true,
+    });
+    expect(
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-rel",
+        makeDelta(
+          "before-native-close.test",
+          [makeCookie("local_sid", "before-native-close.test")],
+          [],
+          5_000,
+        ),
+      ),
+    ).toBe(true);
+    expect(session.framesOfKind("remotePartitionCookiesDelta")).toHaveLength(2);
+
+    registry.notifyNativeTabClosed(localCap);
+    expect(
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-rel",
+        makeDelta("after-native-close.test", [], [], 5_001),
+      ),
+    ).toBe(false);
+  });
+
+  it("persists queued attach deltas via recordPendingRemovals if the holding primary tab closes mid-capture", async () => {
+    const harness = createRegistryHarness();
+    const remoteEntry = makeRemoteDirectoryEntry({
+      hostId: "remote-mid",
+      kind: "personal",
+      ownerId: "user-1",
+      ownerKind: "user",
+    });
+    harness.publishDirectoryEntry("remote-mid", remoteEntry);
+    harness.resolveHost = async () => remoteEntry;
+
+    const captureGate =
+      Promise.withResolvers<readonly BrowserStorageCookie[]>();
+    const recordedPending: BrowserRemotePartitionCookiesDelta[] = [];
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: () => captureGate.promise,
+        recordPendingRemovals: async ({ delta }) => {
+          recordedPending.push(delta);
+        },
+      },
+    };
+
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    registries.push(registry);
+
+    const session = await openRemoteStream(harness, registry, {
+      windowId: "win-mid",
+      hostId: "remote-mid",
+      minor: 5,
+      scope: OPEN_BASE.scope,
+    });
+    await acceptRemoteDesktop(session, "win-mid", true);
+    const capability = await provisionRemoteTab(session, {
+      hostId: "remote-mid",
+      requestId: "req-mid",
+      sessionId: "sess-mid",
+      tabId: "tab-mid",
+      requestedUrl: "https://mid.test/",
+      profile: "primary",
+      accept: true,
+    });
+
+    const queuedDelta = makeDelta(
+      "mid.test",
+      [makeCookie("mid_sid", "mid.test")],
+      [],
+      6_000,
+    );
+    expect(
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-mid",
+        queuedDelta,
+      ),
+    ).toBe(true);
+    expect(session.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
+
+    // Primary tab closes before captureCookies resolves.
+    registry.notifyNativeTabClosed(capability);
+    captureGate.resolve([makeCookie("snap_mid", "snapmid.test")]);
+
+    await vi.waitFor(() =>
+      expect(
+        session.framesOfKind("remotePartitionCookiesSnapshot"),
+      ).toHaveLength(1),
+    );
+    expect(session.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
+    await vi.waitFor(() => expect(recordedPending).toEqual([queuedDelta]));
   });
 });

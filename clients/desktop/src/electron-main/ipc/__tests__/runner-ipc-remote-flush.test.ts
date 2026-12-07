@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { EventEmitter } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
@@ -17,6 +17,7 @@ import {
   type ProxyConfig,
 } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import {
   FakeStreamClient,
   LOCAL_HOST_ENTRY,
@@ -47,6 +48,7 @@ class FakeElectronCookieJar {
   private readonly jar: Cookie[] = [];
   private readonly listeners = new Set<CookieChangeListener>();
   readonly proxyConfigs: ProxyConfig[] = [];
+  failNextCookiesGet: Error | null = null;
 
   setPermissionRequestHandler(): void {}
   setPermissionCheckHandler(): void {}
@@ -85,6 +87,11 @@ class FakeElectronCookieJar {
 
   readonly cookies = {
     get: async (filter: CookiesGetFilter): Promise<Cookie[]> => {
+      if (this.failNextCookiesGet !== null) {
+        const error = this.failNextCookiesGet;
+        this.failNextCookiesGet = null;
+        throw error;
+      }
       if (filter.domain === undefined) return [...this.jar];
       const domain = filter.domain;
       return this.jar.filter((cookie) =>
@@ -164,9 +171,26 @@ type InvokeHandler = (
   ...args: unknown[]
 ) => unknown | Promise<unknown>;
 
-const electronState = vi.hoisted(() => {
-  const { EventEmitter: EE } =
-    require("node:events") as typeof import("node:events");
+interface ElectronFlushState {
+  userDataDir: string;
+  readonly sessions: Map<string, FakeElectronCookieJar>;
+  readonly ipcHandlers: Map<string, InvokeHandler>;
+  readonly powerMonitor: EventEmitter & {
+    getSystemIdleState: () => string;
+  };
+  confirmResponse: number;
+  readonly directoryEntries: Map<string, HostDirectoryEntry>;
+  readonly streamClients: Map<string, FakeStreamClient>;
+  readonly tunnelPorts: Map<string, FakeTunnelSessionPort>;
+  snapshotHostId: string | null;
+  readonly webContentsCreatedListeners: Set<
+    (event: unknown, contents: unknown) => void
+  >;
+  nextGuestId: number;
+}
+
+const electronState: ElectronFlushState = await vi.hoisted(async () => {
+  const { EventEmitter: EE } = await import("node:events");
   const powerMonitor = Object.assign(new EE(), {
     getSystemIdleState: () => "active",
   });
@@ -179,7 +203,11 @@ const electronState = vi.hoisted(() => {
     directoryEntries: new Map<string, HostDirectoryEntry>(),
     streamClients: new Map<string, FakeStreamClient>(),
     tunnelPorts: new Map<string, FakeTunnelSessionPort>(),
-    snapshotHostId: "host-1" as string | null,
+    snapshotHostId: "host-1",
+    webContentsCreatedListeners: new Set<
+      (event: unknown, contents: unknown) => void
+    >(),
+    nextGuestId: 1_000,
   };
 });
 
@@ -207,15 +235,127 @@ vi.mock("electron-log", () => ({
   },
 }));
 
-vi.mock("electron", () => {
+vi.mock("electron", async () => {
+  const { EventEmitter: EE } = await import("node:events");
+  const { z: zod } = await import("zod");
+  const { RunnerHostEvent: HostEvent } =
+    await import("../../../ipc-contracts/ipc-channels");
+  const guestMountRequestSchema = zod.object({
+    registrationId: zod.string(),
+    partition: zod.string(),
+  });
+  class FakeGuestWebContents extends EE {
+    private destroyed = false;
+    private currentUrl = "about:blank";
+    readonly focusedFrame = null;
+    readonly navigationHistory = undefined;
+    readonly debugger = {
+      attach: (): void => undefined,
+      detach: (): void => undefined,
+      isAttached: (): boolean => false,
+      sendCommand: async (): Promise<Record<string, never>> => ({}),
+      on: (): void => undefined,
+      off: (): void => undefined,
+    };
+    constructor(
+      readonly id: number,
+      readonly hostWebContents: EventEmitter & { readonly id: number },
+      readonly session: FakeElectronCookieJar,
+    ) {
+      super();
+    }
+    getType(): string {
+      return "webview";
+    }
+    isDestroyed(): boolean {
+      return this.destroyed;
+    }
+    close(): void {
+      if (this.destroyed) return;
+      this.destroyed = true;
+      this.emit("destroyed");
+    }
+    setIgnoreMenuShortcuts(): void {}
+    async loadURL(url: string): Promise<void> {
+      this.currentUrl = url;
+    }
+    async executeJavaScript(): Promise<unknown> {
+      return undefined;
+    }
+    async executeJavaScriptInIsolatedWorld(): Promise<unknown> {
+      return undefined;
+    }
+    async capturePage(): Promise<{
+      readonly toPNG: () => Buffer;
+      readonly getSize: () => {
+        readonly width: number;
+        readonly height: number;
+      };
+    }> {
+      return {
+        toPNG: () => Buffer.alloc(0),
+        getSize: () => ({ width: 1, height: 1 }),
+      };
+    }
+    getURL(): string {
+      return this.currentUrl;
+    }
+    getTitle(): string {
+      return "Remote";
+    }
+    reload(): void {}
+    reloadIgnoringCache(): void {}
+    stop(): void {}
+    findInPage(): number {
+      return 0;
+    }
+    stopFindInPage(): void {}
+    getZoomFactor(): number {
+      return 1;
+    }
+    setZoomFactor(): void {}
+    setBackgroundThrottling(): void {}
+    setDevToolsWebContents(): void {}
+    openDevTools(): void {}
+    setWindowOpenHandler(): void {}
+  }
+  class FakeWindowWebContents extends EE {
+    readonly id = 101;
+    focus(): void {}
+    sendInputEvent(): void {}
+    send(channel: string, payload: unknown): void {
+      if (channel !== HostEvent.browserViewGuestMountRequested) return;
+      const parsed = guestMountRequestSchema.safeParse(payload);
+      if (!parsed.success) return;
+      const mount = parsed.data;
+      queueMicrotask(() => {
+        const attachEvent = { preventDefault: vi.fn() };
+        const webPreferences = {
+          nodeIntegration: false,
+          sandbox: true,
+          contextIsolation: true,
+          transparent: false,
+        };
+        this.emit("will-attach-webview", attachEvent, webPreferences, {
+          src: `about:blank#${mount.registrationId}`,
+          partition: mount.partition,
+        });
+        if (attachEvent.preventDefault.mock.calls.length > 0) return;
+        const guest = new FakeGuestWebContents(
+          electronState.nextGuestId++,
+          this,
+          getSession(mount.partition),
+        );
+        for (const listener of electronState.webContentsCreatedListeners) {
+          listener({}, guest);
+        }
+        this.emit("did-attach-webview", {}, guest);
+      });
+    }
+  }
   class BrowserWindow {
     static fromWebContents = vi.fn(() => null);
-    readonly webContents = Object.assign(
-      new (require("node:events").EventEmitter)(),
-      {
-        send: (): void => undefined,
-      },
-    );
+    readonly webContents = new FakeWindowWebContents();
     isDestroyed(): boolean {
       return false;
     }
@@ -235,8 +375,22 @@ vi.mock("electron", () => {
     app: {
       getVersion: (): string => "1.0.0",
       getPath: (): string => electronState.userDataDir,
-      on: vi.fn(),
-      off: vi.fn(),
+      on: (
+        event: string,
+        listener: (event: unknown, contents: unknown) => void,
+      ): void => {
+        if (event === "web-contents-created") {
+          electronState.webContentsCreatedListeners.add(listener);
+        }
+      },
+      off: (
+        event: string,
+        listener: (event: unknown, contents: unknown) => void,
+      ): void => {
+        if (event === "web-contents-created") {
+          electronState.webContentsCreatedListeners.delete(listener);
+        }
+      },
       relaunch: vi.fn(),
       exit: vi.fn(),
       commandLine: {
@@ -323,7 +477,12 @@ vi.mock("../../browser-sessions/browser-sessions-transport", () => ({
   },
 }));
 
+import { log } from "../../app/logger";
 import { installPowerMonitorListeners } from "../../app/lifecycle";
+import {
+  clearAllAttachmentGrants,
+  installWebviewAttachGuards,
+} from "../../browser-view/webview-guest-birth";
 import {
   browserForgetLedgerFilePath,
   initBrowserForgetLedger,
@@ -339,6 +498,7 @@ import {
   removeRemotePartitions,
 } from "../../browser-view/remote-network/remote-partition-store";
 import { BROWSER_COOKIE_REMOVAL_GRACE_MS } from "../../browser-view/storage/browser-cookie-change-observer";
+import { RemoteNetworks } from "../../browser-view/remote-network/remote-networks";
 import { EpicWindowOwnership } from "../../windows/epic-window-ownership";
 import { PerWindowState } from "../../windows/per-window-state";
 import { installHostWakeRecovery } from "../../startup/host-wake-recovery";
@@ -473,6 +633,7 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
     electronState.tunnelPorts.clear();
     electronState.snapshotHostId = "host-1";
 
+    clearAllAttachmentGrants();
     await initBrowserSavedLogins(browserSavedLoginsFilePath());
     await initBrowserForgetLedger(browserForgetLedgerFilePath());
     await initRemotePartitionStore(browserRemotePartitionsFilePath());
@@ -480,6 +641,7 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
 
   afterEach(async () => {
     for (const bridge of bridges.splice(0)) bridge.dispose();
+    clearAllAttachmentGrants();
     electronState.powerMonitor.removeAllListeners();
     await removeRemotePartitions(() => true);
     await rm(electronState.userDataDir, { recursive: true, force: true });
@@ -514,7 +676,9 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
     );
 
     const registry = new FakeWindowRegistry();
-    registry.add("window-1", 101, new BrowserWindow());
+    const win = new BrowserWindow();
+    installWebviewAttachGuards(win.webContents, "window-1");
+    registry.add("window-1", 101, win);
 
     const authSession = new DesktopAuthSession();
     const authGen = authSession.beginSet();
@@ -658,7 +822,49 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
       expect(getSession(sandboxPartition).proxyConfigs.length).toBeGreaterThan(
         0,
       );
+      expect(remoteSession.framesOfKind("electronTabProvisioned")).toHaveLength(
+        1,
+      );
+      expect(
+        sandboxSession.framesOfKind("electronTabProvisioned"),
+      ).toHaveLength(1);
     });
+
+    const provisionedSchema = z.object({
+      kind: z.literal("electronTabProvisioned"),
+      requestId: z.string(),
+      sessionId: z.string(),
+      tabId: z.string(),
+      registrationId: z.string(),
+    });
+    const remoteProvisioned = provisionedSchema.parse(
+      remoteSession.framesOfKind("electronTabProvisioned")[0],
+    );
+    const sandboxProvisioned = provisionedSchema.parse(
+      sandboxSession.framesOfKind("electronTabProvisioned")[0],
+    );
+    remoteSession.emit(
+      {
+        kind: "electronTabAccepted",
+        hasBinaryPayload: false,
+        requestId: remoteProvisioned.requestId,
+        sessionId: remoteProvisioned.sessionId,
+        tabId: remoteProvisioned.tabId,
+        registrationId: remoteProvisioned.registrationId,
+      },
+      null,
+    );
+    sandboxSession.emit(
+      {
+        kind: "electronTabAccepted",
+        hasBinaryPayload: false,
+        requestId: sandboxProvisioned.requestId,
+        sessionId: sandboxProvisioned.sessionId,
+        tabId: sandboxProvisioned.tabId,
+        registrationId: sandboxProvisioned.registrationId,
+      },
+      null,
+    );
 
     localSession.emit(
       { kind: "snapshot", hasBinaryPayload: false, sessions: [] },
@@ -744,7 +950,7 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
     ).toMatchObject({ domain: "lock.test" });
   });
 
-  it("handles browserViewForgetLogins (suppresses removals, sends forgetRemotePartitionCookies per home, never sends forgetLogins on jar-free sandbox) and browserViewClearSavedLoginSite", async () => {
+  it("handles browserViewClearSavedLoginSite while a primary tab is open, and browserViewForgetLogins (suppresses removals, sends forgetRemotePartitionCookies per home, never sends forgetLogins on jar-free sandbox)", async () => {
     const { localSession, remoteSession, sandboxSession, invoke } =
       await setupBridgeAndOpenHosts();
     const remotePartition = remotePartitionFor("user-1", "remote-a");
@@ -752,50 +958,15 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
     const remoteJar = getSession(remotePartition);
     const sandboxJar = getSession(sandboxPartition);
 
-    // Clear one site first (after advancing past grace window using fake Date/performance? No, test clear via real clock or seed before grace):
-    // Here we test forget-all first (works regardless of grace window).
-    remoteJar.setLocal(makeCookie({ name: "r_sid", domain: "example.test" }));
-    sandboxJar.setLocal(
-      makeSessionCookie({ name: "sb_sid", domain: "example.test" }),
+    // Seed before grace window expires so clear-site names the session-cookie removal.
+    remoteJar.setLocal(
+      makeSessionCookie({ name: "clear_me", domain: "clear-site.test" }),
     );
-
-    const forgot = await invoke(
-      RunnerHostInvoke.browserViewForgetLogins,
-      undefined,
-    );
-    expect(forgot).toBe(true);
-
-    // No per-key removal deltas emitted for the emptied remote partitions.
-    expect(remoteSession.framesOfKind("remotePartitionCookiesDelta")).toEqual(
-      [],
-    );
-    expect(sandboxSession.framesOfKind("remotePartitionCookiesDelta")).toEqual(
-      [],
-    );
-
-    // Both remote-a and sandbox-1 received forgetRemotePartitionCookies.
-    expect(
-      remoteSession.framesOfKind("forgetRemotePartitionCookies"),
-    ).toHaveLength(1);
-    expect(
-      sandboxSession.framesOfKind("forgetRemotePartitionCookies"),
-    ).toHaveLength(1);
-
-    // forgetLogins went ONLY to jar-authorized connections (local + personal remote),
-    // NEVER to the jar-free personal sandbox connection!
-    expect(localSession.framesOfKind("forgetLogins")).toHaveLength(1);
-    expect(remoteSession.framesOfKind("forgetLogins")).toHaveLength(1);
-    expect(sandboxSession.framesOfKind("forgetLogins")).toEqual([]);
-
-    // Now test clear-site via browserViewClearSavedLoginSite: pass grace window via spy on performance.now.
     const basePerf = performance.now();
     const perfSpy = vi
       .spyOn(performance, "now")
       .mockReturnValue(basePerf + BROWSER_COOKIE_REMOVAL_GRACE_MS + 1_000);
     try {
-      remoteJar.setLocal(
-        makeSessionCookie({ name: "clear_me", domain: "clear-site.test" }),
-      );
       await invoke(RunnerHostInvoke.browserViewClearSavedLoginSite, {
         domain: "clear-site.test",
       });
@@ -815,6 +986,168 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
       });
     } finally {
       perfSpy.mockRestore();
+    }
+
+    // Now sign in inside the coalescing window on remote-a and sandbox-1, then run Forget All.
+    remoteJar.setLocal(makeCookie({ name: "r_sid", domain: "example.test" }));
+    sandboxJar.setLocal(
+      makeSessionCookie({ name: "sb_sid", domain: "example.test" }),
+    );
+
+    const forgot = await invoke(
+      RunnerHostInvoke.browserViewForgetLogins,
+      undefined,
+    );
+    expect(forgot).toBe(true);
+
+    // No per-key removal (or pre-forget flush) deltas emitted for the emptied remote partitions.
+    expect(
+      remoteSession.framesOfKind("remotePartitionCookiesDelta"),
+    ).toHaveLength(1);
+    expect(sandboxSession.framesOfKind("remotePartitionCookiesDelta")).toEqual(
+      [],
+    );
+
+    // Both remote-a and sandbox-1 received forgetRemotePartitionCookies.
+    expect(
+      remoteSession.framesOfKind("forgetRemotePartitionCookies"),
+    ).toHaveLength(1);
+    expect(
+      sandboxSession.framesOfKind("forgetRemotePartitionCookies"),
+    ).toHaveLength(1);
+
+    // forgetLogins went ONLY to jar-authorized connections (local + personal remote),
+    // NEVER to the jar-free personal sandbox connection!
+    expect(localSession.framesOfKind("forgetLogins")).toHaveLength(1);
+    expect(remoteSession.framesOfKind("forgetLogins")).toHaveLength(1);
+    expect(sandboxSession.framesOfKind("forgetLogins")).toEqual([]);
+  });
+  it("flushes local last-tab close before retiring primary ownership, and queues clearRemoteSiteForUser offline once no primary tab remains", async () => {
+    const { remoteSession, invoke } = await setupBridgeAndOpenHosts();
+    const remotePartition = remotePartitionFor("user-1", "remote-a");
+    const remoteJar = getSession(remotePartition);
+
+    // Sign in inside the 2s coalescing window; no delta sent yet.
+    remoteJar.setLocal(
+      makeSessionCookie({ name: "close_flush_sid", domain: "closeflush.test" }),
+    );
+    expect(remoteSession.framesOfKind("remotePartitionCookiesDelta")).toEqual(
+      [],
+    );
+
+    // Local close via browserViewCloseRealTabsOfTask runs destroyEntry -> onPartitionLastTabClosed
+    // strictly BEFORE notifyNativeTabClosed retires primary ownership, so the flushed delta reaches remoteSession.
+    await invoke(RunnerHostInvoke.browserViewCloseRealTabsOfTask, {
+      epicId: "epic-1",
+    });
+    await vi.waitFor(() =>
+      expect(
+        remoteSession.framesOfKind("remotePartitionCookiesDelta"),
+      ).toHaveLength(1),
+    );
+    expect(
+      remoteSession.framesOfKind("remotePartitionCookiesDelta")[0],
+    ).toMatchObject({
+      domain: "closeflush.test",
+    });
+
+    // Now zero primary tabs remain on remote-a even though the stream is still open.
+    // Clearing a site records offline pendingRemovals in browser-remote-partitions.json instead of emitting on the stream.
+    remoteJar.setLocal(
+      makeSessionCookie({
+        name: "offline_clear_sid",
+        domain: "offline-clear.test",
+      }),
+    );
+    const basePerf = performance.now();
+    const perfSpy = vi
+      .spyOn(performance, "now")
+      .mockReturnValue(basePerf + BROWSER_COOKIE_REMOVAL_GRACE_MS + 1_000);
+    try {
+      await invoke(RunnerHostInvoke.browserViewClearSavedLoginSite, {
+        domain: "offline-clear.test",
+      });
+      expect(
+        remoteSession.framesOfKind("remotePartitionCookiesDelta"),
+      ).toHaveLength(1);
+
+      const persistedSchema = z.object({
+        entries: z.array(
+          z.object({
+            hostId: z.string(),
+            pendingRemovals: z.array(
+              z.object({
+                domain: z.string(),
+                key: z.object({
+                  domain: z.string(),
+                  name: z.string(),
+                  path: z.string(),
+                }),
+              }),
+            ),
+          }),
+        ),
+      });
+      await vi.waitFor(
+        async () => {
+          const persisted = persistedSchema.parse(
+            JSON.parse(
+              await readFile(browserRemotePartitionsFilePath(), "utf8"),
+            ),
+          );
+          const remoteEntry = persisted.entries.find(
+            (entry) => entry.hostId === "remote-a",
+          );
+          expect(remoteEntry?.pendingRemovals).toEqual([
+            expect.objectContaining({
+              domain: "offline-clear.test",
+              key: {
+                domain: "offline-clear.test",
+                name: "offline_clear_sid",
+                path: "/",
+              },
+            }),
+          ]);
+        },
+        { timeout: 4_000 },
+      );
+    } finally {
+      perfSpy.mockRestore();
+    }
+  });
+
+  it("logs a warning with describeLogError when flushing remote partitions on suspend fails (Nit #4)", async () => {
+    const { bridge } = await setupBridgeAndOpenHosts();
+    installHostWakeRecovery(
+      new FakeHost(),
+      installPowerMonitorListeners,
+      () => undefined,
+      () => {
+        void bridge.flushBrowserStateForSleep();
+      },
+    );
+    const warnSpy = vi.spyOn(log, "warn");
+    const flushSpy = vi
+      .spyOn(RemoteNetworks.prototype, "flushAllPartitions")
+      .mockRejectedValueOnce(new Error("sleep flush failed"));
+
+    try {
+      electronState.powerMonitor.emit("suspend");
+      await vi.waitFor(() => expect(flushSpy).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() =>
+        expect(warnSpy).toHaveBeenCalledWith(
+          "[desktop] flushing remote partition cookies for sleep failed",
+          {
+            error: expect.objectContaining({
+              name: "Error",
+              message: "sleep flush failed",
+            }),
+          },
+        ),
+      );
+    } finally {
+      flushSpy.mockRestore();
+      warnSpy.mockRestore();
     }
   });
 });
