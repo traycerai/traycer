@@ -243,31 +243,77 @@ describe("protected automatic recovery admission", () => {
     });
   });
 
-  it.each([
-    {
-      label: "failed attempt targets installed version",
-      phase: "failed",
-      targetVersion: "1.5.4",
-      claim: { installedVersion: "1.5.3", installGeneration: "old-generation" },
-    },
-    {
-      label: "superseded attempt claims current generation",
-      phase: "superseded",
-      targetVersion: "1.5.5",
-      claim: { installedVersion: "1.5.4", installGeneration: "generation-1" },
-    },
-  ])("defers terminal placement debt: $label", async (row) => {
+  it("defers terminal placement debt: failed attempt targets installed version", async () => {
     state.attempt = attempt({
       execution: "terminal",
-      phase: row.phase,
-      targetVersion: row.targetVersion,
+      phase: "failed",
+      targetVersion: "1.5.4",
       continuation: null,
-      claim: row.claim,
+      claim: { installedVersion: "1.5.3", installGeneration: "old-generation" },
       completedAt: "2026-01-01T00:02:00.000Z",
-      error:
-        row.phase === "failed"
-          ? { code: "download-failed", message: "failed", phase: "downloading" }
-          : null,
+      error: {
+        code: "download-failed",
+        message: "failed",
+        phase: "downloading",
+      },
+    });
+    await expect(
+      assertProtectedAutomaticRecovery("production", false),
+    ).rejects.toMatchObject({ code: "E_HOST_UPDATE_ATTEMPT_ACTIVE" });
+  });
+
+  it("admits a superseded attempt that claims the current generation", async () => {
+    state.attempt = attempt({
+      execution: "terminal",
+      phase: "superseded",
+      targetVersion: "1.5.5",
+      continuation: null,
+      claim: { installedVersion: "1.5.4", installGeneration: "generation-1" },
+      completedAt: "2026-01-01T00:02:00.000Z",
+      error: null,
+    });
+    await expect(
+      assertProtectedAutomaticRecovery("production", false),
+    ).resolves.toMatchObject({
+      kind: "ordinary-recovery",
+      installGeneration: "generation-1",
+    });
+  });
+
+  it("admits a terminal failed preparing attempt with no recovery", async () => {
+    state.attempt = attempt({
+      execution: "terminal",
+      phase: "failed",
+      targetVersion: "1.5.5",
+      continuation: null,
+      claim: { installedVersion: "1.5.4", installGeneration: "generation-1" },
+      completedAt: "2026-01-01T00:02:00.000Z",
+      error: {
+        code: "prepare-failed",
+        message: "failed",
+        phase: "preparing",
+      },
+    });
+    await expect(
+      assertProtectedAutomaticRecovery("production", false),
+    ).resolves.toMatchObject({
+      kind: "ordinary-recovery",
+      installGeneration: "generation-1",
+    });
+  });
+
+  // `decideAttemptClaim` supersedes a post-placement park in place. The
+  // parked target stays, `error` is null, and recovery is omitted. The
+  // refusal is that the target is already the installed version.
+  it("defers a superseded park whose target equals the installed version", async () => {
+    state.attempt = attempt({
+      execution: "terminal",
+      phase: "superseded",
+      targetVersion: "1.5.4",
+      continuation: null,
+      claim: { installedVersion: "1.5.4", installGeneration: "generation-1" },
+      completedAt: "2026-01-01T00:02:00.000Z",
+      error: null,
     });
     await expect(
       assertProtectedAutomaticRecovery("production", false),
