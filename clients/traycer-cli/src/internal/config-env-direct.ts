@@ -44,6 +44,9 @@ import {
   type CliConfig,
 } from "../store/config-store";
 import { readCredentials } from "../store/credentials";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import { composeRequestAbort } from "@traycer-clients/shared/auth/request-abort";
+import { validateAuthTokenIdentityAccessOnceAbortable } from "../../../shared/auth/auth-validation";
 import {
   isProcessAlive,
   matchLiveProcessStartIdentity,
@@ -68,6 +71,7 @@ import {
 } from "./host-door-words";
 import { currentCliAuthMode } from "./managed-host-auth";
 import type { HostAuth } from "./host-auth";
+import { printable } from "./profile-target";
 
 // The host already prints these when it refuses an environment write.
 const ENVIRONMENT_REFUSED_MESSAGE =
@@ -76,8 +80,17 @@ const ENVIRONMENT_STALE_MESSAGE =
   "This setting was changed somewhere else just now.";
 const ENVIRONMENT_HELD_MESSAGE =
   "This change waits for your approval in the dashboard.";
-/** A host in an environment, of a save sent to it: the change is made at authn, not on a computer. */
-const HOST_REFUSES_ENVIRONMENT_SAVE = "Change this in the dashboard.";
+/**
+ * A host in an environment, of a save sent to it: the change is made at
+ * authn, not on a computer. The host names the app's page ("Change this in
+ * Settings ▸ Personal."); a host from before named the dashboard.
+ */
+function hostRefusesEnvironmentSave(message: string): boolean {
+  return (
+    message === "Change this in the dashboard." ||
+    /^Change this in Settings( ▸ .+)?\.$/u.test(message)
+  );
+}
 
 const HOSTS_PATH =
   "api/v3/hosts?include=binding,owner,remoteAccess,sandboxState";
@@ -123,6 +136,60 @@ export interface EnvironmentTarget {
   readonly environmentId: string;
   readonly hostId: string;
   readonly session: CliEnvironmentCloud;
+  readonly userId: string;
+}
+
+/** How long a refusal already decided waits to name its environment's page. */
+const SETTINGS_PAGE_READ_MS = 3_000;
+
+/**
+ * Where in the app a setting of `target`'s environment is changed, as its
+ * host says it: "Settings ▸ Personal", "Settings ▸ " and a team's name as the
+ * app's picker shows it (its slug), "Settings ▸ your team" while the sign-in
+ * record names no slug for it, or "Settings" while the kind is unknown. It is
+ * one access-only read on the command's own bearer, bounded so it cannot hold
+ * up the refusal: nothing is refreshed, and nothing is left running.
+ */
+export async function settingsPageOf(
+  target: EnvironmentTarget,
+): Promise<string> {
+  let auth: HostAuth;
+  try {
+    auth = pinnedHostAuth(target);
+  } catch {
+    return "Settings";
+  }
+  const deadline = composeRequestAbort(null, SETTINGS_PAGE_READ_MS);
+  try {
+    const read = await validateAuthTokenIdentityAccessOnceAbortable({
+      authnBaseUrl: auth.authnBaseUrl,
+      token: auth.token,
+      signal: deadline.signal,
+    });
+    return read.kind === "valid" && read.user.user.id === auth.userId
+      ? settingsPageIn(read.user, target.environmentId)
+      : "Settings";
+  } finally {
+    deadline.clear();
+  }
+}
+
+function settingsPageIn(
+  user: AuthenticatedUser,
+  environmentId: string,
+): string {
+  if (user.environments.personal === environmentId)
+    return "Settings ▸ Personal";
+  const team = user.environments.teams.find(
+    (row) => row.environmentId === environmentId,
+  );
+  if (team === undefined) return "Settings";
+  const slug = user.teamSubscriptions.find(
+    (subscription) => subscription.team.id === team.teamId,
+  )?.team.slug;
+  return slug === undefined || slug.trim().length === 0
+    ? "Settings ▸ your team"
+    : `Settings ▸ ${printable(slug)}`;
 }
 
 /** `local`: today's way (a running host, else the shared file). */
@@ -463,7 +530,13 @@ async function environmentPlacement(
   const environmentId = await computerEnvironmentId(signIn.session, hostId);
   return environmentId === null
     ? LOCAL
-    : { kind: "environment", environmentId, hostId, session: signIn.session };
+    : {
+        kind: "environment",
+        environmentId,
+        hostId,
+        session: signIn.session,
+        userId: signIn.userId,
+      };
 }
 
 /**
@@ -573,10 +646,7 @@ async function placedByHost<T>(
   try {
     return await ask();
   } catch (error) {
-    if (
-      error instanceof CliError &&
-      error.message === HOST_REFUSES_ENVIRONMENT_SAVE
-    )
+    if (error instanceof CliError && hostRefusesEnvironmentSave(error.message))
       throw unreachable;
     throw error;
   }

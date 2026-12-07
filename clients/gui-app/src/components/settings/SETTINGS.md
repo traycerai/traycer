@@ -1144,8 +1144,8 @@ Local row they are the computer's own tabs, whole. The page's words live in
 `mcp-skills-copy.ts`.
 
 On a Local row's host tabs, a Personal entry the host passes on only Remove and an MCP server's tool
-switches; everything else is changed in the dashboard, so the MCP server switch
-and a skill's edit and update are held off with "Change this in the dashboard."
+switches; everything else is changed in Settings ▸ Personal, so the MCP server switch
+and a skill's edit and update are held off with "Change this in Settings ▸ Personal."
 (`usePersonalEntryApplied`, `PERSONAL_ENTRY_LOCKED_TEXT`). Remove there is the
 item's delete, so its confirmation asks "Remove “<name>” from every provider on
 every host?" (`personalRemoveText`); a local entry's keeps its own config or disk

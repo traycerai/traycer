@@ -55,6 +55,8 @@ export function registerMenuIpc(bridge: RunnerIpcBridge): void {
               requestWindowReload(owner, windowId, cache);
               return true;
             },
+            (webContentsId, cache) =>
+              bridge.reloadBrowserTab(webContentsId, cache),
             target,
           );
           return { ok: true };

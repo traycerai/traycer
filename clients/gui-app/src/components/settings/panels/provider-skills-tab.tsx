@@ -1133,7 +1133,7 @@ description: Reviews a   # what the agent matches on
 
 /**
  * What the open skill's dialog offers. A skill that is one of the person's
- * settings is changed in the dashboard: the host forwards only Remove for it,
+ * settings is changed in Settings ▸ Personal: the host forwards only Remove for it,
  * so edit and update are held off.
  */
 function useOpenSkillActions({
