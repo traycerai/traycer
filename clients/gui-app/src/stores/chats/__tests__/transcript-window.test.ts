@@ -7746,6 +7746,9 @@ describe("what a range answer owes the active turn", () => {
     expect(rangeRecordsInstalled(before, seated, [{ ...served }], "t-9")).toBe(
       true,
     );
+    // A record equal to the window's copy that this fold did not seat is not
+    // installed: it certifies nothing the answer carried.
+    expect(rangeRecordsInstalled(seated, seated, [served], "t-9")).toBe(false);
     // A copy whose body differs from the held record is not installed.
     expect(
       rangeRecordsInstalled(
