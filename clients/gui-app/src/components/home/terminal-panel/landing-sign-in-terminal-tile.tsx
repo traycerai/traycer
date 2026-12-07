@@ -217,7 +217,7 @@ function LandingSignInRestartButton(props: {
       type="button"
       variant="outline"
       size="sm"
-      disabled={login.isPending || login.credentialRefusal !== null}
+      disabled={login.isPending}
       onClick={() => login.start(landingPageId)}
     >
       Start again

@@ -55,7 +55,6 @@ import { HostOverviewUpdateAction } from "@/components/settings/panels/host-over
 import { PreviousAccountRemoval } from "@/components/host/previous-account";
 import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
 import { HostOverviewNotices } from "@/components/settings/panels/host-overview-notices";
-import { HostOverviewAccessTab } from "@/components/settings/panels/host-overview-access-tab";
 import { HostEnvironmentSection } from "@/components/settings/panels/host-environment-section";
 import {
   describeHostOfflineNotice,
@@ -1080,9 +1079,7 @@ export function HostOverviewPanel(props: {
   // other's write was still going.
   const desktopUpdates = useDesktopAppUpdates();
   const automaticActivation =
-    statusLive &&
-    host?.kind !== "sandbox" &&
-    statusQuery.data?.updatesExternallyManaged !== true
+    statusLive && !updatesExternallyManaged
       ? (automaticActivationParkOf(statusQuery.data) ??
         (localAttemptObservation?.activationPollArmed === true
           ? localAttemptObservation
@@ -1699,7 +1696,6 @@ export function HostOverviewPanel(props: {
       foregroundUpdateLine: localForegroundUpdateLine,
     },
     inFlightUpdateKind(operationView) !== null,
-    host.sandbox !== null,
   );
   const renderHeaderActions = (
     primaryAction: ReactNode,
@@ -1707,13 +1703,13 @@ export function HostOverviewPanel(props: {
   ): ReactNode => (
     <HostOverviewHeaderActions
       hostName={displayName}
-      primaryAction={primaryAction}
-      menuItems={
+      primaryAction={
         <>
-          {menuItems}
-          {host.sandbox === null ? null : updateAction}
+          {primaryAction}
+          {updateAction}
         </>
       }
+      menuItems={menuItems}
       restartDegrade={restartDegrade}
       doctorDegrade={doctorDegrade}
       restartPending={restartDialogOwnDispatch}
@@ -1745,9 +1741,6 @@ export function HostOverviewPanel(props: {
       }
       activateBusy={scope.isActivating}
       onCopyHostId={() => hostIdCopy.copy(host.hostId)}
-      // A sandbox's lifecycle owns the inline slot, so its binding stays in
-      // More. A computer keeps Active or Activate inline, beside Update now.
-      activateInMenu={host.sandbox !== null}
     />
   );
   let headerActions: ReactNode = null;
@@ -1771,7 +1764,7 @@ export function HostOverviewPanel(props: {
       />
     );
   } else if (usable) {
-    headerActions = renderHeaderActions(updateAction, null);
+    headerActions = renderHeaderActions(null, null);
   }
 
   // THE NOTICES STRIP, top to bottom: the offline notice, the update card, the
@@ -2018,17 +2011,6 @@ export function HostOverviewPanel(props: {
       hostName={displayName}
     />
   );
-  const accessTab = (
-    <HostOverviewAccessTab
-      client={client}
-      hostId={scope.hostId}
-      hostName={displayName}
-      connecting={
-        scope.status === "connecting" || host.health.state === "restarting"
-      }
-      usable={usable}
-    />
-  );
   const dataTab = (
     <HostOverviewDataTab
       client={client}
@@ -2204,7 +2186,6 @@ export function HostOverviewPanel(props: {
           bodies={{
             installation: installationTab,
             updates: updatesTab,
-            access: accessTab,
             data: dataTab,
             ports: portsTab,
             secrets: secretsTab,

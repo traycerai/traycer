@@ -21,14 +21,12 @@ import {
   useEnvironmentMoveStartMutation,
   type MoveStartRequest,
 } from "@/hooks/environment/use-environment-move-start-mutation";
-import { useRemoteAccessTurnOnMutation } from "@/hooks/environment/use-remote-access-turn-on-mutation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   buildEnvironmentClient,
   hostEntryFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import { environmentMutationKeys } from "@/lib/query-keys";
-import { useHostAccessPromptsStore } from "@/stores/hosts/host-access-prompts-store";
 
 interface PressTestAuth {
   getIdentityGeneration(): number;
@@ -78,10 +76,6 @@ afterEach(() => {
   startRequests = [];
   environmentRequests = [];
   useAuthStore.setState({ status: "signed-out" });
-  useHostAccessPromptsStore.setState({
-    remoteAccessAnswered: {},
-    movedNoticeDismissed: {},
-  });
 });
 
 function authForCurrentGeneration(): PressTestAuth {
@@ -97,11 +91,7 @@ function authForCurrentGeneration(): PressTestAuth {
           environmentRequests.push(new URL(request.url).pathname);
           return Promise.resolve({
             status: 200,
-            text: JSON.stringify(
-              new URL(request.url).pathname.endsWith("move-acceptances")
-                ? { acceptanceId: ACCEPTANCE_ID }
-                : { remoteAccess: { enabled: true, epoch: 1 } },
-            ),
+            text: JSON.stringify({ acceptanceId: ACCEPTANCE_ID }),
           });
         },
         onOriginSignIn: () => pressedAt === generation.value,
@@ -220,25 +210,6 @@ function moveClientLog(hostId: string): MoveClientLog {
     },
   });
   return { client: fixture.client, stageRequests, startRequests };
-}
-
-interface RefreshClientLog {
-  readonly client: HostClient<HostRpcRegistry>;
-  readonly refreshRequests: unknown[];
-}
-
-function refreshClientLog(hostId: string): RefreshClientLog {
-  const refreshRequests: unknown[] = [];
-  const fixture = buildEnvironmentClient({
-    hostId,
-    handlers: {
-      "host.status.refresh": (request) => {
-        refreshRequests.push(request);
-        return {};
-      },
-    },
-  });
-  return { client: fixture.client, refreshRequests };
 }
 
 function acceptanceFor(hostId: string): EnvironmentMoveAcceptance {
@@ -700,37 +671,6 @@ describe("the press-captured environment mutations", () => {
     expect(environmentRequests).toHaveLength(1);
   });
 
-  it("does not send Remote access after its pressed sign-in ends", async () => {
-    useAuthStore.setState({ status: "signed-in" });
-    bindPressHosts([HOST_ID]);
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        mutations: { retry: false },
-        queries: { retry: false },
-      },
-    });
-    const { result } = renderHook(
-      () => useRemoteAccessTurnOnMutation(null, HOST_ID),
-      { wrapper: wrapper(queryClient) },
-    );
-
-    await act(async () => {
-      await expect(result.current.mutateAsync()).resolves.toBeUndefined();
-    });
-    expect(environmentRequests).toEqual([
-      `/api/v3/hosts/${HOST_ID}/remote-access`,
-    ]);
-
-    await act(async () => {
-      const pending = result.current.mutateAsync();
-      generation.value += 1;
-      await expect(pending).resolves.toBeUndefined();
-    });
-    expect(environmentRequests).toEqual([
-      `/api/v3/hosts/${HOST_ID}/remote-access`,
-    ]);
-  });
-
   it("keeps Move on its pressed client across a held onMutate and host rerender", async () => {
     useAuthStore.setState({ status: "signed-in" });
     bindPressHosts([HOST_ID, OTHER_HOST_ID]);
@@ -784,64 +724,5 @@ describe("the press-captured environment mutations", () => {
     });
     expect(currentHost.stageRequests).toHaveLength(1);
     expect(currentHost.startRequests).toHaveLength(1);
-  });
-
-  it("keeps Remote access and its refresh on the pressed host across a rerender", async () => {
-    useAuthStore.setState({ status: "signed-in" });
-    bindPressHosts([HOST_ID, OTHER_HOST_ID]);
-    const pressedHost = refreshClientLog(HOST_ID);
-    const currentHost = refreshClientLog(OTHER_HOST_ID);
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        mutations: { retry: false },
-        queries: { retry: false },
-      },
-    });
-    const held = heldMutationStart(
-      queryClient,
-      environmentMutationKeys.remoteAccessTurnOn(),
-    );
-    const { result, rerender } = renderHook(
-      ({ client, hostId }) => useRemoteAccessTurnOnMutation(client, hostId),
-      {
-        initialProps: { client: pressedHost.client, hostId: HOST_ID },
-        wrapper: wrapper(queryClient),
-      },
-    );
-
-    let pressedRun: Promise<void> | null = null;
-    await act(async () => {
-      pressedRun = result.current.mutateAsync();
-      await held.started;
-    });
-    rerender({ client: currentHost.client, hostId: OTHER_HOST_ID });
-    await act(async () => {
-      held.release();
-      if (pressedRun === null)
-        throw new Error("Remote access press did not start");
-      await expect(pressedRun).resolves.toBeUndefined();
-    });
-
-    expect(environmentRequests).toEqual([
-      `/api/v3/hosts/${HOST_ID}/remote-access`,
-    ]);
-    expect(pressedHost.refreshRequests).toEqual([{}]);
-    expect(currentHost.refreshRequests).toEqual([]);
-    expect(useHostAccessPromptsStore.getState().remoteAccessAnswered).toEqual({
-      [HOST_ID]: true,
-    });
-
-    await act(async () => {
-      await expect(result.current.mutateAsync()).resolves.toBeUndefined();
-    });
-    expect(environmentRequests).toEqual([
-      `/api/v3/hosts/${HOST_ID}/remote-access`,
-      `/api/v3/hosts/${OTHER_HOST_ID}/remote-access`,
-    ]);
-    expect(currentHost.refreshRequests).toEqual([{}]);
-    expect(useHostAccessPromptsStore.getState().remoteAccessAnswered).toEqual({
-      [HOST_ID]: true,
-      [OTHER_HOST_ID]: true,
-    });
   });
 });

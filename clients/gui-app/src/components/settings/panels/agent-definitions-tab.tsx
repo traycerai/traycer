@@ -11,7 +11,10 @@ import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
-import { noticeWriteOutcome } from "@/lib/environment/write-outcome";
+import {
+  noticeWriteOutcome,
+  servicePutOutcome,
+} from "@/lib/environment/write-outcome";
 import { useHostClient } from "@/lib/host";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import { useSettingsSave } from "@/hooks/environment/use-settings-save";
@@ -86,6 +89,10 @@ function useAgentDefinitionWrites() {
           pressedOn,
         ),
       proposes: (answer) => answer.outcome !== "local_only",
+      answerSaved: ({ saved }) =>
+        Promise.resolve(
+          servicePutOutcome(saved.revision, "environment.agentDefinitions.put"),
+        ),
     },
     mutationKey: environmentMutationKeys.agentDefinitionsPut(),
     errorMessage: "Couldn't save the agent definition.",
@@ -104,6 +111,13 @@ function useAgentDefinitionWrites() {
           pressedOn,
         ),
       proposes: (answer) => answer.outcome !== "local_only",
+      // The service answers a person's delete with no revision: the outcome
+      // names the one the delete removed.
+      answerSaved: ({ request, saved }) =>
+        Promise.resolve({
+          outcome: "saved" as const,
+          revision: saved.revision ?? request.expectedRevision,
+        }),
     },
     mutationKey: environmentMutationKeys.agentDefinitionsDelete(),
     errorMessage: "Couldn't delete the agent definition.",
@@ -223,6 +237,7 @@ function AgentDefinitionEditor(props: {
           os: null,
           value: { text },
           revision: definition.revision,
+          from: null,
         },
         {
           onSuccess: (result) =>
@@ -353,6 +368,7 @@ function NewAgentDefinition(props: {
           os: null,
           value: { text },
           revision: null,
+          from: null,
         },
         {
           onSuccess: (result) => {

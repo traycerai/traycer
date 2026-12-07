@@ -31,6 +31,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import type { SegmentTodoItem } from "@/stores/composer/chat-store";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
 interface CapturedDndContextProps {
   readonly children: ReactNode;
@@ -540,6 +542,92 @@ describe("<ChatLowerDock />", () => {
     });
   });
 
+  describe("Sandboxes", () => {
+    const apiTests = sandboxSummaryFixture({
+      id: "sbx_api",
+      displayName: "api-tests",
+      state: "awake",
+    });
+    const winBuild = sandboxSummaryFixture({
+      id: "sbx_win",
+      displayName: "win-build",
+      state: "suspended",
+    });
+
+    function rowNames(): ReadonlyArray<string | null> {
+      return within(screen.getByTestId("sandboxes-list"))
+        .getAllByRole("listitem")
+        .map((item) => item.textContent);
+    }
+
+    it("opens a full row with its counts and one row per sandbox, in the given order", () => {
+      renderDock({ ...emptyDock(), sandboxes: [winBuild, apiTests] });
+
+      expect(screen.getByTestId("sandboxes-header-count").textContent).toBe(
+        "2",
+      );
+      expect(screen.getByTestId("sandboxes-header-awake").textContent).toBe(
+        "1 awake",
+      );
+      expect(rowNames()).toEqual(["win-build", "api-tests"]);
+    });
+
+    it("says nothing about awake sandboxes in the header when none is", () => {
+      renderDock({ ...emptyDock(), sandboxes: [winBuild] });
+
+      expect(screen.getByTestId("sandboxes-header-count").textContent).toBe(
+        "1",
+      );
+      expect(screen.queryByTestId("sandboxes-header-awake")).toBeNull();
+    });
+
+    it("draws no Sandboxes panel for a chat with none", () => {
+      renderDock({ ...emptyDock(), changes: [fileChange()] });
+
+      expect(screen.queryByTestId("sandboxes-panel")).toBeNull();
+    });
+
+    it("attaches the rows with no header when the pill is the open one", () => {
+      renderDock({
+        ...emptyDock(),
+        sandboxes: [apiTests, winBuild],
+        folded: new Set(["sandboxes"]),
+        chips: [compactChip("sandboxes")],
+        openSection: "sandboxes",
+      });
+
+      expect(
+        screen
+          .getByTestId("chat-dock-attached-panel")
+          .contains(screen.getByTestId("sandboxes-list")),
+      ).toBe(true);
+      expect(rowNames()).toEqual(["api-tests", "win-build"]);
+      expect(screen.queryByTestId("sandboxes-panel")).toBeNull();
+      expect(screen.queryByTestId("sandboxes-header-count")).toBeNull();
+    });
+
+    it("marks only the pill whose model says awake", () => {
+      renderDock({
+        ...emptyDock(),
+        chips: [
+          { ...compactChip("sandboxes"), awake: true },
+          compactChip("background"),
+        ],
+      });
+
+      expect(
+        screen
+          .getByTestId("chat-dock-chip-sandboxes")
+          .querySelector("[data-chip-awake]"),
+      ).not.toBeNull();
+      expect(
+        screen
+          .getByTestId("chat-dock-chip-background")
+          .querySelector("[data-chip-awake]"),
+      ).toBeNull();
+    });
+  });
+
   // The queue is never filtered by any dock fold (G1-G2, staging round 4):
   // there is no upstream `foldedQueue` any more, and this dock does no A2A
   // filtering of its own either. Handing it a queue that still carries a
@@ -588,6 +676,7 @@ interface DockInput {
   readonly heldManagedCommandCount: number;
   readonly selfAgent: AgentRow | null;
   readonly activeAgents: ReadonlyArray<AgentRow>;
+  readonly sandboxes?: ReadonlyArray<SandboxSummary>;
   readonly folded: ReadonlySet<ChatDockSection> | undefined;
   /** The pill whose panel is attached above the composer, if any (L-142). */
   readonly openSection?: ChatDockSection;
@@ -605,6 +694,7 @@ const DEFAULT_DOCK_ORDER: ReadonlyArray<ChatDockSection> = [
   "filesChanged",
   "activeAgents",
   "background",
+  "sandboxes",
 ];
 
 function dockHotspot(hasContent: boolean): DockRowHotspot {
@@ -634,6 +724,7 @@ function dockHotspotsFor(
       (input.backgroundItems?.length ?? 0) > 0 ||
         input.heldManagedCommandCount > 0,
     ),
+    sandboxes: dockHotspot((input.sandboxes?.length ?? 0) > 0),
     todo: dockHotspot(input.todo !== null),
   };
 }
@@ -663,6 +754,7 @@ function compactChip(section: ChatDockSection): ChatDockCompactChipModel {
     working: false,
     text: "1",
     lineDeltas: null,
+    awake: false,
     label: `${section} chip`,
     detail: `${section} detail`,
     pulseToken: null,
@@ -699,6 +791,8 @@ function renderDock(input: DockInput) {
             queueResumeRequested={false}
             queueKeepPausedRequested={false}
             backgroundItems={input.backgroundItems}
+            sandboxes={input.sandboxes ?? []}
+            sandboxRow={(sandbox) => <span>{sandbox.displayName}</span>}
             runningManagedCommandCount={0}
             heldManagedCommandCount={input.heldManagedCommandCount}
             portForwardCount={0}

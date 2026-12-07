@@ -128,6 +128,8 @@ function AgentBrowserAccessRow(): ReactNode {
           pressedOn,
         ),
       proposes: everyAnswerProposes,
+      answerSaved: ({ request }) =>
+        Promise.resolve({ agentAccess: request.agentAccess }),
     },
   });
 
@@ -186,6 +188,7 @@ function TeamBrowserAccessRow(): ReactNode {
             os: null,
             value: { enabled },
             revision: query.data.revision,
+            from: null,
           });
         }}
       />

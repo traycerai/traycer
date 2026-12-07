@@ -1,6 +1,7 @@
 import type { EnvironmentStaleWrite } from "@traycer/protocol/framework/environment-stale-write";
 import type { EnvironmentLocalWriteOutcome } from "@traycer/protocol/host/environment-schemas";
 import { toast } from "sonner";
+import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { staleWriteMessage } from "@/lib/environment/stale-write";
 
 /**
@@ -27,4 +28,17 @@ export function noticeWriteOutcome(
       currentRevision: outcome.currentRevision,
     });
   }
+}
+
+/** A put the service saved, read as a host's `saved`: the service answers every put with its revision. */
+export function servicePutOutcome(
+  revision: number | null,
+  method: string,
+): EnvironmentLocalWriteOutcome {
+  if (revision === null)
+    throw toHostRpcError(
+      new Error("The save was answered without a revision."),
+      method,
+    );
+  return { outcome: "saved", revision };
 }

@@ -1028,7 +1028,7 @@ describe("<RetrospectiveSession /> commands on hold", () => {
     },
   );
 
-  it("draws the masked held values from authn's review response", async () => {
+  it("draws the held values as typed from authn's review response", async () => {
     const EVERYWHERE = "every computer and sandbox running Personal";
     const cases: readonly {
       readonly entry: ReviewHeldEntry;
@@ -1077,7 +1077,7 @@ describe("<RetrospectiveSession /> commands on hold", () => {
           key: "setup-secret",
           command: "export API_KEY=abc123\nnpm ci",
         }),
-        line: "setup-secret (setup script) runs export API_KEY=•••; npm ci when a sandbox first gets it or it changes. Once approved, it runs on every sandbox running Personal, never on a computer.",
+        line: "setup-secret (setup script) runs export API_KEY=abc123; npm ci when a sandbox first gets it or it changes. Once approved, it runs on every sandbox running Personal, never on a computer.",
       },
       {
         entry: entryOf({

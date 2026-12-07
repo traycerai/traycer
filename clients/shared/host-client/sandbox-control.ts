@@ -69,6 +69,9 @@ export const SANDBOX_CONTROL_FETCH_TIMEOUT_MS = 10_000;
  */
 const SANDBOX_CREATE_FETCH_TIMEOUT_MS = 370_000;
 
+/** Windows provider Create plus guest boot when the server allowance is missing or old. */
+export const WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS = 18 * 60_000;
+
 /** A destroy runs on the server's 180 s `part-verify` tier; same margin. */
 const SANDBOX_DESTROY_FETCH_TIMEOUT_MS = 190_000;
 
@@ -143,6 +146,10 @@ export type SandboxCostsFetchResult =
 
 export type SandboxCostFetchResult =
   | { readonly kind: "ok"; readonly cost: SandboxCost }
+  | SandboxControlFailure;
+
+export type SandboxFetchResult =
+  | { readonly kind: "ok"; readonly sandbox: SandboxSummary }
   | SandboxControlFailure;
 
 export type SandboxCreateFetchResult =
@@ -627,6 +634,38 @@ export async function fetchSandboxCostViaHttp(
     };
   }
   return { kind: "ok", cost: parsed.data };
+}
+
+/**
+ * `GET /api/sandboxes/:id`: one row. The server keeps a destroyed row and
+ * answers it here with its ending operation, where the list has dropped it.
+ * `404 sandbox_not_found` for a row the caller cannot reach, the same as for
+ * one that never existed.
+ */
+export async function fetchSandboxViaHttp(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  sandboxId: string,
+): Promise<SandboxFetchResult> {
+  if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
+  const raw = await call(
+    sandboxesUrl(serverBaseUrl, `/${sandboxId}`),
+    { method: "GET", body: null, timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS },
+    bearerToken,
+    proxyToken,
+  );
+  if (raw.kind === "network-error") return raw;
+  if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
+  // The verbs answer the same `{ sandbox }` body.
+  const parsed = sandboxLifecycleVerbResponseSchema.safeParse(raw.body);
+  if (!parsed.success) {
+    return {
+      kind: "network-error",
+      detail: "the sandbox did not match the contract",
+    };
+  }
+  return { kind: "ok", sandbox: parsed.data.sandbox };
 }
 
 /** An Automations read from a server that serves no Automations route. */

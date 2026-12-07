@@ -276,6 +276,7 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
             restingMinutes: null,
           },
           revision: 6,
+          from: null,
         },
       ]);
     });

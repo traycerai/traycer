@@ -912,7 +912,6 @@ function stagedSandboxBillingStarted(
     case "settings":
     case "no-provider":
     case "traycer-off":
-    case "agent-not-offered":
     case "agent-setup-failed":
     case "not-sent":
       return true;

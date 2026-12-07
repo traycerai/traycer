@@ -59,6 +59,8 @@ export function useProvidersSetPackPolicyForClient(
           pressedOn,
         ),
       proposes: everyAnswerProposes,
+      answerSaved: ({ request }) =>
+        Promise.resolve({ autoDownload: request.autoDownload }),
     },
     options: {
       mutationKey: providersMutationKeys.setPackPolicy(),

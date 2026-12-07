@@ -13,6 +13,7 @@ const mutation = vi.hoisted(() => ({
   variables: undefined as { readonly planRef: string } | undefined,
   mutate: vi.fn(),
 }));
+vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 vi.mock("@/hooks/host/use-host-previous-account", () => ({
   useHostPreviousAccountRemove: () => ({
     data: mutation.data,
@@ -22,6 +23,7 @@ vi.mock("@/hooks/host/use-host-previous-account", () => ({
   }),
 }));
 
+import { toast } from "sonner";
 import { PreviousAccountRemoval } from "@/components/host/previous-account";
 
 afterEach(() => {
@@ -29,6 +31,7 @@ afterEach(() => {
   mutation.data = undefined;
   mutation.variables = undefined;
   mutation.mutate.mockReset();
+  vi.mocked(toast.error).mockReset();
 });
 
 const planA: PreviousAccountHeld = {
@@ -119,5 +122,34 @@ describe("PreviousAccountRemoval window confirmation", () => {
     expect(screen.getByText("5 settings in Claude Code")).toBeTruthy();
     expect(screen.getByText("2 sign-ins")).toBeTruthy();
     expect(mutation.mutate).toHaveBeenCalledTimes(1);
+  });
+
+  it("says when the computer answers that the removal failed, and leaves Remove to press again", () => {
+    interface RemoveCallbacks {
+      readonly onSuccess: (result: { readonly outcome: string }) => void;
+      readonly onSettled: () => void;
+    }
+    const given: { callbacks: RemoveCallbacks | null } = { callbacks: null };
+    mutation.mutate.mockImplementation(
+      (_input: unknown, callbacks: RemoveCallbacks) => {
+        given.callbacks = callbacks;
+      },
+    );
+    show(planA);
+    fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    const callbacks = given.callbacks;
+    if (callbacks === null) throw new Error("the removal was not sent");
+
+    act(() => {
+      callbacks.onSuccess({ outcome: "failed" });
+      callbacks.onSettled();
+    });
+
+    expect(toast.error).toHaveBeenCalledWith(
+      "Couldn't remove the previous account's settings.",
+    );
+    const again = screen.getByRole("button", { name: "Remove…" });
+    expect(again.hasAttribute("disabled")).toBe(false);
   });
 });

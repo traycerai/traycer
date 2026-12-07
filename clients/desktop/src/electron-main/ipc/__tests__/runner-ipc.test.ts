@@ -75,6 +75,7 @@ import type {
   fetchTraycerModelsViaHttp,
   fetchSandboxCostsViaHttp,
   fetchSandboxCostViaHttp,
+  fetchSandboxViaHttp,
   getSandboxAutomationViaHttp,
   keepSandboxViaHttp,
   listSandboxesViaHttp,
@@ -161,6 +162,9 @@ const fetchSandboxCostsViaHttpMock = vi.hoisted(() =>
 );
 const fetchSandboxCostViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchSandboxCostViaHttp>(async () => NETWORK_ERROR),
+);
+const fetchSandboxViaHttpMock = vi.hoisted(() =>
+  vi.fn<typeof fetchSandboxViaHttp>(async () => NETWORK_ERROR),
 );
 const fetchSandboxCatalogueViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchSandboxCatalogueViaHttp>(async () => NETWORK_ERROR),
@@ -278,6 +282,7 @@ vi.mock(
     listSandboxesViaHttp: listSandboxesViaHttpMock,
     fetchSandboxCostsViaHttp: fetchSandboxCostsViaHttpMock,
     fetchSandboxCostViaHttp: fetchSandboxCostViaHttpMock,
+    fetchSandboxViaHttp: fetchSandboxViaHttpMock,
     fetchSandboxCatalogueViaHttp: fetchSandboxCatalogueViaHttpMock,
     fetchTraycerModelsViaHttp: fetchTraycerModelsViaHttpMock,
     createSandboxViaHttp: createSandboxViaHttpMock,
@@ -996,6 +1001,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.attachTaskEnvironment,
           RunnerHostInvoke.getSandboxCosts,
           RunnerHostInvoke.getSandboxCost,
+          RunnerHostInvoke.getSandbox,
           RunnerHostInvoke.getSandboxCatalogue,
           RunnerHostInvoke.getTraycerModels,
           RunnerHostInvoke.getTeamChatAutoArchive,
@@ -1992,6 +1998,7 @@ describe("RunnerIpcBridge", () => {
       [RunnerHostInvoke.listSandboxes, listSandboxesViaHttpMock, []],
       [RunnerHostInvoke.getSandboxCosts, fetchSandboxCostsViaHttpMock, []],
       [RunnerHostInvoke.getSandboxCost, fetchSandboxCostViaHttpMock, ["sbx_1"]],
+      [RunnerHostInvoke.getSandbox, fetchSandboxViaHttpMock, ["sbx_1"]],
       [
         RunnerHostInvoke.getSandboxCatalogue,
         fetchSandboxCatalogueViaHttpMock,

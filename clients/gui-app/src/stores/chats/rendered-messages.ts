@@ -5367,6 +5367,14 @@ function toolCallFeedbackDraftStamp(
   return feedbackDraft === undefined ? null : block.feedbackDraft;
 }
 
+/** The sandbox of the host's block for one, as the segment carries it; nothing for any other call or an older record that omits the field. */
+function toolCallSandboxField(
+  block: Extract<OpenContentBlock, { type: "tool_call" }>,
+): Pick<ToolSegment, "sandbox"> {
+  const sandbox = absentAsNull(block.sandbox);
+  return sandbox === null ? {} : { sandbox };
+}
+
 const BLOCK_HANDLERS: {
   [K in OpenContentBlock["type"]]: (
     block: Extract<OpenContentBlock, { type: K }>,
@@ -5449,6 +5457,7 @@ const BLOCK_HANDLERS: {
     ...(block.sandboxSetupProposal === undefined
       ? {}
       : { sandboxSetupProposal: block.sandboxSetupProposal }),
+    ...toolCallSandboxField(block),
   }),
   file_change: (block) => ({
     kind: "file_change",

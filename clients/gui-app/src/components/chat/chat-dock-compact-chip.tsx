@@ -158,6 +158,12 @@ interface ChatDockCompactChipProps {
    */
   readonly lineDeltas: DiffLineCounts | null;
   /**
+   * True while something this chip counts is awake: a steady dot in the
+   * success tone after the count. Steady because awake is a state that lasts
+   * for hours, where `working` is something in flight.
+   */
+  readonly awake: boolean;
+  /**
    * The whole sentence the short form stands for - what the row is, and what
    * its number means ("Active agents. 3 running."). It is the chip's accessible
    * name.
@@ -338,6 +344,13 @@ export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
             rolling
           />
         )}
+        {props.awake ? (
+          <span
+            data-chip-awake
+            aria-hidden
+            className="size-1.5 shrink-0 rounded-full bg-success"
+          />
+        ) : null}
       </button>
     </TooltipWrapper>
   );

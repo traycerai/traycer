@@ -1,3 +1,4 @@
+import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import {
   accountPreferencesServedByMainProcess,
@@ -54,6 +55,7 @@ import { ProfileRateLimitSwitchBanner } from "@/components/chat/composer/profile
 import { ProfileDisabledBanner } from "@/components/chat/composer/profile-disabled-banner";
 import { useProfileEligibilityGate } from "@/components/chat/composer/use-profile-eligibility-gate";
 import { ProviderReauthBanner } from "@/components/chat/composer/provider-reauth-banner";
+import { MISSING_PROFILE_MESSAGE } from "@traycer-clients/shared/host-transport/profile-lifecycle-rejection";
 import {
   SIGNED_OUT_SEND_HINT,
   continueOnTerminalOffered,
@@ -181,7 +183,6 @@ import {
 } from "@/components/home/composer/composer-host-notice";
 import { LandingTeamChatLine } from "@/components/home/composer/landing-team-chat-line";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
-import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { ComposerUploadProgressNotice } from "@/components/home/composer/composer-upload-progress-notice";
 import {
@@ -485,11 +486,6 @@ function ComputerLandingComposer(
   // Who the task belongs to, read at submit.
   const owner = useLandingOwner(resolvedHostId);
   const hostClient = placementTarget.client;
-  // A harness a team sandbox does not offer is refused at submit.
-  const teamSandboxHarnessBlockedFor = useTeamSandboxHarnessGate({
-    hostId: resolvedHostId,
-    client: hostClient,
-  });
   const activityEnabled = useSurfaceActivity();
   const runtime = draftRuntimeRegistry.getOrHydrate(props.draftId);
   const [unboundRuntime] = useState(() =>
@@ -982,6 +978,7 @@ function ComputerLandingComposer(
   const { submitBlocked, submitBlockedHint } = resolveLandingSubmitBlock({
     workspaceDisabledHint: workspaceGate.disabledHint,
     signedOut: reauthGate.signedOut,
+    profileMissing: reauthGate.reason === "profile_missing",
     packPreparingHint: packGate.hint,
     packBlocked: packGate.blocked,
     profileDisabled: profileEligibility.disabled,
@@ -1287,8 +1284,7 @@ function ComputerLandingComposer(
         JSON.stringify(toolbarStore.getState().values) === settingsKey &&
         generation.stillCurrent();
 
-      // An agent the sandbox does not offer is refused here,
-      // before anything is created or woken; the draft and the chip stay.
+      // Check the selected model and credits before creating or waking the sandbox.
       const run = async (): Promise<boolean> => {
         try {
           const ownerResolution = actions.resolveOwnerForCreate(owner);
@@ -1420,9 +1416,6 @@ function ComputerLandingComposer(
         slashCatalog: pickerStore.getState().knownSlashCommands,
         toolbar,
         owner,
-        teamSandboxHarnessBlocked: teamSandboxHarnessBlockedFor(
-          toolbar.selection.harnessId,
-        ),
         settled: null,
       });
       // Nothing was created when a refusal comes back - the draft, its content
@@ -1450,7 +1443,6 @@ function ComputerLandingComposer(
       setComposerExpanded,
       stagedOwnerId,
       submitStagedSandbox,
-      teamSandboxHarnessBlockedFor,
       toolbarStore,
     ],
   );
@@ -1673,6 +1665,8 @@ function LandingReauthBanner(props: {
 function resolveLandingSubmitBlock(args: {
   readonly workspaceDisabledHint: string | null;
   readonly signedOut: boolean;
+  /** The gate refuses because the chosen account was removed: named as removed, never as a sign-in. */
+  readonly profileMissing: boolean;
   readonly packPreparingHint: string | null;
   readonly packBlocked: boolean;
   readonly profileDisabled: boolean;
@@ -1692,7 +1686,9 @@ function resolveLandingSubmitBlock(args: {
   }
   let reasonHint = args.packPreparingHint;
   if (args.profileDisabled) {
-    reasonHint = "Profile disabled — enable it or choose another profile";
+    reasonHint = PROFILE_DISABLED_HINT;
+  } else if (args.profileMissing) {
+    reasonHint = MISSING_PROFILE_MESSAGE;
   } else if (args.signedOut) {
     reasonHint = SIGNED_OUT_SEND_HINT;
   }

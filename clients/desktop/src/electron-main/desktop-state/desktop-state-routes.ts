@@ -151,7 +151,6 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     "session-import-unseen",
     null,
   ),
-  device("traycer-gui-app:host-access-prompts", "host-access-prompts", null),
   device("traycer-gui-app:host-update-banner", "host-update-banner", null),
   device(
     "traycer-gui-app:terminal-account-mention",

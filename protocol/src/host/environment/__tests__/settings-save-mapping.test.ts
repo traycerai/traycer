@@ -25,6 +25,10 @@ import {
   settingsSaveBaseAddress,
   settingsItemEditSchema,
   settingsSaveItemEdit,
+  settingsSaveNamedItem,
+  settingsSaveNamedItemEdit,
+  settingsSaveUnchangedPut,
+  type ComputerNamedSave,
   type SettingsSave,
   type SettingsSaveBase,
   type SettingsSaveMapping,
@@ -38,6 +42,7 @@ import {
   providersSetEnabledRequestSchemaV21,
   providersSetPackPolicyRequestSchema,
   providersUsePackVersionRequestSchema,
+  type ProvidersListEnvironmentItems,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   providersSetEnabledDowngradeV22ToV10,
@@ -368,7 +373,7 @@ function expectEachPackMethod(
   }
 }
 
-function renameSave(label: string): SettingsSave {
+function renameSave(label: string): ComputerNamedSave {
   return {
     method: "providers.setEnabled",
     request: {
@@ -384,7 +389,7 @@ function renameSave(label: string): SettingsSave {
   };
 }
 
-function recolorSave(accentColor: "#3b82f6" | "#ec4899"): SettingsSave {
+function recolorSave(accentColor: "#3b82f6" | "#ec4899"): ComputerNamedSave {
   return {
     method: "providers.setEnabled",
     request: {
@@ -510,7 +515,7 @@ function overrideDeleteSave(): SettingsSave {
   };
 }
 
-function toggleSave(enabled: boolean): SettingsSave {
+function toggleSave(enabled: boolean): ComputerNamedSave {
   return {
     method: "providers.nativeMutate",
     request: {
@@ -532,7 +537,18 @@ function toggleSave(enabled: boolean): SettingsSave {
   };
 }
 
-function mcpRemoveSave(): SettingsSave {
+function removeSave(): ComputerNamedSave {
+  return {
+    method: "providers.setEnabled",
+    request: {
+      providerId: "claude-code",
+      enabled: true,
+      profileAction: { type: "remove", profileId: "profile-1" },
+    },
+  };
+}
+
+function mcpRemoveSave(): ComputerNamedSave {
   return {
     method: "providers.nativeMutate",
     request: {
@@ -1318,6 +1334,210 @@ describe("settingsSaveBaseAddress", () => {
       kind: "managed_profile",
       key: "claude:env-profile-1",
     });
+  });
+});
+
+describe("settingsSaveUnchangedPut", () => {
+  it("answers the put of the value the row holds, which settingsSaveItemEdit answers as no edit", () => {
+    expect(settingsSaveItemEdit(envSet("kept"), LINUX_KEPT)).toEqual({
+      kind: "local_only",
+    });
+    expect(settingsSaveUnchangedPut(envSet("kept"), LINUX_KEPT)).toEqual({
+      kind: "variable",
+      key: "DOCS_TOKEN",
+      os: "linux",
+      operation: "put",
+      value: { value: "kept" },
+      canonicalValue: '{"value":"kept"}',
+    });
+  });
+
+  it("answers null for a changed value, a delete, and a save over no item's rows", () => {
+    expect(settingsSaveUnchangedPut(envSet("changed"), LINUX_KEPT)).toBeNull();
+    expect(settingsSaveUnchangedPut(envDelete(), LINUX_KEPT)).toBeNull();
+    expect(
+      settingsSaveUnchangedPut(
+        { method: "config.browser.set", request: { agentAccess: true } },
+        EMPTY,
+      ),
+    ).toBeNull();
+  });
+});
+
+const NAMED_ITEMS: ProvidersListEnvironmentItems = {
+  placement: { kind: "environment", environmentId: "environment-a" },
+  profiles: [
+    {
+      providerId: "claude-code",
+      profileId: "profile-1",
+      itemKey: "claude:named-profile",
+      renames: true,
+    },
+  ],
+  mcpServers: [
+    {
+      providerId: "claude-code",
+      name: "docs",
+      itemKey: "docs-held",
+      togglesTools: true,
+    },
+  ],
+};
+const NAMED_PROFILE = { kind: "managed_profile", key: "claude:named-profile" };
+const NAMED_SERVER = { kind: "mcp_server", key: "docs-held" };
+
+describe("settingsSaveNamedItem", () => {
+  it("names the computer's item for an account's remove, rename and colour", () => {
+    expect(settingsSaveNamedItem(removeSave(), NAMED_ITEMS)).toEqual(
+      NAMED_PROFILE,
+    );
+    expect(settingsSaveNamedItem(renameSave("Desk"), NAMED_ITEMS)).toEqual(
+      NAMED_PROFILE,
+    );
+    expect(settingsSaveNamedItem(recolorSave("#ec4899"), NAMED_ITEMS)).toEqual(
+      NAMED_PROFILE,
+    );
+  });
+
+  it("leaves a rename and colour the computer keeps its own to it, but not the remove", () => {
+    const keepsNames: ProvidersListEnvironmentItems = {
+      ...NAMED_ITEMS,
+      profiles: NAMED_ITEMS.profiles.map((profile) => ({
+        ...profile,
+        renames: false,
+      })),
+    };
+    expect(settingsSaveNamedItem(renameSave("Desk"), keepsNames)).toBeNull();
+    expect(
+      settingsSaveNamedItem(recolorSave("#ec4899"), keepsNames),
+    ).toBeNull();
+    expect(settingsSaveNamedItem(removeSave(), keepsNames)).toEqual(
+      NAMED_PROFILE,
+    );
+  });
+
+  it("names a provider's MCP server's item, its tool toggle only where the provider holds the entry", () => {
+    expect(settingsSaveNamedItem(mcpRemoveSave(), NAMED_ITEMS)).toEqual(
+      NAMED_SERVER,
+    );
+    expect(settingsSaveNamedItem(toggleSave(true), NAMED_ITEMS)).toEqual(
+      NAMED_SERVER,
+    );
+    const readsCopy: ProvidersListEnvironmentItems = {
+      ...NAMED_ITEMS,
+      mcpServers: NAMED_ITEMS.mcpServers.map((server) => ({
+        ...server,
+        togglesTools: false,
+      })),
+    };
+    expect(settingsSaveNamedItem(toggleSave(true), readsCopy)).toBeNull();
+    expect(settingsSaveNamedItem(mcpRemoveSave(), readsCopy)).toEqual(
+      NAMED_SERVER,
+    );
+  });
+
+  it("names nothing the computer lists only under another provider", () => {
+    const otherProvider: ProvidersListEnvironmentItems = {
+      ...NAMED_ITEMS,
+      profiles: NAMED_ITEMS.profiles.map((profile) => ({
+        ...profile,
+        providerId: "codex",
+      })),
+      mcpServers: NAMED_ITEMS.mcpServers.map((server) => ({
+        ...server,
+        providerId: "codex",
+      })),
+    };
+    expect(settingsSaveNamedItem(removeSave(), otherProvider)).toBeNull();
+    expect(settingsSaveNamedItem(mcpRemoveSave(), otherProvider)).toBeNull();
+  });
+});
+
+describe("settingsSaveNamedItemEdit", () => {
+  it("deletes the named account item, and renames it keeping every other field", () => {
+    expect(
+      settingsSaveNamedItemEdit(removeSave(), NAMED_PROFILE.key, PROFILE_ROW),
+    ).toEqual({
+      kind: "proposal",
+      edit: {
+        ...NAMED_PROFILE,
+        os: null,
+        operation: "delete",
+        value: null,
+        canonicalValue: null,
+      },
+    });
+    expect(
+      settingsSaveNamedItemEdit(
+        renameSave("Desk"),
+        NAMED_PROFILE.key,
+        PROFILE_ROW,
+      ),
+    ).toEqual({
+      kind: "proposal",
+      edit: {
+        ...NAMED_PROFILE,
+        os: null,
+        operation: "put",
+        value: RENAMED_PROFILE,
+        canonicalValue: RENAMED_CANONICAL,
+      },
+    });
+  });
+
+  it("puts a rename that changes nothing, which the computer would refuse", () => {
+    expect(
+      settingsSaveNamedItemEdit(
+        renameSave("Work"),
+        NAMED_PROFILE.key,
+        PROFILE_ROW,
+      ),
+    ).toEqual({
+      kind: "proposal",
+      edit: {
+        ...NAMED_PROFILE,
+        os: null,
+        operation: "put",
+        value: MANAGED_PROFILE,
+        canonicalValue: canonicalSettingValue(MANAGED_PROFILE),
+      },
+    });
+  });
+
+  it("removes and toggles an MCP server's item under the computer's key, not the server's name", () => {
+    expect(
+      settingsSaveNamedItemEdit(mcpRemoveSave(), NAMED_SERVER.key, MCP_ROW),
+    ).toEqual({
+      kind: "proposal",
+      edit: {
+        ...NAMED_SERVER,
+        os: null,
+        operation: "delete",
+        value: null,
+        canonicalValue: null,
+      },
+    });
+    expect(
+      settingsSaveNamedItemEdit(toggleSave(true), NAMED_SERVER.key, MCP_ROW),
+    ).toEqual({
+      kind: "proposal",
+      edit: {
+        ...NAMED_SERVER,
+        os: null,
+        operation: "put",
+        value: MCP_TOGGLED,
+        canonicalValue: MCP_TOGGLED_CANONICAL,
+      },
+    });
+  });
+
+  it("leaves an act on an item the service holds no row of to the computer", () => {
+    expect(
+      settingsSaveNamedItemEdit(removeSave(), NAMED_PROFILE.key, EMPTY),
+    ).toEqual(LOCAL_ONLY);
+    expect(
+      settingsSaveNamedItemEdit(mcpRemoveSave(), NAMED_SERVER.key, EMPTY),
+    ).toEqual(LOCAL_ONLY);
   });
 });
 
