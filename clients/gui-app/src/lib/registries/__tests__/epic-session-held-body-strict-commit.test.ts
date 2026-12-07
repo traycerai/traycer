@@ -385,3 +385,56 @@ it.each([1, 5])(
   },
   60_000,
 );
+
+it("commits within one extra round when the run it extends was a lone key", async () => {
+  const rig = await openReleaseRig({
+    name: "strict-commit-lone-key",
+    paragraphs: ["published words"],
+    staysOnComputer: false,
+    minors: { pool: 5, computer: 5 },
+  });
+  rig.otherWindowTypesOnPool("vn2a");
+  const lagging = rig.poolSavedUpdate();
+  await rig.type(edits.append(0, "vn2b"));
+  await rig.poolAnswers(72, undefined);
+  await rig.poolLeaves();
+  rig.typeWithoutSending(edits.append(0, "vn2c"));
+  const attempts = watchAttempts();
+  let held = attempts.nextPrepare();
+  // The seed lacks vn2b, which the pool acknowledged: it is carried from the
+  // acknowledged record, which has no authored cut, so the one held key
+  // after it is a run of its own, and the next key cannot extend that run.
+  await rig.computerSeeds({
+    paragraphs: ["published words vn2a"],
+    position: 71,
+    makeBody: makeBodyFromUpdate(lagging),
+  });
+  void rig.drive();
+  const typed: string[] = [];
+  for (let round = 0; round < 8 && attempts.commits() === 0; round += 1) {
+    const letIn = await held;
+    const key = `w${String(typed.length)}`;
+    typed.push(key);
+    rig.typeWithoutSending(edits.append(0, key));
+    held = attempts.nextPrepare();
+    const sent = attempts.prepares();
+    letIn();
+    while (attempts.commits() === 0 && attempts.prepares() === sent)
+      await rig.drive();
+  }
+  attempts.passThrough();
+  expect(attempts.commits(), "the first commit went out").toBe(1);
+  expect(
+    attempts.prepares(),
+    "one round sent back for the key the lone run could not take",
+  ).toBe(2);
+  expect(afterCommit(rig, [lagging], attempts.commitUpdates()[0])).toEqual([
+    `${LINE} ${typed.join(" ")}`,
+  ]);
+  await rig.type(edits.append(0, "x0"));
+  await rig.reaches({
+    text: [`${LINE} ${typed.join(" ")} x0`],
+    order: "exact",
+  });
+  expect(rig.snapshot().unsynced).toBe(false);
+}, 60_000);
