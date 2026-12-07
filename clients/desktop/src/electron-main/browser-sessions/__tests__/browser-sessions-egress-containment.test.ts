@@ -205,17 +205,20 @@ describe("BrowserSessionsStream egressContained derivation from RemoteNetworks",
 
     // Even if stream advertises egressTunnel.open support, while RemoteNetworks is upgrading (clear pending),
     // egressContained stays false until Mode A -> Mode B upgrade finishes.
+    const clearEntered = Promise.withResolvers<void>();
     const clearGate = Promise.withResolvers<void>();
     state.clearHook = async () => {
+      clearEntered.resolve();
       await clearGate.promise;
     };
 
     client.setMethodSupport("supported");
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    await new Promise((resolve) => setImmediate(resolve));
     expect(stream.framesOfKind("remoteDesktopLifecycleReady")).toHaveLength(1);
 
     tunnelSession.setReady(true, "supported", "supported");
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    await clearEntered.promise;
+    await new Promise((resolve) => setImmediate(resolve));
     expect(stream.framesOfKind("remoteDesktopLifecycleReady")).toHaveLength(1);
 
     state.clearHook = null;
@@ -237,7 +240,7 @@ describe("BrowserSessionsStream egressContained derivation from RemoteNetworks",
     // Transient disconnect (held -> continued open) must NEVER toggle egressContained.
     stream.emitContinuityStatus("reconnecting", "held");
     stream.emitContinuityStatus("open", "continued");
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    await new Promise((resolve) => setImmediate(resolve));
     expect(stream.framesOfKind("remoteDesktopLifecycleReady")).toHaveLength(2);
 
     // Mode B -> Mode A fallback in RemoteNetworks clears containment and re-announces egressContained: false.
@@ -318,7 +321,11 @@ describe("BrowserSessionsStream egressContained derivation from RemoteNetworks",
     streamLocal.negotiatedSchemaVersion = { major: 2, minor: 5 };
     streamLocal.emitStatus("open");
     streamLocal.emit(snapshotFrame(), null);
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    await vi.waitFor(() =>
+      expect(
+        streamLocal.framesOfKind("electronTabLifecycleReady"),
+      ).toHaveLength(1),
+    );
     expect(
       streamLocal.framesOfKind("remoteDesktopLifecycleReady"),
     ).toHaveLength(0);

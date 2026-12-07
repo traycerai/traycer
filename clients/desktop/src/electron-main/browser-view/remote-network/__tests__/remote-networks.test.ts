@@ -54,6 +54,7 @@ const state = vi.hoisted(() => ({
   directDials: [] as DirectDialCall[],
   listenedPorts: [] as number[],
   defaultSessionSetProxyCalls: [] as ProxyConfig[],
+  setProxyHook: null as ((partition: string) => Promise<void>) | null,
   clearHook: null as
     | ((partition: string, options: unknown) => Promise<void>)
     | null,
@@ -74,6 +75,7 @@ function getOrCreateSession(partition: string): FakeBrowserSession {
     headersReceivedListeners: [],
     setProxy: async (config) => {
       created.proxyConfigs.push(config);
+      if (state.setProxyHook !== null) await state.setProxyHook(partition);
     },
     clearStorageData: async (...args: readonly unknown[]) => {
       const options = args[0] ?? null;
@@ -291,6 +293,7 @@ describe("RemoteNetworks", () => {
   const serverClosers: Array<() => Promise<void>> = [];
 
   beforeEach(async () => {
+    state.setProxyHook = null;
     state.userDataDir = await mkdtemp(join(tmpdir(), "remote-networks-"));
     state.sessions.clear();
     state.directDials.length = 0;
@@ -307,6 +310,7 @@ describe("RemoteNetworks", () => {
 
   afterEach(async () => {
     vi.useRealTimers();
+    state.setProxyHook = null;
     state.clearHook = null;
     for (const net of activeNetworks.splice(0)) net.dispose();
     for (const close of serverClosers.splice(0)) await close();
@@ -1562,14 +1566,23 @@ describe("RemoteNetworks", () => {
       websocketUrl: "wss://relay.test/upf",
       publicKey: "a2V5LXVwZg==",
     });
-    const session = new FakeTunnelSessionPort(true, "supported", "unsupported");
+    const session1 = new FakeTunnelSessionPort(
+      true,
+      "supported",
+      "unsupported",
+    );
+    const session2 = new FakeTunnelSessionPort(true, "supported", "supported");
+    let openCalls = 0;
     const networks = new RemoteNetworks({
       userId: () => "user-a",
       directory: {
         resolve: async () => row,
         peek: () => row,
       },
-      openSession: () => session,
+      openSession: () => {
+        openCalls += 1;
+        return openCalls === 1 ? session1 : session2;
+      },
       closeGuests: async () => undefined,
       lookup: async () => [],
     });
@@ -1583,7 +1596,7 @@ describe("RemoteNetworks", () => {
     state.clearHook = async () => {
       throw new Error("clear failed");
     };
-    session.setReady(true, "supported", "supported");
+    session1.setReady(true, "supported", "supported");
 
     await vi.waitFor(() =>
       expect(networks.answerChallenge(makeProxyChallenge(port))).toBe("cancel"),
@@ -1611,6 +1624,47 @@ describe("RemoteNetworks", () => {
     expect(
       onDisk.entries.find((e) => e.partition === ans.partition)?.mode,
     ).toBe("direct");
+
+    // Retired failed upgrade allows subsequent ensure() to recover cleanly once clearStorageData succeeds.
+    state.clearHook = null;
+    const recovered = await networks.ensure("host-up-fail");
+    if (recovered.kind !== "ready") {
+      throw new Error("expected clean recovery after failed upgrade");
+    }
+    expect(recovered.mode).toBe("home-only");
+    expect(networks.isPartitionEgressContained(recovered.partition)).toBe(true);
+    expect(
+      networks.isSessionEgressContained(
+        getOrCreateSession(recovered.partition),
+      ),
+    ).toBe(true);
+    expect(
+      networks.isHostEgressContained({
+        userId: "user-a",
+        hostId: "host-up-fail",
+        hostSupportsEgressTunnel: true,
+      }),
+    ).toBe(true);
+    const recoveredPort = proxyPortFromSession(recovered.partition);
+    expect(recoveredPort).not.toBe(port);
+    const recoveredCred = networks.answerChallenge(
+      makeProxyChallenge(recoveredPort),
+    );
+    if (recoveredCred === null || recoveredCred === "cancel") {
+      throw new Error("expected recovered credential");
+    }
+    const connPromise = connectSocket(
+      recoveredPort,
+      "example.internal:443",
+      recoveredCred,
+    );
+    await vi.waitFor(() =>
+      expect(session2.openedEgressStreams).toHaveLength(1),
+    );
+    session2.openedEgressStreams[0]?.emitAccept();
+    const conn = await connPromise;
+    expect(conn.head).toBe("HTTP/1.1 200 Connection Established");
+    conn.socket.destroy();
   });
 
   it("clears Mode A serviceworkers and cachestorage before proxyReady resolves when reopening a Step 2 disk partition in Mode B", async () => {
@@ -1660,5 +1714,271 @@ describe("RemoteNetworks", () => {
       { storages: ["serviceworkers", "cachestorage"] },
     ]);
     expect(sess.clearCacheCalls).toBe(1);
+  });
+
+  it("converges rapid support flaps (unsupported -> supported -> unsupported -> supported) to Mode B and holds mid-flap ensure() until settled", async () => {
+    const row = makeRemoteEntry({
+      hostId: "host-flap",
+      label: "Flap Host",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/flap",
+      publicKey: "a2V5LWZsYXA=",
+    });
+    const session = new FakeTunnelSessionPort(true, "supported", "unsupported");
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => session,
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+    });
+    activeNetworks.push(networks);
+
+    const first = await networks.ensure("host-flap");
+    if (first.kind !== "ready") throw new Error("expected initial ready");
+    expect(first.mode).toBe("direct");
+
+    const clearEntered = Promise.withResolvers<void>();
+    const clearGate = Promise.withResolvers<void>();
+    state.clearHook = async (partition) => {
+      if (partition !== first.partition) return;
+      clearEntered.resolve();
+      await clearGate.promise;
+    };
+
+    // Rapid flap while the first Mode A -> Mode B wipe is held pending.
+    session.setReady(true, "supported", "supported");
+    await clearEntered.promise;
+    session.setReady(true, "supported", "unsupported");
+    session.setReady(true, "supported", "supported");
+
+    let ensureSettled = false;
+    const midFlapEnsure = networks.ensure("host-flap").then((answer) => {
+      ensureSettled = true;
+      return answer;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(ensureSettled).toBe(false);
+    expect(
+      networks.isHostEgressContained({
+        userId: "user-a",
+        hostId: "host-flap",
+        hostSupportsEgressTunnel: true,
+      }),
+    ).toBe(false);
+
+    state.clearHook = null;
+    clearGate.resolve();
+    const settled = await midFlapEnsure;
+    if (settled.kind !== "ready") throw new Error("expected settled ready");
+    expect(settled.mode).toBe("home-only");
+    expect(networks.isPartitionEgressContained(settled.partition)).toBe(true);
+    expect(
+      networks.isSessionEgressContained(getOrCreateSession(settled.partition)),
+    ).toBe(true);
+    expect(
+      networks.isHostEgressContained({
+        userId: "user-a",
+        hostId: "host-flap",
+        hostSupportsEgressTunnel: true,
+      }),
+    ).toBe(true);
+
+    const onDisk = JSON.parse(
+      await readFile(browserRemotePartitionsFilePath(), "utf8"),
+    ) as {
+      readonly entries: ReadonlyArray<{
+        readonly partition: string;
+        readonly mode?: string;
+      }>;
+    };
+    expect(
+      onDisk.entries.find((e) => e.partition === settled.partition)?.mode,
+    ).toBe("home-only");
+
+    const port = proxyPortFromSession(settled.partition);
+    const cred = networks.answerChallenge(makeProxyChallenge(port));
+    if (cred === null || cred === "cancel") {
+      throw new Error("expected credential");
+    }
+    const connPromise = connectSocket(port, "example.internal:443", cred);
+    await vi.waitFor(() => expect(session.openedEgressStreams).toHaveLength(1));
+    session.openedEgressStreams[0]?.emitAccept();
+    const conn = await connPromise;
+    expect(conn.head).toBe("HTTP/1.1 200 Connection Established");
+    expect(state.directDials).toHaveLength(0);
+    conn.socket.destroy();
+  });
+
+  it("serializes an immediate Mode B upgrade during initial createNetwork setProxy so persisted disk mode ends home-only", async () => {
+    const row = makeRemoteEntry({
+      hostId: "host-init-race",
+      label: "Init Race Host",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/init-race",
+      publicKey: "a2V5LWluaXQ=",
+    });
+    const session = new FakeTunnelSessionPort(true, "supported", "unsupported");
+    const setProxyEntered = Promise.withResolvers<void>();
+    const setProxyGate = Promise.withResolvers<void>();
+    const targetPartition = remotePartitionFor("user-a", "host-init-race");
+    state.setProxyHook = async (partition) => {
+      if (partition !== targetPartition) return;
+      setProxyEntered.resolve();
+      await setProxyGate.promise;
+    };
+
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => session,
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+    });
+    activeNetworks.push(networks);
+
+    const ensuring = networks.ensure("host-init-race");
+    await setProxyEntered.promise;
+    const port = proxyPortFromSession(targetPartition);
+    await vi.waitFor(() => {
+      const cred = networks.answerChallenge(makeProxyChallenge(port));
+      expect(cred).not.toBeNull();
+      expect(cred).not.toBe("cancel");
+    });
+
+    // Support flips to Mode B while initial setProxy is still pending.
+    session.setReady(true, "supported", "supported");
+    state.setProxyHook = null;
+    setProxyGate.resolve();
+
+    const ans = await ensuring;
+    if (ans.kind !== "ready") throw new Error("expected ready");
+    expect(ans.mode).toBe("home-only");
+    expect(networks.isPartitionEgressContained(ans.partition)).toBe(true);
+    expect(
+      networks.isHostEgressContained({
+        userId: "user-a",
+        hostId: "host-init-race",
+        hostSupportsEgressTunnel: true,
+      }),
+    ).toBe(true);
+    expect(getOrCreateSession(targetPartition).clearStorageDataOptions).toEqual(
+      [{ storages: ["serviceworkers", "cachestorage"] }],
+    );
+
+    const onDisk = JSON.parse(
+      await readFile(browserRemotePartitionsFilePath(), "utf8"),
+    ) as {
+      readonly entries: ReadonlyArray<{
+        readonly partition: string;
+        readonly mode?: string;
+      }>;
+    };
+    expect(
+      onDisk.entries.find((e) => e.partition === targetPartition)?.mode,
+    ).toBe("home-only");
+  });
+
+  it("returns unavailable with all containment queries false when initial Mode B wipe fails, then recovers cleanly on retry ensure()", async () => {
+    const row = makeRemoteEntry({
+      hostId: "host-init-fail",
+      label: "Init Fail Host",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/init-fail",
+      publicKey: "a2V5LWZhaWw=",
+    });
+    const session1 = new FakeTunnelSessionPort(true, "supported", "supported");
+    const session2 = new FakeTunnelSessionPort(true, "supported", "supported");
+    let openCalls = 0;
+    const targetPartition = remotePartitionFor("user-a", "host-init-fail");
+    state.clearHook = async (partition) => {
+      if (partition === targetPartition) {
+        throw new Error("initial wipe failed");
+      }
+    };
+
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => {
+        openCalls += 1;
+        return openCalls === 1 ? session1 : session2;
+      },
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+    });
+    activeNetworks.push(networks);
+
+    const first = await networks.ensure("host-init-fail");
+    expect(first).toEqual({ kind: "unavailable" });
+    const failedPort = proxyPortFromSession(targetPartition);
+    expect(networks.answerChallenge(makeProxyChallenge(failedPort))).toBeNull();
+    expect(networks.isPartitionEgressContained(targetPartition)).toBe(false);
+    expect(
+      networks.isSessionEgressContained(getOrCreateSession(targetPartition)),
+    ).toBe(false);
+    expect(
+      networks.isHostEgressContained({
+        userId: "user-a",
+        hostId: "host-init-fail",
+        hostSupportsEgressTunnel: true,
+      }),
+    ).toBe(false);
+
+    const diskAfterFail = JSON.parse(
+      await readFile(browserRemotePartitionsFilePath(), "utf8"),
+    ) as {
+      readonly entries: ReadonlyArray<{
+        readonly partition: string;
+        readonly mode?: string;
+      }>;
+    };
+    expect(
+      diskAfterFail.entries.find((e) => e.partition === targetPartition)?.mode,
+    ).toBeUndefined();
+
+    // Retry ensure() once clearStorageData succeeds recovers cleanly to Mode B.
+    state.clearHook = null;
+    const retry = await networks.ensure("host-init-fail");
+    if (retry.kind !== "ready") throw new Error("expected retry ready");
+    expect(retry.mode).toBe("home-only");
+    expect(networks.isPartitionEgressContained(retry.partition)).toBe(true);
+    expect(
+      networks.isSessionEgressContained(getOrCreateSession(retry.partition)),
+    ).toBe(true);
+    expect(
+      networks.isHostEgressContained({
+        userId: "user-a",
+        hostId: "host-init-fail",
+        hostSupportsEgressTunnel: true,
+      }),
+    ).toBe(true);
+
+    const retryPort = proxyPortFromSession(retry.partition);
+    expect(retryPort).not.toBe(failedPort);
+    const cred = networks.answerChallenge(makeProxyChallenge(retryPort));
+    if (cred === null || cred === "cancel") {
+      throw new Error("expected retry credential");
+    }
+    const connPromise = connectSocket(retryPort, "example.internal:443", cred);
+    await vi.waitFor(() =>
+      expect(session2.openedEgressStreams).toHaveLength(1),
+    );
+    session2.openedEgressStreams[0]?.emitAccept();
+    const conn = await connPromise;
+    expect(conn.head).toBe("HTTP/1.1 200 Connection Established");
+    conn.socket.destroy();
   });
 });
