@@ -56,6 +56,7 @@ import type { EnvironmentCloudSource } from "@traycer-clients/shared/environment
 import {
   sendFollowedSave,
   type PendingSettingsSave,
+  type ServiceSave,
 } from "@/lib/environment/settings-save-follow";
 import {
   HOST_METHOD_POLL_TABLE,
@@ -700,6 +701,25 @@ export interface SettingsSaveFollow<
   readonly source: EnvironmentCloudSource | null;
   readonly follow: FollowSettingsSave<Registry, Method>;
   readonly proposes: (response: ResponseOfMethod<Registry, Method>) => boolean;
+  /** The caller's answer to a save the service took, in the host answer's shape. */
+  readonly answerSaved: (
+    saved: ServiceSaveAnswer<Registry, Method>,
+  ) => Promise<ResponseOfMethod<Registry, Method>>;
+}
+
+/** What the caller answers a save the service took from: the computer already has it. */
+export interface ServiceSaveAnswer<
+  Registry extends VersionedRpcRegistry,
+  Method extends keyof Registry & string,
+> {
+  readonly request: RequestOfMethod<Registry, Method>;
+  readonly client: HostRequester<Registry>;
+  readonly saved: ServiceSave;
+  /**
+   * Sends the save to the computer, for a save with a part that is the
+   * computer's own: holding the service's value now, it saves that part.
+   */
+  readonly send: () => Promise<ResponseOfMethod<Registry, Method>>;
 }
 
 interface PressedSettingsSave<
@@ -841,6 +861,13 @@ export function dispatchHostMutation<
             await pressed.follow.follow(params, client, pressed.origin),
             mappedDispatch,
             pressed.follow.proposes,
+            (saved) =>
+              pressed.follow.answerSaved({
+                request: params,
+                client,
+                saved,
+                send: mappedDispatch,
+              }),
           );
     // Between the dispatch and `onResponse`, so a substituted response is
     // what every arm below sees - including the caller's `onSuccess` and

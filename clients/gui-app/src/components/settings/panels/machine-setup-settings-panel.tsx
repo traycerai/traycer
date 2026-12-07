@@ -19,7 +19,10 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useSettingsSave } from "@/hooks/environment/use-settings-save";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
-import { noticeWriteOutcome } from "@/lib/environment/write-outcome";
+import {
+  noticeWriteOutcome,
+  servicePutOutcome,
+} from "@/lib/environment/write-outcome";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import { formatSettingsDate } from "@/lib/settings/settings-date";
@@ -166,6 +169,10 @@ function SetupScriptEditor(props: {
           pressedOn,
         ),
       proposes: (answer) => answer.outcome !== "local_only",
+      answerSaved: ({ saved }) =>
+        Promise.resolve(
+          servicePutOutcome(saved.revision, "environment.setup.put"),
+        ),
     },
     mutationKey: environmentMutationKeys.setupPut(),
     errorMessage: "Couldn't save the setup script.",

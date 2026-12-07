@@ -1358,6 +1358,8 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     zoomController: createdZoomController,
     dispatchRendererCommand: (command) =>
       bridge.dispatchMenuCommand(command) ?? false,
+    reloadBrowserTab: (webContentsId, ignoreCache) =>
+      bridge.reloadBrowserTab(webContentsId, ignoreCache),
     checkForUpdates: () =>
       checkForUpdatesNow(config.isDev, "manual").then(() => undefined),
     localHostLanes: {
