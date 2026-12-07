@@ -177,16 +177,44 @@ test("every rule the rewrite changed matches the same elements as before, in Chr
   const report = await page.evaluate(() => {
     const original: unknown = Reflect.get(window, "__originalIndexCss");
     if (typeof original !== "string") throw new Error("no original sheet");
-    const served = Array.from(
-      document.querySelectorAll<HTMLStyleElement>("style[data-vite-dev-id]"),
-    ).find((style) =>
-      (style.getAttribute("data-vite-dev-id") ?? "").endsWith("/src/index.css"),
-    )?.sheet;
-    if (served === null || served === undefined) {
-      throw new Error("the served index.css sheet is not on the page");
-    }
     const before = new CSSStyleSheet();
     before.replaceSync(original.replace(/@import[^;]*;/g, ""));
+
+    // The served rules sit in a style tag on the dev server and in a linked
+    // asset, possibly beside other CSS, when bundled. Find them by content:
+    // the one run of top-level rules with the original's types and, for style
+    // rules, its declarations; the rewrite changes only selector text.
+    const originalRules = Array.from(before.cssRules);
+    const lineUp = (rules: CSSRule[], at: number): boolean =>
+      originalRules.every((x, index) => {
+        const y = rules[at + index];
+        if (x.constructor !== y.constructor) return false;
+        return (
+          !(x instanceof CSSStyleRule && y instanceof CSSStyleRule) ||
+          x.style.cssText === y.style.cssText
+        );
+      });
+    const places: { sheet: CSSStyleSheet; at: number }[] = [];
+    for (const sheet of Array.from(document.styleSheets)) {
+      let rules: CSSRule[];
+      try {
+        rules = Array.from(sheet.cssRules);
+      } catch {
+        continue;
+      }
+      for (let at = 0; at + originalRules.length <= rules.length; at += 1) {
+        if (lineUp(rules, at)) places.push({ sheet, at });
+      }
+    }
+    if (places.length !== 1) {
+      throw new Error(
+        `the original's rules line up in ${String(places.length)} places of the page's sheets, not one`,
+      );
+    }
+    const served = Array.from(places[0].sheet.cssRules).slice(
+      places[0].at,
+      places[0].at + originalRules.length,
+    );
 
     interface Pair {
       readonly before: string;
@@ -195,7 +223,11 @@ test("every rule the rewrite changed matches the same elements as before, in Chr
     const pairs: Pair[] = [];
     const structural: string[] = [];
     let nested = 0;
-    const walk = (a: CSSRuleList, b: CSSRuleList, inStyle: boolean): void => {
+    const walk = (
+      a: ArrayLike<CSSRule>,
+      b: ArrayLike<CSSRule>,
+      inStyle: boolean,
+    ): void => {
       if (a.length !== b.length) {
         structural.push(`${a.length} rules before, ${b.length} after`);
         return;
@@ -221,7 +253,7 @@ test("every rule the rewrite changed matches the same elements as before, in Chr
         }
       }
     };
-    walk(before.cssRules, served.cssRules, false);
+    walk(originalRules, served, false);
 
     const root = document.documentElement;
     const elements = Array.from(document.querySelectorAll("*"));
