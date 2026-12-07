@@ -39,7 +39,12 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import {
+  type Mutation,
+  type QueryClient,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   mintNewEpicTerminalTile,
   type TerminalLaunchTarget,
@@ -216,7 +221,7 @@ import { deriveFolderlessAllowedWorkspaceAvailability } from "@/lib/composer/wor
 import { effectiveWorktreeIntent } from "@/lib/worktree/effective-worktree-intent";
 import { shouldDeferWorktreeProvisioning } from "@/lib/worktree/defer-worktree-provisioning";
 import { markEpicCreateSeedPending } from "@/lib/worktree/pending-epic-create-seeds";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { epicMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { cn } from "@/lib/utils";
 import { ActiveHostWorkspaceControls } from "@/components/home/host-workspace-selector/host-workspace-selector";
@@ -445,6 +450,39 @@ function modalInitialMessage(
       ? { browserAnnotations: [...browserAnnotations] }
       : {}),
   };
+}
+
+/** Whether a create in this epic carries one of the draft's capture cards. */
+function createCarriesCapture(
+  mutation: Mutation,
+  epicId: string,
+  capture: readonly BrowserAnnotationRecord[],
+): boolean {
+  const variables = mutation.state.variables;
+  if (
+    typeof variables !== "object" ||
+    variables === null ||
+    !("epicId" in variables) ||
+    variables.epicId !== epicId ||
+    !("initialMessage" in variables)
+  )
+    return false;
+  const message = variables.initialMessage;
+  if (
+    typeof message !== "object" ||
+    message === null ||
+    !("browserAnnotations" in message) ||
+    !Array.isArray(message.browserAnnotations)
+  )
+    return false;
+  const sent: readonly unknown[] = message.browserAnnotations;
+  return sent.some(
+    (record) =>
+      typeof record === "object" &&
+      record !== null &&
+      "annotationId" in record &&
+      capture.some(({ annotationId }) => annotationId === record.annotationId),
+  );
 }
 
 function registerDeferredChatWorkspace(input: {
@@ -1425,6 +1463,19 @@ function ComputerNewConversationModalBody(
   // Creates bind to the SUBMIT client: host-frozen for the resolved host, so a
   // derivation move between two awaits cannot re-point later RPCs. Reads above stay on the mutable read client on purpose.
   const createChat = useEpicCreateChatForHostClient(submitTarget.client);
+  // Send closes the modal and keeps a captured draft until its create answers;
+  // a reopened modal waits on that create instead of sending the capture again.
+  const draftCapture = useNewConversationAnnotations(epicId);
+  const carriesDraftCapture = useCallback(
+    (mutation: Mutation) =>
+      createCarriesCapture(mutation, epicId, draftCapture),
+    [epicId, draftCapture],
+  );
+  const captureCreatePending =
+    useIsMutatingOf({
+      mutationKey: epicMutationKeys.createChat(),
+      predicate: carriesDraftCapture,
+    }) > 0;
   // Only for the deferred create's seed-hold release closure - this surface has
   // no query of its own. Captured here rather than inside the submit so the
   // closure the marker holds outlives this modal, which closes synchronously on
@@ -1436,7 +1487,7 @@ function ComputerNewConversationModalBody(
     placementHostId: resolvedHostId,
     sessionClient: sessionHostClient,
     placementClient: submitTarget.client,
-    otherCreatePending: createChat.isPending,
+    otherCreatePending: createChat.isPending || captureCreatePending,
   });
   const resolvedWorkspace = useResolvedWorkspaceFolders(
     draftWorkspace,
@@ -1846,11 +1897,14 @@ function ComputerNewConversationModalBody(
           )
             return null;
           if (validatePlacement() === null) return null;
-          if (resolved !== null) return { hostId, records, crops: resolved };
+          if (resolved !== null && resolved !== "timed-out")
+            return { hostId, records, crops: resolved };
           raiseHostNotice({
             kind: "refused",
             message:
-              "The capture's image is missing. Send it from the artifact again.",
+              resolved === "timed-out"
+                ? "The capture's image didn't load in time. The capture is kept. Try sending again."
+                : "The capture's image is missing. Send it from the artifact again.",
             action: null,
           });
           return null;

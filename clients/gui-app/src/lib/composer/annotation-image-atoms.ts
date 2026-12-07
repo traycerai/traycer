@@ -44,14 +44,16 @@ function atomFor(
  * The crops the records name, read from this window's image store. `null`
  * when one is missing: the send has nothing to attach for it, and the caller
  * says so instead of sending a card whose picture resolves nowhere.
+ * `"timed-out"` when the read is still unanswered at its deadline: the crop
+ * may yet arrive, so the caller keeps the capture for another send.
  */
 export async function resolveAnnotationImageAtoms(
   records: ReadonlyArray<BrowserAnnotationRecord>,
-): Promise<ReadonlyArray<AnnotationImageAtom> | null> {
+): Promise<ReadonlyArray<AnnotationImageAtom> | null | "timed-out"> {
   if (records.length === 0) return [];
-  const deadline = Promise.withResolvers<null>();
+  const deadline = Promise.withResolvers<"timed-out">();
   const timer = setTimeout(
-    () => deadline.resolve(null),
+    () => deadline.resolve("timed-out"),
     CAPTURE_IMAGE_READ_TIMEOUT_MS,
   );
   try {
