@@ -203,7 +203,9 @@ device. Android sets no `android:screenOrientation`.
   from it from Android 12, read at the next launch by the main process only,
   and below Android 11 ANRs from a watchdog in every process), and on
   Android the app runs as sessions, counted by the main process with the
-  SDK's distinct id cleared, so no session carries its installation id. No
+  SDK's distinct id cleared, so no session carries its installation id; a
+  page restart, which ends the app, leaves the SDK's crash marker so the next
+  start closes its run as crashed (`markRunCrashed`). No
   sessions on iOS (every sentry-cocoa session carries its installation id,
   stable per install), and no tracing, replay, screenshots, network
   breadcrumbs or client reports. Android's main process tells an exit of

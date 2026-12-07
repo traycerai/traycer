@@ -2,6 +2,7 @@ package com.traycer.app;
 
 import androidx.lifecycle.Lifecycle;
 import io.sentry.Breadcrumb;
+import io.sentry.DateUtils;
 import io.sentry.EventProcessor;
 import io.sentry.Hint;
 import io.sentry.Sentry;
@@ -16,13 +17,17 @@ import io.sentry.protocol.Message;
 import io.sentry.protocol.SentryException;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 /**
@@ -141,10 +146,12 @@ final class WebContentProcessGone {
         Map<String, String> scopeTags = new HashMap<>();
         Contexts scopeContexts = new Contexts();
         List<Breadcrumb> scopeBreadcrumbs = new ArrayList<>();
+        AtomicBoolean runOpen = new AtomicBoolean(false);
         Sentry.configureScope(scope -> {
             scopeTags.putAll(scope.getTags());
             scopeContexts.putAll(scope.getContexts());
             scopeBreadcrumbs.addAll(scope.getBreadcrumbs());
+            runOpen.set(scope.getSession() != null);
         });
         String screen = WEBVIEW_HOST_PAGE.equals(webView) ? SCREEN_HOST_PAGE : scopeTags.get(CrashReportProjection.TAG_SCREEN);
         if (screen == null || !SCREEN_KIND.matcher(screen).matches()) screen = SCREEN_UNKNOWN;
@@ -181,6 +188,26 @@ final class WebContentProcessGone {
             return;
         }
         pruneOldest(directory, options.getMaxCacheItems(), published);
+        if (WEBVIEW_MAIN.equals(webView) && runOpen.get()) markRunCrashed(options, directory, event.getTimestamp());
+    }
+
+    /**
+     * The main web view's end ends the whole app (WebView aborts it), and the
+     * abort's own report is dropped, so nothing else marks the app run: it
+     * would close as `exited`. The SDK's crash marker, the file its native crash
+     * handler leaves (this app has none), makes the next start close the run
+     * as crashed, at this time, and delete the marker. Only while a run is
+     * open: the next start deletes the marker only when it closes one, so a
+     * marker left with none would crash a later run.
+     */
+    private static void markRunCrashed(SentryOptions options, File cacheDirectory, Date endedAt) {
+        File marker = new File(cacheDirectory, EnvelopeCache.NATIVE_CRASH_MARKER_FILE);
+        marker.getParentFile().mkdirs();
+        try (OutputStream out = new FileOutputStream(marker)) {
+            out.write(DateUtils.getTimestamp(endedAt).getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            options.getLogger().log(SentryLevel.ERROR, "Could not mark the app run as crashed", e);
+        }
     }
 
     /**
