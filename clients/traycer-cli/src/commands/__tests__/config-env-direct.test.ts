@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   resolveEndpoint: vi.fn(),
   actualResolveEndpoint: vi.fn(),
   callHostRpcAtResolvedEndpoint: vi.fn(),
+  readSignInEnvironmentLabel: vi.fn(),
 }));
 
 vi.mock("node:os", async (importActual) => {
@@ -53,6 +54,15 @@ vi.mock("../../internal/host-rpc", async (importActual) => {
     ...actual,
     resolveEndpoint: h.resolveEndpoint,
     callHostRpcAtResolvedEndpoint: h.callHostRpcAtResolvedEndpoint,
+  };
+});
+
+vi.mock("../../internal/sign-in-environments", async (importActual) => {
+  const actual =
+    await importActual<typeof import("../../internal/sign-in-environments")>();
+  return {
+    ...actual,
+    readSignInEnvironmentLabel: h.readSignInEnvironmentLabel,
   };
 });
 
@@ -139,6 +149,7 @@ beforeEach(async () => {
   h.resolveHostAuth.mockReset().mockResolvedValue(null);
   hostNotRunning();
   h.callHostRpcAtResolvedEndpoint.mockReset();
+  h.readSignInEnvironmentLabel.mockReset();
   calls = [];
   variableRows = [];
   shellRows = [];
@@ -458,29 +469,45 @@ describe("config env direct environment storage", () => {
     expect(await configFileContents()).toBe(before);
   });
 
-  it("refuses to mask a variable supplied by the environment", async () => {
-    await signInAndEnroll();
-    variableRows = [
-      {
-        key: "SHARED",
-        os: "any",
-        value: { value: "environment" },
-        revision: 1,
-      },
-    ];
-    const before = await configFileContents();
+  it.each([
+    [
+      "names the environment's Settings page when the sign-in labels it",
+      () => h.readSignInEnvironmentLabel.mockResolvedValue("Personal"),
+      "Change this in Settings ▸ Personal, or use config env delete --key SHARED.",
+    ],
+    [
+      "names Settings alone when the label cannot be read",
+      () => h.readSignInEnvironmentLabel.mockRejectedValue(new Error("down")),
+      "Change this in Settings, or use config env delete --key SHARED.",
+    ],
+  ])(
+    "a refused unset of an environment variable %s",
+    async (_name, label, message) => {
+      await signInAndEnroll();
+      variableRows = [
+        {
+          key: "SHARED",
+          os: "any",
+          value: { value: "environment" },
+          revision: 1,
+        },
+      ];
+      label();
+      const before = await configFileContents();
 
-    const error = await buildConfigEnvUnsetCommand({ key: "SHARED" })(
-      makeCtx(),
-    ).catch((value: unknown) => value);
+      const error = await buildConfigEnvUnsetCommand({ key: "SHARED" })(
+        makeCtx(),
+      ).catch((value: unknown) => value);
 
-    expect(error).toMatchObject({
-      message: expect.stringContaining("config env delete"),
-      exitCode: 1,
-    });
-    expect(await configFileContents()).toBe(before);
-    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
-  });
+      expect(error).toMatchObject({ message, exitCode: 1 });
+      expect(h.readSignInEnvironmentLabel).toHaveBeenCalledWith(
+        expect.anything(),
+        "env-test-1",
+      );
+      expect(await configFileContents()).toBe(before);
+      expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+    },
+  );
 
   it("sets with a null or existing any-row revision without changing the shared file", async () => {
     await signInAndEnroll();
@@ -1453,6 +1480,36 @@ describe("config env direct environment storage", () => {
     expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
     expect(await configFileContents()).toBeNull();
   });
+
+  it.each([
+    "Change this in Settings ▸ Personal.",
+    "Change this in Settings ▸ acme.",
+    "Change this in Settings ▸ your team.",
+    "Change this in Settings.",
+  ])(
+    "reports an unreachable placement when Desktop's host refuses the save with %j",
+    async (message) => {
+      await signInAndEnroll();
+      h.runByDesktop.mockReturnValue(true);
+      failFetch();
+      runHost("host-test-1", {
+        "config.env.set": new HostRpcError({
+          code: "RPC_ERROR",
+          message,
+          requestId: "request-1",
+          method: "config.env.set",
+          fatalDetails: null,
+        }),
+      });
+      const error = await buildConfigEnvSetCommand({
+        key: "OFFLINE_KEY",
+        value: "value",
+      })(makeCtx()).catch((value: unknown) => value);
+      expect(error).toMatchObject({ code: CLI_ERROR_CODES.CLOUD_UNREACHABLE });
+      expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
+      expect(await configFileContents()).toBeNull();
+    },
+  );
 
   it("saves to the shared file without asking the host when Desktop has Local placement", async () => {
     await signInAndEnroll();

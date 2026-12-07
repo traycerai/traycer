@@ -68,6 +68,8 @@ import {
 } from "./host-door-words";
 import { currentCliAuthMode } from "./managed-host-auth";
 import type { HostAuth } from "./host-auth";
+import { printable } from "./profile-target";
+import { readSignInEnvironmentLabel } from "./sign-in-environments";
 
 // The host already prints these when it refuses an environment write.
 const ENVIRONMENT_REFUSED_MESSAGE =
@@ -76,8 +78,17 @@ const ENVIRONMENT_STALE_MESSAGE =
   "This setting was changed somewhere else just now.";
 const ENVIRONMENT_HELD_MESSAGE =
   "This change waits for your approval in the dashboard.";
-/** A host in an environment, of a save sent to it: the change is made at authn, not on a computer. */
-const HOST_REFUSES_ENVIRONMENT_SAVE = "Change this in the dashboard.";
+/**
+ * A host in an environment, of a save sent to it: the change is made at
+ * authn, not on a computer. The host names the app's page ("Change this in
+ * Settings ▸ Personal."); a host from before named the dashboard.
+ */
+function hostRefusesEnvironmentSave(message: string): boolean {
+  return (
+    message === "Change this in the dashboard." ||
+    /^Change this in Settings( ▸ .+)?\.$/u.test(message)
+  );
+}
 
 const HOSTS_PATH =
   "api/v3/hosts?include=binding,owner,remoteAccess,sandboxState";
@@ -123,6 +134,29 @@ export interface EnvironmentTarget {
   readonly environmentId: string;
   readonly hostId: string;
   readonly session: CliEnvironmentCloud;
+  readonly userId: string;
+}
+
+/**
+ * Where in the app a setting of `target`'s environment is changed, as its
+ * host says it: "Settings ▸ " and the environment's name as the app's picker
+ * shows it, or "Settings" when that name cannot be read.
+ */
+export async function settingsPageOf(
+  target: EnvironmentTarget,
+): Promise<string> {
+  let label: string | null;
+  try {
+    label = await readSignInEnvironmentLabel(
+      pinnedHostAuth(target),
+      target.environmentId,
+    );
+  } catch {
+    label = null;
+  }
+  return label === null || label.trim().length === 0
+    ? "Settings"
+    : `Settings ▸ ${printable(label)}`;
 }
 
 /** `local`: today's way (a running host, else the shared file). */
@@ -463,7 +497,13 @@ async function environmentPlacement(
   const environmentId = await computerEnvironmentId(signIn.session, hostId);
   return environmentId === null
     ? LOCAL
-    : { kind: "environment", environmentId, hostId, session: signIn.session };
+    : {
+        kind: "environment",
+        environmentId,
+        hostId,
+        session: signIn.session,
+        userId: signIn.userId,
+      };
 }
 
 /**
@@ -573,10 +613,7 @@ async function placedByHost<T>(
   try {
     return await ask();
   } catch (error) {
-    if (
-      error instanceof CliError &&
-      error.message === HOST_REFUSES_ENVIRONMENT_SAVE
-    )
+    if (error instanceof CliError && hostRefusesEnvironmentSave(error.message))
       throw unreachable;
     throw error;
   }
