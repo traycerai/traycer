@@ -129,7 +129,9 @@ device. Android sets no `android:screenOrientation`.
   organisation or session it acts on, and no list of route words can tell a
   word from a value in a parameter's place. The router keeps an in-memory
   history, so the trail has no navigation entries. The phone's only way out
-  is its transport (`src/report-egress.ts`): every envelope is rebuilt there
+  is its transport (`src/report-egress.ts`), wherever this entry runs with a
+  DSN - the installed app, and the dev browser tab when a developer exports
+  one: every envelope is rebuilt there
   from named fields alone, and nothing is copied from a report when a trusted
   source exists - release and environment from the baked config, tags and
   contexts from what the shell approved, names (breadcrumb categories,

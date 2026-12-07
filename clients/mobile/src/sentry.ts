@@ -37,6 +37,10 @@ export interface SentryBakedConfig {
  * The caller passes the result straight to `@sentry/browser`'s `init`, and
  * `network` is the transport that sends to Sentry; the options wrap it in the
  * closed projection (`report-egress.ts`), which is the phone's only way out.
+ * That projection and its hooks apply wherever this entry runs with a DSN:
+ * the installed app, and the dev browser tab when a developer exports one -
+ * the stricter choice. Only the worker reports below are the installed app's
+ * alone.
  *
  * `@sentry/browser`, on purpose, and NOT `@sentry/capacitor`. gui-app reports
  * its error-boundary catches through `@sentry/browser` too

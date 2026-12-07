@@ -75,12 +75,16 @@ function openPorts(): { page: MessagePort; worker: MessagePort } {
   return { page: channel.port1, worker: channel.port2 };
 }
 
-function pageChannel(port: MessagePort): WorkerMessageChannel {
+function pageChannel(
+  port: MessagePort,
+  posted: unknown[],
+): WorkerMessageChannel {
   return {
     addEventListener(type, listener) {
       port.addEventListener(type, listener);
     },
     postMessage(message) {
+      posted.push(message);
       port.postMessage(message);
     },
   };
@@ -94,10 +98,12 @@ function pageChannel(port: MessagePort): WorkerMessageChannel {
 function workerScope(
   port: MessagePort,
   debugIds: Record<string, string> | undefined,
+  posted: unknown[],
 ): { scope: SentryWorkerScope; reject(reason: unknown): void } {
   const local = new EventTarget();
   const scope: SentryWorkerScope = {
     postMessage(message) {
+      posted.push(message);
       port.postMessage(message);
     },
     addEventListener(type, listener) {
@@ -139,26 +145,52 @@ function rejectionEvent(reason: unknown): Event {
   return rejection;
 }
 
-function record(port: MessagePort): unknown[] {
-  const messages: unknown[] = [];
-  port.addEventListener("message", (event: MessageEvent) => {
-    messages.push(event.data);
+/**
+ * The next message delivered to `port`.
+ *
+ * For the worker's debug-id reply, register this before enrolment. The SDK
+ * stops that message, so a listener added afterwards never sees it. The SDK
+ * listener still runs in the same delivery, before this promise resumes, and
+ * the debug-id map is merged by then.
+ */
+function nextMessage(port: MessagePort): Promise<unknown> {
+  return new Promise((resolve) => {
+    const onMessage = (event: MessageEvent): void => {
+      port.removeEventListener("message", onMessage);
+      resolve(event.data);
+    };
+    port.addEventListener("message", onMessage);
   });
-  return messages;
 }
 
-async function turn(): Promise<void> {
-  await new Promise<void>((resolve) => {
-    setTimeout(resolve, 0);
+/**
+ * Resolves once `count` rejection messages have crossed to `port`.
+ * The page stops a rejection, so this listener is added before enrolment
+ * and does not stop the message: it runs first, and the page still handles it.
+ */
+function rejectionsDelivered(port: MessagePort, count: number): Promise<void> {
+  return new Promise((resolve) => {
+    let seen = 0;
+    const onMessage = (event: MessageEvent): void => {
+      if (fieldOf(event.data, "__traycerWorkerRejection") === undefined) return;
+      seen += 1;
+      if (seen < count) return;
+      port.removeEventListener("message", onMessage);
+      resolve();
+    };
+    port.addEventListener("message", onMessage);
   });
 }
 
-async function until(ready: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    if (ready()) return;
-    await turn();
-  }
-  throw new Error("timed out waiting for the worker report");
+/**
+ * The page queues capture from the listener after the one that resolved
+ * `delivery`. One more microtask lets that capture send, then `flush` is
+ * the client's idle edge.
+ */
+async function whenCaptured(delivery: Promise<void>): Promise<void> {
+  await delivery;
+  await Promise.resolve();
+  await flushed();
 }
 
 async function flushed(): Promise<void> {
@@ -194,11 +226,10 @@ describe("worker error reports without a WebWorker integration", () => {
   it("posts no opt-in and a bridge fatal sends no envelope", async () => {
     await resetSentry();
     const sent = bareClient();
-    const { page, worker } = openPorts();
-    const seen = record(worker);
-    enrollWorkerForErrorReports(pageChannel(page));
-    await turn();
-    expect(seen).toEqual([]);
+    const { page } = openPorts();
+    const posted: unknown[] = [];
+    enrollWorkerForErrorReports(pageChannel(page, posted));
+    expect(posted).toEqual([]);
 
     const fatal = createFixture();
     const handle = spawnEpicRuntimeWorker(
@@ -241,26 +272,25 @@ describe("worker error reports with webWorkerIntegration", () => {
     const sent = startWebWorkerClient(undefined);
     const file = appFile();
     const { page, worker } = openPorts();
-    const fromWorker = record(page);
-    const side = workerScope(worker, debugIdMap(file));
+    const postedByWorker: unknown[] = [];
+    const side = workerScope(worker, debugIdMap(file), postedByWorker);
     listenForErrorReportOptIn(side.scope);
 
     side.reject("too soon");
-    await turn();
-    expect(fromWorker).toEqual([]);
+    expect(postedByWorker).toEqual([]);
 
-    const toWorker = record(worker);
-    enrollWorkerForErrorReports(pageChannel(page));
-    await until(() => toWorker.length > 0 && fromWorker.length > 0);
+    const postedByPage: unknown[] = [];
+    const optIn = nextMessage(worker);
+    const reply = nextMessage(page);
+    enrollWorkerForErrorReports(pageChannel(page, postedByPage));
 
-    expect(toWorker).toEqual([{ __traycerWorkerErrorReports: true }]);
-    expect(fromWorker).toEqual([
-      {
-        _sentryMessage: true,
-        _sentryDebugIds: side.scope._sentryDebugIds,
-        _sentryModuleMetadata: undefined,
-      },
-    ]);
+    expect(postedByPage).toEqual([{ __traycerWorkerErrorReports: true }]);
+    expect(await optIn).toEqual({ __traycerWorkerErrorReports: true });
+    expect(await reply).toEqual({
+      _sentryMessage: true,
+      _sentryDebugIds: side.scope._sentryDebugIds,
+      _sentryModuleMetadata: undefined,
+    });
     expect(eventsFrom(sent)).toEqual([]);
   });
 
@@ -268,9 +298,11 @@ describe("worker error reports with webWorkerIntegration", () => {
     await resetSentry();
     const sent = startWebWorkerClient(undefined);
     const { page, worker } = openPorts();
-    enrollWorkerForErrorReports(pageChannel(page));
-    // The page stops the rejection message, so a second listener never sees
-    // it. Holding the queued task is what shows the gap: the message has been
+    const received = rejectionsDelivered(page, 1);
+    enrollWorkerForErrorReports(pageChannel(page, []));
+    // The page stops the rejection message, so a listener added after
+    // enrolment never sees it. The delivery promise was registered first.
+    // Holding the queued task is what shows the gap: the message has been
     // handled, and nothing is captured until that task runs.
     const queued: Array<() => void> = [];
     const original = globalThis.queueMicrotask.bind(globalThis);
@@ -284,7 +316,8 @@ describe("worker error reports with webWorkerIntegration", () => {
           stack: null,
         },
       });
-      await turn();
+      await received;
+      await flushed();
       expect(eventsFrom(sent)).toEqual([]);
       expect(queued).toHaveLength(1);
       const report = queued[0];
@@ -362,10 +395,12 @@ describe("worker error reports with webWorkerIntegration", () => {
     const sent = startWebWorkerClient(undefined);
     const file = appFile();
     const { page, worker } = openPorts();
-    const side = workerScope(worker, debugIdMap(file));
+    const side = workerScope(worker, debugIdMap(file), []);
     listenForErrorReportOptIn(side.scope);
-    enrollWorkerForErrorReports(pageChannel(page));
-    await until(() => Reflect.get(globalThis, "_sentryDebugIds") !== undefined);
+    const reply = nextMessage(page);
+    const delivered = rejectionsDelivered(page, 8);
+    enrollWorkerForErrorReports(pageChannel(page, []));
+    await reply;
 
     const error = new Error("disk failed");
     error.stack = stackFor(file, 8);
@@ -397,13 +432,11 @@ describe("worker error reports with webWorkerIntegration", () => {
       proxy,
       hostile,
     ];
+    expect(reasons).toHaveLength(8);
     for (const reason of reasons) {
       side.reject(reason);
-      await until(
-        () => eventsFrom(sent).length === reasons.indexOf(reason) + 1,
-      );
     }
-    await flushed();
+    await whenCaptured(delivered);
 
     const values = eventsFrom(sent).map((event) =>
       fieldOf(exceptionOf(event), "value"),
@@ -439,10 +472,12 @@ describe("worker error reports with webWorkerIntegration", () => {
     const sent = startWebWorkerClient(undefined);
     const file = appFile();
     const { page, worker } = openPorts();
-    const side = workerScope(worker, debugIdMap(file));
+    const side = workerScope(worker, debugIdMap(file), []);
     listenForErrorReportOptIn(side.scope);
-    enrollWorkerForErrorReports(pageChannel(page));
-    await until(() => Reflect.get(globalThis, "_sentryDebugIds") !== undefined);
+    const reply = nextMessage(page);
+    const delivered = rejectionsDelivered(page, 1);
+    enrollWorkerForErrorReports(pageChannel(page, []));
+    await reply;
 
     let reads = 0;
     const error = new Error("unused");
@@ -458,7 +493,7 @@ describe("worker error reports with webWorkerIntegration", () => {
     expect(() => {
       side.reject(error);
     }).not.toThrow();
-    await until(() => eventsFrom(sent).length === 1);
+    await whenCaptured(delivered);
     expect(reads).toBeGreaterThan(0);
     expect(fieldOf(exceptionOf(eventsFrom(sent)[0]), "value")).toBe(
       "posted once",
@@ -707,17 +742,18 @@ describe("worker error reports with webWorkerIntegration", () => {
     const sent = startWebWorkerClient(undefined);
     const file = appFile();
     const { page, worker } = openPorts();
-    const side = workerScope(worker, debugIdMap(file));
+    const side = workerScope(worker, debugIdMap(file), []);
     listenForErrorReportOptIn(side.scope);
-    enrollWorkerForErrorReports(pageChannel(page));
-    await until(() => Reflect.get(globalThis, "_sentryDebugIds") !== undefined);
+    const reply = nextMessage(page);
+    const delivered = rejectionsDelivered(page, 1);
+    enrollWorkerForErrorReports(pageChannel(page, []));
+    await reply;
 
     reportRuntimeWorkerFatal("the runtime threw", stackFor(file, 12));
     const error = new Error("rejected");
     error.stack = stackFor(file, 9);
     side.reject(error);
-    await until(() => eventsFrom(sent).length === 2);
-    await flushed();
+    await whenCaptured(delivered);
 
     const events = eventsFrom(sent);
     expect(events).toHaveLength(2);

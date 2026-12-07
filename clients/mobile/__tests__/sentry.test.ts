@@ -406,11 +406,10 @@ describe("phone details on a captured crash", () => {
   });
 
   it("keeps the app context when the device call fails, and a blank commit tags nothing", async () => {
+    const phone = await openFresh("staging", false);
     const device = Promise.reject(new Error("device unavailable"));
     const app = Promise.resolve(appInfo());
     useNativeReads(device, app);
-
-    const phone = await openFresh("staging", false);
     phone.attach("");
     await Promise.allSettled([device, app]);
     const event = await phone.captured();
@@ -425,11 +424,10 @@ describe("phone details on a captured crash", () => {
   });
 
   it("keeps the device contexts when the app call fails", async () => {
+    const phone = await openFresh("staging", false);
     const device = Promise.resolve(deviceInfo());
     const app = Promise.reject(new Error("app unavailable"));
     useNativeReads(device, app);
-
-    const phone = await openFresh("staging", false);
     phone.attach(COMMIT);
     await Promise.allSettled([device, app]);
     const event = await phone.captured();
@@ -502,11 +500,10 @@ describe("phone details on a captured crash", () => {
   });
 
   it("keeps the commit tag when both native calls fail", async () => {
+    const phone = await openFresh("staging", false);
     const device = Promise.reject(new Error("device unavailable"));
     const app = Promise.reject(new Error("app unavailable"));
     useNativeReads(device, app);
-
-    const phone = await openFresh("staging", false);
     phone.attach(COMMIT);
     await Promise.allSettled([device, app]);
     const event = await phone.captured();
