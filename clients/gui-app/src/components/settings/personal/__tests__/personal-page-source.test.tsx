@@ -8,7 +8,11 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   const useHostScope = () => hostScopeFixture(scopeOverrides.current);
-  return { useHostScope, usePersonalHostScope: useHostScope };
+  return {
+    useHostScope,
+    usePersonalHostScope: useHostScope,
+    useHostScopeFor: useHostScope,
+  };
 });
 const windowHost = vi.hoisted(
   (): {
@@ -49,7 +53,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { type ReactNode } from "react";
+import { act, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
@@ -69,6 +73,11 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
+import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
+import {
+  profile,
+  provider,
+} from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { EnvironmentSkillsPage } from "@/components/settings/environment/environment-skills";
 import type { SettingsSectionId } from "@/lib/settings-sections";
@@ -146,6 +155,35 @@ const environments = {
   ],
 };
 
+/** One agent with a profile that is signed out on this computer. */
+const PROVIDERS_LIST = {
+  providers: [
+    {
+      ...provider("claude-code", [
+        {
+          ...profile("work", "managed"),
+          label: "Work",
+          auth: {
+            status: "unauthenticated" as const,
+            badgeText: null,
+            label: null,
+            detail: null,
+          },
+        },
+      ]),
+      loginCapability: {
+        oauthArgs: ["auth", "login"],
+        token: null,
+        codePaste: null,
+        terminalLogin: null,
+        remoteSafe: null,
+        selfOpensBrowser: null,
+      },
+    },
+  ],
+  native: null,
+};
+
 const HOST_READS = ["config.shell.get", "environment.localOverrides"];
 
 interface Mounted {
@@ -191,6 +229,7 @@ function mountSection(options: {
       deletedBundled: [],
     }),
     "environment.host.list": () => ({ hosts: [] }),
+    "providers.list": () => PROVIDERS_LIST,
     "environment.members": () => ({
       members: [],
       nextCursor: null,
@@ -349,7 +388,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
     expect(mounted.sent("environment.configuration.items")).toHaveLength(0);
   });
 
-  it("reads Personal from the cloud when the window's host runs Personal", async () => {
+  it("keeps the host's pages for Personal when the window's host runs Personal", async () => {
     const mounted = mountPage({
       pick: { kind: "personal" },
       methods: WINDOW_METHODS,
@@ -358,18 +397,48 @@ describe("PersonalPageFrame's source, one per pick", () => {
     });
 
     await waitFor(() => {
-      expect(mounted.sent("environment.configuration.items")).toEqual([
-        { environmentId: "env-personal" },
-      ]);
+      expect(mounted.sent("config.shell.get").length).toBeGreaterThan(0);
     });
-    expectNoHostReads(mounted);
+    expect(mounted.sent("environment.configuration.items")).toHaveLength(0);
   });
 
-  it("reads Personal from the cloud before the host has handshaked", async () => {
+  it("shows Providers as the window's computer's own page, with Add a profile and Sign in, when it runs Personal", async () => {
+    mountSection({
+      section: "providers",
+      page: <ProvidersSettingsPanel />,
+      pick: { kind: "personal" },
+      methods: [...WINDOW_METHODS, "providers.list"],
+      status: () =>
+        environmentStatusFixture({ principal: { kind: "personal" } }),
+    });
+
+    expect(
+      await screen.findByRole("button", { name: "Add a profile" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
+  });
+
+  it("shows a spinner and sends neither source's reads until the host's status answers, then mounts the right one", async () => {
+    let answer: (status: EnvironmentStatusResponseV13) => void = () =>
+      undefined;
     const mounted = mountPage({
       pick: { kind: "personal" },
-      methods: null,
-      status: () => environmentStatusFixture({}),
+      methods: WINDOW_METHODS,
+      status: () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    });
+
+    await waitFor(() => {
+      expect(mounted.sent("environment.status").length).toBeGreaterThan(0);
+    });
+    expect(screen.getByTestId("personal-source-loading")).toBeTruthy();
+    expectNoHostReads(mounted);
+    expect(mounted.sent("environment.configuration.items")).toHaveLength(0);
+
+    act(() => {
+      answer(environmentStatusFixture({ principal: null }));
     });
 
     await waitFor(() => {
@@ -377,7 +446,20 @@ describe("PersonalPageFrame's source, one per pick", () => {
         { environmentId: "env-personal" },
       ]);
     });
+    expect(screen.queryByTestId("personal-source-loading")).toBeNull();
     expectNoHostReads(mounted);
+  });
+
+  it("shows the spinner and reads nothing before the window's host has handshaked", () => {
+    const mounted = mountPage({
+      pick: { kind: "personal" },
+      methods: null,
+      status: () => environmentStatusFixture({}),
+    });
+
+    expect(screen.getByTestId("personal-source-loading")).toBeTruthy();
+    expectNoHostReads(mounted);
+    expect(mounted.sent("environment.configuration.items")).toHaveLength(0);
   });
 
   it.each(["unreachable", "vanished"] as const)(
@@ -395,6 +477,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
           { environmentId: "env-personal" },
         ]);
       });
+      expect(screen.queryByTestId("personal-source-loading")).toBeNull();
       expectNoHostReads(mounted);
     },
   );
@@ -417,6 +500,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
       await waitFor(() => {
         expect(mounted.sent("environment.list").length).toBeGreaterThan(0);
       });
+      expect(screen.queryByTestId("personal-source-loading")).toBeNull();
       expectNoHostReads(mounted);
       // MCP servers lists the configuration; Skills looks for its viewing host.
       const read =
