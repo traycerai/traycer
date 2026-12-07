@@ -364,16 +364,22 @@ type AssistantRecord = Extract<OpenMessage, { readonly role: "assistant" }>;
  * Every key of an assistant record, and whether an assistant slice's digest
  * folds it beside the slice's blocks.
  *
- * `fold` is a field the renderer draws that a writer rewrites with no block
- * changing: a bot question settling (`question`), a surface resolving
- * (`surface`), a turn's credential or profile stamped after the record began.
- * Without it the rewritten row builds a byte-identical entry, no `updated` is
- * sent, and a client keeps the old state wherever it holds the row.
+ * `fold` is a field the renderer draws that a writer rewrites on a settled
+ * row with no block changing: a bot question settling (`question`), a surface
+ * resolving (`surface`). Without it the rewritten row builds a byte-identical
+ * entry, no `updated` is sent, and a client keeps the old state wherever it
+ * holds the row. Every `fold` key is a bot row's, absent on every other
+ * assistant row.
  *
  * `exclude` is a key absorbed elsewhere (`blocks`, `imageResolutions`), its own
- * skeleton field (`usage`), the row's identity (`turnId`), rewritten only
- * together with a block (`timestamp`, `blocksVersion`), or fixed for the
- * record's life.
+ * skeleton field (`usage`), the row's identity (`turnId`), fixed for the
+ * record's life, or written by the turn's own execution while the turn is
+ * active (`timestamp` and `blocksVersion` with its blocks or at its finish,
+ * `envCredentialVar`, `turnProfile`). A client keeps its own copy of the
+ * active turn's records over any serve that is not ahead of it in blocks, so
+ * an entry that moved for those would not reach it either; what does is a
+ * serve of the turn's rows after the turn stops being active, which a host
+ * that sends only changed rows owes for exactly this reason.
  *
  * The `satisfies` is the drift guard: a key added to the record fails to
  * type-check until it is classified here, and {@link FoldedAssistantKey} then
@@ -392,8 +398,8 @@ const ASSISTANT_RECORD_KEYS = {
   startedAt: "exclude",
   reasoningEffort: "exclude",
   serviceTier: "exclude",
-  envCredentialVar: "fold",
-  turnProfile: "fold",
+  envCredentialVar: "exclude",
+  turnProfile: "exclude",
   announcement: "fold",
   options: "fold",
   repliesTo: "fold",
@@ -415,17 +421,19 @@ type FoldedAssistantKey = {
  * it carries none.
  *
  * Only keys that are present and non-null contribute, so a record with none
- * of them adds nothing and its rows keep the digest they had before these
- * fields were folded: the cloud index and every client's held skeleton stay
- * valid for them. A key added later as `.nullable().default(null)` moves no
- * existing digest either. The fixed literal order makes the digest independent
- * of the order a writer built the record's keys in.
+ * of them, every assistant row but a bot row that carries one, adds nothing
+ * and its rows keep the digest they had before these fields were folded. A bot
+ * row that carries one has a new digest: a stored entry (the host's `chat.db`,
+ * the server's chat index) differs from a recomputation until a commit
+ * describes the row again, which announces it `updated` once, and a host and a
+ * server built on different sides of this change disagree on it. A key added
+ * later as `.nullable().default(null)` moves no existing digest. The fixed
+ * literal order makes the digest independent of the order a writer built the
+ * record's keys in.
  */
 function assistantFieldsFingerprint(message: OpenMessage): string | null {
   if (message.role !== "assistant") return null;
   const fields: { readonly [K in FoldedAssistantKey]: unknown } = {
-    envCredentialVar: message.envCredentialVar ?? null,
-    turnProfile: message.turnProfile ?? null,
     announcement: message.announcement ?? null,
     options: message.options ?? null,
     repliesTo: message.repliesTo ?? null,

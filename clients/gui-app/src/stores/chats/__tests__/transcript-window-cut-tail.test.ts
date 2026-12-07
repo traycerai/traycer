@@ -124,11 +124,9 @@ function tailOf(from: number): TailFrame {
 
 function snapshotFrame(
   window: TranscriptWindow,
-  from: number,
   rowCount: number,
   tail: TailFrame,
 ): TranscriptWindow {
-  expect(tail.fromOrdinal).toBe(from);
   return applyWindowedSnapshot(
     window,
     { epoch: EPOCH, rowCount, indexRevision: HELD_REVISION, tail },
@@ -156,14 +154,12 @@ function indexChanged(window: TranscriptWindow): TranscriptWindow {
 }
 
 function seated(window: TranscriptWindow): {
-  readonly spans: readonly (readonly [number, readonly string[]])[];
   readonly texts: readonly string[];
   readonly rowCount: number;
   readonly revision: number;
   readonly invalidated: boolean;
 } {
   return {
-    spans: window.spans.map((span) => [span.fromOrdinal, span.rowIds]),
     texts: hydratedRecords(window).messages.map((message) =>
       message.role === "user" && message.message.kind === "user"
         ? JSON.stringify(message.message.content)
@@ -178,17 +174,17 @@ function seated(window: TranscriptWindow): {
 describe("a cut snapshot tail seats the same window as the full tail", () => {
   /** The host sends the snapshot first, then the `indexChanged` that reconciles the index. */
   const run = (from: number): TranscriptWindow =>
-    indexChanged(
-      snapshotFrame(heldWindow(), from, HELD_ROWS + 1, tailOf(from)),
-    );
+    indexChanged(snapshotFrame(heldWindow(), HELD_ROWS + 1, tailOf(from)));
 
   it("an appended row and a changed row end in the same hydrated rows and records", () => {
     const cut = run(CUT_FROM);
     const full = run(0);
 
-    // The client's own `updated` handling drops the spans of a row it was not
-    // told the new digest of; it does so identically for both tails, and the
-    // records stay held for every row.
+    // The client's own `updated` handling drops the fresh spans of a row it was
+    // not told the new digest of; it does so for both tails, and the records
+    // stay held for every row.
+    expect(cut.spans).toEqual([]);
+    expect(full.spans).toEqual([]);
     expect(seated(cut)).toEqual(seated(full));
     expect(cut.invalidated).toBe(false);
     expect(cut.rowCount).toBe(HELD_ROWS + 1);
@@ -216,5 +212,122 @@ describe("a cut snapshot tail seats the same window as the full tail", () => {
 
     expect(result.invalidated).toBe(false);
     expect(seated(result)).toEqual(seated(held));
+  });
+});
+
+describe("the turn a client holds active keeps its own copy of the turn's records", () => {
+  const TURN = "turn-live";
+  const ROWS = 2;
+
+  function assistantTurn(usage: { totalTokens: number } | null): Message {
+    return {
+      role: "assistant",
+      messageId: "a-live",
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "agent-1",
+        displayName: null,
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      blocks: [
+        {
+          blockId: "b-live",
+          status: "completed",
+          timestamp: 5,
+          type: "text",
+          text: "reply",
+          providerNotice: null,
+        },
+      ],
+      startedAt: 5,
+      timestamp: 5,
+      turnId: TURN,
+      usage:
+        usage === null
+          ? null
+          : { inputTokens: 1, outputTokens: 1, totalTokens: usage.totalTokens },
+      reasoningEffort: null,
+      serviceTier: null,
+      envCredentialVar: null,
+      imageResolutions: [],
+      blocksVersion: 7,
+    };
+  }
+
+  function seatTail(
+    window: TranscriptWindow,
+    record: Message,
+    activeTurnId: string | null,
+  ): TranscriptWindow {
+    return applyWindowedSnapshot(
+      window,
+      {
+        epoch: EPOCH,
+        rowCount: ROWS,
+        indexRevision: HELD_REVISION,
+        tail: {
+          fromOrdinal: 1,
+          rowIds: [`assistant:${TURN}`],
+          messages: [record],
+          events: [],
+        },
+      },
+      activeTurnId,
+      null,
+    );
+  }
+
+  function usageHeld(window: TranscriptWindow): number | null {
+    const record = hydratedRecords(window).messages.find(
+      (message) => message.messageId === "a-live",
+    );
+    return record?.role === "assistant"
+      ? (record.usage?.totalTokens ?? null)
+      : null;
+  }
+
+  function windowHoldingTurnWithoutUsage(): TranscriptWindow {
+    const rebased = applyWindowedSnapshot(
+      emptyTranscriptWindow(),
+      {
+        epoch: EPOCH,
+        rowCount: ROWS,
+        indexRevision: null,
+        tail: {
+          fromOrdinal: 0,
+          rowIds: ["m-0", `assistant:${TURN}`],
+          messages: [userMessage(0, "ask"), assistantTurn(null)],
+          events: [],
+        },
+      },
+      TURN,
+      null,
+    );
+    return {
+      ...rebased,
+      indexRevision: HELD_REVISION,
+      indexRevisionRebuilding: false,
+    };
+  }
+
+  it("a serve with a newer usage and the same blocks is not seated while the turn is active, and is once it has ended", () => {
+    const held = windowHoldingTurnWithoutUsage();
+    expect(usageHeld(held)).toBeNull();
+
+    const whileActive = seatTail(
+      held,
+      assistantTurn({ totalTokens: 99 }),
+      TURN,
+    );
+    expect(usageHeld(whileActive)).toBeNull();
+
+    const afterEnd = seatTail(
+      whileActive,
+      assistantTurn({ totalTokens: 99 }),
+      null,
+    );
+    expect(usageHeld(afterEnd)).toBe(99);
   });
 });

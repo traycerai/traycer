@@ -1640,41 +1640,37 @@ describe("assistant record fields in the body fingerprint", () => {
   const single = (patch: Record<string, unknown>): string[] =>
     digestsOf(turnRecord(patch, null), null);
 
-  it("moves the digest when a folded field is rewritten and no block changes", () => {
+  const announcement = (link: string) => ({ kind: "policy", link });
+
+  it("moves the digest when a bot row's folded field is rewritten and no block changes", () => {
     const bare = single({});
     const withQuestion = single({ question: openQuestion(true) });
     expect(withQuestion).not.toEqual(bare);
     expect(single({ question: openQuestion(false) })).not.toEqual(withQuestion);
-    expect(single({ envCredentialVar: "TOKEN_A" })).not.toEqual(bare);
-    expect(single({ envCredentialVar: "TOKEN_B" })).not.toEqual(
-      single({ envCredentialVar: "TOKEN_A" }),
+    expect(single({ announcement: announcement("a.md") })).not.toEqual(bare);
+    expect(single({ announcement: announcement("b.md") })).not.toEqual(
+      single({ announcement: announcement("a.md") }),
     );
+  });
+
+  it("leaves the digest alone when only a field the turn's own execution writes changes", () => {
+    const bare = single({});
+    expect(single({ envCredentialVar: "TOKEN_A" })).toEqual(bare);
     expect(
       single({ turnProfile: { profileId: "p", labelSnapshot: "P" } }),
-    ).not.toEqual(bare);
+    ).toEqual(bare);
+    expect(single({ timestamp: 999 })).toEqual(bare);
   });
 
   it("gives a record the same digest whether its folded keys are absent or null", () => {
-    const absent = single({});
-    const nulls = single({
-      envCredentialVar: null,
-      turnProfile: undefined,
-      question: undefined,
-    });
-    expect(nulls).toEqual(absent);
-  });
-
-  it("leaves the digest alone when only an excluded key changes", () => {
-    expect(single({ timestamp: 999 })).toEqual(single({}));
+    expect(single({ question: undefined, announcement: undefined })).toEqual(
+      single({}),
+    );
   });
 
   it("computes the same digest with a memo as without one", () => {
     const record = turnRecord(
-      {
-        question: openQuestion(true),
-        envCredentialVar: "TOKEN_A",
-        turnProfile: { profileId: "p", labelSnapshot: "P" },
-      },
+      { question: openQuestion(true), announcement: announcement("a.md") },
       null,
     );
     const unmemoized = digestsOf(record, null);
