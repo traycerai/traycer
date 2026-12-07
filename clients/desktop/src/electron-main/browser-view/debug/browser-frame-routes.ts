@@ -322,9 +322,6 @@ export class BrowserFrameRoutes {
     parentFrameId: string,
     attachmentGeneration: number,
   ): Promise<ResolvedTargetRoute> {
-    if (!this.frameRouteById.has(frameId)) {
-      await this.recordOwnedFrame(frameId, parentFrameId, attachmentGeneration);
-    }
     const route = this.requireCurrentFrameRoute(
       frameId,
       null,
@@ -351,46 +348,6 @@ export class BrowserFrameRoutes {
       );
     }
     return resolved;
-  }
-
-  /**
-   * Records a frame the table lacks once its named parent's session answers
-   * `DOM.getFrameOwner` for it: a frame that attached before this session
-   * listened, or one a frame-tree read dropped (that read cannot list a frame
-   * in another process). The record is the unresolved route a
-   * `Page.frameAttached` makes, so it resolves and ends as that one does. No
-   * answer, no record: the caller's resolve then fails on the missing route.
-   */
-  private async recordOwnedFrame(
-    frameId: string,
-    parentFrameId: string,
-    attachmentGeneration: number,
-  ): Promise<void> {
-    const parentRoute = this.frameRouteById.get(parentFrameId);
-    if (parentRoute === undefined) return;
-    const parent =
-      parentRoute.parentFrameId === null
-        ? await this.resolveTarget({ kind: "root" })
-        : await this.resolveFrameRoute(
-            parentFrameId,
-            parentRoute.parentFrameId,
-            attachmentGeneration,
-          );
-    const owned = await this.port
-      .send("DOM.getFrameOwner", { frameId }, parent.sessionId ?? undefined)
-      .then(
-        () => true,
-        () => false,
-      );
-    if (!owned) return;
-    this.requireCurrentTargetRoute(parent, false);
-    if (
-      this.frameRouteById.has(frameId) ||
-      this.frameRouteById.get(parentFrameId) !== parentRoute
-    )
-      return;
-    this.frameRouteById.set(frameId, { kind: "unresolved", parentFrameId });
-    this.topologyRevision += 1;
   }
 
   private async resolveRecordedFrameRoute(
