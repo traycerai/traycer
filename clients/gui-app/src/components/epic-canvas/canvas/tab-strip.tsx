@@ -1458,7 +1458,6 @@ function BrowserTabAttentionIcon(props: {
   }
   return (
     <BrowserFavicon
-      faviconUrl={props.presentation?.faviconUrl ?? null}
       isolated={props.presentation?.isolated ?? false}
       className="size-3.5"
     />

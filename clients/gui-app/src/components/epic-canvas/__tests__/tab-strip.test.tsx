@@ -510,7 +510,7 @@ describe("<TabStrip />", () => {
     expect((frame as HTMLElement).style.opacity).toBe("0.36");
   });
 
-  it("uses the live browser tab title, URL, and favicon", () => {
+  it("uses the live browser tab title and URL with a local icon", () => {
     const browserTab: EpicCanvasTileRef = {
       id: "browser-session:session-1:browser-tab-1",
       instanceId: "browser-instance-1",
@@ -554,9 +554,8 @@ describe("<TabStrip />", () => {
     expect(
       tooltipTextFor(screen.getByTestId("tab-title-browser-instance-1")),
     ).toContain("https://thepier5.com/");
-    expect(tab.querySelector("img")?.getAttribute("src")).toBe(
-      "https://thepier5.com/favicon.ico",
-    );
+    expect(tab.querySelector("img")).toBeNull();
+    expect(tab.querySelector(".lucide-earth")).not.toBeNull();
   });
 
   it("uses the browser tab's host inventory for cross-host presentation", () => {
@@ -604,9 +603,8 @@ describe("<TabStrip />", () => {
     expect(
       tooltipTextFor(screen.getByTestId("tab-title-browser-instance-1")),
     ).toContain("https://thepier5.com/");
-    expect(tab.querySelector("img")?.getAttribute("src")).toBe(
-      "https://thepier5.com/favicon.ico",
-    );
+    expect(tab.querySelector("img")).toBeNull();
+    expect(tab.querySelector(".lucide-earth")).not.toBeNull();
   });
 
   it("renders preview tabs with an overlaid close button that does not reserve flex space", () => {

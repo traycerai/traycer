@@ -1079,16 +1079,11 @@ describe("BrowsersPanelBody", () => {
 
     expect(screen.getByText("The Capital Grille")).toBeTruthy();
     expect(screen.getByText("thecapitalgrille.com")).toBeTruthy();
-    const settledFavicon = row().querySelector("img");
-    expect(settledFavicon?.getAttribute("src")).toBe(
-      "https://thecapitalgrille.com/favicon.ico",
-    );
-    expect(row().querySelector(".lucide-earth")).not.toBeNull();
-    if (settledFavicon !== null) fireEvent.load(settledFavicon);
-    expect(row().querySelector(".lucide-earth")).toBeNull();
-    if (settledFavicon !== null) fireEvent.error(settledFavicon);
-    expect(row().querySelector(".lucide-earth")).not.toBeNull();
-    if (settledFavicon !== null) fireEvent.load(settledFavicon);
+    const expectLocalIcon = (): void => {
+      expect(row().querySelector("img")).toBeNull();
+      expect(row().querySelector(".lucide-earth")).not.toBeNull();
+    };
+    expectLocalIcon();
 
     replaceSessions([
       identitySession(
@@ -1105,9 +1100,7 @@ describe("BrowsersPanelBody", () => {
     );
     expect(screen.getByText("The Capital Grille")).toBeTruthy();
     expect(screen.getByText("thecapitalgrille.com")).toBeTruthy();
-    expect(row().querySelector("img")?.getAttribute("src")).toBe(
-      "https://thecapitalgrille.com/favicon.ico",
-    );
+    expectLocalIcon();
 
     replaceSessions([
       identitySession(
@@ -1140,8 +1133,7 @@ describe("BrowsersPanelBody", () => {
     );
     expect(screen.getByText("The Capital Grille")).toBeTruthy();
     expect(screen.queryByText("Waterfront")).toBeNull();
-    expect(row().querySelector("img")).toBeNull();
-    expect(row().querySelector(".lucide-earth")).not.toBeNull();
+    expectLocalIcon();
     expect(
       screen.getByRole("button", {
         name: "The Capital Grille, https://thecapitalgrille.com",
@@ -1169,9 +1161,7 @@ describe("BrowsersPanelBody", () => {
         name: "The Capital Grille, https://thepier5.com",
       }),
     ).toBeTruthy();
-    expect(row().querySelector("img")?.getAttribute("src")).toBe(
-      "https://thepier5.com/favicon.ico",
-    );
+    expectLocalIcon();
   });
 
   it("matches search against settled identity, not a live redirect URL", () => {
