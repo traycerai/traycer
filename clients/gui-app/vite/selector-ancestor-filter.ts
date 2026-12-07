@@ -1,5 +1,12 @@
 import { Buffer } from "node:buffer";
-import { transform, type Selector, type SelectorComponent } from "lightningcss";
+import {
+  transform,
+  type Declaration,
+  type Rule,
+  type Selector,
+  type SelectorComponent,
+  type StyleRule,
+} from "lightningcss";
 import type { Plugin } from "vite";
 
 /**
@@ -43,10 +50,13 @@ import type { Plugin } from "vite";
  *   at the end. Only the first compound: `X :is(A > B)` lets `X` be `A` itself,
  *   which `X A > B` does not, and `X + :is(A > B)` would gain matches.
  * - `:is()` is split or spread only when every simple selector it holds is a
- *   tag, class, id or attribute, or a pseudo-class every engine the apps run
- *   on understands. `:is()` is forgiving: an argument the engine cannot parse
- *   is dropped, where in a plain selector list it drops the whole rule. Split
- *   `:where()` arguments keep a `:where()` each, which stays forgiving.
+ *   tag, class, id, an attribute without a namespace or the `s` flag, or a
+ *   pseudo-class every engine the apps run on that parses `:is()` at all
+ *   understands (Chromium from 88, which an Android System WebView can be,
+ *   and the phone's WebKit from iOS 15.5). `:is()` is forgiving: an argument
+ *   the engine cannot parse is dropped, where in a plain selector list it
+ *   drops the whole rule. Split `:where()` arguments keep a `:where()` each,
+ *   which stays forgiving.
  *
  * Left exactly as written:
  *
@@ -64,8 +74,11 @@ import type { Plugin } from "vite";
  * - `:not()`, `:has()` and every other pseudo-class with selector arguments:
  *   rewriting one changes what it means;
  * - a namespaced type beside a wrapper;
- * - every rule of a stylesheet that holds `@scope`, whose root and limit relate
- *   to a rule's compounds in ways a spread could change.
+ * - every rule of a stylesheet that holds an `@scope` rule, whose root and
+ *   limit relate to a rule's compounds in ways a spread could change, or an
+ *   `@namespace` rule, whose default namespace applies to a compound inside
+ *   `:is()` differently from one outside it. Both are found in the parsed
+ *   sheet, whatever their spelling (`@SCOPE`, `@\73 cope`).
  *
  * It runs on every stylesheet Vite serves or bundles, so dev, the packaged
  * renderer and the phone app get the same rewrite (a minifier may re-wrap
@@ -79,8 +92,11 @@ import type { Plugin } from "vite";
  * byte for byte as written. Reprinting the sheet through lightningcss would
  * drop vendor-prefixed declarations it judges redundant without targets,
  * `-webkit-backdrop-filter` among them, which the phone app's WebKit needs.
- * Each spliced span is parsed back first and must be the rule's own selector
- * list; a rule whose span is not keeps its selector.
+ * A rule's span is spliced only when it starts where a prelude can (after the
+ * sheet's start or a `{`, `}` or `;`, past whitespace and comments), ends at
+ * the rule's `{`, overlaps no other span, and parses back, in the rule's own
+ * nesting context, to exactly one rule carrying the rule's own selector list.
+ * A rule whose span is not keeps its selector.
  */
 export function selectorAncestorFilter(): Plugin {
   return {
@@ -122,11 +138,11 @@ export function spreadWrappedSelectors(
   css: string,
   filename: string,
 ): string | null {
-  if (css.includes("@scope")) return css;
   // lightningcss reads a leading byte-order mark as part of the first
   // selector, which a split would then copy into a second one.
   if (css.startsWith("\uFEFF")) return css;
   const rewrites: Rewrite[] = [];
+  const sheet = { leaveWhole: false };
   try {
     transform({
       filename,
@@ -135,6 +151,12 @@ export function spreadWrappedSelectors(
       errorRecovery: false,
       visitor: {
         Rule: {
+          scope() {
+            sheet.leaveWhole = true;
+          },
+          namespace() {
+            sheet.leaveWhole = true;
+          },
           style(rule) {
             const original = rule.value.selectors;
             const selectors = rewriteSelectorList(original);
@@ -148,14 +170,21 @@ export function spreadWrappedSelectors(
   } catch {
     return null;
   }
-  if (rewrites.length === 0) return css;
+  if (sheet.leaveWhole || rewrites.length === 0) return css;
   const lineStarts = cssLineStarts(css);
   const spans = rewrites.map((rewrite) => {
     const start = (lineStarts[rewrite.line] ?? 0) + rewrite.column - 1;
-    return { start, end: preludeEnd(css, start) };
+    return {
+      start,
+      end: startsPrelude(css, start) ? preludeEnd(css, start) : -1,
+    };
   });
+  const overlapping = overlappingSpans(spans);
   const parsedBack = parseSelectorLists(
-    spans.map(({ start, end }) => (end === -1 ? "" : css.slice(start, end))),
+    spans.map(({ start, end }, index) => ({
+      text: end === -1 ? "" : css.slice(start, end),
+      nested: rewrites[index]?.original.some(containsNesting) ?? false,
+    })),
   );
   const texts = printSelectorLists(
     rewrites.map((rewrite) => rewrite.selectors),
@@ -166,8 +195,9 @@ export function spreadWrappedSelectors(
       ...(spans[index] ?? { start: -1, end: -1 }),
       text: texts[index] ?? "",
       verified:
+        !overlapping.has(index) &&
         JSON.stringify(parsedBack[index] ?? null) ===
-        JSON.stringify(rewrite.original),
+          JSON.stringify(rewrite.original),
     }))
     .filter(({ end, verified }) => end !== -1 && verified)
     .sort((a, b) => b.start - a.start);
@@ -225,7 +255,7 @@ function preludeEnd(css: string, start: number): number {
       if (close === -1) return -1;
       index = close + 1;
     } else if (char === '"' || char === "'") {
-      const close = css.indexOf(char, index + 1);
+      const close = stringEnd(css, index);
       if (close === -1) return -1;
       index = close;
     } else if (char === "(" || char === "[") {
@@ -239,8 +269,113 @@ function preludeEnd(css: string, start: number): number {
   return -1;
 }
 
+/**
+ * The index of the quote that closes the string opening at `open`, past
+ * escaped characters; -1 when a line break or the sheet's end comes first,
+ * which ends a CSS string unclosed.
+ */
+function stringEnd(css: string, open: number): number {
+  const quote = css[open];
+  for (let index = open + 1; index < css.length; index += 1) {
+    const char = css[index];
+    if (char === "\\") {
+      index += 1;
+    } else if (char === quote) {
+      return index;
+    } else if (char === "\n" || char === "\r" || char === "\f") {
+      return -1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Whether a rule's prelude can start at `start`: only CSS whitespace and
+ * comments stand between it and the sheet's start or the `{`, `}` or `;`
+ * before it.
+ */
+function startsPrelude(css: string, start: number): boolean {
+  let index = start - 1;
+  while (index >= 0) {
+    const char = css[index];
+    if (char === "/" && css[index - 1] === "*") {
+      const open = css.lastIndexOf("/*", index - 2);
+      if (open === -1) return false;
+      index = open - 1;
+    } else if (
+      char === " " ||
+      char === "\t" ||
+      char === "\n" ||
+      char === "\r" ||
+      char === "\f"
+    ) {
+      index -= 1;
+    } else {
+      return char === "{" || char === "}" || char === ";";
+    }
+  }
+  return true;
+}
+
+/**
+ * The spans that overlap another span. Two rules' preludes never overlap, so
+ * at least one span of such a pair is not its rule's selector, and neither is
+ * spliced.
+ */
+function overlappingSpans(
+  spans: readonly { readonly start: number; readonly end: number }[],
+): Set<number> {
+  const order = spans
+    .map((_, index) => index)
+    .filter((index) => spans[index]?.end !== -1)
+    .sort((a, b) => (spans[a]?.start ?? 0) - (spans[b]?.start ?? 0));
+  const overlapping = new Set<number>();
+  let reach = -1;
+  let reacher = -1;
+  for (const index of order) {
+    const span = spans[index];
+    if (span.start < reach) {
+      overlapping.add(index);
+      overlapping.add(reacher);
+    }
+    if (span.end > reach) {
+      reach = span.end;
+      reacher = index;
+    }
+  }
+  return overlapping;
+}
+
+/**
+ * Whether the selector holds `&`. lightningcss writes the implicit `&` of a
+ * nested selector into the selector it reads, so every nested rule's does.
+ */
+function containsNesting(selector: Selector): boolean {
+  return selector.some(
+    (component) =>
+      component.type === "nesting" ||
+      (component.type === "pseudo-class" &&
+        selectorArguments(component).some(containsNesting)),
+  );
+}
+
 /** Opens the marker rule between two stub rules; no stylesheet of ours uses the attribute. */
 const MARK = "[data-splice-mark";
+
+/** The parent rule a nested rule's span is parsed back inside. */
+const PARENT = "[data-splice-parent]";
+
+/** `PARENT` as lightningcss reads it. */
+const PARENT_SELECTORS = JSON.stringify([
+  [
+    {
+      type: "attribute",
+      namespace: null,
+      name: "data-splice-parent",
+      operation: null,
+    },
+  ],
+]);
 
 /**
  * Each selector list as CSS text, printed by lightningcss in one pass through
@@ -284,51 +419,113 @@ function printSelectorLists(lists: Selector[][]): string[] | null {
   return texts.length === lists.length ? texts : null;
 }
 
+interface Span {
+  readonly text: string;
+  /** The rule is nested: its span is read relative to a parent rule. */
+  readonly nested: boolean;
+}
+
 /**
- * Each selector text parsed by lightningcss in one pass, through the same
- * stub-and-marker sheet `printSelectorLists` prints from; null for a text it
- * cannot parse, and for every text when the sheet does not parse.
+ * Each span parsed by lightningcss in one pass, as the prelude of a stub rule
+ * of its own (inside a parent rule for a nested span, whose selector without
+ * `&` reads relative to it), each followed by a marker rule. A span's
+ * selector list counts only when the one rule before its marker is its own
+ * stub holding nothing but the stub's declaration; a span that runs past its
+ * rule's prelude, or holds a rule of its own, gives null. Null for every span
+ * when the sheet does not parse.
  */
-function parseSelectorLists(texts: string[]): (Selector[] | null)[] {
-  const parsed: (Selector[] | null)[] = texts.map(() => null);
+function parseSelectorLists(spans: readonly Span[]): (Selector[] | null)[] {
+  const parsed: (Selector[] | null)[] = spans.map(() => null);
+  let rules: Rule[] = [];
   try {
-    let next = 0;
     transform({
       filename: "selectors.css",
       code: Buffer.from(
-        texts
-          .map(
-            (text, index) => `${text}{--x${index}:0}${MARK}="${index}"]{--m:0}`,
-          )
+        spans
+          .map(({ text, nested }, index) => {
+            const stub = `${text}{--x${index}:0}`;
+            return `${nested ? `${PARENT}{${stub}}` : stub}${MARK}="${index}"]{--m:0}`;
+          })
           .join(""),
       ),
       minify: false,
       errorRecovery: true,
       visitor: {
-        Rule: {
-          style(rule) {
-            const [only] = rule.value.selectors;
-            const marker = only.length === 1 ? only[0] : null;
-            if (
-              rule.value.selectors.length === 1 &&
-              marker !== null &&
-              marker.type === "attribute" &&
-              marker.name === "data-splice-mark" &&
-              marker.operation !== null &&
-              marker.operation !== undefined
-            ) {
-              next = Number(marker.operation.value) + 1;
-              return;
-            }
-            if (next < parsed.length) parsed[next] = rule.value.selectors;
-          },
+        StyleSheet(sheet) {
+          rules = sheet.rules;
         },
       },
     });
   } catch {
-    return texts.map(() => null);
+    return parsed;
+  }
+  const marked = new Set<number>();
+  let between: Rule[] = [];
+  for (const rule of rules) {
+    const index = markerIndex(rule);
+    if (index === null) {
+      between.push(rule);
+      continue;
+    }
+    const [only] = between;
+    parsed[index] =
+      index < spans.length && !marked.has(index) && between.length === 1
+        ? stubSelectors(only, index, spans[index].nested)
+        : null;
+    marked.add(index);
+    between = [];
   }
   return parsed;
+}
+
+/** The index a marker rule carries, or null for any other rule. */
+function markerIndex(rule: Rule): number | null {
+  if (rule.type !== "style") return null;
+  const { selectors } = rule.value;
+  if (selectors.length !== 1 || selectors[0].length !== 1) return null;
+  const [[marker]] = selectors;
+  if (
+    marker.type !== "attribute" ||
+    marker.name !== "data-splice-mark" ||
+    marker.operation === null ||
+    marker.operation === undefined
+  ) {
+    return null;
+  }
+  return Number(marker.operation.value);
+}
+
+/** The selectors of span `index`'s stub, when `rule` is that stub and holds nothing else. */
+function stubSelectors(
+  rule: Rule,
+  index: number,
+  nested: boolean,
+): Selector[] | null {
+  if (rule.type !== "style") return null;
+  const { selectors, rules = [] } = rule.value;
+  const declared = declarationsOf(rule.value);
+  if (nested) {
+    const [child] = rules;
+    return JSON.stringify(selectors) === PARENT_SELECTORS &&
+      declared.length === 0 &&
+      rules.length === 1
+      ? stubSelectors(child, index, false)
+      : null;
+  }
+  const [only] = declared;
+  return rules.length === 0 &&
+    declared.length === 1 &&
+    only.property === "custom" &&
+    only.value.name === `--x${index}`
+    ? selectors
+    : null;
+}
+
+function declarationsOf(rule: StyleRule): Declaration[] {
+  return [
+    ...(rule.declarations?.declarations ?? []),
+    ...(rule.declarations?.importantDeclarations ?? []),
+  ];
 }
 
 type PseudoWrapper = Extract<
@@ -538,9 +735,11 @@ function spreadCompound(
 }
 
 /**
- * Pseudo-classes every engine the apps run on parses: unwrapping or splitting
- * an `:is()` that holds any other could drop a whole rule where the engine
- * does not know it (`:open` and `:popover-open` on the phone's WebKit).
+ * Pseudo-classes every engine the apps run on that parses `:is()` parses:
+ * unwrapping or splitting an `:is()` that holds any other could drop a whole
+ * rule where the engine does not know it (`:open` and `:popover-open` on the
+ * phone's WebKit). The `nth-` ones only without an `of` list, which Chromium
+ * parses from 111.
  */
 const UNDERSTOOD_PSEUDO_CLASSES = new Set<string>([
   "hover",
@@ -583,17 +782,38 @@ function understoodEverywhere(selector: Selector): boolean {
       case "type":
       case "class":
       case "id":
-      case "attribute":
         return true;
+      case "attribute":
+        return attributeUnderstoodEverywhere(component);
       case "pseudo-class":
-        return (
-          UNDERSTOOD_PSEUDO_CLASSES.has(component.kind) &&
-          selectorArguments(component).every(understoodEverywhere)
-        );
+        return pseudoClassUnderstoodEverywhere(component);
       default:
         return false;
     }
   });
+}
+
+/** Chromium does not parse the `s` flag; a namespace needs the sheet's own `@namespace`. */
+function attributeUnderstoodEverywhere(
+  component: Extract<SelectorComponent, { type: "attribute" }>,
+): boolean {
+  return (
+    (component.namespace === null || component.namespace === undefined) &&
+    component.operation?.caseSensitivity !== "explicit-case-sensitive"
+  );
+}
+
+function pseudoClassUnderstoodEverywhere(
+  component: Extract<SelectorComponent, { type: "pseudo-class" }>,
+): boolean {
+  const ofList =
+    (component.kind === "nth-child" || component.kind === "nth-last-child") &&
+    (component.of?.length ?? 0) > 0;
+  return (
+    UNDERSTOOD_PSEUDO_CLASSES.has(component.kind) &&
+    !ofList &&
+    selectorArguments(component).every(understoodEverywhere)
+  );
 }
 
 /**
