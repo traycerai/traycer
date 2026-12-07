@@ -140,6 +140,14 @@ import {
   type LatestConversationWorkspaceSeed,
 } from "@/hooks/worktree/use-latest-conversation-workspace-seed";
 import { useOwnerWorkspaceInheritanceSeed } from "@/hooks/worktree/use-owner-workspace-inheritance-seed";
+import { useWorktreeGetBinding } from "@/hooks/worktree/use-worktree-get-binding-query";
+import { useActiveEpicProjection } from "@/lib/commands/sources/open/use-active-epic-projection";
+import { takeNewChatLaunchIds } from "@/lib/epics/new-chat-prestart";
+import {
+  newConversationLaunch,
+  newConversationPrestartKey,
+  useNewConversationPrestart,
+} from "@/components/epic-canvas/sidebar/use-new-conversation-prestart";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -1248,12 +1256,13 @@ function ComputerNewConversationModalBody(
   // is written the same way. A caller-named host is recorded too: the rule is
   // the last CREATED chat's host, whoever named it.
   const recordPlacement = composerPlacement.pin.setSelection;
-  const latestWorkspaceSeed = useModalWorkspaceSeed({
-    epicId,
-    parentId,
-    resolvedHostId,
-    hostClient,
-  });
+  const { seed: latestWorkspaceSeed, settled: workspaceSeedSettled } =
+    useModalWorkspaceSeed({
+      epicId,
+      parentId,
+      resolvedHostId,
+      hostClient,
+    });
   const seed = useNewConversationModalSeed(
     epicId,
     resolvedHostId,
@@ -1505,6 +1514,17 @@ function ComputerNewConversationModalBody(
     openTerminalInstead,
   );
   useNewConversationReturnedSandbox(epicId, hostId);
+  const prestart = useNewConversationPrestart({
+    epicId,
+    hostId: submitTarget.resolvedHostId,
+    hasSubmittableContent,
+    stagedSurfaceKey: stagingSurfaceKey(sandboxStaging),
+    toolbarStore,
+    workspace: draftWorkspace,
+    workspaceSeed: latestWorkspaceSeed,
+    stagedIntent,
+    workspaceSeedSettled,
+  });
   const workspaceGate = useStagedWorkspaceGate(
     stagingSurfaceKey(sandboxStaging),
     workspaceAvailability,
@@ -1897,7 +1917,6 @@ function ComputerNewConversationModalBody(
         appendImageAttachmentAtoms(liveContent, sidecar.atoms),
         pickerStore.getState().knownSlashCommands,
       );
-      const chatId = uuidv4();
       const messageId = uuidv4();
       const clientActionId = uuidv4();
       const now = Date.now();
@@ -1908,6 +1927,22 @@ function ComputerNewConversationModalBody(
         draftWorkspaceFolderCount,
         worktreeIntent,
       );
+      // The chat id of the agent this modal started while the message was
+      // written, when it was started for exactly this launch, else a fresh
+      // one. Taking it takes its stream: the return below closes it, and the
+      // create closes it once settled. Not the draft's: on the desktop the
+      // draft outlives this Send.
+      const launchIds = takeNewChatLaunchIds(
+        newConversationPrestartKey(epicId),
+        activeHostId,
+        newConversationLaunch({
+          epicId,
+          settings,
+          workspace: draftWorkspace,
+          worktreeIntent,
+        }),
+      );
+      const { chatId } = launchIds;
       const { patch: submittedDraft, delivery } = captureNewConversationDraft(
         epicId,
         activeHostId,
@@ -1937,6 +1972,7 @@ function ComputerNewConversationModalBody(
           message: "Your message couldn't be saved. Try again.",
           action: null,
         });
+        launchIds.close();
         return;
       }
       // Remember these settings as the epic's (and global) last-run so the next
@@ -2019,28 +2055,31 @@ function ComputerNewConversationModalBody(
       // The landing composer already submits this way (`use-landing-composer-
       // actions.ts`), and for the same reason: a surface that closes itself on
       // submit cannot own its own completion through the observer.
-      void createChat
-        .mutateAsync({
-          epicId,
-          // The host the modal resolved its own client for, checked non-null
-          // just above - the machine the user picked, not the app-wide active
-          // one (they diverge for a row-scoped child create).
-          hostId: activeHostId,
-          parentId,
-          title: "",
-          chatId,
-          settings,
-          workspaceMode,
-          worktreeIntent,
-          initialMessage,
-          // Spread rather than a `false` literal - see the landing composer's
-          // copy: absent and `false` read identically on the host, and a request
-          // that names the key only when it is asking for something keeps the
-          // wire honest about which creates opted in.
-          ...(deferWorktreeProvisioning
-            ? { deferWorktreeProvisioning: true }
-            : {}),
-        })
+      const created = createChat.mutateAsync({
+        epicId,
+        // The host the modal resolved its own client for, checked non-null
+        // just above - the machine the user picked, not the app-wide active
+        // one (they diverge for a row-scoped child create).
+        hostId: activeHostId,
+        parentId,
+        title: "",
+        chatId,
+        settings,
+        workspaceMode,
+        worktreeIntent,
+        initialMessage,
+        // Spread rather than a `false` literal - see the landing composer's
+        // copy: absent and `false` read identically on the host, and a request
+        // that names the key only when it is asking for something keeps the
+        // wire honest about which creates opted in.
+        ...(deferWorktreeProvisioning
+          ? { deferWorktreeProvisioning: true }
+          : {}),
+      });
+      // The host claimed the early agent when the create arrived, so closing
+      // its stream once the create settles releases nothing the chat uses.
+      void created.then(launchIds.close, launchIds.close);
+      void created
         .then((response) => {
           // A REFUSAL RESOLVES. `epic.createChat@1.2` answers it as an optional
           // key on the ordinary response, so this arm runs for a create that
@@ -2122,6 +2161,7 @@ function ComputerNewConversationModalBody(
       // closure would check a host the chip stopped showing renders ago.
       submitTarget,
       pickerStore,
+      draftWorkspace,
       draftWorkspaceFolderCount,
       epicId,
       onSubmitted,
@@ -2720,10 +2760,11 @@ function ComputerNewConversationModalBody(
     handleSubmit();
   }, [handleSubmit]);
   usePrimaryActionShortcut(true, submitFromComposer);
-  const handleAuthoredDocumentChange = useCallback(
-    () => recordNewChatAuthoredEdit(epicId),
-    [epicId],
-  );
+  const notePrestartEdit = prestart.noteEdit;
+  const handleAuthoredDocumentChange = useCallback(() => {
+    recordNewChatAuthoredEdit(epicId);
+    notePrestartEdit();
+  }, [epicId, notePrestartEdit]);
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
       setContent(epicId, content);
@@ -2750,6 +2791,7 @@ function ComputerNewConversationModalBody(
     <ComposerStagedSurfaceKeyProvider
       surfaceKey={stagingSurfaceKey(sandboxStaging)}
     >
+      {prestart.connection}
       <ComposerBody
         pickerStore={pickerStore}
         editorRef={editorRef}
@@ -2938,7 +2980,11 @@ function useModalWorkspaceSeed(args: {
   // host while the create went to the Epic's.
   readonly resolvedHostId: string | null;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
-}): LatestConversationWorkspaceSeed | null {
+}): {
+  readonly seed: LatestConversationWorkspaceSeed | null;
+  /** False while the binding the seed is built from is loading. */
+  readonly settled: boolean;
+} {
   const { epicId, parentId, resolvedHostId, hostClient } = args;
   // Only read the latest-conversation seed for a top-level chat; a child must
   // never inherit an unrelated conversation's worktree (see below), so skip the
@@ -2960,7 +3006,12 @@ function useModalWorkspaceSeed(args: {
     ownerKind: parentOwnerKind,
     enabled: parentId !== null,
   });
-  return useMemo<LatestConversationWorkspaceSeed | null>(() => {
+  const latestBindingLoading = useLatestConversationBindingLoading(
+    parentId === null ? epicId : null,
+    resolvedHostId,
+    hostClient,
+  );
+  const seed = useMemo<LatestConversationWorkspaceSeed | null>(() => {
     // Top-level: seed from the latest conversation.
     if (parentId === null) return latestConversationSeed;
     // Child: inherit ONLY from the parent's binding. When that resolves empty
@@ -2979,6 +3030,46 @@ function useModalWorkspaceSeed(args: {
     parentInheritance.seed,
     parentOwnerKind,
   ]);
+  const settled =
+    parentId === null ? !latestBindingLoading : !parentInheritance.pending;
+  return { seed, settled };
+}
+
+/**
+ * Whether the binding `useLatestConversationWorkspaceSeed` builds its seed
+ * from is still loading, which that seed cannot tell apart from having none:
+ * the same read, on the same owner and host.
+ */
+function useLatestConversationBindingLoading(
+  epicId: string | null,
+  hostId: string | null,
+  client: HostClient<HostRpcRegistry> | null,
+): boolean {
+  const projection = useActiveEpicProjection(epicId);
+  const latestOwner = useMemo(
+    () => latestCreatedConversationOwner(projection),
+    [projection],
+  );
+  const enabled =
+    epicId !== null &&
+    latestOwner !== null &&
+    hostId !== null &&
+    (latestOwner.hostId === null || latestOwner.hostId === hostId);
+  const bindingQuery = useWorktreeGetBinding({
+    client,
+    epicId: epicId ?? "",
+    ownerId: latestOwner?.id ?? "",
+    ownerKind: latestOwner?.ownerKind ?? "chat",
+    enabled,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    poll: false,
+  });
+  return (
+    enabled &&
+    bindingQuery.data === undefined &&
+    bindingQuery.fetchStatus !== "idle"
+  );
 }
 
 /**
