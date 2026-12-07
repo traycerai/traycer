@@ -22,6 +22,10 @@ const binding = vi.hoisted(
           request: BotUpdateReplyModeRequest,
         ) => Promise<BotSetupWriteResult>;
         readonly getIdentityGeneration: () => number;
+        readonly chosenSignIn: () => {
+          readonly identityGeneration: number;
+          readonly userId: string | null;
+        };
         readonly isIdentityCurrent: (generation: number) => boolean;
       };
     } | null;
@@ -53,6 +57,7 @@ describe("useBotUpdateReplyModeMutation", () => {
     binding.current = {
       auth: {
         getIdentityGeneration: () => 1,
+        chosenSignIn: () => ({ identityGeneration: 1, userId: "viewer" }),
         isIdentityCurrent: (generation) => generation === 1,
         updateBotReplyMode: (request) => {
           sent.push(request);
@@ -97,6 +102,7 @@ describe("useBotUpdateReplyModeMutation", () => {
     binding.current = {
       auth: {
         getIdentityGeneration: () => 1,
+        chosenSignIn: () => ({ identityGeneration: 1, userId: "viewer" }),
         isIdentityCurrent: (generation) => generation === 1,
         updateBotReplyMode: () =>
           Promise.resolve({
@@ -133,6 +139,10 @@ describe("useBotUpdateReplyModeMutation", () => {
     binding.current = {
       auth: {
         getIdentityGeneration: () => generation.value,
+        chosenSignIn: () => ({
+          identityGeneration: generation.value,
+          userId: "viewer",
+        }),
         isIdentityCurrent: (pressedAt) => pressedAt === generation.value,
         updateBotReplyMode: (request) => {
           sent.push(request);

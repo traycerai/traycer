@@ -1216,6 +1216,17 @@ function watchRemembered(): () => boolean {
   return () => remembered;
 }
 
+/** The save's own mutation has ended, however it ended. */
+async function waitForSaveToEnd(harness: SaveHarness): Promise<void> {
+  await waitFor(() => {
+    const mutations = harness.queryClient.getMutationCache().getAll();
+    expect(mutations.length).toBeGreaterThan(0);
+    expect(
+      mutations.every((mutation) => mutation.state.status !== "pending"),
+    ).toBe(true);
+  });
+}
+
 function expectNothingSent(harness: SaveHarness): void {
   expect(harness.saveRequests).toEqual([]);
   expect(itemWrites(harness)).toEqual([]);
@@ -4053,7 +4064,7 @@ describe("a press whose sign-in ended", () => {
       setAccount(ACCOUNT_B);
       page.apply();
     });
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    await waitForSaveToEnd(harness);
 
     expect(screen.queryByText(ENV_FAILED_LINE)).toBeNull();
     expect(toastError).not.toHaveBeenCalled();
@@ -4076,7 +4087,7 @@ describe("a press whose sign-in ended", () => {
     page.closePage();
     await signOutAndReenterSameAccount();
     act(() => digest.resolve("held-digest"));
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    await waitForSaveToEnd(harness);
 
     expect(screen.queryByText(ENV_FAILED_LINE)).toBeNull();
     expect(toastError).not.toHaveBeenCalled();

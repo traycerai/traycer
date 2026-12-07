@@ -36,7 +36,10 @@ import { useProvidersSetPackPolicy } from "@/hooks/providers/use-providers-set-p
 import { useBotSlackDisconnectMutation } from "@/hooks/bots/use-bot-slack-mutations";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
 import { useBotSlackPendingInstallStore } from "@/stores/bots/bot-slack-pending-install-store";
-import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import {
+  SettingsSaveSignInEndedError,
+  reportedSaveFailure,
+} from "@/lib/environment/settings-save-follow";
 import { settingsSaveMemoryKey } from "@/lib/persist";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -396,16 +399,18 @@ describe("settings save origin through the real AuthService", () => {
     ).toBeUndefined();
   });
 
-  it("keeps each same-input press on the sign-in state it captured before send", async () => {
+  it("never sends a press made signed out once an account signs in, and says so to that account", async () => {
     const gate = deferred<void>();
     const harness = makeHarness(gate.promise);
     await startAuth(harness);
     const mutation = renderHook(() => useProvidersSetPackPolicy(), {
       wrapper: harness.wrapper,
     });
-    let signedOutPress: Promise<{ autoDownload: boolean }> | undefined;
+    let signedOutPress: Promise<unknown> | undefined;
     act(() => {
-      signedOutPress = mutation.result.current.mutateAsync(PACK_POLICY);
+      signedOutPress = mutation.result.current
+        .mutateAsync(PACK_POLICY)
+        .catch((error: unknown) => error);
     });
 
     await signIn(harness, "account-token-a");
@@ -419,15 +424,20 @@ describe("settings save origin through the real AuthService", () => {
     if (signedOutPress === undefined || signedInPress === undefined) {
       throw new Error("The saves did not start");
     }
+    let refused: unknown;
     await act(async () => {
-      await expect(
-        Promise.all([signedOutPress, signedInPress]),
-      ).resolves.toEqual([{ autoDownload: false }, { autoDownload: false }]);
+      refused = await signedOutPress;
+      await expect(signedInPress).resolves.toEqual({ autoDownload: false });
     });
 
-    expect(harness.hostWrites).toEqual([PACK_POLICY, PACK_POLICY]);
-    expect(harness.recordsAtSend[0]).toBeNull();
-    expect(harness.recordsAtSend[1]).toMatchObject({
+    expect(refused).toBeInstanceOf(SettingsSaveSignInEndedError);
+    if (!(refused instanceof SettingsSaveSignInEndedError)) return;
+    expect(refused.notice.shows()).toBe(true);
+    expect(
+      reportedSaveFailure(refused, "Couldn't save the pack policy."),
+    ).toMatchObject({ message: "Couldn't save the pack policy." });
+    expect(harness.hostWrites).toEqual([PACK_POLICY]);
+    expect(harness.recordsAtSend[0]).toMatchObject({
       kind: "pack_policy",
       key: "pack-a",
       operation: "put",

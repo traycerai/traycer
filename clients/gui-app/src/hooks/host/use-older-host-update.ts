@@ -7,6 +7,7 @@ import {
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { HOST_DESIRED_VERSION_LATEST } from "@traycer/protocol/host/version";
 import type {
   ApplyStagedOk,
@@ -44,7 +45,10 @@ export function useOlderHostUpdate(hostId: string): OlderHostUpdate {
   const result = local
     ? describeLocalUpdate(localUpdate.data)
     : { localStatus: null, failure: null };
-  const error = local ? localUpdate.error : remoteUpdate.error;
+  const error = reportedSaveFailure(
+    local ? localUpdate.error : remoteUpdate.error,
+    "Couldn't update this host.",
+  );
   let failure =
     error === null ? result.failure : { message: error.message, code: null };
   if (!local && !remoteWritable) {

@@ -48,6 +48,8 @@ export interface ProfileListHost {
   readonly setEnabledCalls: SetEnabledRequest[];
   readonly rpcCalls: MockHostMessenger<HostRpcRegistry>["calls"];
   readonly setOffersSignIns: (value: boolean | undefined) => void;
+  /** The next `providers.setEnabled` answers only once `gate` settles. */
+  readonly holdNextSetEnabled: (gate: Promise<void>) => void;
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 }
 
@@ -64,6 +66,7 @@ export function createProfileListHost(input: {
   const answerNameCalls: AnswerProfileNameRequest[] = [];
   const setEnabledCalls: SetEnabledRequest[] = [];
   let offersSignIns: boolean | undefined;
+  let setEnabledGate: Promise<void> | null = null;
   const handlers = {
     "providers.list": (
       params: RequestOfMethod<HostRpcRegistry, "providers.list">,
@@ -95,8 +98,11 @@ export function createProfileListHost(input: {
       );
       return response;
     },
-    "providers.setEnabled": (params: SetEnabledRequest) => {
+    "providers.setEnabled": async (params: SetEnabledRequest) => {
       setEnabledCalls.push(params);
+      const gate = setEnabledGate;
+      setEnabledGate = null;
+      if (gate !== null) await gate;
       if (input.failSetEnabled) {
         throw new HostRpcError({
           code: "RPC_ERROR",
@@ -146,6 +152,9 @@ export function createProfileListHost(input: {
   function setOffersSignIns(value: boolean | undefined): void {
     offersSignIns = value;
   }
+  function holdNextSetEnabled(gate: Promise<void>): void {
+    setEnabledGate = gate;
+  }
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
@@ -176,6 +185,7 @@ export function createProfileListHost(input: {
     setEnabledCalls,
     rpcCalls: messenger.calls,
     setOffersSignIns,
+    holdNextSetEnabled,
     Wrapper,
   };
 }

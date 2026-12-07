@@ -19,6 +19,7 @@ import {
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AutoPolicyGetResponse } from "@traycer/protocol/host/auto-mode/contracts";
+import type { AutoPolicySaveResult } from "@traycer-clients/shared/host-client/auto-policy-save";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
@@ -114,6 +115,8 @@ const SAVED_TOAST = "Couldn't save the Auto mode policy.";
 interface Fixture {
   readonly signIn: TestSignIn;
   readonly puts: string[];
+  /** Answers the service saves received and not yet answered. */
+  readonly answerPuts: (result: AutoPolicySaveResult) => void;
   readonly dispose: () => void;
 }
 
@@ -190,13 +193,19 @@ async function mountFixture(route: "account" | "host"): Promise<Fixture> {
     });
   }
   const puts: string[] = [];
+  const pendingPuts: Array<(result: AutoPolicySaveResult) => void> = [];
   vi.spyOn(runnerHost, "saveAutoPolicy").mockImplementation((bearer) => {
     puts.push(bearer);
-    return Promise.resolve({ kind: "ok", updatedAt: 1 });
+    return new Promise<AutoPolicySaveResult>((resolve) => {
+      pendingPuts.push(resolve);
+    });
   });
   return {
     signIn,
     puts,
+    answerPuts: (result) => {
+      for (const resolve of pendingPuts.splice(0)) resolve(result);
+    },
     dispose: () => {
       runtime.dispose();
       directory.dispose();
@@ -211,8 +220,8 @@ function storedToastTitles(): unknown[] {
     .flatMap((entry) => ("title" in entry ? [entry.title] : []));
 }
 
-/** Presses Save on the open rules tab and holds it offline. */
-async function pressSaveHeld(): Promise<QueryClient> {
+/** Presses Save on the open rules tab, held offline when `held`. */
+async function pressSave(held: boolean): Promise<QueryClient> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -233,13 +242,15 @@ async function pressSaveHeld(): Promise<QueryClient> {
   });
   const save = screen.getByTestId("auto-policy-save");
   await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
-  onlineManager.setOnline(false);
+  if (held) onlineManager.setOnline(false);
   fireEvent.click(save);
-  await waitFor(() => {
-    expect(queryClient.getMutationCache().getAll()[0]?.state.isPaused).toBe(
-      true,
-    );
-  });
+  if (held) {
+    await waitFor(() => {
+      expect(queryClient.getMutationCache().getAll()[0]?.state.isPaused).toBe(
+        true,
+      );
+    });
+  }
   return queryClient;
 }
 
@@ -264,7 +275,7 @@ afterEach(() => {
 describe("Auto mode policy save whose sign-in ended while held", () => {
   it("sends nothing and says it on the open page when the same account re-enters", async () => {
     fixture = await mountFixture("account");
-    await pressSaveHeld();
+    await pressSave(true);
 
     act(() => fixture?.signIn.reenter());
     onlineManager.setOnline(true);
@@ -276,7 +287,7 @@ describe("Auto mode policy save whose sign-in ended while held", () => {
 
   it("sends nothing and says nothing when another account signed in", async () => {
     fixture = await mountFixture("account");
-    const queryClient = await pressSaveHeld();
+    const queryClient = await pressSave(true);
 
     act(() => fixture?.signIn.switchTo("user-b"));
     onlineManager.setOnline(true);
@@ -294,7 +305,7 @@ describe("Auto mode policy save whose sign-in ended while held", () => {
 describe("Auto mode policy save through the computer whose sign-in ended while held", () => {
   it("sends nothing and says it on the open page when the same account re-enters", async () => {
     fixture = await mountFixture("host");
-    await pressSaveHeld();
+    await pressSave(true);
 
     act(() => fixture?.signIn.reenter());
     onlineManager.setOnline(true);
@@ -305,7 +316,7 @@ describe("Auto mode policy save through the computer whose sign-in ended while h
 
   it("sends nothing and says nothing when another account signed in", async () => {
     fixture = await mountFixture("host");
-    const queryClient = await pressSaveHeld();
+    const queryClient = await pressSave(true);
 
     act(() => fixture?.signIn.switchTo("user-b"));
     onlineManager.setOnline(true);
@@ -317,5 +328,70 @@ describe("Auto mode policy save through the computer whose sign-in ended while h
     );
     expect(mocks.request).not.toHaveBeenCalled();
     expect(storedToastTitles()).toEqual([]);
+  });
+});
+
+describe("Auto mode policy save refused after it was sent, once its sign-in ended", () => {
+  it.each([
+    {
+      name: "says nothing to another account",
+      end: (held: Fixture) => held.signIn.switchTo("user-b"),
+      toasts: [] as unknown[],
+    },
+    {
+      name: "says its fallback to the same account",
+      end: (held: Fixture) => held.signIn.reenter(),
+      toasts: [SAVED_TOAST],
+    },
+  ])("through the account: $name", async ({ end, toasts }) => {
+    fixture = await mountFixture("account");
+    const held = fixture;
+    const queryClient = await pressSave(false);
+    await waitFor(() => expect(held.puts).toHaveLength(1));
+
+    act(() => end(held));
+    held.answerPuts({ kind: "refused" });
+
+    await waitFor(() =>
+      expect(queryClient.getMutationCache().getAll()[0]?.state.status).toBe(
+        "error",
+      ),
+    );
+    expect(storedToastTitles()).toEqual(toasts);
+  });
+
+  it.each([
+    {
+      name: "says nothing to another account",
+      end: (held: Fixture) => held.signIn.switchTo("user-b"),
+      toasts: [] as unknown[],
+    },
+    {
+      name: "says its fallback to the same account",
+      end: (held: Fixture) => held.signIn.reenter(),
+      toasts: [SAVED_TOAST],
+    },
+  ])("through the computer: $name", async ({ end, toasts }) => {
+    fixture = await mountFixture("host");
+    const held = fixture;
+    const refuse: { current: () => void } = { current: () => undefined };
+    mocks.request.mockImplementation(
+      () =>
+        new Promise<never>((_resolve, reject) => {
+          refuse.current = () => reject(new Error("refused"));
+        }),
+    );
+    const queryClient = await pressSave(false);
+    await waitFor(() => expect(mocks.request).toHaveBeenCalledTimes(1));
+
+    act(() => end(held));
+    refuse.current();
+
+    await waitFor(() =>
+      expect(queryClient.getMutationCache().getAll()[0]?.state.status).toBe(
+        "error",
+      ),
+    );
+    expect(storedToastTitles()).toEqual(toasts);
   });
 });

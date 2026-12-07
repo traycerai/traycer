@@ -475,6 +475,7 @@ function newSlackAuth(host: MockRunnerHost): object {
   return {
     // One sign-in for the whole case: every write's answer is read.
     getIdentityGeneration: () => 1,
+    chosenSignIn: () => ({ identityGeneration: 1, userId: "viewer" }),
     isIdentityCurrent: (generation: number) => generation === 1,
     readSlackApp: async (botId: string) =>
       slackOverrides.read ?? host.readSlackApp(SLACK_BEARER, botId),

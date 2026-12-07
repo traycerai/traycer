@@ -1,6 +1,7 @@
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useCallback, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
@@ -107,6 +108,7 @@ export function SecretsPage(props: {
   const canEdit = useCanEditConfiguration();
   const source = useConfigurationSource();
   const configurationKey = useConfigurationKey();
+  const viewerId = useCloudChatViewerId();
 
   const reread = (): void => {
     for (const method of SECRET_READS) {
@@ -215,9 +217,10 @@ export function SecretsPage(props: {
       )}
       {canEdit ? (
         <AddSecretDialog
-          // Keyed by configuration: a half-filled form stays with the
-          // configuration it was started in.
-          key={configurationKey}
+          // Keyed by configuration and viewer: a half-filled form stays with
+          // the configuration it was started in, and neither it nor its notes
+          // stay for the next account.
+          key={`${viewerId}:${configurationKey}`}
           open={adding}
           prefill={null}
           client={configurationClient}

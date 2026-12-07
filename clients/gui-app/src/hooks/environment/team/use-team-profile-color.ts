@@ -6,6 +6,7 @@ import type {
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   onPressedSignIn,
+  pressedSignInEnded,
   useAuthSavePress,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
@@ -47,7 +48,11 @@ export function useTeamProfileColor(
             { profileId: request.profileId, color: request.color },
             null,
           );
-          if (result.kind === "failed") throw new Error(SAVE_FAILED);
+          if (
+            result.kind === "failed" ||
+            (result.kind !== "ok" && pressedSignInEnded(request.pressed))
+          )
+            throw new Error(SAVE_FAILED);
           return result;
         },
       ),

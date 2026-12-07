@@ -5,6 +5,7 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { toast } from "sonner";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import {
   PoolReplacementAbandonedWriteError,
   poolReplacementWriteFailureDetail,
@@ -75,6 +76,11 @@ export function toastFromOwnerHostWriteError(
   error: HostRpcError,
   fallback: string,
 ): void {
+  // Its press's sign-in ended: said only where that press's notice shows.
+  if (error instanceof SettingsSaveSignInEndedError) {
+    toastFromHostError(error, fallback);
+    return;
+  }
   if (mayHaveReachedHost(error)) {
     toastIndeterminateHostWrite();
     return;

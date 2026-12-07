@@ -704,7 +704,8 @@ export function useSettingsSave(
       origin: SettingsSaveOrigin,
     ): Promise<PendingSettingsSave> => {
       // SettingsSave enumerates host writes, never named authn row writes.
-      // A press with no sign-in stays host-only even if an account appears.
+      // A press with no sign-in stays host-only: once an account appears, the
+      // write's own press refuses to send it (`sendOnPress`).
       if (origin.kind === "no_sign_in_at_press") return NOTHING_TO_FOLLOW;
       const pressedOn = origin.operation;
       // A press whose sign-in ended is not sent. Its page says so while it is

@@ -315,6 +315,8 @@ export const teamProfileRecordHttpBoundary: {
   list: TeamProfileRecordHttpAnswer;
   nextListAnswer: DeferredTeamProfileRecordAnswer | null;
   nextActionAnswer: DeferredTeamProfileRecordAnswer | null;
+  /** The next API key replacement answers only once this does. */
+  nextReplaceKeyAnswer: DeferredTeamProfileRecordAnswer | null;
   items: TeamProfileRecordHttpAnswer;
   action: TeamProfileRecordHttpAnswer;
   keyAction: TeamProfileRecordHttpAnswer;
@@ -329,6 +331,7 @@ export const teamProfileRecordHttpBoundary: {
   list: { status: 200, body: { enabled: false } },
   nextListAnswer: null,
   nextActionAnswer: null,
+  nextReplaceKeyAnswer: null,
   items: DEFAULT_TEAM_PROFILE_ITEMS,
   action: {
     status: 200,
@@ -966,8 +969,14 @@ function teamAuthnResponse(url: URL): Promise<Response> | null {
   if (
     url.pathname.includes("/harness-connections/") &&
     url.pathname.endsWith("/connect")
-  )
+  ) {
+    const nextReplaceKeyAnswer =
+      teamProfileRecordHttpBoundary.nextReplaceKeyAnswer;
+    teamProfileRecordHttpBoundary.nextReplaceKeyAnswer = null;
+    if (nextReplaceKeyAnswer !== null)
+      return nextReplaceKeyAnswer.promise.then(teamHttpResponse);
     return teamHttpResponse(teamProfileRecordHttpBoundary.replaceKey);
+  }
   return teamItemsResponse(url);
 }
 
@@ -1928,6 +1937,7 @@ export function resetTeamPageHarness(): void {
   teamProfileRecordHttpBoundary.itemWriteStatus = 200;
   teamProfileRecordHttpBoundary.deferredItemWrite = null;
   teamProfileRecordHttpBoundary.nextActionAnswer = null;
+  teamProfileRecordHttpBoundary.nextReplaceKeyAnswer = null;
   teamProfileRecordHttpBoundary.keyCanaryForwarded = false;
   teamProfileRecordHttpBoundary.calls.length = 0;
   teamProviderKeyHttpBoundary.status = 200;

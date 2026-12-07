@@ -14,6 +14,7 @@ vi.mock("sonner", () => {
     toast: Object.assign(base, {
       error: vi.fn(),
       success: vi.fn(),
+      dismiss: vi.fn(),
     }),
   };
 });

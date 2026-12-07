@@ -241,6 +241,7 @@ const directory = vi.hoisted(() => ({
 }));
 
 const testAuth = vi.hoisted(() => ({
+  environmentCloud: () => ({ onOriginSignIn: () => true }),
   updateHostVersionPolicy: seams.updateHostVersionPolicy,
   listSandboxes: () =>
     Promise.resolve({ kind: "ok", response: { sandboxes: [] } }),

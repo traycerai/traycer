@@ -24,6 +24,7 @@ import { ProfileDisabledBanner } from "../profile-disabled-banner";
 import { useProfileEligibilityGate } from "../use-profile-eligibility-gate";
 
 const auth = vi.hoisted(() => ({
+  environmentCloud: () => ({ onOriginSignIn: () => true }),
   setProfileRecordEnabled:
     vi.fn<
       (

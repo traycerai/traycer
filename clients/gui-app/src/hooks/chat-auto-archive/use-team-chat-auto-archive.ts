@@ -15,6 +15,7 @@ import {
   SupersededAuthEraError,
   type ChosenSignIn,
 } from "@/lib/auth/auth-service";
+import { chosenSignInCurrent } from "@/lib/auth/press-sign-in";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useSaveNotice } from "@/hooks/environment/use-save-notice";
 import {
@@ -102,9 +103,13 @@ export function useTeamChatAutoArchiveSetMutation(
       await queryClient.cancelQueries({ queryKey });
       queryClient.setQueryData(queryKey, record);
     },
-    onError: (error, _save, ctx) => {
-      if (error instanceof SupersededAuthEraError) {
-        // Not sent: the sign-in it was chosen on ended. Said only where its notice shows.
+    onError: (error, save, ctx) => {
+      if (
+        error instanceof SupersededAuthEraError ||
+        (auth !== null && !chosenSignInCurrent(auth, save.chosenBy))
+      ) {
+        // Failed, sent or not, once the sign-in it was chosen on ended. Said
+        // only where its notice shows.
         if (ctx !== undefined)
           toastFromHostError(
             new SettingsSaveSignInEndedError(

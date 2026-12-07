@@ -400,13 +400,19 @@ export function useAuthSavePress(
   );
 }
 
+/** Whether the sign-in `pressed` was made on has ended. */
+export function pressedSignInEnded(pressed: PressedCloudSave): boolean {
+  return pressed.cloud !== null && !pressed.cloud.onOriginSignIn();
+}
+
 /**
  * Runs a save on the sign-in it was pressed on. `run` reads its bearer before
  * its first await, so no await falls between this check and that read and a
  * later sign-in's bearer never sends it; an operation begun on the sign-in
  * sends nothing on its own once it has ended. The failure from then on is the
  * page's own text, shown only to the account that pressed while its page is
- * open.
+ * open. A `run` whose failures are answers throws on one once the sign-in has
+ * ended (`pressedSignInEnded`), so it fails the same way.
  */
 export async function onPressedSignIn<T>(
   pressed: PressedCloudSave,
@@ -414,8 +420,7 @@ export async function onPressedSignIn<T>(
   pageText: string | null,
   run: (cloud: EnvironmentCloud | null) => Promise<T>,
 ): Promise<T> {
-  const ended = (): boolean =>
-    pressed.cloud !== null && !pressed.cloud.onOriginSignIn();
+  const ended = (): boolean => pressedSignInEnded(pressed);
   if (ended()) {
     throw new SettingsSaveSignInEndedError(method, pressed.notice, pageText);
   }
