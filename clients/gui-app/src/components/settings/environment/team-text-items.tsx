@@ -302,11 +302,18 @@ function textInventory(
   const inventory = [...items];
   const retained = pending === null ? drafts : [...drafts, pending];
   for (const write of retained) {
+    const original = write.original;
+    // A rename's original stays listed at its old address until a read shows
+    // the new one, and is never listed beside either.
     if (
-      write.original !== null &&
-      !inventory.some((item) => sameConfigurationItemAddress(item, write))
+      original !== null &&
+      !inventory.some(
+        (item) =>
+          sameConfigurationItemAddress(item, write) ||
+          sameConfigurationItemAddress(item, original),
+      )
     )
-      inventory.push(write.original);
+      inventory.push(original);
   }
   return inventory;
 }
