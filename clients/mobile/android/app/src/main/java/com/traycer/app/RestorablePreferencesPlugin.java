@@ -21,11 +21,25 @@ import org.xmlpull.v1.XmlPullParserException;
 public class RestorablePreferencesPlugin extends Plugin {
     // Shared across bridge recreation so an older write cannot overtake a new one.
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private boolean destroyed;
+
+    private synchronized void submit(PluginCall call, Runnable operation) {
+        if (destroyed) {
+            call.reject("appearance settings unavailable");
+            return;
+        }
+        worker.execute(operation);
+    }
+
+    @Override
+    protected synchronized void handleOnDestroy() {
+        destroyed = true;
+    }
 
     /** `appearanceMode`: a listed value, or null when none is stored. */
     @PluginMethod
     public void read(PluginCall call) {
-        worker.execute(() -> {
+        submit(call, () -> {
             try {
                 String mode = RestorablePreferences.appearanceMode(getContext());
                 JSObject result = new JSObject();
@@ -44,7 +58,7 @@ public class RestorablePreferencesPlugin extends Plugin {
             call.reject("appearanceMode must be system, light or dark");
             return;
         }
-        worker.execute(() -> {
+        submit(call, () -> {
             try {
                 if (!RestorablePreferences.setAppearanceMode(getContext(), mode)) {
                     call.reject("appearanceMode was not saved");

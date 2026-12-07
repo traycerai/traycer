@@ -21,6 +21,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Before;
 import org.junit.After;
 import org.junit.Test;
@@ -45,10 +46,13 @@ public class RestorablePreferencesTest {
 
     private static final class CapturedCall extends PluginCall {
         final CountDownLatch completed = new CountDownLatch(1);
-        CapturedCall(String method) { super(null, "test", "test", method, new JSObject()); }
+        final AtomicBoolean rejected = new AtomicBoolean();
+        CapturedCall(String method) { this(method, new JSObject()); }
+        CapturedCall(String method, JSObject data) { super(null, "test", "test", method, data); }
+        @Override public void resolve() { completed.countDown(); }
         @Override public void resolve(JSObject result) { completed.countDown(); }
-        @Override public void reject(String message) { completed.countDown(); }
-        @Override public void reject(String message, Exception error) { completed.countDown(); }
+        @Override public void reject(String message) { rejected.set(true); completed.countDown(); }
+        @Override public void reject(String message, Exception error) { rejected.set(true); completed.countDown(); }
     }
 
     @Before
@@ -99,6 +103,52 @@ public class RestorablePreferencesTest {
         assertTrue(first.completed.await(2, TimeUnit.SECONDS));
         assertTrue(second.completed.await(2, TimeUnit.SECONDS));
         assertEquals(2, starts.get());
+    }
+
+    @Test
+    public void destroyedBridgeCannotAdmitAnOlderWriteAfterReplacement() throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        assertTrue(preferences.edit().clear().commit());
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        RestorablePreferencesPlugin old = new RestorablePreferencesPlugin() {
+            @Override public Context getContext() {
+                entered.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(error);
+                }
+                return app;
+            }
+        };
+        RestorablePreferencesPlugin replacement = new RestorablePreferencesPlugin() {
+            @Override public Context getContext() { return app; }
+        };
+        JSObject light = new JSObject(); light.put("appearanceMode", "light");
+        JSObject dark = new JSObject(); dark.put("appearanceMode", "dark");
+        JSObject system = new JSObject(); system.put("appearanceMode", "system");
+        CapturedCall admitted = new CapturedCall("setAppearanceMode", light);
+        CapturedCall newer = new CapturedCall("setAppearanceMode", dark);
+        CapturedCall delayed = new CapturedCall("setAppearanceMode", system);
+        try {
+            old.setAppearanceMode(admitted);
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            old.handleOnDestroy();
+            replacement.setAppearanceMode(newer);
+            assertEquals(1, newer.completed.getCount());
+        } finally {
+            release.countDown();
+        }
+        assertTrue(admitted.completed.await(2, TimeUnit.SECONDS));
+        assertTrue(newer.completed.await(2, TimeUnit.SECONDS));
+        assertFalse(admitted.rejected.get());
+        assertFalse(newer.rejected.get());
+        old.setAppearanceMode(delayed);
+        assertTrue(delayed.completed.await(2, TimeUnit.SECONDS));
+        assertTrue(delayed.rejected.get());
+        assertEquals("dark", RestorablePreferences.appearanceMode(app));
     }
 
     @Test
