@@ -29,8 +29,10 @@ import {
 } from "@/lib/composer/landing-image-budget";
 import {
   recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
@@ -1371,6 +1373,44 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
       expect(hasEpicCreateRequest()).toBe(true);
     });
     expect(ownerFromCreatePayload(epicCreatePayload())).toBeNull();
+    queryClient.clear();
+  });
+
+  it("refuses a new task on a computer that runs an older Traycer, naming it, with nothing sent and the draft kept", async () => {
+    recordNegotiatedHostMethods(TEST_HOST_ID, BASE_COMPUTER_METHODS);
+    installOwnerDirectoryEntry({
+      ...localOwnerDirectoryEntry(),
+      label: "Studio Mac",
+    });
+    const queryClient = newQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    const settled = vi.fn();
+
+    let refusal: { readonly message: string } | null = null;
+    act(() => {
+      refusal = result.current.submit({
+        draftId: null,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        teamSandboxHarnessBlocked: false,
+        settled,
+        toolbar: defaultToolbar(),
+      });
+    });
+
+    expect(refusal).toEqual({
+      message:
+        "Studio Mac runs an older Traycer. Update Traycer there to use it from here.",
+    });
+    await flushPending();
+    expect(hasEpicCreateRequest()).toBe(false);
+    expect(landingMocks.navigate).not.toHaveBeenCalled();
+    // The send was never begun, so nothing was cleared or settled.
+    expect(settled).not.toHaveBeenCalled();
     queryClient.clear();
   });
 
