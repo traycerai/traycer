@@ -1,13 +1,14 @@
 package com.traycer.app;
 
+import android.app.ActivityManager;
+import android.app.Application;
 import android.content.Context;
+import android.os.Build;
+import android.os.Process;
 import com.getcapacitor.CapConfig;
-import io.sentry.Sentry;
-import io.sentry.SentryLevel;
 import io.sentry.android.core.SentryAndroid;
 import io.sentry.android.core.SentryAndroidOptions;
-import java.util.Collections;
-import java.util.List;
+import java.io.File;
 import org.json.JSONObject;
 
 /**
@@ -23,19 +24,12 @@ import org.json.JSONObject;
  */
 final class NativeCrashReporting {
     static final String CONFIG_PLUGIN_ID = "TraycerCrashReporting";
-    static final String WEB_CONTENT_PROCESS_ENDED = "Web view content process ended";
-    // One issue for every such report. Without symbols Sentry would group the
-    // report by its stack's bare addresses, into whatever crash shares them.
-    static final List<String> WEB_CONTENT_PROCESS_ENDED_FINGERPRINT = Collections.singletonList("web-view-content-process-ended");
     static final String TAG_COMMIT = "commit";
-    static final String TAG_WEBVIEW = "webview";
-    static final String TAG_RENDER_PROCESS = "render_process";
-    static final String WEBVIEW_MAIN = "main";
-    static final String WEBVIEW_HOST_PAGE = "host_page";
 
-    // Long enough to write the report to disk and usually to send it, short
-    // enough that the main thread is back before WebView ends the app.
-    private static final long WEB_CONTENT_REPORT_FLUSH_MILLIS = 1000;
+    private static final String WEB_CONTENT_MARKER = "web-content-process-gone.json";
+
+    // Set once reporting has started in this process; null while it is off.
+    private static WebContentProcessGone webContentProcessGone;
 
     private NativeCrashReporting() {}
 
@@ -70,17 +64,18 @@ final class NativeCrashReporting {
     /**
      * Starts reporting in the calling process. The app runs its main process
      * and `:hostpage` (HostPageActivity); each has its own Application, so each
-     * starts its own SDK. Both share the SDK's cache directory, which also
-     * holds its "already reported" marks for exits Android recorded, so an ANR
-     * or native crash is reported once, by whichever process starts next.
+     * starts its own SDK and reports its own crashes as they happen.
      */
     static void start(Context context) {
         Config config = Config.from(CapConfig.loadDefault(context).getPluginConfiguration(CONFIG_PLUGIN_ID).getConfigJSON());
         if (!config.enabled()) return;
-        SentryAndroid.init(context, options -> configure(options, config));
+        WebContentProcessGone reporter = new WebContentProcessGone(new File(context.getNoBackupFilesDir(), WEB_CONTENT_MARKER));
+        boolean mainProcess = context.getPackageName().equals(processName(context));
+        SentryAndroid.init(context, options -> configure(options, config, mainProcess, reporter));
+        webContentProcessGone = reporter;
     }
 
-    static void configure(SentryAndroidOptions options, Config config) {
+    static void configure(SentryAndroidOptions options, Config config, boolean mainProcess, WebContentProcessGone reporter) {
         options.setDsn(config.dsn);
         options.setRelease(config.release);
         options.setEnvironment(config.environment);
@@ -95,6 +90,9 @@ final class NativeCrashReporting {
         options.setSendDefaultPii(false);
         // App runs are counted by the page's sessions only.
         options.setEnableAutoSessionTracking(false);
+        // Counts of what the SDK dropped are a separate item on the wire; the
+        // projection decides what leaves, so nothing reports on it.
+        options.setSendClientReports(false);
 
         // Errors only. Tracing and profiling stay at the SDK's off defaults
         // (no sample rate set).
@@ -114,23 +112,29 @@ final class NativeCrashReporting {
         options.setEnableRootCheck(false);
         options.setCollectAdditionalContext(false);
 
-        // Native crashes from Android's exit record (Android 12+); no NDK.
-        options.setTombstoneEnabled(true);
+        // ANRs and native crashes (Android 12+, no NDK) come from the exit
+        // record Android keeps for the whole app, every process included, and
+        // are read at the next start. Only the main process reads it, so each
+        // exit is reported once.
+        options.setAnrEnabled(mainProcess);
+        options.setTombstoneEnabled(mainProcess);
 
-        options.setBeforeSend((event, hint) -> CrashReportProjection.project(event));
+        options.setBeforeSend((event, hint) -> CrashReportProjection.project(reporter.replaceRendererAbort(event)));
     }
 
-    /**
-     * One report when a web view's content process ends, crashed or killed.
-     * Flushed before returning: for the main web view, WebView ends the app as
-     * soon as its listeners have run.
-     */
+    /** See {@link WebContentProcessGone}; nothing while reporting is off. */
     static void reportWebContentProcessGone(String webView, boolean crashed) {
-        Sentry.captureMessage(WEB_CONTENT_PROCESS_ENDED, SentryLevel.ERROR, scope -> {
-            scope.setFingerprint(WEB_CONTENT_PROCESS_ENDED_FINGERPRINT);
-            scope.setTag(TAG_WEBVIEW, webView);
-            scope.setTag(TAG_RENDER_PROCESS, crashed ? "crashed" : "killed");
-        });
-        Sentry.flush(WEB_CONTENT_REPORT_FLUSH_MILLIS);
+        if (webContentProcessGone != null) webContentProcessGone.report(webView, crashed);
+    }
+
+    private static String processName(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) return Application.getProcessName();
+        ActivityManager activityManager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        if (activityManager != null && activityManager.getRunningAppProcesses() != null) {
+            for (ActivityManager.RunningAppProcessInfo process : activityManager.getRunningAppProcesses()) {
+                if (process.pid == Process.myPid()) return process.processName;
+            }
+        }
+        return context.getPackageName();
     }
 }

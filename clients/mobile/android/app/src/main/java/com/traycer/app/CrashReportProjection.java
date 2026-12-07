@@ -17,6 +17,7 @@ import io.sentry.protocol.SentryThread;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * What a native report may carry, rebuilt from an allow-list: anything not
@@ -30,38 +31,44 @@ import java.util.List;
 final class CrashReportProjection {
     private static final List<String> KEPT_TAGS = Arrays.asList(
         NativeCrashReporting.TAG_COMMIT,
-        NativeCrashReporting.TAG_WEBVIEW,
-        NativeCrashReporting.TAG_RENDER_PROCESS
+        WebContentProcessGone.TAG_WEBVIEW,
+        WebContentProcessGone.TAG_RENDER_PROCESS
+    );
+    // The fingerprints the SDK gives an ANR, by whether only system frames were
+    // found and whether the app was in the background.
+    private static final List<List<String>> KEPT_FINGERPRINTS = Arrays.asList(
+        Arrays.asList("{{ default }}", "foreground-anr"),
+        Arrays.asList("{{ default }}", "background-anr"),
+        Arrays.asList("system-frames-only-anr", "foreground-anr"),
+        Arrays.asList("system-frames-only-anr", "background-anr")
     );
     private static final List<String> KEPT_BREADCRUMB_CATEGORIES = Arrays.asList("app.lifecycle", "ui.lifecycle", "navigation");
-    private static final List<String> KEPT_BREADCRUMB_DATA = Arrays.asList("screen", "state");
-
-    // WebView's own abort when no listener handled a lost content process.
-    // The web view report (NativeCrashReporting) already covers that incident.
-    private static final String UNHANDLED_RENDERER_ABORT = "crash wasn't handled by all associated";
+    // The states the SDK records for an activity and for the app.
+    private static final List<String> LIFECYCLE_STATES = Arrays.asList(
+        "created", "started", "resumed", "paused", "stopped", "saveInstanceState", "destroyed", "foreground", "background"
+    );
+    // An activity's class name: anything else in `screen` could be data.
+    private static final Pattern CLASS_NAME = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*");
 
     private CrashReportProjection() {}
 
-    /** The event to send, or null to send nothing. */
     static SentryEvent project(SentryEvent event) {
-        if (isUnhandledRendererAbort(event)) return null;
-
         SentryEvent projected = new SentryEvent(event.getTimestamp());
         projected.setEventId(event.getEventId());
         projected.setLevel(event.getLevel());
         projected.setPlatform(event.getPlatform());
         projected.setRelease(event.getRelease());
         projected.setEnvironment(event.getEnvironment());
-        projected.setFingerprints(event.getFingerprints());
+        if (KEPT_FINGERPRINTS.contains(event.getFingerprints())) projected.setFingerprints(event.getFingerprints());
         SdkVersion sdk = event.getSdk();
         if (sdk != null) projected.setSdk(new SdkVersion(sdk.getName(), sdk.getVersion()));
 
         Message message = event.getMessage();
-        if (message != null && NativeCrashReporting.WEB_CONTENT_PROCESS_ENDED.equals(message.getFormatted())) {
+        if (message != null && WebContentProcessGone.MESSAGE.equals(message.getFormatted())) {
             Message kept = new Message();
-            kept.setFormatted(NativeCrashReporting.WEB_CONTENT_PROCESS_ENDED);
+            kept.setFormatted(WebContentProcessGone.MESSAGE);
             projected.setMessage(kept);
-            projected.setFingerprints(NativeCrashReporting.WEB_CONTENT_PROCESS_ENDED_FINGERPRINT);
+            projected.setFingerprints(WebContentProcessGone.FINGERPRINT);
         }
 
         if (event.getExceptions() != null) {
@@ -116,23 +123,11 @@ final class CrashReportProjection {
         if (event.getBreadcrumbs() != null) {
             List<Breadcrumb> breadcrumbs = new ArrayList<>();
             for (Breadcrumb breadcrumb : event.getBreadcrumbs()) {
-                if (KEPT_BREADCRUMB_CATEGORIES.contains(breadcrumb.getCategory())) breadcrumbs.add(breadcrumb(breadcrumb));
+                if (isLifecycle(breadcrumb)) breadcrumbs.add(breadcrumb(breadcrumb));
             }
             projected.setBreadcrumbs(breadcrumbs);
         }
         return projected;
-    }
-
-    private static boolean isUnhandledRendererAbort(SentryEvent event) {
-        Message message = event.getMessage();
-        if (message == null || message.getFormatted() == null) return false;
-        if (!message.getFormatted().contains(UNHANDLED_RENDERER_ABORT)) return false;
-        if (event.getExceptions() == null) return false;
-        for (SentryException exception : event.getExceptions()) {
-            Mechanism mechanism = exception.getMechanism();
-            if (mechanism != null && mechanism.getType() != null && mechanism.getType().startsWith("Tombstone")) return true;
-        }
-        return false;
     }
 
     private static SentryException exception(SentryException source) {
@@ -153,11 +148,8 @@ final class CrashReportProjection {
     private static SentryThread thread(SentryThread source) {
         SentryThread kept = new SentryThread();
         kept.setId(source.getId());
-        kept.setName(source.getName());
-        kept.setState(source.getState());
         kept.setCrashed(source.isCrashed());
         kept.setCurrent(source.isCurrent());
-        kept.setDaemon(source.isDaemon());
         kept.setMain(source.isMain());
         if (source.getStacktrace() != null) kept.setStacktrace(stacktrace(source.getStacktrace()));
         return kept;
@@ -167,6 +159,9 @@ final class CrashReportProjection {
         SentryStackTrace kept = new SentryStackTrace();
         // Marks an ANR's stacks as a snapshot of a live thread, not a crash.
         kept.setSnapshot(source.getSnapshot());
+        // A tombstone's addresses are already adjusted; without the flag the
+        // server would adjust them again and symbolicate the wrong line.
+        kept.setInstructionAddressAdjustment(source.getInstructionAddressAdjustment());
         if (source.getFrames() != null) {
             List<SentryStackFrame> frames = new ArrayList<>();
             for (SentryStackFrame frame : source.getFrames()) frames.add(frame(frame));
@@ -207,15 +202,25 @@ final class CrashReportProjection {
         return kept;
     }
 
+    /**
+     * An app or screen lifecycle entry as the SDK writes it: a state from its
+     * fixed list and, for a screen, the activity's class name.
+     */
+    private static boolean isLifecycle(Breadcrumb breadcrumb) {
+        if (!KEPT_BREADCRUMB_CATEGORIES.contains(breadcrumb.getCategory())) return false;
+        if (!LIFECYCLE_STATES.contains(breadcrumb.getData("state"))) return false;
+        Object screen = breadcrumb.getData("screen");
+        return screen == null || (screen instanceof String && CLASS_NAME.matcher((String) screen).matches());
+    }
+
     private static Breadcrumb breadcrumb(Breadcrumb source) {
         Breadcrumb kept = new Breadcrumb(source.getTimestamp());
         kept.setType(source.getType());
         kept.setCategory(source.getCategory());
         kept.setLevel(source.getLevel());
-        for (String key : KEPT_BREADCRUMB_DATA) {
-            Object value = source.getData(key);
-            if (value != null) kept.setData(key, value);
-        }
+        kept.setData("state", source.getData("state"));
+        Object screen = source.getData("screen");
+        if (screen != null) kept.setData("screen", screen);
         return kept;
     }
 

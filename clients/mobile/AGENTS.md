@@ -115,8 +115,10 @@ device. Android sets no `android:screenOrientation`.
   the upload plugin deletes them before `cap sync` copies `dist/web` into the
   app. The release is `traycer-mobile@<VITE_APP_VERSION>` on both platforms
   (`scripts/sentry-upload.ts`; an upload without the version fails the
-  build). After `init` the native shells tag each event with the `commit` of
-  the checkout a shipped bundle was built from, and add Sentry's standard
+  build), baked as `sentryRelease` and set explicitly at `init`, upload or
+  not: the native SDKs get the same name from `cap sync`. After `init` the
+  native shells tag each event with the `commit` of the checkout a shipped
+  bundle was built from, and add Sentry's standard
   `device`, `os`, `app` and `browser` contexts from the Device and App
   plugins: model, maker, emulator, system name and version, WebView version,
   bundle id, version and build number. Never the device's name or an
@@ -147,23 +149,31 @@ device. Android sets no `android:screenOrientation`.
   `release`, `environment`, `commit`), computed by the page's own helpers so
   both layers report alike; an empty `dsn` is off. Errors only: crashes and
   freezes (iOS: app hangs over 2 s and watchdog terminations; Android: ANRs
-  and native crashes from Android's own exit record, sent at the next
-  launch), no sessions, tracing, replay, screenshots or network breadcrumbs.
+  and native crashes from Android's own exit record, read at the next launch
+  by the main process only), no sessions, tracing, replay, screenshots or
+  network breadcrumbs (Android: no client reports either).
   `beforeSend` rebuilds every event from an allow-list: exception type and
   stack but never its wording, the page's approved
   `device` / `os` / `app` fields, the `commit` and `webview` tags, lifecycle
   breadcrumbs, binary paths cut to the file name, and
   `sdk.settings.infer_ip: "never"` (without it Sentry stores the IP of an
   Apple event; Android's SDK sends no such setting and no IP is stored for
-  its events). Keep it closed: a field it does not name never leaves the
-  phone. One more report, `Web view content process ended` at level error
-  with tag `webview` (`main` / `host_page`; Android adds `render_process`:
-  `crashed` / `killed`), when a web view's content process dies; recovery
+  its events). Android also keeps only the SDK's own ANR fingerprints, no
+  thread names, and a lifecycle breadcrumb only with one of the SDK's states
+  and a class-name `screen`. Keep it closed: a field it does not name never
+  leaves the phone. One more report, `Web view content process ended` at
+  level error with tag `webview` (`main` / `host_page`; Android adds
+  `render_process`: `crashed` / `killed`), when a web view's content process
+  dies; recovery
   is what it was (iOS: `SandboxNavigationGuard` forwards to Capacitor's
   handler, `HostPageViewController` closes the page; Android:
-  `WebContentProcessGoneListener` lets WebView end the app as before and the
-  projection drops that abort's own tombstone, so one incident is one
-  report, and `HostPageActivity` closes the page). Native
+  `WebContentProcessGoneListener` lets WebView end the app as before, and
+  `HostPageActivity` closes the page). On Android, WebView's abort after a
+  crash is also a native crash: `WebContentProcessGone.java` writes the
+  report's event id to a marker file before capturing it, and at the next
+  launch rewrites that abort's tombstone into the same report under the same
+  id, so one incident is one report even when the capture never reached
+  disk. Native
   stacks are unreadable in Sentry unless the release lane uploads the
   archive's dSYMs (Release builds `dwarf-with-dsym`) and the R8 mapping under
   the UUID it passes as the Gradle property `sentryProguardUuid` (the
