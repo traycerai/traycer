@@ -508,6 +508,7 @@ interface LockState {
   positionsStaleFrom: number | undefined;
   mvcpDeferredBaseline: Map<string, number> | undefined;
   mvcpDeferredBaselineNearCount: number | undefined;
+  mvcpDeferredBaselineCurrentCount: number | undefined;
   mvcpDeferredReplaced: Set<string> | undefined;
   mvcpDeferredFirstMeasured: Set<string> | undefined;
   mvcpDeferredSizePassRunning: undefined;
@@ -534,6 +535,7 @@ function lockList(): { ctx: { state: LockState }; state: LockState } {
     positionsStaleFrom: undefined,
     mvcpDeferredBaseline: undefined,
     mvcpDeferredBaselineNearCount: undefined,
+    mvcpDeferredBaselineCurrentCount: undefined,
     mvcpDeferredReplaced: undefined,
     mvcpDeferredFirstMeasured: undefined,
     mvcpDeferredSizePassRunning: undefined,
@@ -1141,37 +1143,63 @@ describe("@legendapp/list web patch", () => {
       expect(state.positionsStaleFrom).toBe(28);
     });
 
-    it(`${file} keeps and searches only the rows before the mark for the deferred baseline`, () => {
+    it(`${file} records how many kept rows were current at capture`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const { baseline } = loadLockFunctions(source);
       const { ctx, state } = lockList();
-      // Rows from 60 on were not laid by the last pass: their tops are from
-      // before the rows above them moved, small, and out of order with the
-      // rows before them.
-      state.positionsStaleFrom = 60;
-      for (let index = 60; index < LOCK_ROWS; index++) {
-        state.positions[index] = (index - 60) * 10;
-      }
+      state.positionsStaleFrom = 55;
       state.scroll = 5300;
 
-      expect(baseline(ctx)).toEqual(
-        Array.from({ length: 11 }, (_, index) => [
-          `r${49 + index}`,
-          (49 + index) * 100,
-        ]),
+      const captured = baseline(ctx);
+
+      expect(captured.map(([key]) => key)).toEqual(
+        Array.from({ length: 14 }, (_, index) => `r${49 + index}`),
       );
-      expect(state.mvcpDeferredBaselineNearCount).toBe(10);
+      expect(state.mvcpDeferredBaselineCurrentCount).toBe(6);
+    });
+
+    it(`${file} stops the scan at the captured current count`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { release } = loadLockFunctions(source);
+      const { ctx, state } = lockList();
+      state.mvcpDeferredReplaced = new Set(["r10", "r11"]);
+      state.mvcpDeferredBaseline = new Map([
+        ["r10", 1000],
+        ["r11", 1100],
+        ["r12", 1200],
+        ["r13", 1300],
+      ]);
+      state.mvcpDeferredBaselineNearCount = 4;
+      state.mvcpDeferredBaselineCurrentCount = 2;
+      state.positionsStaleFrom = undefined;
+
+      expect(release(ctx, 1000, 50)).toEqual({ id: "r10", position: 1000 });
+    });
+
+    it(`${file} holds the kept top when no captured rows were current`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { release } = loadLockFunctions(source);
+      const { ctx, state } = lockList();
+      state.mvcpDeferredReplaced = new Set(["r10"]);
+      state.mvcpDeferredBaseline = new Map([
+        ["r10", 980],
+        ["r11", 1100],
+        ["r12", 1200],
+      ]);
+      state.mvcpDeferredBaselineNearCount = 3;
+      state.mvcpDeferredBaselineCurrentCount = 0;
+
+      expect(release(ctx, 1000, 50)).toEqual({ id: "r10", position: 980 });
     });
 
     it(`${file} does not hold a last kept row that the data does not end with`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const { release } = loadLockFunctions(source);
       const { ctx, state } = lockList();
-      // r10-r13 loaded and moved r14 down by 20 since the capture. r14, the
-      // last kept row, is the last row the layout reached: its kept top is
-      // current, but the row after it was not kept, so its height before the
-      // change cannot be judged and it is not held in place of the rows that
-      // loaded.
+      // r10-r13 loaded and moved r14 down by 20 since capture. The reader
+      // has not seen that new position painted. r14 is the last kept row;
+      // without the next top its captured height cannot be judged, so the
+      // scan cannot hold it in place of the rows that loaded.
       state.mvcpDeferredReplaced = new Set(["r10", "r11", "r12", "r13"]);
       state.mvcpDeferredBaseline = new Map([
         ["r10", 1000],
@@ -1181,12 +1209,28 @@ describe("@legendapp/list web patch", () => {
         ["r14", 1380],
       ]);
       state.mvcpDeferredBaselineNearCount = 5;
+      state.mvcpDeferredBaselineCurrentCount = 5;
 
       const held = release(ctx, 1000, 50);
 
       // The row under the view's top is held where it stands, so the hold
       // writes nothing.
       expect(held).toEqual({ id: "r10", position: 1000 });
+    });
+
+    it(`${file} can hold the measured last row of the data`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { release } = loadLockFunctions(source);
+      const { ctx, state } = lockList();
+      state.mvcpDeferredReplaced = new Set(["r98"]);
+      state.mvcpDeferredBaseline = new Map([
+        ["r98", 9800],
+        ["r99", 9900],
+      ]);
+      state.mvcpDeferredBaselineNearCount = 2;
+      state.mvcpDeferredBaselineCurrentCount = 2;
+
+      expect(release(ctx, 9800, 50)).toEqual({ id: "r99", position: 9900 });
     });
 
     it(`${file} does not hold a row that was first measured while the frame waited`, () => {
@@ -1206,6 +1250,7 @@ describe("@legendapp/list web patch", () => {
         ["r13", 1250],
       ]);
       state.mvcpDeferredBaselineNearCount = 4;
+      state.mvcpDeferredBaselineCurrentCount = 4;
 
       const held = release(ctx, 1000, 50);
 
@@ -1225,6 +1270,7 @@ describe("@legendapp/list web patch", () => {
         ["r12", 1200],
       ]);
       state.mvcpDeferredBaselineNearCount = 3;
+      state.mvcpDeferredBaselineCurrentCount = 3;
 
       const held = release(ctx, 1000, 50);
 
@@ -1242,6 +1288,7 @@ describe("@legendapp/list web patch", () => {
         ["r99", 9900],
       ]);
       state.mvcpDeferredBaselineNearCount = 2;
+      state.mvcpDeferredBaselineCurrentCount = 2;
 
       const held = release(ctx, 9800, 50);
 
