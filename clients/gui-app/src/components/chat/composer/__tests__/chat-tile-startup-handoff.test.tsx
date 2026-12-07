@@ -496,7 +496,6 @@ function surfaceProps(snapshotLoaded: boolean): SurfaceProps {
       workspaceAvailability: composerReady,
       onClone: () => undefined,
       onContinueOnTeamHosts: () => undefined,
-      suggestedPrompt: undefined,
     },
     todo: null,
     restoreContext: {

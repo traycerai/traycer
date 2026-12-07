@@ -179,7 +179,6 @@ describe("chat-session-store opencodeLineHeld through the windowed snapshot adap
           portForwards: [],
           pendingFallback: undefined,
           pendingReturn: undefined,
-          suggestedPrompt: undefined,
           thinkingTokensEstimate: undefined,
         },
       });

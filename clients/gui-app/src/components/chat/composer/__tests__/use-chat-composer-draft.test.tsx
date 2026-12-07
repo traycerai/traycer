@@ -661,11 +661,9 @@ describe("useChatComposerDraft render count", () => {
       draftHasPendingFile: false,
     };
     expect(facts()).toEqual(none);
-    expect(view.result.current.draftIsPlaceholder).toBe(true);
 
     type(doc("text"), 5);
     expect(facts()).toEqual({ ...none, draftHasText: true });
-    expect(view.result.current.draftIsPlaceholder).toBe(false);
 
     type(
       appendImageAttachmentAtoms(EMPTY_DOC, [
@@ -694,7 +692,6 @@ describe("useChatComposerDraft render count", () => {
 
     type(EMPTY_DOC, 1);
     expect(facts()).toEqual(none);
-    expect(view.result.current.draftIsPlaceholder).toBe(true);
   });
 });
 
@@ -742,6 +739,5 @@ describe("useChatComposerDraft facts across chats", () => {
     );
     expect(b.result.current.draftHasText).toBe(true);
     expect(b.result.current.draftHasImages).toBe(false);
-    expect(b.result.current.draftIsPlaceholder).toBe(false);
   });
 });

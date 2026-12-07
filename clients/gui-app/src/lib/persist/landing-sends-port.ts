@@ -288,6 +288,23 @@ export function occupyDesktopDraftSlot(
     });
 }
 
+/** A host delete took `draftId` off the address's row. */
+export function releaseDesktopDraftSlot(
+  address: DraftTakeAddress,
+  draftId: string,
+  clearRevision: number,
+  accountId: string,
+): void {
+  if (bridge !== null)
+    callLandingRetirement({
+      kind: "release-draft-slot",
+      address,
+      draftId,
+      clearRevision,
+      accountId,
+    });
+}
+
 export function hasSavedLandingRecovery(
   draftId: string,
   content: unknown,

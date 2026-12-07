@@ -338,11 +338,6 @@ export interface ChatLowerComposerState {
    * in a team's task.
    */
   readonly onContinueOnTeamHosts: (teamHostIds: ReadonlySet<string>) => void;
-  /**
-   * The host's `suggestedPrompt` (`chat.subscribe@1.20`), offered as the
-   * composer's placeholder.
-   */
-  readonly suggestedPrompt: string | undefined;
 }
 
 interface ComposerSurfaceModel {
@@ -1233,7 +1228,6 @@ function LiveChatComposer(props: {
           <ChatComposerOpencodeLineHeld />
         </>
       }
-      suggestedPrompt={model.composer.suggestedPrompt}
       restingSandbox={model.access.restingSandbox ?? null}
     />
   );

@@ -146,10 +146,6 @@ import {
   type ProfileEligibilityGate,
 } from "./use-profile-eligibility-gate";
 import { ChatComposerBannerPortal } from "./chat-composer-banner-portal";
-import {
-  fillComposerWithSuggestion,
-  promptSuggestionAllowed,
-} from "./prompt-suggestion";
 import { useChatComposerDraft } from "./use-chat-composer-draft";
 import { useComposerReingestOnReplacement } from "./use-composer-reingest-on-replacement";
 import {
@@ -343,13 +339,6 @@ interface ChatComposerProps {
    * `null` renders nothing.
    */
   readonly topSlot: ReactNode | null;
-  /**
-   * The provider's predicted next prompt (`chat.subscribe@1.20`), offered as
-   * the empty composer's placeholder: the accept key (→ unless rebound) or a
-   * rightward swipe fills it. `undefined` offers nothing - which is also every
-   * host below `1.20`.
-   */
-  readonly suggestedPrompt: string | undefined;
   /**
    * The sandbox this chat is bound to, while it rests and the next message
    * wakes it; `null` otherwise. The tab's host is not where that send runs: it
@@ -679,7 +668,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
     topSlot,
     getDraftBlobBridgeSupported,
     getQueuedSteerRestartConfirmationSupported,
-    suggestedPrompt,
     restingSandbox,
   } = props;
   // Where this composer's draft is kept: its chat in its task. One object per
@@ -809,7 +797,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
     draftHasImages,
     draftHasFiles,
     draftHasPendingFile,
-    draftIsPlaceholder,
     handleDocumentChange,
     handleSelectionChange,
     applyPendingDraft,
@@ -1225,27 +1212,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
     editorRef.current?.removeImageAttachmentById(id);
   }, []);
 
-  // Accepting the suggestion (the "Accept suggested reply" key, → unless
-  // rebound, or a rightward swipe on touch) FILLS and focuses - it never sends.
-  const fillSuggestedPrompt = useCallback(
-    (suggestion: string): boolean =>
-      fillComposerWithSuggestion(editorRef.current, suggestion),
-    [],
-  );
-  const offeredSuggestion =
-    suggestedPrompt !== undefined &&
-    suggestedPrompt.trim() !== "" &&
-    promptSuggestionAllowed({
-      topBannerKind,
-      sendDisabled: sendBlocked,
-      workspaceBlocked,
-      draftHasText,
-      draftHasImages,
-      draftIsPlaceholder,
-    })
-      ? suggestedPrompt
-      : null;
-
   // Excludes the model-resolution gate: ComposerToolbarRight ANDs the
   // store-derived `modelResolved` onto the send button, and the submit hook
   // re-checks it at dispatch, so this composer never re-renders when the
@@ -1411,8 +1377,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
                         onSelectionChange={handleSelectionChange}
                         onSubmit={handleSubmitDraft}
                         steerHintActive={steerHintActive}
-                        suggestedPrompt={offeredSuggestion}
-                        onAcceptSuggestion={fillSuggestedPrompt}
                         onPaste={onPaste}
                         onDragOver={onDragOver}
                         onDrop={onDrop}
