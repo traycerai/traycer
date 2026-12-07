@@ -494,11 +494,14 @@ export function isHostOverviewTab(
  * still names it asked for the version and the update, so it lands on Updates
  * rather than being ignored. Sandbox was folded into Installation: its facts
  * are the first group there, and its grants and ledger are Secrets and Costs.
+ * Access and setup is gone: its setup progress and Retry sit on the Overview
+ * row, and a link to it lands on Installation.
  */
 const RETIRED_HOST_OVERVIEW_TABS: ReadonlyMap<string, HostOverviewTab> =
   new Map([
     ["status", "updates"],
     ["sandbox", "installation"],
+    ["access", "installation"],
   ]);
 
 /**

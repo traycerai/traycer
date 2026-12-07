@@ -65,6 +65,7 @@ vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => ({
 
 import {
   cleanup,
+  act,
   fireEvent,
   render,
   screen,
@@ -495,6 +496,35 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
 
     expect(activeTabTestId()).toBe("host-overview-tab-installation");
     expect(screen.queryByRole("tab", { name: "Access and setup" })).toBeNull();
+    expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+  });
+
+  it("an 'access' open intent arriving on another tab opens Installation, the retired tab's replacement, and spends the intent", () => {
+    const fixture = buildFixture("host-a");
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    armSettingsOpenIntent({
+      section: "host",
+      resetToGeneral: false,
+      tab: "updates",
+      draft: null,
+      hostId: null,
+    });
+    renderPanel();
+    expect(activeTabTestId()).toBe("host-overview-tab-updates");
+
+    act(() => {
+      armSettingsOpenIntent({
+        section: "host",
+        resetToGeneral: false,
+        tab: "access",
+        draft: null,
+        hostId: null,
+      });
+    });
+
+    expect(activeTabTestId()).toBe("host-overview-tab-installation");
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
   });
 
