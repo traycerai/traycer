@@ -6478,7 +6478,7 @@ describe("<ChatTile />", () => {
     { role: "viewer", ownsChat: true, rest: "stopped" },
     { role: "viewer", ownsChat: false, rest: "suspended" },
   ] as const)(
-    "keeps the resting tile sendable only for the owner ($role, owns chat: $ownsChat, $rest)",
+    "keeps the resting tile sendable only for the owner, and its agent's sandboxes Open only for a viewer ($role, owns chat: $ownsChat, $rest)",
     async ({ role, ownsChat, rest }) => {
       if (!ownsChat) {
         useAuthStore.setState({
@@ -6492,6 +6492,25 @@ describe("<ChatTile />", () => {
       }
       chatHarness.teardown();
       chatHarness.install(role, []);
+      // The card and the dock row offer a sandbox's actions only once the
+      // viewer's own list read has answered.
+      poolChatRoutingTestState.directoryEnabled = true;
+      const { listSandboxes } = poolComposerActionsTestState.auth;
+      listSandboxes.mockResolvedValue({
+        kind: "ok",
+        response: { sandboxes: [] },
+      });
+      onTestFinished(() => {
+        listSandboxes.mockReset();
+      });
+      const madeByAgent = sandboxSummaryFixture({
+        id: "box-made",
+        hostId: "box-made-host",
+        displayName: "box-made",
+        environmentId: PERSONAL_SANDBOX_ENVIRONMENT,
+        createdByAgentId: CHAT_ARTIFACT.id,
+        createdByTaskId: EPIC_ID,
+      });
       taskSandboxTestState.personalEnvironmentId = PERSONAL_SANDBOX_ENVIRONMENT;
       taskSandboxTestState.sandboxes = [
         sandboxSummaryFixture({
@@ -6499,6 +6518,7 @@ describe("<ChatTile />", () => {
           displayName: "resting-box",
           environmentId: PERSONAL_SANDBOX_ENVIRONMENT,
         }),
+        madeByAgent,
       ];
       sandboxCatalogueTestState.catalogue = {
         providers: [],
@@ -6513,8 +6533,20 @@ describe("<ChatTile />", () => {
           environmentId: PERSONAL_SANDBOX_ENVIRONMENT,
           state: rest,
         }),
+        madeByAgent,
       ];
       act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: role,
+          queueItems: [],
+          settings: null,
+          messages: [
+            hostUserMessage(),
+            sandboxCreateAssistantMessage(["box-made"]),
+          ],
+          activeTurn: null,
+        });
         chatHarness
           .callbacks()
           .onConnectionStatus("reconnecting", null, null, null);
@@ -6534,6 +6566,19 @@ describe("<ChatTile />", () => {
         "No sandbox is running this agent",
       );
       expect(document.body.textContent).not.toContain("is offline");
+      const offered =
+        role === "owner"
+          ? ["Open box-made", "Suspend box-made", "Destroy box-made"]
+          : ["Open box-made"];
+      await waitFor(() => {
+        for (const surface of ["sandbox-created-card", "chat-sandboxes-row"]) {
+          expect(
+            within(screen.getByTestId(surface))
+              .getAllByRole("button")
+              .map((button) => button.getAttribute("aria-label")),
+          ).toEqual(offered);
+        }
+      });
       if (ownsChat) {
         expect(document.body.textContent).not.toContain("Read-only viewer");
         const send = screen.getByRole("button", { name: "Send" });

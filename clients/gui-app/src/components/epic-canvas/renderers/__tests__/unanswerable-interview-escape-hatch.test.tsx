@@ -103,6 +103,7 @@ function props(
     runtime: { snapshotLoaded: true },
     access: {
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct,
       readOnlyNotice: null,

@@ -10,6 +10,7 @@ import {
   act,
   cleanup,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -48,6 +49,7 @@ import {
   sandboxOperationFixture,
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { sandboxVerbFailureLine } from "@/lib/sandboxes/sandbox-strings";
@@ -976,6 +978,41 @@ describe("the sandbox card of a create call", () => {
       );
     },
   );
+
+  it("says a guarded Destroy skipped a sandbox that woke, on no card that only shows", async () => {
+    const sandboxId = "sbx-destroy-skipped";
+    const sandbox = row(sandboxId, { state: "awake" });
+    serveList([sandbox]);
+    mount(
+      <>
+        <CreateCallRegion sandboxId={sandboxId} />
+        <ChatStatusReadOnlyContext value>
+          <section aria-label="read-only">
+            {createCall(stamp(sandboxId))}
+          </section>
+        </ChatStatusReadOnlyContext>
+      </>,
+    );
+    await region(sandboxId).findByRole("button", {
+      name: `Open ${sandboxId}`,
+    });
+    // The idle-only destroy Settings sends for a sandbox it saw resting.
+    const { result } = renderHook(() => useSandboxDestroy(sandbox), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    });
+
+    act(() => result.current.mutate({ idleOnly: true, startedBy: "u1" }));
+
+    expect((await region(sandboxId).findByRole("status")).textContent).toBe(
+      `Skipped ${sandboxId} · no longer idle, left as it is`,
+    );
+    expect(region("read-only").queryByRole("status")).toBeNull();
+    expect(auth.destroySandbox).not.toHaveBeenCalled();
+  });
 
   it("marks an out-of-credits sandbox beside its state and offers details", async () => {
     serveList([

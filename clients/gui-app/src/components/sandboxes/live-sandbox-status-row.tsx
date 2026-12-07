@@ -65,12 +65,7 @@ export function LiveSandboxStatusRow(
     ? { open: listed.open, rest: null, destroy: false }
     : listed;
   const operation = useSandboxOperation(summary.id);
-  const failure =
-    !props.readOnly &&
-    operation?.kind === "failed" &&
-    isCardVerb(operation.verb)
-      ? sandboxOperationShown(operation, (verb) => cardOffers(offer, verb))
-      : null;
+  const notice = props.readOnly ? null : cardNotice(operation, offer);
   const idleTag = sandboxIdleTag(
     summary,
     summary.idleMinutes ?? STAGE_DEFAULT_IDLE_MINUTES,
@@ -90,8 +85,8 @@ export function LiveSandboxStatusRow(
         ) : null
       }
       notice={
-        failure === null ? null : (
-          <SandboxCardFailure summary={summary} failure={failure} />
+        notice === null ? null : (
+          <SandboxCardNotice summary={summary} operation={notice} />
         )
       }
       quiet={sandboxStatusQuiet(summary.state)}
@@ -110,6 +105,19 @@ function isCardVerb(verb: SandboxRowVerb): verb is CardVerb {
 
 function cardOffers(offer: SandboxCardOffer, verb: SandboxRowVerb): boolean {
   return verb === "destroy" ? offer.destroy : verb === offer.rest;
+}
+
+/**
+ * What the card says of its last action: a Suspend, Stop or Destroy that
+ * failed, or a guarded Destroy the server skipped because the sandbox woke.
+ */
+function cardNotice(
+  operation: SandboxRowOperation | null,
+  offer: SandboxCardOffer,
+): SandboxRowOperation | null {
+  if (operation?.kind === "skipped") return operation;
+  if (operation?.kind !== "failed" || !isCardVerb(operation.verb)) return null;
+  return sandboxOperationShown(operation, (verb) => cardOffers(offer, verb));
 }
 
 function SandboxStatusRowButtons(props: {
@@ -163,15 +171,12 @@ function SandboxStatusRowButtons(props: {
   );
 }
 
-/**
- * A Suspend, Stop or Destroy that failed, with the line and remedies every
- * sandbox surface shows.
- */
-function SandboxCardFailure(props: {
+/** The card's notice, with the line and remedies every sandbox surface shows. */
+function SandboxCardNotice(props: {
   readonly summary: SandboxSummary;
-  readonly failure: SandboxRowOperation;
+  readonly operation: SandboxRowOperation;
 }): ReactNode {
-  const { summary, failure } = props;
+  const { summary, operation } = props;
   const configuration = sandboxConfigurationOf(
     summary,
     useSandboxConfigurations(),
@@ -183,12 +188,12 @@ function SandboxCardFailure(props: {
       sandboxId={summary.id}
       name={summary.displayName}
       configuration={configuration ?? undefined}
-      operation={failure}
+      operation={operation}
       busy={verb.isPending || destroy.isPending}
       onRetry={(pressed) => {
         if (pressed === "destroy") {
           destroy.mutate(
-            failure.kind === "failed" ? failure.destroyRequest : undefined,
+            operation.kind === "failed" ? operation.destroyRequest : undefined,
           );
           return;
         }
