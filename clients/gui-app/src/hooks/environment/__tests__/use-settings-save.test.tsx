@@ -3475,18 +3475,32 @@ describe("on a computer running Personal", () => {
 
   it.each([
     {
-      label: "keeps",
-      pinnedVersion: "1.3.0",
+      label: "a pin the computer keeps",
+      version: "1.3.0",
+      listed: { pinnedVersion: "1.3.0" },
       expected: { ok: true, pinnedVersion: "1.3.0" },
     },
     {
-      label: "does not keep",
-      pinnedVersion: null,
+      label: "a pin the computer does not keep",
+      version: "1.3.0",
+      listed: { pinnedVersion: null },
+      expected: { ok: false, code: "verification-failed", detail: null },
+    },
+    {
+      label: "a clear the computer shows",
+      version: null,
+      listed: { pinnedVersion: null },
+      expected: { ok: true, pinnedVersion: null },
+    },
+    {
+      label: "a clear with no row that reads the pack",
+      version: null,
+      listed: null,
       expected: { ok: false, code: "verification-failed", detail: null },
     },
   ])(
-    "answers a pin the service took and the computer $label as the computer holds it",
-    async ({ pinnedVersion, expected }) => {
+    "answers $label as the computer holds it, though the service took it",
+    async ({ version, listed, expected }) => {
       const harness = makeSaveHarness({
         ownerKind: "user",
         rowsByKind: {
@@ -3494,7 +3508,7 @@ describe("on a computer running Personal", () => {
             itemRow(
               { kind: "pack_policy", key: "pack-a" },
               null,
-              { pinnedVersion: null, autoDownload: true },
+              { pinnedVersion: "1.2.0", autoDownload: true },
               3,
             ),
           ],
@@ -3504,14 +3518,17 @@ describe("on a computer running Personal", () => {
         {
           ...providerMutationState(PROVIDER_ID),
           packId: "pack-a",
-          managedVersions: {
-            autoDownload: true,
-            pinnedVersion,
-            updateAvailable: null,
-            sharedWithProviders: [],
-            totalSizeBytes: null,
-            available: [],
-          },
+          managedVersions:
+            listed === null
+              ? null
+              : {
+                  autoDownload: true,
+                  pinnedVersion: listed.pinnedVersion,
+                  updateAvailable: null,
+                  sharedWithProviders: [],
+                  totalSizeBytes: null,
+                  available: [],
+                },
         },
       ];
       const { result } = renderHook(() => useProvidersUsePackVersion(null), {
@@ -3523,8 +3540,8 @@ describe("on a computer running Personal", () => {
       await act(async () => {
         answer = await result.current.mutateAsync({
           packId: "pack-a",
-          version: "1.3.0",
-          policy: { pinnedVersion: "1.3.0", autoDownload: true },
+          version,
+          policy: { pinnedVersion: version, autoDownload: true },
         });
       });
 

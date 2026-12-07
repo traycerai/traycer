@@ -86,22 +86,22 @@ export function useProvidersUsePackVersionForClient(
           pressedOn,
         ),
       proposes: everyAnswerProposes,
-      // The service took the pin; it stands only once this computer applied
-      // it. One the computer did not keep is refused as
-      // `projectUsePackVersionResultToV10` refuses it: the pin was not kept.
+      // The service took the pin; it stands only once a row that reads the
+      // pack on this computer shows it. A pin or clear no row confirms is
+      // refused as `projectUsePackVersionResultToV10` refuses one: not kept.
       answerSaved: async ({ request, client: savedOn }) => {
         const { providers } = await savedOn.request("providers.list", {
           native: null,
         });
-        const pinned =
+        const managed =
           providers.find(
             (row) =>
               row.packId === request.packId && row.managedVersions !== null,
-          )?.managedVersions?.pinnedVersion ?? null;
+          )?.managedVersions ?? null;
         return {
           result:
-            pinned === request.version
-              ? { ok: true, pinnedVersion: pinned }
+            managed !== null && managed.pinnedVersion === request.version
+              ? { ok: true, pinnedVersion: managed.pinnedVersion }
               : { ok: false, code: "verification-failed", detail: null },
         };
       },
