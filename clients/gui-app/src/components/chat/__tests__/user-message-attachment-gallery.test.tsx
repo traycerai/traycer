@@ -72,7 +72,10 @@ describe("UserMessageAttachmentGallery", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /^Open Image#2/ }));
+    // A keyboard user tabbed onto the thumbnail before activating it.
+    const secondThumb = screen.getByRole("button", { name: /^Open Image#2/ });
+    secondThumb.focus();
+    fireEvent.click(secondThumb);
 
     expect(
       await screen.findByRole("status", { name: "Image 2 of 3" }),
@@ -102,6 +105,36 @@ describe("UserMessageAttachmentGallery", () => {
         screen.getByRole("button", { name: /^Open Image#3/ }),
       );
     });
+  });
+
+  it("returns focus to where it was when a mouse click opened the viewer", async () => {
+    vi.mocked(useChatAttachmentBlobSrc).mockImplementation((hash) => ({
+      status: "ready",
+      src: srcForHash(hash ?? ""),
+      mediaType: "image/png",
+    }));
+    renderGallery(
+      <>
+        <button type="button">Outside</button>
+        <UserMessageAttachmentGallery
+          align="end"
+          browserAnnotations={undefined}
+          attachments={threeImageAttachments()}
+        />
+      </>,
+    );
+    const outside = screen.getByRole("button", { name: "Outside" });
+    outside.focus();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open Image#2/ }));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(document.activeElement).toBe(outside);
   });
 
   it("draws no navigation for a single image", async () => {
