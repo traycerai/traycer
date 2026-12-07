@@ -731,6 +731,7 @@ describe("AgentHoverTooltip host section", () => {
 
   it.each([
     { sandbox: "an awake agent's", burst: true, state: "awake", says: true },
+    { sandbox: "a failed agent's", burst: true, state: "failed", says: true },
     {
       sandbox: "a suspended agent's",
       burst: true,

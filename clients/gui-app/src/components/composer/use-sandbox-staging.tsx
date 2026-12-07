@@ -860,7 +860,7 @@ function sandboxRowLines(
     const made =
       creator === null ? AGENT_SANDBOX : agentSandboxCreatedByLine(creator);
     return [
-      sandboxIdleClockRuns(summary.state)
+      sandboxIdleClockRuns(summary)
         ? `${made} · ${burstIdleShortLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES)}`
         : made,
     ];
