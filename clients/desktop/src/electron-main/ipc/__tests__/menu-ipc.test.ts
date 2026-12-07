@@ -28,6 +28,7 @@ interface FakeBridge {
   handlers: Map<string, (event: unknown, ...args: unknown[]) => unknown>;
   syncHandlers: Map<string, (event: unknown, ...args: unknown[]) => unknown>;
   resolveSenderWindowId(event: unknown): string | null;
+  reloadBrowserTab(webContentsId: number, ignoreCache: boolean): boolean;
   handleSync(
     channel: string,
     handler: (event: unknown, ...args: unknown[]) => unknown,
@@ -45,6 +46,7 @@ function makeBridge(): FakeBridge {
     handlers: new Map(),
     syncHandlers: new Map(),
     resolveSenderWindowId: vi.fn(() => "window-a"),
+    reloadBrowserTab: vi.fn(() => false),
     handleSync(channel, handler) {
       this.syncHandlers.set(channel, handler);
     },
