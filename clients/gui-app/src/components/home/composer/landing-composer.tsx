@@ -1,3 +1,4 @@
+import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import {
   accountPreferencesServedByMainProcess,
@@ -54,6 +55,7 @@ import { ProfileRateLimitSwitchBanner } from "@/components/chat/composer/profile
 import { ProfileDisabledBanner } from "@/components/chat/composer/profile-disabled-banner";
 import { useProfileEligibilityGate } from "@/components/chat/composer/use-profile-eligibility-gate";
 import { ProviderReauthBanner } from "@/components/chat/composer/provider-reauth-banner";
+import { MISSING_PROFILE_MESSAGE } from "@traycer-clients/shared/host-transport/profile-lifecycle-rejection";
 import {
   SIGNED_OUT_SEND_HINT,
   continueOnTerminalOffered,
@@ -976,6 +978,7 @@ function ComputerLandingComposer(
   const { submitBlocked, submitBlockedHint } = resolveLandingSubmitBlock({
     workspaceDisabledHint: workspaceGate.disabledHint,
     signedOut: reauthGate.signedOut,
+    profileMissing: reauthGate.reason === "profile_missing",
     packPreparingHint: packGate.hint,
     packBlocked: packGate.blocked,
     profileDisabled: profileEligibility.disabled,
@@ -1662,6 +1665,8 @@ function LandingReauthBanner(props: {
 function resolveLandingSubmitBlock(args: {
   readonly workspaceDisabledHint: string | null;
   readonly signedOut: boolean;
+  /** The gate refuses because the chosen account was removed: named as removed, never as a sign-in. */
+  readonly profileMissing: boolean;
   readonly packPreparingHint: string | null;
   readonly packBlocked: boolean;
   readonly profileDisabled: boolean;
@@ -1681,7 +1686,9 @@ function resolveLandingSubmitBlock(args: {
   }
   let reasonHint = args.packPreparingHint;
   if (args.profileDisabled) {
-    reasonHint = "Profile disabled — enable it or choose another profile";
+    reasonHint = PROFILE_DISABLED_HINT;
+  } else if (args.profileMissing) {
+    reasonHint = MISSING_PROFILE_MESSAGE;
   } else if (args.signedOut) {
     reasonHint = SIGNED_OUT_SEND_HINT;
   }

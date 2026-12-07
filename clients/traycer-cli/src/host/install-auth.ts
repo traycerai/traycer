@@ -16,6 +16,7 @@ import {
   type HostOwnershipResult,
 } from "@traycer-clients/shared/host-client/host-ownership";
 import { mintTeamComputerInstallTokenViaHttp } from "@traycer-clients/shared/host-client/team-computer-install";
+import { readOwnTeamSeatRoleViaHttp } from "@traycer-clients/shared/host-client/team-seat-role";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   composeRequestAbort,
@@ -76,6 +77,7 @@ import {
   type HostPidMetadata,
 } from "./pid-metadata";
 import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
+import { enrolledHostId } from "../internal/config-env-direct";
 import {
   forgetCliTeamHostToken,
   openCliHostSession,
@@ -742,10 +744,6 @@ async function attendedTeamInstallAfterSignIn(
     team,
     unwordedMintRefusalCliError,
   );
-  if (await hostIdentityMayExist(ctx.runtime.environment)) {
-    return { kind: "give", session };
-  }
-  const slug = target.label;
   // After this command made a sign-in, that sign-in is the one sent; a stored
   // one is read only when the command found it stored.
   const inline = session.inlineSignIn;
@@ -757,7 +755,19 @@ async function attendedTeamInstallAfterSignIn(
           authnBaseUrl: config.authnBaseUrl,
           userId: inline.userId,
         };
+  if (await hostIdentityMayExist(ctx.runtime.environment)) {
+    if (
+      auth !== null &&
+      (await viewerWouldGiveOwnComputer(userId, auth, target))
+    )
+      throw viewerCannotAddComputer();
+    return { kind: "give", session };
+  }
+  const slug = target.label;
   if (auth === null) throw signedOutCliError();
+  // No identity: the computer is not the team's, and the token would add it.
+  if (await seatIsViewers(userId, auth, target))
+    throw viewerCannotAddComputer();
   // Minted for the environment the sign-in's own list resolved: the shared
   // client refuses an answer for any other, and that id is what is staged.
   const mint = async (token: string) => {
@@ -821,6 +831,65 @@ async function attendedTeamInstallAfterSignIn(
         exitCode: 1,
       });
   }
+}
+
+/**
+ * The one sentence for a seat that reads the team and adds no computer to it,
+ * under the code a computer answers when the team refuses that seat's add.
+ */
+function viewerCannotAddComputer(): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.ENVIRONMENT_SEAT_WITHOUT_WRITE,
+    message: "Only admins and editors of this team can add a computer.",
+    details: null,
+    exitCode: 1,
+  });
+}
+
+/**
+ * Whether authn names this person's seat on the team as a Viewer's. False
+ * whenever the role is not read (no answer, a refusal, a role this command
+ * line does not know, a sign-in that is not this person's): the command then
+ * goes on and authn decides it.
+ */
+async function seatIsViewers(
+  userId: string,
+  auth: HostAuth,
+  target: SignInEnvironment,
+): Promise<boolean> {
+  if (auth.userId !== userId) return false;
+  const role = await readOwnTeamSeatRoleViaHttp(
+    auth.authnBaseUrl,
+    auth.token,
+    target.environmentId,
+  );
+  return role === "viewer";
+}
+
+/**
+ * Before an install that ends in a give: whether a Viewer's own computer
+ * would be given. Only a directory answer naming this computer as a person's
+ * says so. A computer already a team's is installed as before, and one whose
+ * owner is not read is decided at the give.
+ */
+async function viewerWouldGiveOwnComputer(
+  userId: string,
+  auth: HostAuth,
+  target: SignInEnvironment,
+): Promise<boolean> {
+  if (!(await seatIsViewers(userId, auth, target))) return false;
+  const hostId = await enrolledHostId().catch(() => null);
+  if (hostId === null) return false;
+  const directory = await readHostOwnershipViaHttp(
+    auth.authnBaseUrl,
+    auth.token,
+    hostId,
+  );
+  return (
+    directory.kind === "ok" &&
+    directory.host.kind !== "sandbox" &&
+    directory.host.owner.kind === "user"
+  );
 }
 
 /** authn refused the team install-token mint; nothing it sent is printed. */
@@ -1055,6 +1124,9 @@ export async function useInstalledHostTeam(
       exitCode: 1,
     });
   }
+  // The computer is the person's own: the give is what would add it.
+  if (await seatIsViewers(userId, auth, target))
+    throw viewerCannotAddComputer();
   const moveTarget: EnvironmentOperationTarget = {
     kind: "team",
     environmentId: target.environmentId,

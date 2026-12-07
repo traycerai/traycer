@@ -936,6 +936,7 @@ describe("<SandboxesSettingsPanel />", () => {
             os: null,
             value: { ...SANDBOX_DEFAULTS_VALUE, idleMinutes: 2 },
             revision: 3,
+            from: null,
           },
         ]);
       });
@@ -1079,6 +1080,7 @@ describe("<SandboxesSettingsPanel />", () => {
             os: null,
             value: { ...personal, idleMinutes: 91 },
             revision: 3,
+            from: null,
           },
         ]);
       });

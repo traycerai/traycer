@@ -237,6 +237,7 @@ function AgentDefinitionEditor(props: {
           os: null,
           value: { text },
           revision: definition.revision,
+          from: null,
         },
         {
           onSuccess: (result) =>
@@ -367,6 +368,7 @@ function NewAgentDefinition(props: {
           os: null,
           value: { text },
           revision: null,
+          from: null,
         },
         {
           onSuccess: (result) => {

@@ -32,6 +32,7 @@ import {
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import type { AccountOnList } from "@/lib/composer/resolve-seeded-profile-id";
 import { sortGuiHarnessesByProviderOrder } from "@/lib/provider-ordering";
+import { isHarnessRowSignedOut } from "@/lib/providers/provider-ambient-auth";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 
 /**
@@ -1389,6 +1390,13 @@ function presentedHarnessSelection(
     : available;
 }
 
+function hasReadyAuthStatus(harness: HarnessOption): boolean {
+  return (
+    harness.authStatus === "authenticated" ||
+    harness.authStatus === "configured"
+  );
+}
+
 function effectiveSelectionFromHarnesses(
   selection: HarnessModelSelection,
   harnesses: ReadonlyArray<HarnessOption> | undefined,
@@ -1396,6 +1404,8 @@ function effectiveSelectionFromHarnesses(
 ): HarnessModelSelection {
   if (harnesses === undefined) return selection;
   if (keepsUnavailablePick) return selection;
+  let firstReadyAuth: HarnessOption | null = null;
+  let firstNotSignedOut: HarnessOption | null = null;
   let firstEligible: HarnessOption | null = null;
   for (const harness of sortGuiHarnessesByProviderOrder(harnesses)) {
     // A harness whose availability probe is still in flight is NOT yet known to
@@ -1409,12 +1419,19 @@ function effectiveSelectionFromHarnesses(
       return selection;
     }
     if (!harness.available) continue;
+    if (hasReadyAuthStatus(harness)) {
+      firstReadyAuth ??= harness;
+    }
+    if (!isHarnessRowSignedOut(harness)) {
+      firstNotSignedOut ??= harness;
+    }
     firstEligible ??= harness;
     if (harness.id === selection.harnessId) return selection;
   }
-  if (firstEligible === null) return selection;
+  const fallback = firstReadyAuth ?? firstNotSignedOut ?? firstEligible;
+  if (fallback === null) return selection;
   // A forced surface reroute switches provider entirely - the old selection's
   // profile belongs to the harness being rerouted OFF of, so it never carries
   // over onto the new one.
-  return { harnessId: firstEligible.id, modelSlug: "", profileId: null };
+  return { harnessId: fallback.id, modelSlug: "", profileId: null };
 }

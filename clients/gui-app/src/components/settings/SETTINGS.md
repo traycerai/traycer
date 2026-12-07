@@ -945,8 +945,10 @@ Account; the rest is the app itself.
   Browser tab of Permissions (a region below the policy on a team, whose page
   has no tabs). `agent-definitions`,
   `browser-agent-access` and `machine-setup` are retired
-  (`RETIRED_SETTINGS_SECTION_IDS`): the first two redirect to Agents and
-  Permissions (`RETIRED_SECTION_REPLACEMENTS`, and their routes). These pages
+  (`RETIRED_SETTINGS_SECTION_IDS`): they redirect to Agents, Permissions and
+  Sandboxes (`RETIRED_SECTION_REPLACEMENTS`, and their routes). Machine
+  setup's per-OS script runs only on a sandbox without the newer sandbox
+  setup, which Sandboxes edits. These pages
   read through the window's own host (`usePersonalHostScope()`), never
   through the picker.
   - **Memories** is one switch, "Let agents use and update common memory":
@@ -1153,8 +1155,11 @@ text.
 
 Variables and shells, on Personal and on a team (`team-text-items.tsx`),
 keeps a saved row as the name, the value, and Remove. The value is labelled
-"Value for {name}" and commits on blur. A saved name is read-only: a saved row
-does not rename. **Add a variable** reveals a row whose
+"Value for {name}" and commits on blur. Typing a new name and saving renames
+the variable in one step, keeping its value: one save that names the old row
+(`from`), refused with nothing written when the old row moved or the new name
+is taken at that OS; a name that is not a variable name snaps back. **Add a
+variable** reveals a row whose
 value is labelled "New variable value", with Apply and Discard. A Local host's
 own variables (`EnvOverrideEditor`) stay the name, Set or Unset, the value, and
 a trash control. Shell path and arguments stay editable

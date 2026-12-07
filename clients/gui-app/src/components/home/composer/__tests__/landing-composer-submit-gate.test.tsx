@@ -46,6 +46,7 @@ import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-sc
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { TerminalAccountFirstMention } from "@/components/home/pickers/terminal-account-first-mention";
 import { useTerminalAccountMentionStore } from "@/stores/onboarding/terminal-account-mention-store";
+import { MISSING_PROFILE_MESSAGE } from "@traycer-clients/shared/host-transport/profile-lifecycle-rejection";
 import { SIGNED_OUT_SEND_HINT } from "@/components/chat/composer/use-provider-reauth-gate";
 import {
   readStagedSandbox,
@@ -128,6 +129,8 @@ const testState = vi.hoisted(() => ({
   /** The agent the person picked, as the toolbar holds it raw. */
   pickHarness: "codex",
   pickModel: "gpt-6.1-sol",
+  /** The account the person picked, as the toolbar holds it raw. */
+  pickProfileId: null as string | null,
   /** The composer's pack gate: the client it read and the harness it asked for. */
   packGateCalls: [] as Array<{
     readonly client: unknown;
@@ -177,6 +180,12 @@ const testState = vi.hoisted(() => ({
         readonly candidates: [];
       }>
     | undefined,
+  /** The resolved host's removed accounts, beside `providers`. */
+  removedProfiles: [] as Array<{
+    readonly providerId: string;
+    readonly profileId: string;
+    readonly aliases: string[];
+  }>,
   providerListeners: new Set<() => void>(),
   modelCatalogEnabled: false,
   namedModels: [] as Array<ModelOption>,
@@ -487,7 +496,9 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
           get modelSlug() {
             return testState.pickModel;
           },
-          profileId: null,
+          get profileId() {
+            return testState.pickProfileId;
+          },
         },
         permission: "supervised",
         reasoning: "high",
@@ -531,7 +542,10 @@ vi.mock(
           () => testState.providers,
         );
         return {
-          data: providers === undefined ? undefined : { providers },
+          data:
+            providers === undefined
+              ? undefined
+              : { providers, removedProfiles: testState.removedProfiles },
           isError: false,
         };
       },
@@ -999,6 +1013,8 @@ afterEach(() => {
   testState.toolbarStore?.setState({ reasoning: "medium" });
   testState.pickHarness = "codex";
   testState.pickModel = "gpt-6.1-sol";
+  testState.pickProfileId = null;
+  testState.removedProfiles = [];
   testState.packGateCalls = [];
   testState.defaultHostPackGateReads = 0;
   testState.namedDraftHostId = null;
@@ -2045,6 +2061,36 @@ describe("LandingComposer direct submit gate", () => {
 
     expect(testState.submit).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("reauth-banner")).toBeNull();
+  });
+
+  it("refuses a send on a removed account and names it as removed on the send button, never as a sign-in", () => {
+    testState.pickHarness = "claude";
+    testState.pickProfileId = "claude-removed";
+    testState.providers = [claudeCodeProvider(null)];
+    testState.removedProfiles = [
+      { providerId: "claude-code", profileId: "claude-removed", aliases: [] },
+    ];
+    render(
+      <LandingComposer
+        draftId={null}
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    const installEditor = testState.installEditor;
+    if (installEditor === null) throw new Error("expected ComposerBody seam");
+    installEditor();
+    const snapshot = testState.snapshot;
+    if (snapshot === null) throw new Error("expected snapshot seam");
+    snapshot();
+
+    fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+
+    expect(testState.submit).not.toHaveBeenCalled();
+    expect(screen.getByTestId("send-hint").textContent).toBe(
+      MISSING_PROFILE_MESSAGE,
+    );
   });
 
   it("locks editor input, paste ingestion, and workspace controls during a submission", () => {
