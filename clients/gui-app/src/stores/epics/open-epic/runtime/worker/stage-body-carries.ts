@@ -201,7 +201,13 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
             this.artifactId,
             run.slice(placed),
             this.staging,
-            { authority, attempt, binding: first.sourceBinding, continues },
+            {
+              authority,
+              attempt,
+              binding: first.sourceBinding,
+              continues,
+              client: this.states.client,
+            },
           )
         : null;
     if (bytes === null) {
@@ -228,7 +234,13 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       const native = first.work.placeNativeSequence(
         run,
         this.staging,
-        { authority, attempt, binding: first.sourceBinding, continues: false },
+        {
+          authority,
+          attempt,
+          binding: first.sourceBinding,
+          continues: false,
+          client: this.states.client,
+        },
         this.output,
       );
       this.accounted.wrote ||= native;

@@ -423,10 +423,11 @@ export interface HeldPlacement {
 /** What a translation reads from its staging pass. */
 function heldReplay(
   held: HeldPlacement | undefined,
-): Pick<BodyReplayBlocks, "later"> {
-  if (held === undefined) return { later: undefined };
+): Pick<BodyReplayBlocks, "later" | "client"> {
+  if (held === undefined) return { later: undefined, client: undefined };
   return {
     later: (block, seed) => held.states.holds(held.index, [block], seed),
+    client: held.states.client,
   };
 }
 
@@ -445,6 +446,7 @@ export interface BodyReplayBlocks {
   readonly previous: BodyBlockTargets;
   readonly translated: Map<string, BodyBlockTarget>;
   readonly later: HeldLaterState | undefined;
+  readonly client: number | undefined;
 }
 
 type Translate = (
@@ -574,6 +576,8 @@ interface SequenceDestination {
   readonly binding: string | undefined;
   /** The run extends the translated run the attempt already holds. */
   readonly continues: boolean;
+  /** The pass's one Yjs client, which a translated run writes under. */
+  readonly client: number;
 }
 
 function translatedIntervals(
@@ -973,7 +977,7 @@ export class OwedBodyWork {
     artifactId: string,
     sources: readonly SequentialRendererCut[],
     staging: BodyCarryStaging,
-    { authority, attempt, binding, continues }: SequenceDestination,
+    { authority, attempt, binding, continues, client }: SequenceDestination,
   ): Uint8Array[] | null {
     const owner = this.bindings.get(binding);
     const anchor =
@@ -1001,6 +1005,8 @@ export class OwedBodyWork {
       updates.push(bytes);
     };
     staging.discardCandidate();
+    const own = staging.destination.clientID;
+    staging.destination.clientID = client;
     staging.destination.on("update", record);
     try {
       for (const [index, source] of sources.entries()) {
@@ -1027,6 +1033,7 @@ export class OwedBodyWork {
       }
     } finally {
       staging.destination.off("update", record);
+      staging.destination.clientID = own;
     }
     return updates;
   }

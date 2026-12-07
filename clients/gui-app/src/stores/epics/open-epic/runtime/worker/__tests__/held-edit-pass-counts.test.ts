@@ -221,8 +221,9 @@ function checkResult(run: {
   update: Uint8Array;
   kind: Seed;
   n: number;
+  passes: number;
 }) {
-  const { typing, authority, update, kind, n } = run;
+  const { typing, authority, update, kind, n, passes } = run;
   const served = doc(501, Y.encodeStateAsUpdate(authority));
   if (update.byteLength > 0) Y.applyUpdate(served, update);
   expect(served.store.pendingStructs).toBeNull();
@@ -236,8 +237,9 @@ function checkResult(run: {
   const foreign = foreignClients(update);
   if (kind === "native") expect(foreign).toHaveLength(0);
   else {
-    expect(foreign).toHaveLength(n);
-    for (const [, clock] of foreign) expect(clock).toBe(1);
+    // One Yjs client per staging pass, holding every key once.
+    expect(foreign).toHaveLength(passes);
+    expect(foreign.reduce((keys, [, clock]) => keys + clock, 0)).toBe(n);
   }
 }
 
@@ -378,6 +380,7 @@ for (const kind of ["native", "rebuilt"] as const) {
         update: run.update,
         kind,
         n,
+        passes: 1,
       });
     }
     assertLinear(`install ${kind}`, by, limits);
@@ -396,6 +399,7 @@ for (const kind of ["native", "rebuilt"] as const) {
           update: run.update,
           kind,
           n,
+          passes: retained ? 2 : 1,
         });
       }
       assertLinear(`carry ${kind}${retained ? " retained" : ""}`, by, limits);
@@ -416,6 +420,7 @@ for (const kind of ["native", "rebuilt"] as const) {
         update: second.update,
         kind,
         n,
+        passes: 1,
       });
       expect(structIds(second.update)).toEqual(structIds(first.update));
     }

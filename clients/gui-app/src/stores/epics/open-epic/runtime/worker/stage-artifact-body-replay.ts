@@ -750,6 +750,9 @@ function prepareMarkdownPlacement({
   const shadow = new Y.Doc();
   try {
     Y.applyUpdate(shadow, Y.encodeStateAsUpdate(fresh));
+    // Set after loading the candidate, which may already hold this client's
+    // earlier translations, so Yjs never sees its own id arrive remotely.
+    if (blocks?.client !== undefined) shadow.clientID = blocks.client;
     const priorBlank = blocks?.previous.get(emptyBodySlot);
     if (
       priorBlank?.kind === "write" &&
