@@ -487,24 +487,6 @@ function asBlocks(block: Block | undefined): Block[] {
   return block === undefined ? [] : [block];
 }
 
-function afterPeerMatch(
-  base: Block | undefined,
-  authored: Block | undefined,
-  seed: Block | undefined,
-  previous: BodyBlockTargets | undefined,
-): Block[] | undefined {
-  const prior = base && previous?.get(base.id);
-  if (
-    prior?.kind !== "peer-match" ||
-    seed === undefined ||
-    prior.id !== seed.id
-  )
-    return undefined;
-  return authored?.key === base?.key && authored?.id === base?.id
-    ? [seed]
-    : [seed, ...asBlocks(authored)];
-}
-
 function coalesce(
   authored: Block | undefined,
   seed: Block | undefined,
@@ -524,8 +506,6 @@ function mergeSlot(
   seed: Block | undefined,
   placing: Placing,
 ): Block[] {
-  const matched = afterPeerMatch(base, authored, seed, placing.previous);
-  if (matched !== undefined) return matched;
   const theirs = asBlocks(seed);
   const ours = asBlocks(authored);
   const theirKey = seed?.key;
