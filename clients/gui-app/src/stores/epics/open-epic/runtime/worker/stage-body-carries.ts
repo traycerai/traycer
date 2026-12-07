@@ -165,6 +165,8 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
         seek: tail.phase === "seeking",
         continues: tail.phase === "translated",
       });
+    else if (tail.phase === "native" && this.appendNative(carries, run))
+      this.tail = { last: carries[run.length - 1], phase: "native" };
     else {
       for (let index = 0; index < run.length; index++)
         this.stageOne(carries[index]);
@@ -219,6 +221,36 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
     const phase: RunPhase =
       active || this.accounted.wrote ? "translated" : "seeking";
     return { last, phase };
+  }
+
+  /** Whether the native run the last step ended in took all of `run`. */
+  private appendNative(
+    carries: readonly Placement[],
+    run: readonly SequentialRendererCut[],
+  ): boolean {
+    const { authority, attempt } = this.target;
+    const first = carries[0];
+    if (
+      !authority ||
+      !attempt ||
+      !first.work.placeNativeSequence(
+        run,
+        this.staging,
+        {
+          authority,
+          attempt,
+          binding: first.sourceBinding,
+          continues: true,
+          client: this.states.client,
+        },
+        this.output,
+      )
+    )
+      return false;
+    this.accounted.wrote = true;
+    for (let index = 0; index < run.length; index++)
+      this.placedCarries.push(carries[index]);
+    return true;
   }
 
   /** How many of `run`'s leading cuts the translated run appended. */
@@ -347,6 +379,26 @@ export function stageBodyCarries<Placement extends BodyCarryPlacement>(
   );
   batch.stage(carries);
   return batch.result();
+}
+
+/**
+ * `held`, already placed on `batch`, with `tail` placed after it as one stage
+ * of all the carries would place them. `"refused"` when the tail would not
+ * continue the batch's last run that way; the batch is then untouched.
+ * `"partial"` when any carry is left unplaced: the batch's candidate then
+ * holds part of the tail, so it must be neither committed nor extended.
+ */
+export function extendBodyCarryBatch<Placement extends BodyCarryPlacement>(
+  artifactId: string,
+  batch: BodyCarryBatch<Placement>,
+  held: readonly Placement[],
+  tail: readonly Placement[],
+): StagedBodyCarryBatch<Placement> | "refused" | "partial" {
+  if (!batch.extends(tail[0])) return "refused";
+  const staged = stageBodyCarries(artifactId, { batch }, tail);
+  return staged.placedCarries.length === held.length + tail.length
+    ? staged
+    : "partial";
 }
 
 function nativeSequence<Placement extends BodyCarryPlacement>(
