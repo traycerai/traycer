@@ -150,8 +150,8 @@ function projectEnvelope(
 
 /**
  * An error event rebuilt from these fields alone: masked text; exceptions
- * whose frames are the app's own bundle files; debug images rebuilt from
- * those files; breadcrumbs projected; and the trusted fields above. No user,
+ * whose frames have the shape of the build's own files (`bundleFileOf`);
+ * debug images rebuilt from those files; breadcrumbs projected; and the trusted fields above. No user,
  * extra, request, fingerprint, dist, mechanism data or function names - the
  * uploaded sourcemaps restore a frame's function from its line and column.
  * `beforeSend` runs it too, so the shared hooks only ever scan its output.
@@ -206,7 +206,7 @@ function projectException(raw: unknown): Exception {
   };
 }
 
-/** A frame from one of the app's own bundle files, or no frame at all. */
+/** A frame from a file of the build's shape (`bundleFileOf`), or no frame. */
 function projectFrame(raw: unknown): StackFrame[] {
   const file = bundleFileOf(textOf(fieldOf(raw, "filename")));
   return file === undefined
@@ -222,10 +222,12 @@ function projectFrame(raw: unknown): StackFrame[] {
 }
 
 /**
- * `url` without its query or fragment when it is one of the app's own bundle
- * files: the page's own origin and the exact path shape the build emits. A
- * file is never taken to be the app's on any other evidence, the SDK's
- * debug-id registry included.
+ * `url` without its query or fragment when it has the page's own origin and
+ * exactly the path shape the build emits. That is a shape, not a list of the
+ * files the build wrote: on the phone, a script on the app's origin can only
+ * be a file the app ships - the WebView serves nothing else there, and the
+ * app evaluates no code under a name it chooses - so the shape is taken as
+ * enough. No other evidence counts, the SDK's debug-id registry included.
  */
 function bundleFileOf(url: string | undefined): string | undefined {
   if (url === undefined) return undefined;
@@ -246,8 +248,8 @@ function bundleFileOf(url: string | undefined): string | undefined {
 /**
  * The debug id of each bundle file that registered one (`_sentryDebugIds`,
  * the page's chunks and through `webWorkerIntegration` its workers'), keyed
- * the same way frames are, so a registry entry outside the app's own files is
- * never matched.
+ * the same way frames are, so a registry entry of any other shape is never
+ * matched.
  */
 function bundleFilesWithDebugIds(): ReadonlyMap<string, string> {
   const files = new Map<string, string>();

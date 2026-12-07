@@ -480,6 +480,73 @@ describe("worker error reports with webWorkerIntegration", () => {
     }
   });
 
+  it("still posts debug ids when the rejection listener cannot attach", () => {
+    startWebWorkerClient(undefined);
+    const posted: unknown[] = [];
+    const local = new EventTarget();
+    const scope: SentryWorkerScope = {
+      postMessage(message) {
+        posted.push(message);
+      },
+      addEventListener(type, listener) {
+        if (type === "unhandledrejection") {
+          throw new Error("could not attach");
+        }
+        local.addEventListener(type, listener);
+      },
+      removeEventListener(type, listener) {
+        local.removeEventListener(type, listener);
+      },
+      location: { href: appFile() },
+      _sentryDebugIds: debugIdMap(appFile()),
+    };
+    listenForErrorReportOptIn(scope);
+    expect(() => {
+      local.dispatchEvent(optInEvent());
+    }).not.toThrow();
+    expect(posted).toHaveLength(1);
+    expect(fieldOf(posted[0], "_sentryMessage")).toBe(true);
+  });
+
+  it("sends on the client that passed the check, and nowhere after a swap", async () => {
+    await resetSentry();
+    const staying = startWebWorkerClient(undefined);
+    reportRuntimeWorkerFatal("stays reported", null);
+    await Promise.resolve();
+    expect(eventsFrom(staying)).toHaveLength(1);
+
+    await resetSentry();
+    const first = startWebWorkerClient(undefined);
+    const queued: Array<() => void> = [];
+    const original = globalThis.queueMicrotask.bind(globalThis);
+    globalThis.queueMicrotask = (callback: () => void) => {
+      queued.push(callback);
+    };
+    const second: unknown[] = [];
+    try {
+      reportRuntimeWorkerFatal("runtime blew up", null);
+      expect(queued).toHaveLength(1);
+      init({
+        dsn: "https://public@sentry.invalid/1",
+        defaultIntegrations: false,
+        integrations: [],
+        transport: () => ({
+          send: (envelope) => {
+            second.push(envelope);
+            return Promise.resolve({ statusCode: 200 });
+          },
+          flush: () => Promise.resolve(true),
+        }),
+      });
+      const report = queued[0];
+      report();
+      expect(second).toEqual([]);
+      expect(eventsFrom(first)).toEqual([]);
+    } finally {
+      globalThis.queueMicrotask = original;
+    }
+  });
+
   it("still forwards a rejection when the debug-id post throws", () => {
     startWebWorkerClient(undefined);
     const forwarded: unknown[] = [];

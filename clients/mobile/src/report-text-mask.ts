@@ -14,10 +14,13 @@
  *    number of one to three digits, either with sentence punctuation around
  *    it. Every other span is replaced whole: anything with a digit, slash,
  *    colon, `@`, underscore, dot or other separator inside it.
- * 4. The result keeps the same length budget, whole spans at a time: a
- *    placeholder can be longer than the span it replaces, and text masked
- *    twice - at record time and again on the way out - must come out the
- *    same.
+ * 4. The result keeps the same length budget, the cut marker included, whole
+ *    spans at a time: a placeholder can be longer than the span it replaces.
+ * 5. The whole pass repeats until it changes nothing, because text is masked
+ *    twice - at record time and again on the way out - and must come out the
+ *    same. The shared redaction does not always take a credential field whole
+ *    in one call (`Cookie: $ | summary` keeps `summary` for the next call),
+ *    and a pass only ever replaces or drops, so it settles in one or two.
  *
  * What passes, on purpose: ordinary words, including a name or a slug that is
  * an ordinary word. Phone only; the desktop sends its reports through the
@@ -28,6 +31,9 @@ import { scrubClientText } from "@traycer-clients/shared/platform/sentry-scrub";
 /** What a value becomes when nothing of it can be kept. */
 export const REDACTED = "<redacted>";
 const CUT = "<cut>";
+const CUT_SUFFIX = ` ${CUT}`;
+/** Passes allowed before a text that still changes is replaced whole. */
+const MAX_PASSES = 4;
 
 /**
  * Kept under the 2,048 characters the SDK cuts a breadcrumb message to after
@@ -45,7 +51,7 @@ const ALLOWED_SPAN =
 /**
  * The origin a URL names, or `<redacted>` when it names none: a relative URL,
  * a value that is not a URL, or one with no host (`data:`, `file:`). For the
- * trail's URL fields and the app's own bundle files only; a URL in free text
+ * trail's URL fields and stack frames' files only; a URL in free text
  * is a span like any other.
  */
 export function originOf(value: string): string {
@@ -64,24 +70,43 @@ export function originOf(value: string): string {
 
 /** `text` as it may leave the phone; see the module comment. */
 export function maskReportText(text: string): string {
+  let masked = maskOnce(text);
+  for (let pass = 1; pass < MAX_PASSES; pass += 1) {
+    const again = maskOnce(masked);
+    if (again === masked) return masked;
+    masked = again;
+  }
+  // Never seen, and still safe: the marker is a text no pass changes.
+  return REDACTED;
+}
+
+function maskOnce(text: string): string {
   const input = withinBudget(text);
   // Spans at even indexes, the whitespace before each at the odd index ahead
   // of it.
   const parts = scrubClientText(input).split(WHITESPACE_RUN);
-  let masked = "";
+  const pieces: string[] = [];
+  let length = 0;
   let cut = input.length < text.length;
   for (let index = 0; index < parts.length; index += 2) {
     const span = parts[index] ?? "";
     const piece = `${parts[index - 1] ?? ""}${isAllowedSpan(span) ? span : REDACTED}`;
-    if (masked.length + piece.length > MAX_TEXT_LENGTH) {
+    if (length + piece.length > MAX_TEXT_LENGTH) {
       cut = true;
       break;
     }
-    masked += piece;
+    pieces.push(piece);
+    length += piece.length;
   }
-  if (!cut) return masked;
-  const kept = masked.trimEnd();
-  return kept.length === 0 ? CUT : `${kept} ${CUT}`;
+  if (!cut) return pieces.join("");
+  // The marker counts against the budget too; whole spans make room for it.
+  while (length + CUT_SUFFIX.length > MAX_TEXT_LENGTH) {
+    const dropped = pieces.pop();
+    if (dropped === undefined) break;
+    length -= dropped.length;
+  }
+  const kept = pieces.join("").trimEnd();
+  return kept.length === 0 ? CUT : `${kept}${CUT_SUFFIX}`;
 }
 
 /** `text` up to the budget, ending at a whitespace boundary. */

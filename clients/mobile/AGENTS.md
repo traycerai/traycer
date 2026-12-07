@@ -133,9 +133,9 @@ device. Android sets no `android:screenOrientation`.
   from named fields alone, and nothing is copied from a report when a trusted
   source exists - release and environment from the baked config, tags and
   contexts from what the shell approved, names (breadcrumb categories,
-  mechanism types, drop reasons) only from fixed enums, frames only from the
-  app's own bundle files (the exact `/assets/<name>-<hash>.js` shape the
-  build emits) - so a field nobody listed never
+  mechanism types, drop reasons) only from fixed enums, frames only from
+  files of the exact `/assets/<name>-<hash>.js` shape the build emits, on the
+  app's own origin - so a field nobody listed never
   leaves, whoever set it. Free text keeps only allowed span shapes
   (`src/report-text-mask.ts`: words and short numbers; every other span is
   replaced whole), after a length cap and the shared credential redaction -

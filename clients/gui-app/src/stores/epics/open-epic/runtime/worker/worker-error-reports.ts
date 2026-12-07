@@ -27,6 +27,7 @@ import {
   captureEvent,
   getClient,
   registerWebWorker,
+  type Event,
   type StackFrame,
 } from "@sentry/browser";
 
@@ -84,11 +85,14 @@ export function listenForErrorReportOptIn(scope: SentryWorkerScope): void {
   const onMessage = (event: unknown): void => {
     if (!isMessageCarrying(event, OPT_IN_KEY)) return;
     scope.removeEventListener("message", onMessage);
-    // Forwarding and the debug ids are independent: neither failing may stop
-    // the other, and neither may become the worker's own failure.
-    scope.addEventListener("unhandledrejection", (rejection) => {
-      bestEffort(() => {
-        scope.postMessage({ [REJECTION_KEY]: describeRejection(rejection) });
+    // Forwarding and the debug ids are independent: neither failing - to
+    // attach, to register or to post - may stop the other, and neither may
+    // become the worker's own failure.
+    bestEffort(() => {
+      scope.addEventListener("unhandledrejection", (rejection) => {
+        bestEffort(() => {
+          scope.postMessage({ [REJECTION_KEY]: describeRejection(rejection) });
+        });
       });
     });
     bestEffort(() => {
@@ -192,10 +196,17 @@ function reportWorkerFailure(
   failure: WorkerFailure,
 ): void {
   bestEffort(() => {
-    if (installedWebWorkerIntegration() === undefined) return;
+    const client = getClient();
+    if (client?.getIntegrationByName("WebWorker") === undefined) return;
     queueMicrotask(() => {
       bestEffort(() => {
-        captureWorkerFailure(kind, failure);
+        // Through the client that asked for worker reports, or not at all: a
+        // client put in its place since then asked for nothing, and need not
+        // project what it sends the way the shell's does.
+        if (getClient() !== client) return;
+        captureEvent(
+          workerFailureEvent(kind, failure, client.getOptions().stackParser),
+        );
       });
     });
   });
@@ -213,17 +224,14 @@ function bestEffort(work: () => void): void {
   }
 }
 
-function captureWorkerFailure(
+function workerFailureEvent(
   kind: "fatal" | "rejection",
   failure: WorkerFailure,
-): void {
-  const client = getClient();
-  if (client === undefined) return;
+  parseStack: (stack: string) => StackFrame[],
+): Event {
   const frames =
-    failure.stack === null
-      ? []
-      : client.getOptions().stackParser(failure.stack).map(projectFrame);
-  captureEvent({
+    failure.stack === null ? [] : parseStack(failure.stack).map(projectFrame);
+  return {
     level: "error",
     exception: {
       values: [
@@ -239,7 +247,7 @@ function captureWorkerFailure(
         },
       ],
     },
-  });
+  };
 }
 
 /**

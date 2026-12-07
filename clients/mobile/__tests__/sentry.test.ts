@@ -598,24 +598,49 @@ describe("what leaves the phone", () => {
     expect(input.length).toBeGreaterThan(TEXT_LIMIT);
     expect(input.charAt(TEXT_LIMIT)).toBe("a");
     const masked = maskReportText(input);
-    expect(masked).toBe(`${spanBefore} <cut>`);
+    expect(masked).toBe("<cut>");
     expect(masked).not.toContain("alicia");
     const punctuation = Array.from({ length: 1_400 }, () => "a1").join(" ");
+    const words = "alpha ".repeat(5_000).slice(0, 25_000);
+    const letters = `${"a".repeat(TEXT_LIMIT)} word`;
+    const cookie = "Cookie: $ | summary";
     const samples = [
       "The runtime failed while starting.",
       punctuation,
       ";".repeat(5_000),
-      "alpha ".repeat(5_000).slice(0, 25_000),
+      words,
       "a".repeat(20_000),
+      letters,
       input,
+      cookie,
+      "Authorization: Bearer abc | next words",
+      "Set-Cookie: a=b; Path=/ then words",
     ];
     for (const sample of samples) {
       const once = maskReportText(sample);
-      expect(once.length).toBeLessThanOrEqual(TEXT_LIMIT + CUT_MARKER.length);
+      expect(once.length).toBeLessThanOrEqual(TEXT_LIMIT);
       expect(maskReportText(once)).toBe(once);
     }
     expect(maskReportText(";".repeat(5_000))).toBe("<cut>");
     expect(maskReportText("a".repeat(20_000))).toBe("<cut>");
+    expect(maskReportText(letters)).toBe("<cut>");
+    expect(maskReportText(letters).length).toBeLessThanOrEqual(TEXT_LIMIT);
+    const maskedWords = maskReportText(words);
+    expect(maskedWords.length).toBeLessThanOrEqual(TEXT_LIMIT);
+    expect(maskedWords.endsWith(CUT_MARKER)).toBe(true);
+    const cookieOnce = maskReportText(cookie);
+    const cookieTwice = maskReportText(cookieOnce);
+    expect(cookieOnce).toBe("Cookie: <redacted>");
+    expect(cookieTwice).toBe(cookieOnce);
+    expect(cookieOnce).not.toContain("summary");
+    const bearer = maskReportText("Authorization: Bearer abc | next words");
+    expect(bearer).toBe(
+      "Authorization: Bearer <redacted> <redacted> next words",
+    );
+    expect(bearer).not.toContain("abc");
+    const setCookie = maskReportText("Set-Cookie: a=b; Path=/ then words");
+    expect(setCookie).toBe("Set-Cookie: <redacted>");
+    expect(setCookie).not.toContain("a=b");
     expect(maskReportText("The runtime failed while starting.")).toBe(
       "The runtime failed while starting.",
     );
@@ -1396,11 +1421,22 @@ describe("what leaves the phone", () => {
       {},
     );
     const atRecord = recorded?.message;
+    const cookie = "Cookie: $ | summary";
+    const cookieRecorded = beforeBreadcrumb(
+      { category: "console", message: cookie },
+      {},
+    );
+    const cookieAtRecord = cookieRecorded?.message;
     const sent = startClient("production");
     addBreadcrumb({
       category: "console",
       level: "error",
       message: punctuation,
+    });
+    addBreadcrumb({
+      category: "console",
+      level: "error",
+      message: cookie,
     });
     captureException(new Error("ordinary"));
     await flushed();
@@ -1409,6 +1445,12 @@ describe("what leaves the phone", () => {
     );
     expect(fieldOf(consoleCrumb, "message")).toBe(atRecord);
     expect(atRecord).toBe(maskReportText(punctuation));
+    const cookieCrumb = breadcrumbsOf(eventsFrom(sent)[0]).find(
+      (breadcrumb) => fieldOf(breadcrumb, "message") === cookieAtRecord,
+    );
+    expect(fieldOf(cookieCrumb, "message")).toBe(cookieAtRecord);
+    expect(cookieAtRecord).toBe("Cookie: <redacted>");
+    expect(cookieAtRecord).toBe(maskReportText(cookie));
   });
 });
 
