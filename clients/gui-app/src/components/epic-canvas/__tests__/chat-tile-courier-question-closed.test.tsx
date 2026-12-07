@@ -176,7 +176,7 @@ describe("a bot's simple question card", () => {
     expect(chip(card(), "Option A").disabled).toBe(false);
 
     act(() => {
-      recordNegotiatedHostMethods(laneHostId(), ["epic.status.subscribe"]);
+      recordNegotiatedHostMethods(laneHostId(), ["epic.listChatRecords"]);
     });
 
     expect(chip(card(), "Option A").disabled).toBe(true);

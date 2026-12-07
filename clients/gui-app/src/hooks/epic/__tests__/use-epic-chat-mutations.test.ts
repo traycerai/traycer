@@ -409,7 +409,7 @@ describe("useEpicCreateChatForHostClient", () => {
     const handle = __getOpenEpicRegistryForTests().peek("e-older");
     if (handle === null) throw new Error("expected the task's session");
     handleHostIds.set(handle, "host-older");
-    recordNegotiatedHostMethods("host-older", ["epic.status.subscribe"]);
+    recordNegotiatedHostMethods("host-older", ["epic.listChatRecords"]);
     try {
       renderHook(() => useEpicCreateChatForHostClient(null), {
         wrapper: makeWrapper(),

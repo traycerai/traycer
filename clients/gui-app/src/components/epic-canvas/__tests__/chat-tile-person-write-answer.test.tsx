@@ -227,7 +227,7 @@ describe("a chat of another computer", () => {
 
   it("not checked: the notice and Report, and no Try again, which asks the task's own host", async () => {
     recordNegotiatedHostMethods("host-after-repoint", [
-      "epic.status.subscribe",
+      "epic.listChatRecords",
       "epic.retryChatMigration",
     ]);
     await chatOnAnotherHost();
@@ -247,7 +247,7 @@ describe("a chat of the task's own host that its host says was not checked", () 
     const retry = vi.fn();
     act(() => {
       recordNegotiatedHostMethods(laneHostId(), [
-        "epic.status.subscribe",
+        "epic.listChatRecords",
         "epic.retryChatMigration",
       ]);
       liveHandle().store.setState({ retryChatMigration: retry });

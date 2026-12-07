@@ -3532,7 +3532,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       seedAwakeMessage();
       recordNegotiatedHostManifest(SANDBOX_HOST, {
         "epic.createChat": { major: 1, minor: 2 },
-        "epic.status.subscribe": { major: 1, minor: 0 },
+        "epic.listChatRecords": { major: 1, minor: 0 },
       });
       session.openAsOwner();
       mountInChat();

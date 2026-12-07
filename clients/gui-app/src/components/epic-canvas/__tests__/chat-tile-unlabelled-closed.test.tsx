@@ -207,7 +207,7 @@ describe("a kind-less chat of the lane's host, while the lane has no result yet"
     const retry = vi.fn();
     act(() => {
       recordNegotiatedHostMethods(laneHostId(), [
-        "epic.status.subscribe",
+        "epic.listChatRecords",
         "epic.retryChatMigration",
       ]);
       liveHandle().store.setState({ retryChatMigration: retry });
@@ -280,7 +280,7 @@ describe("the task's own computer runs an older Traycer, known from its handshak
     expect(sendBox()).not.toBeNull();
 
     act(() => {
-      recordNegotiatedHostMethods(laneHostId(), ["epic.status.subscribe"]);
+      recordNegotiatedHostMethods(laneHostId(), ["epic.listChatRecords"]);
     });
 
     expect(screen.getByText(OLDER_NOTICE)).not.toBeNull();
@@ -294,7 +294,7 @@ describe("the task's own computer runs an older Traycer, known from its handshak
     publishRecord({ chatKind: null, originHostId: laneHostId() });
 
     act(() => {
-      recordNegotiatedHostMethods(laneHostId(), ["epic.status.subscribe"]);
+      recordNegotiatedHostMethods(laneHostId(), ["epic.listChatRecords"]);
     });
 
     expect(sendBox()).not.toBeNull();
@@ -307,13 +307,13 @@ describe("the task's own computer runs an older Traycer, known from its handshak
     notMadeHere();
     publishRecord({ chatKind: "bot", originHostId: laneHostId() });
     act(() => {
-      recordNegotiatedHostMethods(laneHostId(), ["epic.status.subscribe"]);
+      recordNegotiatedHostMethods(laneHostId(), ["epic.listChatRecords"]);
     });
     expect(sendBox()).toBeNull();
 
     act(() => {
       recordNegotiatedHostMethods(laneHostId(), [
-        "epic.status.subscribe",
+        "epic.listChatRecords",
         "epic.retryChatMigration",
       ]);
     });

@@ -477,7 +477,7 @@ describe("a chat on another computer that runs an older Traycer", () => {
     renderChatTile();
     await waitForOpenConversation();
 
-    chatHostShows(["epic.status.subscribe"]);
+    chatHostShows(["epic.listChatRecords"]);
 
     expect(screen.getByText(OLDER_NOTICE)).not.toBeNull();
     expect(screen.getByTestId("chat-older-computer-update")).not.toBeNull();
@@ -487,7 +487,7 @@ describe("a chat on another computer that runs an older Traycer", () => {
     act(() => {
       recordNegotiatedHostMethods("host-task", ["epic.retryChatMigration"]);
     });
-    chatHostShows(["epic.status.subscribe", "epic.retryChatMigration"]);
+    chatHostShows(["epic.listChatRecords", "epic.retryChatMigration"]);
 
     expect(screen.queryByText(OLDER_NOTICE)).toBeNull();
     expect(screen.getByText(UNKNOWN_NOTICE)).not.toBeNull();
@@ -505,7 +505,7 @@ describe("a chat on another computer that runs an older Traycer", () => {
     await waitForOpenConversation();
     const sendBefore = submitCapture.onSubmitMessage;
 
-    chatHostShows(["epic.status.subscribe"]);
+    chatHostShows(["epic.listChatRecords"]);
 
     expect(await saveEdit(sendBefore)).toBe(false);
     expect(chatHarness.sent).toEqual([]);
@@ -518,7 +518,7 @@ describe("a chat on another computer that runs an older Traycer", () => {
     void saveEdit(submitCapture.onSubmitMessage);
     await screen.findByTestId("teardown-commit-dialog");
 
-    chatHostShows(["epic.status.subscribe"]);
+    chatHostShows(["epic.listChatRecords"]);
     const toastsBefore = toastTitles().length;
     fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
 

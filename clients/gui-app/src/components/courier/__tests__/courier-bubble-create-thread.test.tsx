@@ -101,7 +101,7 @@ describe("a bot's bubble", () => {
     act(() => {
       recordNegotiatedHostManifest(HOST, {
         ...CREATES_THREADS,
-        "epic.status.subscribe": { major: 1, minor: 0 },
+        "epic.listChatRecords": { major: 1, minor: 0 },
       });
     });
     expect(offersCreateThread()).toBe(false);
@@ -110,7 +110,7 @@ describe("a bot's bubble", () => {
     act(() => {
       recordNegotiatedHostManifest(HOST, {
         ...CREATES_THREADS,
-        "epic.status.subscribe": { major: 1, minor: 0 },
+        "epic.listChatRecords": { major: 1, minor: 0 },
         "epic.retryChatMigration": { major: 1, minor: 0 },
       });
     });

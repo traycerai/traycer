@@ -2244,7 +2244,7 @@ describe("useEpicRouteSynchronization", () => {
     });
 
     it("opens the last-updated chat of a task whose own computer runs an older Traycer, a labelled bot's included", async () => {
-      recordNegotiatedHostMethods("host-1", ["epic.status.subscribe"]);
+      recordNegotiatedHostMethods("host-1", ["epic.listChatRecords"]);
       try {
         await landWith({
           chats: [{ ...settledBotChat("bot-labelled"), updatedAt: 3 }],
@@ -2281,7 +2281,7 @@ describe("useEpicRouteSynchronization", () => {
     });
 
     it("passes over a chat of another computer that runs an older Traycer, newest as it is, and opens the task's own computer's bot", async () => {
-      recordNegotiatedHostMethods("host-2", ["epic.status.subscribe"]);
+      recordNegotiatedHostMethods("host-2", ["epic.listChatRecords"]);
       try {
         await landWith({
           chats: [
@@ -2698,7 +2698,7 @@ describe("useEpicRouteSynchronization", () => {
         });
 
         it("passes over a bot whose computer runs an older Traycer", async () => {
-          recordNegotiatedHostMethods("host-b", ["epic.status.subscribe"]);
+          recordNegotiatedHostMethods("host-b", ["epic.listChatRecords"]);
 
           expect(await landingOnOwnChat({ chatKind: "bot" })).toEqual([]);
         });

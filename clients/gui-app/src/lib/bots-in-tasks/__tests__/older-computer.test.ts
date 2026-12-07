@@ -21,7 +21,7 @@ describe("hostRunsOlderTraycer", () => {
   });
 
   it("reads a full handshake with no chat labels as an older Traycer", () => {
-    recordNegotiatedHostMethods(HOST, ["epic.status.subscribe"]);
+    recordNegotiatedHostMethods(HOST, ["epic.listChatRecords"]);
 
     expect(hostRunsOlderTraycer(HOST)).toBe(true);
   });

@@ -290,7 +290,7 @@ listChat(null, 1);
 
 const CURRENT_METHODS = [
   "epic.createChat",
-  "epic.status.subscribe",
+  "epic.listChatRecords",
   "epic.retryChatMigration",
 ];
 recordNegotiatedHostMethods(HOST_ID, CURRENT_METHODS);
@@ -456,7 +456,7 @@ window.__unlabelledClosed = {
   stateKind: (kind) => listChat(kind, 2),
   madeHere: () => noteChatCreatedHere(CHAT_ID),
   runsOlder: () =>
-    recordNegotiatedHostMethods(HOST_ID, ["epic.status.subscribe"]),
+    recordNegotiatedHostMethods(HOST_ID, ["epic.listChatRecords"]),
   runsCurrent: () => recordNegotiatedHostMethods(HOST_ID, CURRENT_METHODS),
   sent: () => [...sentFrames],
 };

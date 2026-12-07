@@ -87,8 +87,8 @@ const EPIC_ID = "epic-unlabelled-marks";
 const HOST = "host-a";
 const OTHER = "host-b";
 const OWNER = "owner-1";
-const LANE_METHODS = ["epic.status.subscribe", "epic.retryChatMigration"];
-const OLDER_METHODS = ["epic.status.subscribe"];
+const LANE_METHODS = ["epic.listChatRecords", "epic.retryChatMigration"];
+const OLDER_METHODS = ["epic.listChatRecords"];
 
 const DONE: ChatMigrationResult = {
   runId: 1,
@@ -331,7 +331,7 @@ describe("New thread under a bot with no stated kind that a person may write to"
   beforeEach(() => {
     recordNegotiatedHostManifest(HOST, {
       "epic.createChat": { major: 1, minor: 6 },
-      "epic.status.subscribe": { major: 1, minor: 0 },
+      "epic.listChatRecords": { major: 1, minor: 0 },
       "epic.retryChatMigration": { major: 1, minor: 0 },
     });
   });

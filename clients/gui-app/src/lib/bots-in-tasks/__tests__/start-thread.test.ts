@@ -345,13 +345,13 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
     runOlderTraycerOnTaskHost: () => {
       manifests.recordNegotiatedHostManifest(hostId, {
         "epic.createChat": { major: 1, minor: 6, supportedMajors: [1] },
-        "epic.status.subscribe": { major: 1, minor: 0, supportedMajors: [1] },
+        "epic.listChatRecords": { major: 1, minor: 0, supportedMajors: [1] },
       });
     },
     runOlderTraycerOn: (olderHostId) => {
       manifests.recordNegotiatedHostManifest(olderHostId, {
         "epic.createChat": { major: 1, minor: 6, supportedMajors: [1] },
-        "epic.status.subscribe": { major: 1, minor: 0, supportedMajors: [1] },
+        "epic.listChatRecords": { major: 1, minor: 0, supportedMajors: [1] },
       });
     },
     nameBotUnchecked: () => {
