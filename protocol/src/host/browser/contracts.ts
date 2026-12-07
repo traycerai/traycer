@@ -1552,6 +1552,20 @@ const browserSessionsServerFrameV23Arms = [
       })
       .strict(),
   ),
+  lazySchema(() =>
+    z
+      .object({
+        // Probe-only round trip. The desktop answers with `probeEchoAck` and
+        // does not touch a page. Never sent to a peer below 2.3.
+        kind: z.literal("probeEcho"),
+        ...textFrameFields,
+        probeId: z.number().int().nonnegative(),
+        direction: z.enum(["down", "up"]),
+        payload: z.string().max(300_000),
+        ackBytes: z.number().int().min(0).max(300_000),
+      })
+      .strict(),
+  ),
 ] as const;
 
 /** The live `browser.sessions` server line, `@2.3`. */
@@ -1678,6 +1692,18 @@ const browserSessionsClientFrameV23Arms = [
       })
       .strict(),
   ),
+  lazySchema(() =>
+    z
+      .object({
+        // Answer to `probeEcho`. `payload` is empty on a down echo. On an up
+        // echo it is `ackBytes` of the letter "a", generated here, not logged.
+        kind: z.literal("probeEchoAck"),
+        ...textFrameFields,
+        probeId: z.number().int().nonnegative(),
+        payload: z.string().max(300_000),
+      })
+      .strict(),
+  ),
 ] as const;
 
 /** The live `browser.sessions` client line, `@2.3`. */
@@ -1704,6 +1730,7 @@ export const BROWSER_SESSIONS_V23_SERVER_FRAME_KINDS = [
   "electronDialogOwner",
   "answerElectronDialog",
   "releaseStaleElectronGuest",
+  "probeEcho",
 ] as const satisfies readonly BrowserSessionsServerFrame["kind"][];
 
 /** The client frame kinds `@2.3` added; a 2.2 peer is sent none of them. */
@@ -1716,6 +1743,7 @@ export const BROWSER_SESSIONS_V23_CLIENT_FRAME_KINDS = [
   "electronDialogOpened",
   "electronDialogClosed",
   "nativeGuestReleaseRouteCapability",
+  "probeEchoAck",
 ] as const satisfies readonly BrowserSessionsClientFrame["kind"][];
 
 /**
@@ -1734,6 +1762,7 @@ export function projectBrowserSessionsServerFrameToV22(
     case "electronDialogOwner":
     case "answerElectronDialog":
     case "releaseStaleElectronGuest":
+    case "probeEcho":
       return null;
     case "cdpRequest": {
       const command = projectBrowserCdpCommandToV20(frame.command);
@@ -1761,6 +1790,7 @@ export function projectBrowserSessionsClientFrameToV22(
     case "electronDialogOpened":
     case "electronDialogClosed":
     case "nativeGuestReleaseRouteCapability":
+    case "probeEchoAck":
       return null;
     case "cdpResult": {
       const result = projectBrowserCdpResultToV20(frame.result);

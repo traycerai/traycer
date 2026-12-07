@@ -1283,6 +1283,15 @@ class BrowserSessionsStream {
 
   private handleServerFrame(frame: BrowserSessionsServerFrame): void {
     if (this.disposed || !this.ownerIsCurrent()) return;
+    if (frame.kind === "probeEcho") {
+      this.sendClientFrame({
+        kind: "probeEchoAck",
+        hasBinaryPayload: false,
+        probeId: frame.probeId,
+        payload: frame.direction === "up" ? "a".repeat(frame.ackBytes) : "",
+      });
+      return;
+    }
     // Membership in the protocol's exclusion set decides which half of the
     // stream a frame is on, so this dispatch and the UX projection below it
     // cannot drift from the type that separates them.

@@ -62,6 +62,14 @@ const serverFrames = [
     sessionId: "session",
     tabId: "tab",
   },
+  {
+    kind: "probeEcho",
+    hasBinaryPayload: false,
+    probeId: 1,
+    direction: "down",
+    payload: "a",
+    ackBytes: 0,
+  },
 ] as const;
 const clientFrames = [
   {
@@ -95,6 +103,7 @@ const clientFrames = [
   },
   { kind: "desktopDevToolsPort", hasBinaryPayload: false, port: 5173 },
   { kind: "nativeGuestReleaseRouteCapability", hasBinaryPayload: false },
+  { kind: "probeEchoAck", hasBinaryPayload: false, probeId: 1, payload: "" },
 ] as const;
 
 describe("browser.sessions@2.3 contract", () => {

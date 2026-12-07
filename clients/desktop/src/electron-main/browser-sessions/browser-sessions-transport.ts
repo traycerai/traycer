@@ -50,11 +50,12 @@ import {
   DEFAULT_PING_INTERVAL_MS,
   DEFAULT_PONG_TIMEOUT_MS,
 } from "@traycer-clients/shared/host-transport/transport-config";
-import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
+import { createWhatwgStreamWebSocketFactoryWith } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
+import { rtProbeDial } from "./rt-probe-dial";
 import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { describeLogError, log } from "../app/logger";
 
-const streamWebSocketFactory = createWhatwgStreamWebSocketFactory();
+const streamWebSocketFactory = createWhatwgStreamWebSocketFactoryWith(rtProbeDial);
 
 export interface BrowserSessionsHostTransport {
   readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
