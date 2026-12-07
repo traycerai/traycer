@@ -68,6 +68,7 @@ import { UsageOwnerPicker } from "@/components/usage-analytics/usage-owner-picke
 import {
   resolveUsageOwner,
   USAGE_NO_ENVIRONMENT_OWNER,
+  usageOwnerValue,
 } from "@/lib/usage-analytics/usage-owner-scope";
 
 export interface UsageSummaryPanelProps {
@@ -307,9 +308,13 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
   // yields a PNG with the Activity section silently missing rather than one
   // that looks unfinished. Both lanes must be at rest first - a displayed
   // error card inside the image is honest, an absent section is not.
+  //
+  // `ownerReady` too: while the default owner resolves, the disabled reads
+  // can still answer from a cached stand-in key, but the body shows only its
+  // loading placeholder, so there is no region to capture.
   const exportReady =
-    query.data !== undefined &&
-    usageActivityLaneSettled(activityQuery, activityFallbackQuery);
+    ownerReady &&
+    usageExportLanesSettled(query, activityQuery, activityFallbackQuery);
   const { pendingAction, copyImage, shareImage, downloadImage } =
     useUsageImageExport({
       getExportNode: () =>
@@ -323,7 +328,11 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
       // so a tokens-mode capture is a page of magnitudes with nothing naming
       // what they measure - a reader would take them for dollars. The date
       // range alone describes only half the scope of what the image shows.
-      subheading: `${dateRangeLabel} · ${USAGE_METRIC_LABELS[metric]}`,
+      // The owner picker sits outside the capture region too.
+      subheading: usageExportSubheading(
+        usageExportOwnerName(ownerControl, resolvedOwner),
+        `${dateRangeLabel} · ${USAGE_METRIC_LABELS[metric]}`,
+      ),
       errorSource: "Usage settings",
       analyticsSource: "settings",
     });
@@ -755,4 +764,39 @@ function usageActivityLaneSettled(
     (query.data ?? fallbackQuery.data) !== undefined ||
     usageActivityDisplayedError(query, fallbackQuery) !== null
   );
+}
+
+/** The primary read answered and the activity lane is at rest. */
+function usageExportLanesSettled(
+  query: UsageSummaryQueryResult,
+  activityQuery: UsageSummaryQueryResult,
+  activityFallbackQuery: UsageSummaryQueryResult,
+): boolean {
+  return (
+    query.data !== undefined &&
+    usageActivityLaneSettled(activityQuery, activityFallbackQuery)
+  );
+}
+
+/**
+ * What the exported image calls the owner it shows. A fixed control (a host
+ * below `host.usage.summary@3.0`) reads the person's own usage with no owner
+ * to name, so its image names none.
+ */
+function usageExportOwnerName(
+  control: UsageOwnerControl,
+  owner: UsageOwnerScope | null,
+): string | null {
+  if (control.kind !== "picker" || owner === null) return null;
+  const value = usageOwnerValue(owner);
+  return (
+    control.options.find((option) => option.value === value)?.exportName ?? null
+  );
+}
+
+function usageExportSubheading(
+  ownerName: string | null,
+  scope: string,
+): string {
+  return ownerName === null ? scope : `${ownerName} · ${scope}`;
 }

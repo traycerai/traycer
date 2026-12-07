@@ -7,6 +7,12 @@ export interface UsageOwnerOption {
   readonly value: string;
   readonly owner: UsageOwnerScope;
   readonly name: string;
+  /**
+   * What an exported image calls this owner: its kind, never a team's own
+   * name, which a shared image would carry outside the team the way the
+   * by-host section's export exclusion keeps machine names in.
+   */
+  readonly exportName: string;
 }
 
 /** An environment id is `env_` plus a ULID, so this value never names one. */
@@ -32,11 +38,13 @@ export function buildUsageOwnerOptions(
         environmentId: environment.environmentId,
       },
       name: environment.ownerKind === "user" ? "Personal" : environment.label,
+      exportName: environment.ownerKind === "user" ? "Personal" : "Team",
     })),
     {
       value: USAGE_NO_ENVIRONMENT_VALUE,
       owner: USAGE_NO_ENVIRONMENT_OWNER,
       name: "No environment",
+      exportName: "No environment",
     },
   ];
 }

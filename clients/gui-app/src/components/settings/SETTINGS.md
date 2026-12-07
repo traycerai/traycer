@@ -8087,7 +8087,9 @@ level`, `Host log level` and the host's log tails described the selected host.
     is not coming. Against a host below `@3.0` the picker
     is hidden and the reads send `{ kind: "none" }`, because the downgrade
     refuses an environment owner. The epic and chat dialogs send a `null`
-    owner: every owner the viewer can read in that task or chat.
+    owner: every owner the viewer can read in that task or chat. An exported
+    image names the owner's kind in its subheading ("Personal", "Team" or
+    "No environment"), never a team's own name; a hidden picker names none.
 
 - `Delete account` (`panels/delete-account-settings-panel.tsx`,
   `/settings/delete-account`, last in the **Account** group) **Installed mobile

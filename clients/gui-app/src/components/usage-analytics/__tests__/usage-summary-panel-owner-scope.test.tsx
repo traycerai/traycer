@@ -4,11 +4,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import type { EnvironmentDescriptor } from "@traycer/protocol/host/environment/contracts";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { UsageSummaryPanel } from "@/components/usage-analytics/usage-summary-panel";
 import {
   createUsageHostClient,
+  ENVIRONMENTS,
+  PERSONAL_ID,
+  TEAM_ID,
   hostBucket,
   response,
   type UsageSummaryRequest,
@@ -18,26 +20,7 @@ import { buildUsageOwnerOptions } from "@/lib/usage-analytics/usage-owner-scope"
 
 afterEach(cleanup);
 
-const PERSONAL_ID = "env_01ARZ3NDEKTSV4RRFFQ69G5FAV";
-const TEAM_ID = "env_01ARZ3NDEKTSV4RRFFQ69G5FAW";
 const STRANGER_ID = "env_01ARZ3NDEKTSV4RRFFQ69G5FAX";
-
-const ENVIRONMENTS: readonly EnvironmentDescriptor[] = [
-  {
-    environmentId: PERSONAL_ID,
-    ownerKind: "user",
-    ownerId: "user-1",
-    roomId: "room-personal",
-    label: "me",
-  },
-  {
-    environmentId: TEAM_ID,
-    ownerKind: "organization",
-    ownerId: "team-1",
-    roomId: "room-team",
-    label: "acme",
-  },
-];
 
 const OPTIONS = buildUsageOwnerOptions(ENVIRONMENTS);
 
