@@ -40,16 +40,10 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 export const HOST_TUNNEL_OPEN_METHOD = "host.tunnel.open";
 
 /**
- * The phone's loopback stream (`loopback-tunnel.ts`). Declared here rather
- * than there, as the session-admitted one below is, because both ride these
- * frames and this window: every predicate below that names
- * `host.tunnel.open` names them too.
- */
-export const LOOPBACK_TUNNEL_OPEN_METHOD = "loopbackTunnel.open";
-
-/**
- * A desktop's real tabs' loopback stream (`loopback-tunnel.ts`): the same
- * frames and window, admitted by the session rather than by a grant.
+ * The loopback stream of the phone's "Open on this phone" and a desktop's
+ * real tabs (`loopback-tunnel.ts`), admitted by the session it rides.
+ * Declared here rather than there because it rides these frames and this
+ * window: every predicate below that names `host.tunnel.open` names it too.
  */
 export const LOOPBACK_SESSION_TUNNEL_OPEN_METHOD =
   "loopbackTunnel.openForSession";
@@ -63,7 +57,6 @@ export const LOOPBACK_SESSION_TUNNEL_OPEN_METHOD =
 export function streamMethodIsTunnel(method: string): boolean {
   return (
     method === HOST_TUNNEL_OPEN_METHOD ||
-    method === LOOPBACK_TUNNEL_OPEN_METHOD ||
     method === LOOPBACK_SESSION_TUNNEL_OPEN_METHOD
   );
 }

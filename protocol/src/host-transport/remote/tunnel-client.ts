@@ -4,8 +4,8 @@ import { streamReportsOutboundDebt } from "./logical-stream";
 import { TunnelStreamEndpoint } from "./tunnel-stream";
 
 /**
- * The opening side of one tunnel stream (`host.tunnel.open`, or the phone's
- * `loopbackTunnel.open`, which shares its frames and window): binds a
+ * The opening side of one tunnel stream (`host.tunnel.open`, or
+ * `loopbackTunnel.openForSession`, which shares its frames and window): binds a
  * subscribed `IStreamSession` to a {@link TunnelStreamEndpoint} and turns the
  * session's status projection into the one thing a TCP tunnel can use - a
  * reset.
