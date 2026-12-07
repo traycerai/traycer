@@ -388,6 +388,7 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        CrashReporting.reportWebContentProcessEnded(.hostPage)
         close(reason: "failed")
     }
 
