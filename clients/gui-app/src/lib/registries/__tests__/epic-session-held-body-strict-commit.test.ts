@@ -67,8 +67,12 @@ const LINE = "published words vn2a vn2b vn2c";
 
 let watching: Attempts | null = null;
 let rigInCase: ReleaseRig | null = null;
-/** Whether a case is running; its drive loops stop once it is not. */
-let caseOpen = false;
+/** The running case. Its drive loops capture it and stop once it has ended,
+ * even after a later case has started. */
+let currentCase: { open: boolean } | null = null;
+/** Drives not yet finished; teardown waits for them before restoring the
+ * world, so no flush runs on a restored fixture. */
+const drivesInFlight = new Set<Promise<void>>();
 /** `act` warns this way when two of its scopes overlap. Overlapping scopes
  * can leave React's act depth wrong for the rest of the worker process, so
  * a later file's render never commits. */
@@ -86,29 +90,42 @@ async function openRig(name: string): Promise<ReleaseRig> {
   return rig;
 }
 
-/** Drives the rig until `done`, at most `limit` times, and never once the
- * case has ended: a loop left running would drive a torn-down world. */
+function drive(rig: ReleaseRig): Promise<void> {
+  const running: Promise<void> = rig.drive().finally(() => {
+    drivesInFlight.delete(running);
+  });
+  drivesInFlight.add(running);
+  return running;
+}
+
+/** Drives the rig until `done`, at most `limit` times, and never once its
+ * own case has ended: a loop left running would drive a torn-down world. */
 async function driveUntil(
   rig: ReleaseRig,
   done: () => boolean,
   limit: number,
 ): Promise<void> {
-  for (let drives = 0; !done(); drives += 1) {
-    if (!caseOpen) throw new Error("the case ended while its drive loop ran");
+  const owner = currentCase;
+  for (let drives = 0; ; drives += 1) {
+    if (owner === null || !owner.open)
+      throw new Error("the case ended while its drive loop ran");
+    if (done()) return;
     if (drives === limit)
       throw new Error(`not done after ${String(limit)} drives`);
-    await rig.drive();
+    await drive(rig);
   }
 }
 
 let restoreWorld: (() => void) | null = null;
 beforeEach(() => {
-  caseOpen = true;
+  currentCase = { open: true };
   actWarnings = vi.spyOn(console, "error");
   restoreWorld = prepareHeldBodyReleaseWorld();
 });
-afterEach(() => {
-  caseOpen = false;
+afterEach(async () => {
+  if (currentCase !== null) currentCase.open = false;
+  currentCase = null;
+  await Promise.allSettled(drivesInFlight);
   const overlaps =
     actWarnings?.mock.calls.filter(([message]) =>
       overlappingAct.test(String(message)),
@@ -255,7 +272,7 @@ async function startHeldMove(name: string, heldKeys: number) {
   });
   await rig.computerEdits(applySavedB, 72, "frame-only");
   // Each drive finishes before the next act-using step starts.
-  await rig.drive();
+  await drive(rig);
   // The first attempt prepares the lagging seed and is recaptured when the
   // saved edit arrives; the attempt that commits is the second.
   const second = attempts.nextPrepare();
@@ -499,7 +516,7 @@ it("commits within one extra round when the run it extends was a lone key", asyn
     position: 71,
     makeBody: makeBodyFromUpdate(lagging),
   });
-  await rig.drive();
+  await drive(rig);
   const typed: string[] = [];
   for (let round = 0; round < 8 && attempts.commits() === 0; round += 1) {
     const letIn = await held;
