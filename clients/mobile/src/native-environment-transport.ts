@@ -1,4 +1,4 @@
-import { CapacitorHttp, type HttpResponse } from "@capacitor/core";
+import { Capacitor, CapacitorHttp, type HttpResponse } from "@capacitor/core";
 import { addBreadcrumb, type SeverityLevel } from "@sentry/browser";
 import {
   MAX_FAILURE_BODY_BYTES,
@@ -88,24 +88,33 @@ export const nativeRequest: NativeRequester = async (request) => {
  *
  * The same shape the SDK records for a `fetch`, so Sentry lists it as an HTTP
  * request: method, URL and status, `error` when nothing answered. Recorded
- * through `addBreadcrumb`, so the `beforeBreadcrumb` scrub reduces the URL to
- * origin and path before it is kept, which drops a sign-in code carried in a
- * query string. Nothing is kept while reporting is off.
+ * through `addBreadcrumb`, so the shell's `beforeBreadcrumb` cuts the URL to
+ * its route's shape before it is kept: no query, so no sign-in code, and no
+ * identifier from the path. Nothing is kept while reporting is off.
+ *
+ * Native only: in the dev browser Capacitor's web implementation sends
+ * through the global `fetch`, which the SDK already records.
  */
 function recordNetworkBreadcrumb(
   request: NativeRequest,
   status: number | null,
 ): void {
-  addBreadcrumb({
-    category: "fetch",
-    type: "http",
-    level: breadcrumbLevelOf(status),
-    data: {
-      method: request.method.toUpperCase(),
-      url: request.url,
-      ...(status === null ? {} : { status_code: status }),
-    },
-  });
+  try {
+    if (!Capacitor.isNativePlatform()) return;
+    addBreadcrumb({
+      category: "fetch",
+      type: "http",
+      level: breadcrumbLevelOf(status),
+      data: {
+        method: request.method.toUpperCase(),
+        url: request.url,
+        ...(status === null ? {} : { status_code: status }),
+      },
+    });
+  } catch {
+    // A hook inside the SDK can throw, and so can the platform read, and a
+    // trail entry is never worth changing what the request itself answered.
+  }
 }
 
 /**

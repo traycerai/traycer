@@ -123,8 +123,12 @@ device. Android sets no `android:screenOrientation`.
   identifier. Push registration failures keep exactly these fields on their
   otherwise closed report. The SDK's `fetch` breadcrumbs miss every request
   the shell sends natively (each `redirect: "manual"` fetch, the environment
-  transport), so `nativeRequest` records those itself in the same shape. The
-  router keeps an in-memory history, so the trail has no navigation entries.
+  transport), so `nativeRequest` records those itself in the same shape, on
+  the native platform only. `beforeBreadcrumb` then cuts every trail URL to
+  its route's shape (`clients/shared/platform/sentry-route-url.ts`): a path
+  segment that is not a listed route word becomes `*`, because paths name
+  people, teams, environments and sessions. The router keeps an in-memory
+  history, so the trail has no navigation entries.
   Every event and breadcrumb passes the shared scrub
   (`clients/shared/platform/sentry-scrub.ts`, the same hooks the desktop
   renderer installs) - not optional, the link-login code rides in a query

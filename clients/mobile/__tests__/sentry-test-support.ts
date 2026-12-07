@@ -1,4 +1,5 @@
 import {
+  breadcrumbsIntegration,
   captureException,
   close,
   flush,
@@ -6,6 +7,7 @@ import {
   getGlobalScope,
   getIsolationScope,
   init,
+  type BrowserOptions,
 } from "@sentry/browser";
 import { sentryInitOptions, type SentryBakedConfig } from "../src/sentry";
 
@@ -37,12 +39,12 @@ export function eventFrom(envelopes: readonly unknown[]): unknown {
 /**
  * The shell's options through the real browser SDK, with an in-memory
  * transport. `defaultIntegrations: false` keeps the SDK's own integrations
- * off the envelope: culture context, request data, sessions, and the fetch
- * and console breadcrumbs. `integrations: []` alone still installs the
- * defaults.
+ * off the envelope unless `integrations` names one. `integrations: []` alone
+ * still installs the defaults, so callers pass that explicitly.
  */
-export function startClient(
+function openClient(
   environment: SentryBakedConfig["environment"],
+  integrations: BrowserOptions["integrations"],
 ): unknown[] {
   const options = sentryInitOptions({
     sentryDsn: DSN,
@@ -55,7 +57,7 @@ export function startClient(
   init({
     ...options,
     defaultIntegrations: false,
-    integrations: [],
+    integrations,
     transport: () => ({
       send: (envelope) => {
         sent.push(envelope);
@@ -65,6 +67,28 @@ export function startClient(
     }),
   });
   return sent;
+}
+
+export function startClient(
+  environment: SentryBakedConfig["environment"],
+): unknown[] {
+  return openClient(environment, []);
+}
+
+/** The shell's options, plus the SDK's own fetch breadcrumb and nothing else. */
+export function startClientWithFetchBreadcrumbs(
+  environment: SentryBakedConfig["environment"],
+): unknown[] {
+  return openClient(environment, [
+    breadcrumbsIntegration({
+      console: false,
+      dom: false,
+      fetch: true,
+      history: false,
+      sentry: false,
+      xhr: false,
+    }),
+  ]);
 }
 
 export async function capturedEvent(

@@ -7,6 +7,7 @@ import {
   scrubSentrySpanInPlace,
   scrubSentryTransactionInPlace,
 } from "@traycer-clients/shared/platform/sentry-scrub";
+import { reduceSentryBreadcrumbUrlsToRoutesInPlace } from "@traycer-clients/shared/platform/sentry-route-url";
 
 /**
  * The slice of the baked config that decides crash reporting. Narrowed so the
@@ -48,7 +49,10 @@ export interface SentryBakedConfig {
  * link-login flow carries its one-time sign-in code in a query string
  * (`clients/shared/auth/link-login.ts`), so an unfiltered event would upload
  * a credential. `beforeBreadcrumb` runs at RECORD time, not send time,
- * because the scope outlives the event. The transaction/span hooks are inert
+ * because the scope outlives the event. Here it also cuts every trail URL to
+ * its route's shape (`reduceSentryBreadcrumbUrlsToRoutesInPlace`), beyond what
+ * the desktop does: a path names the person, team, environment or session it
+ * acts on, and the account stays off events. The transaction/span hooks are inert
  * until a tracing integration exists and are registered anyway, so adding one
  * cannot reopen `url.full` - `beforeSend` never sees a transaction.
  *
@@ -85,6 +89,7 @@ export function sentryInitOptions(
     },
     beforeBreadcrumb: (breadcrumb) => {
       scrubSentryBreadcrumbInPlace(breadcrumb);
+      reduceSentryBreadcrumbUrlsToRoutesInPlace(breadcrumb);
       return breadcrumb;
     },
     beforeSendTransaction: (event) => {

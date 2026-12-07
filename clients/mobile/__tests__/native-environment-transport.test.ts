@@ -21,19 +21,65 @@ import {
   fieldOf,
   resetSentry,
   startClient,
+  startClientWithFetchBreadcrumbs,
 } from "./sentry-test-support";
 
-const native = vi.hoisted(() => ({ request: vi.fn() }));
+const native = vi.hoisted(() => ({
+  request: vi.fn(),
+  nativePlatform: true,
+}));
 
 vi.mock("@capacitor/core", () => ({
+  Capacitor: {
+    isNativePlatform: () => native.nativePlatform,
+  },
   CapacitorHttp: { request: native.request },
 }));
+
+// Sentry wraps `fetch` once per process. A later stub replaces that wrapper
+// and the SDK then records nothing, so every test shares this one.
+const fetchCalls = vi.fn(
+  (_input: RequestInfo | URL, _init: RequestInit | undefined) =>
+    Promise.resolve(new Response("ok", { status: 200 })),
+);
+vi.stubGlobal("fetch", fetchCalls);
 
 const BEARER = "bearer-never-in-an-error";
 const AUTHN = "https://authn.example.invalid";
 const LINK_STATUS = "https://authn.example/api/v3/auth/link/status";
 const SIGN_IN_CODE = "ABCD-1234";
 const CLOUD = "https://authn.example/api/v3/environments/env-1/secrets";
+const CLOUD_ROUTE = "https://authn.example/api/v3/environments/*/secrets";
+const PERSON =
+  "https://authn.example/api/v3/environments/env-7f3a/people/user-42";
+const PERSON_ROUTE = "https://authn.example/api/v3/environments/*/people/*";
+
+const ID_ROUTES: ReadonlyArray<{
+  readonly url: string;
+  readonly route: string;
+  readonly hidden: readonly string[];
+}> = [
+  {
+    url: PERSON,
+    route: PERSON_ROUTE,
+    hidden: ["env-7f3a", "user-42"],
+  },
+  {
+    url: "https://server.example/api/traycer/chat-auto-archive/teams/team-acme",
+    route: "https://server.example/api/traycer/chat-auto-archive/teams/*",
+    hidden: ["team-acme"],
+  },
+  {
+    url: "https://server.example/api/organization/acme-handle",
+    route: "https://server.example/api/organization/*",
+    hidden: ["acme-handle"],
+  },
+  {
+    url: "https://authn.example/api/v3/user/sessions/family-9c1",
+    route: "https://authn.example/api/v3/user/sessions/*",
+    hidden: ["family-9c1"],
+  },
+];
 
 const ANSWERED_LEVELS: ReadonlyArray<{
   readonly status: number;
@@ -83,8 +129,34 @@ const PHONE_CLOUD: EnvironmentCloud = {
   onOriginSignIn: () => true,
 };
 
+function failOnBreadcrumb(): void {
+  const client = getClient();
+  if (client === undefined) {
+    throw new Error("expected a Sentry client");
+  }
+  client.on("beforeAddBreadcrumb", () => {
+    throw new Error("the breadcrumb hook failed");
+  });
+}
+
+function fetchThroughGlobal(): void {
+  native.request.mockImplementation(
+    async (options: { url: string; method: string }) => {
+      const response = await fetch(options.url, { method: options.method });
+      return {
+        status: response.status,
+        data: await response.text(),
+        headers: {},
+        url: options.url,
+      };
+    },
+  );
+}
+
 afterEach(async () => {
   native.request.mockReset();
+  native.nativePlatform = true;
+  fetchCalls.mockClear();
   await resetSentry();
 });
 
@@ -211,7 +283,7 @@ describe("a native request's report trail", () => {
     expect(native.request).toHaveBeenCalledTimes(1);
     expect(fieldOf(httpFetch(await capturedEvent(sent)), "data")).toEqual({
       method: "GET",
-      url: CLOUD,
+      url: CLOUD_ROUTE,
       status_code: 200,
     });
   });
@@ -240,8 +312,99 @@ describe("a native request's report trail", () => {
     expect(fieldOf(crumb, "level")).toBe("error");
     expect(fieldOf(crumb, "data")).toEqual({
       method: "GET",
-      url: CLOUD,
+      url: CLOUD_ROUTE,
     });
+  });
+
+  it.each(ID_ROUTES)(
+    "reduces $url to its route and leaves the ids out of the event",
+    async ({ url, route, hidden }) => {
+      const sent = startClient("production");
+      answerWith(200, url);
+      await nativeRequest(requestOf(url));
+
+      const event = await capturedEvent(sent);
+      const serialized = JSON.stringify(event);
+      for (const id of hidden) {
+        expect(serialized).not.toContain(id);
+      }
+      expect(breadcrumbsOf(event)).toHaveLength(1);
+      expect(fieldOf(httpFetch(event), "data")).toEqual({
+        method: "GET",
+        url: route,
+        status_code: 200,
+      });
+    },
+  );
+
+  it("reduces a person url on a fetch breadcrumb the SDK records itself", async () => {
+    const sent = startClientWithFetchBreadcrumbs("production");
+
+    await fetch(PERSON);
+
+    const event = await capturedEvent(sent);
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain("env-7f3a");
+    expect(serialized).not.toContain("user-42");
+    expect(breadcrumbsOf(event)).toHaveLength(1);
+    expect(fieldOf(fieldOf(httpFetch(event), "data"), "url")).toBe(
+      PERSON_ROUTE,
+    );
+  });
+
+  it("returns a 200 answer when the breadcrumb hook throws", async () => {
+    startClient("production");
+    failOnBreadcrumb();
+    answerWith(200, CLOUD);
+
+    await expect(nativeRequest(requestOf(CLOUD))).resolves.toEqual({
+      status: 200,
+      headers: {},
+      text: "",
+    });
+  });
+
+  it("rethrows the native rejection when the breadcrumb hook throws", async () => {
+    const failure = new Error("nothing answered");
+    native.request.mockRejectedValue(failure);
+    startClient("production");
+    failOnBreadcrumb();
+
+    await expect(nativeRequest(requestOf(CLOUD))).rejects.toBe(failure);
+  });
+
+  it("records one fetch entry on the phone and does not call fetch", async () => {
+    native.nativePlatform = true;
+    const sent = startClient("production");
+    answerWith(200, PERSON);
+
+    await nativeRequest(requestOf(PERSON));
+
+    expect(fetchCalls).not.toHaveBeenCalled();
+    const event = await capturedEvent(sent);
+    expect(breadcrumbsOf(event)).toHaveLength(1);
+    expect(fieldOf(httpFetch(event), "data")).toEqual({
+      method: "GET",
+      url: PERSON_ROUTE,
+      status_code: 200,
+    });
+  });
+
+  it("records only the SDK fetch entry in the dev browser", async () => {
+    native.nativePlatform = false;
+    const sent = startClientWithFetchBreadcrumbs("production");
+    fetchThroughGlobal();
+
+    await nativeRequest(requestOf(PERSON));
+
+    const event = await capturedEvent(sent);
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain("env-7f3a");
+    expect(serialized).not.toContain("user-42");
+    expect(breadcrumbsOf(event)).toHaveLength(1);
+    expect(fieldOf(fieldOf(httpFetch(event), "data"), "url")).toBe(
+      PERSON_ROUTE,
+    );
   });
 
   it("returns the native answer when reporting was never started", async () => {
