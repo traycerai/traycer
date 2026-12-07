@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   HostControllerStatus,
   IHostManagement,
@@ -21,6 +22,7 @@ import {
   type MessengerFactory,
 } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -165,14 +167,19 @@ function buildManagementSpy(): ManagementSpy {
  * runtime never mints a `RequestContext`, every readiness answer collapses to
  * `restoring-request-context`, and the arms under test are never reached.
  */
+type LocalHostSetup = "running" | "known-but-down" | "first-install";
+
 function buildRunnerHost(
   management: IHostManagement,
-  startsWithLocalHost: boolean,
+  localHostSetup: LocalHostSetup,
 ): MockRunnerHost {
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: "http://localhost:5005",
-    localHost: startsWithLocalHost ? localSnapshot : null,
+    localHost: localHostSetup === "running" ? localSnapshot : null,
+    // Its id is on disk from an earlier run; no process answers for it yet.
+    lastKnownLocalHostId:
+      localHostSetup === "known-but-down" ? LOCAL_HOST_ID : undefined,
     hosts: [],
     workspaceFolderPickerPaths: undefined,
     hasLocalHost: undefined,
@@ -207,10 +214,12 @@ interface MountedChain {
  */
 function mountRealChain(
   management: IHostManagement,
-  startsWithLocalHost: boolean,
+  localHostSetup: LocalHostSetup,
   startPageShown: boolean,
+  remoteHosts: readonly HostDirectoryEntry[],
 ): MountedChain {
-  const runnerHost = buildRunnerHost(management, startsWithLocalHost);
+  const runnerHost = buildRunnerHost(management, localHostSetup);
+  runnerHost.setHosts(remoteHosts);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -360,7 +369,7 @@ describe("local-boot intent", () => {
     // fleet member, the derivation's third arm makes it effective without
     // an explicit Activate.
     const spy = buildManagementSpy();
-    const runnerHost = buildRunnerHost(spy.management, false);
+    const runnerHost = buildRunnerHost(spy.management, "first-install");
     runnerHost.setHosts([
       {
         hostId: REMOTE_HOST_ID,
@@ -466,7 +475,7 @@ describe("local-boot intent", () => {
     // must leave the controller alone.
     const spy = buildManagementSpy();
 
-    mountRealChain(spy.management, true, false);
+    mountRealChain(spy.management, "running", false, []);
 
     await waitFor(() => {
       expect(spy.convergeReadyCalls()).toBe(1);
@@ -494,7 +503,7 @@ describe("local-boot intent", () => {
     // it waits.
     const spy = buildManagementSpy();
 
-    mountRealChain(spy.management, false, false);
+    mountRealChain(spy.management, "first-install", false, []);
 
     await waitFor(() => {
       expect(screen.queryByTestId("runtime-fallback")).toBeNull();
@@ -506,8 +515,47 @@ describe("local-boot intent", () => {
   });
 
   describe("Start page before the host", () => {
+    function gateReadiness(): string | null {
+      return (
+        screen
+          .queryByTestId("host-ready-gate")
+          ?.getAttribute("data-readiness") ?? null
+      );
+    }
+
+    /** A removal read that answers only when the test says so. */
+    function holdRemovalRead(spy: ManagementSpy): {
+      readonly management: IHostManagement;
+      readonly reads: () => number;
+      readonly answer: (removedByUser: boolean) => void;
+    } {
+      let reads = 0;
+      let answer: (removedByUser: boolean) => void = () => undefined;
+      const held = new Promise<{ readonly removedByUser: boolean }>(
+        (resolve) => {
+          answer = (removedByUser) => resolve({ removedByUser });
+        },
+      );
+      return {
+        management: {
+          ...spy.management,
+          getRemovalState: () => {
+            reads += 1;
+            return held;
+          },
+        },
+        reads: () => reads,
+        answer,
+      };
+    }
+
     it("lets the Start page through while this machine's host starts", async () => {
-      mountRealChain(buildManagementSpy().management, true, true);
+      mountRealChain(
+        buildManagementSpy().management,
+        "known-but-down",
+        true,
+        [],
+      );
 
       await waitFor(() => {
         expect(screen.getByTestId("start-page-draft")).toBeTruthy();
@@ -516,16 +564,25 @@ describe("local-boot intent", () => {
     });
 
     it("blocks the same start when the Start page is not shown", async () => {
-      mountRealChain(buildManagementSpy().management, true, false);
+      const spy = buildManagementSpy();
+      mountRealChain(spy.management, "known-but-down", false, []);
 
       await waitFor(() => {
-        expect(screen.getByTestId("host-ready-gate")).toBeTruthy();
+        expect(spy.removalStateCalls()).toBeGreaterThan(0);
+      });
+      await waitFor(() => {
+        expect(gateReadiness()).toBe("loading-host");
       });
       expect(screen.queryByTestId("start-page-draft")).toBeNull();
     });
 
     it("keeps its children mounted when the Start page route is left before the host is ready", async () => {
-      const chain = mountRealChain(buildManagementSpy().management, true, true);
+      const chain = mountRealChain(
+        buildManagementSpy().management,
+        "known-but-down",
+        true,
+        [],
+      );
       await waitFor(() => {
         expect(screen.getByTestId("start-page-draft")).toBeTruthy();
       });
@@ -539,12 +596,101 @@ describe("local-boot intent", () => {
       expect(screen.queryByTestId("host-ready-gate")).toBeNull();
     });
 
-    it("still blocks a first install, which has no known local host", async () => {
-      mountRealChain(buildManagementSpy().management, false, true);
+    it("still blocks a first install, which has no local host id to target", async () => {
+      mountRealChain(
+        buildManagementSpy().management,
+        "first-install",
+        true,
+        [],
+      );
 
       await waitFor(() => {
-        expect(screen.getByTestId("host-ready-gate")).toBeTruthy();
+        expect(gateReadiness()).toBe("loading-host");
       });
+      expect(screen.queryByTestId("runtime-fallback")).toBeNull();
+      expect(useSelectionAuthorityStore.getState().targetHostId).toBeNull();
+      expect(screen.queryByTestId("start-page-draft")).toBeNull();
+    });
+
+    it("keeps the block until the removal read answers, then lets the page through", async () => {
+      const hold = holdRemovalRead(buildManagementSpy());
+      mountRealChain(hold.management, "known-but-down", true, []);
+
+      await waitFor(() => {
+        expect(hold.reads()).toBeGreaterThan(0);
+      });
+      await waitFor(() => {
+        expect(gateReadiness()).toBe("loading-host");
+      });
+      expect(screen.queryByTestId("start-page-draft")).toBeNull();
+
+      act(() => {
+        hold.answer(false);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("start-page-draft")).toBeTruthy();
+      });
+      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+    });
+
+    it("keeps the block while the person's pick targets a remote host, and opens once it targets this machine", async () => {
+      const hold = holdRemovalRead(buildManagementSpy());
+      const chain = mountRealChain(hold.management, "known-but-down", true, [
+        {
+          hostId: REMOTE_HOST_ID,
+          label: "remote",
+          kind: "remote",
+          websocketUrl: "wss://relay.test.invalid/remote",
+          version: "1.2.3",
+          transportDialability: "dialable",
+        },
+      ]);
+      await waitFor(() => {
+        expect(hold.reads()).toBeGreaterThan(0);
+      });
+      await act(async () => {
+        await chain.runnerHost.selectionAuthority.activate(REMOTE_HOST_ID);
+      });
+      await waitFor(() => {
+        expect(useSelectionAuthorityStore.getState().targetHostId).toBe(
+          REMOTE_HOST_ID,
+        );
+      });
+
+      await act(() => {
+        hold.answer(false);
+        return Promise.resolve();
+      });
+
+      expect(gateReadiness()).not.toBeNull();
+      expect(screen.queryByTestId("start-page-draft")).toBeNull();
+
+      // The removal answer has landed, so the target alone was the block.
+      await act(async () => {
+        await chain.runnerHost.selectionAuthority.activate(LOCAL_HOST_ID);
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("start-page-draft")).toBeTruthy();
+      });
+    });
+
+    it("draws the removed-host recovery card when the removal read answers removed", async () => {
+      const hold = holdRemovalRead(buildManagementSpy());
+      mountRealChain(hold.management, "known-but-down", true, []);
+      await waitFor(() => {
+        expect(hold.reads()).toBeGreaterThan(0);
+      });
+
+      act(() => {
+        hold.answer(true);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("host-ready-gate-removed-host")).toBeTruthy();
+      });
+      expect(screen.getByTestId("local-host-removed-reinstall")).toBeTruthy();
+      expect(screen.getByTestId("local-host-removed-quit")).toBeTruthy();
       expect(screen.queryByTestId("start-page-draft")).toBeNull();
     });
   });

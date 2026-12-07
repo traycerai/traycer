@@ -328,13 +328,24 @@ function renderWithReadiness(
   appUpdates: DesktopAppUpdatesBridge,
   readiness: SurfaceReadiness,
 ): ReadinessHarness {
+  return renderWithController(ui, appUpdates, readiness, (forReadiness) =>
+    readinessController(forReadiness),
+  );
+}
+
+function renderWithController(
+  ui: ReactElement,
+  appUpdates: DesktopAppUpdatesBridge,
+  readiness: SurfaceReadiness,
+  controllerFor: (readiness: SurfaceReadiness) => HostReadinessController,
+): ReadinessHarness {
   const host = makeHost(appUpdates);
   function tree(forReadiness: SurfaceReadiness): ReactElement {
     return (
       <RunnerHostProvider runnerHost={host}>
         <TooltipProvider>
           <HostReadinessControllerContext.Provider
-            value={readinessController(forReadiness)}
+            value={controllerFor(forReadiness)}
           >
             {ui}
           </HostReadinessControllerContext.Provider>
@@ -1219,6 +1230,55 @@ describe("desktop app update UI", () => {
     act(() => {
       bridge.emit(availableSnapshot(2));
     });
+    expect(toastMock).not.toHaveBeenCalled();
+  });
+
+  it("shows the update toast over a Start page opened before the host, where the narrator draws no dialog", async () => {
+    const bridge = new FakeAppUpdatesBridge(IDLE_SNAPSHOT);
+    renderWithController(
+      <AppUpdateToastController />,
+      bridge,
+      LOADING_HOST_READINESS,
+      (readiness) => ({
+        ...readinessController(readiness),
+        openedBeforeHost: true,
+      }),
+    );
+    await waitFor(() => {
+      expect(bridge.subscriptionCount()).toBe(1);
+    });
+
+    act(() => {
+      bridge.emit(availableSnapshot(1));
+    });
+
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
+    const [, options] = toastMock.mock.lastCall ?? [];
+    expect(options?.id).toBe("traycer-app-update");
+  });
+
+  it("still holds the update toast under a dialog once the host has been ready", async () => {
+    const bridge = new FakeAppUpdatesBridge(IDLE_SNAPSHOT);
+    renderWithController(
+      <AppUpdateToastController />,
+      bridge,
+      LOADING_HOST_READINESS,
+      (readiness) => ({
+        ...readinessController(readiness),
+        openedBeforeHost: true,
+        hasBeenDefaultHostReady: true,
+      }),
+    );
+    await waitFor(() => {
+      expect(bridge.subscriptionCount()).toBe(1);
+    });
+
+    act(() => {
+      bridge.emit(availableSnapshot(1));
+    });
+
     expect(toastMock).not.toHaveBeenCalled();
   });
 

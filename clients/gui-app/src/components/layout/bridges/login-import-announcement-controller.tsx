@@ -2,11 +2,9 @@ import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { ActionToastContent } from "@/components/layout/bridges/action-toast-content";
 import {
-  gateBlocksApp,
-  gateLatched,
+  narratorDialogOverApp,
   useHostReadinessController,
   useSurfaceReadiness,
-  windowNarratorOwns,
 } from "@/components/layout/host-readiness-controller-context";
 import { useMoveAskHoldsAnnouncements } from "@/components/settings/move/use-move-ask-holds-announcements";
 import { useLoginImportAvailable } from "@/hooks/browser/use-login-import-available";
@@ -79,14 +77,11 @@ export function LoginImportAnnouncementController(): null {
   const settingsReachable = useSystemTabModalApiPublished();
   const readiness = useSurfaceReadiness("default-host", null);
   const readinessController = useHostReadinessController();
-  const narrated =
-    windowNarratorOwns(readiness) &&
-    !gateBlocksApp({
-      readiness,
-      hasBeenReady: gateLatched(readinessController),
-      signedIn,
-      bypassed: false,
-    });
+  const narrated = narratorDialogOverApp({
+    readiness,
+    controller: readinessController,
+    signedIn,
+  });
 
   // Whether THIS controller put the toast up. `consumed` cannot stand in
   // for it: the claim flips it the moment the toast shows, and another

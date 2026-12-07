@@ -10,7 +10,7 @@ import {
 import {
   gateBlocksApp,
   gateCardReadiness,
-  gateLatched,
+  gateLatch,
   presentsLocalHostLifecycle,
   startPageBeforeHost,
   useHostReadinessController,
@@ -209,7 +209,7 @@ function NarratingWindowHostModal(props: {
   // this point the narrator has already decided it is speaking.
   const predicateInput = {
     readiness: controller.readinessFor("default-host", null),
-    hasBeenReady: gateLatched(controller),
+    ...gateLatch(controller),
     // Must track `HostReadyGate`'s own input exactly (SHELL admission, not
     // `signed-in` and not the status-only `admitsLocalPlane`): these two read
     // ONE shared predicate precisely so they can never disagree about whether
@@ -227,11 +227,12 @@ function NarratingWindowHostModal(props: {
   // the two can never disagree about whether an app exists behind this
   // surface. The authority's no-peer wait also uses the startup card over a
   // mounted app, without a pointer trap.
-  const showStartupCard = usesStartupCard(
-    gateBlocksApp(predicateInput) ||
-      startPageCoverBeforeHost(controller, narration, settled),
+  const showStartupCard = showsStartupCard({
+    gateBlocks: gateBlocksApp(predicateInput),
+    controller,
     narration,
-  );
+    settled,
+  });
   // `gateCardReadiness` rather than the boolean wrapper: the log's whole value
   // is naming WHICH card won, and re-deriving that from the readiness here
   // would be the second copy this suppression exists to avoid.
@@ -361,16 +362,17 @@ function NarratingWindowHostModal(props: {
 
 /**
  * Whether a Start page that opened before this machine's host was ever ready
- * gets the startup card over it.
+ * draws nothing over this narration.
  *
- * A healthy start draws nothing there: the page is the progress, and the
- * person is typing into its composer. Anything else - a start gone slow, a
- * start that failed, a window nothing can serve - gets the startup card the
- * blocked window would have shown, never the dialog: the card takes no focus
- * from the composer, and a start that never answered is still the launch's
- * story, not an outage of a host that served this window.
+ * Only a healthy wait is quiet: a start still running (`cold-start`), or the
+ * authority still connecting (`keepConnectingCard`, which narrates as one),
+ * in the `offline` variant, with nothing failed and nothing slow. The page is
+ * that wait's progress, and the person is typing into its composer. Anything
+ * else - a slow or failed start, a version a fix is waiting on, a window
+ * nothing can serve - gets the startup card the blocked window would have
+ * shown, never the dialog, which would take focus from the composer.
  */
-function startPageCoverBeforeHost(
+function quietUnderStartPage(
   controller: Pick<
     HostReadinessController,
     "hasBeenDefaultHostReady" | "openedBeforeHost"
@@ -378,8 +380,39 @@ function startPageCoverBeforeHost(
   narration: Extract<WindowNarrationState, { readonly kind: "narrating" }>,
   settled: SettledFailure,
 ): boolean {
-  if (!startPageBeforeHost(controller)) return false;
-  return narration.cause !== "cold-start" || settled.failed || settled.slow;
+  return (
+    startPageBeforeHost(controller) &&
+    narration.cause === "cold-start" &&
+    narration.variant.kind === "offline" &&
+    !settled.failed &&
+    !settled.slow
+  );
+}
+
+/**
+ * Whether the narration is drawn as the startup card rather than the dialog.
+ * A Start page that opened before its host draws nothing over a healthy wait
+ * and the card - never the dialog - over anything else.
+ */
+function showsStartupCard(args: {
+  readonly gateBlocks: boolean;
+  readonly controller: Pick<
+    HostReadinessController,
+    "hasBeenDefaultHostReady" | "openedBeforeHost"
+  >;
+  readonly narration: Extract<
+    WindowNarrationState,
+    { readonly kind: "narrating" }
+  >;
+  readonly settled: SettledFailure;
+}): boolean {
+  if (quietUnderStartPage(args.controller, args.narration, args.settled)) {
+    return false;
+  }
+  return usesStartupCard(
+    args.gateBlocks || startPageBeforeHost(args.controller),
+    args.narration,
+  );
 }
 
 /**

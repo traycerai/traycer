@@ -7,11 +7,9 @@ import {
 } from "react";
 import { toast } from "sonner";
 import {
-  gateBlocksApp,
-  gateLatched,
+  narratorDialogOverApp,
   useHostReadinessController,
   useSurfaceReadiness,
-  windowNarratorOwns,
 } from "@/components/layout/host-readiness-controller-context";
 import { matchGratitude } from "@/components/share-on-x/gratitude-match";
 import {
@@ -76,14 +74,11 @@ export function ShareOnXController(): ReactNode {
   );
   const readiness = useSurfaceReadiness("default-host", null);
   const readinessController = useHostReadinessController();
-  const narrated =
-    windowNarratorOwns(readiness) &&
-    !gateBlocksApp({
-      readiness,
-      hasBeenReady: gateLatched(readinessController),
-      signedIn,
-      bypassed: false,
-    });
+  const narrated = narratorDialogOverApp({
+    readiness,
+    controller: readinessController,
+    signedIn,
+  });
   const noteSeen = useShareOnXNudgeStore((state) => state.noteSeen);
   const [dialog, setDialog] = useState<OpenShareDialog | null>(null);
   // The showing on screen now, if any. Settled once, whichever way it ends:

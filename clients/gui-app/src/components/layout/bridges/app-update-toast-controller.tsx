@@ -19,11 +19,9 @@ import {
 } from "@/lib/app-update-analytics";
 import { requestAppUpdateInstall } from "@/lib/app-update/request-app-update-install";
 import {
-  gateBlocksApp,
-  gateLatched,
+  narratorDialogOverApp,
   useHostReadinessController,
   useSurfaceReadiness,
-  windowNarratorOwns,
 } from "@/components/layout/host-readiness-controller-context";
 import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-admission";
 
@@ -92,23 +90,20 @@ export function AppUpdateToastController(): null {
   const readiness = useSurfaceReadiness("default-host", null);
   const readinessController = useHostReadinessController();
   const shellAdmission = useShellLocalPlaneAdmission();
-  const narrated =
-    windowNarratorOwns(readiness) &&
-    !gateBlocksApp({
-      readiness,
-      hasBeenReady: gateLatched(readinessController),
-      // SHELL admission, matching `HostReadyGate` and
-      // `NarratingWindowHostModal` exactly. The comment above promises these
-      // cannot disagree about whether a dialog exists for this toast to be
-      // dead behind, and a private `status === "signed-in"` copy here would
-      // break that promise the moment an `unverified` session renders the app:
-      // the gate would be narrating a host while this controller believed
-      // nobody was signed in. The status-only `admitsLocalPlane` now breaks it
-      // in the other direction - a relay-only `unverified` shell is on the auth
-      // surface with no gate behind it at all.
-      signedIn: shellAdmission.admitted,
-      bypassed: false,
-    });
+  const narrated = narratorDialogOverApp({
+    readiness,
+    controller: readinessController,
+    // SHELL admission, matching `HostReadyGate` and
+    // `NarratingWindowHostModal` exactly. The comment above promises these
+    // cannot disagree about whether a dialog exists for this toast to be
+    // dead behind, and a private `status === "signed-in"` copy here would
+    // break that promise the moment an `unverified` session renders the app:
+    // the gate would be narrating a host while this controller believed
+    // nobody was signed in. The status-only `admitsLocalPlane` now breaks it
+    // in the other direction - a relay-only `unverified` shell is on the auth
+    // surface with no gate behind it at all.
+    signedIn: shellAdmission.admitted,
+  });
   const handledSequenceRef = useRef(0);
   const handledReportCapabilityRef = useRef<boolean | null>(null);
   const bridgeRef = useRef<DesktopAppUpdatesBridge | null | undefined>(

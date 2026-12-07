@@ -12,6 +12,10 @@ import { SurfaceActivityProvider } from "@/components/home/composer/surface-acti
 import { HostUpdateBanner } from "@/components/home/host-update-banner";
 import { AccessCheckNotice } from "@/components/home/access-check-notice";
 import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector/host-workspace-selector";
+import {
+  startPageBeforeHost,
+  useHostReadinessController,
+} from "@/components/layout/host-readiness-controller-context";
 import { CurrentTasksSection } from "@/components/home/current-tasks-section";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
 import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
@@ -81,9 +85,11 @@ export function LandingDraftSurface() {
     () => ({ kind: "home" as const, draftId }),
     [draftId],
   );
+  const hostStarting = startPageBeforeHost(useHostReadinessController());
   const workspaceControls = useMemo(
-    () => renderLandingWorkspaceControls.bind(null, workspaceSurface),
-    [workspaceSurface],
+    () =>
+      renderLandingWorkspaceControls.bind(null, workspaceSurface, hostStarting),
+    [workspaceSurface, hostStarting],
   );
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const appearanceSurfaceRef = useRef<HTMLDivElement | null>(null);
@@ -433,9 +439,20 @@ function CustomizeStartPageButton() {
   );
 }
 
+/**
+ * The workspace row browses and prepares folders on its host, so it waits for
+ * a host that is still starting (`startPageBeforeHost`) as it waits for a Send
+ * in flight (`disabled`).
+ */
 function renderLandingWorkspaceControls(
   surface: { readonly kind: "home"; readonly draftId: string | null },
+  hostStarting: boolean,
   disabled: boolean,
 ) {
-  return <HostWorkspaceSelector surface={surface} disabled={disabled} />;
+  return (
+    <HostWorkspaceSelector
+      surface={surface}
+      disabled={disabled || hostStarting}
+    />
+  );
 }

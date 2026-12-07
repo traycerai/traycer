@@ -660,52 +660,110 @@ describe("<HostReadyGate />", () => {
     expect(screen.getByRole("banner").dataset.variant).toBe("host-loading");
   });
 
-  it("keeps an early-opened app's DOM node and typed value when the host becomes ready", () => {
-    // `openedBeforeHost` is the latch the Start page set while the host
-    // started: the gate must neither block it nor rebuild the app under it
-    // when `ready` arrives.
-    const runnerHost = new MockRunnerHost({
-      signInUrl: "https://auth.traycer.invalid/sign-in",
-      authnBaseUrl: "http://localhost:5005",
-      localHost: null,
-      hosts: [],
-      workspaceFolderPickerPaths: undefined,
-      hasLocalHost: undefined,
-      traycerCli: undefined,
+  describe("an app opened before the host was ever ready", () => {
+    function renderEarlyOpened(readiness: SurfaceReadiness) {
+      const runnerHost = new MockRunnerHost({
+        signInUrl: "https://auth.traycer.invalid/sign-in",
+        authnBaseUrl: "http://localhost:5005",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+      });
+      const client = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const tree = (
+        next: SurfaceReadiness,
+        presentation: DefaultHostReadinessPresentation,
+        hasBeenReady: boolean,
+      ) => (
+        <QueryClientProvider client={client}>
+          <RunnerHostProvider runnerHost={runnerHost}>
+            <HostReadinessControllerContext.Provider
+              value={{
+                ...controllerFor(next, presentation, hasBeenReady),
+                openedBeforeHost: true,
+              }}
+            >
+              <HostReadyGate>
+                <input data-testid="early-draft" />
+              </HostReadyGate>
+            </HostReadinessControllerContext.Provider>
+          </RunnerHostProvider>
+        </QueryClientProvider>
+      );
+      const view = render(tree(readiness, PRESENTATION, false));
+      return {
+        setReadiness: (
+          next: SurfaceReadiness,
+          presentation: DefaultHostReadinessPresentation,
+          hasBeenReady: boolean,
+        ) => view.rerender(tree(next, presentation, hasBeenReady)),
+      };
+    }
+
+    it("keeps its DOM node and typed value when the host becomes ready", () => {
+      const gate = renderEarlyOpened({ kind: "loading-host" });
+
+      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+      const draft = screen.getByTestId<HTMLInputElement>("early-draft");
+      draft.value = "typed-while-starting";
+
+      gate.setReadiness({ kind: "ready" }, PRESENTATION, true);
+
+      expect(screen.getByTestId("early-draft")).toBe(draft);
+      expect(draft.value).toBe("typed-while-starting");
+      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
     });
-    const client = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
-      },
+
+    it("keeps the page through every wait", () => {
+      const gate = renderEarlyOpened({ kind: "loading-host" });
+      const draft = screen.getByTestId<HTMLInputElement>("early-draft");
+
+      for (const kind of [
+        "unavailable-host",
+        "provisioning-host",
+        "restoring-request-context",
+      ] as const) {
+        gate.setReadiness({ kind }, presentationForPostLatchKind(kind), false);
+
+        expect(screen.getByTestId("early-draft")).toBe(draft);
+        expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+      }
     });
-    const tree = (readiness: SurfaceReadiness, hasBeenReady: boolean) => (
-      <QueryClientProvider client={client}>
-        <RunnerHostProvider runnerHost={runnerHost}>
-          <HostReadinessControllerContext.Provider
-            value={{
-              ...controllerFor(readiness, PRESENTATION, hasBeenReady),
-              openedBeforeHost: true,
-            }}
-          >
-            <HostReadyGate>
-              <input data-testid="early-draft" />
-            </HostReadyGate>
-          </HostReadinessControllerContext.Provider>
-        </RunnerHostProvider>
-      </QueryClientProvider>
-    );
-    const view = render(tree({ kind: "loading-host" }, false));
 
-    expect(screen.queryByTestId("host-ready-gate")).toBeNull();
-    const draft = screen.getByTestId<HTMLInputElement>("early-draft");
-    draft.value = "typed-while-starting";
+    it("takes the full-screen card, with Reinstall and Quit, when the host turns out removed", () => {
+      const gate = renderEarlyOpened({ kind: "loading-host" });
+      expect(screen.getByTestId("early-draft")).toBeTruthy();
 
-    view.rerender(tree({ kind: "ready" }, true));
+      gate.setReadiness({ kind: "removed-host" }, PRESENTATION, false);
 
-    expect(screen.getByTestId("early-draft")).toBe(draft);
-    expect(draft.value).toBe("typed-while-starting");
-    expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+      expect(screen.queryByTestId("early-draft")).toBeNull();
+      expect(screen.getByTestId("host-ready-gate-removed-host")).toBeTruthy();
+      expect(screen.getByTestId("local-host-removed-reinstall")).toBeTruthy();
+      expect(screen.getByTestId("local-host-removed-quit")).toBeTruthy();
+    });
+
+    it("takes the full-screen card when the provision fails", () => {
+      const gate = renderEarlyOpened({ kind: "loading-host" });
+      expect(screen.getByTestId("early-draft")).toBeTruthy();
+
+      gate.setReadiness(
+        { kind: "provisioning-error" },
+        presentationForPostLatchKind("provisioning-error"),
+        false,
+      );
+
+      expect(screen.queryByTestId("early-draft")).toBeNull();
+      expect(
+        screen.getByTestId("host-ready-gate-provisioning-error"),
+      ).toBeTruthy();
+    });
   });
 
   it("keeps the app mounted after latching for every non-splash non-ready kind", () => {

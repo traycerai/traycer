@@ -736,6 +736,18 @@ function renderHostWithRuntime(
   bypassed: boolean,
   readiness: SurfaceReadiness,
 ): void {
+  renderHostWithRuntimeController(
+    fixture,
+    controllerFor(presentation, readiness),
+    bypassed,
+  );
+}
+
+function renderHostWithRuntimeController(
+  fixture: ModalHostRuntimeFixture,
+  controller: HostReadinessController,
+  bypassed: boolean,
+): void {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -746,9 +758,7 @@ function renderHostWithRuntime(
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={fixture.runnerHost}>
         <HostRuntimeContext.Provider value={fixture.binding}>
-          <HostReadinessControllerContext.Provider
-            value={controllerFor(presentation, readiness)}
-          >
+          <HostReadinessControllerContext.Provider value={controller}>
             <WindowHostModalHost bypassed={bypassed} />
           </HostReadinessControllerContext.Provider>
         </HostRuntimeContext.Provider>
@@ -4869,6 +4879,87 @@ describe("<WindowHostModalHost />", () => {
           .getByTestId("window-host-startup-card")
           .getAttribute("data-cause"),
       ).toBe("no-usable-host");
+    });
+
+    it("draws nothing for a pool build's connecting wait, then the startup card at the authority's deadline", async () => {
+      applySnapshot({
+        attached: true,
+        effectiveHostId: null,
+        targetHostId: LOCAL_HOST_ID,
+        servingPeer: null,
+        noPeerPresentation: "connecting",
+        leases: [
+          lease({ hostId: LOCAL_HOST_ID, status: "connecting", dead: null }),
+        ],
+      });
+      renderStartPageHost(COLD_START_PRESENTATION, false, GATE_BLOCKING);
+      expect(narratorSurface()).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-card-layer")).toBeNull();
+
+      applySnapshot({
+        attached: true,
+        effectiveHostId: null,
+        targetHostId: LOCAL_HOST_ID,
+        servingPeer: null,
+        noPeerPresentation: "offline",
+        leases: [
+          lease({ hostId: LOCAL_HOST_ID, status: "connecting", dead: null }),
+        ],
+        selectionRevision: 2,
+      });
+
+      await waitFor(() => {
+        expectCardWithoutDialog();
+      });
+      expect(
+        screen
+          .getByTestId("window-host-startup-card")
+          .getAttribute("data-cause"),
+      ).toBe("no-usable-host");
+    });
+
+    it("draws the startup card with its update action for a host too old to serve, not the dialog", async () => {
+      const fixture = await createModalHostRuntimeFixture(
+        remoteHostEntry("1.5.4", "current"),
+        "normal",
+      );
+      applySnapshot({
+        attached: true,
+        effectiveHostId: REMOTE_HOST_ID,
+        targetHostId: REMOTE_HOST_ID,
+        leases: [
+          lease({
+            hostId: REMOTE_HOST_ID,
+            status: "connecting",
+            dead: null,
+          }),
+        ],
+      });
+
+      renderHostWithRuntimeController(
+        fixture,
+        {
+          ...controllerFor(
+            {
+              ...EMPTY_PRESENTATION,
+              targetKind: "remote",
+              localBootIntent: false,
+            },
+            GATE_BLOCKING,
+          ),
+          openedBeforeHost: true,
+        },
+        false,
+      );
+
+      const card = await screen.findByTestId("window-host-startup-card");
+      expect(card.getAttribute("data-cause")).toBe("cold-start");
+      expect(card.getAttribute("data-variant")).toBe("update-host");
+      expect(
+        within(card).getByTestId("window-host-startup-card-title").textContent,
+      ).toBe("Host update needed");
+      expect(buttonsOf(card)).toContain("Update now");
+      expect(screen.queryByTestId("window-host-modal")).toBeNull();
     });
 
     it("keeps the dialog for a host lost after it had been ready", async () => {

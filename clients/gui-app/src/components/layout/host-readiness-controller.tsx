@@ -27,7 +27,7 @@ import {
   admitsStartPageBeforeHost,
   gateBlocksApp,
   gateCardReadiness,
-  gateLatched,
+  gateLatch,
   isHostDialable,
   type GateDrawnReadiness,
   targetPresentsLocalHostLifecycle,
@@ -114,6 +114,13 @@ export function HostReadinessControllerProvider(props: {
   // The authority's own verdicts, for the default-host readiness arm below.
   const leases = useHostLeases();
   const authorityAttached = useSelectionAuthorityAttached();
+  // The host the authority is trying to serve this window from: the person's
+  // preference, else this machine's host once the authority's fleet knows it.
+  // Distinct from the effective host, which stays null until one is usable.
+  const authorityTargetHostId = useSelectionAuthorityStore(
+    (state) => state.targetHostId,
+  );
+  const shellAdmission = useShellLocalPlaneAdmission();
   const servedByPool = useServingPeerHostId() === POOL_HOST_ID;
   // The app-wide client, resolved from that id. It used to be the spine, whose
   // answer came from the active slot; P4.2 deleted the slot, so the id-pinned
@@ -165,6 +172,11 @@ export function HostReadinessControllerProvider(props: {
     hasLocalHost: runnerHost.hasLocalHost,
     targetEntry,
     selectionIntent,
+  });
+  const targetsThisMachine = authorityAimsAtThisMachine({
+    attached: authorityAttached,
+    targetHostId: authorityTargetHostId,
+    localHostId: selectionIntent === null ? null : selectionIntent.localHostId,
   });
   // Keyed on INTENT, not on "not remote". Keying it on the latter armed the
   // real local lifecycle for an unresolved remote selection:
@@ -230,9 +242,8 @@ export function HostReadinessControllerProvider(props: {
           targetKind={targetKind}
           localBootIntent={localBootIntent}
           startPageShown={props.startPageShown}
-          localHostKnown={
-            selectionIntent !== null && selectionIntent.localHostId !== null
-          }
+          shellAdmitted={shellAdmission.admitted}
+          targetsThisMachine={targetsThisMachine}
           onConfigureShell={props.onConfigureShell}
           onRefreshDirectory={refreshDirectory}
           onOpenSettings={props.onOpenSettings}
@@ -266,8 +277,10 @@ function HostReadinessControllerContents(props: {
   readonly targetKind: HostTargetKind;
   readonly localBootIntent: boolean;
   readonly startPageShown: boolean;
-  /** The directory knows this machine's host: it is not a first install. */
-  readonly localHostKnown: boolean;
+  /** `useShellLocalPlaneAdmission`, the gate's own admission. */
+  readonly shellAdmitted: boolean;
+  /** `authorityAimsAtThisMachine`. */
+  readonly targetsThisMachine: boolean;
   readonly onConfigureShell: () => void;
   readonly onRefreshDirectory: () => void;
   readonly onOpenSettings: () => void;
@@ -371,10 +384,11 @@ function HostReadinessControllerContents(props: {
     !hasBeenDefaultHostReady &&
     admitsStartPageBeforeHost({
       startPageShown: props.startPageShown,
-      authStatus: props.authStatus,
+      shellAdmitted: props.shellAdmitted,
+      requestContextRestored: props.requestContextUserId !== null,
+      targetsThisMachine: props.targetsThisMachine,
+      removalChecked: props.lifecycle.provisioning.removalChecked,
       readiness: defaultHostReadiness,
-      presentation: defaultHostPresentation,
-      localHostKnown: props.localHostKnown,
     })
   ) {
     setOpenedBeforeHost(true);
@@ -463,6 +477,22 @@ function resolveLocalBootIntent(args: {
   const { selectedHostId, localHostId } = args.selectionIntent;
   if (selectedHostId === null) return true;
   return localHostId !== null && selectedHostId === localHostId;
+}
+
+/**
+ * Whether the attached selection authority aims this window at this machine's
+ * own host, which the directory knows by id: its target is that host, or it
+ * has none yet - no preference, and its fleet has not read the local host's
+ * id while the host is down. A target naming another machine, an authority
+ * that has not attached, or no known local host (a first install) is not.
+ */
+function authorityAimsAtThisMachine(args: {
+  readonly attached: boolean;
+  readonly targetHostId: string | null;
+  readonly localHostId: string | null;
+}): boolean {
+  if (!args.attached || args.localHostId === null) return false;
+  return args.targetHostId === null || args.targetHostId === args.localHostId;
 }
 
 function presentationFromLifecycle(args: {
@@ -585,7 +615,8 @@ export function SurfaceReadinessFallback(props: {
  * again (one exception below). A window showing its Start page while this
  * machine's host starts latches without waiting for it
  * (`HostReadinessController.openedBeforeHost`): its composer takes typing
- * while the host comes up. Blocking a second time is what made every host
+ * while the host comes up, and only a local terminal (a removed host, a failed
+ * provision) brings the card back. Blocking a second time is what made every host
  * switch - and every transient probe failure on a host that was running the
  * whole time - throw away the entire DOM: editors, terminals, scroll
  * positions, popovers. The recovery actions did not disappear with the block:
@@ -637,7 +668,7 @@ export function DefaultHostReadyGate(props: {
   // one here as well as there is what let two surfaces narrate one failure.
   const predicateInput = {
     readiness,
-    hasBeenReady: gateLatched(controller),
+    ...gateLatch(controller),
     // Admission, not validation: an `unverified` session DOES have a local
     // host that can be ready, so the gate must be allowed to narrate its
     // startup rather than short-circuit to "not signed in" and mount the app

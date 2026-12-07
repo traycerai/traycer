@@ -1255,6 +1255,70 @@ describe("LandingComposer direct submit gate", () => {
       expect(testState.clearEditor).not.toHaveBeenCalled();
     });
 
+    it("keeps the typed text across the host arriving on the same mount, and sends it once", () => {
+      const typed: JsonContent = {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "ship the cold start" }],
+          },
+        ],
+      };
+      testState.editorContent = typed;
+      testState.useRealSendControl = true;
+      testState.submit.mockReturnValue(null);
+      const tree = (hasBeenDefaultHostReady: boolean) => (
+        <WindowHostLatches
+          openedBeforeHost
+          hasBeenDefaultHostReady={hasBeenDefaultHostReady}
+        >
+          {landingComposerForDraft(null)}
+        </WindowHostLatches>
+      );
+      const view = render(tree(false));
+      const installEditor = testState.installEditor;
+      const editContent = testState.editContent;
+      if (installEditor === null || editContent === null) {
+        throw new Error("expected ComposerBody seams");
+      }
+      installEditor();
+      act(() => {
+        editContent(typed, { from: 20, to: 20 });
+      });
+
+      const pressEnter = testState.bodySubmit;
+      if (pressEnter === null) throw new Error("expected ComposerBody seam");
+      act(() => {
+        pressEnter();
+      });
+      expect(testState.submit).not.toHaveBeenCalled();
+
+      view.rerender(tree(true));
+
+      const enterAfter = testState.bodySubmit;
+      if (enterAfter === null) throw new Error("expected ComposerBody seam");
+      act(() => {
+        enterAfter();
+      });
+      expect(testState.submit).toHaveBeenCalledTimes(1);
+      const args: unknown = testState.submit.mock.calls[0]?.[0];
+      if (typeof args !== "object" || args === null || !("editor" in args)) {
+        throw new Error("expected the submit to carry its editor");
+      }
+      const editor = args.editor;
+      if (
+        typeof editor !== "object" ||
+        editor === null ||
+        !("getJSON" in editor) ||
+        typeof editor.getJSON !== "function"
+      ) {
+        throw new Error("expected an editor handle");
+      }
+      const content: unknown = Reflect.apply(editor.getJSON, editor, []);
+      expect(content).toEqual(typed);
+    });
+
     it("releases Send once the host has been ready", () => {
       renderWithLatches(true);
 

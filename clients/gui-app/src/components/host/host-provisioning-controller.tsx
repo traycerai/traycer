@@ -230,6 +230,9 @@ export interface HostProvisioning {
   // background components on this device, so the desktop refused to
   // reinstall. The removed surface is shown instead of spinning.
   readonly removed: boolean;
+  // True once this machine's removal sentinel has answered: until then
+  // `removed: false` is not yet a finding about the machine.
+  readonly removalChecked: boolean;
   readonly canManageHost: boolean;
   readonly retry: () => void;
   // Forced update: re-run convergeReady with `force`, skipping the busy
@@ -510,6 +513,7 @@ function useHostProvisioning(args: {
       lastProgress: hasManagement ? failedProgress : null,
       hostBusy: hasManagement && inBusyKeepFlow,
       removed: hasManagement && isRemoved,
+      removalChecked: hasManagement && removalState.data !== undefined,
       canManageHost: hasManagement,
       retry,
       force,
@@ -525,6 +529,7 @@ function useHostProvisioning(args: {
       inBusyKeepFlow,
       isRemoved,
       progress,
+      removalState.data,
       reinstall,
       retry,
     ],

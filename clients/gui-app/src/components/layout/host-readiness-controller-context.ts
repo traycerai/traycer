@@ -227,25 +227,30 @@ export interface HostReadinessController {
    * Monotonic and render-adjusted by its owner, like
    * {@link hasBeenDefaultHostReady}, and for the same reason: the gate's
    * output is a function of it. Once set, the window is past its cold-start
-   * block exactly as if the host had been ready once, so navigating off the
-   * Start page before the host answers does not throw the app away again.
-   * Read it through {@link gateLatched}.
+   * block for every wait (see {@link keepsSplashBeforeHost}), so navigating off
+   * the Start page before the host answers does not throw the app away again.
+   * Read it through {@link gateLatch}.
    */
   readonly openedBeforeHost: boolean;
 }
 
+type GateLatchController = Pick<
+  HostReadinessController,
+  "hasBeenDefaultHostReady" | "openedBeforeHost"
+>;
+
 /**
- * The gate's latch: the window is past its cold-start block, because the
- * default host has been ready once or because the Start page opened before it.
- * What every {@link gateBlocksApp} reader passes as `hasBeenReady`.
+ * The gate's two latches, as every {@link gateBlocksApp} reader passes them:
+ * the default host has been ready once, or the Start page opened before it.
  */
-export function gateLatched(
-  controller: Pick<
-    HostReadinessController,
-    "hasBeenDefaultHostReady" | "openedBeforeHost"
-  >,
-): boolean {
-  return controller.hasBeenDefaultHostReady || controller.openedBeforeHost;
+export function gateLatch(controller: GateLatchController): {
+  readonly hasBeenReady: boolean;
+  readonly openedBeforeHost: boolean;
+} {
+  return {
+    hasBeenReady: controller.hasBeenDefaultHostReady,
+    openedBeforeHost: controller.openedBeforeHost,
+  };
 }
 
 /**
@@ -253,12 +258,7 @@ export function gateLatched(
  * machine's host, and that host has still not been ready: Send waits, and a
  * healthy start draws nothing over the page.
  */
-export function startPageBeforeHost(
-  controller: Pick<
-    HostReadinessController,
-    "hasBeenDefaultHostReady" | "openedBeforeHost"
-  >,
-): boolean {
+export function startPageBeforeHost(controller: GateLatchController): boolean {
   return controller.openedBeforeHost && !controller.hasBeenDefaultHostReady;
 }
 
@@ -275,26 +275,30 @@ export function startPageBeforeHost(
  * Every condition is a case the block still covers:
  *  - another surface (a restored chat or task tab, Settings, onboarding):
  *    the caller's `startPageShown`;
- *  - a session that is not admitted, or whose request context is still being
- *    restored (`restoring-request-context`), and every gate-drawn terminal:
- *    only a narrator-owned wait qualifies;
- *  - a remote or unresolved target: only this machine's own boot qualifies;
- *  - a first install, whose progress card is the only thing worth showing for
- *    minutes: the directory must already know this machine's host.
+ *  - a session the shell does not admit, or whose request context is not
+ *    restored yet;
+ *  - a target that is not this machine's own host: a preference for another
+ *    machine as the attached selection authority names it, a first install
+ *    (no local host id), or an authority that has not attached;
+ *  - a machine whose removal check has not answered yet, so a host the person
+ *    removed keeps its Reinstall card;
+ *  - every gate-drawn terminal: only a narrator-owned wait qualifies.
  */
 export function admitsStartPageBeforeHost(args: {
   readonly startPageShown: boolean;
-  readonly authStatus: AuthStatus;
+  readonly shellAdmitted: boolean;
+  readonly requestContextRestored: boolean;
+  readonly targetsThisMachine: boolean;
+  readonly removalChecked: boolean;
   readonly readiness: SurfaceReadiness;
-  readonly presentation: DefaultHostReadinessPresentation;
-  readonly localHostKnown: boolean;
 }): boolean {
   return (
     args.startPageShown &&
-    admitsLocalPlane(args.authStatus) &&
-    windowNarratorOwns(args.readiness) &&
-    args.presentation.localBootIntent &&
-    args.localHostKnown
+    args.shellAdmitted &&
+    args.requestContextRestored &&
+    args.targetsThisMachine &&
+    args.removalChecked &&
+    windowNarratorOwns(args.readiness)
   );
 }
 
@@ -310,6 +314,7 @@ export function admitsStartPageBeforeHost(args: {
 export function gateBlocksApp(args: {
   readonly readiness: SurfaceReadiness;
   readonly hasBeenReady: boolean;
+  readonly openedBeforeHost: boolean;
   readonly signedIn: boolean;
   readonly bypassed: boolean;
 }): boolean {
@@ -320,9 +325,13 @@ export function gateBlocksApp(args: {
   // edits the launch config through the CLI with no running host involved.
   if (args.bypassed) return false;
   if (args.readiness.kind === "ready") return false;
-  // Once latched (`gateLatched`) the gate never replaces the app again;
-  // `mobile-no-host` is the one kind that keeps its full-screen surface.
+  // After the first `ready` render the gate LATCHES and never replaces the
+  // app again; `mobile-no-host` is the one kind that keeps its full-screen
+  // surface.
   if (args.hasBeenReady && !keepsSplashAfterLatch(args.readiness.kind)) {
+    return false;
+  }
+  if (args.openedBeforeHost && !keepsSplashBeforeHost(args.readiness.kind)) {
     return false;
   }
   return true;
@@ -347,6 +356,7 @@ export function gateBlocksApp(args: {
 export function gateCardReadiness(args: {
   readonly readiness: SurfaceReadiness;
   readonly hasBeenReady: boolean;
+  readonly openedBeforeHost: boolean;
   readonly signedIn: boolean;
   readonly bypassed: boolean;
 }): GateDrawnReadiness | null {
@@ -374,6 +384,7 @@ export function gateCardReadiness(args: {
 export function gateDrawsOwnCard(args: {
   readonly readiness: SurfaceReadiness;
   readonly hasBeenReady: boolean;
+  readonly openedBeforeHost: boolean;
   readonly signedIn: boolean;
   readonly bypassed: boolean;
 }): boolean {
@@ -770,4 +781,49 @@ export function windowNarratorOwns(
  */
 export function keepsSplashAfterLatch(kind: SurfaceReadiness["kind"]): boolean {
   return kind === "mobile-no-host";
+}
+
+/**
+ * Whether this kind still takes the FULL-SCREEN surface in a window whose
+ * Start page opened before its host was ever ready
+ * (`HostReadinessController.openedBeforeHost`).
+ *
+ * The local terminals do, as well as `mobile-no-host`: a host the person
+ * removed, or a provision that failed, is a verdict on the start the page is
+ * waiting for, and the gate's card is what carries its recovery - Reinstall
+ * and Quit, or the failure and its Retry - which a mounted page and the
+ * window narrator do not offer. Every wait keeps the page.
+ */
+function keepsSplashBeforeHost(kind: SurfaceReadiness["kind"]): boolean {
+  return (
+    kind === "mobile-no-host" ||
+    kind === "removed-host" ||
+    kind === "provisioning-error"
+  );
+}
+
+/**
+ * Whether the window narrator draws its blocking dialog over a mounted app,
+ * as the readers that hold their own surfaces back from under it (toasts, the
+ * share nudge) ask it: a narrator-owned wait over an app that is on screen.
+ *
+ * A Start page that opened before its host never has the dialog: its waits
+ * are drawn as the non-modal startup card or not at all (see
+ * `NarratingWindowHostModal`).
+ */
+export function narratorDialogOverApp(args: {
+  readonly readiness: SurfaceReadiness;
+  readonly controller: GateLatchController;
+  readonly signedIn: boolean;
+}): boolean {
+  return (
+    windowNarratorOwns(args.readiness) &&
+    !startPageBeforeHost(args.controller) &&
+    !gateBlocksApp({
+      readiness: args.readiness,
+      ...gateLatch(args.controller),
+      signedIn: args.signedIn,
+      bypassed: false,
+    })
+  );
 }

@@ -143,13 +143,14 @@ describe("projectDefaultHostReadiness", () => {
 describe("admitsStartPageBeforeHost", () => {
   const admitted: Parameters<typeof admitsStartPageBeforeHost>[0] = {
     startPageShown: true,
-    authStatus: "signed-in",
+    shellAdmitted: true,
+    requestContextRestored: true,
+    targetsThisMachine: true,
+    removalChecked: true,
     readiness: { kind: "unavailable-host" },
-    presentation: DEFAULT_PRESENTATION,
-    localHostKnown: true,
   };
 
-  it("admits a narrator-owned wait on this machine's known host", () => {
+  it("admits a narrator-owned wait on this machine's own host", () => {
     for (const kind of [
       "loading-host",
       "unavailable-host",
@@ -159,31 +160,21 @@ describe("admitsStartPageBeforeHost", () => {
         admitsStartPageBeforeHost({ ...admitted, readiness: { kind } }),
       ).toBe(true);
     }
-    expect(
-      admitsStartPageBeforeHost({ ...admitted, authStatus: "unverified" }),
-    ).toBe(true);
   });
 
-  it("keeps the block for every input the Start page does not cover", () => {
+  it("keeps the block for each input that does not hold", () => {
     const blocked: readonly Parameters<typeof admitsStartPageBeforeHost>[0][] =
       [
         { ...admitted, startPageShown: false },
-        { ...admitted, authStatus: "signed-out" },
-        { ...admitted, authStatus: "signing-in" },
+        { ...admitted, shellAdmitted: false },
+        { ...admitted, requestContextRestored: false },
+        { ...admitted, targetsThisMachine: false },
+        { ...admitted, removalChecked: false },
         { ...admitted, readiness: { kind: "restoring-request-context" } },
         { ...admitted, readiness: { kind: "provisioning-error" } },
         { ...admitted, readiness: { kind: "removed-host" } },
         { ...admitted, readiness: { kind: "mobile-no-host" } },
         { ...admitted, readiness: { kind: "ready" } },
-        {
-          ...admitted,
-          presentation: {
-            ...DEFAULT_PRESENTATION,
-            targetKind: "remote",
-            localBootIntent: false,
-          },
-        },
-        { ...admitted, localHostKnown: false },
       ];
     for (const input of blocked) {
       expect(admitsStartPageBeforeHost(input)).toBe(false);
@@ -214,6 +205,7 @@ describe("pool readiness", () => {
       gateBlocksApp({
         readiness,
         hasBeenReady: false,
+        openedBeforeHost: false,
         signedIn: true,
         bypassed: false,
       }),
