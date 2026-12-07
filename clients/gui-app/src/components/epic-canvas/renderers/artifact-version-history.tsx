@@ -804,8 +804,20 @@ function ArtifactVersionHistoryPanel(props: {
                   : null
               }
               afterMarkdown={selectedBlob.data?.markdown ?? null}
-              loading={selectedBlob.isLoading || comparisonBlob.isLoading}
-              failed={selectedBlob.isError || comparisonBlob.isError}
+              loading={
+                !props.readOnly &&
+                (selectedBlob.isLoading || comparisonBlob.isLoading)
+              }
+              failed={
+                selectedBlob.isError ||
+                comparisonBlob.isError ||
+                (props.readOnly &&
+                  selected !== null &&
+                  (selectedBlob.data === undefined ||
+                    (comparison?.kind === "parent" &&
+                      comparisonBlob.data === undefined)))
+              }
+              retryDisabled={props.readOnly}
               canRestore={canRestore}
               outcome={
                 outcome !== null &&
@@ -1089,6 +1101,7 @@ function VersionDiffView(props: {
   readonly loading: boolean;
   readonly failed: boolean;
   readonly canRestore: boolean;
+  readonly retryDisabled: boolean;
   readonly outcome: OutcomeNotice["status"] | null;
   readonly onRetry: () => void;
   readonly onRestore: () => void;
@@ -1101,6 +1114,7 @@ function VersionDiffView(props: {
     props.beforeMarkdown === props.afterMarkdown;
   const patch =
     props.afterMarkdown === null ||
+    (props.comparisonKind === "parent" && props.beforeMarkdown === null) ||
     props.comparisonKind === "parent_unavailable"
       ? null
       : buildSnapshotUnifiedPatch({
@@ -1174,6 +1188,7 @@ function VersionDiffView(props: {
       <VersionDiffBody
         loading={props.loading}
         failed={props.failed}
+        retryDisabled={props.retryDisabled}
         parentUnavailable={props.comparisonKind === "parent_unavailable"}
         unchanged={unchanged}
         patch={patch}
@@ -1200,6 +1215,7 @@ function comparisonLabel(
 }
 
 function VersionDiffBody(props: {
+  readonly retryDisabled: boolean;
   readonly loading: boolean;
   readonly failed: boolean;
   readonly parentUnavailable: boolean;
@@ -1221,6 +1237,7 @@ function VersionDiffBody(props: {
           variant="outline"
           size="sm"
           className="mt-2"
+          disabled={props.retryDisabled}
           onClick={props.onRetry}
         >
           Retry
