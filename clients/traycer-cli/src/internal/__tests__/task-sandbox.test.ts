@@ -614,6 +614,59 @@ describe("readyTaskSandbox", () => {
     }
   });
 
+  it.each([
+    { allowance: undefined, readyAfterMs: 12 * 60_000 },
+    { allowance: 28 * 60_000, readyAfterMs: 19 * 60_000 },
+  ])(
+    "can join a Windows create with a row allowance of $allowance",
+    async ({ allowance, readyAfterMs }) => {
+      vi.useFakeTimers();
+      const polling = deferred<void>();
+      const row = summary({
+        state: "creating",
+        provider: "gce-windows",
+        os: "windows",
+        ...(allowance === undefined ? {} : { wakeBudgetMs: allowance }),
+      });
+      listMock.mockImplementation(async (_url, _bearer, _proxy, signal) => {
+        polling.resolve(undefined);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, readyAfterMs);
+          signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        if (signal?.aborted)
+          return { kind: "unavailable", reason: "poll aborted" };
+        return {
+          kind: "ok",
+          response: { sandboxes: [{ ...row, state: "awake" }] },
+        };
+      });
+
+      try {
+        const ready = readyTaskSandbox(
+          taskCloud(TASK_CLOUD_EMAIL),
+          row.hostId,
+          row,
+          null,
+        );
+        const connected = expect(ready).resolves.toEqual(CONNECTABLE);
+        await polling.promise;
+        await vi.advanceTimersByTimeAsync(readyAfterMs);
+        await connected;
+        expect(verbMock).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("does not send a wake verb for an already awake sandbox", async () => {
     const accepted = summary({ state: "awake", hostId: "host-sbx-1" });
     expect(

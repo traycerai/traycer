@@ -69,6 +69,9 @@ export const SANDBOX_CONTROL_FETCH_TIMEOUT_MS = 10_000;
  */
 const SANDBOX_CREATE_FETCH_TIMEOUT_MS = 370_000;
 
+/** Windows provider Create plus guest boot when the server allowance is missing or old. */
+export const WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS = 18 * 60_000;
+
 /** A destroy runs on the server's 180 s `part-verify` tier; same margin. */
 const SANDBOX_DESTROY_FETCH_TIMEOUT_MS = 190_000;
 
