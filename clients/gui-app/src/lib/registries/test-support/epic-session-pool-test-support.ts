@@ -51,6 +51,7 @@ import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import type { ArtifactLaneStreamClient } from "@traycer-clients/shared/epic-lanes";
+import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { act } from "@testing-library/react";
 import { nextPoolConnectionLineageId } from "@/lib/host/window-lineage";
 import type { EpicRuntimeStreamFactories } from "@/stores/epics/open-epic/runtime/worker/epic-runtime-composition";
@@ -264,6 +265,10 @@ export interface CapturedPoolTaskSession {
 export interface PoolTaskTransportSpy {
   readonly sessions: CapturedPoolTaskSession[];
   readonly legacyOpenEpicIds: string[];
+  readonly legacyStreams: {
+    readonly callbacks: EpicStreamCallbacks;
+    closeCount: number;
+  }[];
   readonly workers: InProcessEpicRuntimeWorker[];
 }
 
@@ -296,6 +301,7 @@ export function installPoolTaskTransportSpy(
   const spy: PoolTaskTransportSpy = {
     sessions: [],
     legacyOpenEpicIds: [],
+    legacyStreams: [],
     workers: [],
   };
   const supportByMethod = new Map<string, TestLaneSupport>([
@@ -303,15 +309,19 @@ export function installPoolTaskTransportSpy(
     ["artifact.subscribe", initialManifest["artifact.subscribe"]],
     ["epic.status.subscribe", initialManifest["epic.status.subscribe"]],
   ]);
-  const streamClientFactory: EpicStreamClientFactory = (epicId) => {
+  const streamClientFactory: EpicStreamClientFactory = (epicId, callbacks) => {
     spy.legacyOpenEpicIds.push(epicId);
+    const legacyStream = { callbacks, closeCount: 0 };
+    spy.legacyStreams.push(legacyStream);
     return {
       applyUpdate: () => undefined,
       awareness: () => undefined,
       applyArtifactRoomUpdate: () => undefined,
       artifactRoomAwareness: () => undefined,
       retryMigration: () => undefined,
-      close: () => undefined,
+      close: () => {
+        legacyStream.closeCount += 1;
+      },
     };
   };
   const laneSelection: Pick<
