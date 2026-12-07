@@ -443,8 +443,14 @@ describe("<ImageLightbox /> actions", () => {
     );
     const outside = screen.getByRole("button", { name: "Outside" });
     outside.focus();
+    const opener = screen.getByRole("button", { name: "Open focus me" });
+    // jsdom moves no focus on a press, so the press's own default is what
+    // keeps focus off the image in a browser.
+    const press = createEvent.mouseDown(opener);
+    fireEvent(opener, press);
+    expect(press.defaultPrevented).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "Open focus me" }));
+    fireEvent.click(opener);
     const dialog = await screen.findByRole("dialog");
     fireEvent.keyDown(dialog, { key: "Escape" });
 
