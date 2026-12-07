@@ -1483,23 +1483,16 @@ function handleBrowserSessionsFrame(args: {
         refusalReason: frame.refusalReason,
       });
       return;
-    case "tabPreviewResult": {
-      const pending = args.pendingPreviews.get(frame.requestId);
-      if (pending === undefined) return;
-      pending.resolve({
-        ok: frame.ok,
-        screenshotBase64: frame.screenshotBase64,
-        url: frame.url,
-        title: frame.title,
-        reason: frame.reason,
-      });
+    case "tabPreviewResult":
+      handleTabPreviewResult(frame, args.pendingPreviews);
       return;
-    }
     case "caption":
       applyCaptionFrame(frame, args.scope, args.hostId);
       return;
     case "tabOpened":
       surfaceTabOpenedFrame(frame, args.scope, args.hostId, args.presenters);
+      return;
+    case "reopenTabHereResult":
       return;
     default: {
       // Unreachable: the union is the protocol's own UX projection, so the
@@ -1587,6 +1580,24 @@ function surfaceTabOpenedFrame(
       return;
     }
   }
+}
+
+function handleTabPreviewResult(
+  frame: Extract<
+    BrowserSessionsUxServerFrame,
+    { readonly kind: "tabPreviewResult" }
+  >,
+  pendingPreviews: PendingRequests<BrowserTabPreview>,
+): void {
+  const pending = pendingPreviews.get(frame.requestId);
+  if (pending === undefined) return;
+  pending.resolve({
+    ok: frame.ok,
+    screenshotBase64: frame.screenshotBase64,
+    url: frame.url,
+    title: frame.title,
+    reason: frame.reason,
+  });
 }
 
 function handleOpenTabResult(
