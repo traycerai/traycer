@@ -115,9 +115,9 @@ export async function readProtectedInstallAdmission(
   };
 }
 
-// A verified installed target is the placement fact a nonterminal
-// `preparing` record stores as `continuation === "activate"`. Terminal
-// writes clear that continuation, so recovery evidence is what remains.
+// A verified installed target is placement evidence a terminal write can
+// still carry. Terminal writes clear `continuation`. A missing recovery
+// object is not placement: the live install record is.
 function recoveryShowsPlacedTarget(record: HostUpdateAttemptRecord): boolean {
   const recovery = record.recovery;
   if (recovery === undefined) return false;
@@ -127,21 +127,28 @@ function recoveryShowsPlacedTarget(record: HostUpdateAttemptRecord): boolean {
   );
 }
 
-// Mirrors the nonterminal pre-placement rule. `error.phase` is the last
-// working phase a terminal write kept. Recovery evidence covers a
-// superseded record whose error was never set.
+// `error.phase` names the last working phase `writer.fail` kept. A
+// placement phase stays refused. Every other terminal shape, including
+// `error === null` and `preparing` with no recovery, has not placed the
+// target when the claim still matches the live install.
+function errorPhaseNamesPlacement(phase: string): boolean {
+  return (
+    phase === "applying" ||
+    phase === "restarting" ||
+    phase === "verifying" ||
+    phase === "waiting-to-activate"
+  );
+}
+
 function terminalLastPhaseBeforePlacement(
   record: HostUpdateAttemptRecord,
 ): boolean {
+  if (recoveryShowsPlacedTarget(record)) return false;
   const errorPhase = record.error === null ? null : record.error.phase;
-  if (errorPhase === "waiting-for-work" || errorPhase === "downloading") {
-    return true;
+  if (errorPhase !== null && errorPhaseNamesPlacement(errorPhase)) {
+    return false;
   }
-  if (errorPhase === "preparing") {
-    return record.recovery !== undefined && !recoveryShowsPlacedTarget(record);
-  }
-  if (errorPhase !== null) return false;
-  return record.recovery !== undefined && !recoveryShowsPlacedTarget(record);
+  return true;
 }
 
 function terminalRecordWithoutPlacementDebt(
