@@ -139,23 +139,35 @@ device. Android sets no `android:screenOrientation`.
 - Native crash reporting - Sentry's own native SDKs, added directly beside
   the page's: iOS `Sentry` (static, on the App target; pinned exactly) in
   `ios/App/App/CrashReporting.swift`, started from `AppDelegate` before the
-  bridge. Their settings are `plugins.TraycerCrashReporting` in
-  `capacitor.config.ts` (`dsn`, `release`, `environment`, `commit`), computed
-  by the page's own helpers so both layers report alike; an empty `dsn` is
-  off. Errors only: crashes and freezes (iOS: app hangs over 2 s and
-  watchdog terminations), no sessions, tracing, replay, screenshots or
-  network breadcrumbs. `beforeSend` rebuilds every event from an allow-list:
-  exception type and stack but never its wording, the page's approved
+  bridge; Android `sentry-android-core` (pinned exactly in
+  `android/app/build.gradle`, no NDK) in `NativeCrashReporting.java`, started
+  from `TraycerApplication` in every app process (main and `:hostpage`),
+  with its allow-list in `CrashReportProjection.java`. Their settings are
+  `plugins.TraycerCrashReporting` in `capacitor.config.ts` (`dsn`,
+  `release`, `environment`, `commit`), computed by the page's own helpers so
+  both layers report alike; an empty `dsn` is off. Errors only: crashes and
+  freezes (iOS: app hangs over 2 s and watchdog terminations; Android: ANRs
+  and native crashes from Android's own exit record, sent at the next
+  launch), no sessions, tracing, replay, screenshots or network breadcrumbs.
+  `beforeSend` rebuilds every event from an allow-list: exception type and
+  stack but never its wording, the page's approved
   `device` / `os` / `app` fields, the `commit` and `webview` tags, lifecycle
   breadcrumbs, binary paths cut to the file name, and
   `sdk.settings.infer_ip: "never"` (without it Sentry stores the IP of an
-  Apple event). Keep it closed: a field it does not name never leaves the
+  Apple event; Android's SDK sends no such setting and no IP is stored for
+  its events). Keep it closed: a field it does not name never leaves the
   phone. One more report, `Web view content process ended` at level error
-  with tag `webview` (`main` / `host_page`), when a web view's content
-  process dies; recovery is what it was (iOS: `SandboxNavigationGuard`
-  forwards to Capacitor's handler, `HostPageViewController` closes the
-  page). Native stacks are unreadable in Sentry unless the release lane
-  uploads the archive's dSYMs (Release builds `dwarf-with-dsym`).
+  with tag `webview` (`main` / `host_page`; Android adds `render_process`:
+  `crashed` / `killed`), when a web view's content process dies; recovery
+  is what it was (iOS: `SandboxNavigationGuard` forwards to Capacitor's
+  handler, `HostPageViewController` closes the page; Android:
+  `WebContentProcessGoneListener` lets WebView end the app as before and the
+  projection drops that abort's own tombstone, so one incident is one
+  report, and `HostPageActivity` closes the page). Native
+  stacks are unreadable in Sentry unless the release lane uploads the
+  archive's dSYMs (Release builds `dwarf-with-dsym`) and the R8 mapping under
+  the UUID it passes as the Gradle property `sentryProguardUuid` (the
+  manifest's `io.sentry.proguard-uuid`; empty in local builds).
 - `src/web/index.css` — its `@source` for `gui-app` is required or shared
   utility classes vanish from the bundle. `mobile.css` — mobile-only overrides.
 - `scripts/dev-run.ts` + `dev-ios.ts` / `dev-android.ts` — slot-consuming
