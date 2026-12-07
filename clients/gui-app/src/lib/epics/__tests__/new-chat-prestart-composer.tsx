@@ -1,5 +1,5 @@
 import { act, render } from "@testing-library/react";
-import { useEffect } from "react";
+import { useEffect, type ComponentType, type ReactNode } from "react";
 import {
   useNewChatPrestart,
   useNewChatPrestartSlot,
@@ -7,7 +7,18 @@ import {
   type NewChatPrestartSlotState,
 } from "@/lib/epics/new-chat-prestart";
 
+type Surround = ComponentType<{ readonly children: ReactNode }>;
+
+/** A composer with no providers around it. */
 export function mountPrestartComposer(initial: NewChatPrestartDraft) {
+  return mountPrestartComposerIn(initial, ({ children }) => children);
+}
+
+/** A composer rendered inside `Surround`, e.g. the stream context the app provides. */
+export function mountPrestartComposerIn(
+  initial: NewChatPrestartDraft,
+  Surround: Surround,
+) {
   function Harness(props: {
     readonly draft: NewChatPrestartDraft;
     readonly onSlot: (state: NewChatPrestartSlotState) => void;
@@ -25,7 +36,11 @@ export function mountPrestartComposer(initial: NewChatPrestartDraft) {
   const onSlot = (state: NewChatPrestartSlotState): void => {
     slotState = state;
   };
-  const view = render(<Harness draft={initial} onSlot={onSlot} />);
+  const view = render(
+    <Surround>
+      <Harness draft={initial} onSlot={onSlot} />
+    </Surround>,
+  );
   return {
     edit: () => {
       if (slotState === null) throw new Error("composer not mounted");
@@ -36,7 +51,11 @@ export function mountPrestartComposer(initial: NewChatPrestartDraft) {
     },
     isEdited: () => slotState?.slot.edited() ?? false,
     update: (draft: NewChatPrestartDraft) => {
-      view.rerender(<Harness draft={draft} onSlot={onSlot} />);
+      view.rerender(
+        <Surround>
+          <Harness draft={draft} onSlot={onSlot} />
+        </Surround>,
+      );
     },
     unmount: () => {
       view.unmount();
