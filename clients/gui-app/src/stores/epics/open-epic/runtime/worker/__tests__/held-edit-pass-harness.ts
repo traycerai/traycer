@@ -3,7 +3,7 @@
 // the previous key's. `defineHeldEditPassCases` registers them for the sizes
 // a file runs: the push test at 20 and 100, the nightly measurement at 300.
 // The file that calls it registers the counting mocks first.
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
@@ -271,12 +271,25 @@ const rebuiltLimits: Limits = {
 };
 const slack = 20;
 
-/** Linear growth is 5x from 20 to 100 and 3x from 100 to 300; quadratic would
- * be 25x and 9x. */
-const ratioBounds = new Map<string, number>([
-  ["20:100", 6],
-  ["100:300", 3.6],
-]);
+/**
+ * Linear growth keeps each count per key the same at every size; quadratic
+ * growth multiplies it by 5 from 20 to 100 keys and by 3 from 100 to 300.
+ * Every count except merged bytes is exact, so per key it may grow by 1.2x.
+ *
+ * Merged bytes name the staging pass's translation client: a random 32-bit
+ * Yjs client id, drawn per pass, whose varint takes 1 to 5 bytes wherever a
+ * struct names it. With one id the bytes per key are the same at 20 and 100
+ * keys (53.7 and 53.9 with a 5-byte id, 42.0 and 42.0 with a 3-byte id); two
+ * passes with different ids differ per key by at most 1.8x. Bytes per key may
+ * grow by 2x, which any two ids meet and quadratic growth does not.
+ */
+const perKeyGrowth: Record<keyof Limits, number> = {
+  mergeCalls: 1.2,
+  mergeInputs: 1.2,
+  mergeInBytes: 2,
+  snapshots: 1.2,
+  containment: 1.2,
+};
 
 function assertLinear(
   label: string,
@@ -286,19 +299,21 @@ function assertLinear(
 ) {
   for (const key of Object.keys(limits) as (keyof Limits)[]) {
     const limit = limits[key];
-    const q = (n: number) => by[n][key];
     if (limit === null) continue;
+    const perKey = (n: number) => by[n][key] / n;
     for (const [index, small] of sizes.entries()) {
-      const large = sizes[index + 1];
-      const bound = ratioBounds.get(`${small}:${large}`);
-      if (bound !== undefined)
+      const large = sizes.at(index + 1);
+      if (large !== undefined)
         expect
-          .soft(q(large), `${label} ${key} ${large} vs ${small}`)
-          .toBeLessThanOrEqual(bound * q(small));
+          .soft(
+            perKey(large),
+            `${label} ${key} per key at ${String(large)} vs ${String(small)}`,
+          )
+          .toBeLessThanOrEqual(perKeyGrowth[key] * perKey(small));
     }
     for (const n of sizes)
       expect
-        .soft(q(n), `${label} ${key} at ${n}`)
+        .soft(by[n][key], `${label} ${key} at ${String(n)}`)
         .toBeLessThanOrEqual(limit * n + slack);
   }
 }
@@ -402,4 +417,28 @@ export function defineHeldEditPassCases(all: readonly number[]): void {
         }
       });
   }
+
+  // The gate once drew a 3-byte id for the 20-key pass and a 5-byte id for the
+  // 100-key pass. Each pass reads its id from `crypto.getRandomValues`.
+  it("carry bytes on a rebuilt seed stay linear per key whichever ids the passes draw", () => {
+    const by: Record<number, Counts> = {};
+    for (const [n, id] of [
+      [20, 0x001fffff],
+      [100, 0xffffffff],
+    ] as const) {
+      const pin = vi
+        .spyOn(crypto, "getRandomValues")
+        .mockImplementation((array) => {
+          if (array instanceof Uint32Array) array.fill(id);
+          return array;
+        });
+      try {
+        by[n] = carry(heldTyping(n), "rebuilt", false).counts;
+      } finally {
+        pin.mockRestore();
+      }
+    }
+    expect(by[100].mergeInBytes).toBeGreaterThan(6 * by[20].mergeInBytes);
+    assertLinear("carry rebuilt, two ids", [20, 100], by, rebuiltLimits);
+  });
 }
