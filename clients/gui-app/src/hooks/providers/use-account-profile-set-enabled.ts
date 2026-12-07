@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   HostRpcError,
@@ -17,6 +17,12 @@ import {
   toastFromHostError,
 } from "@/lib/host-error-toast";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
+import {
+  onPressedSignIn,
+  useAuthSavePress,
+  type PressedCloudSave,
+} from "@/hooks/environment/use-environment-cloud";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useProvidersSetProfileEnabledForClient } from "./use-providers-set-profile-enabled-mutation";
 
@@ -41,56 +47,65 @@ export function useAccountProfileSetEnabledForClient(
   const auth = useHostBinding()?.auth ?? null;
   const queryClient = useQueryClient();
   const hostId = useRequesterHostId(client);
-  const record = useMutation<
+  const press = useAuthSavePress(auth);
+  const record = usePressCapturedMutation<
     void,
     HostRpcError,
-    SetEnabledRequest & { readonly environmentId: string | undefined }
-  >({
+    SetEnabledRequest & { readonly environmentId: string | undefined },
+    PressedCloudSave
+  >(press, {
     mutationKey: providersMutationKeys.setProfileEnabled(hostId, providerId),
     retry: false,
-    mutationFn: async (variables) => {
-      if (variables.environmentId === undefined)
-        throw enablementError("E_HOST_UNSUPPORTED");
-      if (hostId === null || client === null || auth === null)
-        throw enablementError("RPC_ERROR");
-      const pinnedClient = resolveNamedHostClient(
-        { hostClient: client },
-        hostId,
-      );
-      const context = pinnedClient?.getRequestContext() ?? null;
-      if (
-        context === null ||
-        context.abortSignal.aborted ||
-        !context.cloudAuthorized
-      )
-        throw enablementError("RPC_ERROR");
-      const harnessId =
-        Object.entries(TUI_HARNESS_ID_TO_PROVIDER_ID).find(
-          (entry) => entry[1] === variables.providerId,
-        )?.[0] ?? variables.providerId;
-      const result = await auth.setProfileRecordEnabled(
-        {
-          environmentId: variables.environmentId,
-          expectedHost: expectedHostOf(pinnedClient, hostId, queryClient),
-        },
-        harnessId,
-        { profileId: variables.profileId, enabled: variables.enabled },
-        context.abortSignal,
-      );
-      if (["ok", "forbidden", "conflict"].includes(result.kind)) {
-        await queryClient.invalidateQueries({
-          queryKey: hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+    mutationFn: (variables, pressed) =>
+      onPressedSignIn(
+        pressed,
+        "profile-records.set-enabled",
+        "Couldn't update profile availability.",
+        async () => {
+          if (variables.environmentId === undefined)
+            throw enablementError("E_HOST_UNSUPPORTED");
+          if (hostId === null || client === null || auth === null)
+            throw enablementError("RPC_ERROR");
+          const pinnedClient = resolveNamedHostClient(
+            { hostClient: client },
             hostId,
-            "providers.list",
-            { native: null },
-          ),
-          exact: true,
-        });
-      }
-      if (result.kind === "forbidden") throw enablementError("FORBIDDEN");
-      if (result.kind === "conflict") throw enablementError("binding-changed");
-      if (result.kind === "failed") throw enablementError("RPC_ERROR");
-    },
+          );
+          const context = pinnedClient?.getRequestContext() ?? null;
+          if (
+            context === null ||
+            context.abortSignal.aborted ||
+            !context.cloudAuthorized
+          )
+            throw enablementError("RPC_ERROR");
+          const harnessId =
+            Object.entries(TUI_HARNESS_ID_TO_PROVIDER_ID).find(
+              (entry) => entry[1] === variables.providerId,
+            )?.[0] ?? variables.providerId;
+          const result = await auth.setProfileRecordEnabled(
+            {
+              environmentId: variables.environmentId,
+              expectedHost: expectedHostOf(pinnedClient, hostId, queryClient),
+            },
+            harnessId,
+            { profileId: variables.profileId, enabled: variables.enabled },
+            context.abortSignal,
+          );
+          if (["ok", "forbidden", "conflict"].includes(result.kind)) {
+            await queryClient.invalidateQueries({
+              queryKey: hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+                hostId,
+                "providers.list",
+                { native: null },
+              ),
+              exact: true,
+            });
+          }
+          if (result.kind === "forbidden") throw enablementError("FORBIDDEN");
+          if (result.kind === "conflict")
+            throw enablementError("binding-changed");
+          if (result.kind === "failed") throw enablementError("RPC_ERROR");
+        },
+      ),
     onError: (error) =>
       toastFromHostError(error, "Couldn't update profile availability."),
   });

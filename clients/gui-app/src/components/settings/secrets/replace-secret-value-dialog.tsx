@@ -22,6 +22,7 @@ import {
   SECRET_SCOPE_LINE,
   secretCustodySentence,
 } from "@/lib/sandboxes/secrets-page-copy";
+import { isUntoldSaveFailure } from "@/lib/environment/settings-save-follow";
 
 /**
  * Replace value: a rotation, compare-and-set on the version the list showed
@@ -117,7 +118,9 @@ export function ReplaceSecretValueDialog(props: {
       }
       setNote(outcome.text);
     } catch (error) {
-      if (openGeneration.current !== sentFrom) return;
+      // A press whose sign-in ended is told only to the account that pressed.
+      if (openGeneration.current !== sentFrom || isUntoldSaveFailure(error))
+        return;
       setNote(
         error instanceof Error && error.message.length > 0
           ? error.message

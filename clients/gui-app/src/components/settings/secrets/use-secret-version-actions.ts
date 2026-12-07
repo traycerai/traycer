@@ -24,6 +24,7 @@ export function useSecretVersionActions(props: {
   const undo = useSecretsWrite({
     method: "environment.secrets.undo",
     mutationKey: settingsDetailsMutationKeys.secretUndo(),
+    failedText: "That didn't go through.",
     onSuccess: async (answer) => {
       if (answer.outcome !== "refused") await reread();
     },
@@ -31,6 +32,7 @@ export function useSecretVersionActions(props: {
   const destroy = useSecretsWrite({
     method: "environment.secrets.destroy",
     mutationKey: settingsDetailsMutationKeys.secretDestroy(),
+    failedText: "That didn't go through.",
     onSuccess: async (answer) => {
       if (answer.outcome !== "refused") await reread();
     },

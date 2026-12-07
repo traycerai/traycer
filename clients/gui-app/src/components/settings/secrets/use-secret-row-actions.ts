@@ -35,11 +35,13 @@ export function useSecretRowActions(props: {
   const verify = useSecretsWrite({
     method: "environment.secrets.verify",
     mutationKey: settingsDetailsMutationKeys.secretVerify(),
+    failedText: "Couldn't check.",
   });
   // Remove targets the current version, which authn revokes.
   const remove = useSecretsWrite({
     method: "environment.secrets.destroy",
     mutationKey: settingsDetailsMutationKeys.secretDestroy(),
+    failedText: "That didn't go through.",
     onSuccess: async (answer) => {
       if (answer.outcome === "refused") return;
       await invalidateEnvironmentReads(queryClient, [

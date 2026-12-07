@@ -1151,6 +1151,7 @@ function useEnvironmentTokenSave(enabled: boolean): {
     TokenPut
   >({
     mutationKey: environmentMutationKeys.configurationItemsPut(),
+    failedText: SAVE_FAILED,
     mutationFn: (request, send) =>
       send("environment.configuration.items.put", {
         environmentId: request.environmentId,

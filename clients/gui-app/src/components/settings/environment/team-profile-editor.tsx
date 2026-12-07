@@ -97,6 +97,8 @@ export function TeamProfileEditor(props: {
   };
   const save = async (): Promise<void> => {
     if (busy || invalid || !changed) return;
+    // One press: the rename and the recolour after it go on its sign-in.
+    const pressed = actions.press();
     try {
       const renamed = liveRow();
       if (renamed === null) return;
@@ -105,15 +107,19 @@ export function TeamProfileEditor(props: {
           ...request,
           profileId: renamed.profileId,
           label: label.trim(),
+          pressed,
         });
       const colored = liveRow();
       if (colored === null) return;
       if (colorOverride !== null && colorOverride !== colored.accentColor) {
         const saved = await colorWrite.save(
-          environmentId,
-          props.providerId,
-          colored.profileId,
-          colorOverride,
+          {
+            environmentId,
+            providerId: props.providerId,
+            profileId: colored.profileId,
+            color: colorOverride,
+          },
+          pressed,
         );
         if (!saved) return;
       }
@@ -172,13 +178,19 @@ export function TeamProfileEditor(props: {
             isPending={actions.remove.isPending}
             blockedReason={null}
             onConfirm={() =>
-              actions.remove.mutate(request, { onSuccess: props.onClose })
+              actions.remove.mutate(
+                { ...request, pressed: actions.press() },
+                { onSuccess: props.onClose },
+              )
             }
           />
         }
         removeDescription=""
         onConfirmRemove={() =>
-          actions.remove.mutate(request, { onSuccess: props.onClose })
+          actions.remove.mutate(
+            { ...request, pressed: actions.press() },
+            { onSuccess: props.onClose },
+          )
         }
       >
         {profileOtherNames(profile).length > 0 ? (
@@ -186,7 +198,11 @@ export function TeamProfileEditor(props: {
             profile={profile}
             pending={actions.rename.isPending}
             onPick={(nextLabel) =>
-              actions.rename.mutate({ ...request, label: nextLabel })
+              actions.rename.mutate({
+                ...request,
+                label: nextLabel,
+                pressed: actions.press(),
+              })
             }
           />
         ) : null}
@@ -226,7 +242,10 @@ export function TeamProfileEditor(props: {
         isPending={actions.signOut.isPending}
         blockedReason={null}
         onConfirm={() =>
-          actions.signOut.mutate(request, { onSuccess: props.onClose })
+          actions.signOut.mutate(
+            { ...request, pressed: actions.press() },
+            { onSuccess: props.onClose },
+          )
         }
       />
     </>

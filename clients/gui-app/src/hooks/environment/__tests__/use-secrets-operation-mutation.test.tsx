@@ -139,6 +139,7 @@ describe("the Secrets operation mutation wrapper", () => {
     const { result } = renderHook(
       () =>
         useSecretsOperationMutation({
+          failedText: "Couldn't check.",
           ...mutationOptions(mutationVariables, {
             onSuccess: (input) => successVariables.push(input),
             onError: (input) => errorVariables.push(input),
@@ -220,6 +221,7 @@ describe("the Secrets operation mutation wrapper", () => {
     const { result } = renderHook(
       () =>
         useSecretsOperationMutation({
+          failedText: "Couldn't check.",
           mutationKey: ["secrets-operation-concurrency"],
           onMutate: async (input: MutationInput) => {
             observedVariables.push(input);
@@ -294,6 +296,7 @@ describe("the Secrets operation mutation wrapper", () => {
     const { result } = renderHook(
       () =>
         useSecretsOperationMutation({
+          failedText: "Couldn't check.",
           mutationKey: ["secrets-operation-scope"],
           scope: { id: "secrets-operation-serial" },
           onMutate: (input: MutationInput) => {
@@ -360,6 +363,7 @@ describe("the Secrets operation mutation wrapper", () => {
     const { result } = renderHook(
       () =>
         useSecretsOperationMutation<unknown, MutationInput>({
+          failedText: "Couldn't check.",
           mutationKey: ["secrets-operation-capture-error"],
           mutationFn: (input, send) => {
             mutationVariables.push(input);
@@ -417,6 +421,7 @@ describe("the Secrets operation mutation wrapper", () => {
     const { result, unmount } = renderHook(
       () =>
         useSecretsOperationMutation<unknown, MutationInput>({
+          failedText: "Couldn't check.",
           mutationKey: ["secrets-operation-unmount"],
           mutationFn: (_input, send) =>
             send("environment.secrets.verify", VERIFY_REQUEST),

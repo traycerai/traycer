@@ -427,6 +427,18 @@ function isTaskStillSettingUp(refusal: EpicShareRefusal): boolean {
 }
 
 /**
+ * A save's own failure line. One whose sign-in ended shows only where its
+ * notice does (`toastFromHostError`).
+ */
+export function toastSaveFailure(error: unknown, text: string): void {
+  if (error instanceof SettingsSaveSignInEndedError) {
+    toastFromHostError(error, text);
+    return;
+  }
+  toast.error(text);
+}
+
+/**
  * {@link toastFromHostError} for a press of Fork that has to attach the task
  * to a team first. The attachment answers with the share gate's refusals, whose
  * copy is written for an invite; here a task still on its way to the cloud is a

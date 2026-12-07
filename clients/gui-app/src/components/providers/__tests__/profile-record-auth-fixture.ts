@@ -16,6 +16,7 @@ export interface ProfileRecordHttpRequest {
 
 export interface ProfileRecordAuthFixture {
   readonly service: AuthService;
+  readonly runnerHost: MockRunnerHost;
   readonly requests: ProfileRecordHttpRequest[];
 }
 
@@ -83,5 +84,5 @@ export async function createProfileRecordAuthFixture(
   );
   await service.start();
   requests.length = 0;
-  return { service, requests };
+  return { service, runnerHost, requests };
 }

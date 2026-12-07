@@ -23,6 +23,7 @@ import {
 } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createTestSignIn } from "@/hooks/environment/__tests__/test-sign-in";
 import {
   HostRpcError,
   HostTransportFailureError,
@@ -51,6 +52,9 @@ const fixture = vi.hoisted(() => ({
     throw new Error("no host binding answer");
   },
   auth: {
+    environmentCloud: (): EnvironmentCloud => {
+      throw new Error("the test sign-in is not set");
+    },
     signOutProfileRecord: vi.fn<ProfileRecordClient["signOutProfileRecord"]>(),
     removeProfileRecord: vi.fn<ProfileRecordClient["removeProfileRecord"]>(),
   },
@@ -584,6 +588,8 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
     fixture.listScope = undefined;
     fixture.environments = undefined;
     fixture.profileRecordsEnvironmentId = undefined;
+    const signIn = createTestSignIn("user-1");
+    fixture.auth.environmentCloud = () => signIn.environmentCloud();
     fixture.auth.signOutProfileRecord.mockReset().mockResolvedValue({
       kind: "ok",
       profileId: "profile-work",

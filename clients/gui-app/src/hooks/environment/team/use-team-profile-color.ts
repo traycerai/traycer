@@ -1,20 +1,28 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
 import type {
   ProviderId,
   ProviderProfileAccentColor,
 } from "@traycer/protocol/host/provider-schemas";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
+import {
+  onPressedSignIn,
+  useAuthSavePress,
+  type PressedCloudSave,
+} from "@/hooks/environment/use-environment-cloud";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { useAuthService } from "@/lib/host";
+import { toastSaveFailure } from "@/lib/host-error-toast";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+
+const SAVE_FAILED = "Couldn't save these settings.";
 
 export function useTeamProfileColor(
   onOutcome: (result: EnvironmentConfigurationItemWriteResponse) => void,
 ) {
   const auth = useAuthService();
+  const press = useAuthSavePress(auth);
   const queries = useQueryClient();
   const viewerId = useCloudChatViewerId();
   const write = useMutation({
@@ -25,13 +33,23 @@ export function useTeamProfileColor(
       readonly providerId: ProviderId;
       readonly profileId: string;
       readonly color: ProviderProfileAccentColor;
+      readonly pressed: PressedCloudSave;
     }) =>
-      auth.setProfileRecordColor(
-        // A team page names its environment; no computer's placement chose it.
-        { environmentId: request.environmentId, expectedHost: null },
-        providerIdToGuiHarnessId(request.providerId),
-        { profileId: request.profileId, color: request.color },
-        null,
+      onPressedSignIn(
+        request.pressed,
+        "profile-records.color",
+        SAVE_FAILED,
+        async () => {
+          const result = await auth.setProfileRecordColor(
+            // A team page names its environment; no computer's placement chose it.
+            { environmentId: request.environmentId, expectedHost: null },
+            providerIdToGuiHarnessId(request.providerId),
+            { profileId: request.profileId, color: request.color },
+            null,
+          );
+          if (result.kind === "failed") throw new Error(SAVE_FAILED);
+          return result;
+        },
       ),
     onSettled: (_data, _error, request) =>
       queries.invalidateQueries({
@@ -44,31 +62,27 @@ export function useTeamProfileColor(
   });
   return {
     pending: write.isPending,
+    press,
+    /** Saved on `pressed`, the sign-in of the press that asked for it. */
     save: async (
-      environmentId: string,
-      providerId: ProviderId,
-      profileId: string,
-      color: ProviderProfileAccentColor,
+      target: {
+        readonly environmentId: string;
+        readonly providerId: ProviderId;
+        readonly profileId: string;
+        readonly color: ProviderProfileAccentColor;
+      },
+      pressed: PressedCloudSave,
     ): Promise<boolean> => {
       try {
-        const result = await write.mutateAsync({
-          environmentId,
-          providerId,
-          profileId,
-          color,
-        });
-        if (result.kind === "failed") {
-          toast.error("Couldn't save these settings.");
-          return false;
-        }
+        const result = await write.mutateAsync({ ...target, pressed });
         if (result.kind === "ok")
           onOutcome({ outcome: "saved", revision: null });
         else if (result.kind === "forbidden")
           onOutcome({ outcome: "forbidden" });
         else onOutcome({ outcome: "conflict", current: null });
         return result.kind === "ok";
-      } catch {
-        toast.error("Couldn't save these settings.");
+      } catch (error) {
+        toastSaveFailure(error, SAVE_FAILED);
         return false;
       }
     },

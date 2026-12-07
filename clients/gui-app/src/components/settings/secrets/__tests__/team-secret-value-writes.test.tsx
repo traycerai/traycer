@@ -27,8 +27,9 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   useCloudChatViewerId: () => "user-me",
 }));
 
-import type { QueryClient } from "@tanstack/react-query";
+import { onlineManager, type QueryClient } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -46,6 +47,7 @@ import type {
   SecretVersion,
 } from "@traycer/protocol/host/environment-schemas";
 import {
+  controlTeamSignIn,
   mountTeamPage,
   poolSource,
   requireTeamEnvironmentAuthnBinding,
@@ -426,5 +428,109 @@ describe("a team secret's writes go to authn on the person's sign-in", () => {
     await waitFor(() => {
       expect(listReads(harness)).toBe(readsBefore + 1);
     });
+  });
+});
+
+describe("a team secret write held before it is sent", () => {
+  /** The page open to its own account, `user-me`, with a write held offline until released. */
+  function mountHeld() {
+    const host = teamSecretsHost();
+    const harness = mountTeam(host);
+    const signIn = controlTeamSignIn(harness);
+    signIn.switchTo("user-me");
+    return { harness, signIn };
+  }
+
+  async function release(harness: TeamPageHarness): Promise<void> {
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+  }
+
+  it("says the value was not replaced, and sends nothing, when the account signed in again with the dialog open", async () => {
+    const { harness, signIn } = mountHeld();
+    await openReplaceWithValue();
+    onlineManager.setOnline(false);
+    fireEvent.click(buttonOf("replace-secret-confirm"));
+    await waitFor(() =>
+      expect(harness.queryClient.isMutating()).toBeGreaterThan(0),
+    );
+
+    signIn.reenter();
+    await release(harness);
+
+    expect((await screen.findByTestId("replace-secret-note")).textContent).toBe(
+      "Couldn't replace the value.",
+    );
+    expect(harness.paramsOf("environment.secrets.replaceValue")).toEqual([]);
+  });
+
+  it("says the secret was not saved, and sends nothing, when the account signed in again with the dialog open", async () => {
+    const { harness, signIn } = mountHeld();
+    await openFilledApiKeyForm();
+    fireEvent.click(buttonOf("secret-form-continue"));
+    const save = await screen.findByTestId("secret-save");
+    onlineManager.setOnline(false);
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(harness.queryClient.isMutating()).toBeGreaterThan(0),
+    );
+
+    signIn.reenter();
+    await release(harness);
+
+    expect((await screen.findByTestId("secret-save-note")).textContent).toBe(
+      "Couldn't save this secret.",
+    );
+    expect(harness.paramsOf("environment.secrets.create")).toEqual([]);
+  });
+
+  it("tells the next account nothing, and sends nothing as them, when the window switched before the release", async () => {
+    const { harness, signIn } = mountHeld();
+    await openReplaceWithValue();
+    onlineManager.setOnline(false);
+    fireEvent.click(buttonOf("replace-secret-confirm"));
+    await waitFor(() =>
+      expect(harness.queryClient.isMutating()).toBeGreaterThan(0),
+    );
+
+    signIn.switchTo("user-b");
+    await release(harness);
+
+    expect(screen.queryByTestId("replace-secret-note")).toBeNull();
+    expect(harness.paramsOf("environment.secrets.replaceValue")).toEqual([]);
+  });
+
+  it("tells the next account nothing, and sends no save as them, when the window switched before the release of an Add", async () => {
+    const { harness, signIn } = mountHeld();
+    await openFilledApiKeyForm();
+    fireEvent.click(buttonOf("secret-form-continue"));
+    const save = await screen.findByTestId("secret-save");
+    onlineManager.setOnline(false);
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(harness.queryClient.isMutating()).toBeGreaterThan(0),
+    );
+
+    signIn.switchTo("user-b");
+    await release(harness);
+
+    expect(screen.queryByTestId("secret-save-note")).toBeNull();
+    expect(harness.paramsOf("environment.secrets.create")).toEqual([]);
+  });
+
+  it("tells the next account nothing, and sends no check as them, when the window switched before the release of an Add's verify", async () => {
+    const { harness, signIn } = mountHeld();
+    await openFilledApiKeyForm();
+    onlineManager.setOnline(false);
+    fireEvent.click(buttonOf("secret-form-verify"));
+    await waitFor(() =>
+      expect(harness.queryClient.isMutating()).toBeGreaterThan(0),
+    );
+
+    signIn.switchTo("user-b");
+    await release(harness);
+
+    expect(screen.queryByTestId("secret-form-verify-line")).toBeNull();
+    expect(harness.paramsOf("environment.secrets.verify")).toEqual([]);
   });
 });

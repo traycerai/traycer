@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { onlineManager } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
@@ -11,6 +12,7 @@ import { legacyProfile } from "@/components/providers/__tests__/profile-pin-fixt
 import type { HostRpcRegistry } from "@/lib/host";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { profileResponse } from "@/components/settings/environment/__tests__/team-chat-auto-archive-test-support";
 import {
   createProfileRecordAuthFixture,
   type ProfileRecordAuthFixture,
@@ -187,6 +189,7 @@ describe("ProfileEditDialog rename", () => {
     useAuthStore.getState().setSignedOut();
     holder.client = null;
     holder.hostId = null;
+    onlineManager.setOnline(true);
     recordNameTransport.onNameAccepted = () => undefined;
     resetNegotiatedManifests();
     cleanup();
@@ -489,4 +492,77 @@ describe("ProfileEditDialog rename", () => {
       );
     },
   );
+
+  it("sends nothing, and says nothing, for a rename held offline and released after another account signed in", async () => {
+    const auth = await signedInAuthService("accepted");
+    const signInAs = (userId: string): void =>
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: { userId, userName: userId, email: `${userId}@example.com` },
+        contextMetadata: { userId, username: userId },
+      });
+    signInAs("user-a");
+    const named = managedProfileForTest({
+      profileId: "work-row",
+      label: "Work",
+      otherNames: [],
+    });
+    const host = mount({
+      profiles: [side, named],
+      profile: named,
+      methods: ["providers.list", "providers.answerProfileName"],
+      offersSignIns: false,
+    });
+    await screen.findByRole("textbox", { name: "Profile name" });
+    // The app's client never pauses a mutation; this one does, to hold the press.
+    host.queryClient.setDefaultOptions({
+      ...host.queryClient.getDefaultOptions(),
+      mutations: { networkMode: "online" },
+    });
+    const innerFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      (input: string | URL | Request, init: RequestInit | undefined) =>
+        (input instanceof Request ? input.url : String(input)).endsWith(
+          "/api/v3/user/negotiated",
+        ) &&
+        new Headers(init?.headers).get("Authorization") === "Bearer token-b"
+          ? Promise.resolve(profileResponse("user-b"))
+          : innerFetch(input, init),
+    );
+    onlineManager.setOnline(false);
+    fireEvent.change(nameField(), { target: { value: "Desk" } });
+    fireEvent.click(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Save changes" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", {
+          name: "Save changes",
+        }).disabled,
+      ).toBe(true),
+    );
+
+    expect(auth.requests).toEqual([]);
+
+    await auth.runnerHost.tokenStore.signIn(
+      { token: "token-b", refreshToken: "token-b-refresh" },
+      { id: "user-b", email: "user-b@example.com", name: "user-b" },
+    );
+    await vi.waitFor(() => {
+      expect(auth.service.getCurrentSessionSnapshot().token).toBe("token-b");
+    });
+    signInAs("user-b");
+    onlineManager.setOnline(true);
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", {
+          name: "Save changes",
+        }).disabled,
+      ).toBe(false),
+    );
+    expect(auth.requests).toEqual([]);
+    expect(screen.queryByText("Couldn't rename profile.")).toBeNull();
+  });
 });

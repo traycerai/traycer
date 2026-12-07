@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -41,6 +41,7 @@ type SetEnabledRequest = RequestOfMethod<
 export interface ProfileListHost {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string;
+  readonly queryClient: QueryClient;
   readonly answer: ProfileListAnswer;
   readonly listCalls: unknown[];
   readonly answerNameCalls: AnswerProfileNameRequest[];
@@ -168,6 +169,7 @@ export function createProfileListHost(input: {
   return {
     client,
     hostId: mockLocalHostEntry.hostId,
+    queryClient,
     answer: input.answer,
     listCalls,
     answerNameCalls,
