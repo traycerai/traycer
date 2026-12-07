@@ -270,7 +270,15 @@ function writeBasis(
   const held = heldAt(drafts, asked);
   if (held === undefined)
     return { write: asked, revision: asked.original?.revision ?? null };
+  // The operation is the held draft's (an Add stays a create, a rename a
+  // rename); its revision is a precondition on the held write's own row
+  // only. An Add the person gives another name creates that name, at no
+  // revision, and leaves the row it collided with untouched.
   const write = { ...asked, original: held.write.original };
+  if (
+    !sameConfigurationItemAddress(draftAddress(write), draftAddress(held.write))
+  )
+    return { write, revision: null };
   if (trigger === "person") return { write, revision: held.told };
   if (JSON.stringify(asked.value) === JSON.stringify(held.submitted))
     return null;

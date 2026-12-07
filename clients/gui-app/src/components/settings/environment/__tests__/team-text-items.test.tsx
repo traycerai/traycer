@@ -363,6 +363,101 @@ describe("TeamTextItems accepted writes", () => {
     ]);
   });
 
+  it("creates a refused Add's value under a free name from the shown row, never as a put over the taken name's revision", async () => {
+    const puts: Record<string, unknown>[] = [];
+    let items = [variable("saved-value", 5)];
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items }),
+    });
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/items/variable",
+      (request) => {
+        if (typeof request.body !== "object" || request.body === null)
+          throw new Error("a put carries a body");
+        puts.push({ ...request.body });
+        if (puts.length === 1)
+          return authnAnswer(409, {
+            code: "revision_conflict",
+            current: {
+              kind: "variable",
+              key: "NODE_ENV",
+              os: "any",
+              value: { value: "saved-value" },
+              revision: 5,
+              updatedAt: 2,
+              writtenBy: { source: "live", hostId: null, hostName: null },
+            },
+          });
+        items = [
+          ...items,
+          configurationItem({
+            kind: "variable",
+            key: "NEXT_ENV",
+            os: "any",
+            value: { value: "typed-value" },
+            revision: 1,
+          }),
+        ];
+        return authnAnswer(200, { item: null, replayed: false, revision: 1 });
+      },
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    await screen.findByRole("region", { name: "NODE_ENV" });
+    await openAdd();
+    fireEvent.change(screen.getByLabelText("New variable name"), {
+      target: { value: "NODE_ENV" },
+    });
+    fireEvent.change(screen.getByLabelText("New variable value"), {
+      target: { value: "typed-value" },
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Apply variable" }),
+    );
+    await waitFor(() => expect(puts).toHaveLength(1));
+    await expectUnlocked();
+    const shown = screen.getByRole("region", { name: "NODE_ENV" });
+    expect(within(shown).getByLabelText("Value for NODE_ENV")).toHaveProperty(
+      "value",
+      "typed-value",
+    );
+
+    const name = within(shown).getByLabelText("Name for NODE_ENV");
+    fireEvent.change(name, { target: { value: "NEXT_ENV" } });
+    fireEvent.blur(name);
+    await waitFor(() => expect(puts).toHaveLength(2));
+    await expectUnlocked();
+
+    expect(puts).toEqual([
+      {
+        key: "NODE_ENV",
+        os: "any",
+        value: { value: "typed-value" },
+        revision: null,
+        upload: null,
+      },
+      {
+        key: "NEXT_ENV",
+        os: "any",
+        value: { value: "typed-value" },
+        revision: null,
+        upload: null,
+      },
+    ]);
+    expect(
+      harness.paramsOf("environment.configuration.items.delete"),
+    ).toHaveLength(0);
+    expect(
+      within(screen.getByRole("region", { name: "NODE_ENV" })).getByLabelText(
+        "Value for NODE_ENV",
+      ),
+    ).toHaveProperty("value", "saved-value");
+    expect(
+      within(screen.getByRole("region", { name: "NEXT_ENV" })).getByLabelText(
+        "Value for NEXT_ENV",
+      ),
+    ).toHaveProperty("value", "typed-value");
+  });
+
   it("retains a disappearing delete until acceptance and a successful absent read, despite a shell collision", async () => {
     const text = configurationItem({
       kind: "variable",
