@@ -1846,11 +1846,14 @@ function ComputerNewConversationModalBody(
           )
             return null;
           if (validatePlacement() === null) return null;
-          if (resolved !== null) return { hostId, records, crops: resolved };
+          if (resolved !== null && resolved !== "timed-out")
+            return { hostId, records, crops: resolved };
           raiseHostNotice({
             kind: "refused",
             message:
-              "The capture's image is missing. Send it from the artifact again.",
+              resolved === "timed-out"
+                ? "The capture's image didn't load in time. The capture is kept. Try sending again."
+                : "The capture's image is missing. Send it from the artifact again.",
             action: null,
           });
           return null;

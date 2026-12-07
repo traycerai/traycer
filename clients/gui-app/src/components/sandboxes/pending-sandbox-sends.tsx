@@ -1437,9 +1437,7 @@ function prepareAndDeliverSend(input: {
     .then(async (prepared) => {
       if (!preparingSendCurrent(send)) return;
       if (prepared?.kind !== "ready") {
-        reportPendingCapturePreparationFailure(
-          prepared?.kind === "unsupported",
-        );
+        reportPendingCapturePreparationFailure(prepared?.kind ?? "missing");
         const decision = transitionPendingSend(
           pendingSendState(send, stageBlocker(readStagedSandbox(surfaceKey))),
           "prepare-failed",
@@ -1496,23 +1494,34 @@ function prepareAndDeliverSend(input: {
 const CAPTURE_HOST_UPDATE_LINE =
   "Update the host to start a chat with this capture.";
 
+const CAPTURE_PREPARATION_FAILURES = {
+  unsupported: {
+    line: CAPTURE_HOST_UPDATE_LINE,
+    detail: {},
+    title: "Host update required for capture",
+  },
+  "timed-out": {
+    line: "The capture's image didn't load in time.",
+    detail: { description: "The capture is kept. Retry to send it." },
+    title: "Capture image read timed out",
+  },
+  missing: {
+    line: "Couldn't attach an image.",
+    detail: { description: "Re-add the image and try sending again." },
+    title: "Could not attach image",
+  },
+} as const;
+
 function reportPendingCapturePreparationFailure(
-  needsHostUpdate: boolean,
+  failure: keyof typeof CAPTURE_PREPARATION_FAILURES,
 ): void {
-  reportableErrorToast(
-    needsHostUpdate ? CAPTURE_HOST_UPDATE_LINE : "Couldn't attach an image.",
-    needsHostUpdate
-      ? {}
-      : { description: "Re-add the image and try sending again." },
-    {
-      title: needsHostUpdate
-        ? "Host update required for capture"
-        : "Could not attach image",
-      message: null,
-      code: null,
-      source: "Sandbox send",
-    },
-  );
+  const { line, detail, title } = CAPTURE_PREPARATION_FAILURES[failure];
+  reportableErrorToast(line, detail, {
+    title,
+    message: null,
+    code: null,
+    source: "Sandbox send",
+  });
 }
 
 async function preparePendingChatContent(
@@ -1524,6 +1533,7 @@ async function preparePendingChatContent(
   if (browserAnnotations.length > 0 && !hostCreatesChatWithAnnotations(hostId))
     return { kind: "unsupported" as const };
   const crops = await resolveAnnotationImageAtoms(browserAnnotations);
+  if (crops === "timed-out") return { kind: "timed-out" as const };
   if (crops === null) return null;
   const prepared = await contentForHost(
     hostId,

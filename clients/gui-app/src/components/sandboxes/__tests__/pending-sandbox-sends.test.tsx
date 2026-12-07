@@ -52,6 +52,8 @@ import {
   reloadPendingSandboxStores,
   userSignedIn,
 } from "./pending-sandbox-send-fixture";
+// After the fixture, whose `sonner` mock this reads.
+import { toast } from "sonner";
 
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-fixtures";
@@ -3797,6 +3799,8 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       "epic.createChat": { major: 1, minor: 5 },
     });
     answerHost(SANDBOX_HOST, CODEX_READY);
+    const errorToast = vi.spyOn(toast, "error");
+    onTestFinished(() => errorToast.mockRestore());
     mount();
     await started.promise;
     await act(async () => {
@@ -3804,6 +3808,15 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     });
     vi.useRealTimers();
 
+    // Not the missing-image line, which asks for the image to be re-added.
+    expect(errorToast.mock.calls).toEqual([
+      [
+        "The capture's image didn't load in time.",
+        expect.objectContaining({
+          description: "The capture is kept. Retry to send it.",
+        }),
+      ],
+    ]);
     expect(createChatCalls()).toEqual([]);
     expect(
       usePendingSandboxSendStore.getState().sends[SEND_ID]?.request,
