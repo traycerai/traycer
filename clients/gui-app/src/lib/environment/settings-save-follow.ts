@@ -23,7 +23,9 @@ export type PendingSettingsSave =
   | {
       readonly kind: "service";
       readonly write: () => Promise<ServiceSave>;
-    };
+    }
+  /** Sent nowhere, neither to the service nor to the computer: it ends as `error`. */
+  | { readonly kind: "refused"; readonly error: Error };
 
 /**
  * An answer that proposes nothing settles the save as not proposed, so nothing
@@ -44,6 +46,7 @@ export async function sendFollowedSave<T>(
       mayHaveDispatched: false,
     });
   }
+  if (pending.kind === "refused") throw pending.error;
   if (pending.kind === "service") return answerSaved(await pending.write());
   let answer: T;
   try {

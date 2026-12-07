@@ -2849,7 +2849,10 @@ export const providersListEnvironmentItemsSchema = lazySchema(() =>
   z.object({
     /**
      * The environment these items are of: the one whose configuration this
-     * computer holds. Null, with no items, while it holds none.
+     * computer holds. Null, with no items, while it holds none or once that
+     * environment changed as it read: then no act names an item of any
+     * environment, unlike a computer that omits the field, whose acts stay its
+     * own.
      */
     environmentId: z.string().min(1).nullable(),
     /**

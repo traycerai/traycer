@@ -352,9 +352,10 @@ function isComputerNamedSave(save: SettingsSave): save is ComputerNamedSave {
  * proves a folder signed in to another account is not the item's, and which
  * provider's entry holds a server, under which key. It is written to the
  * service by the item the computer names in its list (`environmentItems`); an
- * act it names no item for, or a computer too old to say, stays its own, and
- * so does one whose computer names the items of another environment than the
- * one this save was read for: it is the computer's act where it is now.
+ * act it names no item for, or a computer too old to say, stays its own. One
+ * whose computer names the items of no environment, or of another than the one
+ * this save was read for, has left that environment: it is sent nowhere, since
+ * the computer's own act there could remove what its move kept.
  */
 async function followNamedItem(
   scope: SaveScope,
@@ -365,11 +366,9 @@ async function followNamedItem(
   const { environmentItems } = await scope.client.request("providers.list", {
     native: null,
   });
-  if (
-    environmentItems === undefined ||
-    environmentItems.environmentId !== scope.environmentId
-  )
-    return NOTHING_TO_FOLLOW;
+  if (environmentItems === undefined) return NOTHING_TO_FOLLOW;
+  if (environmentItems.environmentId !== scope.environmentId)
+    return { kind: "refused", error: computerLeft(save.method) };
   const address = settingsSaveNamedItem(save, environmentItems);
   if (address === null) return NOTHING_TO_FOLLOW;
   const rows = await rowsOf(address.kind, address.key);

@@ -3670,7 +3670,7 @@ describe("on a computer running Personal", () => {
     /** The computer names `NAMED_PROFILE_KEY` for the account `p1`, as an item of `environmentId`. */
     function namedProfileItems(
       renames: boolean,
-      environmentId: string,
+      environmentId: string | null,
     ): ProvidersListEnvironmentItems {
       return {
         environmentId,
@@ -3816,24 +3816,44 @@ describe("on a computer running Personal", () => {
       expect(harness.saveRequests).toEqual([]);
     });
 
-    it("leaves an account's act to the computer when it names the items of another environment", async () => {
-      const harness = namedProfileHarness(true);
-      harness.state.listedEnvironmentItems = namedProfileItems(
-        true,
-        "environment-b",
-      );
-      const { result } = renderHook(() => useRenameProviderProfile(), {
-        wrapper: harness.wrapper,
-      });
-      await waitForPreparedReads(harness, "managed_profile");
+    it.each([
+      { label: "another environment's items", itemsOf: "environment-b" },
+      { label: "the items of no environment", itemsOf: null },
+    ])(
+      "sends an account's Remove nowhere when its computer names $label",
+      async ({ itemsOf }) => {
+        const harness = namedProfileHarness(true);
+        harness.state.listedEnvironmentItems = namedProfileItems(true, itemsOf);
+        harness.state.listedProviders = [
+          {
+            ...providerMutationState("claude-code"),
+            profiles: [editableManagedProfile(true)],
+          },
+        ];
+        const { result } = renderHook(
+          () => useRemoveProviderProfileForClient(harness.client),
+          { wrapper: harness.wrapper },
+        );
+        await waitForPreparedReads(harness, "managed_profile");
 
-      await act(async () => {
-        await result.current.mutateAsync(RENAME);
-      });
+        let failure: unknown = null;
+        await act(async () => {
+          await result.current
+            .mutateAsync({ providerId: "claude-code", profileId: "p1" })
+            .catch((error: unknown) => {
+              failure = error;
+            });
+        });
 
-      expect(itemWrites(harness)).toEqual([]);
-      expect(harness.saveRequests).toEqual(["providers.setEnabled"]);
-    });
+        expect(failure).toBeInstanceOf(HostRpcError);
+        expect(failure).toHaveProperty(
+          "message",
+          "This computer is no longer in this environment. Nothing was saved.",
+        );
+        expect(itemWrites(harness)).toEqual([]);
+        expect(harness.saveRequests).toEqual([]);
+      },
+    );
 
     it("saves nothing once the computer leaves the environment while the save is held", async () => {
       const harness = namedProfileHarness(true);
