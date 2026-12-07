@@ -425,3 +425,54 @@ describe("the explicit account pick", () => {
     ).toEqual({});
   });
 });
+
+describe("composer fallback order when saved harness is unavailable", () => {
+  beforeEach(resetMemory);
+
+  it("prefers a signed-in available harness over signed-out Antigravity, falling back to Antigravity when all available harnesses are signed out", () => {
+    const store = claudeStore(HOST_A);
+    const unavailableCodex: HarnessOption = {
+      ...harness("codex"),
+      available: false,
+    };
+    const unavailableClaude: HarnessOption = {
+      ...harness("claude"),
+      available: false,
+    };
+    const signedOutAntigravity: HarnessOption = {
+      ...harness("antigravity"),
+      authStatus: "unauthenticated",
+    };
+    const signedInOpenCode: HarnessOption = {
+      ...harness("opencode"),
+      authStatus: "authenticated",
+    };
+    store.getState().setCatalog({
+      ...settledCatalog("opencode", null, [model("opencode", "glm")]),
+      harnesses: [
+        unavailableCodex,
+        unavailableClaude,
+        signedOutAntigravity,
+        signedInOpenCode,
+      ],
+    });
+    expect(store.getState().selection.harnessId).toBe("opencode");
+
+    const signedOutOpenCode: HarnessOption = {
+      ...harness("opencode"),
+      authStatus: "unauthenticated",
+    };
+    store.getState().setCatalog({
+      ...settledCatalog("antigravity", null, [
+        model("antigravity", "gemini-pro"),
+      ]),
+      harnesses: [
+        unavailableCodex,
+        unavailableClaude,
+        signedOutAntigravity,
+        signedOutOpenCode,
+      ],
+    });
+    expect(store.getState().selection.harnessId).toBe("antigravity");
+  });
+});

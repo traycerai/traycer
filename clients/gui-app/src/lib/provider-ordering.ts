@@ -144,6 +144,10 @@ export function providerDisplayName(providerId: ProviderId): string {
   return PROVIDER_DISPLAY_NAMES[providerId];
 }
 
+export function providerOrderRank(providerId: ProviderId): number {
+  return rankInOrder(DEFAULT_PROVIDER_ID_ORDER, providerId);
+}
+
 export function sortGuiHarnessesByProviderOrder<
   T extends { readonly id: GuiHarnessId },
 >(harnesses: ReadonlyArray<T>): ReadonlyArray<T> {
