@@ -28,6 +28,7 @@ import type { TranscriptRowContext } from "@traycer/protocol/persistence/chat-tr
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type {
   ProtectedBytes,
   ProtectedRegionKind,
@@ -2775,10 +2776,14 @@ function seatSnapshotTailSpan(input: {
   // The same held-copy preference the range seat applies: a bulk snapshot
   // can be serialized before block deltas that arrive ahead of it, and its
   // tail must not displace the delta-rewritten copy of the streaming body.
-  const messages = preferFresherHeldMessages(
-    completeBase,
-    tail.messages,
-    input.activeTurnId,
+  const messages = keepEqualHeldCopies(
+    completeBase.records,
+    preferFresherHeldMessages(
+      completeBase,
+      tail.messages,
+      input.activeTurnId,
+      witnesses,
+    ),
     witnesses,
   );
   // Captures land post-reset: a snapshot-seated copy stamps against the
@@ -4851,6 +4856,40 @@ function preferFresherHeldMessages(
 }
 
 /**
+ * The seat's records, each content-equal serve replaced by the copy the
+ * ledger already holds.
+ *
+ * What reads the transcript caches by object identity: a rendered user row by
+ * its record, an assistant turn by its blocks array. An aux-only snapshot
+ * re-serves the whole tail at each turn-state change, so seating every fresh
+ * parse rebuilt each row's model and redrew every visible row several times
+ * per Send, for records nothing had changed.
+ *
+ * A kept copy takes the image evidence the serve would have taken (see
+ * {@link ImageWitnessStore.reseatHeldCopy}); after a snapshot's reset that is
+ * a fresh capture with no stamps, as for a new object. A copy
+ * {@link preferFresherHeldMessages} substituted is the ledger's own object
+ * already, so it keeps its evidence.
+ */
+function keepEqualHeldCopies(
+  ledger: RecordLedger,
+  messages: readonly OpenMessage[],
+  witnesses: ImageWitnessStore | null,
+): readonly OpenMessage[] {
+  let kept: OpenMessage[] | null = null;
+  for (let index = 0; index < messages.length; index += 1) {
+    const served = messages[index];
+    const held = ledger.messages.get(served.messageId)?.record;
+    if (held === undefined || held === served) continue;
+    if (!jsonValuesEqual(held, served)) continue;
+    witnesses?.reseatHeldCopy(held);
+    kept ??= [...messages];
+    kept[index] = held;
+  }
+  return kept ?? messages;
+}
+
+/**
  * Can the held copy be PROVEN newer than the one the host just served?
  *
  * The opposite polarity to {@link heldCopyIsBehindServed}, and the asymmetry is
@@ -5185,10 +5224,14 @@ export function applyRangeResponse(
   );
   const clock = completeWindow.clock + 1;
   const contextBytes = contextByteLength(response.rowContext);
-  const messages = preferFresherHeldMessages(
-    completeWindow,
-    response.messages,
-    activeTurnId,
+  const messages = keepEqualHeldCopies(
+    completeWindow.records,
+    preferFresherHeldMessages(
+      completeWindow,
+      response.messages,
+      activeTurnId,
+      witnesses,
+    ),
     witnesses,
   );
   // Range seats stamp; they never reset.
