@@ -4,6 +4,8 @@ import { dirname, join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
+import { isRecord } from "@/lib/editor/prosemirror-json";
+
 /**
  * `patches/@legendapp%2Flist@<version>.patch` makes the web build's scroll
  * adjustments absolute writes. iOS WebKit applies a relative `scrollBy` twice
@@ -390,6 +392,238 @@ function adjustFixture(scrollTop: number): AdjustFixture {
       ]),
     },
     recalculations: { count: 0 },
+  };
+}
+
+/** The slice of the list state `updateItemPositions` reads and writes: forty
+ *  rows of 100px, none of them measured at another size. */
+interface LayoutState {
+  columns: number[];
+  columnSpans: number[];
+  indexByKey: Map<string, number>;
+  positions: number[];
+  idCache: string[];
+  sizesKnown: Map<string, number>;
+  props: {
+    data: string[];
+    overrideItemLayout: undefined;
+    snapToIndices: undefined;
+  };
+  scrollingTo: undefined;
+  scrollAdjustHandler: { getAdjust: () => number };
+  lastScrollDelta: number;
+  scrollLength: number;
+  positionsStaleFrom: number | undefined;
+}
+
+const LAYOUT_ROWS = 40;
+
+function layoutList(positionsStaleFrom: number | undefined) {
+  const data = Array.from({ length: LAYOUT_ROWS }, (_, index) => `r${index}`);
+  const state: LayoutState = {
+    columns: [],
+    columnSpans: [],
+    indexByKey: new Map(),
+    positions: data.map((_, index) => index * 100),
+    idCache: [],
+    sizesKnown: new Map(data.map((id) => [id, 100])),
+    props: { data, overrideItemLayout: undefined, snapToIndices: undefined },
+    scrollingTo: undefined,
+    scrollAdjustHandler: { getAdjust: () => 0 },
+    lastScrollDelta: 0,
+    scrollLength: 0,
+    positionsStaleFrom,
+  };
+  return { ctx: { state, positionListeners: new Set() }, state };
+}
+
+/**
+ * `updateItemPositions` of the installed build, sliced out of the source and
+ * run on its own with the functions it calls stubbed: every row is 100px, the
+ * ids are `r<index>`, and no column count or extra data is set.
+ */
+function loadUpdateItemPositions(source: string): (
+  ctx: unknown,
+  options: {
+    readonly scrollVelocity: number;
+    readonly startIndex: number;
+  },
+) => void {
+  const start = source.indexOf("function updateItemPositions(");
+  const end = source.indexOf("\n}\n", start);
+  if (start === -1 || end === -1) {
+    throw new Error("updateItemPositions is not in the installed build");
+  }
+  const body = source.slice(start, end + 2);
+  const factory: unknown = runInNewContext(
+    `(function (peek$, getId, getItemSize, notifyPosition$, updateTotalSize, updateSnapToOffsets, getScrollVelocity, prepareColumnStartState, IS_DEV) { ${body}\n return updateItemPositions; })`,
+    {},
+  );
+  if (typeof factory !== "function") throw new Error("no factory");
+  const updateItemPositions: unknown = Reflect.apply(factory, undefined, [
+    () => undefined,
+    (_state: unknown, index: number) => `r${String(index)}`,
+    () => 100,
+    () => undefined,
+    () => undefined,
+    () => undefined,
+    () => 0,
+    () => undefined,
+    false,
+  ]);
+  if (typeof updateItemPositions !== "function") {
+    throw new Error("no updateItemPositions");
+  }
+  return (ctx, options) => {
+    Reflect.apply(updateItemPositions, undefined, [
+      ctx,
+      false,
+      {
+        doMVCP: false,
+        holdCachedEstimatesAbove: undefined,
+        scrollBottomBuffered: 500,
+        ...options,
+      },
+    ]);
+  };
+}
+
+const LOCK_ROWS = 100;
+const lockRowIds = Array.from({ length: LOCK_ROWS }, (_, index) => `r${index}`);
+
+/** The slice of the list state the deferred size pass's baseline and the
+ *  release of the anchor lock read and write: a hundred rows of 100px whose
+ *  ids are `r<index>`. */
+interface LockState {
+  scroll: number;
+  scrollLength: number;
+  props: { data: string[]; keyExtractor: (item: string) => string };
+  positions: number[];
+  idCache: string[];
+  indexByKey: Map<string, number>;
+  sizesKnown: Map<string, number>;
+  sizes: Map<string, number>;
+  positionsStaleFrom: number | undefined;
+  mvcpDeferredBaseline: Map<string, number> | undefined;
+  mvcpDeferredBaselineNearCount: number | undefined;
+  mvcpDeferredReplaced: Set<string> | undefined;
+  mvcpDeferredSizePassRunning: undefined;
+  mvcpAnchorLock:
+    | { id: string; position: number; releaseRequested: boolean }
+    | undefined;
+  scheduledWork: {
+    has: (key: string) => boolean;
+    cancel: (key: string) => void;
+  };
+  edgeAnchor: undefined;
+}
+
+function lockList(): { ctx: { state: LockState }; state: LockState } {
+  const state: LockState = {
+    scroll: 0,
+    scrollLength: 400,
+    props: { data: lockRowIds, keyExtractor: (item) => item },
+    positions: lockRowIds.map((_, index) => index * 100),
+    idCache: [],
+    indexByKey: new Map(lockRowIds.map((id, index) => [id, index])),
+    sizesKnown: new Map(lockRowIds.map((id) => [id, 100])),
+    sizes: new Map(),
+    positionsStaleFrom: undefined,
+    mvcpDeferredBaseline: undefined,
+    mvcpDeferredBaselineNearCount: undefined,
+    mvcpDeferredReplaced: undefined,
+    mvcpDeferredSizePassRunning: undefined,
+    mvcpAnchorLock: undefined,
+    scheduledWork: { has: () => true, cancel: () => undefined },
+    edgeAnchor: undefined,
+  };
+  return { ctx: { state }, state };
+}
+
+function sliceFunction(source: string, name: string): string {
+  const start = source.indexOf(`function ${name}(`);
+  const end = source.indexOf("\n}\n", start);
+  if (start === -1 || end === -1) {
+    throw new Error(`${name} is not in the installed build`);
+  }
+  return source.slice(start, end + 2);
+}
+
+interface HeldRow {
+  readonly id: string;
+  readonly position: number;
+}
+
+interface LockFunctions {
+  readonly baseline: (ctx: unknown) => Array<[string, number]>;
+  /** The row and kept position the release holds, read when it recalculates;
+   *  undefined when it never does. */
+  readonly release: (
+    ctx: { state: LockState },
+    newScroll: number,
+    readerResidual: number,
+  ) => HeldRow | undefined;
+}
+
+/**
+ * `getDeferredSizePassBaseline` and `releaseAnchorLockForReaderScroll` of the
+ * installed build, sliced out of the source and run on their own. The row
+ * lookup and the id read are the build's own; what they call beyond the list
+ * state is stubbed: the padding reads (the list has no padding or header
+ * here), the edge-anchor check (no edge record), and the recalculation the
+ * release ends with, which records the lock it is run for.
+ */
+function loadLockFunctions(source: string): LockFunctions {
+  const names = [
+    "findPositionIndexAtOrBeforeOffset",
+    "getId",
+    "getDeferredSizePassBaseline",
+    "releaseAnchorLockForReaderScroll",
+  ];
+  const body = names.map((name) => sliceFunction(source, name)).join("\n");
+  const held: HeldRow[] = [];
+  const factory: unknown = runInNewContext(
+    `(function (peek$, getStartOffsetAdjustment, calculateItemsInView, isEdgeAnchorUnderReader) { ${body}\n return { baseline: (ctx) => JSON.stringify(Array.from(getDeferredSizePassBaseline(ctx))), release: releaseAnchorLockForReaderScroll }; })`,
+    {},
+  );
+  if (typeof factory !== "function") throw new Error("no factory");
+  const built: unknown = Reflect.apply(factory, undefined, [
+    () => undefined,
+    () => 0,
+    (ctx: { state: LockState }) => {
+      const lock = ctx.state.mvcpAnchorLock;
+      if (lock !== undefined) {
+        held.push({ id: lock.id, position: lock.position });
+      }
+    },
+    () => false,
+  ]);
+  if (!isRecord(built)) throw new Error("no functions");
+  const { baseline, release } = built;
+  if (typeof baseline !== "function" || typeof release !== "function") {
+    throw new Error("the lock functions are not in the installed build");
+  }
+  return {
+    baseline: (ctx) => {
+      const json: unknown = Reflect.apply(baseline, undefined, [ctx]);
+      if (typeof json !== "string") throw new Error("no baseline");
+      const parsed: unknown = JSON.parse(json);
+      if (!Array.isArray(parsed)) throw new Error("no baseline entries");
+      return parsed.map((entry: unknown): [string, number] => {
+        if (!Array.isArray(entry)) throw new Error("no baseline entry");
+        const key: unknown = entry[0];
+        const top: unknown = entry[1];
+        if (typeof key !== "string" || typeof top !== "number") {
+          throw new Error("no baseline entry");
+        }
+        return [key, top];
+      });
+    },
+    release: (ctx, newScroll, readerResidual) => {
+      held.length = 0;
+      Reflect.apply(release, undefined, [ctx, newScroll, readerResidual]);
+      return held[0];
+    },
   };
 }
 
@@ -826,6 +1060,86 @@ describe("@legendapp/list web patch", () => {
       expect(idle.mvcpDeferredReplaced).toBeUndefined();
       expect(idle.itemTypeChangedInBatch.size).toBe(0);
       expect(calls.recalculated).toEqual([]);
+    });
+
+    it(`${file} marks the first row an early layout leaves unreached`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const update = loadUpdateItemPositions(source);
+      const { ctx, state } = layoutList(undefined);
+      state.positions.length = 0;
+
+      // Moving, 1500 is the bottom of what is laid: the pass reaches the row
+      // past it, then eleven more, and stops.
+      update(ctx, { scrollVelocity: 1, startIndex: 0 });
+
+      expect(state.positions[27]).toBe(2700);
+      expect(state.positions[28]).toBeUndefined();
+      expect(state.positionsStaleFrom).toBe(28);
+    });
+
+    it(`${file} clears the mark when a pass from before it reaches the last row`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const update = loadUpdateItemPositions(source);
+      const { ctx, state } = layoutList(28);
+
+      update(ctx, { scrollVelocity: 0, startIndex: 5 });
+
+      expect(state.positionsStaleFrom).toBeUndefined();
+    });
+
+    it(`${file} keeps the mark when a pass starts past it`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const update = loadUpdateItemPositions(source);
+      const { ctx, state } = layoutList(28);
+
+      update(ctx, { scrollVelocity: 0, startIndex: 30 });
+
+      expect(state.positionsStaleFrom).toBe(28);
+    });
+
+    it(`${file} keeps and searches only the rows before the mark for the deferred baseline`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { baseline } = loadLockFunctions(source);
+      const { ctx, state } = lockList();
+      // Rows from 60 on were not laid by the last pass: their tops are from
+      // before the rows above them moved, small, and out of order with the
+      // rows before them.
+      state.positionsStaleFrom = 60;
+      for (let index = 60; index < LOCK_ROWS; index++) {
+        state.positions[index] = (index - 60) * 10;
+      }
+      state.scroll = 5300;
+
+      expect(baseline(ctx)).toEqual(
+        Array.from({ length: 11 }, (_, index) => [
+          `r${49 + index}`,
+          (49 + index) * 100,
+        ]),
+      );
+      expect(state.mvcpDeferredBaselineNearCount).toBe(10);
+    });
+
+    it(`${file} does not hold a last kept row that the data does not end with`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { release } = loadLockFunctions(source);
+      const { ctx, state } = lockList();
+      // The row under the view's top and the three below it loaded; the last
+      // kept row, r14, was laid before the rows above it moved, so its kept
+      // top of 1380 is inside the view but 20 short of where it stands.
+      state.mvcpDeferredReplaced = new Set(["r10", "r11", "r12", "r13"]);
+      state.mvcpDeferredBaseline = new Map([
+        ["r10", 1000],
+        ["r11", 1100],
+        ["r12", 1200],
+        ["r13", 1300],
+        ["r14", 1380],
+      ]);
+      state.mvcpDeferredBaselineNearCount = 5;
+
+      const held = release(ctx, 1000, 50);
+
+      // Held where it stands: the hold writes nothing.
+      expect(held).toEqual({ id: "r10", position: 1000 });
     });
 
     // A row measured above the view during a touch fling asks for an adjust.
