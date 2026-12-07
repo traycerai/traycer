@@ -56,6 +56,66 @@ export type CloudNotificationsConnectionState =
   | "reconnecting"
   | "unavailable";
 
+/**
+ * Hard TTL bound on optimistic/confirmed mutation overlays so a dropped wake
+ * or stalled feed can never mask server state indefinitely. Exceeds the
+ * host's 30 s correctness poll with headroom.
+ */
+export const CLOUD_MUTATION_OVERLAY_TTL_MS = 60_000;
+
+export interface CloudEntryReadOverlay {
+  readonly readAt: number;
+  /** Feed version returned by `applied`, or `null` while in flight. */
+  readonly floor: number | null;
+  readonly expiresAt: number;
+}
+
+export interface CloudEntryClearOverlay {
+  /** Confirmed feed version returned by `applied`. */
+  readonly floor: number;
+  readonly expiresAt: number;
+}
+
+export interface CloudBulkReadOverlay {
+  readonly readAt: number;
+  readonly coveredEntryIds: ReadonlySet<string>;
+  readonly coveredOffWindowUnread: number;
+  readonly coveredOffWindowAttention: number;
+  /** Feed version returned by `applied`, or `null` while in flight. */
+  readonly floor: number | null;
+  readonly expiresAt: number;
+}
+
+export interface CloudBulkClearScope {
+  readonly coveredEntryIds: ReadonlySet<string>;
+  readonly coveredOffWindowTotal: number;
+  readonly coveredOffWindowUnread: number;
+  readonly coveredOffWindowAttention: number;
+}
+
+export interface CloudBulkClearOverlay extends CloudBulkClearScope {
+  /** Confirmed feed version returned by `applied`. */
+  readonly floor: number;
+  readonly expiresAt: number;
+}
+
+/**
+ * Account-scoped, version-gated client overlay bridging stateless cloud-feed
+ * mutations and asynchronous stream snapshots. Preserved across same-account
+ * peer switches / reconnects (`retainRowsForNewSession`), cleared on account
+ * switch or `reset`, and pruned once a snapshot reaches each entry's floor
+ * version or the TTL elapses.
+ */
+export interface CloudMutationOverlay {
+  readonly accountId: string | null;
+  readonly entryReads: Readonly<Partial<Record<string, CloudEntryReadOverlay>>>;
+  readonly entryClears: Readonly<
+    Partial<Record<string, CloudEntryClearOverlay>>
+  >;
+  readonly bulkReads: ReadonlyArray<CloudBulkReadOverlay>;
+  readonly bulkClears: ReadonlyArray<CloudBulkClearOverlay>;
+}
+
 export interface CloudNotificationsState {
   /**
    * Keyed by `entryId` ALONE. An entry is an immutable occurrence, so a key
@@ -99,6 +159,10 @@ export interface CloudNotificationsState {
   /** Increments whenever ownership changes, so a late command from an old
    * host/session cannot change the replacement session's presentation. */
   readonly sessionEpoch: number;
+  /** Increments only on full `reset()` (account switch / teardown), never on
+   * same-account peer switches (`retainRowsForNewSession`), so late mutation
+   * settlements from before a reset cannot paint into a replacement session. */
+  readonly overlayEpoch: number;
   /**
    * Counts each time the lane starts serving (`selectCloudLaneServing` turns
    * true) by any path, a reconnect that keeps `sessionEpoch` included. Never
@@ -130,6 +194,7 @@ export interface CloudNotificationsState {
     Partial<Record<string, CloudEntityReadRetry>>
   >;
   readonly connectionState: CloudNotificationsConnectionState;
+  readonly mutationOverlay: CloudMutationOverlay;
   /**
    * Read marks an activation owes entries it ran without holding (a push
    * tapped before its row reached this window), by entry id. Each waits for
@@ -188,9 +253,8 @@ export interface CloudNotificationsState {
    * copy version with them. A live snapshot, once held, is the feed's own
    * and stays. */
   revokeReplicaSeed(): void;
-  /** Optimistic set-once marker application. A later authoritative snapshot
-   * reconciles the row, but the common successful mutation never waits on a
-   * wake or the relay's correctness poll to look read. */
+  /** Optimistic set-once marker application. Records an in-flight read overlay
+   * so pre-write snapshots cannot revert the row before the mutation settles. */
   markReadLocally(entryId: string, readAt: number): void;
   /** Optimistically covers the whole raw snapshot summary, including unread
    * entries omitted from `rows` because this client cannot render them. */
@@ -199,6 +263,52 @@ export interface CloudNotificationsState {
    * in-flight and apply its optimistic marker in a single write, so no
    * subscriber can observe the new rows before the claim is visible. */
   beginEntityRead(entryIds: ReadonlyArray<string>, readAt: number): void;
+  /** Pins an entry read overlay to the confirmed merge version until a
+   * snapshot at or above that version arrives. */
+  confirmEntryReadOverlay(input: {
+    readonly entryId: string;
+    readonly version: number;
+    readonly readAt: number;
+    readonly accountId: string | null;
+    readonly overlayEpoch: number;
+  }): void;
+  /** Drops an in-flight (`floor: null`) entry read overlay on failure so the
+   * next snapshot reconciles honestly; never drops a confirmed floor. */
+  dropEntryReadOverlay(input: {
+    readonly entryId: string;
+    readonly accountId: string | null;
+    readonly overlayEpoch: number;
+  }): void;
+  /** Pins a confirmed clear overlay and hides the row immediately while the
+   * painted snapshot lags `version`. */
+  confirmEntryClearOverlay(input: {
+    readonly entryId: string;
+    readonly version: number;
+    readonly accountId: string | null;
+    readonly overlayEpoch: number;
+  }): void;
+  /** Pins an in-flight bulk mark-all-read overlay to the confirmed version. */
+  confirmBulkReadOverlay(input: {
+    readonly version: number;
+    readonly readAt: number;
+    readonly accountId: string | null;
+    readonly overlayEpoch: number;
+  }): void;
+  /** Drops an in-flight bulk mark-all-read overlay on failure or unsupported
+   * fallback so the next snapshot reconciles. */
+  dropBulkReadOverlay(input: {
+    readonly readAt: number;
+    readonly accountId: string | null;
+    readonly overlayEpoch: number;
+  }): void;
+  /** Pins a confirmed bulk clear-all overlay and hides covered rows/summary
+   * counts immediately while the painted snapshot lags `version`. */
+  confirmBulkClearOverlay(input: {
+    readonly scope: CloudBulkClearScope;
+    readonly version: number;
+    readonly accountId: string | null;
+    readonly overlayEpoch: number;
+  }): void;
   /** The server took the marker: stop retrying it, and never rediscover it. */
   recordEntityReadSuccess(entryId: string): void;
   /** The server did not take it: count the attempt and park the entry until
@@ -384,12 +494,263 @@ function keptCloudFeed(input: {
   };
 }
 
-/** The rows a snapshot frame carries that this client keeps: what the
- * replica remembers, so a seed from it carries the summary it was stored with. */
-function keptCloudFeedRows(
-  rows: ReadonlyArray<HostNotificationsCloudFeedRowV18>,
-): ReadonlyArray<HostNotificationsCloudFeedRowV18> {
-  return rows.filter((row) => !isDroppedCloudRow(row));
+function emptyMutationOverlay(accountId: string | null): CloudMutationOverlay {
+  return {
+    accountId,
+    entryReads: {},
+    entryClears: {},
+    bulkReads: [],
+    bulkClears: [],
+  };
+}
+
+function visibleSummaryCounts(
+  rows: Iterable<HostNotificationsCloudFeedRowV18 | undefined>,
+): {
+  readonly total: number;
+  readonly unread: number;
+  readonly attention: number;
+} {
+  let total = 0;
+  let unread = 0;
+  let attention = 0;
+  for (const row of rows) {
+    if (row === undefined) continue;
+    total += 1;
+    const counted = notificationSummaryContribution(
+      row.entry,
+      EVERY_SEVERITY_COUNTED,
+    );
+    unread += counted.unread;
+    attention += counted.attention;
+  }
+  return { total, unread, attention };
+}
+
+/** Captures the visible rows and off-window summary counts covered by a
+ * bulk `clearAll` gesture at dispatch time. */
+export function captureCloudBulkClearScope(
+  state: Pick<CloudNotificationsState, "rows" | "summary">,
+): CloudBulkClearScope {
+  const coveredEntryIds = new Set<string>();
+  const rowList = Object.values(state.rows);
+  for (const row of rowList) {
+    if (row !== undefined) coveredEntryIds.add(row.entryId);
+  }
+  const visible = visibleSummaryCounts(rowList);
+  return {
+    coveredEntryIds,
+    coveredOffWindowTotal:
+      state.summary === null
+        ? 0
+        : Math.max(0, state.summary.totalCount - visible.total),
+    coveredOffWindowUnread:
+      state.summary === null
+        ? 0
+        : Math.max(0, state.summary.unreadCount - visible.unread),
+    coveredOffWindowAttention:
+      state.summary === null
+        ? 0
+        : Math.max(0, state.summary.attentionCount - visible.attention),
+  };
+}
+
+function overlayBaseForAccount(
+  overlay: CloudMutationOverlay,
+  accountId: string | null,
+): CloudMutationOverlay {
+  if (
+    overlay.accountId !== null &&
+    accountId !== null &&
+    overlay.accountId !== accountId
+  ) {
+    return emptyMutationOverlay(accountId);
+  }
+  if (overlay.accountId === null && accountId !== null) {
+    return { ...overlay, accountId };
+  }
+  return overlay;
+}
+
+function accountMatchesStore(
+  storeAccountId: string | null,
+  inputAccountId: string | null,
+): boolean {
+  return (
+    storeAccountId === null ||
+    inputAccountId === null ||
+    storeAccountId === inputAccountId
+  );
+}
+
+function isOverlayEmpty(overlay: CloudMutationOverlay): boolean {
+  return (
+    Object.keys(overlay.entryReads).length === 0 &&
+    Object.keys(overlay.entryClears).length === 0 &&
+    overlay.bulkReads.length === 0 &&
+    overlay.bulkClears.length === 0
+  );
+}
+
+function pruneMutationOverlay(
+  overlay: CloudMutationOverlay,
+  snapshotVersion: number,
+  now: number,
+): CloudMutationOverlay {
+  if (isOverlayEmpty(overlay)) return overlay;
+  const entryReads: Partial<Record<string, CloudEntryReadOverlay>> = {};
+  for (const [entryId, item] of Object.entries(overlay.entryReads)) {
+    if (item === undefined) continue;
+    if (item.expiresAt <= now) continue;
+    if (item.floor !== null && snapshotVersion >= item.floor) continue;
+    entryReads[entryId] = item;
+  }
+  const entryClears: Partial<Record<string, CloudEntryClearOverlay>> = {};
+  for (const [entryId, item] of Object.entries(overlay.entryClears)) {
+    if (item === undefined) continue;
+    if (item.expiresAt <= now) continue;
+    if (snapshotVersion >= item.floor) continue;
+    entryClears[entryId] = item;
+  }
+  const bulkReads = overlay.bulkReads.filter(
+    (item) =>
+      item.expiresAt > now &&
+      (item.floor === null || snapshotVersion < item.floor),
+  );
+  const bulkClears = overlay.bulkClears.filter(
+    (item) => item.expiresAt > now && snapshotVersion < item.floor,
+  );
+  return {
+    accountId: overlay.accountId,
+    entryReads,
+    entryClears,
+    bulkReads,
+    bulkClears,
+  };
+}
+
+function resolveOverlayReadAt(
+  entryId: string,
+  overlay: CloudMutationOverlay,
+): number | null {
+  let readAt: number | null = overlay.entryReads[entryId]?.readAt ?? null;
+  for (const bulk of overlay.bulkReads) {
+    if (!bulk.coveredEntryIds.has(entryId)) continue;
+    readAt = readAt === null ? bulk.readAt : Math.min(readAt, bulk.readAt);
+  }
+  return readAt;
+}
+
+function projectSnapshotWithOverlay(
+  keptRows: ReadonlyArray<HostNotificationsCloudFeedRowV18>,
+  keptSummary: HostNotificationsCloudFeedSummary,
+  overlay: CloudMutationOverlay,
+): {
+  readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV18>;
+  readonly summary: HostNotificationsCloudFeedSummary;
+} {
+  if (isOverlayEmpty(overlay)) {
+    return { rows: keptRows, summary: keptSummary };
+  }
+  const projectedRows: HostNotificationsCloudFeedRowV18[] = [];
+  let totalCount = keptSummary.totalCount;
+  let unreadCount = keptSummary.unreadCount;
+  let attentionCount = keptSummary.attentionCount;
+  let remainingVisibleTotal = 0;
+  let remainingVisibleUnread = 0;
+  let remainingVisibleAttention = 0;
+
+  for (const row of keptRows) {
+    const cleared =
+      overlay.entryClears[row.entryId] !== undefined ||
+      overlay.bulkClears.some((bulk) => bulk.coveredEntryIds.has(row.entryId));
+    const rawContribution = notificationSummaryContribution(
+      row.entry,
+      EVERY_SEVERITY_COUNTED,
+    );
+    if (cleared) {
+      totalCount -= 1;
+      unreadCount -= rawContribution.unread;
+      attentionCount -= rawContribution.attention;
+      continue;
+    }
+    let projectedRow = row;
+    if (row.entry.readAt === null) {
+      const overlayReadAt = resolveOverlayReadAt(row.entryId, overlay);
+      if (overlayReadAt !== null) {
+        projectedRow = {
+          ...row,
+          entry: { ...row.entry, readAt: overlayReadAt },
+        };
+        unreadCount -= rawContribution.unread;
+        attentionCount -= rawContribution.attention;
+      }
+    }
+    projectedRows.push(projectedRow);
+    remainingVisibleTotal += 1;
+    const finalContribution = notificationSummaryContribution(
+      projectedRow.entry,
+      EVERY_SEVERITY_COUNTED,
+    );
+    remainingVisibleUnread += finalContribution.unread;
+    remainingVisibleAttention += finalContribution.attention;
+  }
+
+  let maxOffWindowClearTotal = 0;
+  let maxOffWindowClearUnread = 0;
+  let maxOffWindowClearAttention = 0;
+  for (const bulk of overlay.bulkClears) {
+    maxOffWindowClearTotal = Math.max(
+      maxOffWindowClearTotal,
+      bulk.coveredOffWindowTotal,
+    );
+    maxOffWindowClearUnread = Math.max(
+      maxOffWindowClearUnread,
+      bulk.coveredOffWindowUnread,
+    );
+    maxOffWindowClearAttention = Math.max(
+      maxOffWindowClearAttention,
+      bulk.coveredOffWindowAttention,
+    );
+  }
+
+  let maxOffWindowReadUnread = 0;
+  let maxOffWindowReadAttention = 0;
+  for (const bulk of overlay.bulkReads) {
+    maxOffWindowReadUnread = Math.max(
+      maxOffWindowReadUnread,
+      bulk.coveredOffWindowUnread,
+    );
+    maxOffWindowReadAttention = Math.max(
+      maxOffWindowReadAttention,
+      bulk.coveredOffWindowAttention,
+    );
+  }
+
+  totalCount = Math.max(
+    remainingVisibleTotal,
+    totalCount - maxOffWindowClearTotal,
+  );
+  unreadCount = Math.min(
+    totalCount,
+    Math.max(
+      remainingVisibleUnread,
+      unreadCount - Math.max(maxOffWindowClearUnread, maxOffWindowReadUnread),
+    ),
+  );
+  attentionCount = Math.min(
+    unreadCount,
+    Math.max(
+      remainingVisibleAttention,
+      attentionCount -
+        Math.max(maxOffWindowClearAttention, maxOffWindowReadAttention),
+    ),
+  );
+
+  return {
+    rows: projectedRows,
+    summary: { totalCount, unreadCount, attentionCount },
+  };
 }
 
 let occurrenceReadAttemptSequence = 0;
@@ -401,9 +762,11 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     version: null,
     copyVersion: null,
     connectionState: "unavailable",
+    mutationOverlay: emptyMutationOverlay(null),
     hasSnapshot: false,
     paintedFrom: "none",
     sessionEpoch: 0,
+    overlayEpoch: 0,
     servingGeneration: 0,
     accountId: null,
     entityReadSucceeded: new Set<string>(),
@@ -493,10 +856,21 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         return null;
       const arrivals: HostNotificationsCloudFeedRowV18[] = [];
       const kept = keptCloudFeed(input);
+      const now = Date.now();
       set((state) => {
+        const activeOverlay = pruneMutationOverlay(
+          overlayBaseForAccount(state.mutationOverlay, state.accountId),
+          input.version,
+          now,
+        );
+        const projected = projectSnapshotWithOverlay(
+          kept.rows,
+          kept.summary,
+          activeOverlay,
+        );
         const rows: Partial<Record<string, HostNotificationsCloudFeedRowV18>> =
           {};
-        for (const row of kept.rows) {
+        for (const row of projected.rows) {
           const key = rowKey(row);
           rows[key] = row;
           if (state.hasSnapshot && state.rows[key] === undefined) {
@@ -505,7 +879,8 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         }
         return {
           rows,
-          summary: kept.summary,
+          summary: projected.summary,
+          mutationOverlay: activeOverlay,
           version: input.version,
           copyVersion: input.version,
           connectionState: "connected",
@@ -530,6 +905,10 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           accountId: input.accountId,
           rows,
           summary: kept.summary,
+          mutationOverlay: overlayBaseForAccount(
+            state.mutationOverlay,
+            input.accountId,
+          ),
           copyVersion: input.sourceGeneration,
           paintedFrom: "replica",
         };
@@ -544,15 +923,39 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     },
     markReadLocally: (entryId, readAt) =>
       set((state) => {
+        const baseOverlay = overlayBaseForAccount(
+          state.mutationOverlay,
+          state.accountId,
+        );
+        const existingOverlay = baseOverlay.entryReads[entryId];
+        const nextOverlay: CloudMutationOverlay =
+          existingOverlay !== undefined && existingOverlay.floor !== null
+            ? baseOverlay
+            : {
+                ...baseOverlay,
+                entryReads: {
+                  ...baseOverlay.entryReads,
+                  [entryId]: {
+                    readAt,
+                    floor: null,
+                    expiresAt: Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS,
+                  },
+                },
+              };
         const key = cloudNotificationFeedId(entryId);
         const row = state.rows[key];
-        if (row === undefined || row.entry.readAt !== null) return state;
+        if (row === undefined || row.entry.readAt !== null) {
+          return nextOverlay === state.mutationOverlay
+            ? state
+            : { mutationOverlay: nextOverlay };
+        }
         const attentionDelta = isUnreadAttention(row) ? 1 : 0;
         return {
           rows: {
             ...state.rows,
             [key]: { ...row, entry: { ...row.entry, readAt } },
           },
+          mutationOverlay: nextOverlay,
           summary:
             state.summary === null
               ? null
@@ -568,13 +971,40 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
       }),
     markAllReadLocally: (readAt) =>
       set((state) => {
+        const baseOverlay = overlayBaseForAccount(
+          state.mutationOverlay,
+          state.accountId,
+        );
+        const rowList = Object.values(state.rows);
+        const visible = visibleSummaryCounts(rowList);
+        const coveredEntryIds = new Set<string>();
         const rows = { ...state.rows };
         for (const [key, row] of Object.entries(rows)) {
-          if (row === undefined || row.entry.readAt !== null) continue;
+          if (row === undefined) continue;
+          coveredEntryIds.add(row.entryId);
+          if (row.entry.readAt !== null) continue;
           rows[key] = { ...row, entry: { ...row.entry, readAt } };
         }
+        const bulkOverlay: CloudBulkReadOverlay = {
+          readAt,
+          coveredEntryIds,
+          coveredOffWindowUnread:
+            state.summary === null
+              ? 0
+              : Math.max(0, state.summary.unreadCount - visible.unread),
+          coveredOffWindowAttention:
+            state.summary === null
+              ? 0
+              : Math.max(0, state.summary.attentionCount - visible.attention),
+          floor: null,
+          expiresAt: Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS,
+        };
         return {
           rows,
+          mutationOverlay: {
+            ...baseOverlay,
+            bulkReads: [...baseOverlay.bulkReads, bulkOverlay],
+          },
           summary:
             state.summary === null
               ? null
@@ -589,6 +1019,12 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
       set((state) => {
         const retries = { ...state.entityReadRetries };
         const rows = { ...state.rows };
+        const baseOverlay = overlayBaseForAccount(
+          state.mutationOverlay,
+          state.accountId,
+        );
+        const entryReads = { ...baseOverlay.entryReads };
+        const expiresAt = Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS;
         let flipped = 0;
         let attentionFlipped = 0;
         for (const entryId of entryIds) {
@@ -596,6 +1032,10 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
             attempts: retries[entryId]?.attempts ?? 0,
             nextEligibleAt: Number.POSITIVE_INFINITY,
           };
+          const existingOverlay = entryReads[entryId];
+          if (existingOverlay === undefined || existingOverlay.floor === null) {
+            entryReads[entryId] = { readAt, floor: null, expiresAt };
+          }
           const key = cloudNotificationFeedId(entryId);
           const row = rows[key];
           if (row === undefined || row.entry.readAt !== null) continue;
@@ -606,6 +1046,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         return {
           rows,
           entityReadRetries: retries,
+          mutationOverlay: { ...baseOverlay, entryReads },
           summary:
             state.summary === null
               ? null
@@ -617,6 +1058,273 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
                     state.summary.attentionCount - attentionFlipped,
                   ),
                 },
+        };
+      }),
+    confirmEntryReadOverlay: ({
+      entryId,
+      version,
+      readAt,
+      accountId,
+      overlayEpoch,
+    }) =>
+      set((state) => {
+        if (
+          state.overlayEpoch !== overlayEpoch ||
+          !accountMatchesStore(state.accountId, accountId)
+        ) {
+          return state;
+        }
+        const baseOverlay = overlayBaseForAccount(
+          state.mutationOverlay,
+          state.accountId,
+        );
+        const existing = baseOverlay.entryReads[entryId];
+        if (state.version !== null && state.version >= version) {
+          if (existing === undefined || existing.floor !== null) return state;
+          const entryReads = { ...baseOverlay.entryReads };
+          delete entryReads[entryId];
+          return { mutationOverlay: { ...baseOverlay, entryReads } };
+        }
+        const effectiveReadAt = existing?.readAt ?? readAt;
+        const floor =
+          existing?.floor !== undefined && existing.floor !== null
+            ? Math.max(existing.floor, version)
+            : version;
+        const nextOverlay: CloudMutationOverlay = {
+          ...baseOverlay,
+          entryReads: {
+            ...baseOverlay.entryReads,
+            [entryId]: {
+              readAt: effectiveReadAt,
+              floor,
+              expiresAt: Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS,
+            },
+          },
+        };
+        const key = cloudNotificationFeedId(entryId);
+        const row = state.rows[key];
+        if (row === undefined || row.entry.readAt !== null) {
+          return { mutationOverlay: nextOverlay };
+        }
+        const attentionDelta = isUnreadAttention(row) ? 1 : 0;
+        return {
+          rows: {
+            ...state.rows,
+            [key]: {
+              ...row,
+              entry: { ...row.entry, readAt: effectiveReadAt },
+            },
+          },
+          mutationOverlay: nextOverlay,
+          summary:
+            state.summary === null
+              ? null
+              : {
+                  ...state.summary,
+                  unreadCount: Math.max(0, state.summary.unreadCount - 1),
+                  attentionCount: Math.max(
+                    0,
+                    state.summary.attentionCount - attentionDelta,
+                  ),
+                },
+        };
+      }),
+    dropEntryReadOverlay: ({ entryId, accountId, overlayEpoch }) =>
+      set((state) => {
+        if (
+          state.overlayEpoch !== overlayEpoch ||
+          !accountMatchesStore(state.accountId, accountId)
+        ) {
+          return state;
+        }
+        const existing = state.mutationOverlay.entryReads[entryId];
+        if (existing === undefined || existing.floor !== null) return state;
+        const entryReads = { ...state.mutationOverlay.entryReads };
+        delete entryReads[entryId];
+        return {
+          mutationOverlay: { ...state.mutationOverlay, entryReads },
+        };
+      }),
+    confirmEntryClearOverlay: ({ entryId, version, accountId, overlayEpoch }) =>
+      set((state) => {
+        if (
+          state.overlayEpoch !== overlayEpoch ||
+          !accountMatchesStore(state.accountId, accountId)
+        ) {
+          return state;
+        }
+        if (state.version !== null && state.version >= version) return state;
+        const baseOverlay = overlayBaseForAccount(
+          state.mutationOverlay,
+          state.accountId,
+        );
+        const existing = baseOverlay.entryClears[entryId];
+        const floor =
+          existing !== undefined ? Math.max(existing.floor, version) : version;
+        const nextOverlay: CloudMutationOverlay = {
+          ...baseOverlay,
+          entryClears: {
+            ...baseOverlay.entryClears,
+            [entryId]: {
+              floor,
+              expiresAt: Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS,
+            },
+          },
+        };
+        const key = cloudNotificationFeedId(entryId);
+        const row = state.rows[key];
+        if (row === undefined) return { mutationOverlay: nextOverlay };
+        const rows = { ...state.rows };
+        delete rows[key];
+        const counted = notificationSummaryContribution(
+          row.entry,
+          EVERY_SEVERITY_COUNTED,
+        );
+        return {
+          rows,
+          mutationOverlay: nextOverlay,
+          summary:
+            state.summary === null
+              ? null
+              : {
+                  totalCount: Math.max(0, state.summary.totalCount - 1),
+                  unreadCount: Math.max(
+                    0,
+                    state.summary.unreadCount - counted.unread,
+                  ),
+                  attentionCount: Math.max(
+                    0,
+                    state.summary.attentionCount - counted.attention,
+                  ),
+                },
+        };
+      }),
+    confirmBulkReadOverlay: ({ version, readAt, accountId, overlayEpoch }) =>
+      set((state) => {
+        if (
+          state.overlayEpoch !== overlayEpoch ||
+          !accountMatchesStore(state.accountId, accountId)
+        ) {
+          return state;
+        }
+        const baseOverlay = overlayBaseForAccount(
+          state.mutationOverlay,
+          state.accountId,
+        );
+        const matchIndex = baseOverlay.bulkReads.findIndex(
+          (item) => item.floor === null && item.readAt === readAt,
+        );
+        if (matchIndex === -1) return state;
+        if (state.version !== null && state.version >= version) {
+          const bulkReads = baseOverlay.bulkReads.filter(
+            (_item, index) => index !== matchIndex,
+          );
+          return { mutationOverlay: { ...baseOverlay, bulkReads } };
+        }
+        const expiresAt = Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS;
+        const bulkReads = baseOverlay.bulkReads.map((item, index) =>
+          index === matchIndex ? { ...item, floor: version, expiresAt } : item,
+        );
+        return { mutationOverlay: { ...baseOverlay, bulkReads } };
+      }),
+    dropBulkReadOverlay: ({ readAt, accountId, overlayEpoch }) =>
+      set((state) => {
+        if (
+          state.overlayEpoch !== overlayEpoch ||
+          !accountMatchesStore(state.accountId, accountId)
+        ) {
+          return state;
+        }
+        const matchIndex = state.mutationOverlay.bulkReads.findIndex(
+          (item) => item.floor === null && item.readAt === readAt,
+        );
+        if (matchIndex === -1) return state;
+        const bulkReads = state.mutationOverlay.bulkReads.filter(
+          (_item, index) => index !== matchIndex,
+        );
+        return {
+          mutationOverlay: { ...state.mutationOverlay, bulkReads },
+        };
+      }),
+    confirmBulkClearOverlay: ({ scope, version, accountId, overlayEpoch }) =>
+      set((state) => {
+        if (
+          state.overlayEpoch !== overlayEpoch ||
+          !accountMatchesStore(state.accountId, accountId)
+        ) {
+          return state;
+        }
+        if (state.version !== null && state.version >= version) return state;
+        const baseOverlay = overlayBaseForAccount(
+          state.mutationOverlay,
+          state.accountId,
+        );
+        const bulkClear: CloudBulkClearOverlay = {
+          ...scope,
+          floor: version,
+          expiresAt: Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS,
+        };
+        const nextOverlay: CloudMutationOverlay = {
+          ...baseOverlay,
+          bulkClears: [...baseOverlay.bulkClears, bulkClear],
+        };
+        const rows: Partial<Record<string, HostNotificationsCloudFeedRowV18>> =
+          {};
+        let removedTotal = 0;
+        let removedUnread = 0;
+        let removedAttention = 0;
+        let remainingVisibleTotal = 0;
+        let remainingVisibleUnread = 0;
+        let remainingVisibleAttention = 0;
+        for (const [key, row] of Object.entries(state.rows)) {
+          if (row === undefined) continue;
+          const counted = notificationSummaryContribution(
+            row.entry,
+            EVERY_SEVERITY_COUNTED,
+          );
+          if (scope.coveredEntryIds.has(row.entryId)) {
+            removedTotal += 1;
+            removedUnread += counted.unread;
+            removedAttention += counted.attention;
+            continue;
+          }
+          rows[key] = row;
+          remainingVisibleTotal += 1;
+          remainingVisibleUnread += counted.unread;
+          remainingVisibleAttention += counted.attention;
+        }
+        let nextSummary = state.summary;
+        if (state.summary !== null) {
+          const totalCount = Math.max(
+            remainingVisibleTotal,
+            state.summary.totalCount -
+              removedTotal -
+              scope.coveredOffWindowTotal,
+          );
+          const unreadCount = Math.min(
+            totalCount,
+            Math.max(
+              remainingVisibleUnread,
+              state.summary.unreadCount -
+                removedUnread -
+                scope.coveredOffWindowUnread,
+            ),
+          );
+          const attentionCount = Math.min(
+            unreadCount,
+            Math.max(
+              remainingVisibleAttention,
+              state.summary.attentionCount -
+                removedAttention -
+                scope.coveredOffWindowAttention,
+            ),
+          );
+          nextSummary = { totalCount, unreadCount, attentionCount };
+        }
+        return {
+          rows,
+          summary: nextSummary,
+          mutationOverlay: nextOverlay,
         };
       }),
     recordEntityReadSuccess: (entryId) =>
@@ -665,7 +1373,9 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         hasSnapshot: false,
         paintedFrom: "none",
         sessionEpoch: state.sessionEpoch + 1,
+        overlayEpoch: state.overlayEpoch + 1,
         accountId: null,
+        mutationOverlay: emptyMutationOverlay(null),
         // View-consumption bookkeeping is relay-session scoped, like every
         // other field here: a new session rediscovers from its own snapshot.
         entityReadSucceeded: new Set<string>(),
@@ -774,7 +1484,12 @@ export function openCloudNotificationsStream(
               .getState()
               .setConnectionState("reconnecting");
           }
-          onSnapshot?.({ rows: keptCloudFeedRows(parsed.data.rows), arrivals });
+          const acceptedRows = Object.values(
+            useCloudNotificationsStore.getState().rows,
+          ).filter(
+            (row): row is HostNotificationsCloudFeedRowV18 => row !== undefined,
+          );
+          onSnapshot?.({ rows: acceptedRows, arrivals });
           reopenScheduler.resetBackoff();
           return;
         }

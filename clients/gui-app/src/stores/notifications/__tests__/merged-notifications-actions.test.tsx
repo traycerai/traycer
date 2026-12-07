@@ -1888,12 +1888,17 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     });
 
     await waitFor(() => {
-      expect(useCloudNotificationsStore.getState().connectionState).toBe(
-        "unavailable",
-      );
+      expect(
+        useCloudNotificationsStore.getState().mutationOverlay.entryReads[
+          "entry-a"
+        ],
+      ).toBeUndefined();
     });
-    // The row stays present and the set-once marker remains optimistic while
-    // unavailable; no rollback timer makes perceived state depend on a poll.
+    // A write refusal never degrades the read stream's connectionState, and
+    // the painted optimistic marker stays until a later snapshot reconciles.
+    expect(useCloudNotificationsStore.getState().connectionState).toBe(
+      "connected",
+    );
     expect(
       useCloudNotificationsStore.getState().rows[
         cloudNotificationFeedId("entry-a")
@@ -2491,6 +2496,141 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
       expect(useCloudNotificationsStore.getState().connectionState).toBe(
         "connected",
       );
+    });
+  });
+
+  it("hides a cleared cloud row on applied and keeps it hidden across pre-write snapshots", async () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    hostRequestMock.mockImplementation((method: string) => {
+      if (method === "host.notifications.cloudFeed.clear") {
+        return Promise.resolve({ status: "applied", version: 12 });
+      }
+      return defaultHostRequest(method);
+    });
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-a", 1, null), cloudDone("entry-b", 2, null)],
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 0 },
+      version: 10,
+    });
+    const { result } = renderHook(
+      () => ({
+        actions: useMergedNotificationsActions(),
+        rowA: useMergedNotificationRow(cloudNotificationFeedId("entry-a")),
+      }),
+      { wrapper: createWrapper() },
+    );
+    const captured = result.current.rowA;
+    if (captured === null) throw new Error("expected cloud row");
+
+    act(() => {
+      result.current.actions.clear(captured);
+    });
+
+    await waitFor(() => {
+      expect(
+        useCloudNotificationsStore.getState().rows[
+          cloudNotificationFeedId("entry-a")
+        ],
+      ).toBeUndefined();
+    });
+    expect(useCloudNotificationsStore.getState().summary).toEqual({
+      totalCount: 1,
+      unreadCount: 1,
+      attentionCount: 0,
+    });
+
+    // A pre-write snapshot at v11 still carrying entry-a must keep it hidden
+    // and must not report it as a fresh arrival.
+    let arrivals: ReadonlyArray<unknown> | null = null;
+    act(() => {
+      arrivals = useCloudNotificationsStore.getState().applySnapshot({
+        rows: [cloudDone("entry-a", 1, null), cloudDone("entry-b", 2, null)],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 0 },
+        version: 11,
+      });
+    });
+    expect(arrivals).toEqual([]);
+    expect(
+      useCloudNotificationsStore.getState().rows[
+        cloudNotificationFeedId("entry-a")
+      ],
+    ).toBeUndefined();
+    expect(
+      useCloudNotificationsStore.getState().mutationOverlay.entryClears[
+        "entry-a"
+      ]?.floor,
+    ).toBe(12);
+
+    // Once the stream reaches v12, the overlay prunes cleanly.
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [cloudDone("entry-b", 2, null)],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+        version: 12,
+      });
+    });
+    expect(
+      useCloudNotificationsStore.getState().mutationOverlay.entryClears[
+        "entry-a"
+      ],
+    ).toBeUndefined();
+  });
+
+  it("hides covered cloud rows on clearAll applied while preserving newer arrivals in pre-write snapshots", async () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    hostRequestMock.mockImplementation((method: string) => {
+      if (method === "host.notifications.cloudFeed.clearAll") {
+        return Promise.resolve({ status: "applied", version: 12 });
+      }
+      return defaultHostRequest(method);
+    });
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-a", 1, null)],
+      // Includes 1 off-window unread row in addition to entry-a.
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 0 },
+      version: 10,
+    });
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.clearAll();
+    });
+
+    await waitFor(() => {
+      expect(useCloudNotificationsStore.getState().rows).toEqual({});
+    });
+    expect(useCloudNotificationsStore.getState().summary).toEqual({
+      totalCount: 0,
+      unreadCount: 0,
+      attentionCount: 0,
+    });
+
+    // A pre-write snapshot at v11 includes a brand-new row entry-new alongside
+    // the pre-clear entry-a and off-window row. Only entry-new survives.
+    const arrivalIds: string[] = [];
+    act(() => {
+      const arrivals = useCloudNotificationsStore.getState().applySnapshot({
+        rows: [cloudDone("entry-a", 1, null), cloudDone("entry-new", 3, null)],
+        summary: { totalCount: 3, unreadCount: 3, attentionCount: 0 },
+        version: 11,
+      });
+      expect(arrivals).not.toBeNull();
+      if (arrivals !== null) {
+        arrivalIds.push(...arrivals.map((row) => row.entryId));
+      }
+    });
+    expect(arrivalIds).toEqual(["entry-new"]);
+    expect(Object.keys(useCloudNotificationsStore.getState().rows)).toEqual([
+      cloudNotificationFeedId("entry-new"),
+    ]);
+    expect(useCloudNotificationsStore.getState().summary).toEqual({
+      totalCount: 1,
+      unreadCount: 1,
+      attentionCount: 0,
     });
   });
 });

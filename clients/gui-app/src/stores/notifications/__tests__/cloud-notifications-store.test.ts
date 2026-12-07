@@ -27,6 +27,8 @@ import {
   HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS,
 } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import {
+  captureCloudBulkClearScope,
+  CLOUD_MUTATION_OVERLAY_TTL_MS,
   cloudNotificationFeedId,
   openCloudNotificationsStream,
   selectCloudEntityReadTargets,
@@ -1218,6 +1220,303 @@ describe("cloud notifications store", () => {
         epochBefore,
       );
       reopened();
+    });
+  });
+
+  describe("mutation overlay", () => {
+    it("holds an entry read across pre-write snapshots and prunes at or above its floor version", () => {
+      const store = useCloudNotificationsStore.getState();
+      const rowA = cloudFailureRow("entry-a", 10);
+      store.applySnapshot({
+        rows: [rowA],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 10,
+      });
+
+      store.markReadLocally("entry-a", 100);
+      // Pre-write snapshot while in flight must not revert the optimistic read.
+      store.applySnapshot({
+        rows: [rowA],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 10,
+      });
+      expect(
+        useCloudNotificationsStore.getState().rows[
+          cloudNotificationFeedId("entry-a")
+        ]?.entry.readAt,
+      ).toBe(100);
+      expect(useCloudNotificationsStore.getState().summary).toEqual({
+        totalCount: 1,
+        unreadCount: 0,
+        attentionCount: 0,
+      });
+
+      // Confirm with floor=12: v11 still projects read, v12 prunes the overlay.
+      store.confirmEntryReadOverlay({
+        entryId: "entry-a",
+        version: 12,
+        readAt: 100,
+        accountId: null,
+        overlayEpoch: useCloudNotificationsStore.getState().overlayEpoch,
+      });
+      store.applySnapshot({
+        rows: [rowA],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 11,
+      });
+      expect(
+        useCloudNotificationsStore.getState().rows[
+          cloudNotificationFeedId("entry-a")
+        ]?.entry.readAt,
+      ).toBe(100);
+      expect(
+        useCloudNotificationsStore.getState().mutationOverlay.entryReads[
+          "entry-a"
+        ]?.floor,
+      ).toBe(12);
+
+      const serverReadRow = {
+        ...rowA,
+        entry: { ...rowA.entry, readAt: 105 },
+      };
+      store.applySnapshot({
+        rows: [serverReadRow],
+        summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
+        version: 12,
+      });
+      expect(
+        useCloudNotificationsStore.getState().mutationOverlay.entryReads[
+          "entry-a"
+        ],
+      ).toBeUndefined();
+      expect(
+        useCloudNotificationsStore.getState().rows[
+          cloudNotificationFeedId("entry-a")
+        ]?.entry.readAt,
+      ).toBe(105);
+    });
+
+    it("drops an in-flight read overlay on failure without touching a confirmed floor", () => {
+      const store = useCloudNotificationsStore.getState();
+      const rowA = cloudFailureRow("entry-a", 10);
+      store.applySnapshot({
+        rows: [rowA],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 10,
+      });
+
+      store.markReadLocally("entry-a", 100);
+      const overlayEpoch = useCloudNotificationsStore.getState().overlayEpoch;
+      store.dropEntryReadOverlay({
+        entryId: "entry-a",
+        accountId: null,
+        overlayEpoch,
+      });
+      expect(
+        useCloudNotificationsStore.getState().mutationOverlay.entryReads[
+          "entry-a"
+        ],
+      ).toBeUndefined();
+      // Next snapshot reconciles honestly.
+      store.applySnapshot({
+        rows: [rowA],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 11,
+      });
+      expect(
+        useCloudNotificationsStore.getState().rows[
+          cloudNotificationFeedId("entry-a")
+        ]?.entry.readAt,
+      ).toBeNull();
+
+      // A confirmed floor is never dropped by a stale dropEntryReadOverlay.
+      store.confirmEntryReadOverlay({
+        entryId: "entry-a",
+        version: 15,
+        readAt: 200,
+        accountId: null,
+        overlayEpoch,
+      });
+      store.dropEntryReadOverlay({
+        entryId: "entry-a",
+        accountId: null,
+        overlayEpoch,
+      });
+      expect(
+        useCloudNotificationsStore.getState().mutationOverlay.entryReads[
+          "entry-a"
+        ]?.floor,
+      ).toBe(15);
+    });
+
+    it("keeps a confirmed bulk mark-all-read overlay across pre-write snapshots including off-window rows without hiding new arrivals", () => {
+      const store = useCloudNotificationsStore.getState();
+      const rowA = cloudFailureRow("entry-a", 10);
+      store.applySnapshot({
+        rows: [rowA],
+        // 1 visible failure + 1 off-window unread attention row.
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+        version: 10,
+      });
+
+      store.markAllReadLocally(300);
+      store.confirmBulkReadOverlay({
+        version: 12,
+        readAt: 300,
+        accountId: null,
+        overlayEpoch: useCloudNotificationsStore.getState().overlayEpoch,
+      });
+
+      // Pre-write snapshot v11 adds a brand-new unread failure rowB while
+      // entry-a and the off-window row are still unread on the stream.
+      const rowB = cloudFailureRow("entry-b", 20);
+      const arrivals = store.applySnapshot({
+        rows: [rowA, rowB],
+        summary: { totalCount: 3, unreadCount: 3, attentionCount: 3 },
+        version: 11,
+      });
+
+      expect(arrivals?.map((row) => row.entryId)).toEqual(["entry-b"]);
+      const state = useCloudNotificationsStore.getState();
+      expect(state.rows[cloudNotificationFeedId("entry-a")]?.entry.readAt).toBe(
+        300,
+      );
+      expect(
+        state.rows[cloudNotificationFeedId("entry-b")]?.entry.readAt,
+      ).toBeNull();
+      expect(state.summary).toEqual({
+        totalCount: 3,
+        unreadCount: 1,
+        attentionCount: 1,
+      });
+
+      // Reaches floor v12 -> bulk overlay prunes.
+      store.applySnapshot({
+        rows: [{ ...rowA, entry: { ...rowA.entry, readAt: 300 } }, rowB],
+        summary: { totalCount: 3, unreadCount: 1, attentionCount: 1 },
+        version: 12,
+      });
+      expect(
+        useCloudNotificationsStore.getState().mutationOverlay.bulkReads,
+      ).toEqual([]);
+    });
+
+    it("preserves overlays across same-account peer switches and clears them on account switch or reset", () => {
+      const clientA = new ControlledWsStreamClient();
+      const onSnapshot = vi.fn();
+      const closeA = openCloudNotificationsStream(
+        reconnectEngine,
+        clientA,
+        "user-a",
+        null,
+        onSnapshot,
+      );
+      const rowA = cloudFailureRow("entry-a", 10);
+      clientA.sessions[0].emitServerFrame({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        connectionState: "connected",
+        version: 10,
+        rows: [rowA],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+      });
+
+      const epochA = useCloudNotificationsStore.getState().overlayEpoch;
+      useCloudNotificationsStore.getState().confirmEntryClearOverlay({
+        entryId: "entry-a",
+        version: 12,
+        accountId: "user-a",
+        overlayEpoch: epochA,
+      });
+      // Same-account peer switch retains rows and overlay.
+      useCloudNotificationsStore.getState().retainRowsForNewSession();
+      onSnapshot.mockClear();
+
+      const clientA2 = new ControlledWsStreamClient();
+      const closeA2 = openCloudNotificationsStream(
+        reconnectEngine,
+        clientA2,
+        "user-a",
+        null,
+        onSnapshot,
+      );
+      // Lagging peer emits v11 still containing entry-a -> stays hidden and
+      // onSnapshot receives overlaid rows.
+      clientA2.sessions[0].emitServerFrame({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        connectionState: "connected",
+        version: 11,
+        rows: [rowA],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+      });
+      expect(useCloudNotificationsStore.getState().rows).toEqual({});
+      expect(onSnapshot).toHaveBeenCalledWith({ rows: [], arrivals: [] });
+
+      // Switching to user-b resets the overlay cleanly.
+      const clientB = new ControlledWsStreamClient();
+      const closeB = openCloudNotificationsStream(
+        reconnectEngine,
+        clientB,
+        "user-b",
+        null,
+        null,
+      );
+      expect(
+        useCloudNotificationsStore.getState().mutationOverlay.entryClears,
+      ).toEqual({});
+      // Late cross-account confirmation for user-a is ignored on user-b.
+      useCloudNotificationsStore.getState().confirmEntryClearOverlay({
+        entryId: "entry-a",
+        version: 20,
+        accountId: "user-a",
+        overlayEpoch: useCloudNotificationsStore.getState().overlayEpoch,
+      });
+      expect(
+        useCloudNotificationsStore.getState().mutationOverlay.entryClears,
+      ).toEqual({});
+
+      closeA();
+      closeA2();
+      closeB();
+    });
+
+    it("expires overlays after CLOUD_MUTATION_OVERLAY_TTL_MS so a stalled feed never masks server truth forever", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000_000);
+      const store = useCloudNotificationsStore.getState();
+      const rowA = cloudFailureRow("entry-a", 10);
+      store.applySnapshot({
+        rows: [rowA],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 10,
+      });
+
+      const scope = captureCloudBulkClearScope(
+        useCloudNotificationsStore.getState(),
+      );
+      store.confirmBulkClearOverlay({
+        scope,
+        version: 15,
+        accountId: null,
+        overlayEpoch: useCloudNotificationsStore.getState().overlayEpoch,
+      });
+      expect(useCloudNotificationsStore.getState().rows).toEqual({});
+
+      vi.advanceTimersByTime(CLOUD_MUTATION_OVERLAY_TTL_MS);
+      store.applySnapshot({
+        rows: [rowA],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 11,
+      });
+      expect(
+        useCloudNotificationsStore.getState().rows[
+          cloudNotificationFeedId("entry-a")
+        ]?.entryId,
+      ).toBe("entry-a");
+      expect(
+        useCloudNotificationsStore.getState().mutationOverlay.bulkClears,
+      ).toEqual([]);
     });
   });
 });
