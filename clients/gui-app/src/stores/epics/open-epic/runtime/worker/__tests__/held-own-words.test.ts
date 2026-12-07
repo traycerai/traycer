@@ -129,6 +129,25 @@ function appendAt(doc: Y.Doc, path: readonly number[], text: string): void {
   });
 }
 
+/** A theirs-side change: someone else ended a paragraph with a hard break. */
+function hardBreakAt(doc: Y.Doc, path: readonly number[]): void {
+  withParagraph(doc, path, (paragraph) =>
+    paragraph.insert(paragraph.length, [new Y.XmlElement("hardBreak")]),
+  );
+}
+
+/** A theirs-side change: someone else moved the first paragraph below the second. */
+function swapFirstTwo(doc: Y.Doc): void {
+  const body = doc.getXmlFragment(bodyName);
+  const first = body.get(0);
+  if (!(first instanceof Y.XmlElement)) throw new Error("expected element");
+  const moved = first.clone();
+  doc.transact(() => {
+    body.delete(0, 1);
+    body.insert(1, [moved]);
+  });
+}
+
 interface Held {
   readonly sequence: number;
   readonly raw: Uint8Array;
@@ -344,6 +363,57 @@ describe.each(paths)("held own words on the %s path", (path) => {
       html(P(base + typed)),
     ]);
   });
+
+  /** Keys alternate paragraphs; every key landed before the server change. */
+  function alternating(): { writer: Writer; head: Y.Doc } {
+    const writer = writerOf([P("alpha"), P("beta")]);
+    writer.type([0], " one");
+    writer.type([1], " two");
+    writer.type([0], "!");
+    return { writer, head: replica(201, [P("alpha one!"), P("beta two")]) };
+  }
+
+  it("completes paragraphs typed in alternately when the head holds every key in place", () => {
+    const { writer, head } = alternating();
+    const { after, update } = stage(
+      path,
+      head,
+      writer.held,
+      new OwedBodyWork(),
+    );
+    expect(shape(after)).toEqual([html(P("alpha one!")), html(P("beta two"))]);
+    expect(update).toBeNull();
+  });
+
+  it.each([
+    {
+      change: "ended the writer's landed paragraph with a hard break",
+      theirs: (head: Y.Doc) => hardBreakAt(head, [0]),
+      expected: [
+        "<paragraph>alpha one!<hardbreak></hardbreak></paragraph>",
+        html(P("alpha one!")),
+        html(P("beta two")),
+      ],
+    },
+    {
+      change: "swapped the writer's two landed paragraphs",
+      theirs: swapFirstTwo,
+      expected: [
+        html(P("beta two")),
+        html(P("alpha one!")),
+        html(P("alpha one!")),
+        html(P("beta two")),
+      ],
+    },
+  ])(
+    "keeps their paragraphs and then the writer's when they $change",
+    ({ theirs, expected }) => {
+      const { writer, head } = alternating();
+      theirs(head);
+      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      expect(shape(after)).toEqual(expected);
+    },
+  );
 
   it.each([0, 3])(
     "completes a new paragraph in place when the head holds %i of its keys",
