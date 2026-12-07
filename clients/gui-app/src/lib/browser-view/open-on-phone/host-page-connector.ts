@@ -54,14 +54,16 @@ export class HostPageConnection {
 
   constructor(private readonly deps: HostPageConnectorDeps) {}
 
-  readonly connect: HostPageConnector = async (target, handlers, view) => {
-    const address = loopbackAddressOf(target.host);
-    if (address === null) {
-      throw new Error("Only a loopback address can be reached");
-    }
-    if (this.released) throw new Error("The page has closed");
-    return this.openTunnel({ target, address, handlers, view });
-  };
+  /** A refusal is a rejection, never a throw, as the shell expects. */
+  readonly connect: HostPageConnector = (target, handlers, view) =>
+    Promise.resolve().then(() => {
+      const address = loopbackAddressOf(target.host);
+      if (address === null) {
+        throw new Error("Only a loopback address can be reached");
+      }
+      if (this.released) throw new Error("The page has closed");
+      return this.openTunnel({ target, address, handlers, view });
+    });
 
   /**
    * Ends the closed view's host side: its remaining tunnels, the orderly
