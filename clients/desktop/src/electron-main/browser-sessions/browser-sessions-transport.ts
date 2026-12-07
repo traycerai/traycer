@@ -2,7 +2,13 @@ import { randomUUID } from "node:crypto";
 import {
   CURRENT_CLIENT_COMPATIBILITY_EPOCH,
   type FirstPartyClientIdentity,
+  type SchemaVersion,
 } from "@traycer/protocol/framework/index";
+import type {
+  BrowserSessionsClientFrame,
+  BrowserSessionsServerFrame,
+} from "@traycer/protocol/host/browser/contracts";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
@@ -25,6 +31,7 @@ import type {
   HostDirectoryEntry,
   LocalHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
+import { isTeamComputer } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
@@ -38,10 +45,21 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import type { StreamParamsProvider } from "@traycer-clients/shared/host-transport/i-stream-client";
+import type {
+  IStreamSession,
+  ServerFrameHandler,
+  StreamCloseReason,
+  StreamFrameEnvelope,
+} from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
   createRemoteHostTransport,
   type RemoteHostTransport,
 } from "@traycer-clients/shared/host-transport/remote/index";
+import type {
+  ParamsOf,
+  StreamMethodSupport,
+} from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { isPersonalRemoteHost } from "@traycer-clients/shared/host-client/personal-remote-host";
 import {
   opensReleasedWay,
@@ -120,6 +138,17 @@ export interface BrowserSessionsHostDirectory {
     ended: Promise<void>,
   ): Promise<boolean>;
   /**
+   * Host ids in the most recent adopted registry read for the active account,
+   * or `null` before the first registry read has been adopted (or after `reset`).
+   * Used to clean up persisted partitions whose home has left the account.
+   */
+  listedHostIds?: () => ReadonlySet<string> | null;
+  /**
+   * Adopts a registry host list already fetched and key-pinned by main for the
+   * active account, without triggering a duplicate `GET /api/v3/hosts`.
+   */
+  adoptRegisteredHosts?: (hosts: readonly HostListItem[]) => void;
+  /**
    * Drops the whole cached registry, and the cooldown that guards refetching
    * it, because the identity it was read for has changed.
    *
@@ -181,12 +210,28 @@ export function createBrowserSessionsHostDirectory(
   let forced = false;
   /** Registry reads that completed and were adopted. */
   let readsAdopted = 0;
+  /** Whether the current `generation` has adopted an authoritative registry list. */
+  let hasAdoptedCurrentRead = false;
   /**
    * Bumped by `reset`. A read started under an earlier identity answers for
    * that identity: it is not adopted, joined or counted against the floor.
    */
   let generation = 0;
   const listeners = new Set<() => void>();
+
+  const adoptHosts = (hosts: readonly HostListItem[]): void => {
+    const next = new Map<string, HostDirectoryEntry>();
+    for (const item of hosts) {
+      next.set(
+        item.hostId,
+        hostListItemToDirectoryEntry(item, deps.relayBaseUrl),
+      );
+    }
+    cachedRemote = next;
+    hasAdoptedCurrentRead = true;
+    readsAdopted += 1;
+    for (const listener of Array.from(listeners)) listener();
+  };
 
   const refresh = async (): Promise<void> => {
     const startedIn = generation;
@@ -197,16 +242,7 @@ export function createBrowserSessionsHostDirectory(
       bearerToken,
     );
     if (startedIn !== generation || result.kind !== "ok") return;
-    const next = new Map<string, HostDirectoryEntry>();
-    for (const item of result.response.hosts) {
-      next.set(
-        item.hostId,
-        hostListItemToDirectoryEntry(item, deps.relayBaseUrl),
-      );
-    }
-    cachedRemote = next;
-    readsAdopted += 1;
-    for (const listener of Array.from(listeners)) listener();
+    adoptHosts(result.response.hosts);
   };
 
   const refreshOnce = (): Promise<void> => {
@@ -297,10 +333,16 @@ export function createBrowserSessionsHostDirectory(
         if (generation === startedIn) return readsAdopted > before;
       }
     },
+    listedHostIds: () =>
+      hasAdoptedCurrentRead ? new Set(cachedRemote.keys()) : null,
+    adoptRegisteredHosts: (hosts) => {
+      adoptHosts(hosts);
+    },
     reset: () => {
       generation += 1;
       inFlight = null;
       cachedRemote = new Map();
+      hasAdoptedCurrentRead = false;
       lastRefreshAt = null;
       forced = true;
     },
@@ -543,11 +585,673 @@ function acquirePersonalRemoteTransport(
   });
 }
 
+/** Kind of remote home served over a jar-free desktop connection. */
+export type JarFreeRemoteHomeKind = "personal-sandbox" | "team";
+
+export const JAR_FREE_SERVER_FRAME_KINDS = [
+  "snapshot",
+  "sessionCreated",
+  "sessionUpdated",
+  "sessionClosed",
+  "tabOpened",
+  "actionAck",
+  "openTabResult",
+  "openTabOnWindowResult",
+  "tabPreviewResult",
+  "burstStarted",
+  "burstEnded",
+  "caption",
+  "viewportState",
+  "remoteDesktopLifecycleAcceptance",
+  "createElectronTab",
+  "electronTabAccepted",
+  "releaseElectronTab",
+  "releaseStaleElectronGuest",
+  "electronViewportRequest",
+] as const satisfies readonly BrowserSessionsServerFrame["kind"][];
+
+const JAR_FREE_SERVER_FRAME_KIND_SET: ReadonlySet<string> = new Set(
+  JAR_FREE_SERVER_FRAME_KINDS,
+);
+
+type RawCreateElectronTabFrame = Extract<
+  BrowserSessionsServerFrame,
+  { readonly kind: "createElectronTab" }
+>;
+
+export type JarFreeCreateElectronTabFrame = Omit<
+  RawCreateElectronTabFrame,
+  "seedStorageState"
+> & {
+  readonly seedStorageState: null;
+};
+
+/**
+ * Every `browser.sessions` server frame permitted on a jar-free connection:
+ * closed to UX/window frames, readiness acceptance, native demand ack, and
+ * tab lifecycle/viewport (with `createElectronTab.seedStorageState` narrowed to
+ * `null`). Every cookie-jar, identity, capture, dialog, and CDP command frame
+ * is impossible at both type and runtime levels.
+ */
+export type JarFreeBrowserSessionsServerFrame =
+  | Exclude<
+      Extract<
+        BrowserSessionsServerFrame,
+        { readonly kind: (typeof JAR_FREE_SERVER_FRAME_KINDS)[number] }
+      >,
+      { readonly kind: "createElectronTab" }
+    >
+  | JarFreeCreateElectronTabFrame;
+
+export const JAR_FREE_CLIENT_FRAME_KINDS = [
+  "requestSnapshot",
+  "openTab",
+  "openTabOnWindow",
+  "closeTab",
+  "attachTab",
+  "moveTab",
+  "captureTabPreview",
+  "setViewport",
+  "reportViewport",
+  "remoteDesktopLifecycleReady",
+  "nativeGuestReleaseRouteCapability",
+  "electronTabProvisioned",
+  "electronTabCreateFailed",
+  "electronTabState",
+  "electronViewportResult",
+] as const satisfies readonly BrowserSessionsClientFrame["kind"][];
+
+const JAR_FREE_CLIENT_FRAME_KIND_SET: ReadonlySet<string> = new Set(
+  JAR_FREE_CLIENT_FRAME_KINDS,
+);
+
+/**
+ * Every `browser.sessions` client frame permitted on a jar-free connection:
+ * closed to UX/window frames, native demand, Mode B readiness declaration,
+ * route guest release capability, and tab lifecycle/viewport responses.
+ */
+export type JarFreeBrowserSessionsClientFrame = Extract<
+  BrowserSessionsClientFrame,
+  { readonly kind: (typeof JAR_FREE_CLIENT_FRAME_KINDS)[number] }
+>;
+
+/** Stream methods permitted on a jar-free connection (zero grant/capture verbs). */
+export type JarFreeHostStreamMethod =
+  | "browser.sessions.subscribe"
+  | typeof LOOPBACK_SESSION_TUNNEL_OPEN_METHOD
+  | typeof EGRESS_TUNNEL_OPEN_METHOD;
+
+const JAR_FREE_ALLOWED_STREAM_METHODS: ReadonlySet<string> = new Set<string>([
+  "browser.sessions.subscribe",
+  LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+  EGRESS_TUNNEL_OPEN_METHOD,
+]);
+
+const JAR_FREE_ALLOWED_TUNNEL_METHODS: ReadonlySet<string> = new Set<string>([
+  LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+  EGRESS_TUNNEL_OPEN_METHOD,
+]);
+
+// Compile-time guarantees: no jar frame, primaryProfileDelta, command frame,
+// capture/dialog frame, seed payload, or disallowed tunnel grant can type into
+// the jar-free contract.
+type DisallowedJarFreeServerMaterial = Extract<
+  JarFreeBrowserSessionsServerFrame,
+  | { readonly kind: "capturePrimaryProfile" }
+  | { readonly kind: "primaryProfileObserved" }
+  | { readonly kind: "storeKeyWrapRequest" }
+  | { readonly kind: "storeKeyUnwrapRequest" }
+  | { readonly kind: "desktopIdentityChallenge" }
+  | { readonly kind: "primaryProfileCaptureAck" }
+  | { readonly kind: "primaryProfileForgetLedgerAck" }
+  | { readonly kind: "cdpRequest" }
+  | { readonly kind: "startNativeCapture" }
+  | { readonly kind: "stopNativeCapture" }
+  | { readonly kind: "resetNativeInput" }
+  | { readonly kind: "electronDialogOwner" }
+  | { readonly kind: "answerElectronDialog" }
+  | { readonly cookies: unknown }
+  | { readonly storageState: unknown }
+  | { readonly rawKey: unknown }
+  | { readonly wrappedKey: unknown }
+  | { readonly nonce: unknown }
+  | { readonly signature: unknown }
+>;
+const assertNoDisallowedJarFreeServerFrame: DisallowedJarFreeServerMaterial extends never
+  ? true
+  : never = true;
+const assertJarFreeSeedIsAlwaysNull: JarFreeCreateElectronTabFrame["seedStorageState"] extends null
+  ? true
+  : never = true;
+type DisallowedJarFreeClientMaterial = Extract<
+  JarFreeBrowserSessionsClientFrame,
+  | { readonly kind: "primaryProfileCaptured" }
+  | { readonly kind: "primaryProfileDelta" }
+  | { readonly kind: "desktopIdentityAttest" }
+  | { readonly kind: "storeKeyWrapped" }
+  | { readonly kind: "storeKeyUnwrapped" }
+  | { readonly kind: "clearSite" }
+  | { readonly kind: "forgetLogins" }
+  | { readonly kind: "primaryProfileForgetLedger" }
+  | { readonly kind: "electronTabLifecycleReady" }
+  | { readonly kind: "electronTabLifecycleReadyOnDemand" }
+  | { readonly kind: "desktopDevToolsPort" }
+  | { readonly kind: "nativeCaptureRouteCapability" }
+  | { readonly kind: "nativeCaptureBindingCapability" }
+  | { readonly kind: "nativeCaptureStopped" }
+  | { readonly kind: "electronTabTakeover" }
+  | { readonly kind: "electronDialogOpened" }
+  | { readonly kind: "electronDialogClosed" }
+  | { readonly kind: "cdpResult" }
+  | { readonly cookies: unknown }
+  | { readonly storageState: unknown }
+  | { readonly rawKey: unknown }
+  | { readonly wrappedKey: unknown }
+  | { readonly signature: unknown }
+>;
+const assertNoDisallowedJarFreeClientFrame: DisallowedJarFreeClientMaterial extends never
+  ? true
+  : never = true;
+type DisallowedJarFreeMethod = Extract<
+  JarFreeHostStreamMethod,
+  "host.tunnel.open" | "loopbackTunnel.open" | "nativeCapture.open"
+>;
+const assertNoDisallowedJarFreeMethod: DisallowedJarFreeMethod extends never
+  ? true
+  : never = true;
+void assertNoDisallowedJarFreeServerFrame;
+void assertJarFreeSeedIsAlwaysNull;
+void assertNoDisallowedJarFreeClientFrame;
+void assertNoDisallowedJarFreeMethod;
+
+export function sanitizeJarFreeServerFrame(
+  frame: BrowserSessionsServerFrame,
+): JarFreeBrowserSessionsServerFrame | null {
+  switch (frame.kind) {
+    case "snapshot":
+    case "sessionCreated":
+    case "sessionUpdated":
+    case "sessionClosed":
+    case "tabOpened":
+    case "actionAck":
+    case "openTabResult":
+    case "openTabOnWindowResult":
+    case "tabPreviewResult":
+    case "burstStarted":
+    case "burstEnded":
+    case "caption":
+    case "viewportState":
+    case "remoteDesktopLifecycleAcceptance":
+    case "electronTabAccepted":
+    case "releaseElectronTab":
+    case "releaseStaleElectronGuest":
+    case "electronViewportRequest":
+      return frame;
+    case "createElectronTab":
+      return {
+        ...frame,
+        seedStorageState: null,
+      };
+    case "capturePrimaryProfile":
+    case "primaryProfileObserved":
+    case "storeKeyWrapRequest":
+    case "storeKeyUnwrapRequest":
+    case "desktopIdentityChallenge":
+    case "primaryProfileCaptureAck":
+    case "primaryProfileForgetLedgerAck":
+    case "cdpRequest":
+    case "startNativeCapture":
+    case "stopNativeCapture":
+    case "resetNativeInput":
+    case "electronDialogOwner":
+    case "answerElectronDialog":
+      return null;
+    default:
+      frame satisfies never;
+      return null;
+  }
+}
+
+export function sanitizeJarFreeClientFrame(
+  frame: BrowserSessionsClientFrame,
+): JarFreeBrowserSessionsClientFrame | null {
+  switch (frame.kind) {
+    case "requestSnapshot":
+    case "openTab":
+    case "openTabOnWindow":
+    case "closeTab":
+    case "attachTab":
+    case "moveTab":
+    case "captureTabPreview":
+    case "setViewport":
+    case "reportViewport":
+    case "nativeGuestReleaseRouteCapability":
+    case "electronTabProvisioned":
+    case "electronTabCreateFailed":
+    case "electronTabState":
+    case "electronViewportResult":
+      return frame;
+    case "remoteDesktopLifecycleReady":
+      return frame.egressContained ? frame : null;
+    case "primaryProfileCaptured":
+    case "primaryProfileDelta":
+    case "desktopIdentityAttest":
+    case "storeKeyWrapped":
+    case "storeKeyUnwrapped":
+    case "clearSite":
+    case "forgetLogins":
+    case "primaryProfileForgetLedger":
+    case "electronTabLifecycleReady":
+    case "electronTabLifecycleReadyOnDemand":
+    case "desktopDevToolsPort":
+    case "nativeCaptureRouteCapability":
+    case "nativeCaptureBindingCapability":
+    case "nativeCaptureStopped":
+    case "electronTabTakeover":
+    case "electronDialogOpened":
+    case "electronDialogClosed":
+    case "cdpResult":
+      return null;
+    default:
+      frame satisfies never;
+      return null;
+  }
+}
+
+function createClosedJarFreeSession(method: string): IStreamSession {
+  const unsupportedReason: StreamCloseReason = {
+    kind: "fatalError",
+    details: {
+      code: "INCOMPATIBLE",
+      reason: `Stream method "${method}" is not allowed on a jar-free connection.`,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    },
+    signInVerdict: null,
+  };
+  return {
+    sendClientFrame: () => undefined,
+    onServerFrame: () => undefined,
+    onStatusChange: (handler) => {
+      queueMicrotask(() => {
+        handler("closed", unsupportedReason, null, null);
+      });
+    },
+    requestReconnect: () => undefined,
+    hasSentOpenRequest: () => false,
+    getNegotiatedSchemaVersion: () => null,
+    close: () => undefined,
+  };
+}
+
+function createJarFreeSessionsBridgeSession(
+  inner: IStreamSession,
+  hostId: string,
+  logOnce: (
+    key: string,
+    message: string,
+    fields: Record<string, unknown>,
+  ) => void,
+): IStreamSession {
+  return {
+    ...(inner.getPoolStreamHandshake === undefined
+      ? {}
+      : {
+          getPoolStreamHandshake: () =>
+            inner.getPoolStreamHandshake?.() ?? null,
+        }),
+    sendClientFrame: (envelope, binaryPayload) => {
+      if (
+        binaryPayload !== null ||
+        !JAR_FREE_CLIENT_FRAME_KIND_SET.has(envelope.kind)
+      ) {
+        logOnce(
+          `outbound:${envelope.kind}`,
+          "[browser-sessions] refused disallowed outbound frame on jar-free connection",
+          { hostId, kind: envelope.kind },
+        );
+        return;
+      }
+      if (
+        envelope.kind === "remoteDesktopLifecycleReady" &&
+        (!("egressContained" in envelope) || envelope.egressContained !== true)
+      ) {
+        logOnce(
+          "outbound:remoteDesktopLifecycleReady-uncontained",
+          "[browser-sessions] refused uncontained remoteDesktopLifecycleReady on jar-free connection",
+          { hostId },
+        );
+        return;
+      }
+      inner.sendClientFrame(envelope, null);
+    },
+    onServerFrame: (handler) => {
+      const filtered: ServerFrameHandler = (envelope, binaryPayload) => {
+        if (
+          binaryPayload !== null ||
+          !JAR_FREE_SERVER_FRAME_KIND_SET.has(envelope.kind)
+        ) {
+          logOnce(
+            `inbound:${envelope.kind}`,
+            "[browser-sessions] refused disallowed inbound frame on jar-free connection",
+            { hostId, kind: envelope.kind },
+          );
+          return;
+        }
+        if (envelope.kind === "createElectronTab") {
+          const stripped: StreamFrameEnvelope & {
+            readonly seedStorageState: null;
+          } = {
+            ...envelope,
+            seedStorageState: null,
+          };
+          handler(stripped, null);
+          return;
+        }
+        handler(envelope, null);
+      };
+      inner.onServerFrame(filtered);
+    },
+    onStatusChange: (handler) => {
+      inner.onStatusChange(handler);
+    },
+    requestReconnect: () => {
+      inner.requestReconnect();
+    },
+    hasSentOpenRequest: () => inner.hasSentOpenRequest(),
+    getNegotiatedSchemaVersion: () => inner.getNegotiatedSchemaVersion(),
+    close: () => {
+      inner.close();
+    },
+  };
+}
+
+function createJarFreeStreamClient(
+  inner: IHostStreamClient<HostStreamRpcRegistry>,
+  hostId: string,
+): IHostStreamClient<HostStreamRpcRegistry> {
+  const loggedKeys = new Set<string>();
+  const logOnce = (
+    key: string,
+    message: string,
+    fields: Record<string, unknown>,
+  ): void => {
+    if (loggedKeys.has(key)) return;
+    loggedKeys.add(key);
+    log.warn(message, fields);
+  };
+
+  const wrapSubscribedSession = (
+    method: string,
+    session: IStreamSession,
+  ): IStreamSession =>
+    method === "browser.sessions.subscribe"
+      ? createJarFreeSessionsBridgeSession(session, hostId, logOnce)
+      : session;
+
+  const refuseMethod = (method: string): IStreamSession => {
+    logOnce(
+      `method:${method}`,
+      "[browser-sessions] refused disallowed stream method on jar-free connection",
+      { hostId, method },
+    );
+    return createClosedJarFreeSession(method);
+  };
+
+  const client: IHostStreamClient<HostStreamRpcRegistry> = {
+    instanceId: inner.instanceId,
+    subscribe: <Method extends keyof HostStreamRpcRegistry & string>(
+      method: Method,
+      params: ParamsOf<HostStreamRpcRegistry, Method>,
+    ): IStreamSession => {
+      if (!JAR_FREE_ALLOWED_STREAM_METHODS.has(method)) {
+        return refuseMethod(method);
+      }
+      return wrapSubscribedSession(method, inner.subscribe(method, params));
+    },
+    ...(inner.subscribeAtVersion === undefined
+      ? {}
+      : {
+          subscribeAtVersion: <
+            Method extends keyof HostStreamRpcRegistry & string,
+          >(
+            method: Method,
+            schemaVersion: SchemaVersion,
+            params: ParamsOf<HostStreamRpcRegistry, Method>,
+          ): IStreamSession => {
+            if (!JAR_FREE_ALLOWED_STREAM_METHODS.has(method)) {
+              return refuseMethod(method);
+            }
+            const raw = inner.subscribeAtVersion?.(
+              method,
+              schemaVersion,
+              params,
+            );
+            return raw === undefined
+              ? refuseMethod(method)
+              : wrapSubscribedSession(method, raw);
+          },
+        }),
+    subscribeWithParamsProvider: <
+      Method extends keyof HostStreamRpcRegistry & string,
+    >(
+      method: Method,
+      paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
+    ): IStreamSession => {
+      if (!JAR_FREE_ALLOWED_STREAM_METHODS.has(method)) {
+        return refuseMethod(method);
+      }
+      return wrapSubscribedSession(
+        method,
+        inner.subscribeWithParamsProvider(method, paramsProvider),
+      );
+    },
+    ...(inner.subscribeWithParamsProviderAtVersion === undefined
+      ? {}
+      : {
+          subscribeWithParamsProviderAtVersion: <
+            Method extends keyof HostStreamRpcRegistry & string,
+          >(
+            method: Method,
+            schemaVersion: SchemaVersion,
+            paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
+          ): IStreamSession => {
+            if (!JAR_FREE_ALLOWED_STREAM_METHODS.has(method)) {
+              return refuseMethod(method);
+            }
+            const raw = inner.subscribeWithParamsProviderAtVersion?.(
+              method,
+              schemaVersion,
+              paramsProvider,
+            );
+            return raw === undefined
+              ? refuseMethod(method)
+              : wrapSubscribedSession(method, raw);
+          },
+        }),
+    getMethodSchemaVersion: <
+      Method extends keyof HostStreamRpcRegistry & string,
+    >(
+      method: Method,
+    ): SchemaVersion | null =>
+      JAR_FREE_ALLOWED_STREAM_METHODS.has(method)
+        ? inner.getMethodSchemaVersion(method)
+        : null,
+    getMethodSupport: <Method extends keyof HostStreamRpcRegistry & string>(
+      method: Method,
+    ): StreamMethodSupport =>
+      JAR_FREE_ALLOWED_STREAM_METHODS.has(method)
+        ? inner.getMethodSupport(method)
+        : "unsupported",
+    subscribeMethodSupport: (listener) =>
+      inner.subscribeMethodSupport(listener),
+    subscribeAvailabilityRecovered: (listener) =>
+      inner.subscribeAvailabilityRecovered(listener),
+    close: (reason) => {
+      inner.close(reason);
+    },
+    isClosed: () => inner.isClosed(),
+    getClosedReason: () => inner.getClosedReason(),
+    onClosed: (listener) => inner.onClosed(listener),
+    notifyBearerRotated: () => {
+      inner.notifyBearerRotated();
+    },
+    notifyCloudVerdictChanged: () => {
+      inner.notifyCloudVerdictChanged();
+    },
+    reconnectAll: (reason, options) => {
+      inner.reconnectAll(reason, options);
+    },
+    isReady: () => inner.isReady(),
+    ...(inner.noteHostMayHaveRestarted === undefined
+      ? {}
+      : {
+          noteHostMayHaveRestarted: (reason: string) => {
+            inner.noteHostMayHaveRestarted?.(reason);
+          },
+        }),
+    ...(inner.isSilentFor === undefined
+      ? {}
+      : {
+          isSilentFor: (ms: number) => inner.isSilentFor?.(ms) ?? false,
+        }),
+    ...(inner.getReadyPoolStreamHandshake === undefined
+      ? {}
+      : {
+          getReadyPoolStreamHandshake: () =>
+            inner.getReadyPoolStreamHandshake?.() ?? null,
+        }),
+  };
+  return client;
+}
+
+const jarFreeKindByTransport = new WeakMap<
+  BrowserSessionsHostTransport,
+  JarFreeRemoteHomeKind
+>();
+
+/**
+ * Reports whether `transport` was opened as a jar-free sandbox or team
+ * connection, or `null` for an ordinary jar-capable connection.
+ */
+export function jarFreeTransportKindOf(
+  transport: BrowserSessionsHostTransport,
+): JarFreeRemoteHomeKind | null {
+  return jarFreeKindByTransport.get(transport) ?? null;
+}
+
+/**
+ * Classifies a remote sandbox or team home for the jar-free transport lane, or
+ * `null` for local, mock, pool, and personal remote targets.
+ */
+export function jarFreeTransportLane(target: HostDirectoryEntry): {
+  readonly kind: JarFreeRemoteHomeKind;
+  readonly entry: RemoteHostDirectoryEntry;
+} | null {
+  if (target.kind !== "remote" || !isRemoteHostDirectoryEntry(target)) {
+    return null;
+  }
+  if (isPersonalRemoteHost(target)) return null;
+  return {
+    kind: isTeamComputer(target) ? "team" : "personal-sandbox",
+    entry: target,
+  };
+}
+
+function acquireJarFreeRemoteTransport(
+  target: RemoteHostDirectoryEntry,
+  userId: string,
+  deps: BrowserSessionsTransportDeps,
+  clientIdentity: FirstPartyClientIdentity,
+): RemoteHostTransport<HostRpcRegistry, HostStreamRpcRegistry> | null {
+  if (target.websocketUrl === null) return null;
+  return createRemoteHostTransport<HostRpcRegistry, HostStreamRpcRegistry>({
+    hostId: target.hostId,
+    userId,
+    relayAttachUrl: target.websocketUrl,
+    authnBaseUrl: deps.authnBaseUrl(),
+    hostPublicKey: target.publicKey,
+    bearer: deps.bearer,
+    hostTokens: deps.hostTokens,
+    // Never present a user sign-in bearer or jar credential to a sandbox or team home.
+    opensReleasedWay: () => false,
+    confirmRowBeforeSignIn: () => Promise.resolve(false),
+    door: null,
+    showsNobodySignedIn: false,
+    onState: ignoreHostTokenState,
+    cloudAuthorized: deps.cloudAuthorized,
+    auth: null,
+    clock: null,
+    rpcRegistry: hostRpcRegistry,
+    streamRegistry: hostStreamRpcRegistry,
+    webSocketFactory: streamWebSocketFactory,
+    requestId: () => randomUUID(),
+    evidence: NO_TRANSPORT_EVIDENCE,
+    clientIdentity,
+    // Never let idle or system-resume wake sweeps keep a suspended sandbox awake.
+    proactiveWakeEligible: false,
+  });
+}
+
+/**
+ * Opens main's jar-free `browser.sessions` connection to a remote sandbox or
+ * team computer, or `null` when `target` is not in {@link jarFreeTransportLane}.
+ */
+export function openJarFreeBrowserSessionsTransport(
+  target: HostDirectoryEntry,
+  userId: string,
+  deps: BrowserSessionsTransportDeps,
+): BrowserSessionsHostTransport | null {
+  if (hostDirectoryEntryNeedsUpdate(target, MINIMUM_HOST_VERSION)) return null;
+  const lane = jarFreeTransportLane(target);
+  if (lane === null || lane.entry.websocketUrl === null) return null;
+  const clientIdentity: FirstPartyClientIdentity = {
+    kind: "desktop",
+    compatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
+    appVersion: deps.appVersion,
+  };
+  const remote = acquireJarFreeRemoteTransport(
+    lane.entry,
+    userId,
+    deps,
+    clientIdentity,
+  );
+  if (remote === null) return null;
+  remote.session.start();
+  const transport: BrowserSessionsHostTransport = {
+    wsStreamClient: createJarFreeStreamClient(
+      remote.streamClient,
+      lane.entry.hostId,
+    ),
+    close: () => {
+      remote.session.close();
+    },
+  };
+  jarFreeKindByTransport.set(transport, lane.kind);
+  return transport;
+}
+
+/**
+ * Opens main's `browser.sessions` connection on whichever lane fits `target`:
+ * jar-capable for personal homes, jar-free-by-construction for sandbox and team homes.
+ */
+export function openBrowserSessionsConnection(
+  target: HostDirectoryEntry,
+  userId: string,
+  deps: BrowserSessionsTransportDeps,
+): BrowserSessionsHostTransport | null {
+  return (
+    openBrowserSessionsTransport(target, userId, deps) ??
+    openJarFreeBrowserSessionsTransport(target, userId, deps)
+  );
+}
+
 /**
  * Main's relay session to `target`, as the real tabs' tunnel network uses it,
- * or `null` for a computer main builds no session to: today a personal remote
- * computer only, the same allowlist as the jar stream (a sandbox's or team's
- * connection is `rt-4c`'s).
+ * or `null` for a computer main builds no session to. Personal remotes attach
+ * on their personal session; sandbox and team homes attach jar-free and are
+ * closed to the two tunnel streams (`loopbackTunnel.openForSession` and
+ * `egressTunnel.open`).
  */
 export function openRemoteTunnelSession(
   target: HostDirectoryEntry,
@@ -555,15 +1259,36 @@ export function openRemoteTunnelSession(
   deps: BrowserSessionsTransportDeps,
 ): TunnelSessionPort | null {
   if (hostDirectoryEntryNeedsUpdate(target, MINIMUM_HOST_VERSION)) return null;
-  const lane = jarTransportLane(target);
-  if (lane?.kind !== "personal-remote") return null;
-  const remote = acquirePersonalRemoteTransport(lane.entry, userId, deps, {
+  const clientIdentity: FirstPartyClientIdentity = {
     kind: "desktop",
     compatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
     appVersion: deps.appVersion,
-  });
+  };
+  const personalLane = jarTransportLane(target);
+  const jarFreeLane =
+    personalLane?.kind === "personal-remote"
+      ? null
+      : jarFreeTransportLane(target);
+  const remote =
+    personalLane?.kind === "personal-remote"
+      ? acquirePersonalRemoteTransport(
+          personalLane.entry,
+          userId,
+          deps,
+          clientIdentity,
+        )
+      : jarFreeLane !== null
+        ? acquireJarFreeRemoteTransport(
+            jarFreeLane.entry,
+            userId,
+            deps,
+            clientIdentity,
+          )
+        : null;
   if (remote === null) return null;
   const session = remote.session;
+  const jarFree = jarFreeLane !== null;
+  const warnedDisallowedMethods = new Set<string>();
   session.start();
   return {
     isReady: () => session.isReady(),
@@ -571,7 +1296,19 @@ export function openRemoteTunnelSession(
     tunnelSupport: () =>
       session.getMethodSupport(LOOPBACK_SESSION_TUNNEL_OPEN_METHOD),
     egressSupport: () => session.getMethodSupport(EGRESS_TUNNEL_OPEN_METHOD),
-    subscribe: (method, params) => session.subscribe(method, params),
+    subscribe: (method, params) => {
+      if (jarFree && !JAR_FREE_ALLOWED_TUNNEL_METHODS.has(method)) {
+        if (!warnedDisallowedMethods.has(method)) {
+          warnedDisallowedMethods.add(method);
+          log.warn(
+            "[browser-sessions] refused disallowed tunnel stream method on jar-free session",
+            { hostId: target.hostId, method },
+          );
+        }
+        return createClosedJarFreeSession(method);
+      }
+      return session.subscribe(method, params);
+    },
     onReady: (listener) => session.subscribeAvailabilityRecovered(listener),
     onSupportChange: (listener) => session.subscribeMethodSupport(listener),
     onClosed: (listener) =>

@@ -62,6 +62,7 @@ vi.mock("@/lib/host/transport-key", () => ({
 }));
 vi.mock("@/components/epic-canvas/renderers/use-browser-sessions", () => ({
   jarBridgeForHost: () => null,
+  jarFreeBridgeForHost: () => null,
 }));
 vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
   useEpicNestedFocusNavigation: () => () => null,

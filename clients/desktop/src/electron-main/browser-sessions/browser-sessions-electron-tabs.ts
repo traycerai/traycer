@@ -170,6 +170,30 @@ export interface ElectronTabsOptions {
   readonly onDemandChanged: () => void;
   /** `null` where this desktop offers no capture. */
   readonly nativeCapture: ElectronTabsNativeCapture | null;
+  /**
+   * When `true` (sandbox and team homes), a `createElectronTab` frame is
+   * honoured ONLY when matching a pending `openTabOnWindow` demand this
+   * window sent and is still waiting on, and lifecycle/viewport frames are
+   * accepted ONLY for tabs created that way.
+   */
+  readonly requireDemandForCreate?: boolean;
+  /**
+   * When `false` (team connections, and personal sandboxes prior to step 6),
+   * every command frame (`cdpRequest`, capture, input reset, dialog control)
+   * is refused without acting on a guest and logged once per connection.
+   */
+  readonly allowCommands?: boolean;
+  /**
+   * When `true` (sandbox and team homes), any `seedStorageState` on
+   * `createElectronTab` is ignored, whatever it contains.
+   */
+  readonly ignoreSeed?: boolean;
+}
+
+export interface ElectronTabWindowDemand {
+  readonly requestId: string;
+  readonly sessionId: string | null;
+  readonly tabId: string | null;
 }
 
 interface ElectronTabBirth {
@@ -200,6 +224,8 @@ export interface ElectronTabs {
   isTabViewed(tabId: string): boolean | null;
   /** Every guest this stream has provisioned and not retired. */
   liveTabs(): readonly BrowserViewNativeTabCapability[];
+  noteWindowDemand(demand: ElectronTabWindowDemand): void;
+  settleWindowDemand(requestId: string): void;
   hasDemand(): boolean;
   replayBindings(): void;
   connect(): void;
@@ -252,9 +278,56 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
   let disposed = false;
   let connected = true;
   let connectionGeneration = 0;
+  const requireDemandForCreate = options.requireDemandForCreate === true;
+  const allowCommands = options.allowCommands !== false;
+  const ignoreSeed = options.ignoreSeed === true;
   const birthByRequestId = new Map<string, ElectronTabBirth>();
   const requestIdByTabKey = new Map<string, string>();
   const releaseByIncarnation = new Map<string, Promise<void>>();
+  const pendingWindowDemands = new Map<string, ElectronTabWindowDemand>();
+  const warnedViolationKeys = new Set<string>();
+  const logRefusalOnce = (
+    key: string,
+    message: string,
+    fields: Record<string, unknown>,
+  ): void => {
+    if (warnedViolationKeys.has(key)) return;
+    warnedViolationKeys.add(key);
+    log.warn(message, fields);
+  };
+  const consumeMatchingWindowDemand = (
+    frame: CreateElectronTabFrame,
+  ): boolean => {
+    let matchedId: string | null = null;
+    for (const demand of pendingWindowDemands.values()) {
+      if (
+        demand.sessionId === frame.sessionId &&
+        demand.tabId === frame.tabId
+      ) {
+        matchedId = demand.requestId;
+        break;
+      }
+    }
+    if (matchedId === null) {
+      for (const demand of pendingWindowDemands.values()) {
+        if (demand.sessionId === frame.sessionId && demand.tabId === null) {
+          matchedId = demand.requestId;
+          break;
+        }
+      }
+    }
+    if (matchedId === null) {
+      for (const demand of pendingWindowDemands.values()) {
+        if (demand.sessionId === null && demand.tabId === null) {
+          matchedId = demand.requestId;
+          break;
+        }
+      }
+    }
+    if (matchedId === null) return false;
+    pendingWindowDemands.delete(matchedId);
+    return true;
+  };
   /**
    * Releases still closing a guest. Each counts as demand, so the stream
    * stays up for a create the host sends behind a release, however many
@@ -616,6 +689,24 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       );
       return Promise.resolve();
     }
+    if (requireDemandForCreate && !consumeMatchingWindowDemand(frame)) {
+      logRefusalOnce(
+        "unasked-create",
+        "[browser-sessions] refused unrequested createElectronTab",
+        {
+          hostId: options.hostId,
+          sessionId: frame.sessionId,
+          tabId: frame.tabId,
+        },
+      );
+      sendCreateFailure(
+        options,
+        frame,
+        "native_unavailable",
+        "Unrequested native tab creation is not allowed on this connection.",
+      );
+      return Promise.resolve();
+    }
 
     const tabKey = browserViewNativeTabKeyId({
       hostId: options.hostId,
@@ -642,18 +733,23 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     ensureStatusSubscription();
     ensureTransferSubscription();
 
+    const sanitizedCreate: CreateElectronTabFrame = ignoreSeed
+      ? { ...frame, seedStorageState: null }
+      : frame;
     const birth: ElectronTabBirth = {
-      create: frame,
+      create: sanitizedCreate,
       settled: options.tabs
         .ensureTab(options.windowId, {
           hostId: options.hostId,
-          sessionId: frame.sessionId,
-          tabId: frame.tabId,
-          requestedUrl: frame.requestedUrl,
-          profile: frame.profile,
+          sessionId: sanitizedCreate.sessionId,
+          tabId: sanitizedCreate.tabId,
+          requestedUrl: sanitizedCreate.requestedUrl,
+          profile: sanitizedCreate.profile,
           remoteRoute: options.remoteRoute,
           seedStorageState:
-            frame.profile === "isolated" ? null : frame.seedStorageState,
+            ignoreSeed || sanitizedCreate.profile === "isolated"
+              ? null
+              : sanitizedCreate.seedStorageState,
           connectionId: options.connectionId(),
         })
         .then((provisioned) => {
@@ -747,6 +843,14 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         ? undefined
         : birthByRequestId.get(createRequestId);
     if (birth === undefined) {
+      if (requireDemandForCreate) {
+        logRefusalOnce(
+          "lifecycle:releaseElectronTab",
+          "[browser-sessions] refused releaseElectronTab for unrequested tab",
+          { hostId: options.hostId },
+        );
+        return Promise.resolve();
+      }
       return releaseOrphan(
         frame.sessionId,
         frame.tabId,
@@ -814,6 +918,14 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       createRequestId === undefined
         ? undefined
         : birthByRequestId.get(createRequestId);
+    if (requireDemandForCreate && birth === undefined) {
+      logRefusalOnce(
+        "lifecycle:releaseStaleElectronGuest",
+        "[browser-sessions] refused releaseStaleElectronGuest for unrequested tab",
+        { hostId: options.hostId },
+      );
+      return;
+    }
     let retired: BrowserViewNativeTabCapability | null = null;
     if (birth !== undefined) {
       if (birth.connectionGeneration === connectionGeneration) return;
@@ -843,6 +955,18 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
 
   const handleCdpFrame = (frame: CdpRequestFrame): void => {
     if (!connected || disposed) return;
+    if (!allowCommands) {
+      logRefusalOnce(
+        `command:cdpRequest:${frame.command.kind}`,
+        "[browser-sessions] refused disallowed command frame on jar-free connection",
+        {
+          hostId: options.hostId,
+          kind: frame.kind,
+          command: frame.command.kind,
+        },
+      );
+      return;
+    }
     const generation = connectionGeneration;
     const birth = findProvisionedBirthByTabId(
       birthByRequestId.values(),
@@ -935,6 +1059,13 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         birth.create.sessionId !== frame.sessionId ||
         birth.provisioned?.registrationId !== frame.registrationId
       ) {
+        if (requireDemandForCreate) {
+          logRefusalOnce(
+            "viewport:electronViewportRequest",
+            "[browser-sessions] refused viewport request for unrequested tab",
+            { hostId: options.hostId },
+          );
+        }
         return {
           ok: false,
           message: "Electron tab incarnation is not active on this desktop.",
@@ -984,6 +1115,13 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       birth.create.sessionId !== frame.sessionId ||
       birth.create.tabId !== frame.tabId
     ) {
+      if (requireDemandForCreate) {
+        logRefusalOnce(
+          "lifecycle:electronTabAccepted",
+          "[browser-sessions] refused electronTabAccepted for unrequested tab",
+          { hostId: options.hostId },
+        );
+      }
       return;
     }
     birth.accepted = frame;
@@ -1001,6 +1139,13 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
   };
 
   return {
+    noteWindowDemand: (demand) => {
+      if (disposed || !connected) return;
+      pendingWindowDemands.set(demand.requestId, demand);
+    },
+    settleWindowDemand: (requestId) => {
+      pendingWindowDemands.delete(requestId);
+    },
     hasDemand: () => birthByRequestId.size > 0 || releasesInFlight > 0,
     replayBindings: () => {
       for (const birth of birthByRequestId.values()) {
@@ -1030,12 +1175,36 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           handleViewportFrame(frame);
           return;
         case "startNativeCapture":
+          if (!allowCommands) {
+            logRefusalOnce(
+              `command:${frame.kind}`,
+              "[browser-sessions] refused disallowed command frame on jar-free connection",
+              { hostId: options.hostId, kind: frame.kind },
+            );
+            return;
+          }
           if (connected && !disposed) handleStartCapture(frame);
           return;
         case "stopNativeCapture":
+          if (!allowCommands) {
+            logRefusalOnce(
+              `command:${frame.kind}`,
+              "[browser-sessions] refused disallowed command frame on jar-free connection",
+              { hostId: options.hostId, kind: frame.kind },
+            );
+            return;
+          }
           coordinator?.handleStop(frame);
           return;
         case "electronDialogOwner":
+          if (!allowCommands) {
+            logRefusalOnce(
+              `command:${frame.kind}`,
+              "[browser-sessions] refused disallowed command frame on jar-free connection",
+              { hostId: options.hostId, kind: frame.kind },
+            );
+            return;
+          }
           if (connected && !disposed && capturableBirth(frame) !== null) {
             nativeCapture?.port.setNativeTabDialogOwner(
               captureKeyFor(frame),
@@ -1045,6 +1214,14 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           }
           return;
         case "answerElectronDialog":
+          if (!allowCommands) {
+            logRefusalOnce(
+              `command:${frame.kind}`,
+              "[browser-sessions] refused disallowed command frame on jar-free connection",
+              { hostId: options.hostId, kind: frame.kind },
+            );
+            return;
+          }
           // A dialog that is no longer open drops its answer.
           if (connected && !disposed && capturableBirth(frame) !== null) {
             nativeCapture?.port.answerNativeTabDialog(
@@ -1056,6 +1233,14 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           }
           return;
         case "resetNativeInput":
+          if (!allowCommands) {
+            logRefusalOnce(
+              `command:${frame.kind}`,
+              "[browser-sessions] refused disallowed command frame on jar-free connection",
+              { hostId: options.hostId, kind: frame.kind },
+            );
+            return;
+          }
           // Synchronous, so every `cdpRequest` handled after it waits for the
           // renewed debugger. A stale registration resets nothing.
           if (connected && !disposed && capturableBirth(frame) !== null) {
@@ -1082,11 +1267,16 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       return null;
     },
     connect: () => {
-      if (!disposed) connected = true;
+      if (!disposed) {
+        connected = true;
+        warnedViolationKeys.clear();
+      }
     },
     disconnect: () => {
       connected = false;
       connectionGeneration += 1;
+      pendingWindowDemands.clear();
+      warnedViolationKeys.clear();
       coordinator?.retireAll();
       retireEveryBirth();
     },
@@ -1094,6 +1284,8 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       disposed = true;
       connected = false;
       connectionGeneration += 1;
+      pendingWindowDemands.clear();
+      warnedViolationKeys.clear();
       coordinator?.dispose();
       disposeCaptureSubscriptions?.();
       disposeCaptureSubscriptions = null;

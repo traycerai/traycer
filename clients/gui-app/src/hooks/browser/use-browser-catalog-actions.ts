@@ -11,7 +11,10 @@ import {
   dialableHostEndpoint,
   remoteAwareOwnerIdentityKey,
 } from "@/lib/host/transport-key";
-import { jarBridgeForHost } from "@/components/epic-canvas/renderers/use-browser-sessions";
+import {
+  jarBridgeForHost,
+  jarFreeBridgeForHost,
+} from "@/components/epic-canvas/renderers/use-browser-sessions";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
@@ -76,7 +79,9 @@ export function useBrowserCatalogActions(epicId: string) {
       return {
         owner: { hostId, identityKey: target.identityKey },
         runtime: {
-          browserView: jarBridgeForHost(runner.browserView, target.entry),
+          browserView:
+            jarBridgeForHost(runner.browserView, target.entry) ??
+            jarFreeBridgeForHost(runner.browserView, target.entry),
           userId: target.userId,
           localHostId,
           presentation: null,

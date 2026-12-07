@@ -116,7 +116,12 @@ import {
 } from "../browser-view/storage/login-import/login-import-runtime";
 import { normalizePickedFilePath } from "../browser-view/storage/login-import/sources";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
-import { fetchRegisteredHostsViaHttp } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { hostListResponseSchema } from "@traycer/protocol/host/host-status";
+import { isPersonalRemoteHost } from "@traycer-clients/shared/host-client/personal-remote-host";
+import {
+  fetchRegisteredHostsViaHttp,
+  isRemoteHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { config } from "../../config";
 import { BrowserSessionsRegistry } from "../browser-sessions/browser-sessions-owner";
@@ -135,6 +140,7 @@ import {
 import {
   createBrowserSessionsHostDirectory,
   openBrowserSessionsTransport,
+  openJarFreeBrowserSessionsTransport,
   openRemoteTunnelSession,
   type BrowserSessionsTransportDeps,
 } from "../browser-sessions/browser-sessions-transport";
@@ -491,6 +497,16 @@ export function registerBrowserViewIpc(
       if (input.seedStorageState === null || input.profile === "isolated") {
         return null;
       }
+      if (input.remoteRoute) {
+        const entry = browserSessionsDirectory.peek(input.hostId);
+        if (
+          entry !== null &&
+          isRemoteHostDirectoryEntry(entry) &&
+          !isPersonalRemoteHost(entry)
+        ) {
+          return null;
+        }
+      }
       // The seed's CLAIM. An observed frame names the domain it speaks for and
       // is checked against it; a seed names nothing, so the tab it is being
       // handed to is the claim - the one fact about this write that no sender
@@ -772,12 +788,20 @@ export function registerBrowserViewIpc(
   const openBrowserTransport: BrowserSessionsRegistryDeps["openTransport"] = (
     target,
     userId,
-  ) =>
-    openBrowserSessionsTransport(
-      target,
-      userId,
-      transportDepsFor(target.hostId),
+  ) => {
+    const deps = transportDepsFor(target.hostId);
+    return (
+      openBrowserSessionsTransport(target, userId, deps) ??
+      openJarFreeBrowserSessionsTransport(target, userId, deps)
     );
+  };
+  const openLocalBrowserControlTransport: BrowserSessionsRegistryDeps["openTransport"] =
+    (target, userId) =>
+      openBrowserSessionsTransport(
+        target,
+        userId,
+        transportDepsFor(target.hostId),
+      );
   /**
    * The real tabs' tunnel network: one listener and credential per remote
    * partition, each connection a stream on main's own session to that
@@ -910,7 +934,7 @@ export function registerBrowserViewIpc(
 
   const desktopControl = new BrowserDesktopControl({
     directory: browserSessionsDirectory,
-    openTransport: openBrowserTransport,
+    openTransport: openLocalBrowserControlTransport,
     userId: () => jarPlanePrincipal()?.userId ?? null,
     localHostId: () => bridge.options.host.getSnapshot()?.hostId ?? null,
     localHostProcess: () => bridge.options.host.getSnapshot(),
@@ -955,8 +979,16 @@ export function registerBrowserViewIpc(
    * partition, an account change every other account's; a session main has
    * merely not verified yet removes nothing.
    */
+  let lastDirectoryUserId: string | null = jarPlanePrincipal()?.userId ?? null;
   const followAccountForRemoteTabs = (): void => {
-    remoteNetworks.endNetworksExcept(jarPlanePrincipal()?.userId ?? null);
+    const nextUserId = jarPlanePrincipal()?.userId ?? null;
+    if (nextUserId !== lastDirectoryUserId) {
+      lastDirectoryUserId = nextUserId;
+      if (typeof browserSessionsDirectory.reset === "function") {
+        browserSessionsDirectory.reset();
+      }
+    }
+    remoteNetworks.endNetworksExcept(nextUserId);
     const snapshot = bridge.authSession.get();
     const accountId =
       snapshot.status === "signed-out" ? null : snapshot.profile?.userId;
@@ -977,6 +1009,24 @@ export function registerBrowserViewIpc(
     browserSessionsDirectory.subscribe(() => {
       remoteNetworks.followDirectory();
     });
+  const stopFollowingRegisteredHostsBroadcast =
+    bridge.onFanOut?.(RunnerHostEvent.registeredHostsChange, (payload) => {
+      if (
+        typeof payload !== "object" ||
+        payload === null ||
+        !("identityKey" in payload) ||
+        !("response" in payload)
+      ) {
+        return;
+      }
+      const principalUserId = jarPlanePrincipal()?.userId ?? null;
+      if (principalUserId === null || payload.identityKey !== principalUserId) {
+        return;
+      }
+      const parsed = hostListResponseSchema.safeParse(payload.response);
+      if (!parsed.success) return;
+      browserSessionsDirectory.adoptRegisteredHosts?.(parsed.data.hosts);
+    }) ?? (() => undefined);
 
   bridge.handleInvoke(
     RunnerHostInvoke.browserViewCloseRealTabsOfTask,
@@ -1560,6 +1610,7 @@ export function registerBrowserViewIpc(
     setBrowserViewOnScreenProbe(() => false);
     desktopControl.dispose();
     bridge.authSession.off("change", followAccountForRemoteTabs);
+    stopFollowingRegisteredHostsBroadcast();
     stopFollowingDirectoryForRemoteTabs();
     remoteNetworks.dispose();
     sessions.dispose();

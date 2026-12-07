@@ -47,8 +47,15 @@ import { openNativeCaptureStream } from "./native-capture/native-capture-stream"
 import type {
   BrowserSessionsHostDirectory,
   BrowserSessionsHostTransport,
+  JarFreeRemoteHomeKind,
 } from "./browser-sessions-transport";
-import { browserSessionsOwnerKey } from "./browser-sessions-transport";
+import {
+  browserSessionsOwnerKey,
+  jarFreeTransportKindOf,
+  jarFreeTransportLane,
+  sanitizeJarFreeClientFrame,
+  sanitizeJarFreeServerFrame,
+} from "./browser-sessions-transport";
 
 /**
  * Bound on one final capture at a window's close or at quit, end to end: the
@@ -722,6 +729,22 @@ class BrowserSessionsStream {
   private openedOwnerKey: string | null = null;
   /** Whether that owner is this machine's own host. */
   private openedLocally: boolean | null = null;
+  /** Non-null when this stream opens over the jar-free sandbox/team lane. */
+  private jarFreeHomeKind: JarFreeRemoteHomeKind | null = null;
+  /** Last emitted `remoteDesktopPlacementPending` bit for transition updates. */
+  private lastEmittedPlacementPending = false;
+  /** Refusal keys already logged on the active connection incarnation. */
+  private readonly warnedViolationKeys = new Set<string>();
+
+  private logRefusalOnce(
+    key: string,
+    message: string,
+    fields: Record<string, unknown>,
+  ): void {
+    if (this.warnedViolationKeys.has(key)) return;
+    this.warnedViolationKeys.add(key);
+    log.warn(message, fields);
+  }
 
   /** A registry refresh retires the old owner before another frame is used. */
   retireIfOwnerChanged(): void {
@@ -877,6 +900,7 @@ class BrowserSessionsStream {
           this.failToOpen("This host is not in the directory.");
           return;
         }
+        const laneKind = jarFreeTransportLane(target)?.kind ?? null;
         this.openedOwnerKey = browserSessionsOwnerKey(target);
         this.openedLocally = target.kind === "local";
         if (!this.ownerIsCurrent()) return;
@@ -885,6 +909,7 @@ class BrowserSessionsStream {
           this.failToOpen("This host cannot be dialed.");
           return;
         }
+        this.jarFreeHomeKind = jarFreeTransportKindOf(transport) ?? laneKind;
         this.attach(transport);
       })
       .catch((cause: unknown) => {
@@ -912,10 +937,14 @@ class BrowserSessionsStream {
     const generation = this.generation;
     const ownerKey = this.openedOwnerKey;
     this.transport = transport;
+    const isJarFree = this.jarFreeHomeKind !== null;
     this.electronTabs = createElectronTabs({
       hostId: this.hostId,
       windowId: this.windowId,
       remoteRoute: this.openedLocally === false,
+      requireDemandForCreate: isJarFree,
+      allowCommands: !isJarFree,
+      ignoreSeed: isJarFree,
       canAcceptCreate: () =>
         this.openedLocally === true ||
         (this.remoteDesktopAcceptance !== null &&
@@ -936,11 +965,14 @@ class BrowserSessionsStream {
       onDemandChanged: () => queueMicrotask(() => this.releaseIfUnused()),
       nativeCapture: this.nativeCaptureFor(transport),
     });
-    // A forget landed in this machine's ledger, in whichever window performed
-    // it. Every stream pushes its host's fresh digest.
-    this.forgetLedgerChanges = this.deps.jar.onForgetLedgerChanged(() => {
-      this.pushForgetLedger("forget");
-    });
+    // Jar-free sandbox and team connections never enter the forget-ledger plane.
+    if (!isJarFree) {
+      // A forget landed in this machine's ledger, in whichever window performed
+      // it. Every stream pushes its host's fresh digest.
+      this.forgetLedgerChanges = this.deps.jar.onForgetLedgerChanged(() => {
+        this.pushForgetLedger("forget");
+      });
+    }
     try {
       this.client = new BrowserSessionsStreamClient({
         wsStreamClient: transport.wsStreamClient,
@@ -1028,6 +1060,32 @@ class BrowserSessionsStream {
       });
       return;
     }
+    if (frame.kind === "openTabOnWindow") {
+      if (
+        this.openedLocally === false &&
+        frame.desktopWindowId !== this.windowId
+      ) {
+        log.warn(
+          "[browser-sessions] refused openTabOnWindow for another window",
+          {
+            hostId: this.hostId,
+          },
+        );
+        return;
+      }
+      if (
+        !this.disposed &&
+        this.ownerIsCurrent() &&
+        this.client !== null &&
+        (this.connectionStatus === "open" || this.streamHeld)
+      ) {
+        this.electronTabs?.noteWindowDemand({
+          requestId: frame.requestId,
+          sessionId: frame.sessionId,
+          tabId: frame.tabId,
+        });
+      }
+    }
     this.sendClientFrame(frame);
   }
 
@@ -1037,6 +1095,7 @@ class BrowserSessionsStream {
    * not open took nothing.
    */
   sendJarActionFrame(frame: BrowserSessionsClientFrame): boolean {
+    if (this.jarFreeHomeKind !== null) return false;
     if (!this.ownerIsCurrent()) return false;
     if (this.connectionStatus !== "open" || this.client === null) return false;
     this.client.sendClientFrame(frame);
@@ -1044,6 +1103,7 @@ class BrowserSessionsStream {
   }
 
   get primaryProfileReady(): boolean {
+    if (this.jarFreeHomeKind !== null) return false;
     return (
       this.ownerIsCurrent() &&
       (this.connectionStatus === "open" || this.streamHeld) &&
@@ -1147,6 +1207,7 @@ class BrowserSessionsStream {
    * push wait on the capture that waits on the push.
    */
   async captureFinalPrimaryProfile(): Promise<void> {
+    if (this.jarFreeHomeKind !== null) return;
     await this.capturePrimaryProfileOnce({
       behindBarrierFor: FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS,
     });
@@ -1175,6 +1236,7 @@ class BrowserSessionsStream {
    * frame's ack cannot be taken for the next frame's.
    */
   capturePrimaryProfileNow(): Promise<BrowserPrimaryProfileCaptureOutcome> {
+    if (this.jarFreeHomeKind !== null) return Promise.resolve("not-sent");
     if (this.captureInFlight === null) return this.startCapture();
     if (this.trailingCapture === null) {
       this.trailingCapture = this.captureInFlight.then(() => {
@@ -1273,6 +1335,8 @@ class BrowserSessionsStream {
     this.generation += 1;
     this.openedOwnerKey = null;
     this.openedLocally = null;
+    this.jarFreeHomeKind = null;
+    this.lastEmittedPlacementPending = false;
     this.retireConnection();
     this.resolveCaptureAckWaiters();
     this.forgetLedgerChanges?.dispose();
@@ -1297,6 +1361,19 @@ class BrowserSessionsStream {
 
   private sendClientFrame(frame: BrowserSessionsClientFrame): void {
     if (this.disposed || !this.ownerIsCurrent()) return;
+    if (this.jarFreeHomeKind !== null) {
+      const sanitized = sanitizeJarFreeClientFrame(frame);
+      if (sanitized === null) {
+        this.logRefusalOnce(
+          `outbound:${frame.kind}`,
+          "[browser-sessions] refused disallowed outbound frame on jar-free stream",
+          { hostId: this.hostId, kind: frame.kind },
+        );
+        return;
+      }
+      this.client?.sendClientFrame(sanitized);
+      return;
+    }
     this.client?.sendClientFrame(frame);
   }
 
@@ -1335,11 +1412,16 @@ class BrowserSessionsStream {
       }
       return this.remoteDesktopAcceptance === null;
     }
-    return (
-      this.openedLocally === false &&
-      (this.client?.supportsRemoteDesktopPlacement() ?? false) &&
-      this.remoteDesktopAcceptance === null
-    );
+    if (!(this.client?.supportsRemoteDesktopPlacement() ?? false)) {
+      return false;
+    }
+    if (
+      this.jarFreeHomeKind !== null &&
+      !this.computeRemoteDesktopEgressContained()
+    ) {
+      return false;
+    }
+    return this.remoteDesktopAcceptance === null;
   }
 
   private emitStatus(
@@ -1347,13 +1429,14 @@ class BrowserSessionsStream {
     errorMessage: string | null,
     continuity: StreamContinuity,
   ): void {
+    const pending = this.isRemoteDesktopPlacementPending(lifecycle);
+    this.lastEmittedPlacementPending = pending;
     this.emit({
       kind: "status",
       lifecycle,
       errorMessage,
       continuity,
-      remoteDesktopPlacementPending:
-        this.isRemoteDesktopPlacementPending(lifecycle),
+      remoteDesktopPlacementPending: pending,
     });
   }
 
@@ -1386,8 +1469,9 @@ class BrowserSessionsStream {
     } else if (status === "open") {
       this.sendLifecycleReadyIfReady();
       if (
+        this.jarFreeHomeKind === null &&
         this.deps.jar.readForgetLedger(this.hostId).revision >
-        this.sentForgetLedgerRevision
+          this.sentForgetLedgerRevision
       ) {
         this.pushForgetLedger("forget");
       }
@@ -1423,11 +1507,44 @@ class BrowserSessionsStream {
     this.ackReceived = false;
     this.lastAckOrder = 0;
     this.standingCaptureRequestId = null;
-    if (closed !== null) this.deps.jar.releaseForgetLedgerConnection(closed);
+    this.warnedViolationKeys.clear();
+    if (closed !== null && this.jarFreeHomeKind === null) {
+      this.deps.jar.releaseForgetLedgerConnection(closed);
+    }
   }
 
   private handleServerFrame(frame: BrowserSessionsServerFrame): void {
     if (this.disposed || !this.ownerIsCurrent()) return;
+    if (this.jarFreeHomeKind !== null) {
+      const sanitized = sanitizeJarFreeServerFrame(frame);
+      if (sanitized === null) {
+        const refusalKey =
+          frame.kind === "cdpRequest"
+            ? `inbound:${frame.kind}:${frame.command.kind}`
+            : `inbound:${frame.kind}`;
+        this.logRefusalOnce(
+          refusalKey,
+          "[browser-sessions] refused disallowed inbound frame on jar-free stream",
+          {
+            hostId: this.hostId,
+            kind: frame.kind,
+            ...(frame.kind === "cdpRequest"
+              ? { command: frame.command.kind }
+              : {}),
+          },
+        );
+        return;
+      }
+      if (sanitized.kind === "openTabOnWindowResult") {
+        this.electronTabs?.settleWindowDemand(sanitized.requestId);
+      }
+      if (!isBrowserSessionsJarServerFrame(sanitized)) {
+        this.projectUxFrame(sanitized);
+        return;
+      }
+      this.electronTabs?.handleFrame(sanitized);
+      return;
+    }
     // Membership in the protocol's exclusion set decides which half of the
     // stream a frame is on, so this dispatch and the UX projection below it
     // cannot drift from the type that separates them.
@@ -1531,21 +1648,43 @@ class BrowserSessionsStream {
     }
     const connectionId = this.connectionId;
     if (connectionId === null) return;
-    if (
-      this.openedLocally === false &&
-      (this.client?.supportsRemoteDesktopPlacement() ?? false) &&
-      this.needsRemoteLifecycleDeclaration(connectionId)
-    ) {
-      const cached = this.readCachedDeviceLabel();
-      if (cached === null || typeof cached === "string") {
-        this.emitRemoteDesktopLifecycleReady(connectionId, cached);
-      } else if (
-        this.remoteLifecycleReadyInFlightConnectionId !== connectionId
-      ) {
-        this.remoteLifecycleReadyInFlightConnectionId = connectionId;
-        void this.sendRemoteDesktopLifecycleReady(connectionId, cached);
+    if (this.jarFreeHomeKind !== null) {
+      const egressContained = this.computeRemoteDesktopEgressContained();
+      if (!egressContained) {
+        // Sandbox and team homes require live Mode B containment before
+        // readiness can be sent, and revoke acceptance if containment drops.
+        if (
+          this.remoteDesktopAcceptance !== null ||
+          this.remoteLifecycleReadyDeclared !== null
+        ) {
+          this.remoteDesktopAcceptance = null;
+          this.remoteLifecycleReadyDeclared = null;
+          this.emit({
+            kind: "frame",
+            frame: {
+              kind: "remoteDesktopLifecycleAcceptance",
+              hasBinaryPayload: false,
+              desktopWindowId: this.windowId,
+              accepted: false,
+              refusalReason: "host_disallows_remote_runtime",
+            },
+          });
+          this.electronTabs?.disconnect();
+          this.electronTabs?.connect();
+        }
+        if (this.lastEmittedPlacementPending) {
+          this.emitStatus(
+            browserSessionsLifecycle(this.connectionStatus, null),
+            null,
+            "continued",
+          );
+        }
+        return;
       }
+      this.declareRemoteDesktopLifecycleReady(connectionId);
+      return;
     }
+    this.declareRemoteDesktopLifecycleReady(connectionId);
     if (!this.snapshotReady) return;
     const localHostId = this.deps.localHostId();
     if (localHostId !== null && !this.localLifecycleReadySent) {
@@ -1599,6 +1738,23 @@ class BrowserSessionsStream {
     }
   }
 
+  private declareRemoteDesktopLifecycleReady(connectionId: string): void {
+    if (
+      this.openedLocally !== false ||
+      !(this.client?.supportsRemoteDesktopPlacement() ?? false) ||
+      !this.needsRemoteLifecycleDeclaration(connectionId)
+    ) {
+      return;
+    }
+    const cached = this.readCachedDeviceLabel();
+    if (cached === null || typeof cached === "string") {
+      this.emitRemoteDesktopLifecycleReady(connectionId, cached);
+    } else if (this.remoteLifecycleReadyInFlightConnectionId !== connectionId) {
+      this.remoteLifecycleReadyInFlightConnectionId = connectionId;
+      void this.sendRemoteDesktopLifecycleReady(connectionId, cached);
+    }
+  }
+
   private computeRemoteDesktopEgressContained(): boolean {
     const userId = this.openedUserId;
     const client = this.client;
@@ -1639,6 +1795,7 @@ class BrowserSessionsStream {
       this.connectionId !== connectionId ||
       this.connectionStatus !== "open" ||
       this.openedLocally !== false ||
+      (this.jarFreeHomeKind !== null && !egressContained) ||
       !(this.client?.supportsRemoteDesktopPlacement() ?? false) ||
       (this.remoteLifecycleReadyDeclared !== null &&
         this.remoteLifecycleReadyDeclared.connectionId === connectionId &&
@@ -1724,7 +1881,7 @@ class BrowserSessionsStream {
    * in a log that gets pasted into support threads.
    */
   private pushForgetLedger(stage: "attach" | "forget"): void {
-    if (!this.primaryProfileReady) return;
+    if (this.jarFreeHomeKind !== null || !this.primaryProfileReady) return;
     const ledger = this.deps.jar.readForgetLedger(this.hostId);
     this.sendClientFrame({
       kind: "primaryProfileForgetLedger",

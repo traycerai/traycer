@@ -839,6 +839,25 @@ export class RunnerIpcBridge {
   /** The selection authority's current snapshot; `null` before it exists. */
   selectionSnapshot: () => SelectionAuthoritySnapshot | null = () => null;
   private readonly selectionPlacementListeners = new Set<() => void>();
+  private readonly fanOutListeners = new Map<
+    string,
+    Set<(payload: unknown) => void>
+  >();
+
+  onFanOut(channel: string, listener: (payload: unknown) => void): () => void {
+    let listeners = this.fanOutListeners.get(channel);
+    if (listeners === undefined) {
+      listeners = new Set();
+      this.fanOutListeners.set(channel, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.fanOutListeners.get(channel);
+      if (current === undefined) return;
+      current.delete(listener);
+      if (current.size === 0) this.fanOutListeners.delete(channel);
+    };
+  }
 
   onSelectionPlacementChanged(listener: () => void): () => void {
     this.selectionPlacementListeners.add(listener);
@@ -1813,6 +1832,12 @@ export class RunnerIpcBridge {
   }
 
   fanOut(channel: string, payload: unknown): void {
+    const listeners = this.fanOutListeners.get(channel);
+    if (listeners !== undefined) {
+      for (const listener of [...listeners]) {
+        listener(payload);
+      }
+    }
     for (const record of this.windowRegistry.records()) {
       this.safeSendToWindow(record.windowId, channel, payload);
     }

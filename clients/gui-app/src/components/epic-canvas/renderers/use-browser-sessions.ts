@@ -112,7 +112,9 @@ export function useBrowserSessions(
     [surfaceFocused, surfaceVisible, viewTabId],
   );
   const hostEntry = useHostDirectoryEntry(hostId ?? UNKNOWN_HOST_PLACEHOLDER);
-  const browserView = jarBridgeForHost(args.browserView, hostEntry);
+  const browserView =
+    jarBridgeForHost(args.browserView, hostEntry) ??
+    jarFreeBridgeForHost(args.browserView, hostEntry);
   // Not sent to main, which reads the signed-in user from the desktop auth
   // session it owns; it only decides whether asking is worth an IPC.
   const userId = useRequestContextUserId(args.hostClient);
@@ -226,6 +228,25 @@ export function jarBridgeForHost(
     hostEntry !== null &&
     isRemoteHostDirectoryEntry(hostEntry) &&
     !isPersonalRemoteHost(hostEntry)
+  ) {
+    return null;
+  }
+  return browserView;
+}
+
+/**
+ * The desktop bridge for a remote sandbox or team home, whose `browser.sessions`
+ * connection stays jar-free in main (`openJarFreeBrowserSessionsTransport`) and
+ * never carries the desktop's saved sign-ins.
+ */
+export function jarFreeBridgeForHost(
+  browserView: BrowserViewBridge | null,
+  hostEntry: HostDirectoryEntry | null,
+): BrowserViewBridge | null {
+  if (browserView === null || hostEntry === null) return null;
+  if (
+    !isRemoteHostDirectoryEntry(hostEntry) ||
+    isPersonalRemoteHost(hostEntry)
   ) {
     return null;
   }

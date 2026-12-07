@@ -134,6 +134,8 @@ vi.mock("../../browser-sessions/browser-sessions-transport", async () => {
         websocketUrl: LOCAL_HOST_ENTRY.websocketUrl,
       }),
     }),
+    jarFreeTransportLane: () => null,
+    jarFreeTransportKindOf: () => null,
     openBrowserSessionsTransport: (_target: unknown, userId: string) => {
       captured.transportOpens.push(userId);
       return {

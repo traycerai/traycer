@@ -80,7 +80,13 @@ export function BrowserTileToolbar(props: {
     props.pictureInPicture !== null ||
     controller.profile === "isolated" ||
     showAdvanced;
-  if (!showNav && !showAddress && !showTrailing) return null;
+  if (
+    !showNav &&
+    !showAddress &&
+    !showTrailing &&
+    controller.computerName === null
+  )
+    return null;
 
   return (
     <div className="flex min-h-0 min-w-0 items-center gap-2 border-b border-border px-2 py-1.5 text-ui-sm">

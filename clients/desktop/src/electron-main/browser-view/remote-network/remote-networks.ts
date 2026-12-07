@@ -62,6 +62,7 @@ export interface RemoteNetworksDeps {
   readonly directory: {
     resolve(hostId: string): Promise<HostDirectoryEntry | null>;
     peek(hostId: string): HostDirectoryEntry | null;
+    listedHostIds?: () => ReadonlySet<string> | null;
   };
   /**
    * Main's relay session to one computer for one account, or `null` for a
@@ -288,6 +289,16 @@ export class RemoteNetworks {
         liveSupport.loopback !== "unknown" &&
         liveSupport.egress !== "unknown"
       ) {
+        if (
+          !isPersonalRemoteHost(liveTarget) &&
+          liveSupport.egress !== "supported"
+        ) {
+          this.tearDown(existing, "egress-unsupported");
+          this.retireListener(existing);
+          this.notifyContainmentChange();
+          await this.deps.closeGuests(existing.session).catch(() => undefined);
+          return { kind: "unsupported" };
+        }
         const desiredMode = egressModeFor(liveTarget, liveSupport.egress);
         if (desiredMode !== existing.desiredMode) {
           void this.transitionNetworkMode(existing, desiredMode).catch(
@@ -295,7 +306,15 @@ export class RemoteNetworks {
           );
         }
       }
+      if (!isPersonalRemoteHost(liveTarget) && existing.mode === "direct") {
+        void this.transitionNetworkMode(existing, "home-only").catch(
+          () => undefined,
+        );
+      }
       if (!(await this.awaitSettledProxyReady(userId, partition, existing))) {
+        return { kind: "unavailable" };
+      }
+      if (!isPersonalRemoteHost(liveTarget) && existing.mode !== "home-only") {
         return { kind: "unavailable" };
       }
       return { kind: "ready", partition, mode: existing.mode };
@@ -324,6 +343,22 @@ export class RemoteNetworks {
     if (afterProbe === null) {
       link.end();
       return { kind: "unavailable" };
+    }
+    if (!isPersonalRemoteHost(afterProbe) && probed.egress !== "supported") {
+      link.end();
+      if (existing !== undefined && this.networks.get(partition) === existing) {
+        this.tearDown(existing, "egress-unsupported");
+        this.retireListener(existing);
+        this.notifyContainmentChange();
+        await this.deps.closeGuests(existing.session).catch(() => undefined);
+      }
+      log.info(
+        "[remote-network] sandbox or team home does not offer egress tunnel",
+        {
+          computer: afterProbe.label,
+        },
+      );
+      return { kind: "unsupported" };
     }
     const mode = egressModeFor(afterProbe, probed.egress);
     if (existing !== undefined && this.networks.get(partition) !== existing) {
@@ -362,20 +397,35 @@ export class RemoteNetworks {
       liveTarget === null
         ? null
         : egressModeFor(liveTarget, liveSupport?.egress ?? probed.egress);
+    const nonPersonalWithoutEgress =
+      liveTarget !== null &&
+      !isPersonalRemoteHost(liveTarget) &&
+      liveSupport !== null &&
+      liveSupport.ready &&
+      liveSupport.egress !== "supported";
     if (
       this.disposed ||
       this.deps.userId() !== userId ||
       this.networks.get(partition) !== network ||
       liveTarget === null ||
+      nonPersonalWithoutEgress ||
       liveMode !== network.desiredMode ||
       link.isEnded()
     ) {
       link.end();
       if (this.networks.get(partition) === network) {
-        this.tearDown(network, "stale");
+        this.tearDown(
+          network,
+          nonPersonalWithoutEgress ? "egress-unsupported" : "stale",
+        );
         if (createdFresh || this.disposed || this.deps.userId() !== userId) {
           this.retireListener(network);
         }
+      }
+      if (nonPersonalWithoutEgress) {
+        this.notifyContainmentChange();
+        await this.deps.closeGuests(network.session).catch(() => undefined);
+        return { kind: "unsupported" };
       }
       return { kind: "unavailable" };
     }
@@ -618,6 +668,14 @@ export class RemoteNetworks {
     }
     const row = asRemoteEntry(this.deps.directory.peek(network.hostId));
     if (row === null) return;
+    if (!isPersonalRemoteHost(row) && support.egress !== "supported") {
+      // Sandbox and team homes may never fall back to Mode A.
+      this.tearDown(network, "egress-unsupported");
+      this.retireListener(network);
+      this.notifyContainmentChange();
+      void this.deps.closeGuests(network.session).catch(() => undefined);
+      return;
+    }
     const desiredMode = egressModeFor(row, support.egress);
     if (desiredMode !== network.desiredMode) {
       void this.transitionNetworkMode(network, desiredMode).catch((error) => {
@@ -859,7 +917,10 @@ export class RemoteNetworks {
       const row = asRemoteEntry(this.deps.directory.peek(network.hostId));
       if (row === null || ownerKeyOf(row) !== network.ownerKey) {
         this.tearDown(network, "computer-removed");
-        if (network.isolated) this.retireListener(network);
+        if (network.isolated) {
+          this.retireListener(network);
+          void this.deps.closeGuests(network.session).catch(() => undefined);
+        }
         continue;
       }
       if (
@@ -876,6 +937,21 @@ export class RemoteNetworks {
           });
         });
       }
+    }
+    const userId = this.deps.userId();
+    const listedHostIds = this.deps.directory.listedHostIds?.() ?? null;
+    if (
+      userId !== null &&
+      listedHostIds !== null &&
+      remotePartitionsOfUser(userId).length > 0
+    ) {
+      void removeRemotePartitions(
+        (entry) => entry.userId === userId && !listedHostIds.has(entry.hostId),
+      ).catch((error: unknown) => {
+        log.warn("[remote-network] departed host partition removal failed", {
+          error: describeLogError(error),
+        });
+      });
     }
   }
 
