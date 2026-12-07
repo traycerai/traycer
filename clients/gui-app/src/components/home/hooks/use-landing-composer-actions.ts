@@ -735,7 +735,7 @@ export function useLandingComposerActions(
       // composer's re-validated placement host (see the input's `hostId`), so
       // there is no "no active device" arm left here - a missing/unusable
       // placement was already refused inline before this ran.
-      if (workspaceContextNamesAnotherHost(workspaceContext, activeHostId)) {
+      if (refuseWorkspaceOfAnotherHost(workspaceContext, activeHostId)) {
         draftRuntimeRegistry.complete(attempt);
         return;
       }
@@ -2183,8 +2183,8 @@ function settleUnlandedLandingEpic(input: {
 }
 
 /**
- * Whether the workspace context names another machine than the one the create
- * goes to, which refuses the create with a toast. The workspace context and
+ * Refuses, with a toast, a create whose workspace context names another
+ * machine than the one the create goes to, and says whether it did. The workspace context and
  * the target host arrive as two SEPARATE fields, and on the session-cold image
  * path an IndexedDB await separates their capture from the create. Nothing
  * structural forces a future caller to derive both from one placement, so this
@@ -2193,7 +2193,7 @@ function settleUnlandedLandingEpic(input: {
  * staged intent and placement survive, so a resubmit lands cleanly. A context
  * with no host of its own captured nothing host-specific.
  */
-function workspaceContextNamesAnotherHost(
+function refuseWorkspaceOfAnotherHost(
   workspaceContext: LandingWorkspaceContext,
   activeHostId: string,
 ): boolean {
