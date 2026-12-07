@@ -103,6 +103,8 @@ const EPIC_ID = "epic-collab-tile-reconnect";
 const fixture = vi.hoisted(() => ({
   mountDraftPopover: false,
   mountToolbar: false,
+  mountThreadProbe: false,
+  activateThread: vi.fn(),
   moving: false,
   commentsUnavailable: false,
   queryHash: "reconnect-query",
@@ -194,7 +196,21 @@ vi.mock("@/components/comments", async (importOriginal) => {
       fixture.mountDraftPopover ? (
         <actual.FloatingDraftPopover {...props} />
       ) : null,
-    ThreadAnchorHoverPopover: () => null,
+    ThreadAnchorHoverPopover: (
+      props: ComponentProps<typeof actual.ThreadAnchorHoverPopover>,
+    ) =>
+      fixture.mountThreadProbe ? (
+        <button
+          type="button"
+          disabled={props.blocked}
+          onClick={() => {
+            if (props.canInteract?.() !== false)
+              props.onActivateThread("existing-thread");
+          }}
+        >
+          Open existing thread
+        </button>
+      ) : null,
   };
 });
 vi.mock("@/editor-core", async (importOriginal) => {
@@ -211,7 +227,7 @@ vi.mock("@/editor-core", async (importOriginal) => {
   };
 });
 vi.mock("@/hooks/comments/use-activate-comment-thread", () => ({
-  useActivateCommentThread: () => () => undefined,
+  useActivateCommentThread: () => fixture.activateThread,
 }));
 vi.mock("@/hooks/comments/use-epic-comment-threads", async (importOriginal) => {
   const actual =
@@ -1271,6 +1287,8 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   afterEach(() => {
     fixture.mountDraftPopover = false;
     fixture.mountToolbar = false;
+    fixture.mountThreadProbe = false;
+    fixture.activateThread.mockReset();
     fixture.moving = false;
     fixture.commentsUnavailable = false;
     cleanup();
@@ -2944,6 +2962,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   });
   it("retained toolbar cannot write after the real lane marks its tile read-only", async () => {
     fixture.mountToolbar = true;
+    fixture.mountThreadProbe = true;
     const seed = makeBodySeed("synthetic-read-only-seed", "Alpha target");
     const rig = rigUnderTestWithSeeds(new Map([[NODE_A.id, seed]]));
     const queryClient = createAppQueryClient();
@@ -2970,6 +2989,12 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     await rig.seedDoc(NODE_A.id, seed.docGuid, true);
     expect(latestBodyEditor()).toBe(editor);
     expect(editor.view.dom.getAttribute("contenteditable")).toBe("false");
+    const openThread = screen.getByRole("button", {
+      name: "Open existing thread",
+    });
+    expect(openThread.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(openThread);
+    expect(fixture.activateThread).toHaveBeenCalledWith("existing-thread");
     if (bold.isConnected) fireEvent.click(bold);
     expect(fragment.toJSON()).toBe(before);
   });

@@ -1207,9 +1207,9 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   });
   const onActivateThread = useCallback(
     (threadId: string) => {
-      if (mayUseComments()) activateThread(threadId);
+      if (canNavigateNow()) activateThread(threadId);
     },
-    [activateThread, mayUseComments],
+    [activateThread, canNavigateNow],
   );
 
   useEffect(() => {
@@ -1389,8 +1389,8 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
             canSubmit: mayUseComments,
           }}
           hover={{
-            blocked: !canUseComments,
-            canInteract: mayUseComments,
+            blocked: !canNavigate,
+            canInteract: canNavigateNow,
             epicId,
             hostClient: sessionHostClient,
             artifactId: node.id,
