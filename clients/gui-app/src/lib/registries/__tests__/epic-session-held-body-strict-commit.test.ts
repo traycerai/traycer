@@ -75,6 +75,8 @@ interface Attempts {
   readonly commitUpdates: () => readonly (Uint8Array | null)[];
   /** Holds the next prepare result; resolves with the function that lets it in. */
   readonly nextPrepare: () => Promise<() => void>;
+  /** Lets prepare results in again; a hold nobody released is dropped. */
+  readonly passThrough: () => void;
 }
 
 /** Counts the worker's prepare and commit calls and holds each prepare result. */
@@ -138,6 +140,10 @@ function watchAttempts(): Attempts {
         holding = true;
         waiting = resolve;
       }),
+    passThrough: () => {
+      holding = false;
+      waiting = null;
+    },
   };
 }
 
@@ -334,3 +340,48 @@ it("restages every held key when the destination's body changed during the prepa
     heldKeys,
   );
 });
+
+it.each([1, 5])(
+  "commits the captured attempt while %i keys arrive in every window",
+  async (perWindow) => {
+    const { rig, attempts, release, seed } = await startHeldMove(
+      `strict-commit-stream-${String(perWindow)}`,
+      0,
+    );
+    const typed: string[] = [];
+    const typeWindow = () => {
+      for (let i = 0; i < perWindow; i += 1) {
+        const key = `w${String(typed.length)}`;
+        typed.push(key);
+        rig.typeWithoutSending(edits.append(0, key));
+      }
+    };
+    let letIn = release;
+    for (let round = 0; round < 8 && attempts.commits() === 0; round += 1) {
+      typeWindow();
+      const sent = attempts.prepares();
+      const next = attempts.nextPrepare();
+      letIn();
+      while (attempts.commits() === 0 && attempts.prepares() === sent)
+        await rig.drive();
+      if (attempts.commits() === 0) letIn = await next;
+    }
+    attempts.passThrough();
+    expect(attempts.commits(), "the first commit went out").toBe(1);
+    expect(
+      attempts.prepares(),
+      "the lagging seed's attempt and the committing one; none sent round",
+    ).toBe(2);
+    expect(afterCommit(rig, seed, attempts.commitUpdates()[0])).toEqual([
+      `${LINE} ${typed.join(" ")}`,
+    ]);
+    for (const key of ["x0", "x1", "x2"]) {
+      typed.push(key);
+      await rig.type(edits.append(0, key));
+    }
+    await rig.reaches({ text: [`${LINE} ${typed.join(" ")}`], order: "exact" });
+    expect(rig.snapshot().unsynced).toBe(false);
+    expect(attempts.commits(), "the later keys needed no carry commit").toBe(1);
+  },
+  60_000,
+);
