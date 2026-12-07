@@ -733,8 +733,8 @@ export const chatTranscriptDerivedSchemaPreSetupPlacement = lazySchema(() =>
  * that was appended or updated since that revision. It starts lower where an
  * unchanged row must be served again: a row of a turn the client held active
  * and has since been told was replaced, because the client keeps its own copy
- * of the active turn's records over a serve, and an incomplete row, which only
- * a tail that carries it declares. A row below `fromOrdinal`
+ * of the active turn's records over a serve, and an incomplete row, which a
+ * client counts as hydrated only inside a tail. A row below `fromOrdinal`
  * that changed is announced by the `indexChanged` frames that follow, as a row
  * outside a full tail always is. With nothing changed the tail is empty with
  * `fromOrdinal` equal to `rowCount`. A re-base (`indexRevision: null`) always
