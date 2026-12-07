@@ -6,6 +6,8 @@ import { Keyboard } from "@capacitor/keyboard";
 import { PushNotifications } from "@capacitor/push-notifications";
 import {
   addIntegration as addSentryIntegration,
+  getGlobalScope,
+  getIsolationScope,
   init as initSentry,
   makeFetchTransport,
   webWorkerIntegration,
@@ -50,6 +52,7 @@ import { installManualRedirectFetch } from "../manual-redirect-fetch";
 import { AuthSession, MobileAuthSheet } from "../auth-sheet";
 import { SANDBOXES_UNAVAILABLE_IN_STAGING } from "@traycer-clients/shared/host-client/sandbox-control";
 import { MobileRunnerHost } from "../mobile-runner-host";
+import { forwardScopeToNative } from "../native-crash-context";
 import { attachBuildAndPhoneDetails, sentryInitOptions } from "../sentry";
 import { MobileDeviceDescriber } from "../device-describer";
 import { MobileFileSave, supportsDirectDownload } from "../file-save";
@@ -199,6 +202,10 @@ function bootstrap(): void {
     // Startup never waits on the native calls behind it. The dev browser tab
     // has no phone to describe, and as a dev build no build commit either.
     if (Capacitor.isNativePlatform()) {
+      // First, so what the page sets from here on - the WebView version, the
+      // screen, the trail - also reaches the native crash reports.
+      forwardScopeToNative(getIsolationScope());
+      forwardScopeToNative(getGlobalScope());
       attachBuildAndPhoneDetails(config.buildCommit);
       // Asks gui-app to report its runtime worker's failures
       // (`worker-error-reports.ts`), before any worker starts. The dev

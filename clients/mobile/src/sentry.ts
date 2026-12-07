@@ -1,6 +1,7 @@
 import { App } from "@capacitor/app";
 import { Device } from "@capacitor/device";
 import { setContext, setTag, type BrowserOptions } from "@sentry/browser";
+import type { VisibleScreen } from "@traycer-clients/shared/platform/runner-host";
 import {
   scrubSentryBreadcrumbInPlace,
   scrubSentryEventInPlace,
@@ -127,6 +128,15 @@ export interface SentryBakedConfig {
  * closed set of fields, and they leave through the same projection as any
  * other.
  *
+ * Every report also says which screen was open: gui-app tells the runner host
+ * each time the screen changes (`reportVisibleScreen`), and
+ * `approveVisibleScreen` turns that into the `screen` tag and, for a canvas,
+ * a `screen_details` context of board counts, both approved like the build
+ * and phone details. In the installed app the page's isolation and global
+ * scopes also forward each tag, context and trail entry to the native SDKs
+ * from `init` on (`native-crash-context.ts`), so a native crash, a freeze or
+ * a lost web view process carries the same screen and trail as a page error.
+ *
  * No `setUser` and `sendDefaultPii: false`: the account is never attached to
  * an event. An internal id that appears in an error's own wording stays, by
  * decision: it is opaque, and it is often the detail that makes the report
@@ -175,8 +185,8 @@ export function sentryInitOptions(
   };
 }
 
-/** One of the contexts the shell approves: plain strings and flags only. */
-type ApprovedContext = Readonly<Record<string, string | boolean>>;
+/** One of the contexts the shell approves: plain strings, numbers and flags. */
+type ApprovedContext = Readonly<Record<string, string | number | boolean>>;
 
 /**
  * The build and phone details the shell approved, kept apart from Sentry's
@@ -200,11 +210,38 @@ function approveContext(name: string, context: ApprovedContext): void {
  * value another event processor added or changed.
  */
 export function approvedBuildAndPhoneDetails(): ApprovedReportDetails {
-  const contexts: Record<string, Record<string, string | boolean>> = {};
+  const contexts: Record<
+    string,
+    Record<string, string | number | boolean>
+  > = {};
   for (const [name, context] of Object.entries(approved.contexts)) {
     contexts[name] = { ...context };
   }
   return { tags: { ...approved.tags }, contexts };
+}
+
+/**
+ * The screen in front of the person, from gui-app through the runner host
+ * (`reportVisibleScreen`): the `screen` tag, and for a canvas the
+ * `screen_details` context with its counts, numbers only. Leaving a screen
+ * replaces both, so a report never carries a count from the screen before.
+ * Set on the isolation scope, they also reach the native SDKs
+ * (`native-crash-context.ts`), so a native crash, a freeze or a lost web view
+ * process names the screen too.
+ */
+export function approveVisibleScreen(screen: VisibleScreen): void {
+  approved.tags["screen"] = screen.kind;
+  setTag("screen", screen.kind);
+  const counts = screen.kind === "canvas" ? screen.counts : null;
+  if (counts === null) {
+    delete approved.contexts["screen_details"];
+    setContext("screen_details", null);
+    return;
+  }
+  approveContext("screen_details", {
+    boards: counts.boards,
+    live_boards: counts.liveBoards,
+  });
 }
 
 /**

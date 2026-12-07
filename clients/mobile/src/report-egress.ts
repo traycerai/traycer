@@ -68,7 +68,7 @@ import { REDACTED, maskReportText, originOf } from "./report-text-mask";
 /** The tags and contexts the shell itself approved (`sentry.ts`). */
 export interface ApprovedReportDetails {
   readonly tags: Record<string, string>;
-  readonly contexts: Record<string, Record<string, string | boolean>>;
+  readonly contexts: Record<string, Record<string, string | number | boolean>>;
 }
 
 /** Where the fields a report must not supply for itself come from. */
@@ -364,7 +364,7 @@ function debugImagesFor(
  * event.
  */
 export function projectBreadcrumb(raw: unknown): Breadcrumb {
-  const category = oneOf(BREADCRUMB_CATEGORIES, fieldOf(raw, "category"));
+  const category = oneOf(PAGE_BREADCRUMB_CATEGORIES, fieldOf(raw, "category"));
   return {
     timestamp: numberOf(fieldOf(raw, "timestamp")),
     category,
@@ -551,7 +551,13 @@ function projectClientReport(raw: unknown): ClientReport {
 // The fixed values the SDK (10.70, with its default browser integrations)
 // and this app emit. A value outside them is dropped, never passed on.
 
-const BREADCRUMB_CATEGORIES = [
+/**
+ * The page trail's categories. The native allow-lists mirror this list
+ * (`CrashReportProjection.java`, `CrashReporting.swift`): an entry the page
+ * forwards to the native SDK (`native-crash-context.ts`) is kept whole there
+ * when its category is one of these.
+ */
+export const PAGE_BREADCRUMB_CATEGORIES = [
   "console",
   "fetch",
   "xhr",

@@ -162,6 +162,18 @@ device. Android sets no `android:screenOrientation`.
   worker chunks with debug ids too (`worker.plugins`,
   `scripts/sentry-upload.ts`), so the page build's upload sends their maps
   and its cleanup deletes them.
+  Each report also names the screen in front: gui-app calls
+  `IRunnerHost.reportVisibleScreen` whenever it changes
+  (`VisibleScreenPublisher`; inside a task, the tile the phone shows), and
+  `approveVisibleScreen` (`src/sentry.ts`) sets the `screen` tag, one fixed
+  word, and for a canvas the `screen_details` context, `boards` and
+  `live_boards` only. Leaving a screen replaces both. In the installed app
+  the page's scopes forward every tag, context (not `device`, `os`, `app`,
+  which native owns) and trail entry to the native SDKs through the
+  `TraycerCrashContext` plugin (`src/native-crash-context.ts`, after
+  `@sentry/capacitor`'s `scopeSync.js`), fire and forget. The trail entry
+  forwarded is the one `beforeBreadcrumb` returned; the native allow-lists
+  keep it whole when its category is one of `PAGE_BREADCRUMB_CATEGORIES`.
   Every event and breadcrumb passes the shared scrub
   (`clients/shared/platform/sentry-scrub.ts`, the same hooks the desktop
   renderer installs) - not optional, the link-login code rides in a query
