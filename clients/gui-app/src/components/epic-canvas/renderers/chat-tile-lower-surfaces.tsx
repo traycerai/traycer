@@ -869,7 +869,7 @@ function drawnDockFrame(
  * One sandbox in the dock's Sandboxes panel: the status row its chat card
  * draws, at row density. No creation start to count from here, so a sandbox
  * still coming up shows its state without an elapsed. A viewer can open the
- * information for a sandbox in their list and cannot stop it from the chat.
+ * information for a sandbox in their list and changes nothing from the chat.
  */
 function useChatSandboxRow(
   readOnly: boolean,

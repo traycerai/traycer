@@ -2,8 +2,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// Open and Stop follow the row's own width: beside the body once the card is
-// at least 28rem, and on a row under the details below that. Where a box sits
+// Open, Suspend and Destroy follow the row's own width: beside the body once
+// the card is at least 28rem, and on one line under the details below that. Where a box sits
 // is what jsdom cannot decide. The fixture is the real row in the chat card's
 // frame (`sandbox-status-row.html`).
 
@@ -57,11 +57,19 @@ function centreY(item: Box): number {
   return item.y + item.height / 2;
 }
 
-/** Vertical centre of the block the two boxes cover together. */
-function unionCentreY(first: Box, second: Box): number {
-  const top = Math.min(first.y, second.y);
-  const bottom = Math.max(bottomOf(first), bottomOf(second));
+/** Vertical centre of the block the boxes cover together. */
+function unionCentreY(...boxes: readonly Box[]): number {
+  const top = Math.min(...boxes.map((item) => item.y));
+  const bottom = Math.max(...boxes.map(bottomOf));
   return (top + bottom) / 2;
+}
+
+/** Open, Suspend and Destroy on one line, in that order. */
+function expectOneLine(open: Box, suspend: Box, destroy: Box): void {
+  expect(Math.abs(centreY(open) - centreY(suspend))).toBeLessThanOrEqual(1);
+  expect(Math.abs(centreY(suspend) - centreY(destroy))).toBeLessThanOrEqual(1);
+  expect(rightOf(open)).toBeLessThanOrEqual(suspend.x);
+  expect(rightOf(suspend)).toBeLessThanOrEqual(destroy.x);
 }
 
 function expectInside(inner: Box, outer: Box): void {
@@ -77,13 +85,14 @@ function awakeCard(page: Page, width: "22rem" | "44rem"): Locator {
     .getByTestId("fixture-card-awake");
 }
 
-/** The OS tile, the name-and-details body, and the two actions. */
+/** The OS tile, the name-and-details body, and the three actions. */
 function rowParts(card: Locator): {
   readonly icon: Locator;
   readonly body: Locator;
   readonly details: Locator;
   readonly open: Locator;
-  readonly stop: Locator;
+  readonly suspend: Locator;
+  readonly destroy: Locator;
 } {
   const layout = card.locator(":scope > div > div");
   return {
@@ -91,7 +100,8 @@ function rowParts(card: Locator): {
     body: layout.locator(":scope > div").first(),
     details: card.getByTestId("sandbox-status-row-details"),
     open: card.getByTestId("sandbox-status-row-open"),
-    stop: card.getByTestId("sandbox-status-row-stop"),
+    suspend: card.getByTestId("sandbox-status-row-suspend"),
+    destroy: card.getByTestId("sandbox-status-row-destroy"),
   };
 }
 
@@ -114,56 +124,57 @@ async function contentRight(card: Locator): Promise<number> {
   return edge;
 }
 
-test("in a wide card Open and Stop sit to the right of the body, on one line, centred with the icon and body", async ({
+test("in a wide card Open, Suspend and Destroy sit to the right of the body, on one line, centred with the icon and body", async ({
   page,
 }) => {
   await openFixture(page);
   const card = awakeCard(page, "44rem");
   const parts = rowParts(card);
   await expect(parts.open).toBeVisible();
-  await expect(parts.stop).toBeVisible();
+  await expect(parts.suspend).toBeVisible();
+  await expect(parts.destroy).toBeVisible();
 
   const cardBox = await box(card, "the wide awake card");
   const icon = await box(parts.icon, "the wide card's icon");
   const body = await box(parts.body, "the wide card's body");
   const open = await box(parts.open, "Open on the wide card");
-  const stop = await box(parts.stop, "Stop on the wide card");
+  const suspend = await box(parts.suspend, "Suspend on the wide card");
+  const destroy = await box(parts.destroy, "Destroy on the wide card");
 
   expect(open.x).toBeGreaterThanOrEqual(rightOf(body));
-  expect(stop.x).toBeGreaterThanOrEqual(rightOf(body));
-  expectInside(open, cardBox);
-  expectInside(stop, cardBox);
-  // One line: the two buttons share a vertical centre and sit in a row.
-  expect(Math.abs(centreY(open) - centreY(stop))).toBeLessThanOrEqual(1);
-  expect(rightOf(open)).toBeLessThanOrEqual(stop.x);
+  for (const action of [open, suspend, destroy]) {
+    expectInside(action, cardBox);
+  }
+  expectOneLine(open, suspend, destroy);
   // A couple of pixels of the icon-and-body block's vertical centre.
   expect(
-    Math.abs(unionCentreY(open, stop) - unionCentreY(icon, body)),
+    Math.abs(unionCentreY(open, suspend, destroy) - unionCentreY(icon, body)),
   ).toBeLessThanOrEqual(2);
 });
 
-test("in a narrow card Open and Stop sit below the details, right-aligned to the card's content edge", async ({
+test("in a narrow card Open, Suspend and Destroy sit on one line below the details, right-aligned to the card's content edge", async ({
   page,
 }) => {
   await openFixture(page);
   const card = awakeCard(page, "22rem");
   const parts = rowParts(card);
   await expect(parts.open).toBeVisible();
-  await expect(parts.stop).toBeVisible();
+  await expect(parts.suspend).toBeVisible();
+  await expect(parts.destroy).toBeVisible();
 
   const cardBox = await box(card, "the narrow awake card");
   const details = await box(parts.details, "the narrow card's details");
   const open = await box(parts.open, "Open on the narrow card");
-  const stop = await box(parts.stop, "Stop on the narrow card");
+  const suspend = await box(parts.suspend, "Suspend on the narrow card");
+  const destroy = await box(parts.destroy, "Destroy on the narrow card");
   const edge = await contentRight(card);
 
   expect(open.y).toBeGreaterThanOrEqual(bottomOf(details));
-  expect(stop.y).toBeGreaterThanOrEqual(bottomOf(details));
-  expect(
-    Math.abs(Math.max(rightOf(open), rightOf(stop)) - edge),
-  ).toBeLessThanOrEqual(1);
-  expectInside(open, cardBox);
-  expectInside(stop, cardBox);
+  expectOneLine(open, suspend, destroy);
+  expect(Math.abs(rightOf(destroy) - edge)).toBeLessThanOrEqual(1);
+  for (const action of [open, suspend, destroy]) {
+    expectInside(action, cardBox);
+  }
 });
 
 test("at the narrow width no card overflows sideways, and a long name wraps", async ({
