@@ -21,9 +21,12 @@ const ROOTS = [
   path.join(CLIENTS, "desktop", "src"),
 ];
 
-/** A request of `epic.createChat`: sent on a client, or a host mutation of it. */
+/**
+ * A request that starts a chat: `epic.createChat` sent on a client or as a
+ * host mutation, or the mutation of `epic.continueSubagent`.
+ */
 const CREATE_CHAT_REQUEST =
-  /\.request\w*\(\s*"epic\.createChat"|useHostMutation<[^>]*"epic\.createChat"/g;
+  /\.request\w*\(\s*"epic\.(?:createChat|continueSubagent)"|useHostMutation<[^>]*"epic\.createChat"|method: "epic\.continueSubagent"/g;
 
 const PREFLIGHT_CALL = /\brefuseChatOnOlderComputer\(/g;
 
@@ -57,7 +60,7 @@ const createChatCallers = ROOT_SOURCES.flatMap(({ files }) => files).flatMap(
 );
 
 describe("every chat this app starts", () => {
-  it("is found where it is sent, in every package that sends for the app: the create mutation and the task panel's bots and threads", () => {
+  it("is found where it is sent, in every package that sends for the app: the create mutation, a subagent continued as a chat, and the task panel's bots and threads", () => {
     for (const { root, files } of ROOT_SOURCES)
       expect(files, root).not.toEqual([]);
     expect(createChatCallers.map(({ file }) => file).sort()).toEqual([
@@ -67,6 +70,13 @@ describe("every chat this app starts", () => {
         "hooks",
         "epic",
         "use-epic-chat-mutations.ts",
+      ),
+      path.join(
+        "gui-app",
+        "src",
+        "hooks",
+        "epic",
+        "use-epic-continue-subagent-mutation.ts",
       ),
       path.join("gui-app", "src", "lib", "bots-in-tasks", "start-thread.ts"),
     ]);
