@@ -80,6 +80,10 @@ more: it now also installs the `commit-msg` hook that checks the DCO sign-off,
 and for a maintainer pull request into `main` that hook is the only check of
 it.
 
+If you installed the hooks before December 2026, run `pre-commit install` once
+more: it now also installs the `pre-merge-commit` hook, so a merge that git
+commits by itself is checked like any other commit.
+
 The hooks then run on every commit; run them on demand with
 `pre-commit run --all-files`. Tests are intentionally excluded from the hook
 and run as separate CI checks. Run a targeted test locally when it helps your

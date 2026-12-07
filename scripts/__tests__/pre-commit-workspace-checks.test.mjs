@@ -42,6 +42,16 @@ const BASH_PRELUDE = [
   '  for argument do printf "%s\\0" "$argument" >> "$WORKSPACE_CHECK_CALLS"; done',
   // `nx show projects --affected` answers from WORKSPACE_CHECK_AFFECTED.
   '  if [ "${2-}" = "nx" ] && [ "${3-}" = "show" ]; then printf "%s" "${WORKSPACE_CHECK_AFFECTED:-[]}"; fi',
+  // `nx affected --target=compile` prints WORKSPACE_CHECK_COMPILE_OUTPUT and
+  // exits with WORKSPACE_CHECK_COMPILE_STATUS.
+  '  if [ "${2-}" = "nx" ] && [ "${3-}" = "affected" ]; then',
+  "    for argument do",
+  '      if [ "$argument" = "--target=compile" ]; then',
+  '        if [ -n "${WORKSPACE_CHECK_COMPILE_OUTPUT:-}" ]; then printf "%s\\n" "$WORKSPACE_CHECK_COMPILE_OUTPUT"; fi',
+  '        return "${WORKSPACE_CHECK_COMPILE_STATUS:-0}"',
+  "      fi",
+  "    done",
+  "  fi",
   "}",
   "git() {",
   '  if [ "$#" -eq 2 ] && [ "$1" = "rev-parse" ] && [ "$2" = "--show-toplevel" ]; then',
@@ -52,6 +62,42 @@ const BASH_PRELUDE = [
   '    printf "%s" "origin/main"',
   "    return 0",
   "  fi",
+  // The comparison commit: its argv, and the identity and dates it was made
+  // with.
+  '  if [ "${1-}" = "commit-tree" ]; then',
+  '    printf "%s\\n" "$*" >> "$WORKSPACE_CHECK_GIT_LOG"',
+  '    printf "%s\\n" "${GIT_AUTHOR_NAME-unset}" "${GIT_AUTHOR_EMAIL-unset}" "${GIT_AUTHOR_DATE-unset}" "${GIT_COMMITTER_NAME-unset}" "${GIT_COMMITTER_EMAIL-unset}" "${GIT_COMMITTER_DATE-unset}" >> "$WORKSPACE_CHECK_IDENTITY"',
+  '    if [ -n "${WORKSPACE_CHECK_COMMIT_TREE_ERROR:-}" ]; then',
+  '      echo "$WORKSPACE_CHECK_COMMIT_TREE_ERROR" >&2',
+  "      return 128",
+  "    fi",
+  '    printf "%s\\n" "$WORKSPACE_CHECK_COMPARISON"',
+  "    return 0",
+  "  fi",
+  // One numstat line per file the comparison commit changes against the base.
+  '  if [ "${1-}" = "diff" ] && [ "${2-}" = "--numstat" ]; then',
+  '    printf "%s\\n" "$*" >> "$WORKSPACE_CHECK_GIT_LOG"',
+  '    printf "%s" "$WORKSPACE_CHECK_CHANGED" | while IFS= read -r path; do printf "1\\t0\\t%s\\n" "$path"; done',
+  "    return 0",
+  "  fi",
+  // A merge in progress: the MERGE_HEAD path (the file may not exist), HEAD's
+  // full sha and the tree a merge commit would record.
+  '  if [ "$#" -eq 3 ] && [ "$1" = "rev-parse" ] && [ "$2" = "--git-path" ] && [ "$3" = "MERGE_HEAD" ]; then',
+  '    printf "%s\\n" "$WORKSPACE_CHECK_MERGE_HEAD_PATH"',
+  "    return 0",
+  "  fi",
+  '  if [ "$1" = "rev-parse" ] && [ "${!#}" = "HEAD" ]; then',
+  '    printf "%s\\n" "$WORKSPACE_CHECK_HEAD"',
+  "    return 0",
+  "  fi",
+  '  if [ "$#" -eq 1 ] && [ "$1" = "write-tree" ]; then',
+  '    if [ -n "${WORKSPACE_CHECK_WRITE_TREE_ERROR:-}" ]; then',
+  '      echo "$WORKSPACE_CHECK_WRITE_TREE_ERROR" >&2',
+  "      return 128",
+  "    fi",
+  '    printf "%s\\n" "$WORKSPACE_CHECK_TREE"',
+  "    return 0",
+  "  fi",
   // `git diff --exit-code`, the CI lint lane's check that --fix changed nothing.
   '  if [ "${1-}" = "diff" ]; then',
   '    printf "%s\\0" "$#" >> "$WORKSPACE_CHECK_CALLS"',
@@ -60,8 +106,18 @@ const BASH_PRELUDE = [
   "  fi",
   "  return 1",
   "}",
-  'source "$1"',
+  // The arguments after the script path reach the hook as its own arguments;
+  // the script's path is shifted off first so `source` does not leave it in
+  // the hook's `$1`.
+  'hook_under_test="$1"',
+  "shift",
+  'source "$hook_under_test" "$@"',
 ].join("\n");
+const HEAD_SHA = "a".repeat(40);
+const MERGE_SHA = "b".repeat(40);
+const OTHER_MERGE_SHA = "c".repeat(40);
+const TREE_SHA = "d".repeat(40);
+const COMPARISON_SHA = "9".repeat(40);
 const FAIL_CLOSED_STUB = [
   "#!/bin/sh",
   "echo unexpected tool invocation >&2",
@@ -78,10 +134,39 @@ function createStub(name, body) {
 
 // `githubActions` unset follows `ci`: a real runner sets both, and an agent's
 // laptop shell may set CI alone.
-function runHook({ ci, githubActions, base, head, affected, lane, dirty }) {
+//
+// `mergeHead` is the lines of the MERGE_HEAD file, or undefined for none.
+// `changed` is the paths the staged merge result changes against the base.
+// `writeTreeError` and `commitTreeError` are what git prints when it fails to
+// make the tree or the comparison commit (undefined: it works).
+// `args` are the hook's own arguments. A nonzero exit fails the harness unless
+// `allowFailure` is set.
+function runHook({
+  ci,
+  githubActions,
+  base,
+  head,
+  affected,
+  lane,
+  dirty,
+  mergeHead,
+  changed,
+  writeTreeError,
+  commitTreeError,
+  args,
+  compileOutput,
+  compileStatus,
+  allowFailure,
+}) {
   const fixture = mkdtempSync(join(tmpdir(), "oss-workspace-checks-root-"));
   const slotDir = mkdtempSync(join(tmpdir(), "oss-workspace-checks-slot-"));
   const callsFile = join(fixture, "calls.bin");
+  const identityFile = join(fixture, "identity.log");
+  const gitLogFile = join(fixture, "git.log");
+  const mergeHeadPath = join(fixture, "MERGE_HEAD");
+  if (mergeHead !== undefined) {
+    writeFileSync(mergeHeadPath, `${mergeHead.join("\n")}\n`, "utf8");
+  }
   const bunx = createStub("bunx", FAIL_CLOSED_STUB);
   const nx = createStub("nx", FAIL_CLOSED_STUB);
 
@@ -89,9 +174,32 @@ function runHook({ ci, githubActions, base, head, affected, lane, dirty }) {
     ...process.env,
     PATH: `${bunx.directory}${delimiter}${nx.directory}${delimiter}${process.env.PATH}`,
     WORKSPACE_CHECK_CALLS: callsFile,
+    WORKSPACE_CHECK_IDENTITY: identityFile,
+    WORKSPACE_CHECK_COMPARISON: COMPARISON_SHA,
+    WORKSPACE_CHECK_GIT_LOG: gitLogFile,
+    WORKSPACE_CHECK_CHANGED: changed?.map((path) => `${path}\n`).join("") ?? "",
     WORKSPACE_CHECK_ROOT: fixture,
     TRAYCER_MACHINE_SLOT_DIR: slotDir,
+    WORKSPACE_CHECK_MERGE_HEAD_PATH: mergeHeadPath,
+    WORKSPACE_CHECK_HEAD: HEAD_SHA,
+    WORKSPACE_CHECK_TREE: TREE_SHA,
+    WORKSPACE_CHECK_COMPILE_STATUS: String(compileStatus ?? 0),
   };
+  for (const role of ["AUTHOR", "COMMITTER"]) {
+    for (const field of ["NAME", "EMAIL", "DATE"]) {
+      delete env[`GIT_${role}_${field}`];
+    }
+  }
+  if (compileOutput !== undefined) {
+    env.WORKSPACE_CHECK_COMPILE_OUTPUT = compileOutput;
+  }
+  for (const [name, value] of [
+    ["WORKSPACE_CHECK_WRITE_TREE_ERROR", writeTreeError],
+    ["WORKSPACE_CHECK_COMMIT_TREE_ERROR", commitTreeError],
+  ]) {
+    if (value === undefined) delete env[name];
+    else env[name] = String(value);
+  }
   if (affected !== undefined) env.WORKSPACE_CHECK_AFFECTED = affected;
   else delete env.WORKSPACE_CHECK_AFFECTED;
   if (lane === undefined) delete env.WORKSPACE_CHECK_LANE;
@@ -110,14 +218,14 @@ function runHook({ ci, githubActions, base, head, affected, lane, dirty }) {
   try {
     const result = spawnSync(
       "/bin/bash",
-      ["-c", BASH_PRELUDE, "hook", SCRIPT],
+      ["-c", BASH_PRELUDE, "hook", SCRIPT, ...(args ?? [])],
       {
         cwd: fixture,
         encoding: "utf8",
         env,
       },
     );
-    if (result.status !== 0) {
+    if (result.status !== 0 && !allowFailure) {
       throw new Error(
         `hook harness failed (${String(result.status)}): ${result.stderr || result.error?.message || result.stdout}`,
       );
@@ -132,8 +240,14 @@ function runHook({ ci, githubActions, base, head, affected, lane, dirty }) {
         index += argumentCount;
       }
     }
+    const identity = existsSync(identityFile)
+      ? readFileSync(identityFile, "utf8").split("\n").filter(Boolean)
+      : [];
+    const gitLog = existsSync(gitLogFile)
+      ? readFileSync(gitLogFile, "utf8").split("\n").filter(Boolean)
+      : [];
     const slotLockFiles = existsSync(slotDir) ? readdirSync(slotDir) : [];
-    return { result, calls, slotLockFiles };
+    return { result, calls, identity, gitLog, slotLockFiles };
   } finally {
     rmSync(fixture, { recursive: true, force: true });
     rmSync(slotDir, { recursive: true, force: true });
@@ -306,5 +420,322 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
       ),
     ).toBe(true);
     expect(slotLockFiles).toContain("traycer-slot-commit-checks.0.lock");
+  });
+
+  describe("merge modes", () => {
+    const UNKNOWN_PARENTS =
+      "unknown (not readable before the merge commit exists)";
+    const mergeHeader = (parents, base, source) =>
+      `merge-checks: parents=${parents} base=${base} (${source}) tree=${TREE_SHA}`;
+    const fallbackSource = (reason) =>
+      `merge-checks: base source: first parent: ${reason}`;
+    const changedLine = (count) =>
+      `merge-checks: changed files vs base: ${count}`;
+    const mergeLines = (stdout) =>
+      stdout.split("\n").filter((line) => line.startsWith("merge-checks:"));
+    const isNx = (args) => args[0] === "x" && args[1] === "nx";
+    const isNxShow = (args) => isNx(args) && args[2] === "show";
+    const isCompile = (args) => isNx(args) && args[2] === "affected";
+    const commitTree = (base) =>
+      `commit-tree --no-gpg-sign ${TREE_SHA} -p ${base} -m merge-checks`;
+    const numstat = (base) =>
+      `diff --numstat --no-renames ${base} ${COMPARISON_SHA}`;
+    const compared = (base) => [`--base=${base}`, `--head=${COMPARISON_SHA}`];
+    const FILES = ["proj-a/src/a.ts", "proj b/c d.ts"];
+
+    it("--merge-commit checks the merged tree against MERGE_HEAD, in order", () => {
+      const { result, calls, identity, gitLog, slotLockFiles } = runHook({
+        ci: false,
+        args: ["--merge-commit"],
+        mergeHead: [MERGE_SHA],
+        changed: FILES,
+        affected: '["proj-a","proj-b"]',
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(mergeLines(result.stdout).slice(0, 4)).toEqual([
+        mergeHeader(2, MERGE_SHA, "MERGE_HEAD"),
+        "merge-checks: base source: MERGE_HEAD",
+        changedLine(2),
+        "merge-checks: affected projects (2): proj-a proj-b",
+      ]);
+      expect(slotLockFiles).toContain("traycer-slot-commit-checks.0.lock");
+      expect(gitLog).toEqual([commitTree(MERGE_SHA), numstat(MERGE_SHA)]);
+      // Fixed, so the same tree and base always give the same commit.
+      expect(identity).toEqual([
+        "merge-checks",
+        "merge-checks@localhost",
+        "1970-01-01T00:00:00Z",
+        "merge-checks",
+        "merge-checks@localhost",
+        "1970-01-01T00:00:00Z",
+      ]);
+
+      expect(calls[0]).toEqual([
+        "x",
+        "nx",
+        "show",
+        "projects",
+        "--affected",
+        ...compared(MERGE_SHA),
+        "--json",
+      ]);
+      expect(calls[1]).toEqual([
+        "scripts/lint-changed-files.mjs",
+        MERGE_SHA,
+        "--exact-base",
+        COMPARISON_SHA,
+      ]);
+      expect(calls[2]).toEqual(["run", "format"]);
+      expect(calls[3]).toEqual([
+        "x",
+        "nx",
+        "affected",
+        "--target=compile",
+        ...compared(MERGE_SHA),
+        "--outputStyle=static-failures-only",
+        "--parallel=3",
+      ]);
+      expect(calls[4]).toEqual([
+        "x",
+        "nx",
+        "show",
+        "projects",
+        "--affected",
+        ...compared(MERGE_SHA),
+        "--projects=@traycer/protocol",
+        "--json",
+      ]);
+      expect(calls).toHaveLength(5);
+    });
+
+    it("--merge-commit stops after one nx call when nothing is affected", () => {
+      const { result, calls } = runHook({
+        ci: false,
+        args: ["--merge-commit"],
+        mergeHead: [MERGE_SHA],
+        affected: "[]",
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(mergeLines(result.stdout)).toEqual([
+        mergeHeader(2, MERGE_SHA, "MERGE_HEAD"),
+        "merge-checks: base source: MERGE_HEAD",
+        changedLine(0),
+        "merge-checks: affected projects: 0 (nothing to check)",
+      ]);
+      expect(calls).toHaveLength(1);
+      expect(isNxShow(calls[0])).toBe(true);
+    });
+
+    it("--merge-commit fails when the compile step fails", () => {
+      const { result, calls } = runHook({
+        ci: false,
+        args: ["--merge-commit"],
+        mergeHead: [MERGE_SHA],
+        affected: '["proj-a"]',
+        compileStatus: 1,
+        allowFailure: true,
+      });
+
+      expect(result.status).not.toBe(0);
+      expect(mergeLines(result.stdout)[0]).toBe(
+        mergeHeader(2, MERGE_SHA, "MERGE_HEAD"),
+      );
+      expect(calls.some(isCompile)).toBe(true);
+      expect(result.stdout).not.toContain("merge-checks: compile:");
+      expect(hasArgs(calls, "--projects=@traycer/protocol")).toBe(false);
+    });
+
+    it("--merge-commit without MERGE_HEAD is a silent no-op", () => {
+      const { result, calls, slotLockFiles } = runHook({
+        ci: false,
+        args: ["--merge-commit"],
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe("");
+      expect(calls).toEqual([]);
+      expect(slotLockFiles).toEqual([]);
+    });
+
+    it("the plain hook defers to merge-checks while a merge is being finished", () => {
+      const { result, calls } = runHook({ ci: false, mergeHead: [MERGE_SHA] });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe(
+        "workspace-checks: merge commit, handled by merge-checks\n",
+      );
+      expect(calls).toEqual([]);
+    });
+
+    it("--merge-commit on an octopus merge uses the first parent as base", () => {
+      const { result, gitLog } = runHook({
+        ci: false,
+        args: ["--merge-commit"],
+        mergeHead: [MERGE_SHA, OTHER_MERGE_SHA],
+        changed: FILES,
+        affected: "[]",
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(mergeLines(result.stdout).slice(0, 3)).toEqual([
+        mergeHeader(3, HEAD_SHA, "first parent"),
+        fallbackSource("more than one merged-in commit"),
+        changedLine(2),
+      ]);
+      expect(gitLog).toEqual([commitTree(HEAD_SHA), numstat(HEAD_SHA)]);
+    });
+
+    // nx diffs the base against the comparison commit and nothing else: stdin,
+    // `--files` or either working-tree flag would change what it selects.
+    it.each([
+      [
+        "--merge-commit",
+        MERGE_SHA,
+        { args: ["--merge-commit"], mergeHead: [MERGE_SHA] },
+      ],
+      ["--auto-merge", HEAD_SHA, { args: ["--auto-merge"] }],
+    ])(
+      "%s gives every nx call the base and the comparison commit and no other file source",
+      (_name, base, run) => {
+        const { result, calls } = runHook({
+          ci: false,
+          changed: FILES,
+          affected: '["proj-a"]',
+          ...run,
+        });
+
+        expect(result.status, result.stderr).toBe(0);
+        const nxCalls = calls.filter(isNx);
+        expect(nxCalls).toHaveLength(3);
+        for (const args of nxCalls) {
+          expect(args).toEqual(expect.arrayContaining(compared(base)));
+          for (const argument of args) {
+            expect(argument).not.toMatch(
+              /^--(stdin|uncommitted|untracked|files)(=|$)/,
+            );
+          }
+        }
+      },
+    );
+
+    it.each([
+      [
+        "write-tree",
+        { writeTreeError: "fatal: git-write-tree: error building trees" },
+        "fatal: git-write-tree: error building trees",
+      ],
+      [
+        "commit-tree",
+        { commitTreeError: "fatal: unable to write commit object" },
+        "fatal: unable to write commit object",
+      ],
+    ])(
+      "refuses the merge when git %s fails, before any nx call",
+      (_command, failure, message) => {
+        const { result, calls } = runHook({
+          ci: false,
+          args: ["--merge-commit"],
+          mergeHead: [MERGE_SHA],
+          changed: FILES,
+          affected: '["proj-a"]',
+          allowFailure: true,
+          ...failure,
+        });
+
+        expect(result.status).not.toBe(0);
+        expect(`${result.stdout}${result.stderr}`).toContain(
+          `merge-checks: cannot make the comparison commit: ${message}`,
+        );
+        expect(calls).toEqual([]);
+      },
+    );
+
+    it.each([["--merge-commit"], ["--auto-merge"]])(
+      "%s does nothing in CI",
+      (mode) => {
+        const { result, calls, slotLockFiles } = runHook({
+          ci: true,
+          args: [mode],
+          mergeHead: [MERGE_SHA],
+        });
+
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toBe("");
+        expect(calls).toEqual([]);
+        expect(slotLockFiles).toEqual([]);
+      },
+    );
+
+    it("the plain hook ignores MERGE_HEAD in CI", () => {
+      const { result, calls } = runHook({
+        ci: true,
+        base: "base-sha",
+        head: "head-sha",
+        mergeHead: [MERGE_SHA],
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).not.toContain("handled by merge-checks");
+      expect(calls.some(isCompile)).toBe(true);
+      expect(hasArgs(calls, "run", "format:check")).toBe(true);
+    });
+
+    it("counts compile tasks that ran and that were replayed, and echoes the output", () => {
+      const compileOutput = [
+        "✔  nx run proj-a:compile  [existing outputs match the cache, left as is]",
+        "✔  nx run proj-b:compile  [local cache]",
+        "✔  nx run proj-c:compile",
+        "✔  nx run proj-c:lint",
+        "✔  nx run proj-d:build  [local cache]",
+      ].join("\n");
+      const { result } = runHook({
+        ci: false,
+        args: ["--merge-commit"],
+        mergeHead: [MERGE_SHA],
+        affected: '["proj-a","proj-b","proj-c"]',
+        compileOutput,
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain(`${compileOutput}\n`);
+      expect(mergeLines(result.stdout).at(-1)).toBe(
+        "merge-checks: compile: ran 1, replayed 2",
+      );
+    });
+
+    // nx prints no task lines in an agent shell without the output style, so
+    // a zero count is not evidence that nothing ran.
+    it("does not report a compile count when nx printed no task lines", () => {
+      const { result } = runHook({
+        ci: false,
+        args: ["--merge-commit"],
+        mergeHead: [MERGE_SHA],
+        affected: '["proj-a","proj-b"]',
+        compileOutput: "NX   2 tasks: 2 succeeded",
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(mergeLines(result.stdout).at(-1)).toBe(
+        "merge-checks: compile: ran/replayed not determined (no per-task lines in nx output)",
+      );
+      expect(result.stdout).not.toContain("merge-checks: compile: ran ");
+    });
+
+    it.each([["--merge"], ["merge-commit"]])(
+      "rejects the unknown argument %s with exit 2",
+      (argument) => {
+        const { result, calls } = runHook({
+          ci: false,
+          args: [argument],
+          allowFailure: true,
+        });
+
+        expect(result.status).toBe(2);
+        expect(calls).toEqual([]);
+      },
+    );
   });
 });
