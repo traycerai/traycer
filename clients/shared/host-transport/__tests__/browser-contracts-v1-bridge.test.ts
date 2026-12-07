@@ -261,6 +261,32 @@ describe("browser-contracts-v1-bridge", () => {
     ).toBe(false);
   });
 
+  it("ignores remoteDesktopLifecycleReady and refuses openTabOnWindow against a @1 host", () => {
+    expect(
+      projectBrowserSessionsClientFrameToV10(
+        browserSessionsClientFrameSchema.parse({
+          kind: "remoteDesktopLifecycleReady",
+          hasBinaryPayload: false,
+          desktopWindowId: "window-1",
+          deviceLabel: "My Mac",
+        }),
+      ),
+    ).toEqual({ kind: "ignored" });
+    expect(
+      projectBrowserSessionsClientFrameToV10(
+        browserSessionsClientFrameSchema.parse({
+          kind: "openTabOnWindow",
+          hasBinaryPayload: false,
+          requestId: "open-win-1",
+          sessionId: null,
+          tabId: null,
+          url: "https://example.com",
+          desktopWindowId: "window-1",
+        }),
+      ),
+    ).toEqual({ kind: "unsupported", requestId: "open-win-1" });
+  });
+
   it("refuses attachTab and moveTab, which this line has no spelling for", () => {
     for (const kind of ["attachTab", "moveTab"] as const) {
       const projected = projectBrowserSessionsClientFrameToV10(

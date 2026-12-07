@@ -510,6 +510,7 @@ export function createRegistryHarness(): RegistryHarness {
           bearerListeners.delete(listener);
         };
       },
+      readDeviceLabel: async () => null,
       emit: (windowId, envelope) => {
         emitted.push({ windowId, envelope });
       },

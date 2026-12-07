@@ -230,6 +230,8 @@ function setup(
   const electronTabs = createElectronTabs({
     hostId: "host-1",
     windowId: "window-1",
+    remoteRoute: false,
+    canAcceptCreate: () => true,
     tabs,
     connectionId,
     sendFrame: (frame) => sent.push(frame),
@@ -299,6 +301,8 @@ function setupWithNativeCapture(
   const electronTabs = createElectronTabs({
     hostId: "host-1",
     windowId: "window-1",
+    remoteRoute: false,
+    canAcceptCreate: () => true,
     tabs,
     connectionId,
     sendFrame: (frame) => sent.push(frame),
@@ -640,6 +644,7 @@ describe("createElectronTabs", () => {
           tabId: "tab-1",
           requestedUrl: "https://example.com/",
           profile: "primary",
+          remoteRoute: false,
           seedStorageState: null,
           // The seed is a host->jar write, so main prices it against the
           // stream incarnation that sent it. Read at call time, not
@@ -1772,6 +1777,7 @@ describe("releasing a guest the stream holds no birth for", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: "connection-0",
     });
@@ -1900,5 +1906,186 @@ describe("releasing a guest the stream holds no birth for", () => {
     expect(
       sent.filter((frame) => frame.kind === "electronTabCreateFailed"),
     ).toEqual([]);
+  });
+});
+
+describe("remote route placement, seed stripping, and home-computer ownership", () => {
+  it("forwards remoteRoute and strips seedStorageState when profile is isolated", async () => {
+    const recorder = createTabRecorder();
+    const sent: BrowserSessionsClientFrame[] = [];
+    const electronTabs = createElectronTabs({
+      hostId: "remote-host-1",
+      windowId: "window-1",
+      remoteRoute: true,
+      canAcceptCreate: () => true,
+      tabs: recorder.port,
+      connectionId: () => "connection-1",
+      sendFrame: (frame) => sent.push(frame),
+      onTabBound: () => undefined,
+      onTabReleased: () => undefined,
+      onDemandChanged: () => undefined,
+      nativeCapture: null,
+    });
+    activeElectronTabs.add(electronTabs);
+
+    const seedState = {
+      cookies: [
+        {
+          name: "sid",
+          value: "secret",
+          domain: ".example.com",
+          path: "/",
+          expires: -1,
+          httpOnly: true,
+          secure: true,
+          sameSite: "Lax" as const,
+          partitionKey: null,
+        },
+      ],
+      origins: [],
+    };
+
+    electronTabs.handleFrame({
+      ...CREATE,
+      requestId: "req-primary",
+      sessionId: "sess-primary",
+      tabId: "tab-primary",
+      profile: "primary",
+      seedStorageState: seedState,
+    });
+    electronTabs.handleFrame({
+      ...CREATE,
+      requestId: "req-isolated",
+      sessionId: "sess-isolated",
+      tabId: "tab-isolated",
+      profile: "isolated",
+      seedStorageState: seedState,
+    });
+
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(2));
+    expect(recorder.ensured[0]?.input).toMatchObject({
+      hostId: "remote-host-1",
+      profile: "primary",
+      remoteRoute: true,
+      seedStorageState: seedState,
+    });
+    expect(recorder.ensured[1]?.input).toMatchObject({
+      hostId: "remote-host-1",
+      profile: "isolated",
+      remoteRoute: true,
+      seedStorageState: null,
+    });
+  });
+
+  it("refuses createElectronTab with native_unavailable when unaccepted", async () => {
+    const recorder = createTabRecorder();
+    const sent: BrowserSessionsClientFrame[] = [];
+    const electronTabs = createElectronTabs({
+      hostId: "remote-host-1",
+      windowId: "window-1",
+      remoteRoute: true,
+      canAcceptCreate: () => false,
+      tabs: recorder.port,
+      connectionId: () => "connection-1",
+      sendFrame: (frame) => sent.push(frame),
+      onTabBound: () => undefined,
+      onTabReleased: () => undefined,
+      onDemandChanged: () => undefined,
+      nativeCapture: null,
+    });
+    activeElectronTabs.add(electronTabs);
+
+    electronTabs.handleFrame(CREATE);
+
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({
+      kind: "electronTabCreateFailed",
+      requestId: CREATE.requestId,
+      code: "native_unavailable",
+    });
+    expect(recorder.ensured).toHaveLength(0);
+  });
+
+  it("never honors CDP or viewport commands on a connection other than the tab's home computer", async () => {
+    const recorder = createTabRecorder();
+    const applyViewportSpy = vi.fn(recorder.port.applyElectronTabViewport);
+    const tabs: BrowserSessionsTabPort = {
+      ...recorder.port,
+      applyElectronTabViewport: applyViewportSpy,
+    };
+    const homeSent: BrowserSessionsClientFrame[] = [];
+    const otherSent: BrowserSessionsClientFrame[] = [];
+    const homeTabs = createElectronTabs({
+      hostId: "remote-host-a",
+      windowId: "window-1",
+      remoteRoute: true,
+      canAcceptCreate: () => true,
+      tabs,
+      connectionId: () => "conn-a",
+      sendFrame: (frame) => homeSent.push(frame),
+      onTabBound: () => undefined,
+      onTabReleased: () => undefined,
+      onDemandChanged: () => undefined,
+      nativeCapture: null,
+    });
+    const otherTabs = createElectronTabs({
+      hostId: "remote-host-b",
+      windowId: "window-1",
+      remoteRoute: true,
+      canAcceptCreate: () => true,
+      tabs,
+      connectionId: () => "conn-b",
+      sendFrame: (frame) => otherSent.push(frame),
+      onTabBound: () => undefined,
+      onTabReleased: () => undefined,
+      onDemandChanged: () => undefined,
+      nativeCapture: null,
+    });
+    activeElectronTabs.add(homeTabs);
+    activeElectronTabs.add(otherTabs);
+
+    homeTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    homeTabs.handleFrame(acceptedFrame("registration-1"));
+    await vi.waitFor(() => expect(recorder.accepted).toHaveLength(1));
+
+    otherTabs.handleFrame({
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId: "cdp-foreign",
+      tabId: CREATE.tabId,
+      registrationId: "registration-1",
+      target: { kind: "root" },
+      command: { kind: "cdpGetFrameTree" },
+    });
+    otherTabs.handleFrame({
+      kind: "electronViewportRequest",
+      hasBinaryPayload: false,
+      requestId: "vp-foreign",
+      sessionId: CREATE.sessionId,
+      tabId: CREATE.tabId,
+      registrationId: "registration-1",
+      revision: 1,
+      intent: { mode: "fit" },
+      geometry: {
+        width: 800,
+        height: 600,
+        dpr: 1,
+      },
+    });
+
+    await vi.waitFor(() => expect(otherSent).toHaveLength(2));
+    expect(otherSent[0]).toMatchObject({
+      kind: "cdpResult",
+      requestId: "cdp-foreign",
+      result: { ok: false, error: { kind: "tab_not_found" } },
+    });
+    expect(otherSent[1]).toMatchObject({
+      kind: "electronViewportResult",
+      requestId: "vp-foreign",
+      result: { ok: false },
+    });
+    expect(recorder.cdp).toHaveLength(0);
+    expect(applyViewportSpy).not.toHaveBeenCalled();
   });
 });

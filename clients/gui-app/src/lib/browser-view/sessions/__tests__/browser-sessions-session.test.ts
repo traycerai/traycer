@@ -31,6 +31,7 @@ function recordingCallbacks(): {
     readonly lifecycle: BrowserSessionsLifecycle;
     readonly errorMessage: string | null;
     readonly continuity: StreamContinuity;
+    readonly remoteDesktopPlacementPending: boolean;
   }>;
   readonly frames: BrowserSessionsUxServerFrame[];
   readonly bound: BrowserViewNativeTabCapability[];
@@ -40,6 +41,7 @@ function recordingCallbacks(): {
       lifecycle: BrowserSessionsLifecycle,
       errorMessage: string | null,
       continuity: StreamContinuity,
+      remoteDesktopPlacementPending: boolean,
     ) => void;
     readonly onFrame: (frame: BrowserSessionsUxServerFrame) => void;
     readonly onTabBound: (capability: BrowserViewNativeTabCapability) => void;
@@ -52,6 +54,7 @@ function recordingCallbacks(): {
     lifecycle: BrowserSessionsLifecycle;
     errorMessage: string | null;
     continuity: StreamContinuity;
+    remoteDesktopPlacementPending: boolean;
   }> = [];
   const frames: BrowserSessionsUxServerFrame[] = [];
   const bound: BrowserViewNativeTabCapability[] = [];
@@ -62,8 +65,18 @@ function recordingCallbacks(): {
     bound,
     released,
     callbacks: {
-      onStatus: (lifecycle, errorMessage, continuity) => {
-        statuses.push({ lifecycle, errorMessage, continuity });
+      onStatus: (
+        lifecycle,
+        errorMessage,
+        continuity,
+        remoteDesktopPlacementPending,
+      ) => {
+        statuses.push({
+          lifecycle,
+          errorMessage,
+          continuity,
+          remoteDesktopPlacementPending,
+        });
       },
       onFrame: (frame) => {
         frames.push(frame);
@@ -110,6 +123,7 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
         lifecycle: "live",
         errorMessage: null,
         continuity: null,
+        remoteDesktopPlacementPending: false,
       },
     });
     expect(statuses).toEqual([]);
@@ -121,6 +135,7 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
         lifecycle: "live",
         errorMessage: null,
         continuity: null,
+        remoteDesktopPlacementPending: true,
       },
     });
     bridge.emitSessionsStreamEvent({
@@ -128,7 +143,12 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
       event: { kind: "frame", frame: SNAPSHOT_FRAME },
     });
     expect(statuses).toEqual([
-      { lifecycle: "live", errorMessage: null, continuity: null },
+      {
+        lifecycle: "live",
+        errorMessage: null,
+        continuity: null,
+        remoteDesktopPlacementPending: true,
+      },
     ]);
     expect(frames).toEqual([SNAPSHOT_FRAME]);
 
@@ -183,6 +203,7 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
         lifecycle: "reconnecting",
         errorMessage: null,
         continuity: "held",
+        remoteDesktopPlacementPending: false,
       },
     });
     bridge.emitSessionsStreamEvent({
@@ -192,12 +213,23 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
         lifecycle: "live",
         errorMessage: null,
         continuity: "continued",
+        remoteDesktopPlacementPending: false,
       },
     });
 
     expect(statuses).toEqual([
-      { lifecycle: "reconnecting", errorMessage: null, continuity: "held" },
-      { lifecycle: "live", errorMessage: null, continuity: "continued" },
+      {
+        lifecycle: "reconnecting",
+        errorMessage: null,
+        continuity: "held",
+        remoteDesktopPlacementPending: false,
+      },
+      {
+        lifecycle: "live",
+        errorMessage: null,
+        continuity: "continued",
+        remoteDesktopPlacementPending: false,
+      },
     ]);
   });
 

@@ -42,6 +42,7 @@ import {
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { PRIMARY_TILE_CHROME_CAPABILITIES } from "@/components/epic-canvas/renderers/tile-controller";
 import { useBrowserAnnotationSession } from "@/hooks/browser/use-browser-annotation-session";
+import { useRemoteBrowserComputerName } from "@/hooks/browser/use-remote-browser-computer-name";
 import { useElectronTabChrome } from "@/components/epic-canvas/renderers/use-electron-tile-chrome";
 import { isSameBrowserViewTile } from "@/lib/browser-view/tiles/browser-view-keys";
 import {
@@ -682,6 +683,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     };
   }, [bindSurface, bindingId, registrationId, showStartPage, tileKey, visible]);
 
+  const remoteComputerName = useRemoteBrowserComputerName(hostId);
   const overlay = resolveTileOverlay(
     effectiveStatus,
     surfaceReady,
@@ -708,7 +710,11 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
         tileKey={tileKey}
       />
       <BrowserTileToolbar
-        controller={{ ...chromeController, viewport: viewport.controller }}
+        controller={{
+          ...chromeController,
+          computerName: remoteComputerName,
+          viewport: viewport.controller,
+        }}
         loading={effectiveStatus === "loading"}
         pictureInPicture={{
           disabled: props.onConvertToPip === null,

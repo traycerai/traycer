@@ -8,7 +8,10 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BrowserTileToolbar } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
+import {
+  BrowserTileToolbar,
+  BrowserTileToolbarCompact,
+} from "@/components/epic-canvas/renderers/browser-tile-toolbar";
 import {
   PRIMARY_TILE_CHROME_CAPABILITIES,
   type TileChromeCapabilities,
@@ -61,6 +64,7 @@ function makeController(
     viewport: null,
     capabilities,
     profile: "primary",
+    computerName: null,
     url: "https://example.com",
     addressValue: "https://example.com",
     selectAddressOnFocus: false,
@@ -553,5 +557,60 @@ describe("<BrowserTileToolbar /> reload loading", () => {
 
     fireEvent.click(reload);
     expect(onReload).toHaveBeenCalledOnce();
+  });
+});
+
+describe("BrowserTileComputerName", () => {
+  afterEach(cleanup);
+
+  it("displays the computer name with tooltip when non-null and omits it when null", async () => {
+    const { rerender } = render(
+      <TooltipProvider delayDuration={0}>
+        <BrowserTileToolbar
+          controller={{
+            ...makeController(PRIMARY_TILE_CHROME_CAPABILITIES, ANNOTATION),
+            computerName: "Build VM",
+          }}
+          pictureInPicture={null}
+          loading={false}
+        />
+      </TooltipProvider>,
+    );
+
+    const badge = screen.getByTestId("browser-tile-computer-name");
+    expect(badge.textContent).toBe("Build VM");
+    expect(badge.getAttribute("aria-label")).toBe("Build VM");
+    fireEvent.focus(badge);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Build VM");
+
+    rerender(
+      <TooltipProvider delayDuration={0}>
+        <BrowserTileToolbar
+          controller={makeController(
+            PRIMARY_TILE_CHROME_CAPABILITIES,
+            ANNOTATION,
+          )}
+          pictureInPicture={null}
+          loading={false}
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.queryByTestId("browser-tile-computer-name")).toBeNull();
+
+    rerender(
+      <TooltipProvider delayDuration={0}>
+        <BrowserTileToolbarCompact
+          controller={{
+            ...makeController(PRIMARY_TILE_CHROME_CAPABILITIES, ANNOTATION),
+            computerName: "Studio Mac",
+          }}
+          loading={false}
+          openOnPhone={null}
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.getByTestId("browser-tile-computer-name").textContent).toBe(
+      "Studio Mac",
+    );
   });
 });

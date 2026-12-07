@@ -80,6 +80,8 @@ type PassedThroughClientFrameKind = Exclude<
   | "electronDialogClosed"
   | "nativeGuestReleaseRouteCapability"
   | "electronTabState"
+  | "remoteDesktopLifecycleReady"
+  | "openTabOnWindow"
 >;
 
 /**
@@ -249,7 +251,7 @@ export function liftBrowserSessionsServerFrameFromV10(
 }
 
 /**
- * One live client frame in the `@1` shape, or a refusal for the two frames that
+ * One live client frame in the `@1` shape, or a refusal for the four frames that
  * line never had.
  *
  * The frozen schemas are `.strict()`, so a field the live line added is not a
@@ -283,10 +285,12 @@ export function projectBrowserSessionsClientFrameToV10(
     case "electronDialogOpened":
     case "electronDialogClosed":
     case "nativeGuestReleaseRouteCapability":
+    case "remoteDesktopLifecycleReady":
       return { kind: "ignored" };
     case "setViewport":
     case "attachTab":
     case "moveTab":
+    case "openTabOnWindow":
       return { kind: "unsupported", requestId: frame.requestId };
     case "electronTabLifecycleReady":
       // `desktopWindowId` is the one field stripped here: this line's host

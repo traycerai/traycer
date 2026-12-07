@@ -41,6 +41,11 @@ const state = vi.hoisted(() => ({
     readonly domain: string;
     readonly guestSession: object;
   }>,
+  confirmationDetails: [] as Array<{
+    readonly title: string;
+    readonly message: string;
+    readonly detail: string;
+  }>,
 }));
 
 function getOrCreateSession(partition: string): FakeSession {
@@ -79,7 +84,20 @@ vi.mock("electron", () => {
     },
     BrowserWindow,
     dialog: {
-      showMessageBox: vi.fn(async () => ({ response: 1 })),
+      showMessageBox: vi.fn(
+        async (options: {
+          readonly title: string;
+          readonly message: string;
+          readonly detail: string;
+        }) => {
+          state.confirmationDetails.push({
+            title: options.title,
+            message: options.message,
+            detail: options.detail,
+          });
+          return { response: 1 };
+        },
+      ),
       showMessageBoxSync: (): number => {
         throw new Error("sync dialog forbidden");
       },
@@ -405,6 +423,7 @@ describe("remote-network IPC wiring", () => {
     state.liveTabsByWindowEpic.clear();
     state.endNetworksExceptCalls.length = 0;
     state.clearSiteInTabCalls.length = 0;
+    state.confirmationDetails.length = 0;
     await initBrowserSavedLogins(join(state.userDataDir, "logins.json"));
     await initRemotePartitionStore(browserRemotePartitionsFilePath());
   });
@@ -526,6 +545,15 @@ describe("remote-network IPC wiring", () => {
     expect(state.clearSiteInTabCalls).toEqual([
       { domain: "realtab.test", guestSession: sessA },
     ]);
+    expect(state.confirmationDetails.at(-1)?.detail).toContain(
+      "Traycer removes its session data on this device.",
+    );
+    expect(state.confirmationDetails.at(-1)?.detail).not.toContain(
+      "shared collection",
+    );
+    expect(state.confirmationDetails.at(-1)?.detail).not.toContain(
+      "connected Traycer hosts",
+    );
 
     await setSavedLoginsHandler({}, false);
     expect(isBrowserSavedLoginsEnabled()).toBe(false);

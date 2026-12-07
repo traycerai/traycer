@@ -15,8 +15,10 @@ import {
   type TunnelSessionPort,
 } from "./remote-host-link";
 import {
+  isRemoteIsolatedPartition,
   isRemotePartition,
   recordRemotePartition,
+  remoteIsolatedPartitionFor,
   remotePartitionFor,
   remotePartitionsOfUser,
   removeRemotePartitions,
@@ -74,6 +76,7 @@ interface PartitionNetwork {
   readonly partition: string;
   readonly userId: string;
   readonly hostId: string;
+  readonly isolated: boolean;
   readonly mode: RemoteEgressMode;
   readonly listener: RemoteProxyListener;
   readonly port: number;
@@ -127,6 +130,7 @@ export class RemoteNetworks {
   private readonly networks = new Map<string, PartitionNetwork>();
   private readonly networksByPort = new Map<number, PartitionNetwork>();
   private readonly pending = new Map<string, Promise<RemoteNetworkAnswer>>();
+  private readonly pendingIsolatedReleases = new Map<string, Promise<void>>();
   private readonly sessions = new WeakMap<object, Session>();
   private disposed = false;
 
@@ -139,27 +143,77 @@ export class RemoteNetworks {
    * network in place before this resolves.
    */
   ensure(hostId: string): Promise<RemoteNetworkAnswer> {
+    return this.ensureQueued(
+      JSON.stringify(["home", this.deps.userId(), hostId]),
+      (userId) =>
+        this.ensurePartitionNow(
+          userId,
+          hostId,
+          (resolvedHostId) => remotePartitionFor(userId, resolvedHostId),
+          false,
+        ),
+    );
+  }
+
+  /**
+   * A per-session in-memory partition for an `isolated` session whose home is
+   * `hostId`, with its own proxy listener, credential, and the home's egress
+   * mode.
+   */
+  ensureIsolated(
+    hostId: string,
+    sessionId: string,
+  ): Promise<RemoteNetworkAnswer> {
+    return this.ensureQueued(
+      JSON.stringify(["isolated", this.deps.userId(), hostId, sessionId]),
+      (userId) =>
+        this.ensurePartitionNow(
+          userId,
+          hostId,
+          (resolvedHostId) =>
+            remoteIsolatedPartitionFor(userId, resolvedHostId, sessionId),
+          true,
+        ),
+    );
+  }
+
+  private ensureQueued(
+    key: string,
+    run: (userId: string) => Promise<RemoteNetworkAnswer>,
+  ): Promise<RemoteNetworkAnswer> {
     const userId = this.deps.userId();
     if (userId === null || this.disposed) {
       return Promise.resolve({ kind: "unavailable" });
     }
-    const key = JSON.stringify([userId, hostId]);
     const running = this.pending.get(key);
     if (running !== undefined) return running;
-    const started = this.ensureNow(userId, hostId).finally(() => {
+    const started = run(userId).finally(() => {
       if (this.pending.get(key) === started) this.pending.delete(key);
     });
     this.pending.set(key, started);
     return started;
   }
 
-  private async ensureNow(
+  private async ensurePartitionNow(
     userId: string,
     hostId: string,
+    partitionForTarget: (resolvedHostId: string) => string,
+    isolated: boolean,
   ): Promise<RemoteNetworkAnswer> {
     const target = asRemoteEntry(await this.deps.directory.resolve(hostId));
     if (target === null) return { kind: "unavailable" };
-    const partition = remotePartitionFor(userId, target.hostId);
+    const partition = partitionForTarget(target.hostId);
+    if (isolated) {
+      let release = this.pendingIsolatedReleases.get(partition);
+      while (release !== undefined) {
+        await release;
+        const next = this.pendingIsolatedReleases.get(partition);
+        release = next === release ? undefined : next;
+      }
+      if (this.disposed || this.deps.userId() !== userId) {
+        return { kind: "unavailable" };
+      }
+    }
     let existing = this.networks.get(partition);
     if (existing !== undefined && existing.credential !== null) {
       await existing.proxyReady;
@@ -213,7 +267,7 @@ export class RemoteNetworks {
     }
     const network =
       existing ??
-      (await this.createNetwork(userId, afterProbe, partition, link));
+      (await this.createNetwork(userId, afterProbe, partition, link, isolated));
     if (network === null) {
       link.end();
       return { kind: "unavailable" };
@@ -264,6 +318,7 @@ export class RemoteNetworks {
     target: RemoteHostDirectoryEntry,
     partition: string,
     link: RemoteHostLink,
+    isolated: boolean,
   ): Promise<PartitionNetwork | null> {
     const mode = egressModeFor(target);
     const networkRef: { current: PartitionNetwork | null } = { current: null };
@@ -282,17 +337,23 @@ export class RemoteNetworks {
         listener.close();
         return null;
       }
-      await recordRemotePartition({ userId, hostId: target.hostId, partition });
-      if (this.disposed || this.deps.userId() !== userId) {
-        listener.close();
-        if (this.deps.userId() !== userId) {
-          await removeRemotePartitions(
-            (entry) =>
-              entry.partition === partition &&
-              this.deps.userId() !== entry.userId,
-          ).catch(() => undefined);
+      if (!isolated) {
+        await recordRemotePartition({
+          userId,
+          hostId: target.hostId,
+          partition,
+        });
+        if (this.disposed || this.deps.userId() !== userId) {
+          listener.close();
+          if (this.deps.userId() !== userId) {
+            await removeRemotePartitions(
+              (entry) =>
+                entry.partition === partition &&
+                this.deps.userId() !== entry.userId,
+            ).catch(() => undefined);
+          }
+          return null;
         }
-        return null;
       }
     } catch (error) {
       listener.close();
@@ -308,6 +369,7 @@ export class RemoteNetworks {
       partition,
       userId,
       hostId: target.hostId,
+      isolated,
       mode,
       listener,
       port,
@@ -404,8 +466,11 @@ export class RemoteNetworks {
    * invalidated. Listeners and data stay.
    */
   endNetworksExcept(userId: string | null): void {
-    for (const network of this.networks.values()) {
-      if (network.userId !== userId) this.tearDown(network, "account");
+    for (const network of [...this.networks.values()]) {
+      if (network.userId !== userId) {
+        this.tearDown(network, "account");
+        if (network.isolated) this.retireListener(network);
+      }
     }
   }
 
@@ -415,11 +480,12 @@ export class RemoteNetworks {
    * address or key replaces its session.
    */
   followDirectory(): void {
-    for (const network of this.networks.values()) {
+    for (const network of [...this.networks.values()]) {
       if (network.credential === null) continue;
       const row = asRemoteEntry(this.deps.directory.peek(network.hostId));
       if (row === null || ownerKeyOf(row) !== network.ownerKey) {
         this.tearDown(network, "computer-removed");
+        if (network.isolated) this.retireListener(network);
         continue;
       }
       if (
@@ -429,6 +495,41 @@ export class RemoteNetworks {
         network.link.replaceSession();
       }
     }
+  }
+
+  /**
+   * Releases an isolated remote partition once its last tab closes: tears down
+   * its network and listener, clears its in-memory storage, and publishes a
+   * barrier awaited by any subsequent birth for the same session.
+   */
+  releaseIsolatedPartition(partition: string): Promise<void> {
+    if (!isRemoteIsolatedPartition(partition)) {
+      return Promise.reject(
+        new Error(
+          `Refusing to clear the non-isolated remote partition "${partition}".`,
+        ),
+      );
+    }
+    const clearing = (async (): Promise<void> => {
+      try {
+        await this.removePartition(partition);
+        const partitionSession =
+          ensureBrowserViewSessionForPartition(partition);
+        await partitionSession.clearStorageData();
+        await partitionSession.clearCache();
+      } catch (error) {
+        log.warn("[remote-network] isolated partition clear failed", {
+          partition,
+          error: describeLogError(error),
+        });
+      }
+    })();
+    this.pendingIsolatedReleases.set(partition, clearing);
+    return clearing.finally(() => {
+      if (this.pendingIsolatedReleases.get(partition) === clearing) {
+        this.pendingIsolatedReleases.delete(partition);
+      }
+    });
   }
 
   /**

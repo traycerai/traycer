@@ -170,6 +170,7 @@ export class BrowserViewEntryFactory {
     requestedUrl: string,
     identity: BrowserViewNativeIdentity,
     profile: BrowserSessionProfile,
+    partition: string,
     webContents: BrowserViewWebContents,
   ): BrowserViewEntry {
     const entry: BrowserViewEntry = {
@@ -178,6 +179,7 @@ export class BrowserViewEntryFactory {
       guestKey: nativeGuestKey(identity.key),
       identity,
       profile,
+      partition,
       webContents,
       listeners: {
         "before-input-event": (event: Event, input: Input): void => {

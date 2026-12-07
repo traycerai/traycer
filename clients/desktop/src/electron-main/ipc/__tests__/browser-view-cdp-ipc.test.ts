@@ -469,6 +469,7 @@ describe("native browser tab IPC", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/background",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState,
       // The provenance main prices the seed's jar write against.
       connectionId: "connection-1",

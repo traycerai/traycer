@@ -198,6 +198,10 @@ type BrowserSessionsObservedCookies = Extract<
   BrowserSessionsServerFrame,
   { readonly kind: "primaryProfileObserved" }
 >["cookies"];
+type RemoteDesktopLifecycleAcceptanceFrame = Extract<
+  BrowserSessionsUxServerFrame,
+  { readonly kind: "remoteDesktopLifecycleAcceptance" }
+>;
 
 export interface BrowserSessionsRegistryDeps {
   readonly directory: BrowserSessionsHostDirectory;
@@ -245,6 +249,11 @@ export interface BrowserSessionsRegistryDeps {
    * ending the jar plane one token lifetime after launch.
    */
   readonly subscribeBearerRotation: (listener: () => void) => () => void;
+  /**
+   * OS human computer display label advertised on `remoteDesktopLifecycleReady`
+   * when talking to a personal remote host (`null` if unavailable).
+   */
+  readonly readDeviceLabel: () => Promise<string | null>;
   readonly emit: (
     windowId: string,
     envelope: BrowserSessionsStreamEventEnvelope,
@@ -274,9 +283,24 @@ export class BrowserSessionsRegistry {
   private readonly primaryProfileDeltas: { dispose: () => void };
   private forgetLedgerAckOrder = 0;
   private disposed = false;
+  private cachedDeviceLabel: {
+    settled: boolean;
+    value: string | null;
+  } = {
+    settled: false,
+    value: null,
+  };
+  private readonly deviceLabelPromise: Promise<string | null>;
 
   constructor(deps: BrowserSessionsRegistryDeps) {
     this.deps = deps;
+    this.deviceLabelPromise = Promise.resolve()
+      .then(() => deps.readDeviceLabel())
+      .catch(() => null)
+      .then((label) => {
+        this.cachedDeviceLabel = { settled: true, value: label };
+        return label;
+      });
     this.stopDirectoryChanges = deps.directory.subscribe(() => {
       for (const stream of this.streams.values()) stream.retireIfOwnerChanged();
     });
@@ -344,6 +368,7 @@ export class BrowserSessionsRegistry {
           continuity: null,
           lifecycle: "failed",
           errorMessage: BROWSER_SESSIONS_WINDOW_CAP_MESSAGE,
+          remoteDesktopPlacementPending: false,
         },
       });
       return null;
@@ -353,6 +378,10 @@ export class BrowserSessionsRegistry {
       key,
       this.deps,
       demandOnly,
+      () =>
+        this.cachedDeviceLabel.settled
+          ? this.cachedDeviceLabel.value
+          : this.deviceLabelPromise,
       () => ++this.forgetLedgerAckOrder,
       () => {
         // A stream that will never reach a socket stops holding a place under
@@ -575,6 +604,10 @@ class BrowserSessionsStream {
   readonly hostId: string;
   private readonly key: BrowserSessionsStreamKey;
   private readonly deps: BrowserSessionsRegistryDeps;
+  private readonly readCachedDeviceLabel: () =>
+    | string
+    | null
+    | Promise<string | null>;
   private readonly nextForgetLedgerAckOrder: () => number;
   private readonly onReleaseRequested: () => void;
   private rendererHeld = false;
@@ -608,7 +641,12 @@ class BrowserSessionsStream {
   private connectionStatus: StreamConnectionStatus = "connecting";
   private streamHeld = false;
   private snapshotReady = false;
-  private lifecycleReadySent = false;
+  private localLifecycleReadySent = false;
+  private remoteLifecycleReadyConnectionId: string | null = null;
+  private remoteLifecycleReadyInFlightConnectionId: string | null = null;
+  private nativeGuestReleaseSentConnectionId: string | null = null;
+  private remoteDesktopAcceptance: RemoteDesktopLifecycleAcceptanceFrame | null =
+    null;
   /**
    * Identity of the live stream incarnation, minted on every open and dropped
    * on every close. The observed-frame rate limiter and the forget ledger's
@@ -715,6 +753,7 @@ class BrowserSessionsStream {
     key: BrowserSessionsStreamKey,
     deps: BrowserSessionsRegistryDeps,
     demandOnly: boolean,
+    readCachedDeviceLabel: () => string | null | Promise<string | null>,
     nextForgetLedgerAckOrder: () => number,
     onReleaseRequested: () => void,
   ) {
@@ -723,6 +762,7 @@ class BrowserSessionsStream {
     this.key = key;
     this.deps = deps;
     this.demandOnly = demandOnly;
+    this.readCachedDeviceLabel = readCachedDeviceLabel;
     this.nextForgetLedgerAckOrder = nextForgetLedgerAckOrder;
     this.onReleaseRequested = onReleaseRequested;
   }
@@ -747,6 +787,9 @@ class BrowserSessionsStream {
       null,
       null,
     );
+    if (this.remoteDesktopAcceptance !== null) {
+      this.emit({ kind: "frame", frame: this.remoteDesktopAcceptance });
+    }
     if (!this.snapshotReady) return;
     // A main-owned preparation can predate the renderer coordinator. Ask the
     // authoritative host for its inventory; do not keep another copy in main.
@@ -781,8 +824,9 @@ class BrowserSessionsStream {
   start(): void {
     if (this.disposed) return;
     this.preparationUnavailable = false;
-    this.emitStatus("connecting", null, null);
     const userId = this.deps.userId();
+    this.openedUserId = userId;
+    this.emitStatus("connecting", null, null);
     if (userId === null) {
       // Signed out: there is no identity to open a stream for. A sign-in
       // rotates the bearer, and that is what re-drives this. Deliberately not
@@ -795,7 +839,6 @@ class BrowserSessionsStream {
       // the streams that matter once the user signs in.
       return;
     }
-    this.openedUserId = userId;
     // The incarnation this resolve belongs to. A directory read is one await
     // wide, and a bearer rotation inside it tears this stream down and starts
     // a second one; without the check both resolutions would `attach()`, and
@@ -848,6 +891,11 @@ class BrowserSessionsStream {
     this.electronTabs = createElectronTabs({
       hostId: this.hostId,
       windowId: this.windowId,
+      remoteRoute: this.openedLocally === false,
+      canAcceptCreate: () =>
+        this.openedLocally === true ||
+        (this.remoteDesktopAcceptance !== null &&
+          this.remoteDesktopAcceptance.accepted),
       tabs: this.deps.tabs,
       connectionId: () => this.connectionId,
       sendFrame: (frame) => {
@@ -964,7 +1012,7 @@ class BrowserSessionsStream {
     return (
       this.ownerIsCurrent() &&
       (this.connectionStatus === "open" || this.streamHeld) &&
-      this.lifecycleReadySent
+      this.localLifecycleReadySent
     );
   }
 
@@ -1200,7 +1248,6 @@ class BrowserSessionsStream {
     this.client = null;
     this.connectionStatus = "connecting";
     this.snapshotReady = false;
-    this.lifecycleReadySent = false;
     this.teardownTransport();
     this.tearingDown = false;
     this.releaseIfUnused();
@@ -1233,12 +1280,44 @@ class BrowserSessionsStream {
     this.deps.emit(this.windowId, { key: this.key, event });
   }
 
+  private isRemoteDesktopPlacementPending(
+    lifecycle: BrowserSessionsLifecycle,
+  ): boolean {
+    if (this.openedLocally === true) return false;
+    if (lifecycle === "failed" || lifecycle === "closed") return false;
+    if (this.connectionStatus === "reconnecting" && !this.streamHeld) {
+      return false;
+    }
+    if (this.connectionStatus === "connecting") {
+      if (this.openedUserId === null) return false;
+      if (
+        this.openedLocally === null &&
+        this.hostId === this.deps.localHostId()
+      ) {
+        return false;
+      }
+      return this.remoteDesktopAcceptance === null;
+    }
+    return (
+      this.openedLocally === false &&
+      (this.client?.supportsRemoteDesktopPlacement() ?? false) &&
+      this.remoteDesktopAcceptance === null
+    );
+  }
+
   private emitStatus(
     lifecycle: BrowserSessionsLifecycle,
     errorMessage: string | null,
     continuity: StreamContinuity,
   ): void {
-    this.emit({ kind: "status", lifecycle, errorMessage, continuity });
+    this.emit({
+      kind: "status",
+      lifecycle,
+      errorMessage,
+      continuity,
+      remoteDesktopPlacementPending:
+        this.isRemoteDesktopPlacementPending(lifecycle),
+    });
   }
 
   private handleConnectionStatus(
@@ -1260,6 +1339,7 @@ class BrowserSessionsStream {
     }
     if (status === "open" && continuity !== "continued") {
       this.preparationUnavailable = false;
+      this.remoteDesktopAcceptance = null;
       this.connectionId = randomUUID();
       // A new incarnation has been told nothing yet, so it can ack nothing
       // yet either.
@@ -1278,7 +1358,6 @@ class BrowserSessionsStream {
       this.retireConnection();
       this.resolveCaptureAckWaiters();
       this.electronTabs?.disconnect();
-      this.lifecycleReadySent = false;
       this.snapshotReady = false;
     }
     this.emitStatus(
@@ -1298,6 +1377,11 @@ class BrowserSessionsStream {
     const closed = this.connectionId;
     this.streamHeld = false;
     this.connectionId = null;
+    this.localLifecycleReadySent = false;
+    this.remoteLifecycleReadyConnectionId = null;
+    this.remoteLifecycleReadyInFlightConnectionId = null;
+    this.nativeGuestReleaseSentConnectionId = null;
+    this.remoteDesktopAcceptance = null;
     this.sentForgetLedgerRevision = 0;
     this.ackReceived = false;
     this.lastAckOrder = 0;
@@ -1380,80 +1464,151 @@ class BrowserSessionsStream {
       this.sendLifecycleReadyIfReady();
       return;
     }
+    if (frame.kind === "remoteDesktopLifecycleAcceptance") {
+      if (
+        this.openedLocally !== false ||
+        frame.desktopWindowId !== this.windowId
+      ) {
+        return;
+      }
+      const wasPending = this.isRemoteDesktopPlacementPending(
+        browserSessionsLifecycle(this.connectionStatus, null),
+      );
+      this.remoteDesktopAcceptance = frame;
+      this.emit({ kind: "frame", frame });
+      if (wasPending && this.connectionStatus === "open") {
+        this.emitStatus(
+          browserSessionsLifecycle(this.connectionStatus, null),
+          null,
+          "continued",
+        );
+      }
+      return;
+    }
     this.emit({ kind: "frame", frame });
   }
 
   private sendLifecycleReadyIfReady(): void {
-    const localHostId = this.deps.localHostId();
+    if (this.connectionStatus !== "open" || this.openedLocally === null) {
+      return;
+    }
+    const connectionId = this.connectionId;
+    if (connectionId === null) return;
     if (
-      // Wait for the local host id rather than advertising a null locality
-      // that can never be elected: readiness is sent once per connection, so
-      // a null sent now would stick for the whole connection.
-      localHostId === null ||
+      this.openedLocally === false &&
+      (this.client?.supportsRemoteDesktopPlacement() ?? false) &&
+      this.remoteLifecycleReadyConnectionId !== connectionId
+    ) {
+      const cached = this.readCachedDeviceLabel();
+      if (cached === null || typeof cached === "string") {
+        this.emitRemoteDesktopLifecycleReady(connectionId, cached);
+      } else if (
+        this.remoteLifecycleReadyInFlightConnectionId !== connectionId
+      ) {
+        this.remoteLifecycleReadyInFlightConnectionId = connectionId;
+        void this.sendRemoteDesktopLifecycleReady(connectionId, cached);
+      }
+    }
+    if (!this.snapshotReady) return;
+    const localHostId = this.deps.localHostId();
+    if (localHostId !== null && !this.localLifecycleReadySent) {
+      const supportsDemandPlacement =
+        this.client?.supportsDemandPlacement() ?? false;
+      if (this.demandOnly && !supportsDemandPlacement) {
+        if (!this.rendererHeld) {
+          this.failToOpen(
+            "Update this host to prepare a native browser automatically.",
+          );
+          return;
+        }
+        // A renderer that adopted this stream can still use an older host's
+        // ordinary browser route, even though automatic preparation cannot.
+        this.notifyPreparationsUnavailable();
+        if (this.disposed) return;
+      }
+      this.localLifecycleReadySent = true;
+      // ONE synchronous burst, and the order in it is the attach ordering
+      // guarantee. `electronTabLifecycleReady` is what makes the host CHALLENGE
+      // this stream for a desktop identity; the ledger digest rides immediately
+      // behind it on the same ordered stream, and the store-key
+      // handshake begins a full attestation round trip after that - so the
+      // digest is always RECEIVED before the handshake completes, and therefore
+      // before the attach replay it must precede.
+      this.sendClientFrame({
+        kind:
+          this.demandOnly && supportsDemandPlacement
+            ? "electronTabLifecycleReadyOnDemand"
+            : "electronTabLifecycleReady",
+        hasBinaryPayload: false,
+        coLocatedHostId: localHostId,
+        desktopWindowId: this.windowId,
+      });
+      this.pushForgetLedger("attach");
+      if (
+        this.deps.nativeCapture !== null &&
+        this.openedLocally === true &&
+        (this.client?.supportsNativeCapture() ?? false)
+      ) {
+        this.sendClientFrame({
+          kind: "nativeCaptureRouteCapability",
+          hasBinaryPayload: false,
+          nativeCapture: {
+            formats: ["jpeg"],
+            maxFrameBytes: NATIVE_CAPTURE_MAX_FRAME_BYTES,
+          },
+        });
+      }
+      this.sendNativeGuestReleaseCapabilityOnce(connectionId);
+    }
+  }
+
+  private emitRemoteDesktopLifecycleReady(
+    connectionId: string,
+    deviceLabel: string | null,
+  ): void {
+    if (
+      this.disposed ||
+      this.connectionId !== connectionId ||
       this.connectionStatus !== "open" ||
-      !this.snapshotReady ||
-      this.lifecycleReadySent
+      this.openedLocally !== false ||
+      !(this.client?.supportsRemoteDesktopPlacement() ?? false) ||
+      this.remoteLifecycleReadyConnectionId === connectionId ||
+      !this.ownerIsCurrent()
     ) {
       return;
     }
-    const supportsDemandPlacement =
-      this.client?.supportsDemandPlacement() ?? false;
-    if (this.demandOnly && !supportsDemandPlacement) {
-      if (!this.rendererHeld) {
-        this.failToOpen(
-          "Update this host to prepare a native browser automatically.",
-        );
-        return;
-      }
-      // A renderer that adopted this stream can still use an older host's
-      // ordinary browser route, even though automatic preparation cannot.
-      this.notifyPreparationsUnavailable();
-      if (this.disposed) return;
-    }
-    this.lifecycleReadySent = true;
-    // ONE synchronous burst, and the order in it is the attach ordering
-    // guarantee. `electronTabLifecycleReady` is what makes the host CHALLENGE
-    // this stream for a desktop identity; the ledger digest rides immediately
-    // behind it on the same ordered stream, and the store-key
-    // handshake begins a full attestation round trip after that - so the
-    // digest is always RECEIVED before the handshake completes, and therefore
-    // before the attach replay it must precede.
-    //
-    // The digest is now a LOCAL read in this process rather than a cached IPC
-    // result, so the burst stays synchronous with nothing deferred: the cache
-    // and its deferred-push machinery went away with the process boundary.
+    this.remoteLifecycleReadyConnectionId = connectionId;
     this.sendClientFrame({
-      kind:
-        this.demandOnly && supportsDemandPlacement
-          ? "electronTabLifecycleReadyOnDemand"
-          : "electronTabLifecycleReady",
+      kind: "remoteDesktopLifecycleReady",
       hasBinaryPayload: false,
-      coLocatedHostId: localHostId,
-      // Which window this subscriber speaks for. Streams are keyed by window
-      // and never deduped across them, so this is the route identity the host
-      // elects per scope and echoes back on `BrowserTabInfo.boundWindowId`.
       desktopWindowId: this.windowId,
+      deviceLabel,
     });
-    this.pushForgetLedger("attach");
-    // Behind the digest, still inside the one burst: placement reads the
-    // route's capability, and nothing in the attach ordering waits on it.
-    if (
-      this.deps.nativeCapture !== null &&
-      this.openedLocally === true &&
-      (this.client?.supportsNativeCapture() ?? false)
-    ) {
-      this.sendClientFrame({
-        kind: "nativeCaptureRouteCapability",
-        hasBinaryPayload: false,
-        nativeCapture: {
-          formats: ["jpeg"],
-          maxFrameBytes: NATIVE_CAPTURE_MAX_FRAME_BYTES,
-        },
-      });
+    this.sendNativeGuestReleaseCapabilityOnce(connectionId);
+  }
+
+  private async sendRemoteDesktopLifecycleReady(
+    connectionId: string,
+    labelPromise: Promise<string | null>,
+  ): Promise<void> {
+    const generation = this.generation;
+    let deviceLabel: string | null = null;
+    try {
+      deviceLabel = await labelPromise;
+    } catch {
+      deviceLabel = null;
+    } finally {
+      if (this.remoteLifecycleReadyInFlightConnectionId === connectionId) {
+        this.remoteLifecycleReadyInFlightConnectionId = null;
+      }
     }
-    // Still inside the burst, so ahead of the identity attest, where the host
-    // registers this route and decides which stale guests to release on it.
-    // The stream client withholds it from a host below 2.3.
+    if (generation !== this.generation) return;
+    this.emitRemoteDesktopLifecycleReady(connectionId, deviceLabel);
+  }
+
+  private sendNativeGuestReleaseCapabilityOnce(connectionId: string): void {
+    if (this.nativeGuestReleaseSentConnectionId === connectionId) return;
+    this.nativeGuestReleaseSentConnectionId = connectionId;
     this.sendClientFrame({
       kind: "nativeGuestReleaseRouteCapability",
       hasBinaryPayload: false,

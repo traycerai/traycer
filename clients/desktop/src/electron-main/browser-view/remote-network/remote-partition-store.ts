@@ -27,6 +27,7 @@ import { isBrowserSavedLoginsEnabled } from "../storage/browser-saved-logins";
 const REMOTE_PARTITION_FILE_NAME = "browser-remote-partitions.json";
 const PERSISTED_PREFIX = "persist:traycer-remote-";
 const IN_MEMORY_PREFIX = "traycer-remote-mem-";
+const REMOTE_ISOLATED_PARTITION_PREFIX = `${IN_MEMORY_PREFIX}isolated-`;
 
 const indexSchema = z.strictObject({
   entries: z.array(
@@ -82,6 +83,31 @@ export function isRemotePartition(partition: string): boolean {
     partition.startsWith(PERSISTED_PREFIX) ||
     partition.startsWith(IN_MEMORY_PREFIX)
   );
+}
+
+export function isRemoteIsolatedPartition(partition: string): boolean {
+  return partition.startsWith(REMOTE_ISOLATED_PARTITION_PREFIX);
+}
+
+/**
+ * Per-session in-memory partition for an `isolated` session whose home is a
+ * remote computer. Not persisted and never written to the remote partition
+ * index.
+ */
+export function remoteIsolatedPartitionFor(
+  userId: string,
+  hostId: string,
+  sessionId: string,
+): string {
+  const digest = createHash("sha256")
+    .update(userId)
+    .update("\0")
+    .update(hostId)
+    .update("\0")
+    .update(sessionId)
+    .digest("hex")
+    .slice(0, 32);
+  return `${REMOTE_ISOLATED_PARTITION_PREFIX}${digest}`;
 }
 
 /**

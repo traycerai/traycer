@@ -262,6 +262,7 @@ export function useElectronTabChrome(
     viewport: null,
     capabilities,
     profile,
+    computerName: null,
     url: liveUrl,
     addressValue,
     selectAddressOnFocus: false,

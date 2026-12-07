@@ -39,9 +39,9 @@ import type {
   BrowserSessionCertificateErrorChange,
   BrowserSessionDownloadChange,
   BrowserSessionProfile,
-  BrowserSessionProfileRequest,
 } from "./browser-session";
 import type {
+  BrowserSessionReleaseRequest,
   BrowserViewCapturedImage,
   BrowserViewElectronTabCdpDispatch,
   BrowserViewEnsureTab,
@@ -263,8 +263,11 @@ interface BrowserViewManagerOptions {
    * `browser-session.ts` publishes the in-flight clear per partition and
    * provisioning waits on it there - see `pendingBrowserViewPartitionRelease`.
    */
+  readonly resolvePartition: (
+    input: BrowserViewEnsureTab,
+  ) => string | Promise<string>;
   readonly releaseSessionStorage: (
-    request: BrowserSessionProfileRequest,
+    request: BrowserSessionReleaseRequest,
   ) => void;
   /** Platform used to resolve reserved chords (BT-301). */
   readonly hostPlatform: HostPlatform;
@@ -287,7 +290,7 @@ export class BrowserViewManager {
     windowId: string,
   ) => void;
   private readonly releaseSessionStorage: (
-    request: BrowserSessionProfileRequest,
+    request: BrowserSessionReleaseRequest,
   ) => void;
   /**
    * Isolated sessions whose partition has been released and that have had no
@@ -525,10 +528,12 @@ export class BrowserViewManager {
       entries: this.entries,
       windows: this.windows,
       debugSessions: this.debugSessions,
+      resolvePartition: options.resolvePartition,
       createEntryFromWebContents: (
         requestedUrl,
         identity,
         profile,
+        partition,
         webContents,
       ) => {
         // A new guest of a released isolated session starts that session's
@@ -538,6 +543,7 @@ export class BrowserViewManager {
           requestedUrl,
           identity,
           profile,
+          partition,
           webContents,
         );
         this.nativeCapture.adopt(entry);
@@ -964,7 +970,7 @@ export class BrowserViewManager {
     input: BrowserViewTileKey,
   ): { readonly domain: string; readonly guestSession: object } | null {
     const entry = this.entries.getTile(windowId, input);
-    if (entry === undefined) return null;
+    if (entry === undefined || entry.profile !== "primary") return null;
     const guestSession = entry.webContents.session;
     if (!isRemotePartitionSession(guestSession)) return null;
     if (!isHttpBrowserUrl(entry.currentUrl)) return null;
@@ -1770,6 +1776,7 @@ export class BrowserViewManager {
     this.releaseSessionStorage({
       profile: entry.profile,
       sessionId: entry.identity.key.sessionId,
+      partition: entry.partition,
     });
     log.info("[browser-view] isolated session storage released", {
       sessionId: entry.identity.key.sessionId,

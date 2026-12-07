@@ -1,7 +1,9 @@
 import {
   browserSessionsServerFrameSchema,
   browserSessionsServerFrameV21Schema,
+  browserSessionsServerFrameV23Schema,
   projectBrowserSessionsClientFrameToV22,
+  projectBrowserSessionsClientFrameToV23,
   type BrowserSessionsClientFrame,
   type BrowserSessionsOpenRequest,
   type BrowserSessionsServerFrame,
@@ -94,11 +96,7 @@ export class BrowserSessionsStreamClient {
   }
 
   supportsDemandPlacement(): boolean {
-    const version = this.session.getNegotiatedSchemaVersion();
-    return (
-      version !== null &&
-      (version.major > 2 || (version.major === 2 && version.minor >= 2))
-    );
+    return this.supportsV2Minor(2);
   }
 
   /**
@@ -107,10 +105,23 @@ export class BrowserSessionsStreamClient {
    * declaration has to wait for the line that can carry it.
    */
   supportsNativeCapture(): boolean {
+    return this.supportsV2Minor(3);
+  }
+
+  /**
+   * Whether this session negotiated `browser.sessions@2.4`, so a remote
+   * desktop may declare jar-free lifecycle readiness and request per-window
+   * placement. `false` until the handshake settles.
+   */
+  supportsRemoteDesktopPlacement(): boolean {
+    return this.supportsV2Minor(4);
+  }
+
+  private supportsV2Minor(minMinor: number): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return (
       version !== null &&
-      (version.major > 2 || (version.major === 2 && version.minor >= 3))
+      (version.major > 2 || (version.major === 2 && version.minor >= minMinor))
     );
   }
 
@@ -122,6 +133,27 @@ export class BrowserSessionsStreamClient {
       !this.supportsDemandPlacement()
     )
       return;
+    if (
+      frame.kind === "remoteDesktopLifecycleReady" &&
+      !this.supportsRemoteDesktopPlacement()
+    )
+      return;
+    if (
+      frame.kind === "openTabOnWindow" &&
+      !this.supportsRemoteDesktopPlacement()
+    ) {
+      this.callbacks.onServerFrame({
+        kind: "openTabOnWindowResult",
+        hasBinaryPayload: false,
+        requestId: frame.requestId,
+        result: {
+          ok: false,
+          placement: "not_accepted",
+          reason: "Remote desktop placement requires a newer host.",
+        },
+      });
+      return;
+    }
     const version = this.session.getNegotiatedSchemaVersion();
     const viewportSupported =
       version !== null &&
@@ -143,11 +175,11 @@ export class BrowserSessionsStreamClient {
       return;
     }
     if (!this.servingFrozenLine()) {
-      // A 2.3 addition has no reader below 2.3, and the strict schema there
-      // would drop it anyway; everything 2.2 already spoke passes unchanged.
-      const wire = this.servesV23()
+      const wire = this.servesV2Minor(4)
         ? frame
-        : projectBrowserSessionsClientFrameToV22(frame);
+        : this.servesV2Minor(3)
+          ? projectBrowserSessionsClientFrameToV23(frame)
+          : projectBrowserSessionsClientFrameToV22(frame);
       if (wire !== null) this.session.sendClientFrame(wire, null);
       return;
     }
@@ -192,15 +224,15 @@ export class BrowserSessionsStreamClient {
   }
 
   /**
-   * Whether this session may carry `browser.sessions@2.3`'s additions. `null`
-   * reads as the live line, for the reason {@link servingFrozenLine} gives.
+   * Whether this session may carry additions from `browser.sessions@2.<minMinor>`.
+   * `null` reads as the live line, for the reason {@link servingFrozenLine} gives.
    */
-  private servesV23(): boolean {
+  private servesV2Minor(minMinor: number): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return (
       version === null ||
       version.major > 2 ||
-      (version.major === 2 && version.minor >= 3)
+      (version.major === 2 && version.minor >= minMinor)
     );
   }
 
@@ -216,14 +248,12 @@ export class BrowserSessionsStreamClient {
       );
       return;
     }
-    // Below 2.3 the frozen server line parses, so a 2.3 frame a host emits by
-    // mistake is dropped here rather than acted on. It still includes the 2.1
-    // viewport frames, which a 2.0 session has always accepted.
-    const parsed = (
-      this.servesV23()
-        ? browserSessionsServerFrameSchema
-        : browserSessionsServerFrameV21Schema
-    ).safeParse(envelope);
+    const schema = this.servesV2Minor(4)
+      ? browserSessionsServerFrameSchema
+      : this.servesV2Minor(3)
+        ? browserSessionsServerFrameV23Schema
+        : browserSessionsServerFrameV21Schema;
+    const parsed = schema.safeParse(envelope);
     if (!parsed.success) {
       this.warnMalformedFrame(envelope, parsed.error.issues);
       return;

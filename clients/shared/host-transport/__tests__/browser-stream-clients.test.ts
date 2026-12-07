@@ -1025,7 +1025,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     stream.close();
   });
 
-  it("subscribes at @2.3 with scope: independent against a host serving both majors", () => {
+  it("subscribes at @2.4 with scope: independent against a host serving both majors", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);
     const stream = new BrowserSessionsStreamClient({
@@ -1040,7 +1040,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 3 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 4 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
@@ -1066,7 +1066,7 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 3 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 4 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });
@@ -1252,5 +1252,113 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
       "cdpRequest",
     ]);
     stream.close();
+  });
+
+  it("drops 2.4 sends/receives and refuses openTabOnWindow locally at 2.3, and speaks 2.4 after negotiating 2.4", () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient(factory);
+    const received: BrowserSessionsServerFrame[] = [];
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: client,
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: (frame) => received.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+    expect(stream.supportsRemoteDesktopPlacement()).toBe(false);
+    completeHandshakeAtBrowserSessionsMinor(sockets[0], 3);
+    expect(stream.supportsNativeCapture()).toBe(true);
+    expect(stream.supportsRemoteDesktopPlacement()).toBe(false);
+
+    const sentBefore = sockets[0].textSent.length;
+    stream.sendClientFrame({
+      kind: "remoteDesktopLifecycleReady",
+      hasBinaryPayload: false,
+      desktopWindowId: "win-1",
+      deviceLabel: "My Mac",
+    });
+    stream.sendClientFrame({
+      kind: "openTabOnWindow",
+      hasBinaryPayload: false,
+      requestId: "req-23",
+      sessionId: null,
+      tabId: null,
+      url: "http://localhost:5173",
+      desktopWindowId: "win-1",
+    });
+    expect(sockets[0].textSent).toHaveLength(sentBefore);
+    expect(received).toEqual([
+      {
+        kind: "openTabOnWindowResult",
+        hasBinaryPayload: false,
+        requestId: "req-23",
+        result: {
+          ok: false,
+          placement: "not_accepted",
+          reason: "Remote desktop placement requires a newer host.",
+        },
+      },
+    ]);
+
+    sockets[0].fireText({
+      kind: "remoteDesktopLifecycleAcceptance",
+      hasBinaryPayload: false,
+      desktopWindowId: "win-1",
+      accepted: true,
+      refusalReason: null,
+    });
+    expect(received).toHaveLength(1);
+    stream.close();
+
+    const { factory: factory24, sockets: sockets24 } = makeFactory();
+    const client24 = makeClient(factory24);
+    const received24: BrowserSessionsServerFrame[] = [];
+    const stream24 = new BrowserSessionsStreamClient({
+      wsStreamClient: client24,
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: (frame) => received24.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeAtBrowserSessionsMinor(sockets24[0], 4);
+    expect(stream24.supportsRemoteDesktopPlacement()).toBe(true);
+
+    const sent24Before = sockets24[0].textSent.length;
+    const readyFrame = {
+      kind: "remoteDesktopLifecycleReady" as const,
+      hasBinaryPayload: false as const,
+      desktopWindowId: "win-1",
+      deviceLabel: "My Mac",
+    };
+    stream24.sendClientFrame(readyFrame);
+    expect(parseSent(sockets24[0].textSent[sent24Before])).toEqual(readyFrame);
+
+    const openWindowFrame = {
+      kind: "openTabOnWindow" as const,
+      hasBinaryPayload: false as const,
+      requestId: "req-24",
+      sessionId: "sess-1",
+      tabId: "tab-1",
+      url: "http://localhost:5173",
+      desktopWindowId: "win-1",
+    };
+    const sentOpenBefore = sockets24[0].textSent.length;
+    stream24.sendClientFrame(openWindowFrame);
+    expect(parseSent(sockets24[0].textSent[sentOpenBefore])).toEqual(
+      openWindowFrame,
+    );
+
+    const acceptFrame = {
+      kind: "remoteDesktopLifecycleAcceptance",
+      hasBinaryPayload: false,
+      desktopWindowId: "win-1",
+      accepted: true,
+      refusalReason: null,
+    };
+    sockets24[0].fireText(acceptFrame);
+    expect(received24).toEqual([acceptFrame]);
+    stream24.close();
   });
 });

@@ -252,6 +252,7 @@ async function seed(
       tabId: "tab-1",
       requestedUrl: "https://app.example.test/inbox",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: { cookies, origins },
       connectionId: fixture.connectionId,
     },
