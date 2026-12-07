@@ -247,6 +247,7 @@ function unavailableBrowserSessionsState(
     canMaterializeElectron: false,
     remoteDesktopAcceptance: null,
     remoteDesktopPlacementPending: false,
+    supportsReopenTabHere: false,
     // No connection has been established, so nothing has answered anything on
     // one. A reader comparing a latched per-connection answer against this
     // sees a generation that can only go up.
@@ -259,6 +260,7 @@ function unavailableBrowserSessionsState(
     retry: () => undefined,
     openTab: unavailable,
     openTabOnWindow: unavailable,
+    reopenTabHere: unavailable,
     prepareOpenTab: () => {
       throw new Error("Browser sessions stream is not ready.");
     },

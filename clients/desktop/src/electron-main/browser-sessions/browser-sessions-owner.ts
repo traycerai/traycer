@@ -369,6 +369,7 @@ export class BrowserSessionsRegistry {
           lifecycle: "failed",
           errorMessage: BROWSER_SESSIONS_WINDOW_CAP_MESSAGE,
           remoteDesktopPlacementPending: false,
+          supportsReopenTabHere: false,
         },
       });
       return null;
@@ -1305,6 +1306,16 @@ class BrowserSessionsStream {
     );
   }
 
+  private supportsReopenTabHere(lifecycle: BrowserSessionsLifecycle): boolean {
+    if (lifecycle === "live") {
+      return this.client?.supportsReopenTabHere() ?? false;
+    }
+    if (lifecycle === "reconnecting" && this.streamHeld) {
+      return this.client?.supportsReopenTabHere() ?? false;
+    }
+    return false;
+  }
+
   private emitStatus(
     lifecycle: BrowserSessionsLifecycle,
     errorMessage: string | null,
@@ -1317,6 +1328,7 @@ class BrowserSessionsStream {
       continuity,
       remoteDesktopPlacementPending:
         this.isRemoteDesktopPlacementPending(lifecycle),
+      supportsReopenTabHere: this.supportsReopenTabHere(lifecycle),
     });
   }
 

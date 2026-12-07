@@ -25,6 +25,7 @@ import {
   type BrowserPictureInPictureControl,
 } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
 import { BrowserDialogOverlay } from "./browser-dialog-overlay";
+import { BrowserNativeElsewhereSurface } from "./browser-native-elsewhere-surface";
 import { BrowserStartPage } from "./browser-start-page";
 import { OpenOnThisPhoneButton } from "./open-on-this-phone-button";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
@@ -263,6 +264,18 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
         : current,
     );
   }, []);
+  const onReopenSucceeded = useCallback(() => {
+    setViewer((current) => {
+      if (current.end !== "stopped") return current;
+      return {
+        generation: current.generation + 1,
+        openedAtRevision: runtimeRevision,
+        observedRevision: runtimeRevision,
+        end: null,
+        attempt: 0,
+      };
+    });
+  }, [runtimeRevision]);
   const onFreshPixels =
     !waitingToRetry && (attempt !== 0 || viewer.end === "retrying")
       ? resetRetryDelay
@@ -283,6 +296,7 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
       onStreamStarted={onStreamStarted}
       onStreamStopped={onStreamStopped}
       onFreshPixels={onFreshPixels}
+      onReopenSucceeded={onReopenSucceeded}
     />
   );
 }
@@ -295,6 +309,7 @@ interface BrowserPeekViewerProps extends BrowserPeekTileProps {
   readonly onStreamStarted: () => void;
   readonly onStreamStopped: (failure: string | null) => boolean;
   readonly onFreshPixels: (() => void) | undefined;
+  readonly onReopenSucceeded: () => void;
 }
 
 function retryDocumentVisible(owner: Document): boolean {
@@ -398,13 +413,14 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   const peekedSession = browserSessions?.items.find(
     (item) => item.sessionId === node.sessionId,
   );
+  const peekedTab = peekedSession?.tabs.find((tab) => tab.tabId === node.tabId);
+  const supportsReopenTabHere = browserSessions?.supportsReopenTabHere === true;
   const sessionProfile = peekedSession?.profile ?? "primary";
   // A desktop window's native route answers this tab's dialogs, and that
   // route refuses a prompt answer past the protocol's bound: the dialog then
   // moves to the desktop unanswered. A headless tab's host takes any length.
   const promptAnswerMaxChars =
-    (peekedSession?.tabs.find((tab) => tab.tabId === node.tabId)
-      ?.boundWindowId ?? null) === null
+    (peekedTab?.boundWindowId ?? null) === null
       ? null
       : BROWSER_DIALOG_MESSAGE_MAX_CHARS;
   const { image, navState, armedEpoch, dialog } = session;
@@ -442,6 +458,11 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   }, [inputOwnerId, releaseForwardedPageKeys]);
 
   const hostLabel = peekHostLabel(hostEntry, node.hostId);
+  const actionableNativeElsewhere =
+    session.lifecycle === "complete" &&
+    props.completeMeans === "native-elsewhere" &&
+    supportsReopenTabHere &&
+    browserSessions !== null;
   const status = useMemo(
     () =>
       browserPeekStatus({
@@ -450,6 +471,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
         details: session.details,
         completeMeans: props.completeMeans,
         hostLabel,
+        supportsReopenTabHere,
       }),
     [
       session.details,
@@ -457,6 +479,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
       visible,
       props.completeMeans,
       hostLabel,
+      supportsReopenTabHere,
     ],
   );
 
@@ -609,34 +632,49 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
             armedEpoch !== null && "ring-2 ring-primary ring-inset",
           )}
         >
-          {showStartPage ? (
-            <BrowserStartPage
-              scope={props.scope}
-              hostId={node.hostId}
-              browserRunsOnHost
-              visible={visible}
-              onNavigate={chrome.navigateToUrl}
+          {actionableNativeElsewhere ? (
+            <BrowserNativeElsewhereSurface
+              sessionId={node.sessionId}
+              tabId={node.tabId}
+              nativePlacement={peekedTab?.nativePlacement ?? null}
+              humanPark={peekedTab?.humanPark ?? null}
+              opensRealTabHere={false}
+              targetWindowId={null}
+              reopenTabHere={browserSessions.reopenTabHere}
+              onReopenSucceeded={props.onReopenSucceeded}
             />
-          ) : null}
-          <ScreencastPeekSurface
-            session={session}
-            overlay={status.overlay}
-            showStartPage={showStartPage}
-            inputOwnerId={inputOwnerId}
-          />
-          {showStartPage || dialog === null ? null : (
-            <BrowserDialogOverlay
-              key={dialog.generation}
-              dialog={dialog}
-              sheet={coarsePointer}
-              acceptOnEnter={false}
-              promptAnswerMaxChars={promptAnswerMaxChars}
-              onRespond={session.respondToDialog}
-              onCloseAutoFocus={(event) => {
-                // The key input is the page's only by a tap's answer.
-                if (hasTextFocusSupport()) event.preventDefault();
-              }}
-            />
+          ) : (
+            <>
+              {showStartPage ? (
+                <BrowserStartPage
+                  scope={props.scope}
+                  hostId={node.hostId}
+                  browserRunsOnHost
+                  visible={visible}
+                  onNavigate={chrome.navigateToUrl}
+                />
+              ) : null}
+              <ScreencastPeekSurface
+                session={session}
+                overlay={status.overlay}
+                showStartPage={showStartPage}
+                inputOwnerId={inputOwnerId}
+              />
+              {showStartPage || dialog === null ? null : (
+                <BrowserDialogOverlay
+                  key={dialog.generation}
+                  dialog={dialog}
+                  sheet={coarsePointer}
+                  acceptOnEnter={false}
+                  promptAnswerMaxChars={promptAnswerMaxChars}
+                  onRespond={session.respondToDialog}
+                  onCloseAutoFocus={(event) => {
+                    // The key input is the page's only by a tap's answer.
+                    if (hasTextFocusSupport()) event.preventDefault();
+                  }}
+                />
+              )}
+            </>
           )}
         </div>
       </BrowserViewportFrame>
@@ -788,8 +826,16 @@ function browserPeekStatus(args: {
   readonly details: string | null;
   readonly completeMeans: BrowserPeekCompleteMeaning;
   readonly hostLabel: string;
+  readonly supportsReopenTabHere: boolean;
 }): BrowserPeekStatus {
-  const { lifecycle, visible, details, completeMeans, hostLabel } = args;
+  const {
+    lifecycle,
+    visible,
+    details,
+    completeMeans,
+    hostLabel,
+    supportsReopenTabHere,
+  } = args;
   if (!visible) {
     return {
       label: "Paused off-screen",
@@ -834,6 +880,14 @@ function browserPeekStatus(args: {
     // its chat's - "that host" points at something the reader has no way to
     // resolve from what is on screen.
     if (completeMeans === "native-elsewhere") {
+      if (supportsReopenTabHere) {
+        return {
+          label: "Open elsewhere",
+          overlay: null,
+          tone: "muted",
+          Icon: Monitor,
+        };
+      }
       return {
         label: "Open natively",
         overlay: `This tab is open in the Traycer desktop app on ${hostLabel}, so it can't be streamed here.`,

@@ -27,6 +27,7 @@ export interface BrowserSessionsSessionCallbacks {
     errorMessage: string | null,
     continuity: StreamContinuity,
     remoteDesktopPlacementPending: boolean,
+    supportsReopenTabHere: boolean,
   ) => void;
   readonly onFrame: (frame: BrowserSessionsUxServerFrame) => void;
   readonly onTabBound: (capability: BrowserViewNativeTabCapability) => void;
@@ -97,6 +98,7 @@ function openIpcSession(
           event.errorMessage,
           event.continuity,
           event.remoteDesktopPlacementPending,
+          event.supportsReopenTabHere,
         );
         return;
       case "frame":
@@ -134,6 +136,7 @@ function openIpcSession(
       "Browser sessions stream failed.",
       null,
       false,
+      false,
     );
   });
   return {
@@ -155,6 +158,29 @@ function openDirectSession(
 ): BrowserSessionsSession {
   const transport = args.openTransport(args.key.hostId);
   let stream: BrowserSessionsStreamClient | null = null;
+  let pendingSyncStatus: {
+    readonly lifecycle: BrowserSessionsLifecycle;
+    readonly errorMessage: string | null;
+    readonly continuity: StreamContinuity;
+  } | null = null;
+  const emitDirectStatus = (
+    lifecycle: BrowserSessionsLifecycle,
+    errorMessage: string | null,
+    continuity: StreamContinuity,
+    client: BrowserSessionsStreamClient,
+  ): void => {
+    const supportsReopenTabHere =
+      (lifecycle === "live" ||
+        (lifecycle === "reconnecting" && continuity === "held")) &&
+      client.supportsReopenTabHere();
+    args.callbacks.onStatus(
+      lifecycle,
+      errorMessage,
+      continuity,
+      false,
+      supportsReopenTabHere,
+    );
+  };
   try {
     stream = new BrowserSessionsStreamClient({
       wsStreamClient: transport.wsStreamClient,
@@ -166,12 +192,13 @@ function openDirectSession(
           args.callbacks.onFrame(ux);
         },
         onConnectionStatus: (status, reason, _retryCause, continuity) => {
-          args.callbacks.onStatus(
-            browserSessionsLifecycle(status, reason),
-            browserSessionsError(status, reason),
-            continuity,
-            false,
-          );
+          const lifecycle = browserSessionsLifecycle(status, reason);
+          const errorMessage = browserSessionsError(status, reason);
+          if (stream === null) {
+            pendingSyncStatus = { lifecycle, errorMessage, continuity };
+            return;
+          }
+          emitDirectStatus(lifecycle, errorMessage, continuity, stream);
         },
       },
     });
@@ -180,6 +207,16 @@ function openDirectSession(
     throw cause;
   }
   const opened = stream;
+  if (pendingSyncStatus !== null) {
+    const deferred = pendingSyncStatus;
+    pendingSyncStatus = null;
+    emitDirectStatus(
+      deferred.lifecycle,
+      deferred.errorMessage,
+      deferred.continuity,
+      opened,
+    );
+  }
   // The same post-close contract the IPC path has: a `send` after close is
   // ignored rather than pushed into a closed client, and a second `close` is a
   // no-op rather than a second close of the client and the transport. Both
