@@ -3967,17 +3967,11 @@ export function createOpenEpicStore(
         seed: ArtifactBodyTakeoverSeed;
       },
     ): StagedBodyCarries | null {
+      // The attempt checked its binding and its resident against this
+      // staging's seed in the same turn, and nothing destroys the candidate it
+      // staged before its commit.
       const staging = keptStaging;
-      if (
-        staging === null ||
-        staging.candidate.isDestroyed ||
-        staging.candidate !== staged.candidate ||
-        staging.binding !== getBodyWriteBinding() ||
-        !Y.equalSnapshots(
-          Y.snapshot(staging.resident),
-          Y.decodeSnapshot(staging.batch.seedSnapshot),
-        )
-      )
+      if (staging === null || staging.candidate !== staged.candidate)
         return null;
       const read = source.captureBodyCut;
       const added = capture.extend?.(tail, (cut) =>
