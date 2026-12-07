@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
+  createEvent,
   fireEvent,
   render,
   screen,
@@ -125,8 +126,14 @@ describe("UserMessageAttachmentGallery", () => {
     );
     const outside = screen.getByRole("button", { name: "Outside" });
     outside.focus();
+    const thumb = screen.getByRole("button", { name: /^Open Image#2/ });
+    // jsdom moves no focus on a press, so the press's own default is what
+    // keeps focus off the thumbnail in a browser.
+    const press = createEvent.mouseDown(thumb);
+    fireEvent(thumb, press);
+    expect(press.defaultPrevented).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: /^Open Image#2/ }));
+    fireEvent.click(thumb);
     await screen.findByRole("dialog");
     fireEvent.click(screen.getByRole("button", { name: "Next image" }));
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
