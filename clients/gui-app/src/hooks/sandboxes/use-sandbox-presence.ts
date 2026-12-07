@@ -65,7 +65,8 @@ export function useSandboxPresence(sandbox: {
     (readSentAt === null || readSentAt < seenAt);
   const { refetch } = list;
   useEffect(() => {
-    if (predatesSandbox) void refetch({ cancelRefetch: false });
+    // An in-flight read may also predate the card.
+    if (predatesSandbox) void refetch({ cancelRefetch: true });
   }, [predatesSandbox, refetch]);
   // The row itself is asked for only once the list has answered without it
   // and nothing here already says how it ended.

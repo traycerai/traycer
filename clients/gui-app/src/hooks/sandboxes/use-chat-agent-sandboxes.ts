@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { matchMutation, replaceEqualDeep } from "@tanstack/react-query";
 import type {
   SandboxListResponse,
@@ -6,6 +6,10 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import { useSandboxListSelection } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   chatAgentSandboxCounts,
@@ -28,6 +32,11 @@ export function useChatAgentSandboxes(
     () => chatAgentSandboxSelect(epicId, chatId),
     [epicId, chatId],
   );
+  const windowVisible = useSyncExternalStore(
+    subscribeDocumentVisibility,
+    isDocumentVisible,
+    isDocumentVisible,
+  );
   const pending =
     useIsMutatingOf({
       predicate: (mutation) =>
@@ -37,16 +46,15 @@ export function useChatAgentSandboxes(
           mutation,
         ),
     }) > 0;
-  return (
-    useSandboxListSelection(select, (query) => {
-      if (!visible) return false;
-      const rows = select(query.state.data ?? null);
-      const shouldPoll =
-        rows.length > 0 &&
-        (isTurnRunning || chatAgentSandboxCounts(rows).moving > 0 || pending);
-      return shouldPoll ? 5_000 : false;
-    }) ?? chatAgentSandboxes(undefined, epicId, chatId)
-  );
+  const { data } = useSandboxListSelection(select, (query) => {
+    if (!visible || !windowVisible) return false;
+    const rows = select(query.state.data ?? null);
+    const shouldPoll =
+      rows.length > 0 &&
+      (isTurnRunning || chatAgentSandboxCounts(rows).moving > 0 || pending);
+    return shouldPoll ? 5_000 : false;
+  });
+  return data ?? chatAgentSandboxes(undefined, epicId, chatId);
 }
 
 /**

@@ -12,6 +12,7 @@ import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxe
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { sandboxQueryKeys } from "@/lib/query-keys";
+import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const boundary = vi.hoisted(() => ({
@@ -37,6 +38,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setDesktopWindowOnScreen(true);
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
@@ -68,6 +70,56 @@ function serve(own: string, other: string): void {
 }
 
 describe("useChatAgentSandboxes", () => {
+  it("stops polling when the desktop window goes off screen", async () => {
+    vi.useFakeTimers();
+    try {
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false, gcTime: 0, staleTime: Infinity },
+        },
+      });
+      const wrapper = (props: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {props.children}
+        </QueryClientProvider>
+      );
+      const binding = boundary.binding.current;
+      if (binding === null) throw new Error("binding not ready");
+      binding.auth.listSandboxes.mockResolvedValue({
+        kind: "ok",
+        response: { sandboxes: [row({ id: "mine", state: "awake" })] },
+      });
+      queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, "u1"), {
+        sandboxes: [row({ id: "mine", state: "awake" })],
+      });
+      const { result } = renderHook(
+        () => useChatAgentSandboxes("epic-1", "chat-1", true, true),
+        { wrapper },
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2);
+      });
+      expect(result.current).toHaveLength(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      const readsWhileVisible = binding.auth.listSandboxes.mock.calls.length;
+      expect(readsWhileVisible).toBe(1);
+      expect(result.current).toHaveLength(1);
+
+      act(() => setDesktopWindowOnScreen(false));
+      expect(document.visibilityState).toBe("visible");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(
+        readsWhileVisible,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     {
       label: "idle and resting",

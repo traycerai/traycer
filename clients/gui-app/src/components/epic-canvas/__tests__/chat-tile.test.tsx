@@ -594,11 +594,13 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     },
     useSandboxListSelection: <T,>(
       ...args: Parameters<typeof actual.useSandboxListSelection<T>>
-    ): T | undefined => {
+    ) => {
       const real = actual.useSandboxListSelection(...args);
       const [select] = args;
       const sandboxes = taskSandboxTestState.sandboxes;
-      return sandboxes === null ? real : select({ sandboxes });
+      return sandboxes === null
+        ? real
+        : { ...real, data: select({ sandboxes }) };
     },
   };
 });

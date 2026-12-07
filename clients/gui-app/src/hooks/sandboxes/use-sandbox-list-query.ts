@@ -95,9 +95,9 @@ function useSignedInSandboxList() {
 }
 
 /**
- * {@link useSandboxList} read through `select`: its reader re-renders only
- * when the selected value changes. The list itself is a new object on every
- * tick, so `select` has to hand back its previous value for an equal answer.
+ * {@link useSandboxList} read through `select`. A caller that reads only
+ * `data` re-renders when the selected value changes. The list itself is a
+ * new object on every tick, so `select` needs to reuse equal results.
  */
 export function useSandboxListSelection<T>(
   select: (list: SandboxListResponse | null) => T,
@@ -106,11 +106,11 @@ export function useSandboxListSelection<T>(
     Error,
     T
   >["refetchInterval"],
-): T | undefined {
+): UseQueryResult<T> {
   return useQuery({
     ...useSignedInSandboxList(),
     select,
     refetchInterval,
     refetchIntervalInBackground: false,
-  }).data;
+  });
 }

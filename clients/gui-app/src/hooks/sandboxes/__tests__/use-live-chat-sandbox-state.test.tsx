@@ -369,13 +369,23 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
     await waitFor(() => expect(result.current.listedState).toBe("stopped"));
   });
 
-  it("refreshes once when a stamped live card is absent from the current list", async () => {
+  it("refreshes a stamped card past an older held empty read", async () => {
     const live = setup({ sandboxes: [] });
+    const listKey = sandboxQueryKeys.list(live.binding.auth, VIEWER);
     await waitFor(() =>
-      expect(live.result.current.listedState).toBeUndefined(),
+      expect(live.queryClient.getQueryData(listKey)).toEqual({ sandboxes: [] }),
     );
+    const older = deferredAnswer();
+    const fresh = deferredAnswer();
+    live.binding.auth.listSandboxes
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(fresh.promise);
+    void live.queryClient.invalidateQueries({
+      queryKey: listKey,
+      exact: true,
+    });
     await waitFor(() =>
-      expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(1),
+      expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(2),
     );
     const { result } = renderHook(
       () =>
@@ -387,9 +397,30 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
     );
     await waitFor(() => expect(result.current.kind).toBe("unknown"));
     await waitFor(() =>
-      expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(2),
+      expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(3),
     );
-    expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      older.answer({ sandboxes: [] });
+      await older.promise;
+    });
+    await act(async () => {
+      fresh.answer({
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: "stamped-id-after-list",
+            hostId: HOST,
+            displayName: "test-box",
+            environmentId: PERSONAL_ENVIRONMENT_ID,
+            state: "awake",
+          }),
+        ],
+      });
+      await fresh.promise;
+    });
+    await waitFor(() =>
+      expect(result.current).toMatchObject({ kind: "present" }),
+    );
+    expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(3);
   });
 
   it("does not reconcile an ordinary host when its stream disconnects", async () => {
