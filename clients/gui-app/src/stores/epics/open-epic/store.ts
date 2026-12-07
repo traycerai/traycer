@@ -4416,6 +4416,8 @@ export function createOpenEpicStore(
             bodyProgressDestinations.delete(artifactId);
             namedBodies.carryWorkChanged(artifactId);
           }
+          // Its history document serves owed work only; none is left here.
+          if (bodyProgressDestinations.size === 0) carryCutReader.destroy();
           seedRead = null;
         };
       },
