@@ -310,7 +310,6 @@ describe("reload and navigation of a real <webview> guest", () => {
   });
 
   it("does not repost a form submitted inside an iframe when reloading the top page", () => {
-    expect(report.formSteps.iframeForm.requests).not.toContain("POST /result");
     expect(report.formSteps.iframeForm.requests).toEqual([
       "GET /frame-host",
       "GET /form",
