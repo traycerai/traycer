@@ -174,7 +174,7 @@ describe("the Start page's early agent through Send", () => {
     harness.queryClient.clear();
   });
 
-  it("closes the stream, and releases its transport retain, when the Send throws after taking its ids and before the create", async () => {
+  it("closes the stream, and releases its transport retain, when the Send throws after taking its ids and before the create", () => {
     const { harness, session } = startPrestartedDraft();
     acknowledge(session);
     expect(prestartHost.pins.held).toBe(1);
@@ -182,30 +182,22 @@ describe("the Start page's early agent through Send", () => {
     const stop = useInitialChatHandoffStore.subscribe(() => {
       throw new Error("the handoff write failed");
     });
-    const failures: unknown[] = [];
-    const onRejection = (reason: unknown): void => {
-      failures.push(reason);
-    };
-    process.on("unhandledRejection", onRejection);
-
     try {
-      harness.send(null);
-    } catch {
-      // A synchronous throw reaches here; an async one reaches the listener.
-    }
+      expect(() => {
+        harness.send(null);
+      }).toThrow("the handoff write failed");
 
-    await waitFor(() => {
       expect(session.closed).toBe(true);
-    });
-    expect(prestartHost.pins.held).toBe(0);
-    expect(
-      landingMocks.request.mock.calls.filter(
-        (call) => call[0] === "epic.create",
-      ),
-    ).toEqual([]);
-    stop();
-    process.off("unhandledRejection", onRejection);
-    harness.queryClient.clear();
+      expect(prestartHost.pins.held).toBe(0);
+      expect(
+        landingMocks.request.mock.calls.filter(
+          (call) => call[0] === "epic.create",
+        ),
+      ).toEqual([]);
+    } finally {
+      stop();
+      harness.queryClient.clear();
+    }
   });
 
   it("closes the stream when the draft is cleared", () => {
