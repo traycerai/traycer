@@ -35,6 +35,7 @@ import {
   configurationItemDraft,
   failureInScope,
   pendingWriteInScope,
+  renamedRow,
   textWriteScope,
   type ConfigurationItemWrite,
   type ConfigurationItemWriteFailure,
@@ -318,6 +319,24 @@ function textInventory(
   return inventory;
 }
 
+/**
+ * The key a saved row is being renamed to: by its write in flight, else by
+ * its held draft; else its own. Another row's write never renames it.
+ */
+function renamedKey(
+  item: ConfigurationItem,
+  pending: ConfigurationItemWrite | null,
+  draft: ConfigurationItemWrite | null,
+): string {
+  for (const write of [pending, draft]) {
+    if (write === null) continue;
+    const renamed = renamedRow(write);
+    if (renamed !== null && sameConfigurationItemAddress(renamed, item))
+      return write.key;
+  }
+  return item.key;
+}
+
 function textDraftName(
   draft: ConfigurationItemWrite | null,
   providerId: string | null,
@@ -474,7 +493,10 @@ function PhoneTeamTextEditor(props: TeamTextEditorProps): ReactNode {
   const [name, setName] = useState(
     props.item === null
       ? textDraftName(props.draft, props.providerId)
-      : displayName,
+      : storedName(
+          renamedKey(props.item, props.pending, props.draft),
+          props.providerId,
+        ),
   );
   const [value, setValue] = useState(
     props.draft === null
@@ -697,11 +719,15 @@ function InlineTeamTextEditor(props: TeamTextEditorProps): ReactNode {
   const saved = shownText(props.item, props.pending, props.accepted);
   const displayName =
     props.item === null ? "" : storedName(props.item.key, props.providerId);
-  // A row remounted while its rename is in flight shows the new name.
+  // A row remounted while its rename is in flight, or held after a refusal,
+  // shows the new name.
   const [name, setName] = useState(() =>
     props.item === null
       ? textDraftName(props.draft, props.providerId)
-      : storedName(props.pending?.key ?? props.item.key, props.providerId),
+      : storedName(
+          renamedKey(props.item, props.pending, props.draft),
+          props.providerId,
+        ),
   );
   const [value, setValue] = useState(() =>
     props.draft === null
@@ -936,10 +962,8 @@ function textRowWrite(
 ): ConfigurationItemWrite | null {
   if (pending === null) return null;
   if (item === null) return pending.original === null ? pending : null;
-  // A rename's write is the renamed row's too: its original is that row.
-  return sameConfigurationItemAddress(pending, item) ||
-    (pending.original !== null &&
-      sameConfigurationItemAddress(pending.original, item))
+  // A rename's write is the row it renames, never a row its new name names.
+  return sameConfigurationItemAddress(renamedRow(pending) ?? pending, item)
     ? pending
     : null;
 }

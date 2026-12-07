@@ -139,24 +139,44 @@ async function readConfigurationItemsWithSettlement(
   };
 }
 
+/**
+ * Which row a refused put named: a rename's renamed row (`from`, moved or
+ * gone) or the row at the put's own address (`key`; for a rename, its new
+ * name is taken). Null for an answer that is not a refusal.
+ */
+export interface ConfigurationItemPutRefusal {
+  readonly refusedAt: "from" | "key" | null;
+}
+
+interface ItemWriteAnswer {
+  readonly response: EnvironmentConfigurationItemWriteResponse;
+  /** The row a 409 named; null for a gone row and for every other answer. */
+  readonly conflicting: AuthnItemRow | null;
+}
+
 async function itemWriteOutcome(
   cloud: EnvironmentCloud,
   environmentId: string,
   kind: string,
-  key: string,
   answer: EnvironmentAnswer,
-): Promise<EnvironmentConfigurationItemWriteResponse> {
-  if (answer.status === 403) return { outcome: "forbidden" };
+): Promise<ItemWriteAnswer> {
+  if (answer.status === 403)
+    return { response: { outcome: "forbidden" }, conflicting: null };
   if (answer.status === 409) {
     const conflict = authnItemConflictSchema.safeParse(answer.body);
     if (conflict.success) {
       const current = conflict.data.current;
-      if (current === null) return { outcome: "conflict", current: null };
+      if (current === null)
+        return {
+          response: { outcome: "conflict", current: null },
+          conflicting: null,
+        };
       let changedBy: string | null = null;
       try {
+        // The row the refusal named: for a rename, either side.
         const history = await readConfigurationHistoryAnswer(cloud, {
           environmentId,
-          subject: { kind, key },
+          subject: { kind, key: current.key },
         });
         const matching = history
           .entries()
@@ -169,30 +189,54 @@ async function itemWriteOutcome(
         // A missing actor label must not hide the authoritative conflict.
       }
       return {
-        outcome: "conflict",
-        current: {
-          revision: current.revision,
-          changedBy,
-          changedAt: current.updatedAt,
+        response: {
+          outcome: "conflict",
+          current: {
+            revision: current.revision,
+            changedBy,
+            changedAt: current.updatedAt,
+          },
         },
+        conflicting: current,
       };
     }
   }
-  if (answer.status === 204) return { outcome: "saved", revision: null };
+  if (answer.status === 204)
+    return {
+      response: { outcome: "saved", revision: null },
+      conflicting: null,
+    };
   const written = parseSettings(answer, authnItemWriteResponseSchema);
-  return { outcome: "saved", revision: written.revision };
+  return {
+    response: { outcome: "saved", revision: written.revision },
+    conflicting: null,
+  };
+}
+
+/** A rename's refusal is its renamed row's when authn names that row, or no row (it is gone). */
+function refusalOf(
+  answer: ItemWriteAnswer,
+  from: EnvironmentConfigurationItemPutRequest["from"],
+): ConfigurationItemPutRefusal["refusedAt"] {
+  if (answer.response.outcome !== "conflict") return null;
+  if (from === null) return "key";
+  const row = answer.conflicting;
+  return row === null || (row.key === from.key && row.os === from.os)
+    ? "from"
+    : "key";
 }
 
 export async function putConfigurationItem(
   cloud: EnvironmentCloud,
   request: EnvironmentConfigurationItemPutRequest,
-): Promise<EnvironmentConfigurationItemWriteResponse> {
+): Promise<
+  EnvironmentConfigurationItemWriteResponse & ConfigurationItemPutRefusal
+> {
   const { environmentId, kind, from, ...body } = request;
-  return itemWriteOutcome(
+  const answer = await itemWriteOutcome(
     cloud,
     environmentId,
     kind,
-    body.key,
     await sendSettings(
       cloud,
       "PUT",
@@ -204,6 +248,7 @@ export async function putConfigurationItem(
         : { ...body, upload: null, from },
     ),
   );
+  return { ...answer.response, refusedAt: refusalOf(answer, from) };
 }
 
 export async function deleteConfigurationItem(
@@ -211,11 +256,10 @@ export async function deleteConfigurationItem(
   request: EnvironmentConfigurationItemDeleteRequest,
 ): Promise<EnvironmentConfigurationItemWriteResponse> {
   const { environmentId, kind, ...body } = request;
-  return itemWriteOutcome(
+  const answer = await itemWriteOutcome(
     cloud,
     environmentId,
     kind,
-    body.key,
     await sendSettings(
       cloud,
       "DELETE",
@@ -223,6 +267,7 @@ export async function deleteConfigurationItem(
       { ...body, upload: null },
     ),
   );
+  return answer.response;
 }
 
 interface McpServerItem {
