@@ -1,5 +1,11 @@
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
-  useMutation,
+  failedOnPress,
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import {
   useQueryClient,
   type UseMutationResult,
   type UseMutationOptions,
@@ -90,7 +96,15 @@ export function useSandboxDestroy(
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const runnerHost = useRunnerHost();
-  const mutation = useMutation(
+  const press = useWritePress();
+  const mutation = usePressCapturedMutation<
+    boolean,
+    Error,
+    SandboxDestroyRequest,
+    WritePress,
+    SandboxDestroyContext
+  >(
+    press,
     sandboxDestroyMutationOptions(sandbox, {
       binding,
       queryClient,
@@ -101,16 +115,22 @@ export function useSandboxDestroy(
   return useAccountFencedMutation(mutation);
 }
 
+const DESTROY_METHOD = "sandboxes.destroy";
+
 /** Shared per-row state; the batch owns its feedback and refreshes together. */
 export function sandboxDestroyMutationOptions(
   sandbox: Pick<SandboxSummary, "id" | "hostId" | "displayName">,
   { binding, queryClient, runnerHost, feedback }: SandboxDestroyOptions,
-): UseMutationOptions<
-  boolean,
-  Error,
-  SandboxDestroyRequest,
-  SandboxDestroyContext
-> {
+): Omit<
+  UseMutationOptions<boolean, Error, SandboxDestroyRequest, SandboxDestroyContext>,
+  "mutationFn"
+> & {
+  /** Sent on `write`, the sign-in of the press that asked for it. */
+  readonly mutationFn: (
+    request: SandboxDestroyRequest,
+    write: WritePress,
+  ) => Promise<boolean>;
+} {
   const sandboxId = sandbox.id;
   return {
     mutationKey: sandboxMutationKeys.destroy(sandboxId),
@@ -118,7 +138,8 @@ export function sandboxDestroyMutationOptions(
       directory: binding === null ? null : binding.directory,
       userId: request === undefined ? signedInUserId() : request.startedBy,
     }),
-    mutationFn: async (request): Promise<boolean> => {
+    mutationFn: (request, write) =>
+      failedOnPress(write, DESTROY_METHOD, async (): Promise<boolean> => {
       if (binding === null) {
         throw new Error("Sign in to destroy this sandbox.");
       }
@@ -130,18 +151,17 @@ export function sandboxDestroyMutationOptions(
               sandboxId,
               request.startedBy,
             );
-      const viewer = signedInUserId();
-      if (viewer !== null) {
-        recordEndedSandboxHost(target.hostId, {
-          name: target.displayName,
-          at: Date.now(),
-          actor: { userId: viewer, displayName: null },
-        });
-      }
-      const result = await binding.auth.destroySandbox(
-        sandboxId,
-        request !== undefined,
-      );
+      const result = await sendOnPress(write, DESTROY_METHOD, () => {
+        const viewer = signedInUserId();
+        if (viewer !== null) {
+          recordEndedSandboxHost(target.hostId, {
+            name: target.displayName,
+            at: Date.now(),
+            actor: { userId: viewer, displayName: null },
+          });
+        }
+        return binding.auth.destroySandbox(sandboxId, request !== undefined);
+      });
       // Ordinary Destroy is idempotent on a 404. A guarded batch cannot tell
       // an already destroyed row from lost authority, so it records a skip.
       if (result.kind === "ok") return result.settled;
@@ -164,7 +184,7 @@ export function sandboxDestroyMutationOptions(
         throw new SandboxDestroySkippedError("idle");
       }
       throw new SandboxOperationError(result);
-    },
+      }),
     onSuccess: (_data, _variables, context) => {
       if (feedback === "batch" || !settledForStartingAccount(context)) return;
       void context.directory?.refresh();

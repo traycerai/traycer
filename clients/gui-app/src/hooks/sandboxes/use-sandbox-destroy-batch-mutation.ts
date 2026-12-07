@@ -1,6 +1,8 @@
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { useWritePress, type WritePress } from "@/hooks/use-write-press";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import {
-  useMutation,
   useQueryClient,
   type UseMutationResult,
 } from "@tanstack/react-query";
@@ -18,6 +20,7 @@ import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-m
 import {
   sandboxDestroyMutationOptions,
   SandboxDestroySkippedError,
+  type SandboxDestroyRequest,
 } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import {
   settledForStartingAccount,
@@ -73,7 +76,14 @@ export function useSandboxDestroyBatch(): UseMutationResult<
   const queryClient = useQueryClient();
   const runnerHost = useRunnerHost();
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const mutation = useMutation({
+  const press = useWritePress();
+  const mutation = usePressCapturedMutation<
+    readonly SandboxBatchResult[],
+    Error,
+    SandboxDestroyBatchRequest,
+    WritePress,
+    SandboxDestroyBatchContext
+  >(press, {
     mutationKey: sandboxMutationKeys.destroyBatch(userId),
     onMutate: ({
       startedBy,
@@ -81,10 +91,10 @@ export function useSandboxDestroyBatch(): UseMutationResult<
       directory: binding === null ? null : binding.directory,
       userId: startedBy,
     }),
-    mutationFn: async ({
-      targets,
-      startedBy,
-    }: SandboxDestroyBatchRequest): Promise<readonly SandboxBatchResult[]> => {
+    mutationFn: async (
+      { targets, startedBy },
+      write,
+    ): Promise<readonly SandboxBatchResult[]> => {
       if (binding === null) {
         throw new Error("Sign in to destroy these sandboxes.");
       }
@@ -96,17 +106,20 @@ export function useSandboxDestroyBatch(): UseMutationResult<
       const results: SandboxBatchResult[] = [];
       for (const target of targets) {
         stopIfAccountChanged();
-        const mutation = queryClient.getMutationCache().build(
-          queryClient,
-          sandboxDestroyMutationOptions(
-            {
-              id: target.sandboxId,
-              hostId: target.hostId,
-              displayName: target.name,
-            },
-            { binding, queryClient, runnerHost, feedback: "batch" },
-          ),
+        const row = sandboxDestroyMutationOptions(
+          {
+            id: target.sandboxId,
+            hostId: target.hostId,
+            displayName: target.name,
+          },
+          { binding, queryClient, runnerHost, feedback: "batch" },
         );
+        const mutation = queryClient.getMutationCache().build(queryClient, {
+          ...row,
+          // Every row on the batch's own press.
+          mutationFn: (request: SandboxDestroyRequest) =>
+            row.mutationFn(request, write),
+        });
         try {
           const gone = await mutation.execute({ idleOnly: true, startedBy });
           results.push({
@@ -114,6 +127,9 @@ export function useSandboxDestroyBatch(): UseMutationResult<
             outcome: { kind: gone ? "destroyed" : "destroying" },
           });
         } catch (error) {
+          // The batch's sign-in ended: the rest is not sent, and it fails as
+          // that press.
+          if (error instanceof SettingsSaveSignInEndedError) throw error;
           const message =
             error instanceof Error
               ? error.message

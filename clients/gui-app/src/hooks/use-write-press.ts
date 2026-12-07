@@ -75,3 +75,16 @@ export function failedOnPress<T>(
     throw error;
   });
 }
+
+/**
+ * A service write on its press's sign-in: `run` reads its bearer before its
+ * first await ({@link sendOnPress}), and fails as that press once the
+ * sign-in has ended ({@link failedOnPress}).
+ */
+export function onWritePress<T>(
+  press: WritePress,
+  method: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  return failedOnPress(press, method, () => sendOnPress(press, method, run));
+}
