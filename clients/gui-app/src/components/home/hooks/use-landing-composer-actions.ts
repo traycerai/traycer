@@ -59,6 +59,7 @@ import {
 } from "@/components/home/composer/landing-owner-model";
 import { TEAM_SANDBOX_HARNESS_UNAVAILABLE } from "@/lib/sandboxes/team-sandbox-harness";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
+import { olderComputerCreateRefusal } from "@/lib/bots-in-tasks/older-computer";
 import {
   selectWorkspaceFoldersBucket,
   useWorkspaceFoldersStore,
@@ -1763,8 +1764,8 @@ export function useLandingComposerActions(
       if (args.teamSandboxHarnessBlocked) {
         return { message: TEAM_SANDBOX_HARNESS_UNAVAILABLE };
       }
-      const ownerRefusal = refuseTeamOwner(args.owner, placement.hostId);
-      if (ownerRefusal !== null) return ownerRefusal;
+      const hostRefusal = refuseTaskHost(args.owner, placement.hostId);
+      if (hostRefusal !== null) return hostRefusal;
       const workspaceContext = readLandingWorkspaceContext(
         args.draftId,
         queryClient,
@@ -1787,8 +1788,8 @@ export function useLandingComposerActions(
       if (placement.kind === "refused") {
         return { message: placement.message };
       }
-      const ownerRefusal = refuseTeamOwner(args.owner, placement.hostId);
-      if (ownerRefusal !== null) return ownerRefusal;
+      const hostRefusal = refuseTaskHost(args.owner, placement.hostId);
+      if (hostRefusal !== null) return hostRefusal;
       const attachTeamId =
         args.sandboxTeamId !== null && args.sandboxTeamId !== args.owner?.teamId
           ? args.sandboxTeamId
@@ -2669,6 +2670,20 @@ function buildRepoIdentifiers(
       }),
     ).values(),
   );
+}
+
+/**
+ * The refusals of the computer a new task would be started on, before any
+ * frame and with the draft left as it is: one that runs an older Traycer,
+ * since nothing could be typed into its chat from here, then a team owner's.
+ */
+function refuseTaskHost(
+  owner: LandingOwnerTeam | null,
+  hostId: string,
+): LandingPlacementRefusal | null {
+  const olderMessage = olderComputerCreateRefusal(null, hostId);
+  if (olderMessage !== null) return { message: olderMessage };
+  return refuseTeamOwner(owner, hostId);
 }
 
 /**

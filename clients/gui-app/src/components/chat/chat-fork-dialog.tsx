@@ -46,6 +46,11 @@ import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-h
 import { useTeamSandboxHarnessBlocked } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
 import { TEAM_SANDBOX_HARNESS_UNAVAILABLE } from "@/lib/sandboxes/team-sandbox-harness";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
+import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import {
+  olderComputerCreateRefusal,
+  useOlderTraycerHostIds,
+} from "@/lib/bots-in-tasks/older-computer";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useHostCapabilityProbe } from "@/hooks/host/use-host-capability-probe";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -82,8 +87,10 @@ import {
 } from "@/stores/composer/composer-toolbar-store";
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import {
+  CHAT_FORK_NEEDS_UPDATE_WORD,
   chatForkCrossHostExplanations,
   chatForkHostRefusals,
+  chatForkInitialHostId,
   chatForkLatestDescription,
   chatForkTargetSupport,
   chatForkRemoteClassState,
@@ -290,6 +297,15 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   // a fork can always be served by, since a same-host fork needs no cross-host
   // contract from the target at all.
   const tabHostId = useTabHostId();
+  const directoryList = useHostDirectoryList();
+  const directoryHostIds = useMemo(
+    () => (directoryList.data ?? []).map((entry) => entry.hostId),
+    [directoryList.data],
+  );
+  // A chat started on a computer that runs an older Traycer takes no message
+  // from here, so a fork is never sent there.
+  const olderHostIds = useOlderTraycerHostIds(directoryHostIds);
+  const windowHostId = useEffectiveHostId();
   const [dialogState, setDialogState] = useState(() => ({
     open,
     title: "",
@@ -332,12 +348,22 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   // Opening resets BOTH the title and the target host: a dialog reopened on a
   // different message must not inherit the last fork's machine any more than it
   // inherits the last fork's name. A target carrying an `initialHostId` (the
-  // host-switch gesture) starts on that host instead of the tab's.
+  // host-switch gesture) starts on that host instead of the tab's, and a tab
+  // on a computer that runs an older Traycer starts on this window's.
   if (open !== dialogState.open) {
     setDialogState({
       open,
       title: open && target !== null ? defaultTitle : dialogState.title,
-      hostId: open ? (target?.initialHostId ?? tabHostId) : dialogState.hostId,
+      hostId: open
+        ? chatForkInitialHostId({
+            initialHostId: target?.initialHostId ?? null,
+            sourceHostId: tabHostId,
+            windowHostId,
+            listedHostIds: directoryHostIds,
+            onlyHostIds: target?.onlyHostIds ?? null,
+            olderHostIds,
+          })
+        : dialogState.hostId,
     });
   }
   const title = dialogState.title;
@@ -422,11 +448,6 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   // The directory is the right list to ask about - a host with no directory
   // entry has no route this client can dial, and its row is already inert for
   // that reason rather than for its build.
-  const directoryList = useHostDirectoryList();
-  const directoryHostIds = useMemo(
-    () => (directoryList.data ?? []).map((entry) => entry.hostId),
-    [directoryList.data],
-  );
   const createChatVersions = useHostNegotiatedMethodVersions(
     directoryHostIds,
     "epic.createChat",
@@ -436,8 +457,9 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
       chatForkHostRefusals({
         versionByHostId: createChatVersions,
         sourceHostId: tabHostId,
+        olderHostIds,
       }),
-    [createChatVersions, tabHostId],
+    [createChatVersions, olderHostIds, tabHostId],
   );
   // A stage replaces the selected host as the destination. A new sandbox's
   // build is unknown until it has a host; the pending driver checks that host
@@ -453,9 +475,22 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     destinationHostId === null
       ? null
       : (createChatVersions.get(destinationHostId) ?? null);
-  const selectedHostSupport: ChatForkTargetSupport = isCrossHost
-    ? chatForkTargetSupport(destinationVersion)
-    : { kind: "supported" };
+  // Ahead of every build and publication fact, a same-computer fork included:
+  // nothing started there could be written to from here.
+  const destinationOlderRefusal =
+    destinationHostId !== null && olderHostIds.has(destinationHostId)
+      ? olderComputerCreateRefusal(epicId, destinationHostId)
+      : null;
+  let selectedHostSupport: ChatForkTargetSupport = { kind: "supported" };
+  if (destinationOlderRefusal !== null) {
+    selectedHostSupport = {
+      kind: "refused",
+      word: CHAT_FORK_NEEDS_UPDATE_WORD,
+      detail: destinationOlderRefusal,
+    };
+  } else if (isCrossHost) {
+    selectedHostSupport = chatForkTargetSupport(destinationVersion);
+  }
 
   // A staged sandbox is a remote target before it joins the directory. Its
   // source publication needs the same check as an existing remote host.
@@ -493,11 +528,18 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   });
   // ONE verdict from BOTH gates, so the nine (version x publication) cells and
   // their precedence live in one place instead of at each render site.
-  const targetVerdict: ChatForkTargetVerdict = chatForkTargetVerdict({
-    isCrossHost,
-    version: destinationVersion,
-    publication,
-  });
+  const targetVerdict: ChatForkTargetVerdict =
+    destinationOlderRefusal === null
+      ? chatForkTargetVerdict({
+          isCrossHost,
+          version: destinationVersion,
+          publication,
+        })
+      : {
+          kind: "hostRefused",
+          word: CHAT_FORK_NEEDS_UPDATE_WORD,
+          detail: destinationOlderRefusal,
+        };
   // Read from the CLASS resolver, not from the selection verdict: publication
   // is a fact about the source chat, so it must be true on first paint rather
   // than waiting for the user to highlight a remote host. Deriving it from the

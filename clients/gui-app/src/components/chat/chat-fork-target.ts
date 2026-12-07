@@ -93,23 +93,59 @@ export function chatForkTargetSupport(
  * Per-host refusal words for the picker, built from the negotiated versions of
  * every host it lists.
  *
- * `sourceHostId` is exempt on purpose: a same-host fork sends no hint and needs
- * no v1.1 - it is the shape every host that can serve this dialog at all has
- * always understood. Gating the source row would disable the ONE row that is
- * always correct, on a build fact that does not apply to it.
+ * `sourceHostId` is exempt from the build check on purpose: a same-host fork
+ * sends no hint and needs no v1.1 - it is the shape every host that can serve
+ * this dialog at all has always understood. Gating the source row on it would
+ * disable the ONE row that is always correct, on a build fact that does not
+ * apply to it.
+ *
+ * A host in `olderHostIds` runs an older Traycer, and a chat started there
+ * takes no message from here: its row needs an update, the source's included.
  */
 export function chatForkHostRefusals(input: {
   readonly versionByHostId: ReadonlyMap<string, NegotiatedMethodVersion>;
   readonly sourceHostId: string | null;
+  readonly olderHostIds: ReadonlySet<string>;
 }): ReadonlyMap<string, string> {
   const refusals = new Map<string, string>();
   for (const [hostId, version] of input.versionByHostId) {
+    if (input.olderHostIds.has(hostId)) {
+      refusals.set(hostId, CHAT_FORK_NEEDS_UPDATE_WORD);
+      continue;
+    }
     if (hostId === input.sourceHostId) continue;
     const support = chatForkTargetSupport(version);
     if (support.kind !== "refused") continue;
     refusals.set(hostId, support.word);
   }
   return refusals;
+}
+
+/**
+ * The host a fork dialog opens on: the host-switch gesture's own pick, else
+ * the source chat's. When the source's runs an older Traycer, this window's
+ * computer instead, if the picker lists and allows it and it does not.
+ */
+export function chatForkInitialHostId(input: {
+  readonly initialHostId: string | null;
+  readonly sourceHostId: string;
+  readonly windowHostId: string | null;
+  readonly listedHostIds: ReadonlyArray<string>;
+  readonly onlyHostIds: ReadonlySet<string> | null;
+  readonly olderHostIds: ReadonlySet<string>;
+}): string {
+  if (input.initialHostId !== null) return input.initialHostId;
+  const { sourceHostId, windowHostId, onlyHostIds, olderHostIds } = input;
+  if (
+    !olderHostIds.has(sourceHostId) ||
+    windowHostId === null ||
+    olderHostIds.has(windowHostId) ||
+    !input.listedHostIds.includes(windowHostId) ||
+    (onlyHostIds !== null && !onlyHostIds.has(windowHostId))
+  ) {
+    return sourceHostId;
+  }
+  return windowHostId;
 }
 
 /**

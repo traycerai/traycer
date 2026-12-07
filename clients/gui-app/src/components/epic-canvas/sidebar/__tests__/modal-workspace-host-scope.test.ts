@@ -14,6 +14,7 @@ describe("modalWorkspaceHostScope", () => {
         hostClient: null,
         callerNamedHost: false,
         onSelect,
+        refusalByHostId: NO_HOST_OPTION_REFUSALS,
       }),
     ).toEqual({ kind: "active" });
   });
@@ -26,6 +27,7 @@ describe("modalWorkspaceHostScope", () => {
         hostClient: null,
         callerNamedHost: true,
         onSelect,
+        refusalByHostId: NO_HOST_OPTION_REFUSALS,
       }),
     ).toEqual({ kind: "fixed", hostId: "tab-host", hostClient: null });
   });
@@ -39,6 +41,7 @@ describe("modalWorkspaceHostScope", () => {
         hostClient,
         callerNamedHost: true,
         onSelect,
+        refusalByHostId: NO_HOST_OPTION_REFUSALS,
       }),
     ).toEqual({
       kind: "fixed",
@@ -57,6 +60,7 @@ describe("modalWorkspaceHostScope", () => {
         hostClient,
         callerNamedHost: false,
         onSelect,
+        refusalByHostId: NO_HOST_OPTION_REFUSALS,
       }),
     ).toEqual({
       kind: "selected",

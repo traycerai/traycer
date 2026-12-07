@@ -58,9 +58,8 @@ import {
 } from "./open-task-pane";
 import { readChatUse, whenChatUseKnown } from "./unused-chat";
 import {
-  OLDER_TASK_COMPUTER_NOTICE,
-  OlderTaskComputerError,
-  refuseChatOnOlderTaskComputer,
+  OlderComputerError,
+  refuseChatOnOlderComputer,
 } from "./older-computer";
 import { CHAT_POWERS_NOTICE } from "./chat-powers";
 import { readChatPowers } from "./use-chat-powers";
@@ -436,7 +435,7 @@ function sendTaskChatCreate(input: {
       : input.workspaceMode(client);
   workspaceMode
     .then((mode) => {
-      refuseChatOnOlderTaskComputer(taskId, hostId);
+      refuseChatOnOlderComputer(taskId, hostId);
       return client.request(
         "epic.createChat",
         mode === null ? request : { ...request, workspaceMode: mode },
@@ -465,8 +464,8 @@ function sendTaskChatCreate(input: {
       release();
       input.failed();
       clearPendingChatCreation(taskId, chatId);
-      if (error instanceof OlderTaskComputerError) {
-        toast.error(OLDER_TASK_COMPUTER_NOTICE);
+      if (error instanceof OlderComputerError) {
+        toast.error(error.message);
         return;
       }
       const hostError = toHostRpcError(error, "epic.createChat");

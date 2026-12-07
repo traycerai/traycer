@@ -39,7 +39,7 @@ import {
   toastRequestedRecordWrite,
 } from "@/lib/epics/record-write-outcome-toast";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { refuseChatOnOlderTaskComputer } from "@/lib/bots-in-tasks/older-computer";
+import { refuseChatOnOlderComputer } from "@/lib/bots-in-tasks/older-computer";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { epicMutationKeys } from "@/lib/query-keys";
@@ -314,7 +314,7 @@ function useCreateChatForClient(
         });
       }
       const clientHostId = client?.getActiveHostId() ?? null;
-      refuseChatOnOlderTaskComputer(params.epicId, params.hostId);
+      refuseChatOnOlderComputer(params.epicId, params.hostId);
       if (clientHostId !== params.hostId) {
         throw new HostRpcError({
           code: "RPC_ERROR",

@@ -25,7 +25,7 @@ const ROOTS = [
 const CREATE_CHAT_REQUEST =
   /\.request\w*\(\s*"epic\.createChat"|useHostMutation<[^>]*"epic\.createChat"/g;
 
-const PREFLIGHT_CALL = /\brefuseChatOnOlderTaskComputer\(/g;
+const PREFLIGHT_CALL = /\brefuseChatOnOlderComputer\(/g;
 
 /** Each root's own source files: no test, no test folder, no installed package. */
 const ROOT_SOURCES = ROOTS.map((root) => ({
@@ -72,7 +72,7 @@ describe("every chat this app starts", () => {
     ]);
   });
 
-  it("is refused first on a task's own computer that runs an older Traycer", () => {
+  it("is refused first on a computer that runs an older Traycer", () => {
     for (const caller of createChatCallers) {
       expect(caller, caller.file).toMatchObject({
         preflights: caller.requests,

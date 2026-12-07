@@ -62,7 +62,7 @@ import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscrib
 import { CHAT_POWERS_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
 import {
   OLDER_TASK_COMPUTER_NOTICE,
-  OlderTaskComputerError,
+  OlderComputerError,
   olderComputerNotice,
 } from "@/lib/bots-in-tasks/older-computer";
 import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
@@ -3903,7 +3903,7 @@ describe("a new agent's message on its task's own computer, which runs an older 
     const restoreLocks = installImmediateExclusiveLocks();
     onTestFinished(restoreLocks);
     seed(SEEDED);
-    mocks.createChatError = new OlderTaskComputerError();
+    mocks.createChatError = new OlderComputerError(OLDER_TASK_COMPUTER_NOTICE);
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 

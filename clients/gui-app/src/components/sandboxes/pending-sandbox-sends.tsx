@@ -202,8 +202,7 @@ import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscrib
 import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import {
   hostRunsOlderTraycer,
-  OLDER_TASK_COMPUTER_NOTICE,
-  OlderTaskComputerError,
+  OlderComputerError,
   olderComputerNotice,
 } from "@/lib/bots-in-tasks/older-computer";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -2361,11 +2360,11 @@ async function runPendingDispatch(
     useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
     finishDispatchUi(send, dispatch, response, navigateNestedFocus);
   } catch (error: unknown) {
-    if (error instanceof OlderTaskComputerError) {
-      // Nothing was sent, and the task's own computer takes no chat from here
-      // until it updates.
+    if (error instanceof OlderComputerError) {
+      // Nothing was sent: the computer it was aimed at runs an older Traycer
+      // and takes no chat from here until it updates.
       refusePendingDispatch(send, dispatch);
-      toast.error(OLDER_TASK_COMPUTER_NOTICE);
+      toast.error(error.message);
     } else if (
       error instanceof HostRpcError &&
       CHAT_CLOSED_CODES.has(error.code)

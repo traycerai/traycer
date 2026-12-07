@@ -1,5 +1,10 @@
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  hostLabelAtSentenceStart,
+  hostNameFromLabel,
+} from "@/lib/host/host-name";
 import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
 import {
   getNegotiatedHostMethods,
@@ -41,6 +46,19 @@ export function useHostRunsOlderTraycer(hostId: string): boolean {
   );
 }
 
+/** Which of `hostIds` run an older Traycer, as their handshakes change it. */
+export function useOlderTraycerHostIds(
+  hostIds: ReadonlyArray<string>,
+): ReadonlySet<string> {
+  const older = useSyncExternalStore(subscribeNegotiatedManifests, () =>
+    hostIds.filter((hostId) => hostRunsOlderTraycer(hostId)).join("\n"),
+  );
+  return useMemo(
+    () => new Set(older.length === 0 ? [] : older.split("\n")),
+    [older],
+  );
+}
+
 /**
  * What a task whose own computer runs an older Traycer says, at its top and
  * when a chat would be started there: nothing can be typed into it from here.
@@ -49,34 +67,61 @@ export const OLDER_TASK_COMPUTER_NOTICE =
   "This task's computer runs an older Traycer. Update Traycer there to work in this task from here.";
 
 /**
- * A chat this app would not start on its task's own computer, which runs an
- * older Traycer. Raised before anything is sent, so nothing was created.
+ * What a create aimed at a computer that runs an older Traycer says when that
+ * computer is not the task's own, or there is no task yet: it names it.
  */
-export class OlderTaskComputerError extends HostRpcError {
-  constructor() {
+export function olderComputerCreateNotice(computerName: string): string {
+  return `${computerName} runs an older Traycer. Update Traycer there to use it from here.`;
+}
+
+/**
+ * Why nothing is started on `hostId` from here, or `null` when it may be: it
+ * runs an older Traycer. `epicId` is the task the chat would join, `null` for
+ * a new task. The task's own computer is said for the whole task.
+ */
+export function olderComputerCreateRefusal(
+  epicId: string | null,
+  hostId: string,
+): string | null {
+  if (!hostRunsOlderTraycer(hostId)) return null;
+  if (epicId !== null && getEpicSessionHostId(epicId) === hostId)
+    return OLDER_TASK_COMPUTER_NOTICE;
+  const label = readHostDirectoryEntry(hostId)?.label ?? null;
+  return olderComputerCreateNotice(
+    hostLabelAtSentenceStart(hostNameFromLabel(label, hostId)),
+  );
+}
+
+/**
+ * A chat this app would not start on a computer that runs an older Traycer.
+ * Raised before anything is sent, so nothing was created; its message is the
+ * sentence to show.
+ */
+export class OlderComputerError extends HostRpcError {
+  constructor(message: string) {
     super({
       code: "RPC_ERROR",
-      message: OLDER_TASK_COMPUTER_NOTICE,
+      message,
       requestId: "client-preflight",
       method: "epic.createChat",
       fatalDetails: null,
     });
-    this.name = "OlderTaskComputerError";
+    this.name = "OlderComputerError";
   }
 }
 
 /**
- * Throws {@link OlderTaskComputerError} for a chat to be started on `hostId`
- * in the task `epicId` while that host is the task's own and runs an older
- * Traycer: nothing is started there from here until it updates. Every
- * `epic.createChat` this app sends calls it first.
+ * Throws {@link OlderComputerError} for a chat to be started on `hostId` in
+ * the task `epicId` while that host runs an older Traycer: nothing is started
+ * there from here until it updates. Every `epic.createChat` this app sends
+ * calls it first.
  */
-export function refuseChatOnOlderTaskComputer(
+export function refuseChatOnOlderComputer(
   epicId: string,
   hostId: string,
 ): void {
-  if (getEpicSessionHostId(epicId) === hostId && hostRunsOlderTraycer(hostId))
-    throw new OlderTaskComputerError();
+  const refusal = olderComputerCreateRefusal(epicId, hostId);
+  if (refusal !== null) throw new OlderComputerError(refusal);
 }
 
 /** What a chat on such a host says in place of its message box. */

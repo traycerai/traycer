@@ -89,6 +89,7 @@ describe("chatForkHostRefusals", () => {
     const refusals = chatForkHostRefusals({
       versionByHostId,
       sourceHostId: "source-host",
+      olderHostIds: new Set(),
     });
     expect(refusals.has("source-host")).toBe(false);
     expect(refusals.get("old-host")).toBe(CHAT_FORK_NEEDS_UPDATE_WORD);
@@ -102,6 +103,7 @@ describe("chatForkHostRefusals", () => {
     const refusals = chatForkHostRefusals({
       versionByHostId,
       sourceHostId: null,
+      olderHostIds: new Set(),
     });
     expect(refusals.get("source-host")).toBe(CHAT_FORK_NEEDS_UPDATE_WORD);
   });
