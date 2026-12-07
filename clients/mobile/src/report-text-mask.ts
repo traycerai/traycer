@@ -13,8 +13,7 @@
  *    would leave the rest of a cut-open passphrase as ordinary text.
  * 2. The shared credential and home-folder redaction runs, as on the
  *    desktop; it also takes credentials out of a URL's query.
- * 3. Every whitespace-separated word that holds an email address, in any
- *    script, becomes `<email>`.
+ * 3. Every email address, in any script, becomes `<email>` (`maskEmails`).
  * 4. The result keeps the same length budget, the cut marker included, whole
  *    words at a time, and the whole pass repeats until it changes nothing:
  *    text is masked at record time and again on the way out and must come out
@@ -44,8 +43,14 @@ const MAX_TEXT_LENGTH = 2_000;
 /** Whitespace runs, captured so a split keeps them at its odd indexes. */
 const WHITESPACE_RUN = /(\s+)/u;
 const WHITESPACE = /\s/u;
-/** A domain's last label: letters, so `pkg@1.2.3` is a version, not an address. */
-const DOMAIN_ENDING = /\.\p{L}{2,}/u;
+// An email address in any script, found the way the native crash reports
+// find it: from each `@` or full-width `＠`, the longest run of local-part
+// characters to the left and of domain characters and label stops - the
+// ASCII, full-width and ideographic ones some scripts use - to the right.
+const LOCAL_PART_BEFORE_AT = /[\p{L}\p{M}\p{N}._%+!#$&'*/=?^`{|}~-]{1,64}$/u;
+const DOMAIN_AFTER_AT = /^[\p{L}\p{M}\p{N}\-.．。｡]{1,255}/u;
+const LABEL_STOP = /[.．。｡]/u;
+const AT_SIGNS = /[@＠]/gu;
 
 /**
  * The origin a URL names, or `<redacted>` when it names none: a relative URL,
@@ -83,13 +88,12 @@ function maskOnce(text: string): string {
   const input = withinBudget(text);
   // Spans at even indexes, the whitespace before each at the odd index ahead
   // of it.
-  const parts = scrubClientText(input).split(WHITESPACE_RUN);
+  const parts = maskEmails(scrubClientText(input)).split(WHITESPACE_RUN);
   const pieces: string[] = [];
   let length = 0;
   let cut = input.length < text.length;
   for (let index = 0; index < parts.length; index += 2) {
-    const word = maskEmail(parts[index] ?? "");
-    const piece = `${parts[index - 1] ?? ""}${word}`;
+    const piece = `${parts[index - 1] ?? ""}${parts[index] ?? ""}`;
     if (length + piece.length > MAX_TEXT_LENGTH) {
       cut = true;
       break;
@@ -163,12 +167,63 @@ function isApostrophe(text: string, index: number): boolean {
 }
 
 /**
- * `<email>` for a word with an address in it - `@` inside the word, and after
- * the last `@` a domain ending in letters - and the word itself otherwise.
- * The whole word goes, so a quoted or bracketed address leaves nothing.
+ * `text` with every email address replaced by `<email>`. An address is a
+ * local part (up to 64 characters, or a quoted one) before an `@`, and after
+ * it two or more domain labels (up to 255 characters) whose last is at least
+ * two characters long. The domain is taken whole before it is judged, so a
+ * version such as `@sentry/browser@10.70.0` - its last label one character -
+ * is left alone, as is `@handle`, which has no local part.
  */
-function maskEmail(word: string): string {
-  const at = word.lastIndexOf("@");
-  if (at <= 0 || at === word.length - 1) return word;
-  return DOMAIN_ENDING.test(word.slice(at + 1)) ? EMAIL : word;
+function maskEmails(text: string): string {
+  let masked = "";
+  let copiedUpTo = 0;
+  for (const at of text.matchAll(AT_SIGNS)) {
+    const index = at.index;
+    if (index < copiedUpTo) continue;
+    const localStart = localPartStart(text, index, copiedUpTo);
+    const domain = emailDomainAt(text, index + 1);
+    if (localStart < 0 || domain === 0) continue;
+    masked += `${text.slice(copiedUpTo, localStart)}${EMAIL}`;
+    copiedUpTo = index + 1 + domain;
+  }
+  return `${masked}${text.slice(copiedUpTo)}`;
+}
+
+/**
+ * Where the local part ending at the `@` at `at` starts - no earlier than
+ * `from` - or -1 when there is none. A quoted local part (`"alice smith"@…`)
+ * runs back to its opening quote.
+ */
+function localPartStart(text: string, at: number, from: number): number {
+  const windowStart = Math.max(from, at - 66);
+  if (text.charAt(at - 1) === '"') {
+    const open = text.slice(windowStart, at - 1).lastIndexOf('"');
+    return open < 0 ? -1 : windowStart + open;
+  }
+  const local = LOCAL_PART_BEFORE_AT.exec(
+    text.slice(Math.max(from, at - 64), at),
+  );
+  return local === null ? -1 : at - local[0].length;
+}
+
+/**
+ * The length of an address's domain starting at `start`, without a trailing
+ * stop that ends the sentence, or 0 when what follows is not one.
+ */
+function emailDomainAt(text: string, start: number): number {
+  const run = DOMAIN_AFTER_AT.exec(text.slice(start, start + 255))?.[0] ?? "";
+  let domain = run;
+  while (
+    domain.length > 0 &&
+    LABEL_STOP.test(domain.charAt(domain.length - 1))
+  ) {
+    domain = domain.slice(0, -1);
+  }
+  const labels = domain.split(LABEL_STOP);
+  const last = labels.at(-1) ?? "";
+  return labels.length >= 2 &&
+    labels.every((label) => label.length > 0) &&
+    [...last].length >= 2
+    ? domain.length
+    : 0;
 }

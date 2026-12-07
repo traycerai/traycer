@@ -145,8 +145,12 @@ device. Android sets no `android:screenOrientation`.
   frames only from files of the exact `/assets/<name>-<hash>.js` shape the
   build emits on the app's own origin. Free text (`src/report-text-mask.ts`)
   keeps its wording, with the shared credential redaction applied and emails
-  masked, under a length cap. `beforeSend` and `beforeBreadcrumb` run the
-  same projections first, then the shared scrub. The installed app adds
+  in any script masked, under a length cap; a console line gui-app's logger
+  wrote keeps only its record's labels (source, level, message, an error's
+  name and message). `beforeSend` and `beforeBreadcrumb` run the same
+  projections first, then the shared scrub. `beforeSend` alone also reports a
+  page rejection whose reason is not an Error by its type, as the worker
+  does: only it sees the reason. The installed app adds
   `webWorkerIntegration` after `init`, which is what makes gui-app report the
   epic runtime worker's failures (`worker-error-reports.ts`: it opts each
   worker in, then reports its debug ids, reduced rejections and bridge

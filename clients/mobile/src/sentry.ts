@@ -11,6 +11,7 @@ import {
   closedReportTransport,
   projectBreadcrumb,
   projectEvent,
+  withNonErrorRejectionByType,
   type ApprovedReportDetails,
   type TransportFactory,
   type TrustedReportSource,
@@ -90,6 +91,9 @@ export interface SentryBakedConfig {
  * user, request headers, an extra object - never leaves, and its free text
  * passes `maskReportText`. It also covers what `beforeSend` never sees: the
  * SDK's report of its own processing failures, sessions and client reports.
+ * One rule needs what only `beforeSend` sees: a page rejection whose reason
+ * is not an Error leaves by its type alone (`withNonErrorRejectionByType`),
+ * since the event says nothing reliable about the reason itself.
  *
  * Errors only: the `traycer-mobile` project was created with Tracing and Logs
  * unchecked, and there is no `browserTracingIntegration` here, so a
@@ -138,8 +142,11 @@ export function sentryInitOptions(
     attachStacktrace: true,
     sendDefaultPii: false,
     transport: closedReportTransport(network, source),
-    beforeSend: (event) => {
-      const kept = projectEvent(event, source);
+    beforeSend: (event, hint) => {
+      const kept = withNonErrorRejectionByType(
+        projectEvent(event, source),
+        hint.originalException,
+      );
       scrubSentryEventInPlace(kept);
       return kept;
     },

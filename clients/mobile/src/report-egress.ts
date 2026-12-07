@@ -19,7 +19,8 @@
  * approved. A name - a breadcrumb's category and type, an exception's
  * mechanism, a dropped item's reason, push registration's failure
  * classification - is kept only if it is one of the fixed values the SDK and
- * this app emit. Free text goes through `maskReportText`.
+ * this app emit. Free text goes through `maskReportText`, and a console line
+ * gui-app's logger wrote keeps only its record's labels.
  *
  * Per envelope item: an `event` and a `session` are rebuilt, a
  * `client_report` is rebuilt from its counts, and every other item type -
@@ -38,8 +39,13 @@ import {
   type SeverityLevel,
   type StackFrame,
 } from "@sentry/browser";
+// `@/`, not gui-app's package name: gui-app's tests and type-check reach this
+// file too (through mobile's Sentry test support), and only `@/` resolves on
+// both sides.
+import { STRUCTURED_LOG_PREFIX } from "@/lib/logger";
 import {
   getFilenameToDebugIdMap,
+  isError,
   type ClientReport,
   type ClientReportEnvelope,
   type ClientReportItem,
@@ -183,7 +189,7 @@ export function projectEvent(
     level: oneOf(SEVERITY_LEVELS, fieldOf(raw, "level")),
     release: source.release,
     environment: source.environment,
-    sdk: eventSdk(fieldOf(raw, "sdk")),
+    sdk: eventSdk(),
     message: maskedTextOf(fieldOf(raw, "message")),
     logentry: logMessage === undefined ? undefined : { message: logMessage },
     exception: exceptions.length === 0 ? undefined : { values: exceptions },
@@ -224,6 +230,45 @@ function projectException(raw: unknown): Exception {
     stacktrace: frames.length === 0 ? undefined : { frames },
   };
 }
+
+/**
+ * The page's unhandled rejection of anything but an Error, as its type alone,
+ * the rule the worker's rejections already follow (`worker-error-reports.ts`).
+ * The SDK writes a primitive reason's value, an object's keys or a class
+ * instance's `String()` into the event; none of that leaves. `isError` is the
+ * test the SDK itself used to decide the reason has wording of its own.
+ *
+ * Only `beforeSend` sees the reason, so this runs there and not at the
+ * transport. Every event the global handler captures passes `beforeSend`:
+ * one it throws on is dropped, never sent as it was.
+ */
+export function withNonErrorRejectionByType(
+  event: ErrorEvent,
+  reason: unknown,
+): ErrorEvent {
+  const isPageRejection =
+    event.exception?.values?.some(
+      (exception) => exception.mechanism?.type === PAGE_REJECTION_MECHANISM,
+    ) === true;
+  if (!isPageRejection || isError(reason)) return event;
+  return {
+    ...event,
+    message: undefined,
+    logentry: undefined,
+    exception: {
+      values: [
+        {
+          type: "UnhandledRejection",
+          value: `Non-Error rejection: ${typeNameOf(reason)}`,
+          mechanism: { type: PAGE_REJECTION_MECHANISM, handled: false },
+        },
+      ],
+    },
+  };
+}
+
+const PAGE_REJECTION_MECHANISM =
+  "auto.browser.global_handlers.onunhandledrejection";
 
 /** A frame from a file of the build's shape (`bundleFileOf`), or no frame. */
 function projectFrame(raw: unknown): StackFrame[] {
@@ -313,7 +358,8 @@ function debugImagesFor(
  * A trail entry cut to its time, kind, level, masked message and the id of an
  * event it records, with `data` only under the keys its category names: a
  * request's origin, method and status code; a navigation's origins; a console
- * line's arguments as masked text.
+ * line's arguments as masked text. A line gui-app's logger wrote keeps only
+ * its record's labels (`logRecordLabelsOnly`).
  * `beforeBreadcrumb` runs it at record time too, since the scope outlives an
  * event.
  */
@@ -324,7 +370,7 @@ export function projectBreadcrumb(raw: unknown): Breadcrumb {
     category,
     type: oneOf(BREADCRUMB_TYPES, fieldOf(raw, "type")),
     level: oneOf(SEVERITY_LEVELS, fieldOf(raw, "level")),
-    message: maskedTextOf(fieldOf(raw, "message")),
+    message: maskedLogTextOf(fieldOf(raw, "message")),
     event_id: eventIdOf(fieldOf(raw, "event_id")),
     data: projectBreadcrumbData(category, fieldOf(raw, "data")),
   };
@@ -385,7 +431,7 @@ function maskedArgumentOf(argument: unknown): string {
     typeof argument === "boolean" ||
     typeof argument === "bigint"
   ) {
-    return maskReportText(String(argument));
+    return maskReportText(logRecordLabelsOnly(String(argument)));
   }
   if (argument instanceof Error) {
     // Read at record time, inside the app's own console call: a throwing
@@ -400,8 +446,48 @@ function maskedArgumentOf(argument: unknown): string {
       return "[error]";
     }
   }
-  if (argument === null) return "[null]";
-  return Array.isArray(argument) ? "[array]" : `[${typeof argument}]`;
+  return `[${typeNameOf(argument)}]`;
+}
+
+function maskedLogTextOf(value: unknown): string | undefined {
+  return typeof value === "string"
+    ? maskReportText(logRecordLabelsOnly(value))
+    : undefined;
+}
+
+/**
+ * gui-app's logger writes each record to the console as one line, its prefix
+ * and then the record as JSON (`appLogger`), and the console integration
+ * records that line whole. Its fields carry whatever the call site passed, so
+ * a line that parses as such a record keeps only the labels the logger itself
+ * writes - source, level, message, and an error's name and message - in the
+ * record's own shape, which a second pass leaves as it is. Any other text,
+ * one that merely starts like a record included, is unchanged.
+ */
+function logRecordLabelsOnly(text: string): string {
+  if (!text.startsWith(`${STRUCTURED_LOG_PREFIX} {`)) return text;
+  let record: unknown;
+  try {
+    record = JSON.parse(text.slice(STRUCTURED_LOG_PREFIX.length + 1));
+  } catch {
+    return text;
+  }
+  const error = fieldOf(fieldOf(record, "fields"), "error");
+  const errorLabels = withoutUndefined({
+    name: textOf(fieldOf(error, "name")),
+    message: textOf(fieldOf(error, "message")),
+  });
+  return `${STRUCTURED_LOG_PREFIX} ${JSON.stringify({
+    source: textOf(fieldOf(record, "source")),
+    level: textOf(fieldOf(record, "level")),
+    message: textOf(fieldOf(record, "message")),
+    fields: errorLabels === undefined ? {} : { error: errorLabels },
+  })}`;
+}
+
+function typeNameOf(value: unknown): string {
+  if (value === null) return "null";
+  return Array.isArray(value) ? "array" : typeof value;
 }
 
 /**
@@ -574,29 +660,13 @@ function envelopeSdk(): SdkInfo {
  * sender's IP address for a JavaScript event, and `sendDefaultPii: false` sets
  * it on the SDK's own events for that reason.
  */
-function eventSdk(raw: unknown): SdkInfo {
+function eventSdk(): SdkInfo {
   return {
     name: SDK_NAME,
     version: SDK_VERSION,
-    integrations: arrayOf(fieldOf(raw, "integrations"))?.flatMap((name) =>
-      typeof name === "string" && SDK_PART_NAME.test(name) ? [name] : [],
-    ),
-    packages: arrayOf(fieldOf(raw, "packages"))?.flatMap((entry) => {
-      const name = fieldOf(entry, "name");
-      const version = fieldOf(entry, "version");
-      return typeof name === "string" &&
-        SDK_PART_NAME.test(name) &&
-        typeof version === "string" &&
-        SDK_PART_NAME.test(version)
-        ? [{ name, version }]
-        : [];
-    }),
     settings: { infer_ip: "never" },
   };
 }
-
-/** An integration or package name or version, as the SDK writes them. */
-const SDK_PART_NAME = /^[\w@/:.+-]{1,100}$/u;
 
 /**
  * Push registration's failure classification (`push-registration.ts`), the

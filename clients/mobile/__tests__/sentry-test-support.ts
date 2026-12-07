@@ -130,6 +130,13 @@ export function startClient(
   return openClient(environment, [], "", undefined);
 }
 
+/** The shell's options, plus exactly the integrations named. */
+export function startClientWith(
+  integrations: BrowserOptions["integrations"],
+): unknown[] {
+  return openClient("production", integrations, "", undefined);
+}
+
 /** The shell's options, with a release so the SDK will send a session. */
 export function startReleasedClient(
   environment: SentryBakedConfig["environment"],

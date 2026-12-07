@@ -5,6 +5,7 @@ import {
   addBreadcrumb,
   addEventProcessor,
   addIntegration,
+  breadcrumbsIntegration,
   captureEvent,
   captureException,
   captureFeedback,
@@ -13,6 +14,7 @@ import {
   flush,
   getClient,
   getCurrentScope,
+  globalHandlersIntegration,
   httpContextIntegration,
   init,
   linkedErrorsIntegration,
@@ -29,6 +31,7 @@ import {
 } from "@sentry/browser";
 import { type Envelope } from "@sentry/core";
 import { scrubSentryEventInPlace } from "@traycer-clients/shared/platform/sentry-scrub";
+import { appLogger } from "@traycer-clients/gui-app/src/lib/logger";
 import { reportRuntimeWorkerFatal } from "@/stores/epics/open-epic/runtime/worker/worker-error-reports";
 import { maskReportText } from "../src/report-text-mask";
 import { sentryInitOptions, type SentryBakedConfig } from "../src/sentry";
@@ -39,6 +42,7 @@ import {
   fieldOf,
   resetSentry,
   startClient,
+  startClientWith,
   startReleasedClient,
   startTunneledClient,
   wireOf,
@@ -543,13 +547,15 @@ const WORDING = [
   "@handle",
 ].join(" ");
 
-/** An address, in any script, becomes `<email>` for the whole word. */
+/**
+ * An address, in any script, becomes `<email>`. Punctuation around it stays.
+ * A quoted local part is part of the address, so the quotes go with it.
+ */
 const EMAILS: ReadonlyArray<readonly [string, string]> = [
   ["ada@example.com", "<email>"],
-  ["(josé@example.invalid)", "<email>"],
-  ["<bob@例え.テスト>,", "<email>"],
-  // A quoted local part is two words; the address word goes.
-  ['"alice smith"@example.com', '"alice <email>'],
+  ["(josé@example.invalid)", "(<email>)"],
+  ["<bob@例え.テスト>,", "<<email>>,"],
+  ['"alice smith"@example.com', "<email>"],
 ];
 
 /** What the shared scrub takes out of free text. */
@@ -561,6 +567,63 @@ const CREDENTIALS: ReadonlyArray<readonly [string, string]> = [
     "GET https://authn.example/api/v3/auth/link/status?code=482915 failed",
     "GET https://authn.example/api/v3/auth/link/status?code=<redacted> failed",
   ],
+];
+
+const PAGE_REJECTION = "auto.browser.global_handlers.onunhandledrejection";
+
+class MarkerRejection {
+  readonly secretField = "marker-instance-field";
+
+  toString(): string {
+    return "marker-instance-tostring";
+  }
+}
+
+const NON_ERROR_REJECTIONS: ReadonlyArray<{
+  label: string;
+  reason: unknown;
+  typeName: string;
+  absent: readonly string[];
+}> = [
+  {
+    label: "string",
+    reason: "marker-string-reason",
+    typeName: "string",
+    absent: [
+      "marker-string-reason",
+      "captured with value",
+      "captured as promise rejection with keys",
+    ],
+  },
+  {
+    label: "object",
+    reason: { secretField: "marker-object-field" },
+    typeName: "object",
+    absent: [
+      "marker-object-field",
+      "secretField",
+      "captured with value",
+      "captured as promise rejection with keys",
+    ],
+  },
+  {
+    label: "class instance",
+    reason: new MarkerRejection(),
+    typeName: "object",
+    absent: [
+      "marker-instance-field",
+      "marker-instance-tostring",
+      "secretField",
+      "captured with value",
+      "captured as promise rejection with keys",
+    ],
+  },
+  {
+    label: "null",
+    reason: null,
+    typeName: "null",
+    absent: ["captured with value", "captured as promise rejection with keys"],
+  },
 ];
 
 const REPORT = [
@@ -1003,9 +1066,7 @@ describe("what leaves the phone", () => {
     expect(fieldOf(trace, "trace_id")).toMatch(/^[0-9a-f]{32}$/u);
     expect(fieldOf(trace, "span_id")).toMatch(/^[0-9a-f]{16}$/u);
     expect(keysOf(trace).sort()).toEqual(["span_id", "trace_id"]);
-    expect(fieldOf(ordinary, "sdk")).toEqual(
-      phoneSdk(["LinkedErrors", "HttpContext", "WebWorker"]),
-    );
+    expect(fieldOf(ordinary, "sdk")).toEqual(phoneSdk());
     expect(fieldOf(ordinary, "user")).toBeUndefined();
     expect(fieldOf(ordinary, "extra")).toBeUndefined();
     expect(fieldOf(ordinary, "request")).toBeUndefined();
@@ -1103,7 +1164,7 @@ describe("what leaves the phone", () => {
     expect(fieldOf(event, "environment")).toBe("production");
     expect(fieldOf(event, "dist")).toBeUndefined();
     expect(fieldOf(event, "platform")).toBe("javascript");
-    expect(fieldOf(event, "sdk")).toEqual(phoneSdk([]));
+    expect(fieldOf(event, "sdk")).toEqual(phoneSdk());
     expect(fieldOf(headerOf(eventWire), "sdk")).toEqual({
       name: "sentry.javascript.browser",
       version: SDK_VERSION,
@@ -1391,7 +1452,7 @@ describe("what leaves the phone", () => {
     expect(wire).not.toContain(BEARER);
     expect(wire).not.toContain("the original");
     const internal = eventsFrom(sent)[0];
-    expect(fieldOf(internal, "sdk")).toEqual(phoneSdk([]));
+    expect(fieldOf(internal, "sdk")).toEqual(phoneSdk());
     expect(fieldOf(headerOf(wire), "sdk")).toEqual({
       name: "sentry.javascript.browser",
       version: SDK_VERSION,
@@ -1606,7 +1667,7 @@ describe("what leaves the phone", () => {
     expect(second.extra).toBeUndefined();
 
     const later = eventsFrom(sent)[1];
-    expect(fieldOf(later, "sdk")).toEqual(phoneSdk([]));
+    expect(fieldOf(later, "sdk")).toEqual(phoneSdk());
     const sessionHeader = headerOf(sessionWire(sent));
     expect(fieldOf(sessionHeader, "sdk")).toEqual({
       name: "sentry.javascript.browser",
@@ -1714,6 +1775,144 @@ describe("what leaves the phone", () => {
     expect(wireOf(recorded)).not.toContain(DEBUG_ID);
   });
 
+  it("masks an email in any script and keeps an at-name", async () => {
+    const sent = startClient("production");
+    captureException(
+      new Error(
+        "user@example.বাংলা @sentry/browser@10.70.0 @handle 用户@例子。公司",
+      ),
+    );
+    await flushed();
+
+    const wire = eventWire(sent);
+    const value = fieldOf(exceptionOf(eventsFrom(sent)[0]), "value");
+    expect(value).toBe("<email> @sentry/browser@10.70.0 @handle <email>");
+    expect(wire).toContain("@sentry/browser@10.70.0");
+    expect(wire).toContain("@handle");
+    expect(wire).not.toContain("user@example.বাংলা");
+    expect(wire).not.toContain("用户@例子。公司");
+  });
+
+  it("sends only the sdk name, version and infer_ip when a processor adds more", async () => {
+    const sent = startClientWith([
+      {
+        name: "ForgeSdk",
+        processEvent(event) {
+          const sdk = event.sdk ?? {
+            name: "sentry.javascript.browser",
+            version: SDK_VERSION,
+          };
+          Reflect.set(sdk, "integrations", ["evil@example.com"]);
+          Reflect.set(sdk, "packages", [
+            { name: "https://user:pw@host/x", version: "1" },
+          ]);
+          event.sdk = sdk;
+          return event;
+        },
+      },
+    ]);
+    captureException(new Error("sdk shape"));
+    await flushed();
+
+    const wire = eventWire(sent);
+    const sdk = fieldOf(eventsFrom(sent)[0], "sdk");
+    expect(sdk).toEqual(phoneSdk());
+    expect(keysOf(sdk).sort()).toEqual(["name", "settings", "version"]);
+    expect(wire).not.toContain("evil@example.com");
+    expect(wire).not.toContain("user:pw");
+    expect(wire).not.toContain("integrations");
+    expect(wire).not.toContain("packages");
+  });
+
+  it.each(NON_ERROR_REJECTIONS)(
+    "reports a non-Error $label rejection by its type only",
+    async ({ reason, typeName, absent }) => {
+      const sent = startClientWith([globalHandlersIntegration()]);
+      rejectOnPage(reason);
+      await flushed();
+
+      const wire = eventWire(sent);
+      const event = eventsFrom(sent)[0];
+      const exception = exceptionOf(event);
+      const mechanism = fieldOf(exception, "mechanism");
+      expect(fieldOf(exception, "type")).toBe("UnhandledRejection");
+      expect(fieldOf(exception, "value")).toBe(
+        `Non-Error rejection: ${typeName}`,
+      );
+      expect(fieldOf(event, "message")).toBeUndefined();
+      expect(fieldOf(mechanism, "type")).toBe(PAGE_REJECTION);
+      expect(fieldOf(mechanism, "handled")).toBe(false);
+      for (const secret of absent) {
+        expect(wire).not.toContain(secret);
+      }
+    },
+  );
+
+  it("keeps an Error rejection's own type and wording", async () => {
+    const sent = startClientWith([globalHandlersIntegration()]);
+    rejectOnPage(new TypeError("n.getModifierState is not a function"));
+    await flushed();
+
+    const event = eventsFrom(sent)[0];
+    const exception = exceptionOf(event);
+    const mechanism = fieldOf(exception, "mechanism");
+    expect(fieldOf(exception, "type")).toBe("TypeError");
+    expect(fieldOf(exception, "value")).toBe(
+      "n.getModifierState is not a function",
+    );
+    expect(fieldOf(mechanism, "type")).toBe(PAGE_REJECTION);
+    expect(fieldOf(mechanism, "handled")).toBe(false);
+  });
+
+  it("keeps a gui-app log record's labels and an ordinary console line", async () => {
+    const sent = startClientWith([
+      breadcrumbsIntegration({
+        console: true,
+        dom: false,
+        fetch: false,
+        history: false,
+        sentry: false,
+        xhr: false,
+      }),
+    ]);
+    const labels =
+      '[traycer-gui] {"source":"gui-app","level":"error","message":"sync failed","fields":{"error":{"name":"TypeError","message":"boom happened"}}}';
+    appLogger.error(
+      "sync failed",
+      {
+        epicId: "e-1",
+        secretField: "marker-field",
+        nested: { deep: "marker-nested" },
+      },
+      new TypeError("boom happened"),
+    );
+    console.error("plain text 42 ids-abc");
+    console.error("[traycer-gui] {not json");
+    captureException(new Error("after the log"));
+    await flushed();
+
+    const wire = eventWire(sent);
+    const crumbs = breadcrumbsOf(eventsFrom(sent)[0]);
+    const logged = consoleMessage(crumbs, labels);
+    const plain = consoleMessage(crumbs, "plain text 42 ids-abc");
+    const broken = consoleMessage(crumbs, "[traycer-gui] {not json");
+    expect(fieldOf(logged, "message")).toBe(labels);
+    expect(fieldOf(fieldOf(logged, "data"), "arguments")).toEqual([labels]);
+    expect(fieldOf(plain, "message")).toBe("plain text 42 ids-abc");
+    expect(fieldOf(fieldOf(plain, "data"), "arguments")).toEqual([
+      "plain text 42 ids-abc",
+    ]);
+    expect(fieldOf(broken, "message")).toBe("[traycer-gui] {not json");
+    expect(fieldOf(fieldOf(broken, "data"), "arguments")).toEqual([
+      "[traycer-gui] {not json",
+    ]);
+    expect(wire).not.toContain("marker-field");
+    expect(wire).not.toContain("marker-nested");
+    expect(wire).not.toContain("epicId");
+    expect(wire).not.toContain("logger.ts");
+    expect(wire).not.toContain("<path-");
+  });
+
   it("masks a console line the same way at record time and on the wire", async () => {
     const punctuation = Array.from({ length: 1_400 }, () => "a1").join(" ");
     const options = sentryInitOptions(phoneConfig(""), NETWORK);
@@ -1784,6 +1983,36 @@ function breadcrumbsOf(event: unknown): unknown[] {
   return arrayOf(fieldOf(event, "breadcrumbs"));
 }
 
+function rejectOnPage(reason: unknown): void {
+  const event = new Event("unhandledrejection");
+  Object.defineProperty(event, "reason", { value: reason });
+  Object.defineProperty(event, "promise", { value: Promise.resolve() });
+  window.dispatchEvent(event);
+}
+
+function eventWire(envelopes: readonly unknown[]): string {
+  const envelope = envelopes.find(
+    (candidate) => eventsFrom([candidate]).length > 0,
+  );
+  if (envelope === undefined) throw new Error("expected an event envelope");
+  return wireOf(envelope);
+}
+
+function consoleMessage(crumbs: readonly unknown[], message: string): unknown {
+  const found = crumbs.find(
+    (breadcrumb) => fieldOf(breadcrumb, "message") === message,
+  );
+  if (found === undefined) {
+    const saw = crumbs
+      .filter((breadcrumb) => fieldOf(breadcrumb, "category") === "console")
+      .map((breadcrumb) => String(fieldOf(breadcrumb, "message")));
+    throw new Error(
+      `expected console message ${message}, saw ${saw.join(" | ")}`,
+    );
+  }
+  return found;
+}
+
 function crumbOf(crumbs: readonly unknown[], category: string): unknown {
   const found = crumbs.find(
     (breadcrumb) => fieldOf(breadcrumb, "category") === category,
@@ -1802,18 +2031,14 @@ function framesOn(exception: unknown): unknown[] {
   return arrayOf(fieldOf(fieldOf(exception, "stacktrace"), "frames"));
 }
 
-function phoneSdk(integrations: readonly string[]): {
+function phoneSdk(): {
   name: string;
   version: string;
-  integrations: string[];
-  packages: Array<{ name: string; version: string }>;
   settings: { infer_ip: "never" };
 } {
   return {
     name: "sentry.javascript.browser",
     version: SDK_VERSION,
-    integrations: [...integrations],
-    packages: [{ name: "npm:@sentry/browser", version: SDK_VERSION }],
     settings: { infer_ip: "never" },
   };
 }
