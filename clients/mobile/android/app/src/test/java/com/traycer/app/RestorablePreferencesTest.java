@@ -7,6 +7,8 @@ import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.PluginCall;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -14,6 +16,11 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Before;
 import org.junit.After;
 import org.junit.Test;
@@ -36,6 +43,14 @@ public class RestorablePreferencesTest {
 
     private SharedPreferences preferences;
 
+    private static final class CapturedCall extends PluginCall {
+        final CountDownLatch completed = new CountDownLatch(1);
+        CapturedCall(String method) { super(null, "test", "test", method, new JSObject()); }
+        @Override public void resolve(JSObject result) { completed.countDown(); }
+        @Override public void reject(String message) { completed.countDown(); }
+        @Override public void reject(String message, Exception error) { completed.countDown(); }
+    }
+
     @Before
     public void setUp() {
         DurableAppFiles.directorySync = (file) -> {};
@@ -45,6 +60,46 @@ public class RestorablePreferencesTest {
 
     @After
     public void restoreDirectorySync() { DurableAppFiles.directorySync = DurableAppFiles::syncDirectory; }
+
+    @Test
+    public void blockedAppearanceDoesNotBlockAnotherNativePluginAndRemainsSerialized() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger starts = new AtomicInteger();
+        Context app = RuntimeEnvironment.getApplication();
+        RestorablePreferencesPlugin appearance = new RestorablePreferencesPlugin() {
+            @Override public Context getContext() {
+                starts.incrementAndGet();
+                entered.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(error);
+                }
+                return app;
+            }
+        };
+        CapturedCall first = new CapturedCall("read");
+        CapturedCall second = new CapturedCall("read");
+        CapturedCall auth = new CapturedCall("open");
+        ExecutorService bridgeHandler = Executors.newSingleThreadExecutor();
+        try {
+            bridgeHandler.execute(() -> appearance.read(first));
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            bridgeHandler.execute(() -> appearance.read(second));
+            bridgeHandler.execute(() -> new AuthSessionPlugin().open(auth));
+            assertTrue("auth validation should run while appearance is held", auth.completed.await(2, TimeUnit.SECONDS));
+            assertEquals(1, starts.get());
+            assertEquals(1, first.completed.getCount());
+        } finally {
+            release.countDown();
+            bridgeHandler.shutdownNow();
+        }
+        assertTrue(first.completed.await(2, TimeUnit.SECONDS));
+        assertTrue(second.completed.await(2, TimeUnit.SECONDS));
+        assertEquals(2, starts.get());
+    }
 
     @Test
     public void anUnlistedStoredModeIsNeitherReadNorKept() throws Exception {

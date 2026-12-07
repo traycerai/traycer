@@ -5,7 +5,11 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.IOException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.json.JSONObject;
+import org.xmlpull.v1.XmlPullParserException;
 
 /**
  * The page's side of RestorablePreferences (src/restorable-preferences.ts).
@@ -15,20 +19,22 @@ import org.json.JSONObject;
  */
 @CapacitorPlugin(name = "RestorablePreferences")
 public class RestorablePreferencesPlugin extends Plugin {
+    // Shared across bridge recreation so an older write cannot overtake a new one.
+    private static final ExecutorService worker = Executors.newSingleThreadExecutor();
 
     /** `appearanceMode`: a listed value, or null when none is stored. */
     @PluginMethod
     public void read(PluginCall call) {
-        String mode;
-        try {
-            mode = RestorablePreferences.appearanceMode(getContext());
-        } catch (java.io.IOException | org.xmlpull.v1.XmlPullParserException error) {
-            call.reject("appearance settings unavailable", error);
-            return;
-        }
-        JSObject result = new JSObject();
-        result.put("appearanceMode", mode == null ? JSONObject.NULL : mode);
-        call.resolve(result);
+        worker.execute(() -> {
+            try {
+                String mode = RestorablePreferences.appearanceMode(getContext());
+                JSObject result = new JSObject();
+                result.put("appearanceMode", mode == null ? JSONObject.NULL : mode);
+                call.resolve(result);
+            } catch (IOException | XmlPullParserException | RuntimeException error) {
+                call.reject("appearance settings unavailable", error);
+            }
+        });
     }
 
     @PluginMethod
@@ -38,10 +44,16 @@ public class RestorablePreferencesPlugin extends Plugin {
             call.reject("appearanceMode must be system, light or dark");
             return;
         }
-        if (!RestorablePreferences.setAppearanceMode(getContext(), mode)) {
-            call.reject("appearanceMode was not saved");
-            return;
-        }
-        call.resolve();
+        worker.execute(() -> {
+            try {
+                if (!RestorablePreferences.setAppearanceMode(getContext(), mode)) {
+                    call.reject("appearanceMode was not saved");
+                    return;
+                }
+                call.resolve();
+            } catch (RuntimeException error) {
+                call.reject("appearanceMode was not saved", error);
+            }
+        });
     }
 }

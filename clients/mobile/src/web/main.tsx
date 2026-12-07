@@ -339,7 +339,7 @@ async function initializeAndroidAppearance(): Promise<void> {
           throw new Error("#root element not found in index.html");
         const message = document.createElement("p");
         message.textContent =
-          "Appearance settings could not be loaded. You can continue, but appearance changes will not be saved for backup until you reopen Traycer.";
+          "Appearance settings could not be loaded. You can continue, but appearance changes may be lost when you reopen Traycer.";
         const retry = document.createElement("button");
         retry.textContent = "Try again";
         retry.onclick = () => {
