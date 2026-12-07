@@ -5,6 +5,7 @@ import {
   checkStreamMethodCompatibility,
 } from "@traycer/protocol/framework/stream-compat";
 import {
+  BROWSER_SESSIONS_UX_CLIENT_FRAME_KINDS,
   BROWSER_SESSIONS_V26_CLIENT_FRAME_KINDS,
   browserSessionsClientFrameSchema,
   browserSessionsClientFrameV22Schema,
@@ -69,6 +70,9 @@ describe("browser.sessions@2.6 contract", () => {
     expect(browserSessionsV26.clientFrameSchema).toBe(
       browserSessionsClientFrameSchema,
     );
+    expect(browserSessionsV25.serverFrameSchema).toBe(
+      browserSessionsServerFrameSchema,
+    );
     expect(browserSessionsV25.clientFrameSchema).toBe(
       browserSessionsClientFrameV25Schema,
     );
@@ -86,14 +90,24 @@ describe("browser.sessions@2.6 contract", () => {
           supportedMajors: [1, 2],
         },
       };
-      const compat = checkStreamMethodCompatibility(
-        hostStreamRpcRegistry,
-        hostManifest,
-        peerManifest,
-        "host",
-        "browser.sessions",
-      );
-      expect(compat).toEqual({ ok: true });
+      expect(
+        checkStreamMethodCompatibility(
+          hostStreamRpcRegistry,
+          hostManifest,
+          peerManifest,
+          "host",
+          "browser.sessions",
+        ),
+      ).toEqual({ ok: true });
+      expect(
+        checkStreamMethodCompatibility(
+          hostStreamRpcRegistry,
+          hostManifest,
+          peerManifest,
+          "client",
+          "browser.sessions",
+        ),
+      ).toEqual({ ok: true });
     }
   });
 
@@ -125,11 +139,27 @@ describe("browser.sessions@2.6 contract", () => {
     expect(
       browserSessionsClientFrameSchema.safeParse({
         kind: "remotePartitionCookiesSnapshot",
-        hasBinaryPayload: true,
+        hasBinaryPayload: false,
         cookies: [sampleCookie],
-        capturedAt: 1_000,
       }).success,
     ).toBe(false);
+
+    expect(
+      browserSessionsClientFrameSchema.safeParse({
+        kind: "forgetRemotePartitionCookies",
+        hasBinaryPayload: false,
+      }).success,
+    ).toBe(false);
+
+    for (const frame of v26ClientFrames) {
+      expect(
+        browserSessionsClientFrameSchema.safeParse({
+          ...frame,
+          hasBinaryPayload: true,
+        }).success,
+      ).toBe(false);
+      expect(BROWSER_SESSIONS_UX_CLIENT_FRAME_KINDS).not.toContain(frame.kind);
+    }
   });
 
   it("keeps 2.6 client additions out of frozen 2.5 and earlier schemas and projects them to null", () => {
@@ -192,7 +222,9 @@ describe("browser.sessions@2.6 contract", () => {
       expect(projectBrowserSessionsClientFrameToV25(frame)).toBe(frame);
     }
 
-    expect(projectBrowserSessionsClientFrameToV24(v25AndEarlierFrames[0])).toBeNull();
+    expect(
+      projectBrowserSessionsClientFrameToV24(v25AndEarlierFrames[0]),
+    ).toBeNull();
     for (const frame of v25AndEarlierFrames.slice(1)) {
       expect(browserSessionsClientFrameV24Schema.parse(frame)).toEqual(frame);
       expect(projectBrowserSessionsClientFrameToV24(frame)).toBe(frame);

@@ -1524,3 +1524,199 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
     stream.close();
   });
 });
+
+describe("browser.sessions@2.5 and @2.6 minor gate", () => {
+  it("gates remote-partition write-back frames at @2.6 while preserving @2.5 reopenTabHere and nativePlacement", () => {
+    const cookie = {
+      name: "sid",
+      value: "secret-cookie",
+      domain: "example.com",
+      path: "/",
+      expires: -1,
+      httpOnly: true,
+      secure: true,
+      sameSite: "Lax" as const,
+      partitionKey: null,
+    };
+    const snapshotPayload = {
+      cookies: [cookie],
+      capturedAt: 1_000,
+    };
+    const deltaPayload = {
+      domain: "example.com",
+      cookies: [cookie],
+      removedKeys: [{ domain: "example.com", name: "old", path: "/" }],
+      capturedAt: 2_000,
+    };
+    const forgetPayload = {
+      forgottenAt: 3_000,
+    };
+    const snapshotFrame: BrowserSessionsClientFrame = {
+      kind: "remotePartitionCookiesSnapshot",
+      hasBinaryPayload: false,
+      ...snapshotPayload,
+    };
+    const deltaFrame: BrowserSessionsClientFrame = {
+      kind: "remotePartitionCookiesDelta",
+      hasBinaryPayload: false,
+      ...deltaPayload,
+    };
+    const forgetFrame: BrowserSessionsClientFrame = {
+      kind: "forgetRemotePartitionCookies",
+      hasBinaryPayload: false,
+      ...forgetPayload,
+    };
+    const reopenFrame: BrowserSessionsClientFrame = {
+      kind: "reopenTabHere",
+      hasBinaryPayload: false,
+      requestId: "req-reopen-25-26",
+      sessionId: "sess-1",
+      tabId: "tab-1",
+      targetWindowId: "win-1",
+    };
+    const reopenResultFrame: BrowserSessionsServerFrame = {
+      kind: "reopenTabHereResult",
+      hasBinaryPayload: false,
+      requestId: "req-reopen-25-26",
+      result: {
+        ok: true,
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        runtimeKind: "electron",
+        alreadyReachable: true,
+      },
+    };
+    const updatedWithNativePlacement: BrowserSessionsServerFrame = {
+      kind: "sessionUpdated",
+      hasBinaryPayload: false,
+      session: {
+        sessionId: "sess-1",
+        scope: { kind: "epic", epicId: "epic-1" },
+        hostId: "host-1",
+        profile: "primary",
+        lastActivityAt: 200,
+        runtime: { kind: "electron", revision: 2 },
+        tabs: [
+          {
+            tabId: "tab-1",
+            url: "https://example.com/",
+            originTier: "external",
+            status: "ready",
+            title: "Example",
+            viewed: false,
+            drivenBy: [],
+            boundWindowId: "win-1",
+            nativePlacement: {
+              locality: "remote",
+              deviceLabel: "Work MacBook",
+            },
+          },
+        ],
+      },
+    };
+
+    // 1. Before handshake settles + on negotiated @2.5
+    const { factory: factory25, sockets: sockets25 } = makeFactory();
+    const received25: BrowserSessionsServerFrame[] = [];
+    const stream25 = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(factory25),
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: (frame) => received25.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+
+    expect(stream25.supportsReopenTabHere()).toBe(false);
+    expect(stream25.supportsRemotePartitionCookieWriteBack()).toBe(false);
+    expect(stream25.sendRemotePartitionCookiesSnapshot(snapshotPayload)).toBe(
+      false,
+    );
+    expect(stream25.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(false);
+    expect(stream25.sendForgetRemotePartitionCookies(forgetPayload)).toBe(
+      false,
+    );
+    expect(sockets25[0].textSent).toEqual([]);
+
+    completeHandshakeAtBrowserSessionsMinor(sockets25[0], 5);
+    expect(parseSent(sockets25[0].textSent[1]).schemaVersion).toMatchObject({
+      major: 2,
+      minor: 5,
+    });
+    expect(stream25.supportsReopenTabHere()).toBe(true);
+    expect(stream25.supportsRemotePartitionCookieWriteBack()).toBe(false);
+
+    const sentBefore25 = sockets25[0].textSent.length;
+    expect(stream25.sendRemotePartitionCookiesSnapshot(snapshotPayload)).toBe(
+      false,
+    );
+    expect(stream25.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(false);
+    expect(stream25.sendForgetRemotePartitionCookies(forgetPayload)).toBe(
+      false,
+    );
+    stream25.sendClientFrame(snapshotFrame);
+    stream25.sendClientFrame(deltaFrame);
+    stream25.sendClientFrame(forgetFrame);
+    expect(sockets25[0].textSent).toHaveLength(sentBefore25);
+
+    stream25.sendClientFrame(reopenFrame);
+    expect(sockets25[0].textSent).toHaveLength(sentBefore25 + 1);
+    expect(parseSent(sockets25[0].textSent[sentBefore25])).toEqual(reopenFrame);
+
+    sockets25[0].fireText(reopenResultFrame);
+    sockets25[0].fireText(updatedWithNativePlacement);
+    expect(received25).toEqual([reopenResultFrame, updatedWithNativePlacement]);
+    stream25.close();
+
+    // 2. On negotiated @2.6
+    const { factory: factory26, sockets: sockets26 } = makeFactory();
+    const received26: BrowserSessionsServerFrame[] = [];
+    const stream26 = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(factory26),
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: (frame) => received26.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+    expect(stream26.supportsRemotePartitionCookieWriteBack()).toBe(false);
+
+    completeHandshakeAtBrowserSessionsMinor(sockets26[0], 6);
+    expect(parseSent(sockets26[0].textSent[1]).schemaVersion).toMatchObject({
+      major: 2,
+      minor: 6,
+    });
+    expect(stream26.supportsReopenTabHere()).toBe(true);
+    expect(stream26.supportsRemotePartitionCookieWriteBack()).toBe(true);
+
+    const sentBefore26 = sockets26[0].textSent.length;
+    expect(stream26.sendRemotePartitionCookiesSnapshot(snapshotPayload)).toBe(
+      true,
+    );
+    expect(stream26.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(true);
+    expect(stream26.sendForgetRemotePartitionCookies(forgetPayload)).toBe(true);
+    stream26.sendClientFrame(reopenFrame);
+
+    expect(sockets26[0].textSent.slice(sentBefore26).map(parseSent)).toEqual([
+      snapshotFrame,
+      deltaFrame,
+      forgetFrame,
+      reopenFrame,
+    ]);
+
+    sockets26[0].fireText(reopenResultFrame);
+    sockets26[0].fireText(updatedWithNativePlacement);
+    expect(received26).toEqual([reopenResultFrame, updatedWithNativePlacement]);
+
+    stream26.close();
+    const sentAfterClose = sockets26[0].textSent.length;
+    expect(stream26.sendRemotePartitionCookiesSnapshot(snapshotPayload)).toBe(
+      false,
+    );
+    expect(stream26.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(false);
+    expect(stream26.sendForgetRemotePartitionCookies(forgetPayload)).toBe(
+      false,
+    );
+    expect(sockets26[0].textSent).toHaveLength(sentAfterClose);
+  });
+});

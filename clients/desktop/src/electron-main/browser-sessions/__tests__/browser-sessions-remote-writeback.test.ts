@@ -1490,4 +1490,99 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     expect(session.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
     await vi.waitFor(() => expect(recordedPending).toEqual([queuedDelta]));
   });
+
+  it("never emits remote partition frames on accepted @2.5 streams with an active primary tab and keeps pendingForgetAt on disk", async () => {
+    const harness = createRegistryHarness();
+    const remoteEntry = makeRemoteDirectoryEntry({
+      hostId: "remote-v25",
+      kind: "personal",
+      ownerId: "user-1",
+      ownerKind: "user",
+    });
+    harness.publishDirectoryEntry("remote-v25", remoteEntry);
+    harness.resolveHost = async () => remoteEntry;
+
+    const partition = remotePartitionFor("user-1", "remote-v25");
+    await recordRemotePartition({
+      userId: "user-1",
+      hostId: "remote-v25",
+      partition,
+    });
+    await recordPendingRemotePartitionForget("user-1", "remote-v25", 777);
+
+    let captureCalls = 0;
+    let flushPendingCalls = 0;
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: async () => {
+          captureCalls += 1;
+          return [makeCookie("v25_sid", "v25.test")];
+        },
+        flushPendingWriteBack: (userId, hostId, send) => {
+          flushPendingCalls += 1;
+          return flushPendingRemotePartitionWriteBack(
+            userId,
+            hostId,
+            (pending) =>
+              send({
+                pendingForgetAt: pending.pendingForgetAt,
+                pendingRemovalDeltas: pending.pendingRemovalDeltas,
+              }),
+          );
+        },
+      },
+    };
+
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    registries.push(registry);
+
+    const { session: v25Session } = await openAcceptedPrimaryRemoteStream(
+      harness,
+      registry,
+      {
+        windowId: "win-25",
+        hostId: "remote-v25",
+        minor: 5,
+        tabId: "tab-25",
+      },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(captureCalls).toBe(0);
+    expect(flushPendingCalls).toBe(0);
+    expect(v25Session.framesOfKind("remotePartitionCookiesSnapshot")).toEqual(
+      [],
+    );
+    expect(v25Session.framesOfKind("forgetRemotePartitionCookies")).toEqual([]);
+    expect(
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-v25",
+        makeDelta("v25.test", [makeCookie("v25_delta", "v25.test")], [], 10),
+      ),
+    ).toBe(false);
+    expect(
+      registry.sendForgetRemotePartitionCookies("user-1", "remote-v25", {
+        forgottenAt: 20,
+      }),
+    ).toBe(false);
+    expect(v25Session.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
+    expect(v25Session.framesOfKind("forgetRemotePartitionCookies")).toEqual([]);
+    expect(
+      harness.emitted.some(
+        (entry) =>
+          entry.windowId === "win-25" &&
+          entry.envelope.event.kind === "status" &&
+          entry.envelope.event.supportsReopenTabHere === true,
+      ),
+    ).toBe(true);
+
+    // Pending forget stays persisted on disk across store reload.
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    expect(
+      remotePartitionEntryFor("user-1", "remote-v25")?.pendingForgetAt,
+    ).toBe(777);
+  });
 });
