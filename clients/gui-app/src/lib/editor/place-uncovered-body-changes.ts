@@ -70,17 +70,42 @@ interface Block {
   readonly placement?: ChildPlacement;
 }
 
+function contentKey(body: ReplayBody, child: BodyChild): string {
+  const json: unknown = body.values.get(child)?.toJSON();
+  if (!isJsonValue(json)) throw new Error("Unreadable body value");
+  return canonicalJsonStringify(json);
+}
+
 function blocks(body: ReplayBody, parent: Y.XmlFragment): Block[] {
-  return children(parent).map((child) => {
-    const json: unknown = body.values.get(child)?.toJSON();
-    if (!isJsonValue(json)) throw new Error("Unreadable body value");
-    return {
-      child,
-      key: canonicalJsonStringify(json),
-      id: bodyChildIdentity(child),
-      body,
-    };
-  });
+  return children(parent).map((child) => ({
+    child,
+    key: contentKey(body, child),
+    id: bodyChildIdentity(child),
+    body,
+  }));
+}
+
+/** The content key of every block element in `body`, by Yjs identity. */
+export function bodyBlockKeys(body: ReplayBody): Map<string, string> {
+  const keys = new Map<string, string>();
+  for (const [child, value] of body.values)
+    if (child instanceof Y.XmlElement && "isBlock" in value && value.isBlock)
+      keys.set(bodyChildIdentity(child), contentKey(body, child));
+  return keys;
+}
+
+/**
+ * Whether the seed's block is the authored block, named by its Yjs identity,
+ * as the writer held it after the edit being placed or a later one.
+ */
+export type HeldLaterState = (
+  block: string,
+  seed: { readonly key: string; readonly child: Y.XmlElement | Y.XmlText },
+) => boolean;
+
+interface Placing {
+  readonly previous: BodyBlockTargets | undefined;
+  readonly later: HeldLaterState | undefined;
 }
 
 type Match = readonly [number, number];
@@ -462,24 +487,6 @@ function asBlocks(block: Block | undefined): Block[] {
   return block === undefined ? [] : [block];
 }
 
-function afterPeerMatch(
-  base: Block | undefined,
-  authored: Block | undefined,
-  seed: Block | undefined,
-  previous: BodyBlockTargets | undefined,
-): Block[] | undefined {
-  const prior = base && previous?.get(base.id);
-  if (
-    prior?.kind !== "peer-match" ||
-    seed === undefined ||
-    prior.id !== seed.id
-  )
-    return undefined;
-  return authored?.key === base?.key && authored?.id === base?.id
-    ? [seed]
-    : [seed, ...asBlocks(authored)];
-}
-
 function coalesce(
   authored: Block | undefined,
   seed: Block | undefined,
@@ -497,10 +504,8 @@ function mergeSlot(
   base: Block | undefined,
   authored: Block | undefined,
   seed: Block | undefined,
-  previous: BodyBlockTargets | undefined,
+  placing: Placing,
 ): Block[] {
-  const matched = afterPeerMatch(base, authored, seed, previous);
-  if (matched !== undefined) return matched;
   const theirs = asBlocks(seed);
   const ours = asBlocks(authored);
   const theirKey = seed?.key;
@@ -514,9 +519,20 @@ function mergeSlot(
   if (sameBasis) return ours;
   if (ourKey === baseKey) return theirs;
   const merged =
-    base && authored && seed && mergeContainer(base, authored, seed, previous);
+    base && authored && seed && mergeContainer(base, authored, seed, placing);
   if (merged) return [merged];
-  return [...theirs, ...ours];
+  return theirsThenOurs(authored, seed, placing);
+}
+
+/** Both stay, unless the seed already holds the writer's own later words. */
+function theirsThenOurs(
+  authored: Block | undefined,
+  seed: Block | undefined,
+  { later }: Placing,
+): Block[] {
+  if (authored && seed && later?.(authored.id, seed))
+    return coalesce(authored, seed);
+  return [...asBlocks(seed), ...asBlocks(authored)];
 }
 
 function container(block: Block) {
@@ -557,7 +573,7 @@ function mergeContainer(
   base: Block,
   authored: Block,
   seed: Block,
-  previous: BodyBlockTargets | undefined,
+  placing: Placing,
 ): Block | null {
   const original = container(base);
   const edited = container(authored);
@@ -577,7 +593,7 @@ function mergeContainer(
     blocks(base.body, before),
     blocks(authored.body, local),
     blocks(seed.body, fresh),
-    previous,
+    placing,
   );
   if (!validContainerChildren(peer.value, parts, authored.body, seed.body))
     return null;
@@ -597,13 +613,13 @@ export function placeAuthoredBodyChanges(
   original: ReplayBody,
   local: ReplayBody,
   fresh: ReplayBody,
-  previous: BodyBlockTargets | undefined,
+  placing: Placing,
 ): readonly ChildPlacement[] {
   return mergeBlocks(
     blocks(original, original.fragment),
     blocks(local, local.fragment),
     blocks(fresh, fresh.fragment),
-    previous,
+    placing,
   );
 }
 
@@ -611,8 +627,9 @@ function mergeBlocks(
   base: Block[],
   edited: Block[],
   seed: Block[],
-  previous: BodyBlockTargets | undefined,
+  placing: Placing,
 ): ChildPlacement[] {
+  const { previous } = placing;
   const authored = project(
     base,
     edited,
@@ -650,14 +667,14 @@ function mergeBlocks(
     const peerInsert = peer.inserts.get(index) ?? [];
     for (let k = 0; k < Math.max(localInsert.length, peerInsert.length); k++)
       merged.push(
-        ...mergeSlot(undefined, localInsert[k], peerInsert[k], previous),
+        ...mergeSlot(undefined, localInsert[k], peerInsert[k], placing),
       );
     merged.push(
       ...mergeSlot(
         base[index],
         authored.slots.get(index),
         peer.slots.get(index),
-        previous,
+        placing,
       ),
     );
   }

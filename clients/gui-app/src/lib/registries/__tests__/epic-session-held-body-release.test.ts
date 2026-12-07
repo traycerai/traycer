@@ -390,7 +390,7 @@ describe("seed item deletion guard", () => {
 });
 
 describe("an independent seed with no certified prefix", () => {
-  it("keeps the seed paragraph and places the complete edited paragraph beside it", async () => {
+  it("completes the seed paragraph in place when it is the writer's own words", async () => {
     const rig = await openReleaseRig({
       name: nextName(),
       paragraphs: line(),
@@ -406,7 +406,7 @@ describe("an independent seed with no certified prefix", () => {
     });
 
     await rig.reaches({
-      text: [...line(B), ...line(B, "vn2c")],
+      text: line(B, "vn2c"),
       order: "exact",
     });
     expect(rig.snapshot().computerWrites).toBe(1);

@@ -191,10 +191,25 @@ export class AcknowledgedBodyCutReader {
     doc: Y.Doc;
     endpoint: Uint8Array;
   } | null = null;
+  private readonly captured = new WeakMap<
+    RendererBodyCutRef,
+    CapturedRendererBodyCut
+  >();
 
   destroy(): void {
     this.last?.doc.destroy();
     this.last = null;
+  }
+
+  /** A cut's capture depends only on its immutable basis and update, so it is
+   * read once for as long as the cut is owed. */
+  captureCut(cut: RendererBodyCutRef): CapturedRendererBodyCut | null {
+    if (cut.captureWith === undefined) return cut.capture();
+    const known = this.captured.get(cut);
+    if (known !== undefined && cut.isOwed()) return known;
+    const source = cut.captureWith(this);
+    if (source !== null) this.captured.set(cut, source);
+    return source;
   }
 
   capture(
@@ -298,6 +313,20 @@ export function combineBodyCutCaptures(
   manifest: ArtifactBodyCarryManifest,
   rendererCuts: readonly RendererBodyCutRef[],
 ): CapturedBodyCarryManifest {
+  const reader = new AcknowledgedBodyCutReader();
+  try {
+    return combineBodyCutCapturesWith(reader, manifest, rendererCuts);
+  } finally {
+    reader.destroy();
+  }
+}
+
+/** As `combineBodyCutCaptures`, reading each owed cut once across calls. */
+export function combineBodyCutCapturesWith(
+  reader: AcknowledgedBodyCutReader,
+  manifest: ArtifactBodyCarryManifest,
+  rendererCuts: readonly RendererBodyCutRef[],
+): CapturedBodyCarryManifest {
   const bodies: CapturedCarryBody[] = manifest.bodies.map((body) => {
     const backup = rendererCuts.find(
       (cut) =>
@@ -308,26 +337,20 @@ export function combineBodyCutCaptures(
     );
     return backup === undefined ? body : { ...body, rendererCuts: [backup] };
   });
-  const reader = new AcknowledgedBodyCutReader();
-  try {
-    for (const cut of rendererCuts) {
-      if (
-        cut.archived === true &&
-        bodies.some((body) => body.rendererCuts?.includes(cut))
-      )
-        continue;
-      const source =
-        cut.captureWith === undefined ? cut.capture() : cut.captureWith(reader);
-      if (source === null) continue;
-      bodies.push({
-        artifactId: cut.artifactId,
-        cutId: cut.cutId,
-        source,
-        rendererCuts: [cut],
-      });
-    }
-  } finally {
-    reader.destroy();
+  for (const cut of rendererCuts) {
+    if (
+      cut.archived === true &&
+      bodies.some((body) => body.rendererCuts?.includes(cut))
+    )
+      continue;
+    const source = reader.captureCut(cut);
+    if (source === null) continue;
+    bodies.push({
+      artifactId: cut.artifactId,
+      cutId: cut.cutId,
+      source,
+      rendererCuts: [cut],
+    });
   }
   bodies.sort(
     (left, right) =>

@@ -14,7 +14,15 @@ import {
 } from "@testing-library/react";
 import { Editor as TiptapEditor } from "@tiptap/core";
 import type { ComponentProps, ReactElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -53,6 +61,7 @@ import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
+  installTestOwedBodyWorkOwner,
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -82,6 +91,7 @@ import {
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { appLogger } from "@/lib/logger";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import { CollabTileBody } from "../collab-tile-body";
 import type { EditorHandoff } from "../use-collab-tile-editor";
@@ -1218,6 +1228,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     hostSeeds: Map<string, HostBodySeed>,
   ): BodyRig {
     const rig = createBodyRig(hostSeeds, null);
+    installTestOwedBodyWorkOwner(rig.handle);
     opened.push(rig.handle);
     return rig;
   }
@@ -2665,5 +2676,114 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(editor.view.dom.getAttribute("contenteditable")).toBe("false");
     if (bold.isConnected) fireEvent.click(bold);
     expect(fragment.toJSON()).toBe(before);
+  });
+
+  function loggedMessages(spy: { mock: { calls: unknown[][] } }): unknown[] {
+    return spy.mock.calls.map((call) => call[0]);
+  }
+
+  /** The host's replay of a second writer's paragraph, as a complete state and as a diff missing its base. */
+  function hostHistories(base: HostBodySeed): {
+    readonly complete: HostBodySeed;
+    readonly incomplete: HostBodySeed;
+  } {
+    const doc = new Y.Doc();
+    try {
+      Y.applyUpdate(doc, base.update);
+      const baseVector = Y.encodeStateVector(doc);
+      insertParagraphAtStart(
+        doc.getXmlFragment(artifactBodyFragmentName(NODE_A.id)),
+        "remote",
+      );
+      const stateVectorBase64 = encodeDocStateVectorBase64(doc);
+      return {
+        complete: {
+          docGuid: base.docGuid,
+          update: Y.encodeStateAsUpdate(doc),
+          stateVectorBase64,
+        },
+        incomplete: {
+          docGuid: base.docGuid,
+          update: Y.encodeStateAsUpdate(doc, baseVector),
+          stateVectorBase64,
+        },
+      };
+    } finally {
+      doc.destroy();
+    }
+  }
+
+  it("keeps typing owed without a send, then places it once on a proof move with the complete history", async () => {
+    const base = makeBodySeed("guid-1", "hello");
+    const hostSeeds = new Map([[NODE_A.id, base]]);
+    const { complete, incomplete } = hostHistories(base);
+    const rig = createBodyRig(hostSeeds, TEST_USER_ID);
+    opened.push(rig.handle);
+    const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+    registries.push(registry);
+    registry.acquireMounted(EPIC_ID, () => rig.handle);
+    const refusals = vi.spyOn(appLogger, "error").mockImplementation(() => {});
+    onTestFinished(() => refusals.mockRestore());
+    await rig.announceEpoch("editor");
+    await mountTile(rig.handle, NODE_A);
+    await rig.seedDoc(NODE_A.id, "guid-1", false);
+    const editor = latestBodyEditor();
+    if (editor === undefined) throw new Error("Expected the seeded editor");
+
+    await rig.deliverUnavailable(NODE_A.id, false);
+    act(() => {
+      editor.commands.insertContentAt(1, "one ");
+    });
+    await settleLeaseAttach(rig.handle);
+    expect(rig.outboundWrites).toHaveLength(0);
+
+    hostSeeds.set(NODE_A.id, incomplete);
+    await rig.seedDoc(NODE_A.id, "guid-1", false);
+    expect(rig.outboundWrites).toHaveLength(0);
+    expect(screen.getByRole("status").textContent).toBe(
+      "Reconnecting to this document…",
+    );
+    expect(latestBodyEditor()).toBe(editor);
+
+    // The port every renderer-to-worker call frame is posted through.
+    const workerCalls = vi.spyOn(rig.handle.workerPort, "call");
+    onTestFinished(() => workerCalls.mockRestore());
+    act(() => {
+      editor.commands.insertContentAt(1, "two ");
+    });
+    await settleLeaseAttach(rig.handle);
+    expect(
+      workerCalls.mock.calls.filter(([kind]) => kind === "body/update"),
+    ).toEqual([]);
+    expect(rig.outboundWrites).toHaveLength(0);
+    expect(loggedMessages(refusals)).toEqual([
+      "[open-epic] body obligation could not advance",
+    ]);
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    expect(editor.getText()).toBe("two one hello");
+    expect(screen.getByTestId("editor-content").textContent).toContain(
+      "two one hello",
+    );
+    expect(registry.getUnsyncedExitSnapshot()).toEqual([
+      expect.objectContaining({ isDirty: true }),
+    ]);
+
+    hostSeeds.set(NODE_A.id, complete);
+    await rig.seedDoc(NODE_A.id, "guid-1", false);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(latestBodyEditor()).toBe(editor);
+    await waitFor(() => expect(rig.outboundWrites).toHaveLength(1));
+    await rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
+    const saved = rig.readBodyAfterOutboundWrites(NODE_A.id, 1).text;
+    expect(saved).toContain("two one hello");
+    expect(saved.match(/one/g)).toHaveLength(1);
+    expect(saved.match(/two/g)).toHaveLength(1);
+    await waitFor(() =>
+      expect(rig.handle.store.getState().isDirty).toBe(false),
+    );
+    expect(rig.outboundWrites).toHaveLength(1);
+    expect(loggedMessages(refusals)).not.toContain(
+      "[open-epic] body update refused by the runtime worker",
+    );
   });
 });
