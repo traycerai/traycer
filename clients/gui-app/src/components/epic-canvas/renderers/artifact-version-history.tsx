@@ -402,7 +402,8 @@ function ArtifactVersionHistoryPanel(props: {
     "epic.artifactVersionSettings.get",
   );
   const permissionRole = useEpicPermissionRole();
-  const canRestore = supportsRestore && isEditableRole(permissionRole);
+  const canRestore =
+    !props.readOnly && supportsRestore && isEditableRole(permissionRole);
   const [maximized, setMaximized] = useState(false);
   // A phone has no room beside the artifact, so the panel always covers the
   // tile there and shows ONE pane at a time: the list, then the version a tap
@@ -430,14 +431,14 @@ function ArtifactVersionHistoryPanel(props: {
       limit: 200,
     },
     cacheKeyIdentity: undefined,
-    options: { enabled: true },
+    options: { enabled: !props.readOnly },
   });
   const settings = useHostQuery({
     client: props.client,
     method: "epic.artifactVersionSettings.get",
     params: {},
     cacheKeyIdentity: undefined,
-    options: { enabled: supportsSettings },
+    options: { enabled: !props.readOnly && supportsSettings },
   });
   const loadOlder = useHostScopedMutationForClient(props.client, {
     method: "epic.artifactVersions.list",
@@ -492,7 +493,7 @@ function ArtifactVersionHistoryPanel(props: {
     cacheKeyIdentity:
       selected?.contentHash === undefined ? undefined : [selected.contentHash],
     options: {
-      enabled: selected !== null && selected.available,
+      enabled: !props.readOnly && selected !== null && selected.available,
     },
   });
   const comparisonBlob = useHostQuery({
@@ -511,7 +512,7 @@ function ArtifactVersionHistoryPanel(props: {
         ? undefined
         : [comparison.entry.contentHash],
     options: {
-      enabled: comparison?.kind === "parent",
+      enabled: !props.readOnly && comparison?.kind === "parent",
     },
   });
 
@@ -622,7 +623,6 @@ function ArtifactVersionHistoryPanel(props: {
   return (
     <>
       <aside
-        inert={props.readOnly}
         aria-label="Version history"
         data-testid="artifact-version-history-panel"
         data-artifact-version-history-panel
@@ -725,8 +725,13 @@ function ArtifactVersionHistoryPanel(props: {
                   variant="outline"
                   size="sm"
                   className="mt-2"
+                  disabled={props.readOnly}
                   onClick={() => {
-                    if (showHostUpdateNeededForGesture(props.hostId)) return;
+                    if (
+                      props.readOnly ||
+                      showHostUpdateNeededForGesture(props.hostId)
+                    )
+                      return;
                     redialHostForRetry(props.hostId);
                     void history.refetch();
                   }}
@@ -745,7 +750,11 @@ function ArtifactVersionHistoryPanel(props: {
               selectedId={selected === null ? null : selected.observationId}
               outcome={outcome}
               onSelect={(observationId) => {
-                if (showHostUpdateNeededForGesture(props.hostId)) return;
+                if (
+                  !props.readOnly &&
+                  showHostUpdateNeededForGesture(props.hostId)
+                )
+                  return;
                 setSelectedId(observationId);
                 setDetailOpen(true);
               }}
@@ -757,7 +766,7 @@ function ArtifactVersionHistoryPanel(props: {
                   variant="ghost"
                   size="sm"
                   className="w-full"
-                  disabled={loadOlder.isPending}
+                  disabled={props.readOnly || loadOlder.isPending}
                   onClick={() =>
                     loadOlder.mutate({
                       epicId: props.epicId,
@@ -806,7 +815,11 @@ function ArtifactVersionHistoryPanel(props: {
                   : null
               }
               onRetry={() => {
-                if (showHostUpdateNeededForGesture(props.hostId)) return;
+                if (
+                  props.readOnly ||
+                  showHostUpdateNeededForGesture(props.hostId)
+                )
+                  return;
                 redialHostForRetry(props.hostId);
                 if (selectedBlob.isError) void selectedBlob.refetch();
                 if (comparisonBlob.isError) void comparisonBlob.refetch();
@@ -1276,7 +1289,7 @@ function RestoreVersionDialog(props: {
       open={props.target !== null}
       onOpenChange={(open) => !open && props.onCancel()}
     >
-      <DialogContent inert={readOnly} className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Restore this version?</DialogTitle>
           <DialogDescription>
@@ -1333,6 +1346,7 @@ function RestoreVersionDialog(props: {
                 variant="outline"
                 size="sm"
                 className="mt-2"
+                disabled={readOnly}
                 onClick={props.onRetry}
               >
                 Retry
@@ -1340,13 +1354,14 @@ function RestoreVersionDialog(props: {
             ) : null}
           </div>
         )}
-        <RestoreVersionDialogFooter {...props} />
+        <RestoreVersionDialogFooter {...props} readOnly={readOnly} />
       </DialogContent>
     </Dialog>
   );
 }
 
 function RestoreVersionDialogFooter(props: {
+  readonly readOnly: boolean;
   readonly preflight: RestorePreflight | null;
   readonly unavailable: string | null;
   readonly refreshing: boolean;
@@ -1355,6 +1370,7 @@ function RestoreVersionDialogFooter(props: {
   readonly onConfirm: () => void;
 }): ReactNode {
   const disabled =
+    props.readOnly ||
     props.preflight === null ||
     props.unavailable !== null ||
     props.refreshing ||
