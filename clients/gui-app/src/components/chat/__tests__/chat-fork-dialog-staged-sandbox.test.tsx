@@ -1048,7 +1048,7 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
   });
 
   describe("on a sandbox host with nothing staged", () => {
-    const SENTENCE = "Agents can't run on this sandbox.";
+    const SENTENCE = "Claude Code can't run on Sandbox.";
 
     beforeEach(() => {
       installHostDirectoryRows([

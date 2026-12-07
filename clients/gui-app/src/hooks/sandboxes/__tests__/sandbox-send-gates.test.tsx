@@ -388,7 +388,7 @@ describe("useSandboxAgentGate", () => {
 
       expect(gate.notice).toMatchObject({
         kind: "refused",
-        message: "Agents can't run on this sandbox.",
+        message: "Traycer Inference can't run on Sandbox.",
         action: { label: "Choose a model" },
         secondaryActions: [
           { label: "Open terminal instead" },

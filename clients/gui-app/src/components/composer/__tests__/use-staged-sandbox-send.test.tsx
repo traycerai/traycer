@@ -1683,7 +1683,7 @@ describe("useStagedSandboxSend's refused resubmit", () => {
       failure: { kind: "no-provider" },
     });
     expect(screen.getByTestId("sandbox-refusal-line").textContent).toContain(
-      "Agents can't run on api-refactor.",
+      "The selected agent can't run on api-refactor.",
     );
     expect(screen.getByTestId("sandbox-refusal-details")).toBeDefined();
 

@@ -142,6 +142,7 @@ function mountRefusal(
     <SandboxSetupLine
       stage={refused(configuration, failure)}
       name="api-refactor"
+      harnessId="traycer"
       facts={facts(smallerShapeAffordable)}
       actions={actions}
     />,
@@ -164,7 +165,6 @@ describe("withdrawing a message from every refusal or failure", () => {
     { kind: "refused", message: "Try another region" },
     { kind: "no-provider" },
     { kind: "traycer-off" },
-    { kind: "agent-not-offered", harnessId: "codex" },
     { kind: "agent-setup-failed", detail: "Install failed" },
     { kind: "not-sent" },
     { kind: "settings", code: "settings" },
@@ -386,13 +386,13 @@ describe("SandboxSetupLine's refusal whose answer never came", () => {
 });
 
 describe("SandboxSetupLine's agent refusals", () => {
-  it("offers model, terminal, and host remedies for a legacy catalogue refusal", () => {
+  it("names the selected agent and offers model, terminal, and host remedies", () => {
     const onChooseModel = vi.fn();
     const onOpenTerminal = vi.fn();
     const onChooseAnotherHost = vi.fn();
     const line = mountRefusal(
       { kind: "personal" },
-      { kind: "agent-not-offered", harnessId: "codex" },
+      { kind: "no-provider" },
       false,
       {
         ...ACTIONS,
@@ -402,7 +402,9 @@ describe("SandboxSetupLine's agent refusals", () => {
       },
     );
 
-    expect(line.textContent).toContain("Agents can't run on api-refactor.");
+    expect(line.textContent).toContain(
+      "Traycer Inference can't run on api-refactor.",
+    );
     expect(buttonLabels(line)).toEqual([
       "Choose a model",
       "Open terminal instead",
@@ -425,9 +427,9 @@ describe("SandboxSetupLine's agent refusals", () => {
       "Traycer Inference is off on api-refactor.",
     ],
     [
-      "Traycer Inference is on and still runs nothing",
+      "Traycer Inference is on but unavailable",
       { kind: "no-provider" },
-      "Agents can't run on api-refactor.",
+      "Traycer Inference can't run on api-refactor.",
     ],
     [
       "the agent's install failed",

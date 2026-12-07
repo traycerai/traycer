@@ -1151,7 +1151,6 @@ function stageBlocker(stage: StagedSandbox | null): PendingSendBlocker {
         : "settings";
     case "no-provider":
     case "traycer-off":
-    case "agent-not-offered":
     case "agent-setup-failed":
       return "provider";
     case "failed":
@@ -1399,7 +1398,6 @@ function isAgentReadinessFailure(failure: StagedSandbox["failure"]): boolean {
   return (
     failure?.kind === "no-provider" ||
     failure?.kind === "traycer-off" ||
-    failure?.kind === "agent-not-offered" ||
     failure?.kind === "agent-setup-failed"
   );
 }
@@ -3433,6 +3431,7 @@ function PendingStagedSendItem(props: {
       ) : (
         <PendingSendSetupLine
           requestKind={send.request.kind}
+          harnessId={send.settings.harnessId}
           withdrawalAllowed={canWithdraw}
           stage={stage}
           name={name}
@@ -3494,6 +3493,7 @@ function PendingSendMessage(props: {
 /** An existing chat keeps its binding, so its message changes no shape. */
 function PendingSendSetupLine(props: {
   readonly requestKind: PendingSandboxSendRequest["kind"];
+  readonly harnessId: GuiHarnessId;
   readonly stage: StagedSandbox;
   readonly name: string;
   readonly facts: SandboxSetupLineFacts;
