@@ -62,8 +62,13 @@ export interface SentryBakedConfig {
  * their own allow-list (`CrashReporting.swift`, `CrashReportProjection.java`)
  * and meet the same bar differently: native wording and thread names leave
  * as written with only emails masked, so the native code keeps credentials,
- * object dumps and URL paths out of its own messages. The native SDKs keep no
- * sessions: this SDK's session per page load is the only count of app runs.
+ * object dumps and URL paths out of its own messages.
+ *
+ * App runs are counted once per platform, as `@sentry/capacitor` does it: on
+ * Android by the native SDK, so the page there keeps no sessions
+ * (`pageCountsAppRuns` false); on iOS by this SDK, a session per page load,
+ * because every sentry-cocoa session carries its installation id, stable for
+ * the life of the install.
  *
  * The four hooks are the same egress filter the desktop renderer installs,
  * from the same shared module and the same detection leaf
@@ -145,6 +150,7 @@ export interface SentryBakedConfig {
 export function sentryInitOptions(
   config: SentryBakedConfig,
   network: TransportFactory,
+  pageCountsAppRuns: boolean,
 ): BrowserOptions | null {
   if (config.sentryDsn.length === 0) {
     return null;
@@ -160,6 +166,12 @@ export function sentryInitOptions(
     environment: config.environment,
     attachStacktrace: true,
     sendDefaultPii: false,
+    integrations: (defaults) =>
+      pageCountsAppRuns
+        ? defaults
+        : defaults.filter(
+            (integration) => integration.name !== "BrowserSession",
+          ),
     transport: closedReportTransport(network, source),
     beforeSend: (event, hint) => {
       const kept = withNonErrorRejectionByType(

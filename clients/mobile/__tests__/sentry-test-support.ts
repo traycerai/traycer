@@ -111,6 +111,7 @@ function openClient(
   const options = sentryInitOptions(
     { sentryDsn: DSN, sentryRelease, environment },
     memoryTransport(sent),
+    true,
   );
   if (options === null) {
     throw new Error("sentryInitOptions returned null for a configured DSN");

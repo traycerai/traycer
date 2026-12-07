@@ -93,8 +93,12 @@ final class NativeCrashReporting {
         options.addInAppInclude("com.traycer.app");
 
         options.setSendDefaultPii(false);
-        // App runs are counted by the page's sessions only.
-        options.setEnableAutoSessionTracking(false);
+        // App runs are counted here, as sessions, by the main process alone:
+        // `:hostpage` is part of a run, not one. `init` has already set the
+        // distinct id to the SDK's installation id, kept for the life of the
+        // install; cleared, a session carries no id at all.
+        options.setEnableAutoSessionTracking(mainProcess);
+        options.setDistinctId(null);
         // Counts of what the SDK dropped are a separate item on the wire; the
         // projection decides what leaves, so nothing reports on it.
         options.setSendClientReports(false);

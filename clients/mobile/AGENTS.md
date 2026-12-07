@@ -178,9 +178,10 @@ device. Android sets no `android:screenOrientation`.
   (`clients/shared/platform/sentry-scrub.ts`, the same hooks the desktop
   renderer installs) - not optional, the link-login code rides in a query
   string. `@sentry/browser` and NOT `@sentry/capacitor`, deliberately - the
-  header comment in `src/sentry.ts` has the version-carrier reason. The page
-  keeps the browser's sessions, one per page load: they are the only count of
-  app runs, because the native SDKs keep none.
+  header comment in `src/sentry.ts` has the version-carrier reason. App runs
+  are counted once, as `@sentry/capacitor` counts them: on Android by the
+  native SDK, so the page there keeps no sessions (`pageCountsAppRuns`); on
+  iOS and in the dev browser tab by the page's sessions, one per page load.
 - Native crash reporting - Sentry's own native SDKs, added directly beside
   the page's: iOS `Sentry` (static, on the App target; pinned exactly) in
   `ios/App/App/CrashReporting.swift`, started from `AppDelegate` before the
@@ -194,10 +195,12 @@ device. Android sets no `android:screenOrientation`.
   freezes (iOS: app hangs over 2 s and watchdog terminations; Android:
   ANRs from Android's own exit record from Android 11 and native crashes
   from it from Android 12, read at the next launch by the main process only,
-  and below Android 11 ANRs from a watchdog in every process), no sessions
-  (iOS: every sentry-cocoa session carries its installation id, stable per
-  install, so the page keeps counting app runs), tracing, replay,
-  screenshots, network breadcrumbs or client reports.
+  and below Android 11 ANRs from a watchdog in every process), and on
+  Android the app runs as sessions, counted by the main process with the
+  SDK's distinct id cleared, so no session carries its installation id. No
+  sessions on iOS (every sentry-cocoa session carries its installation id,
+  stable per install), and no tracing, replay, screenshots, network
+  breadcrumbs or client reports.
   `beforeSend` rebuilds every event from an allow-list: the exception's type,
   its wording and the stack, threads with their names, the page's approved
   `device` / `os` / `app` fields plus the memory readings the SDK takes

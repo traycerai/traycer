@@ -196,7 +196,13 @@ function bootstrap(): void {
   // `init` nor the device and app info read after it reads anything of the
   // kind. A `null` here (no DSN baked - every local build) leaves reporting
   // off and gui-app's own `isInitialized()` gate false, exactly as before.
-  const sentryOptions = sentryInitOptions(config, makeFetchTransport);
+  // Android's native SDK counts app runs (`NativeCrashReporting.java`); iOS's
+  // cannot without its installation id, so there the page counts them.
+  const sentryOptions = sentryInitOptions(
+    config,
+    makeFetchTransport,
+    Capacitor.getPlatform() !== "android",
+  );
   if (sentryOptions !== null) {
     initSentry(sentryOptions);
     // Startup never waits on the native calls behind it. The dev browser tab
