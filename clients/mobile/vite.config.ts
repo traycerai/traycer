@@ -26,7 +26,10 @@ import { checkoutCommit } from "./scripts/checkout-commit";
 import { resolveMobileEnvironment } from "./scripts/mobile-environment";
 import { phoneTiersAtEveryWidth } from "./scripts/phone-tier-css";
 import { sentryDsnFromEnv } from "./scripts/sentry-dsn";
-import { sentryUploadOptionsFromEnv } from "./scripts/sentry-upload";
+import {
+  mobileSentryReleaseFromEnv,
+  sentryUploadOptionsFromEnv,
+} from "./scripts/sentry-upload";
 import { RELAY_BASE_URL, shippedConfig } from "./scripts/shipped-config";
 
 // Dev-server endpoint that re-reads the host's pid.json on every request. The
@@ -283,6 +286,7 @@ async function guiAppDevConfig(): Promise<TraycerMobileBakedConfig> {
     // verify reporting end to end from the dev loop. Events then land tagged
     // `environment: "dev"`.
     sentryDsn: sentryDsnFromEnv(process.env),
+    sentryRelease: mobileSentryReleaseFromEnv(process.env),
     // The dev loop builds no release, so there is no build commit to name.
     buildCommit: "",
     devHost: {
@@ -337,6 +341,7 @@ export default defineConfig(async (): Promise<UserConfig> => {
       ? await guiAppDevConfig()
       : shippedConfig(environment, {
           sentryDsn: sentryDsnFromEnv(process.env),
+          sentryRelease: mobileSentryReleaseFromEnv(process.env),
           buildCommit: shippedBuildCommit(sentryUpload !== null),
         });
 

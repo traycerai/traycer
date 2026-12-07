@@ -25,6 +25,7 @@ import {
  */
 export interface SentryBakedConfig {
   readonly sentryDsn: string;
+  readonly sentryRelease: string;
   readonly environment: "dev" | "staging" | "production";
 }
 
@@ -102,10 +103,13 @@ function originOf(value: string): string {
  * `tracesSampleRate` would be inert config. Errors sample at the SDK default
  * (100%), matching the desktop renderer.
  *
- * `release` is left unset on purpose: `@sentry/browser` reads the
- * `SENTRY_RELEASE` global the upload plugin injects at build time,
- * `traycer-mobile@<version>` (`scripts/sentry-upload.ts`), so events and their
- * sourcemaps agree by construction. Many staging builds share one version, so
+ * `release` is set explicitly from the baked `traycer-mobile@<version>`
+ * (`scripts/sentry-upload.ts`), upload or not. The upload plugin files the
+ * sourcemaps under the same name, so events and their sourcemaps agree, and
+ * `cap sync` hands it to the native SDKs, so the page and the native layer
+ * name the same release even in a build that uploads nothing (the plugin's
+ * injected `SENTRY_RELEASE` exists only when it uploads). A build with no
+ * version names no release. Many staging builds share one version, so
  * which code and which native build sent an event is the `commit` tag and the
  * `app` context `attachBuildAndPhoneDetails` adds after `init`.
  *
@@ -121,6 +125,9 @@ export function sentryInitOptions(
   }
   return {
     dsn: config.sentryDsn,
+    ...(config.sentryRelease.length > 0
+      ? { release: config.sentryRelease }
+      : {}),
     environment: config.environment,
     attachStacktrace: true,
     sendDefaultPii: false,

@@ -48,6 +48,7 @@ function openClient(
 ): unknown[] {
   const options = sentryInitOptions({
     sentryDsn: DSN,
+    sentryRelease: "",
     environment,
   });
   if (options === null) {

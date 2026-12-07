@@ -13,6 +13,17 @@ export function mobileSentryRelease(appVersion: string): string {
 }
 
 /**
+ * The release named by the build's `VITE_APP_VERSION`, or `""` when it sets
+ * none (every local build). The page bakes it and sets it explicitly, upload
+ * or not, and `cap sync` hands it to the native SDKs: both layers name the
+ * same release even when no sourcemaps are uploaded.
+ */
+export function mobileSentryReleaseFromEnv(env: NodeJS.ProcessEnv): string {
+  const appVersion = env.VITE_APP_VERSION?.trim() ?? "";
+  return appVersion.length > 0 ? mobileSentryRelease(appVersion) : "";
+}
+
+/**
  * The upload plugin's options, or `null` when the build should not upload -
  * every local build, and any CI lane that has not exported all three
  * credentials. Mirrors the desktop renderer's gate (`vite.renderer.config.ts`),

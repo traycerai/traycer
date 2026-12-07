@@ -3,7 +3,7 @@ import { KeyboardResize } from "@capacitor/keyboard";
 import { checkoutCommit } from "./scripts/checkout-commit";
 import { resolveMobileEnvironment } from "./scripts/mobile-environment";
 import { sentryDsnFromEnv } from "./scripts/sentry-dsn";
-import { mobileSentryRelease } from "./scripts/sentry-upload";
+import { mobileSentryReleaseFromEnv } from "./scripts/sentry-upload";
 
 /**
  * Capacitor configuration for the Traycer mobile runner.
@@ -68,15 +68,15 @@ function nativeCrashReporting(env: NodeJS.ProcessEnv): {
 } {
   const dsn = sentryDsnFromEnv(env);
   const environment = resolveMobileEnvironment(env.TRAYCER_MOBILE_ENV);
-  const appVersion = env.VITE_APP_VERSION?.trim() ?? "";
-  if (dsn.length > 0 && appVersion.length === 0) {
+  const release = mobileSentryReleaseFromEnv(env);
+  if (dsn.length > 0 && release.length === 0) {
     throw new Error(
       "VITE_APP_VERSION is required with TRAYCER_MOBILE_SENTRY_DSN: it names the native Sentry release",
     );
   }
   return {
     dsn,
-    release: appVersion.length > 0 ? mobileSentryRelease(appVersion) : "",
+    release,
     environment,
     // Only a shipped bundle names its commit, as on the page (`vite.config.ts`).
     commit: environment === "dev" ? "" : checkoutCommit(__dirname),

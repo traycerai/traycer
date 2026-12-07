@@ -71,6 +71,7 @@ describe("sentryInitOptions", () => {
     (environment) => {
       const config: SentryBakedConfig = {
         sentryDsn: "",
+        sentryRelease: "",
         environment,
       };
       expect(sentryInitOptions(config)).toBeNull();
@@ -80,6 +81,7 @@ describe("sentryInitOptions", () => {
   it("returns init options carrying the DSN and environment through unchanged", () => {
     const config: SentryBakedConfig = {
       sentryDsn: "https://example.ingest.sentry.io/1",
+      sentryRelease: "",
       environment: "staging",
     };
 
@@ -97,6 +99,7 @@ describe("sentryInitOptions", () => {
   it("omits release and tracing keys rather than leaving them undefined", () => {
     const config: SentryBakedConfig = {
       sentryDsn: "https://example.ingest.sentry.io/1",
+      sentryRelease: "",
       environment: "production",
     };
 
@@ -111,6 +114,7 @@ describe("sentryInitOptions", () => {
   it("installs the shared scrub as its beforeSend hook", () => {
     const options = sentryInitOptions({
       sentryDsn: "https://example.ingest.sentry.io/1",
+      sentryRelease: "",
       environment: "production",
     });
     expect(options).not.toBeNull();
@@ -133,6 +137,7 @@ describe("sentryInitOptions", () => {
   it("cuts a fetch breadcrumb URL to its origin at record time", () => {
     const options = sentryInitOptions({
       sentryDsn: "https://example.ingest.sentry.io/1",
+      sentryRelease: "",
       environment: "staging",
     });
     expect(options).not.toBeNull();
@@ -158,6 +163,7 @@ describe("sentryInitOptions", () => {
   it("registers the transaction and span hooks even with no tracing", () => {
     const options = sentryInitOptions({
       sentryDsn: "https://example.ingest.sentry.io/1",
+      sentryRelease: "",
       environment: "dev",
     });
     expect(options?.beforeSendTransaction).toBeTypeOf("function");
@@ -167,6 +173,7 @@ describe("sentryInitOptions", () => {
   it("does not mutate the config object passed in", () => {
     const config: SentryBakedConfig = Object.freeze({
       sentryDsn: "https://example.ingest.sentry.io/1",
+      sentryRelease: "",
       environment: "dev" as const,
     });
 

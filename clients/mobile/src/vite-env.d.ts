@@ -59,6 +59,13 @@ interface TraycerMobileBakedConfig {
    */
   readonly sentryDsn: string;
   /**
+   * The Sentry release, `traycer-mobile@<VITE_APP_VERSION>`, or `""` when the
+   * build names no version (`scripts/sentry-upload.ts`). The page sets it
+   * explicitly, and `cap sync` hands the same name to the native SDKs, so both
+   * layers report under one release whether or not sourcemaps were uploaded.
+   */
+  readonly sentryRelease: string;
+  /**
    * The HEAD commit of the checkout a shipped bundle was built from
    * (`scripts/checkout-commit.ts`), or `""` for a dev build or when git cannot
    * say. Tagged on every Sentry event, because many staging builds share one
