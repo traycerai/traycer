@@ -151,8 +151,12 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
 
   /**
    * Place a run's cuts from `start` as one stage places them after its native
-   * attempt: while seeking, one at a time until the batch's first write; the
-   * rest as one translated run; one at a time if that is refused.
+   * attempt. While seeking, one at a time until the batch's first write. Then
+   * each cut the translated run can append joins it; a cut it cannot append,
+   * such as a deletion, is placed by itself and the run continues after it.
+   * The decision is made cut by cut, so any split of the run into steps
+   * places it the same way. A run whose first append is refused is placed one
+   * cut at a time.
    */
   private placeRun(
     carries: readonly Placement[],
@@ -167,30 +171,53 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
         this.stageOne(carries[start + placed]);
         placed++;
       }
-    if (placed === run.length) {
-      const phase: RunPhase = this.accounted.wrote ? "translated" : "seeking";
-      return { last, phase };
-    }
-    const { authority, attempt } = this.target;
-    const first = carries[start + placed];
-    const bytes =
-      authority && attempt
-        ? first.work.placeTranslatedSequence(
-            this.artifactId,
-            run.slice(placed),
-            this.staging,
-            { authority, attempt, binding: first.sourceBinding, continues },
-          )
-        : null;
-    if (bytes === null) {
-      for (; placed < run.length; placed++)
+    // After the run's first write, the run continues from its last write.
+    let active = continues || (seek && this.accounted.wrote);
+    while (placed < run.length) {
+      const appended = this.appendTranslated(
+        carries,
+        start + placed,
+        run.slice(placed),
+        active,
+      );
+      if (appended > 0) {
+        placed += appended;
+        active = true;
+      } else if (active) {
         this.stageOne(carries[start + placed]);
-      return { last, phase: "fallback" as const };
+        placed++;
+      } else {
+        for (; placed < run.length; placed++)
+          this.stageOne(carries[start + placed]);
+        return { last, phase: "fallback" as const };
+      }
     }
+    const phase: RunPhase =
+      active || this.accounted.wrote ? "translated" : "seeking";
+    return { last, phase };
+  }
+
+  /** How many of `run`'s leading cuts the translated run appended. */
+  private appendTranslated(
+    carries: readonly Placement[],
+    at: number,
+    run: readonly SequentialRendererCut[],
+    continues: boolean,
+  ): number {
+    const { authority, attempt } = this.target;
+    const first = carries[at];
+    if (!authority || !attempt) return 0;
+    const bytes = first.work.placeTranslatedSequence(
+      this.artifactId,
+      run,
+      this.staging,
+      { authority, attempt, binding: first.sourceBinding, continues },
+    );
+    if (bytes === null) return 0;
     for (const update of bytes) this.sequenceBytes.push(update);
-    for (; placed < run.length; placed++)
-      this.placedCarries.push(carries[start + placed]);
-    return { last, phase: "translated" as const };
+    for (let index = 0; index < bytes.length; index++)
+      this.placedCarries.push(carries[at + index]);
+    return bytes.length;
   }
 
   private stageRun(

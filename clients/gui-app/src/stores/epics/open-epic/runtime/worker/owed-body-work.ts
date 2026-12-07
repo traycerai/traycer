@@ -568,6 +568,7 @@ function translatedIntervals(
     !snapshotContainsBodyProof(resident, previous.proof)
   )
     return null;
+  // The run takes the leading cuts that each continue the last one.
   const intervals: { before: Y.Snapshot; after: Y.Snapshot }[] = [];
   let endpoint = previous.after;
   for (const source of sources) {
@@ -578,11 +579,11 @@ function translatedIntervals(
       !Y.equalSnapshots(endpoint, interval.before) ||
       !addsNewStruct(interval.before, interval.after, resident)
     )
-      return null;
+      break;
     intervals.push({ before: interval.before, after: interval.after });
     endpoint = interval.after;
   }
-  return intervals;
+  return intervals.length === 0 ? null : intervals;
 }
 
 /** One edit's predecessor walk: whose writes, against what, from which basis. */
@@ -976,6 +977,7 @@ export class OwedBodyWork {
       sources,
     );
     if (!run) return null;
+    const count = Math.min(intervals.length, run.suffixes.length);
     const updates: Uint8Array[] = [];
     const record = (bytes: Uint8Array) => {
       updates.push(bytes);
@@ -983,7 +985,7 @@ export class OwedBodyWork {
     staging.discardCandidate();
     staging.destination.on("update", record);
     try {
-      for (const [index, source] of sources.entries()) {
+      for (const [index, source] of sources.slice(0, count).entries()) {
         run.text.insert(run.text.length, run.suffixes[index]);
         const bytes = updates[index];
         let coverage: BodyBatchProof | undefined;

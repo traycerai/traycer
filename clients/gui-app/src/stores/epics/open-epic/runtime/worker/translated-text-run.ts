@@ -40,6 +40,7 @@ function insertion(update: Uint8Array) {
   return { origin: item.origin, last: item.lastId, text: item.content.str };
 }
 
+/** The text the leading cuts append, up to the first cut that is not an append at the end. */
 function appendSequence(
   text: Y.XmlText,
   sources: readonly SequentialRendererCut[],
@@ -58,11 +59,11 @@ function appendSequence(
       anchor.client !== add.origin.client ||
       anchor.clock !== add.origin.clock
     )
-      return null;
+      break;
     suffixes.push(add.text);
     anchor = add.last;
   }
-  return suffixes;
+  return suffixes.length === 0 ? null : suffixes;
 }
 
 /** An existing write maps the paragraph. Consecutive insertions referencing its
