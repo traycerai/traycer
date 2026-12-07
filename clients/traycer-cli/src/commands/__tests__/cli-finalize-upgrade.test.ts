@@ -83,6 +83,7 @@ vi.mock("../../service", async (importOriginal) => {
 // wiring, not the adoption handshake (that's `host-start-adoption.
 // test.ts`), so replace it with an immediately-satisfied lease.
 vi.mock("../../host/host-start-adoption", () => ({
+  requireProtectedStartInnerLock: async () => undefined,
   publishHostStartAdoption: async (
     _capability: unknown,
     _contenderOptions: unknown,

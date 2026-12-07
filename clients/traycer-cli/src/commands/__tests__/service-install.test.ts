@@ -108,6 +108,7 @@ vi.mock("../../host/attested-install-runtime", () => ({
 // acknowledgement immediately while still exercising label publication at
 // the contender-aware service edge.
 vi.mock("../../host/host-start-adoption", () => ({
+  requireProtectedStartInnerLock: async () => undefined,
   publishHostStartAdoption: async () => ({
     waitForSpawn: async () => {},
     cancel: async () => {},

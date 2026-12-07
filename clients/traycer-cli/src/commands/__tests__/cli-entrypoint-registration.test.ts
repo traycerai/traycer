@@ -89,6 +89,7 @@ vi.mock("../../service", async (importOriginal) => {
 // stand-in as `host-free-port-and-restart.test.ts` - the adoption handshake
 // itself is `host-start-adoption.test.ts`'s subject, not this file's.
 vi.mock("../../host/host-start-adoption", () => ({
+  requireProtectedStartInnerLock: async () => undefined,
   publishHostStartAdoption: async () => ({
     waitForSpawn: async () => undefined,
     cancel: async () => undefined,

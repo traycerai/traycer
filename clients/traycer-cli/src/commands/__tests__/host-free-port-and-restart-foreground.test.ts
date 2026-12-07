@@ -74,6 +74,7 @@ vi.mock("../../service", async (importOriginal) => {
 });
 
 vi.mock("../../host/host-start-adoption", () => ({
+  requireProtectedStartInnerLock: async () => undefined,
   publishHostStartAdoption: async (
     _capability: unknown,
     _contenderOptions: unknown,
