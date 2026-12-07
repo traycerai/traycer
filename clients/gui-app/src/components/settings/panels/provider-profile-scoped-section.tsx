@@ -79,11 +79,6 @@ interface ProviderProfileScopedSectionProps {
    *  only when it is not, or when the child printed a device code. */
   readonly isSelectedHostLocal: boolean;
   readonly canAddProfile: boolean;
-  /**
-   * Why no credential may go to this host (a sandbox), or `null`. Already
-   * folded into `canAddProfile`; here it is the reason the sign-in controls
-   * show, ahead of any CLI reason.
-   */
   readonly onOpenCliSettings: () => void;
   readonly startInReauth: boolean;
   readonly failedAttempt: FailedProviderProfileAttempt | null;

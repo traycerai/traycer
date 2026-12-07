@@ -386,7 +386,7 @@ describe("SandboxSetupLine's refusal whose answer never came", () => {
 });
 
 describe("SandboxSetupLine's agent refusals", () => {
-  it("names an unoffered agent and offers model, terminal, and host remedies", () => {
+  it("offers model, terminal, and host remedies for a legacy catalogue refusal", () => {
     const onChooseModel = vi.fn();
     const onOpenTerminal = vi.fn();
     const onChooseAnotherHost = vi.fn();

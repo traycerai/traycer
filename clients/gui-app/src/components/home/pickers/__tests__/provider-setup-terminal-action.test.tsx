@@ -3,12 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderSetupGuidance } from "@/lib/providers/provider-setup-guidance";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 
-/**
- * The picker's "Set up in terminal" button, on both surfaces. A terminal
- * sign-in is a credential flow, so on a host that takes none (a sandbox) the
- * button is disabled and the refusal replaces the usual hint.
- */
-
 const mocks = vi.hoisted(() => ({
   epicStart: vi.fn(),
   landingStart: vi.fn(),

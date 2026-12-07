@@ -6435,7 +6435,6 @@ describe("<ChatTile />", () => {
     }
     liveTile.unmount();
 
-    // The send wakes the sandbox only for an agent the catalogue offers.
     sandboxCatalogueTestState.catalogue = {
       providers: [],
     };

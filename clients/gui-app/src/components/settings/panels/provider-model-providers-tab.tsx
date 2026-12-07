@@ -839,7 +839,6 @@ type ModelProvidersBodyProps = {
   readonly canUpdateCustom: boolean;
   /** A config-file write is in flight somewhere on this surface. */
   readonly configWriteInFlight: boolean;
-  /** The host is a sandbox: nothing that carries a key or a sign-in is sent. */
   readonly onEditCustom: (values: CustomProviderValues) => void;
   readonly onReenableCustom: (values: CustomProviderValues) => void;
   readonly rowError: {
@@ -1166,7 +1165,6 @@ function ModelProviderListShell(props: {
   readonly controls: ReactNode;
   readonly canCreateCustom: boolean;
   readonly configWriteInFlight: boolean;
-  /** The host is a sandbox: nothing that carries a key or a sign-in is sent. */
   readonly onAddCustom: () => void;
   readonly refreshing: boolean;
   readonly children: ReactNode;
@@ -1298,7 +1296,6 @@ function ModelProviderRow(props: {
   readonly connectable: boolean;
   readonly canUpdateCustom: boolean;
   readonly configWriteInFlight: boolean;
-  /** The host is a sandbox: nothing that carries a key or a sign-in is sent. */
   readonly busy: boolean;
   readonly rowError: string | null;
   readonly onConnect: () => void;
