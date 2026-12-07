@@ -19,6 +19,7 @@ function documentPage(title, body) {
 const FORMS = {
   "/form": 'method="post" action="/result"',
   "/form-fragment": 'method="post" action="/result#top"',
+  "/form-redirect": 'method="post" action="/redirect"',
   "/form-get": 'method="get" action="/search"',
   "/form-slow": 'method="get" action="/slow"',
 };
@@ -29,6 +30,13 @@ let slowRequests = 0;
 function serve(request, response) {
   response.setHeader("content-type", "text/html");
   response.setHeader("cache-control", "no-store");
+  if (request.url === "/redirect") {
+    formRequests.push(`${request.method} ${request.url}`);
+    response.statusCode = 303;
+    response.setHeader("location", "/done");
+    response.end();
+    return;
+  }
   if (request.url === "/host") {
     response.end(
       documentPage(
@@ -36,21 +44,25 @@ function serve(request, response) {
         '<webview src="/a" style="width:400px;height:300px"></webview>',
       ),
     );
+  } else if (request.url === "/frame-host") {
+    formRequests.push(`${request.method} ${request.url}`);
+    response.end(documentPage("frame-host", '<iframe src="/form"></iframe>'));
   } else if (request.url === "/a" || request.url === "/b") {
     response.end(documentPage(request.url.slice(1), `<p>${request.url}</p>`));
   } else if (Object.hasOwn(FORMS, request.url)) {
+    formRequests.push(`${request.method} ${request.url}`);
     response.end(
       documentPage(
         "form",
         `<form ${FORMS[request.url]}><button>Send</button></form>`,
       ),
     );
-  } else if (["/result", "/other", "/search?"].includes(request.url)) {
+  } else if (["/result", "/done", "/other", "/search?"].includes(request.url)) {
     formRequests.push(`${request.method} ${request.url}`);
     response.end(
       documentPage(
         "result",
-        '<div style="height:3000px"></div><script src="/asset.js"></script>',
+        '<div style="height:3000px"></div><a id="self" href="/result">again</a><a id="next" href="/other">next</a><script src="/asset.js"></script>',
       ),
     );
   } else if (request.url === "/slow?") {
@@ -255,8 +267,58 @@ async function run() {
       "history.replaceState(null, '', '/other')",
       reloadGuest,
     ),
+    redirect303: await formStep("/form-redirect", null, reloadGuest),
     getFormHardReload: await formStep("/form-get", null, hardReloadGuest),
   };
+
+  // M2: POST -> link to same URL -> hard reload runs real reloadIgnoringCache.
+  await submit("/form", "did-finish-load");
+  const selfLinked = once(guest, "did-finish-load", "link back to /result");
+  await guest.executeJavaScript(
+    "document.getElementById('self').click()",
+    true,
+  );
+  await selfLinked;
+  formSteps.linkAfterSubmit = await reloadReport(
+    hardReloadGuest,
+    "did-finish-load",
+  );
+
+  // P1: POST -> link /other -> Back to POST result -> reload keeps forward /other.
+  await submit("/form", "did-finish-load");
+  const nextLinked = once(guest, "did-finish-load", "link to /other");
+  await guest.executeJavaScript(
+    "document.getElementById('next').click()",
+    true,
+  );
+  await nextLinked;
+  const backed = once(guest, "did-finish-load", "back to POST /result");
+  guest.navigationHistory.goBack();
+  await backed;
+  const backStep = await reloadReport(reloadGuest, "did-finish-load");
+  const canGoForwardAfterReload = guest.navigationHistory.canGoForward();
+  const forwardNavigated = once(guest, "did-finish-load", "forward to /other");
+  guest.navigationHistory.goForward();
+  await forwardNavigated;
+  formSteps.backWithForward = {
+    ...backStep,
+    forwardUrl: guest.getURL().slice(origin.length),
+    canGoForwardAfterReload,
+  };
+
+  // P2: form submitted inside an iframe; reloading top page does not repost it.
+  const frameHostLoaded = once(guest, "did-finish-load", "frame-host");
+  await guest.loadURL(`${origin}/frame-host`);
+  await frameHostLoaded;
+  const iframeSubmitted = new Promise((resolve) => {
+    guest.once("did-frame-finish-load", resolve);
+  });
+  await guest.executeJavaScript(
+    "document.querySelector('iframe').contentDocument.querySelector('button').click()",
+    true,
+  );
+  await withTimeout(iframeSubmitted, "iframe form submit");
+  formSteps.iframeForm = await reloadReport(reloadGuest, "did-finish-load");
   await session.acquire().ready();
   formSteps.curatedReload = await formStep("/form", null, () =>
     session.dispatch(

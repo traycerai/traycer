@@ -11,6 +11,7 @@ import type {
 import { describeLogError, log } from "../../app/logger";
 import { dispatchCuratedCdp } from "@traycer/protocol/host/browser/cdp-dispatch";
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
+import { z } from "zod";
 import { BrowserFrameRoutes } from "./browser-frame-routes";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
@@ -862,30 +863,41 @@ type BrowserDebugWebContents = Pick<
   "id" | "debugger" | "isDestroyed" | "reload" | "reloadIgnoringCache"
 >;
 
+/** `Page.getNavigationHistory`, read for how its entries were made. */
+const navigationHistorySchema = z.object({
+  currentIndex: z.number().int(),
+  entries: z.array(z.object({ url: z.string(), transitionType: z.string() })),
+});
+
 /**
  * The current entry's address without its fragment when a form reached its
- * page: the entry, or one of the entries just before it at the same address
- * apart from the fragment (an in-page anchor after the submit), reads
- * `form_submit`. Null otherwise.
+ * page: the entry, or the run of in-page anchor moves just before it, reads
+ * `form_submit`. An anchor move leaves a `#` in the newer entry's address; an
+ * entry at the same address without one is a document of its own and ends the
+ * run. Null otherwise.
+ *
+ * Mirrors `formPageAddress` in the host's hidden-page reload; keep the two
+ * identical.
  */
 function formPageAddress(history: unknown): string | null {
-  const read = recordValue(history);
-  const entries = read?.["entries"];
-  const index = read?.["currentIndex"];
-  if (!Array.isArray(entries) || typeof index !== "number") return null;
-  const page = withoutFragment(recordValue(entries[index])?.["url"]);
+  const parsed = navigationHistorySchema.safeParse(history);
+  if (!parsed.success) return null;
+  const { entries, currentIndex } = parsed.data;
+  const current = entries[currentIndex];
+  const page = current === undefined ? null : withoutFragment(current.url);
   if (page === null) return null;
-  for (let at = index; at >= 0; at -= 1) {
-    const entry = recordValue(entries[at]);
-    if (withoutFragment(entry?.["url"]) !== page) return null;
-    if (entry?.["transitionType"] === "form_submit") return page;
+  for (let at = currentIndex; at >= 0; at -= 1) {
+    const entry = entries[at];
+    if (entry === undefined || withoutFragment(entry.url) !== page) return null;
+    if (entry.transitionType === "form_submit") return page;
+    if (!entry.url.includes("#")) return null;
   }
   return null;
 }
 
-/** A history entry's address without its fragment; null for anything else. */
-function withoutFragment(url: unknown): string | null {
-  if (typeof url !== "string" || !URL.canParse(url)) return null;
+/** An address without its fragment; null when it does not parse. */
+function withoutFragment(url: string): string | null {
+  if (!URL.canParse(url)) return null;
   const parsed = new URL(url);
   parsed.hash = "";
   return parsed.href;

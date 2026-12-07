@@ -113,6 +113,18 @@ describe("BrowserDebugSession.reloadGuest", () => {
       ignoreCache: false,
       reload: "reload",
     },
+    {
+      row: "a plain link led back to the same address after the submit",
+      entries: ["typed /", "form_submit /result", "link /result"],
+      ignoreCache: false,
+      reload: "reload",
+    },
+    {
+      row: "a plain link led back to the same address after the submit, hard",
+      entries: ["typed /", "form_submit /result", "link /result"],
+      ignoreCache: true,
+      reload: "reloadIgnoringCache",
+    },
   ])("reloads as ever: $row", async ({ entries, ignoreCache, reload }) => {
     const harness = harnessOn(...entries);
 

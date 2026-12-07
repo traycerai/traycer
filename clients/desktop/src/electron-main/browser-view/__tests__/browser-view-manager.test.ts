@@ -9150,6 +9150,13 @@ describe("BrowserViewManager reload", () => {
         return Promise.resolve();
       },
     ],
+    [
+      "the menu",
+      (harness, _capability, view) => {
+        expect(harness.manager.reloadBrowserTab(view.id, false)).toBe(true);
+        return Promise.resolve();
+      },
+    ],
   ])("opens a form page fresh on %s", async (_trigger, reload) => {
     const harness = createHarness();
     const { capability, view } = await attachNativeTab(
@@ -9172,7 +9179,7 @@ describe("BrowserViewManager reload", () => {
     expect(view.reloadCalls).toBe(0);
   });
 
-  it("reloads for the menu a page that is one of its tabs, and no other", async () => {
+  it("ignores a menu reload for a foreign tab id", async () => {
     const harness = createHarness();
     const { view } = await attachNativeTab(
       harness,
@@ -9182,11 +9189,8 @@ describe("BrowserViewManager reload", () => {
     );
 
     expect(harness.manager.reloadBrowserTab(view.id + 1000, true)).toBe(false);
-    expect(harness.manager.reloadBrowserTab(view.id, true)).toBe(true);
-
-    await view.untilLifecycle((steps) =>
-      steps.some((step) => step.startsWith("reload")),
+    expect(view.lifecycle.filter((step) => step.startsWith("reload"))).toEqual(
+      [],
     );
-    expect(view.reloadCalls).toBe(0);
   });
 });
