@@ -6,6 +6,7 @@ import android.content.Context;
 import android.os.Build;
 import android.os.Process;
 import com.getcapacitor.CapConfig;
+import io.sentry.SentryEvent;
 import io.sentry.android.core.SentryAndroid;
 import io.sentry.android.core.SentryAndroidOptions;
 import java.io.File;
@@ -122,7 +123,10 @@ final class NativeCrashReporting {
         options.setAnrEnabled(mainProcess || Build.VERSION.SDK_INT < Build.VERSION_CODES.R);
         options.setTombstoneEnabled(mainProcess);
 
-        options.setBeforeSend((event, hint) -> CrashReportProjection.project(reporter.replaceRendererAbort(event)));
+        options.setBeforeSend((event, hint) -> {
+            SentryEvent toSend = reporter.replaceRendererAbort(event);
+            return toSend == null ? null : CrashReportProjection.project(toSend);
+        });
     }
 
     /** See {@link WebContentProcessGone}; nothing while reporting is off. */
