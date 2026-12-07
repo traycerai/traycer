@@ -660,6 +660,7 @@ export function createNamedBodyObligations(options: Options) {
     room: Room,
     edit: OwedRendererEdit,
     basis: RendererBodyBasis | undefined,
+    sending: boolean,
   ): RendererBodyCutRef | undefined {
     let held = basis === undefined ? undefined : { basis, update: edit.update };
     const { docGuid } = edit.source;
@@ -723,7 +724,7 @@ export function createNamedBodyObligations(options: Options) {
           : () => {
               held = undefined;
             },
-      inFlight: workerAlive,
+      inFlight: workerAlive && sending,
       workerAttachment: null,
       dirtyRevision: null,
     });
@@ -1426,8 +1427,13 @@ export function createNamedBodyObligations(options: Options) {
       return false;
     const target = room.displayed;
     const expected = binding;
-    const cut = rememberEdit(room, edit, basis);
+    // A failed install leaves the display on a grant the worker superseded
+    // when it answered the materialize. The edit stays owed and the next
+    // install places it.
+    const sending = target.hold === room.hold;
+    const cut = rememberEdit(room, edit, basis, sending);
     workChanged();
+    if (!sending) return true;
     const send = (): void => {
       if (!workerAlive || !roomIsCurrent(room, expected)) return;
       void options
