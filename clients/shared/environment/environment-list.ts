@@ -20,16 +20,10 @@ import {
   SIGN_IN_AGAIN_MESSAGE,
   type EnvironmentCloud,
 } from "./environment-cloud";
-import { authnMemberRoleSchema } from "./authn-environment-schemas";
+import { authnOwnSeatSchema } from "./authn-environment-schemas";
 
 const hostReportsSchema = z.object({
   hosts: z.array(z.object({ purgePending: z.boolean() })),
-});
-
-const viewerRoleSchema = z.object({
-  viewer: z.object({
-    effectiveRole: authnMemberRoleSchema,
-  }),
 });
 
 export interface EnvironmentListTeam {
@@ -89,7 +83,7 @@ export function readEnvironmentList(
           `${environmentPath(environment.environmentId)}/members`,
           null,
         ),
-        viewerRoleSchema,
+        authnOwnSeatSchema,
       );
       return {
         providerHandle: team.slug,

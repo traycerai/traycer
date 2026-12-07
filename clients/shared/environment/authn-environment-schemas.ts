@@ -292,3 +292,12 @@ export const authnMemberRoleSchema = lazySchema(() =>
     .nullable()
     .transform((role) => role ?? "viewer"),
 );
+
+/** The reader's own seat, as a team's members read (`.../members`) states it. */
+export const authnOwnSeatSchema = lazySchema(() =>
+  z.object({
+    viewer: z.object({
+      effectiveRole: authnMemberRoleSchema,
+    }),
+  }),
+);
