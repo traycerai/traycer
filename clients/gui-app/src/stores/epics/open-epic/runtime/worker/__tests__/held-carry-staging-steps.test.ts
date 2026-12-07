@@ -41,9 +41,10 @@ function leaf(d: Y.Doc): Y.XmlText {
   return t;
 }
 
-/** `n` keys typed at the end of one paragraph, captured as a held display's
- * carries are: sequential cuts with their authored cut ref, one work. */
-function heldCarries(n: number) {
+/** `n` steps at the end of one paragraph, each a typed character or "<" for a
+ * backspace, captured as a held display's carries are: sequential cuts with
+ * their authored cut ref, one work. */
+function heldCarries(n: number, script: readonly string[] | null) {
   const source = withParagraph(doc(writerClient, null), "published words");
   const base = Y.encodeStateAsUpdate(source);
   let chain: RendererBodyBasis = { update: base, previous: null };
@@ -57,7 +58,9 @@ function heldCarries(n: number) {
     };
     source.on("update", record);
     const t = leaf(source);
-    t.insert(t.length, String.fromCharCode(97 + (index % 26)));
+    const step = script?.[index] ?? String.fromCharCode(97 + (index % 26));
+    if (step === "<") t.delete(t.length - 1, 1);
+    else t.insert(t.length, step);
     source.off("update", record);
     const update = raw;
     chain = { update, previous: basis };
@@ -92,17 +95,18 @@ interface Staged {
   readonly placed: number;
   readonly newClients: number;
   readonly clocks: readonly number[];
-  readonly structs: readonly string[];
-  readonly deletes: readonly string[];
+  /** One description per client, sorted: its structs and its deletes. */
+  readonly clients: readonly string[];
 }
 
 /** Stage the same `n` carries on a fresh copy of the seed, in `chunks`. */
 function stageInChunks(
   seedKind: Seed,
-  n: number,
   chunks: readonly number[],
+  script: readonly string[] | null,
 ): Staged & { typed: string } {
-  const { base, typed, carries } = heldCarries(n);
+  const n = chunks.reduce((sum, size) => sum + size, 0);
+  const { base, typed, carries } = heldCarries(n, script);
   const seed =
     seedKind === "rebuilt"
       ? withParagraph(doc(rebuiltSeedClient, null), "published words")
@@ -134,28 +138,37 @@ function stageInChunks(
   };
 }
 
-/** Client ids are random: name each client by the order it first appears. */
+/**
+ * Client ids are random and Yjs orders clients by id, so nothing here depends
+ * on the order clients appear in: each client is described by its own sorted
+ * structs and deletes, and the descriptions are sorted.
+ */
 function canonical(update: Uint8Array | null): Omit<Staged, "text" | "placed"> {
-  if (update === null)
-    return { newClients: 0, clocks: [], structs: [], deletes: [] };
+  if (update === null) return { newClients: 0, clocks: [], clients: [] };
   const decoded = Y.decodeUpdate(update);
-  const ordinals = new Map<number, number>();
-  const ordinal = (client: number) => {
-    const known = ordinals.get(client);
-    if (known !== undefined) return known;
-    ordinals.set(client, ordinals.size);
-    return ordinals.size - 1;
-  };
-  const structs = decoded.structs.map((struct) => {
+  const structs = new Map<number, string[]>();
+  for (const struct of decoded.structs) {
     const content =
       struct instanceof Y.Item
         ? JSON.stringify(struct.content.getContent())
         : "gc";
-    return `${ordinal(struct.id.client)}:${struct.id.clock}+${struct.length}=${content}`;
-  });
-  const deletes = [...decoded.ds.clients].flatMap(([client, items]) =>
-    items.map((item) => `${ordinal(client)}:${item.clock}+${item.len}`),
-  );
+    const list = structs.get(struct.id.client) ?? [];
+    list.push(`${struct.id.clock}+${struct.length}=${content}`);
+    structs.set(struct.id.client, list);
+  }
+  const deletes = new Map<number, string[]>();
+  for (const [client, items] of decoded.ds.clients)
+    deletes.set(
+      client,
+      items.map((item) => `${item.clock}+${item.len}`),
+    );
+  const clients = [...new Set([...structs.keys(), ...deletes.keys()])]
+    .map((client) => {
+      const own = [...(structs.get(client) ?? [])].sort().join(",");
+      const dropped = [...(deletes.get(client) ?? [])].sort().join(",");
+      return `structs[${own}] deletes[${dropped}]`;
+    })
+    .sort();
   const sv = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(update));
   const fresh = [...sv].filter(
     ([client]) =>
@@ -165,9 +178,8 @@ function canonical(update: Uint8Array | null): Omit<Staged, "text" | "placed"> {
   );
   return {
     newClients: fresh.length,
-    clocks: fresh.map(([, clock]) => clock).sort((a, b) => a - b),
-    structs,
-    deletes,
+    clocks: fresh.map(([, clock]) => clock).sort((x, y) => x - y),
+    clients,
   };
 }
 
@@ -186,18 +198,44 @@ const variants = (
   { label: "per key", chunks: Array.from({ length: n }, () => 1) },
 ];
 
+function expectSameAsOnce(
+  stepped: Staged,
+  once: Staged & { typed: string },
+  n: number,
+) {
+  expect(once.text).toBe(once.typed);
+  expect(once.placed).toBe(n);
+  expect(stepped.text).toBe(once.text);
+  expect(stepped.placed).toBe(n);
+  expect(stepped.newClients).toBe(once.newClients);
+  expect(stepped.clocks).toEqual(once.clocks);
+  expect(stepped.clients).toEqual(once.clients);
+}
+
 for (const seed of ["rebuilt", "native"] as const)
   for (const n of [10, 30])
     for (const { label, chunks } of variants(n))
       it(`${n} keys staged ${label} on a ${seed} seed place as one stage does`, () => {
-        const once = stageInChunks(seed, n, [n]);
-        const stepped = stageInChunks(seed, n, chunks);
-        expect(once.text).toBe(once.typed);
-        expect(once.placed).toBe(n);
-        expect(stepped.text).toBe(once.text);
-        expect(stepped.placed).toBe(n);
-        expect(stepped.newClients).toBe(once.newClients);
-        expect(stepped.clocks).toEqual(once.clocks);
-        expect(stepped.structs).toEqual(once.structs);
-        expect(stepped.deletes).toEqual(once.deletes);
+        const once = stageInChunks(seed, [n], null);
+        expectSameAsOnce(stageInChunks(seed, chunks, null), once, n);
+      });
+
+const scripts: Record<string, readonly string[]> = {
+  "a backspace at the start": ["<", "a", "b", "c", "d", "e", "f", "g"],
+  "a backspace in the middle": ["a", "b", "c", "<", "d", "e", "f", "g"],
+  "a backspace at the end": ["a", "b", "c", "d", "e", "f", "g", "<"],
+  "two backspaces in a row": ["a", "b", "c", "d", "e", "<", "<", "f"],
+  "a delete and a retype": ["a", "b", "<", "<", "x", "y", "<", "z"],
+};
+
+for (const seed of ["rebuilt", "native"] as const)
+  for (const [name, script] of Object.entries(scripts))
+    for (const { label, chunks } of [
+      { label: "3+5", chunks: [3, 5] },
+      { label: "per key", chunks: Array.from({ length: 8 }, () => 1) },
+    ])
+      it(`${name}, staged ${label} on a ${seed} seed, places as one stage does`, () => {
+        const once = stageInChunks(seed, [8], script);
+        const stepped = stageInChunks(seed, chunks, script);
+        expectSameAsOnce(stepped, once, 8);
       });

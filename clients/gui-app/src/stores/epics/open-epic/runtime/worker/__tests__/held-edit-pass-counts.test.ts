@@ -429,7 +429,8 @@ for (const kind of ["native", "rebuilt"] as const) {
       const run = install(heldTyping(n), kind, new OwedBodyWork());
       // Before this pass every key visited every earlier write: n(n-1)/2.
       expect(run.counts.visits, `visits at ${n}`).toBeLessThanOrEqual(2 * n);
-      // A rebuilt seed's translated writes are each visited twice.
+      // On a rebuilt seed each write is still one visit; `canReuse` makes two
+      // containment checks in it, so the count is 2(n-1) for n-1 visits.
       expect(run.counts.visits, `visits at ${n}`).toBe(
         kind === "native" ? n - 1 : 2 * (n - 1),
       );
