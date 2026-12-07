@@ -1,4 +1,5 @@
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
+import { isUntoldSaveFailure } from "@/lib/environment/settings-save-follow";
 import type { SyntheticEvent } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Mail, RefreshCcw, ShieldCheck } from "lucide-react";
@@ -189,7 +190,8 @@ function StepUpChallengeDialogActive(props: {
       (caught: unknown) => {
         if (!current()) return;
         setChallenge("unsent");
-        setError(messageFromError(caught));
+        // A press whose sign-in ended says so only to the account that made it.
+        if (!isUntoldSaveFailure(caught)) setError(messageFromError(caught));
       },
     );
   }, [requestChallengeMutateAsync]);
@@ -232,7 +234,7 @@ function StepUpChallengeDialogActive(props: {
         }
       })
       .catch((caught: unknown) => {
-        setError(messageFromError(caught));
+        if (!isUntoldSaveFailure(caught)) setError(messageFromError(caught));
       });
   };
 
