@@ -1489,6 +1489,11 @@ test.describe("a row that loads while the anchor lock waits", () => {
     await settle(page);
     await expectDeferredUnderLock(page, plan.lockId);
     expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
+    if (plan.release === "own-write-first") {
+      // The reader's report is the second: it too arrives under the live lock
+      // with the pass still deferred, so it is a release.
+      expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 1));
+    }
     await viewSettled(page);
   }
 
