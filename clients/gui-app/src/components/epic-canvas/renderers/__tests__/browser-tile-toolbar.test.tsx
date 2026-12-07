@@ -613,4 +613,23 @@ describe("BrowserTileComputerName", () => {
       "Studio Mac",
     );
   });
+
+  it("still renders the computer kind badge when every other toolbar capability is disabled", () => {
+    render(
+      <TooltipProvider>
+        <BrowserTileToolbar
+          controller={{
+            ...makeController(DISABLED_CAPABILITIES, null),
+            computerName: "Staging Box (Team sandbox · Platform)",
+          }}
+          pictureInPicture={null}
+          loading={false}
+        />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByTestId("browser-tile-computer-name").textContent).toBe(
+      "Staging Box (Team sandbox · Platform)",
+    );
+  });
 });

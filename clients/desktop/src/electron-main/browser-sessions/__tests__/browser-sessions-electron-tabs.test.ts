@@ -1,5 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { log } from "../../app/logger";
 import {
+  type BrowserCdpCommand,
   BROWSER_DIALOG_MESSAGE_MAX_CHARS,
   BROWSER_DIALOG_URL_MAX_CHARS,
   NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
@@ -2087,5 +2089,464 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
     });
     expect(recorder.cdp).toHaveLength(0);
     expect(applyViewportSpy).not.toHaveBeenCalled();
+  });
+});
+
+const CURATED_CDP_COMMANDS_BY_KIND: Record<
+  BrowserCdpCommand["kind"],
+  BrowserCdpCommand
+> = {
+  cdpNavigate: { kind: "cdpNavigate", url: "https://example.test/" },
+  cdpCaptureScreenshot: {
+    kind: "cdpCaptureScreenshot",
+    format: "png",
+    quality: null,
+  },
+  cdpGetFrameTree: { kind: "cdpGetFrameTree" },
+  cdpCreateIsolatedWorld: {
+    kind: "cdpCreateIsolatedWorld",
+    frameId: "frame-1",
+    worldName: "isolated",
+    grantUniversalAccess: false,
+  },
+  cdpEvaluate: {
+    kind: "cdpEvaluate",
+    expression: "1 + 1",
+    awaitPromise: false,
+    returnByValue: true,
+    contextId: null,
+  },
+  cdpCallFunctionOn: {
+    kind: "cdpCallFunctionOn",
+    target: { kind: "context", executionContextId: 1 },
+    functionDeclaration: "() => 1",
+    arguments: null,
+    returnByValue: true,
+  },
+  cdpReleaseObject: { kind: "cdpReleaseObject", objectId: "obj-1" },
+  cdpDispatchMouseEvent: {
+    kind: "cdpDispatchMouseEvent",
+    type: "mousePressed",
+    x: 10,
+    y: 20,
+    button: "left",
+    clickCount: 1,
+    deltaX: null,
+    deltaY: null,
+  },
+  cdpInsertText: { kind: "cdpInsertText", text: "hello" },
+  cdpDispatchKeyEvent: {
+    kind: "cdpDispatchKeyEvent",
+    type: "keyDown",
+    key: "a",
+    code: "KeyA",
+    text: "a",
+    modifiers: null,
+    unmodifiedText: null,
+    windowsVirtualKeyCode: null,
+    location: null,
+    isKeypad: null,
+    autoRepeat: null,
+    commands: null,
+  },
+  cdpSetDeviceMetricsOverride: {
+    kind: "cdpSetDeviceMetricsOverride",
+    width: 1280,
+    height: 720,
+    deviceScaleFactor: 1,
+    mobile: false,
+  },
+  cdpDescribeNode: {
+    kind: "cdpDescribeNode",
+    objectId: "obj-1",
+    depth: 1,
+    pierce: false,
+  },
+  cdpDispatchPointerEvent: {
+    kind: "cdpDispatchPointerEvent",
+    type: "mousePressed",
+    x: 10,
+    y: 20,
+    button: "left",
+    buttons: 1,
+    modifiers: 0,
+    clickCount: 1,
+    deltaX: null,
+    deltaY: null,
+    frameDocument: null,
+  },
+  cdpDispatchNativeKeyEvent: {
+    kind: "cdpDispatchNativeKeyEvent",
+    type: "keyDown",
+    key: "a",
+    code: "KeyA",
+    text: "a",
+    modifiers: null,
+    unmodifiedText: null,
+    windowsVirtualKeyCode: null,
+    location: null,
+    isKeypad: null,
+    autoRepeat: null,
+    commands: null,
+    frameDocument: null,
+  },
+  cdpInsertNativeText: {
+    kind: "cdpInsertNativeText",
+    text: "hello",
+    frameDocument: null,
+  },
+  cdpGetNavigationHistory: { kind: "cdpGetNavigationHistory" },
+  cdpNavigateToHistoryEntry: {
+    kind: "cdpNavigateToHistoryEntry",
+    entryId: 1,
+  },
+  cdpReload: { kind: "cdpReload", ignoreCache: false },
+};
+
+const ALL_CURATED_CDP_COMMANDS: readonly BrowserCdpCommand[] = Object.values(
+  CURATED_CDP_COMMANDS_BY_KIND,
+);
+
+describe("createElectronTabs jar-free demand, seed, lifecycle, and command gating", () => {
+  beforeEach(() => {
+    vi.mocked(log.warn).mockClear();
+  });
+
+  it("refuses unrequested createElectronTab, settled demands, and wrong (sessionId, tabId), logging once", async () => {
+    const recorder = createTabRecorder();
+    const sent: BrowserSessionsClientFrame[] = [];
+    const tabs = createElectronTabs({
+      hostId: "host-sandbox",
+      windowId: "window-1",
+      remoteRoute: true,
+      requireDemandForCreate: true,
+      allowCommands: false,
+      ignoreSeed: true,
+      canAcceptCreate: () => true,
+      tabs: recorder.port,
+      connectionId: () => "conn-1",
+      sendFrame: (frame) => sent.push(frame),
+      onTabBound: () => undefined,
+      onTabReleased: () => undefined,
+      onDemandChanged: () => undefined,
+      nativeCapture: null,
+    });
+    activeElectronTabs.add(tabs);
+
+    tabs.handleFrame(CREATE);
+    tabs.handleFrame({ ...CREATE, requestId: "request-2" });
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[0]).toMatchObject({
+      kind: "electronTabCreateFailed",
+      requestId: CREATE.requestId,
+      code: "native_unavailable",
+    });
+    expect(sent[1]).toMatchObject({
+      kind: "electronTabCreateFailed",
+      requestId: "request-2",
+      code: "native_unavailable",
+    });
+    expect(recorder.ensured).toHaveLength(0);
+    expect(log.warn).toHaveBeenCalledTimes(1);
+
+    tabs.noteWindowDemand({
+      requestId: "demand-settled",
+      sessionId: CREATE.sessionId,
+      tabId: CREATE.tabId,
+    });
+    tabs.settleWindowDemand("demand-settled");
+    tabs.handleFrame({ ...CREATE, requestId: "request-3" });
+    await vi.waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent[2]).toMatchObject({
+      kind: "electronTabCreateFailed",
+      requestId: "request-3",
+      code: "native_unavailable",
+    });
+
+    tabs.noteWindowDemand({
+      requestId: "demand-other",
+      sessionId: "other-session",
+      tabId: "other-tab",
+    });
+    tabs.handleFrame({ ...CREATE, requestId: "request-4" });
+    await vi.waitFor(() => expect(sent).toHaveLength(4));
+    expect(sent[3]).toMatchObject({
+      kind: "electronTabCreateFailed",
+      requestId: "request-4",
+      code: "native_unavailable",
+    });
+    expect(recorder.ensured).toHaveLength(0);
+
+    tabs.noteWindowDemand({
+      requestId: "demand-match",
+      sessionId: CREATE.sessionId,
+      tabId: CREATE.tabId,
+    });
+    const seed: BrowserStorageState = {
+      cookies: [
+        {
+          name: "sid",
+          value: "secret",
+          domain: ".example.com",
+          path: "/",
+          expires: 4102444800,
+          httpOnly: true,
+          secure: true,
+          sameSite: "Lax",
+          partitionKey: null,
+        },
+      ],
+      origins: [],
+    };
+    tabs.handleFrame({
+      ...CREATE,
+      requestId: "request-5",
+      seedStorageState: seed,
+    });
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    expect(recorder.ensured[0]?.input.seedStorageState).toBeNull();
+
+    tabs.handleFrame({
+      ...CREATE,
+      requestId: "request-6",
+      tabId: "tab-extra",
+    });
+    await vi.waitFor(() =>
+      expect(
+        sent.some(
+          (f) =>
+            f.kind === "electronTabCreateFailed" &&
+            f.requestId === "request-6",
+        ),
+      ).toBe(true),
+    );
+    expect(recorder.ensured).toHaveLength(1);
+  });
+
+  it("refuses lifecycle and viewport frames for un-demanded tabs when requireDemandForCreate is true", async () => {
+    const recorder = createTabRecorder();
+    const applyViewportSpy = vi.fn(recorder.port.applyElectronTabViewport);
+    const tabsPort: BrowserSessionsTabPort = {
+      ...recorder.port,
+      applyElectronTabViewport: applyViewportSpy,
+    };
+    const sent: BrowserSessionsClientFrame[] = [];
+    const tabs = createElectronTabs({
+      hostId: "host-team",
+      windowId: "window-1",
+      remoteRoute: true,
+      requireDemandForCreate: true,
+      allowCommands: false,
+      ignoreSeed: true,
+      canAcceptCreate: () => true,
+      tabs: tabsPort,
+      connectionId: () => "conn-1",
+      sendFrame: (frame) => sent.push(frame),
+      onTabBound: () => undefined,
+      onTabReleased: () => undefined,
+      onDemandChanged: () => undefined,
+      nativeCapture: null,
+    });
+    activeElectronTabs.add(tabs);
+
+    tabs.handleFrame(acceptedFrame("reg-unknown"));
+    tabs.handleFrame(acceptedFrame("reg-unknown"));
+    tabs.handleFrame({
+      kind: "releaseElectronTab",
+      hasBinaryPayload: false,
+      sessionId: CREATE.sessionId,
+      tabId: CREATE.tabId,
+      registrationId: "reg-unknown",
+    });
+    tabs.handleFrame({
+      kind: "releaseStaleElectronGuest",
+      hasBinaryPayload: false,
+      sessionId: CREATE.sessionId,
+      tabId: CREATE.tabId,
+    });
+    tabs.handleFrame({
+      kind: "electronViewportRequest",
+      hasBinaryPayload: false,
+      requestId: "vp-unknown",
+      sessionId: CREATE.sessionId,
+      tabId: CREATE.tabId,
+      registrationId: "reg-unknown",
+      revision: 1,
+      intent: { mode: "fit" },
+      geometry: { width: 800, height: 600, dpr: 1 },
+    });
+
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({
+      kind: "electronViewportResult",
+      requestId: "vp-unknown",
+      result: { ok: false },
+    });
+    expect(recorder.accepted).toHaveLength(0);
+    expect(recorder.orphanReleases).toHaveLength(0);
+    expect(applyViewportSpy).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(ALL_CURATED_CDP_COMMANDS)(
+    "refuses curated CDP command $kind on an otherwise valid demanded tab when allowCommands is false",
+    async (command) => {
+      const recorder = createTabRecorder();
+      const sent: BrowserSessionsClientFrame[] = [];
+      const tabs = createElectronTabs({
+        hostId: "host-team",
+        windowId: "window-1",
+        remoteRoute: true,
+        requireDemandForCreate: true,
+        allowCommands: false,
+        ignoreSeed: true,
+        canAcceptCreate: () => true,
+        tabs: recorder.port,
+        connectionId: () => "conn-1",
+        sendFrame: (frame) => sent.push(frame),
+        onTabBound: () => undefined,
+        onTabReleased: () => undefined,
+        onDemandChanged: () => undefined,
+        nativeCapture: null,
+      });
+      activeElectronTabs.add(tabs);
+
+      tabs.noteWindowDemand({
+        requestId: "demand-1",
+        sessionId: CREATE.sessionId,
+        tabId: CREATE.tabId,
+      });
+      tabs.handleFrame(CREATE);
+      await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+      tabs.handleFrame(acceptedFrame("registration-1"));
+      await vi.waitFor(() => expect(recorder.accepted).toHaveLength(1));
+      sent.length = 0;
+
+      const req: CdpRequestFrame = {
+        kind: "cdpRequest",
+        hasBinaryPayload: false,
+        requestId: `cdp-${command.kind}`,
+        tabId: CREATE.tabId,
+        registrationId: "registration-1",
+        target: { kind: "root" },
+        command,
+      };
+      tabs.handleFrame(req);
+      tabs.handleFrame({ ...req, requestId: `cdp-${command.kind}-2` });
+      await Promise.resolve();
+
+      expect(recorder.cdp).toHaveLength(0);
+      expect(sent.filter((f) => f.kind === "cdpResult")).toHaveLength(0);
+      expect(log.warn).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("refuses capture, input reset, and dialog command frames when allowCommands is false", async () => {
+    const recorder = createTabRecorder();
+    const sent: BrowserSessionsClientFrame[] = [];
+    const nativePort: BrowserSessionsNativeCapturePort = {
+      openNativeTabCaptureSource: vi.fn(),
+      setNativeTabDialogOwner: vi.fn(),
+      answerNativeTabDialog: vi.fn(),
+      resetNativeTabInput: vi.fn(),
+      onNativeTabTakeover: () => () => undefined,
+      onNativeTabDialogChange: () => () => undefined,
+    };
+    const openStream = vi.fn(() => null);
+    const tabs = createElectronTabs({
+      hostId: "host-sandbox",
+      windowId: "window-1",
+      remoteRoute: true,
+      requireDemandForCreate: true,
+      allowCommands: false,
+      ignoreSeed: true,
+      canAcceptCreate: () => true,
+      tabs: recorder.port,
+      connectionId: () => "conn-1",
+      sendFrame: (frame) => sent.push(frame),
+      onTabBound: () => undefined,
+      onTabReleased: () => undefined,
+      onDemandChanged: () => undefined,
+      nativeCapture: {
+        port: nativePort,
+        available: () => true,
+        openStream,
+      },
+    });
+    activeElectronTabs.add(tabs);
+
+    tabs.noteWindowDemand({
+      requestId: "demand-1",
+      sessionId: CREATE.sessionId,
+      tabId: CREATE.tabId,
+    });
+    tabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    tabs.handleFrame(acceptedFrame("registration-1"));
+    await vi.waitFor(() => expect(recorder.accepted).toHaveLength(1));
+
+    const commandFrames: ReadonlyArray<BrowserSessionsServerFrame> = [
+      {
+        kind: "startNativeCapture",
+        hasBinaryPayload: false,
+        sessionId: CREATE.sessionId,
+        tabId: CREATE.tabId,
+        registrationId: "registration-1",
+        captureGeneration: 1,
+        captureToken: "tok-0123456789abcdef",
+        format: "jpeg",
+        fps: 10,
+        maxWidth: 1280,
+        maxHeight: 720,
+        quality: 80,
+      },
+      {
+        kind: "stopNativeCapture",
+        hasBinaryPayload: false,
+        sessionId: CREATE.sessionId,
+        tabId: CREATE.tabId,
+        registrationId: "registration-1",
+        captureGeneration: 1,
+      },
+      {
+        kind: "resetNativeInput",
+        hasBinaryPayload: false,
+        sessionId: CREATE.sessionId,
+        tabId: CREATE.tabId,
+        registrationId: "registration-1",
+      },
+      {
+        kind: "electronDialogOwner",
+        hasBinaryPayload: false,
+        sessionId: CREATE.sessionId,
+        tabId: CREATE.tabId,
+        registrationId: "registration-1",
+        dialogId: "dlg-1",
+        owner: "remote",
+      },
+      {
+        kind: "answerElectronDialog",
+        hasBinaryPayload: false,
+        sessionId: CREATE.sessionId,
+        tabId: CREATE.tabId,
+        registrationId: "registration-1",
+        dialogId: "dlg-1",
+        accept: true,
+        promptText: null,
+      },
+    ];
+
+    for (const frame of commandFrames) {
+      tabs.handleFrame(frame);
+      tabs.handleFrame(frame);
+    }
+    await Promise.resolve();
+
+    expect(openStream).not.toHaveBeenCalled();
+    expect(nativePort.openNativeTabCaptureSource).not.toHaveBeenCalled();
+    expect(nativePort.setNativeTabDialogOwner).not.toHaveBeenCalled();
+    expect(nativePort.answerNativeTabDialog).not.toHaveBeenCalled();
+    expect(nativePort.resetNativeTabInput).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledTimes(commandFrames.length);
   });
 });

@@ -4,16 +4,16 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { LOCAL_OWNER_JAR_CASES } from "@traycer-clients/shared/test-fixtures/local-owner-jar-cases";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
-import { jarBridgeForHost } from "../use-browser-sessions";
+import { jarBridgeForHost, jarFreeBridgeForHost } from "../use-browser-sessions";
 
 function remoteEntry(
-  kind: "personal" | "sandbox" | "team",
+  kind: "personal" | "sandbox" | "team" | "team-sandbox",
 ): HostDirectoryEntry {
   const item: HostListItem = {
     hostId: "host-r",
     displayName: "Remote",
     platform: "linux",
-    kind: kind === "sandbox" ? "sandbox" : "personal",
+    kind: kind === "sandbox" || kind === "team-sandbox" ? "sandbox" : "personal",
     publicKey: "pk",
     createdAt: "2026-01-01T00:00:00.000Z",
     updatePolicy: "manual",
@@ -31,6 +31,16 @@ function remoteEntry(
     ...(kind === "team"
       ? { owner: { kind: "team", id: "team-a", name: "Alpha" } }
       : {}),
+    ...(kind === "team-sandbox"
+      ? {
+          sandboxState: "awake",
+          sandboxFrozen: false,
+          profile: "agent",
+          owner: { kind: "team", id: "team-a", name: "Alpha" },
+          ownerTeamId: "team-a",
+          ownerTeamName: "Alpha",
+        }
+      : {}),
   };
   return hostListItemToDirectoryEntry(item, "wss://relay.example.test");
 }
@@ -44,7 +54,7 @@ const LOCAL: HostDirectoryEntry = {
   transportDialability: "dialable",
 };
 
-describe("jarBridgeForHost", () => {
+describe("jarBridgeForHost and jarFreeBridgeForHost", () => {
   const bridge = new FakeBrowserViewBridge({});
 
   it.each(LOCAL_OWNER_JAR_CASES)(
@@ -62,28 +72,33 @@ describe("jarBridgeForHost", () => {
       expect(jarBridgeForHost(bridge, entryFor(owner))).toBe(
         admitted ? bridge : null,
       );
+      expect(jarFreeBridgeForHost(bridge, entryFor(owner))).toBeNull();
     },
   );
 
-  it("withholds the jar bridge from a sandbox host", () => {
-    expect(jarBridgeForHost(bridge, remoteEntry("sandbox"))).toBeNull();
+  it("routes personal sandbox, team computer, and team sandbox exclusively through jarFreeBridgeForHost", () => {
+    for (const kind of ["sandbox", "team", "team-sandbox"] as const) {
+      const entry = remoteEntry(kind);
+      expect(jarBridgeForHost(bridge, entry)).toBeNull();
+      expect(jarFreeBridgeForHost(bridge, entry)).toBe(bridge);
+    }
   });
 
-  it("hands the bridge on for a personal remote host", () => {
-    expect(jarBridgeForHost(bridge, remoteEntry("personal"))).toBe(bridge);
+  it("hands the jar bridge on for a personal remote host and keeps jarFreeBridgeForHost null", () => {
+    const personal = remoteEntry("personal");
+    expect(jarBridgeForHost(bridge, personal)).toBe(bridge);
+    expect(jarFreeBridgeForHost(bridge, personal)).toBeNull();
   });
 
-  it("withholds the jar bridge from a remote team host", () => {
-    expect(remoteEntry("team")).toMatchObject({ sandbox: null });
-    expect(jarBridgeForHost(bridge, remoteEntry("team"))).toBeNull();
-  });
-
-  it("keeps the bridge available when the directory has no entry", () => {
+  it("keeps the jar bridge available when the directory has no entry and returns null for jarFreeBridgeForHost", () => {
     expect(jarBridgeForHost(bridge, null)).toBe(bridge);
+    expect(jarFreeBridgeForHost(bridge, null)).toBeNull();
   });
 
   it("stays null when there is no bridge at all", () => {
     expect(jarBridgeForHost(null, remoteEntry("personal"))).toBeNull();
+    expect(jarFreeBridgeForHost(null, remoteEntry("sandbox"))).toBeNull();
     expect(jarBridgeForHost(null, null)).toBeNull();
+    expect(jarFreeBridgeForHost(null, null)).toBeNull();
   });
 });
