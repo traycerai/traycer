@@ -1,5 +1,6 @@
 package com.traycer.app;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -440,6 +441,49 @@ public class NativeCrashReportingTest {
     }
 
     @Test
+    public void reportWebContentProcessGone_keepsEveryReportWhenTheRenameFails() throws Exception {
+        Started started = start(true, "abc123", null);
+        started.options.setMaxCacheItems(3);
+        File dir = new File(started.options.getCacheDirPath());
+        long now = System.currentTimeMillis();
+        File[] cached = {
+            writeCachedReport(started.options, dir, now - 30_000),
+            writeCachedReport(started.options, dir, now - 20_000),
+            writeCachedReport(started.options, dir, now - 10_000)
+        };
+        byte[][] before = new byte[cached.length][];
+        for (int i = 0; i < cached.length; i++) before[i] = Files.readAllBytes(cached[i].toPath());
+
+        ISerializer real = started.options.getSerializer();
+        AtomicReference<File> parked = new AtomicReference<>();
+        started.options.setSerializer(new DelegatingSerializer(real) {
+            @Override
+            public void serialize(SentryEnvelope envelope, OutputStream outputStream) throws Exception {
+                // renameTo onto a non-empty directory fails, so the publish does not land.
+                File taken = new File(dir, envelope.getHeader().getEventId() + EnvelopeCache.SUFFIX_ENVELOPE_FILE);
+                assertTrue(taken.mkdir());
+                assertTrue(new File(taken, "occupied").createNewFile());
+                real.serialize(envelope, outputStream);
+                parked.set(taken);
+            }
+        });
+        try {
+            NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        } finally {
+            started.options.setSerializer(real);
+        }
+
+        assertNotNull(parked.get());
+        assertTrue(parked.get().isDirectory());
+        assertEquals(0, envelopes.size());
+        assertEquals(0, countSuffix(dir, ".tmp"));
+        for (int i = 0; i < cached.length; i++) {
+            assertTrue(cached[i].isFile());
+            assertArrayEquals(cached[i].getName(), before[i], Files.readAllBytes(cached[i].toPath()));
+        }
+    }
+
+    @Test
     public void reportWebContentProcessGone_dropsTheOldestReportAtTheCap() throws Exception {
         Started started = start(true, "abc123", null);
         started.options.setMaxCacheItems(3);
@@ -819,8 +863,15 @@ public class NativeCrashReportingTest {
         File[] children = dir.listFiles();
         if (children == null) return;
         for (File child : children) {
-            if (child.isDirectory()) deleteEnvelopes(child);
-            else if (child.getName().endsWith(EnvelopeCache.SUFFIX_ENVELOPE_FILE)
+            if (child.isDirectory()) {
+                deleteEnvelopes(child);
+                // A failed rename is forced by a directory parked on the envelope's name.
+                if (child.getName().endsWith(EnvelopeCache.SUFFIX_ENVELOPE_FILE)) {
+                    File[] nested = child.listFiles();
+                    if (nested != null) for (File file : nested) file.delete();
+                    child.delete();
+                }
+            } else if (child.getName().endsWith(EnvelopeCache.SUFFIX_ENVELOPE_FILE)
                     || child.getName().endsWith(".envelope.tmp")) child.delete();
         }
     }
