@@ -1309,7 +1309,6 @@ describe("<ProviderMcpTab />", () => {
       "codex",
     );
 
-    expect(screen.queryByTestId("credential-refusal")).toBeNull();
     expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
     expect(
       screen.getByRole("button", { name: "Re-authenticate" }),

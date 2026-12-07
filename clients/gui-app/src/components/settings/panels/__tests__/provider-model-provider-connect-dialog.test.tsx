@@ -446,7 +446,6 @@ describe("connect with an API key", () => {
       capabilities: FULL_CAPS,
       onDone: vi.fn(),
     });
-    expect(screen.queryByTestId("credential-refusal")).toBeNull();
     fireEvent.change(screen.getByLabelText("API key"), {
       target: { value: "sk-secret" },
     });

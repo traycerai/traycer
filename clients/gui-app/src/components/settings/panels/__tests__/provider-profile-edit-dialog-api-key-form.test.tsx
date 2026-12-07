@@ -135,10 +135,6 @@ vi.mock(
   }),
 );
 
-const credentialHost = vi.hoisted(() => ({
-  refusal: null as string | null,
-}));
-
 import { ProfileEditDialog } from "@/components/settings/panels/provider-profile-edit-dialog";
 import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/provider-native-schemas";
 
@@ -286,7 +282,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
-  credentialHost.refusal = null;
 });
 
 /**

@@ -6593,7 +6593,7 @@ describe("<ProvidersSettingsPanel />", () => {
       );
     }
 
-    it("renders the API key controls from the scoped host", () => {
+    it("shows the API key field in Account", () => {
       providerMocks.listResult.data = { providers: [apiKeyProvider()] };
       renderPanel();
 
@@ -6601,7 +6601,6 @@ describe("<ProvidersSettingsPanel />", () => {
 
       const panel = within(screen.getByRole("tabpanel"));
       expect(panel.getByLabelText("API key")).toBeDefined();
-      expect(panel.queryByTestId("credentials-managed-in-account")).toBeNull();
     });
   });
 
@@ -8016,7 +8015,6 @@ describe("<ProvidersSettingsPanel />", () => {
     openProfilesTab();
 
     fireEvent.click(screen.getByRole("button", { name: "Add a profile" }));
-    expect(screen.queryByTestId("credential-refusal")).toBeNull();
     expect(
       screen.getByRole("button", { name: "Sign in" }).hasAttribute("disabled"),
     ).toBe(false);

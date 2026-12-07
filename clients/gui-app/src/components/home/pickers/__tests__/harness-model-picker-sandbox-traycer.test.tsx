@@ -60,7 +60,6 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
-  useOnTeamSandbox: (): boolean => false,
   useHostOwnerTeamId: (): string | null => null,
   useSandboxHostConfiguration: (): null => null,
 }));
