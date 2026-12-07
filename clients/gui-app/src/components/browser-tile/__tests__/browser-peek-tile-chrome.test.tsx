@@ -5,6 +5,7 @@ import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   FakeStreamClient,
+  ScreencastLineStreamClient,
   PEEK_NODE,
   clearScreencastOwner,
   hostDirectoryEntryModule,
@@ -729,6 +730,36 @@ describe("BrowserPeekTile toolbar chrome", () => {
 
     emitNavLoading(stream, URL_A, false);
     expect(imeInput().disabled).toBe(false);
+    expect(document.activeElement).toBe(imeInput());
+  });
+
+  it("keeps the fine-pointer address Enter handoff with text-focus support", () => {
+    hookState.streamClient = new ScreencastLineStreamClient(true, {
+      major: 2,
+      minor: 4,
+    });
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    act(() => {
+      stream.emit(
+        { kind: "textFocusReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+    });
+    submitAddress(URL_A);
+    emitNavLoading(stream, URL_A, true);
+    emitNavLoading(stream, URL_A, false);
+
     expect(document.activeElement).toBe(imeInput());
   });
 

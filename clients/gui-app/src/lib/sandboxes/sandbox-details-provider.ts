@@ -304,7 +304,7 @@ function operationVerb(entry: SandboxHistoryEntry): string {
 }
 
 /**
- * Who or what started it: `by you (Open terminal)`, `after 30 idle minutes`,
+ * Who or what started it: `by you (Open terminal)`, `after 10 idle minutes`,
  * or nothing for the control plane's own moves.
  */
 function operationCause(

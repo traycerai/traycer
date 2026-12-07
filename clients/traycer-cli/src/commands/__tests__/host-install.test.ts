@@ -323,6 +323,8 @@ vi.mock("../../host/host-start-adoption", () => ({
   },
 }));
 
+const noBeginCommit = (): void => undefined;
+
 // Keep command activation real while the token file and receipt I/O have
 // their own helper suite.
 vi.mock("../../host/team-install-token", async (importOriginal) => {
@@ -335,7 +337,7 @@ vi.mock("../../host/team-install-token", async (importOriginal) => {
         typeof actual.withTeamTokenInstall
       >
     ) => {
-      if (environmentId === null) return run(null);
+      if (environmentId === null) return run(null, noBeginCommit);
       mocks.callOrder.push("team-token-prepare");
       const prepared: PreparedTeamTokenInstall | null =
         await mocks.teamTokenPreparationMock(
@@ -344,9 +346,9 @@ vi.mock("../../host/team-install-token", async (importOriginal) => {
           piped,
           readToken,
         );
-      if (prepared === null) return run(null);
+      if (prepared === null) return run(null, noBeginCommit);
       try {
-        return await run(prepared);
+        return await run(prepared, noBeginCommit);
       } finally {
         mocks.callOrder.push("team-token-finished");
       }
@@ -399,7 +401,11 @@ import {
   TEAM_INSTALL_RECEIPT_WAIT_MS,
   type PreparedTeamTokenInstall,
 } from "../../host/team-install-token";
-import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
+import {
+  CLI_ERROR_CODES,
+  CommandCancelled,
+  cliError,
+} from "../../runner/errors";
 import { config } from "../../config";
 import type { CommandContext } from "../../runner/runner";
 import type { HostInstallRecord } from "../../manifest/host-install";
@@ -1318,6 +1324,64 @@ describe("buildHostInstallCommand", () => {
         RETAINED_SIGN_IN_WARNING,
       );
     });
+
+    it("a cancel signal during the download clears the stage and the abandoned install never commits", async () => {
+      stubMintAnswer(mintedAnswer);
+      setStdoutIsTTY(true);
+      mocks.resolveHostAuthMock.mockResolvedValue(null);
+      mocks.runDeviceAuthFlowMock.mockImplementation(
+        inlineSignInDeviceFlow("inline-enrol-cancelled"),
+      );
+      mocks.validateIdentityMock.mockResolvedValue({
+        kind: "valid",
+        user: signedInAcmeUser(),
+      });
+      mocks.createServiceInstallLifecycleMock.mockReturnValue(
+        sampleLifecycleHandle(),
+      );
+      const downloadBegan = Promise.withResolvers<void>();
+      const download = Promise.withResolvers<StagedHostInstallSource>();
+      const discarded = Promise.withResolvers<void>();
+      let stagedWhenDownloadBegan: string | null = null;
+      mocks.stageHostInstallSourceMock.mockImplementation(() => {
+        stagedWhenDownloadBegan = stagedTeamTokenFile();
+        downloadBegan.resolve();
+        return download.promise;
+      });
+      mocks.discardStagedHostInstallSourceMock.mockImplementation(async () => {
+        discarded.resolve();
+      });
+      const listenersBefore = process.listenerCount("SIGINT");
+
+      const ctx = fakeCtx();
+      const running = buildHostInstallCommand(baseArgs({ team: "team/acme" }))(
+        ctx,
+      );
+      const settled = running.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await downloadBegan.promise;
+      process.emit("SIGINT");
+      const rejection = await settled;
+
+      expect(stagedWhenDownloadBegan).toBe(MINTED_TOKEN_FILE);
+      expect(rejection).toBeInstanceOf(CommandCancelled);
+      expect(rejection).toMatchObject({ signal: "SIGINT" });
+      expect(stagedTeamTokenFile()).toBeNull();
+      expect(process.listenerCount("SIGINT")).toBe(listenersBefore);
+      expect(ctx.output.humanRequired).toHaveBeenCalledWith(
+        RETAINED_SIGN_IN_WARNING,
+      );
+
+      download.resolve(sampleStaged());
+      await discarded.promise;
+
+      expect(mocks.commitHostInstallSourceMock).not.toHaveBeenCalled();
+      expect(mocks.callOrder).not.toContain("commit");
+      expect(mocks.discardStagedHostInstallSourceMock).toHaveBeenCalledTimes(1);
+      expect(stagedTeamTokenFile()).toBeNull();
+    }, 5_000);
 
     it.each(MINT_FAILURES)(
       "stops before anything is installed when $label at the token's mint",

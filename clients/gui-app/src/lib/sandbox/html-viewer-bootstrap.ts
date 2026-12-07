@@ -220,12 +220,35 @@ function htmlViewerBootstrap(): void {
           offset: spanning.getBoundingClientRect().top,
         };
   };
+  // An iframe under a `display:none` ancestor loses its layout box (even when
+  // Chromium keeps `innerWidth`/`innerHeight` at their last non-zero size) and
+  // resets its scroll to 0. Skip reporting while collapsed so a hide-time
+  // scroll event or pending debounce timer never overwrites the reader's saved
+  // place with 0.
+  const viewportCollapsed = (): boolean =>
+    window.innerWidth === 0 ||
+    window.innerHeight === 0 ||
+    document.documentElement.getClientRects().length === 0;
+  let pendingRestore: Record<string, unknown> | null = null;
+  let pendingRestoreFrame = 0;
+  let pendingRestoreFramesLeft = 0;
   let scrollReport = 0;
+  const cancelPendingRestore = (): void => {
+    pendingRestore = null;
+    pendingRestoreFramesLeft = 0;
+    if (pendingRestoreFrame !== 0) {
+      window.cancelAnimationFrame(pendingRestoreFrame);
+      pendingRestoreFrame = 0;
+    }
+  };
   window.addEventListener(
     "scroll",
     () => {
       window.clearTimeout(scrollReport);
+      if (viewportCollapsed()) return;
+      if (window.scrollX !== 0 || window.scrollY !== 0) cancelPendingRestore();
       scrollReport = window.setTimeout(() => {
+        if (viewportCollapsed()) return;
         host.postMessage(
           {
             jsonrpc: "2.0",
@@ -269,7 +292,13 @@ function htmlViewerBootstrap(): void {
     if (nearest !== null)
       window.scrollBy({ top: nearest, behavior: "instant" });
   };
-  const restoreScroll = (params: Record<string, unknown>): void => {
+  const runRestore = (params: Record<string, unknown>): void => {
+    if (
+      params.onlyIfAtTop === true &&
+      (window.scrollX !== 0 || window.scrollY !== 0)
+    )
+      return;
+    window.clearTimeout(scrollReport);
     applyScroll(params);
     if (document.readyState === "complete") return;
     // Images and fonts still loading move the page under the reader, so the
@@ -279,10 +308,51 @@ function htmlViewerBootstrap(): void {
     window.addEventListener(
       "load",
       () => {
-        if (window.scrollY === restored) applyScroll(params);
+        if (!viewportCollapsed() && window.scrollY === restored)
+          applyScroll(params);
       },
       { once: true },
     );
+  };
+  const flushPendingRestore = (): void => {
+    if (pendingRestore === null || viewportCollapsed()) return;
+    const params = pendingRestore;
+    cancelPendingRestore();
+    runRestore(params);
+  };
+  // Returning an already-laid-out OOPIF from `display:none` to its same size
+  // triggers neither `resize` nor `ResizeObserver`, while `requestAnimationFrame`
+  // pauses under `display:none` and runs on the first rendered frame. Cap ticks
+  // so environments that run rAF while collapsed never spin; `resize` and
+  // `ResizeObserver` remain armed for later layout changes.
+  const schedulePendingRestore = (): void => {
+    if (pendingRestoreFrame !== 0 || pendingRestore === null) return;
+    pendingRestoreFrame = window.requestAnimationFrame(() => {
+      pendingRestoreFrame = 0;
+      if (pendingRestore === null) return;
+      if (!viewportCollapsed()) {
+        flushPendingRestore();
+        return;
+      }
+      if (pendingRestoreFramesLeft > 0) {
+        pendingRestoreFramesLeft -= 1;
+        schedulePendingRestore();
+      }
+    });
+  };
+  const restoreScroll = (params: Record<string, unknown>): void => {
+    // In an out-of-process iframe, `traycer/html/scroll` sent right as the
+    // parent removes `display:none` can arrive ahead of the new layout box.
+    // Hold it and apply on the first non-collapsed animation frame or layout
+    // observation.
+    if (viewportCollapsed()) {
+      pendingRestore = params;
+      pendingRestoreFramesLeft = 10;
+      schedulePendingRestore();
+      return;
+    }
+    cancelPendingRestore();
+    runRestore(params);
   };
   window.addEventListener("message", (event: MessageEvent<unknown>) => {
     if (event.source !== host || !isRecord(event.data)) return;
@@ -476,11 +546,15 @@ function htmlViewerBootstrap(): void {
         },
         { passive: true },
       );
-      window.addEventListener("resize", scheduleScrollbars, { passive: true });
-      const observer = new ResizeObserver(scheduleScrollbars);
+      const onLayout = (): void => {
+        flushPendingRestore();
+        scheduleScrollbars();
+      };
+      window.addEventListener("resize", onLayout, { passive: true });
+      const observer = new ResizeObserver(onLayout);
       observer.observe(document.documentElement);
       if (body !== null) observer.observe(body);
-      scheduleScrollbars();
+      onLayout();
     },
     { once: true },
   );

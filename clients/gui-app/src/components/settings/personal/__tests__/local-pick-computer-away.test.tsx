@@ -93,7 +93,7 @@ import {
 } from "@/components/settings/host-scope/use-host-scope";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
 import { AGENT_MEMORIES } from "@/components/settings/panels/agent-memories.definitions";
 import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-settings-panel";
@@ -900,8 +900,28 @@ function setActiveAwayHostLists(input: {
   world.localHostId = WINDOW_HOST_ID;
   world.activeHostId = AWAY_HOST_ID;
   world.options = null;
-  // The ambient requester follows the effective host, which is G itself.
-  useSelectionAuthorityStore.setState({ effectiveHostId: AWAY_HOST_ID });
+  // The ambient requester follows the effective host, which is G itself: the
+  // authority's own pick, the computer a person saved, with a live session.
+  mountTestSelectionAuthority({
+    hosts: [
+      {
+        hostId: WINDOW_HOST_ID,
+        kind: "local",
+        teamOwned: false,
+        route: "relay",
+      },
+      {
+        hostId: AWAY_HOST_ID,
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
+    ],
+    localHostId: WINDOW_HOST_ID,
+    savedPick: AWAY_HOST_ID,
+    readyComputers: [AWAY_HOST_ID],
+    pool: "disabled",
+  });
 }
 
 const DEFINITION = { name: "reviewer", text: "Review the diff.", revision: 3 };

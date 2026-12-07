@@ -7,6 +7,7 @@ import {
   nativeCaptureClientFrameSchema,
   nativeCaptureOpenRequestSchema,
   nativeCaptureOpenV10,
+  nativeCaptureOpenV11,
   nativeCaptureServerFrameSchema,
 } from "@traycer/protocol/host/browser/native-capture";
 import {
@@ -76,6 +77,26 @@ const nativeServer = [
     maxHeight: 1080,
   },
 ] as const;
+const nativeTextFocusFrames = [
+  {
+    kind: "textFocusReady",
+    hasBinaryPayload: false,
+    captureGeneration: 0,
+    supported: true,
+  },
+  {
+    kind: "textFocus",
+    hasBinaryPayload: false,
+    captureGeneration: 0,
+    observation: {
+      documentToken: "document-token-fixture",
+      editable: true,
+      revision: 4,
+      lastNonEditableRevision: null,
+      executionContextId: 7,
+    },
+  },
+] as const;
 const tunnelServer = [
   { kind: "accept", hasBinaryPayload: false },
   { kind: "finished", hasBinaryPayload: false },
@@ -105,6 +126,22 @@ describe("native capture and loopback contracts", () => {
       expect(nativeCaptureOpenV10.serverFrameSchema.parse(frame)).toEqual(
         frame,
       );
+  });
+
+  it("negotiates native 1.1 and keeps text-focus frames out of 1.0", () => {
+    expect(
+      hostStreamRpcRegistry["nativeCapture.open"][1].versions[1]?.contract,
+    ).toBe(nativeCaptureOpenV11);
+    expect(nativeCaptureOpenV10.schemaVersion.minor).toBe(0);
+    expect(nativeCaptureOpenV11.schemaVersion.minor).toBe(1);
+    for (const frame of nativeTextFocusFrames) {
+      expect(nativeCaptureOpenV11.clientFrameSchema.parse(frame)).toEqual(
+        frame,
+      );
+      expect(
+        nativeCaptureOpenV10.clientFrameSchema.safeParse(frame).success,
+      ).toBe(false);
+    }
   });
 
   it("rejects extra fields and invalid native capture bounds", () => {

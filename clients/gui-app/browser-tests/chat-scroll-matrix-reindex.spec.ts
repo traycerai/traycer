@@ -79,13 +79,23 @@ async function parkNearTail(page: Page): Promise<ChatScrollView> {
   );
   if (rowCount === null) throw new Error("no window state");
   await pointAtTranscript(page);
-  for (let step = 0; step < MAX_WHEEL_STEPS; step += 1) {
+  let step = 0;
+  for (; step < MAX_WHEEL_STEPS; step += 1) {
     const ordinal = await readingOrdinal(page);
     if (ordinal !== null && ordinal <= rowCount - TAIL_MARGIN_ROWS) break;
     await wheel(page, [-300], 0);
     await nextFrames(page, 2);
   }
-  const view = await restHydrated(page);
+  let view = await restHydrated(page);
+  // The park is judged at rest: a read taken between a list task and its
+  // deferred frame can show a row the view will not rest on.
+  for (; step < MAX_WHEEL_STEPS; step += 1) {
+    const ordinal = await readingOrdinal(page);
+    if (ordinal !== null && ordinal <= rowCount - TAIL_MARGIN_ROWS) break;
+    await wheel(page, [-300], 0);
+    await nextFrames(page, 2);
+    view = await restHydrated(page);
+  }
   expect(view.mode).toBe("free-scrolling");
   expect(
     await readingOrdinal(page),
