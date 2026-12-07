@@ -66,6 +66,10 @@ import {
   type ProbeProxy,
 } from "@traycer-clients/shared/probe/rt-proxy-core";
 import { TunnelUpstream } from "@traycer-clients/shared/probe/rt-tunnel-upstream";
+import { withDataRootPaths } from "@traycer/protocol/config/data-root";
+// probe only: the staging CLI's relay opener, reused so main can open the VM
+// session with the owner's stored CLI sign-in (lead's option, see setup).
+import { openProbeRelay } from "../../../../traycer-cli/src/probe/rt-relay";
 import { ensureBrowserViewSessionForPartition } from "../browser-view/browser-session";
 import {
   installWebviewAttachGuards,
@@ -74,6 +78,8 @@ import {
 
 export const RT_PROBE_DIR_ENV = "TRAYCER_RT_PROBE_DIR";
 const RT_PROBE_NETLOG_FILE_ENV = "TRAYCER_RT_PROBE_NETLOG_FILE";
+/** The real data root whose `cli/staging` store holds the owner's CLI sign-in. */
+const RT_PROBE_CLI_DATA_ROOT_ENV = "TRAYCER_RT_PROBE_CLI_DATA_ROOT";
 const PROBE_WINDOW_ID = "rt-probe-window";
 
 function probeDir(): string | null {
@@ -317,6 +323,32 @@ class Harness {
     };
   }
 
+  /**
+   * The relay session opened in this process with the staging CLI's stored
+   * sign-in (the sandbox owner's), every CLI path read under the real data
+   * root while this desktop's own data root stays the probe home.
+   */
+  private async openCliRelay(hostId: string): Promise<void> {
+    const realRoot = process.env[RT_PROBE_CLI_DATA_ROOT_ENV];
+    if (realRoot === undefined || realRoot.length === 0) {
+      throw new Error("no CLI data root for the probe sign-in");
+    }
+    const inRoot = <T>(run: () => T): T => withDataRootPaths(realRoot, run);
+    const relay = await inRoot(() => openProbeRelay(hostId));
+    this.upstream = new TunnelUpstream({
+      createGrant: (epicId) => inRoot(() => relay.createGrant(epicId)),
+      releaseGrant: (grantId) => inRoot(() => relay.releaseGrant(grantId)),
+      openStream: (request) => inRoot(() => relay.openStream(request)),
+      log: this.log,
+    });
+    this.relay = {
+      createGrant: (epicId) => inRoot(() => relay.createGrant(epicId)),
+      cut: (reason) => relay.cutLink(reason),
+      close: () => relay.close(),
+    };
+    this.note({ ev: "relay-open", signIn: "staging-cli", hostKind: relay.hostRow.kind });
+  }
+
   private async ensureProxy(): Promise<ProbeProxy> {
     if (this.proxy !== null) return this.proxy;
     this.proxy = await startProbeProxy({
@@ -536,7 +568,10 @@ class Harness {
       case "setup": {
         const tasks = args.tasks as Record<string, string>;
         for (const [label, epicId] of Object.entries(tasks)) this.tasks.set(label, epicId);
-        if (this.relay === null) await this.openRelay(String(args.hostId));
+        if (this.relay === null) {
+          if (args.signIn === "cli") await this.openCliRelay(String(args.hostId));
+          else await this.openRelay(String(args.hostId));
+        }
         const proxy = await this.ensureProxy();
         return { proxyPort: proxy.port, tasks: [...this.tasks.keys()] };
       }

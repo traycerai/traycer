@@ -46,26 +46,26 @@ import {
 export type Environment = string;
 
 const bakedConfig = {
-  environment: "dev" as Environment,
+  environment: "staging" as Environment,
   // Concrete per-build identity, stamped at install time by the deploy
   // script (alongside `environment`). `0.0.0-dev` in source / after
   // `--restore`; a real install bakes `<target>.<epochMs>.<gitSha>` into the
   // Desktop and bundled CLI from the same release. Desktop bundles only the
   // CLI; the CLI subprocess owns host install/update/restart decisions.
-  version: "0.0.0-dev",
-  authnBaseUrl: "https://authn.traycer.ai",
+  version: "staging.rtprobe.5ae1815a",
+  authnBaseUrl: "https://authn.dev.traycer.ai",
   // traycer-server, which serves the sandbox control plane (`/api/sandboxes`).
   // Mirrors the host build's own `traycerServerBaseUrl`; the deploy script
   // stamps the target's value from the client target stamp's
   // `cloud.traycerServerBaseUrl`.
-  serverBaseUrl: "https://server.traycer.ai",
+  serverBaseUrl: "https://server.dev.traycer.ai",
   // The Google IAP audience in front of a staging traycer-server, which the
   // main process mints its `Proxy-Authorization` token for
   // (`electron-main/auth/iap-proxy-token.ts`). Empty means not behind IAP:
   // source, dev and production. The deploy script stamps a staging target's
   // value from the client target stamp's `cloud.iapAudience`.
-  iapAudience: "",
-  cloudUiBaseUrl: "https://traycer.ai",
+  iapAudience: "985975675177-9vq36tj5j8ojfki30c77rdq5gmdh25p9.apps.googleusercontent.com",
+  cloudUiBaseUrl: "https://dev.traycer.ai",
   // Remote Host Support (ticket T14): the relay worker's WebSocket attach
   // endpoint (`workers/relay-do`, ticket T10) — mirrors the host build's own
   // `relayAttachUrl` (`traycer-host/src/config.ts`). The OSS source holds the
@@ -75,13 +75,13 @@ const bakedConfig = {
   // Served via Cloudflare for SaaS custom hostnames: traycer.ai DNS stays on
   // GCP Cloud DNS (CNAME into the helper zone) and a per-hostname Worker
   // route delivers the traffic to the relay worker.
-  relayBaseUrl: "wss://relay.traycer.ai/attach",
+  relayBaseUrl: "wss://relay.dev.traycer.ai/attach",
   // The server pool's session socket, dialed directly. Empty means this build
   // has no pool, and no pool entry is ever synthesized (production, until the
   // pool's production address is published). Release builds stamp the
   // target's `cloud.poolUrl`; overridable in dev via
   // `TRAYCER_DEV_POOL_BASE_URL`.
-  poolBaseUrl: "",
+  poolBaseUrl: "wss://pool.sandbox.dev.traycer.ai/v1/session",
   // Sentry crash-reporting DSN for the main process. Empty for local
   // (reporting disabled); the deploy script bakes the staging/production DSN.
   sentryDsn: "",
@@ -95,14 +95,14 @@ const bakedConfig = {
   // script stamps the shipped values for a packaged build. Keeping each slot's
   // identity distinct is what lets separate builds coexist without stealing one
   // another's lock/state.
-  appName: "Traycer Dev",
-  protocolScheme: "traycer-dev",
-  appId: "ai.traycer.desktop",
+  appName: "Traycer RT Probe",
+  protocolScheme: "traycer-staging.rtprobe",
+  appId: "ai.traycer.desktop.staging.rtprobe",
   // Release routing is baked alongside the native identity. Production keeps
   // its historical repository and channel; staging points at the internal
   // train's repository and discovers only its `-staging.*` releases.
-  releaseRepo: "traycerai/traycer",
-  releaseChannel: "dev",
+  releaseRepo: "traycerai/traycer-internal",
+  releaseChannel: "staging",
 };
 
 // The dev-gated backend URL overrides resolve once, at module init, so every
