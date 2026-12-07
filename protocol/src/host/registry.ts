@@ -38,6 +38,7 @@ import {
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
+import { chatDraftPrestartSubscribeV10 } from "./agent/gui/draft-prestart";
 import { PROFILE_SYNC_LINK_RPC_METHODS } from "./profile-sync-link-contracts";
 import { ENVIRONMENT_RPC_METHODS } from "./environment-contracts";
 import type { NativeListResult } from "./provider-native-schemas";
@@ -16052,6 +16053,14 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       latestMinor: 0,
       versions: {
         0: { contract: chatServingSubscribeV10 },
+      },
+    },
+  },
+  "chat.draftPrestart.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: chatDraftPrestartSubscribeV10 },
       },
     },
   },
