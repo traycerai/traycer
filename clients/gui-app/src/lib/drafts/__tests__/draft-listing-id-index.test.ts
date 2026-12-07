@@ -4,6 +4,7 @@ import {
   documentFields,
   interviewDocument,
   listDrafts,
+  newChatDocument,
   OWNER_HOST_ID,
   seedComposerRow,
   storedInterview,
@@ -38,29 +39,6 @@ const PRIMER_ID = "unrelated-draft";
 /** A listing for an id no store holds: it looks the id up in every store. */
 function primeIndexes(): Promise<void> {
   return listDrafts([], [PRIMER_ID]);
-}
-
-function newChatDocument(
-  draftId: string,
-  revision: number,
-  epicId: string,
-): DraftDocument {
-  return {
-    ...documentFields(draftId, revision, {
-      epicId,
-      chatId: null,
-      blockId: null,
-    }),
-    kind: "new-chat",
-    portable: {
-      content: typed("listed"),
-      selection: null,
-      runSettings: null,
-      composerMode: "chat",
-      blobHashes: [],
-      closed: false,
-    },
-  };
 }
 
 function landingDocument(draftId: string, revision: number): DraftDocument {

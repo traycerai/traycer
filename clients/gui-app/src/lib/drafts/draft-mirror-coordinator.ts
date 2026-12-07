@@ -202,23 +202,18 @@ const sessionClients = new Map<
   VersionedHostRequester<HostRpcRegistry>
 >();
 const knownLandingDraftIds = new Set<string>();
-interface DeletedComposerLine {
-  readonly ownerHostId: string | null;
-  readonly revision: number;
-}
-
 /**
- * The draft line a host delete took off a chat-composer row, by the id it
- * deleted: the row's owner and the delete's revision. The row no longer holds
- * the id, so this is the fence its `hostRevision` used to be: a document from
- * before the delete (still reading its images when the delete landed), an
- * acknowledgement from no later than it (the tombstone's own included), or the
- * same tombstone listed again reaches no chat-composer row, where it would
- * land on the cleared row or on another row holding the same id. The host's
- * later revisions of the id, a revival among them, land as on any row. One
- * entry per id whose row a host delete cleared in this window.
+ * The draft lines host deletes took off chat-composer rows: by deleted id,
+ * then by the cleared row's owner, the delete's revision. A cleared row holds
+ * no id, so this is what fences its line: a document from before the delete
+ * (still reading its images when the delete landed), an acknowledgement no
+ * later than it (the tombstone's own included), or the same tombstone listed
+ * again reaches no chat-composer row, where it would land on the cleared row
+ * or on another row holding the same id. The host's later revisions of the
+ * id, a revival among them, land as on any row. One number per owner of a row
+ * a host delete cleared in this window.
  */
-const deletedComposerLines = new Map<string, DeletedComposerLine>();
+const deletedComposerLines = new Map<string, Map<string | null, number>>();
 const cloudScopeIdByHost = new Map<string, string | null>();
 const cloudScopeListeners = new Set<() => void>();
 const sessionListeners = new Set<() => void>();
@@ -848,53 +843,56 @@ function rememberListedSyncs(
 
 /**
  * Clear the chat-composer row holding `draftId` for the host's delete at
- * `revision`, once per delete: a tombstone listed again on a reconnect finds
- * the delete recorded and leaves any other row holding the id alone.
+ * `revision`, once per delete. A tombstone names no owner, so one listed
+ * again on a reconnect is known only by its revision: no later than a
+ * recorded delete of the id, it leaves any other row holding the id alone.
+ * A delete that clears no row moves every recorded line of the id to its
+ * revision, so a revival still reading its images stays out.
  */
 function applyComposerLineDelete(draftId: string, revision: number): void {
-  const deleted = deletedComposerLines.get(draftId);
-  if (deleted !== undefined && revision <= deleted.revision) return;
+  const lines =
+    deletedComposerLines.get(draftId) ?? new Map<string | null, number>();
+  for (const deleted of lines.values()) if (revision <= deleted) return;
   const cleared = applyComposerHostDelete(draftId);
-  if (cleared !== null) {
-    deletedComposerLines.set(draftId, {
-      ownerHostId: cleared.ownerHostId,
-      revision,
-    });
-  } else if (deleted !== undefined) {
-    deletedComposerLines.set(draftId, { ...deleted, revision });
+  if (cleared === null) {
+    for (const owner of lines.keys()) lines.set(owner, revision);
+    return;
   }
+  lines.set(cleared.ownerHostId, revision);
+  deletedComposerLines.set(draftId, lines);
 }
 
 /**
- * The delete that cleared `draftId`'s row, when `ownerHostId` can be the same
- * draft line: a different owner numbers its revisions apart, and a `null` on
- * either side is not known to be different.
+ * The latest recorded delete of `draftId` on a line that can be
+ * `ownerHostId`'s: a different owner numbers its revisions apart, and a
+ * `null` on either side is not known to be different.
  */
-function composerDeleteOnLine(
+function composerDeleteRevision(
   draftId: string,
   ownerHostId: string | null,
-): DeletedComposerLine | undefined {
-  const deleted = deletedComposerLines.get(draftId);
-  if (
-    deleted === undefined ||
-    ownerHostId === null ||
-    deleted.ownerHostId === null ||
-    deleted.ownerHostId === ownerHostId
-  )
-    return deleted;
-  return undefined;
+): number | null {
+  let latest: number | null = null;
+  for (const [owner, revision] of deletedComposerLines.get(draftId) ?? []) {
+    if (ownerHostId !== null && owner !== null && owner !== ownerHostId)
+      continue;
+    if (latest === null || revision > latest) latest = revision;
+  }
+  return latest;
 }
 
 /** A chat-composer document older than the delete that cleared its row. */
 function predatesComposerDelete(document: DraftDocument): boolean {
-  const deleted = composerDeleteOnLine(document.draftId, document.ownerHostId);
-  return deleted !== undefined && document.revision < deleted.revision;
+  const deleted = composerDeleteRevision(
+    document.draftId,
+    document.ownerHostId,
+  );
+  return deleted !== null && document.revision < deleted;
 }
 
 /** An acknowledgement no later than the delete that cleared its row. */
 function composerSyncPredatesDelete(sync: DraftSync): boolean {
-  const deleted = composerDeleteOnLine(sync.draftId, sync.ownerHostId);
-  return deleted !== undefined && sync.hostRevision <= deleted.revision;
+  const deleted = composerDeleteRevision(sync.draftId, sync.ownerHostId);
+  return deleted !== null && sync.hostRevision <= deleted;
 }
 
 interface WaitingComposerRow {
@@ -938,11 +936,6 @@ class ComposerListingInstalls {
       fail: reject,
     });
     return promise;
-  }
-
-  /** Install the queued rows before `document`'s apply waits across a task. */
-  installBefore(document: DraftDocument): void {
-    if (applyWaitsAcrossTask(document)) this.install();
   }
 
   install(): void {
@@ -1367,7 +1360,8 @@ async function applyHeldHostDocument(
   // its head read), and cloud heads carry revision 0 so nothing later
   // fences an older head by revision: whoever reserved last wins the row.
   const applySeq = cloudIngestSeq;
-  if (queue !== null) queue.composerInstalls.installBefore(document);
+  if (queue !== null && applyWaitsAcrossTask(document))
+    queue.composerInstalls.install();
   if (rejectRetiredDraftDocument(document)) return false;
   if (composerSubmittedDraftDeleteIsPending(document.draftId)) {
     await retrySubmittedDraftDelete(document.draftId);

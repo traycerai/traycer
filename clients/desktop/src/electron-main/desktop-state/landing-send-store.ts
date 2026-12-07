@@ -200,6 +200,11 @@ export interface LandingSendsLedger {
     edit: AuthoredDraftEdit,
   ): { readonly draftId: string } | null;
   occupyDraftSlot?(address: DraftTakeAddress, clearRevision: number): void;
+  releaseDraftSlot?(
+    address: DraftTakeAddress,
+    draftId: string,
+    clearRevision: number,
+  ): void;
   prepareChatDraftTake?(source: DraftTakeSource): DraftTake | null;
   applyChatDraftTake?(take: DraftTake): void;
   canRestoreChatDraftTake?(take: DraftTake, newAddress: boolean): boolean;
@@ -1014,6 +1019,18 @@ export class LandingSendStore {
       )
         this.options.ledger.occupyDraftSlot?.(
           request.address,
+          request.clearRevision,
+        );
+      return unchanged({ kind: "chat-draft-send-settled" });
+    }
+    if (request.kind === "release-draft-slot") {
+      if (
+        this.isCurrentDraftAccount(request.accountId) &&
+        !this.isRetiredAccount(request.accountId)
+      )
+        this.options.ledger.releaseDraftSlot?.(
+          request.address,
+          request.draftId,
           request.clearRevision,
         );
       return unchanged({ kind: "chat-draft-send-settled" });

@@ -1481,7 +1481,7 @@ export class DraftMirrorSession {
    * ONE check, immediately after the await, covers both halves - and it is
    * placed there rather than at the top of the iteration on purpose. That
    * await is the only one in this loop that resumes (a recorded failure only
-   * throws), so between the end of one iteration and
+   * stops it), so between the end of one iteration and
    * the start of the next nothing else can run; a check at the top of the body
    * could never observe anything this one had not already observed, which makes
    * it an inert guard that reads as load-bearing. Stopping here also stops the
@@ -1509,10 +1509,11 @@ export class DraftMirrorSession {
       readonly document: DraftDocument;
       readonly landed: Promise<boolean>;
     }> = [];
-    // The first row whose install failed after the loop moved past it. It
-    // fails the listing at the next row and after the last, as the row's own
-    // awaited apply did when each was awaited in turn; a row the listing
-    // installs with others is seen at the row after that install.
+    // The first row whose install failed after the loop moved past it. The
+    // loop stops at the next row, as the row's own awaited apply stopped it
+    // when each was awaited in turn (a row the listing installs with others
+    // is seen at the row after that install); the rows that landed are still
+    // acknowledged, and then the listing fails.
     const failure: { first: Promise<void> | null } = { first: null };
     try {
       for (const document of drafts) {
@@ -1522,7 +1523,7 @@ export class DraftMirrorSession {
           revision: document.revision,
         });
         if (this.sink.isDirty(document.draftId)) continue;
-        if (failure.first !== null) await failure.first;
+        if (failure.first !== null) break;
         const { installed } = await listing.queueUpsert(
           document,
           this.applyIsCurrent,

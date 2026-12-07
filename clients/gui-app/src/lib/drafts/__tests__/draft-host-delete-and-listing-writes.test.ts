@@ -22,6 +22,7 @@ import {
 import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { pendingIngestImageHashRoots } from "@/lib/composer/pending-ingest-image-roots";
+import { appLogger } from "@/lib/logger";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { STORE_KEYS, persistKey } from "@/lib/persist/keys";
 import {
@@ -333,15 +334,6 @@ describe("a listing of several live composer rows", () => {
       ),
     }));
   };
-
-  it("writes the composer store twice: the installs, then the acknowledgements", async () => {
-    seed();
-    const setItem = vi.spyOn(Storage.prototype, "setItem");
-
-    await listDrafts(documents(), []);
-
-    expect(writesTo(setItem, COMPOSER_KEY)).toBe(2);
-  });
 
   it("saves the record that applying the rows one at a time saves", async () => {
     seed();
@@ -809,6 +801,101 @@ describe("listed and streamed documents against a host delete", () => {
     expect(rowAt(1)?.hostRevision).toBe(2);
     expect(rowAt(1)?.supersedes).toBeNull();
     expect(rowAt(0)).toBe(earlier);
+  });
+
+  it("leaves the unsent edits of the row a listed document went into unsent when an earlier row holding the same id is clean", async () => {
+    seedComposerRow(address(0), "shared", 1);
+    seedComposerRow(address(1), "shared", 1);
+    markUnsent(1);
+    bindComposerDraftHost(address(1), OWNER_HOST_ID);
+    const unsent = rowAt(1);
+
+    await listDrafts([composerDocument("shared", 2, address(1))], []);
+
+    const row = rowAt(1);
+    expect(row?.content).toEqual(unsent?.content);
+    expect(row?.generation).toBeGreaterThan(row?.syncedGeneration ?? 0);
+    expect(
+      collectDraftMirrorDirtyWrites(OWNER_HOST_ID).map(
+        (entry) => entry.write.draftId,
+      ),
+    ).toEqual(["shared"]);
+  });
+
+  it("keeps a document older than one host's delete out when another host's later delete clears a row of the same id during its image read", async () => {
+    seedComposerRow(address(0), "shared", 1);
+    const key = seedComposerRow(address(1), "shared", 1);
+    useComposerDraftStore.setState((state) => {
+      const row = state.drafts[key];
+      if (row === undefined) throw new Error("no row to own");
+      return {
+        drafts: {
+          ...state.drafts,
+          [key]: { ...row, ownerHostId: OTHER_HOST_ID },
+        },
+      };
+    });
+    const log = hostLog();
+    log.blob = parkBlobReads();
+    const otherLog = hostLog();
+    const first = mountHost(log, HOST_ID);
+    const other = mountHost(otherLog, OTHER_HOST_ID);
+    await first.subscribed;
+    await other.subscribed;
+
+    first.stream.emitFrame(
+      upsertFrame(withImage(composerDocument("shared", 4, address(0))), 4),
+    );
+    await log.blob.requested;
+    first.stream.emitFrame(deleteFrame("shared", 5));
+    expect(rowAt(0)?.draftId).toBeNull();
+    other.stream.emitFrame(deleteFrame("shared", 7));
+    expect(rowAt(1)?.draftId).toBeNull();
+    log.blob.release();
+    await vi.waitFor(heldReadsReleased);
+
+    expect(rowAt(0)?.draftId).toBeNull();
+    expect(rowAt(0)?.content).not.toEqual(typed("listed"));
+  });
+
+  it("acknowledges the rows that landed before a later install failed, then fails the listing", async () => {
+    seedComposerRow(address(0), "landed", 1);
+    useComposerDraftStore.setState((state) => ({
+      drafts: Object.fromEntries(
+        Object.entries(state.drafts).map(([key, row]) => [
+          key,
+          row === undefined ? row : { ...row, supersedes: "prior" },
+        ]),
+      ),
+    }));
+    const log = hostLog();
+    const blob = parkBlobReads();
+    blob.release();
+    log.blob = blob;
+    log.rows = [
+      composerDocument("landed", 2, address(0)),
+      withImage(newChatDocument("new-chat-a", 2, "epic-new-chat-a")),
+      composerDocument("failed", 2, address(1)),
+      withImage(newChatDocument("new-chat-b", 2, "epic-new-chat-b")),
+      composerDocument("unreached", 2, address(2)),
+    ];
+    let composerWrites = 0;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation((key) => {
+      if (key !== COMPOSER_KEY) return;
+      composerWrites += 1;
+      if (composerWrites === 2) throw new Error("composer store unwritable");
+    });
+    const listingFailed = Promise.withResolvers<void>();
+    vi.spyOn(appLogger, "warn").mockImplementation((message) => {
+      if (message.startsWith("[draft-mirror] drafts.list failed"))
+        listingFailed.resolve();
+    });
+    mountHost(log, HOST_ID);
+    await listingFailed.promise;
+
+    expect(rowAt(0)?.content).toEqual(typed("listed"));
+    expect(rowAt(0)?.supersedes).toBeNull();
+    expect(rowAt(2)).toBeUndefined();
   });
 
   it("applies a listed tombstone of a shared id once: a re-list leaves the other holder as it was", async () => {

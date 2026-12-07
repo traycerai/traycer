@@ -1,6 +1,7 @@
 import {
   authoredDesktopDraft,
   desktopDraftTakeSource,
+  releaseDeletedDraftSlot,
 } from "@/lib/persist/draft-take-source";
 import {
   chatRunSettingsSchemaPreUltracode,
@@ -958,6 +959,7 @@ export function applyNewChatHostDelete(draftId: string): void {
     });
     return { draftPatchesByEpicId };
   });
+  releaseDeletedDraftSlot({ kind: "new-chat", key: found.epicId }, draftId);
   sendDraftRemoval(found.epicId);
 }
 

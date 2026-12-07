@@ -1,6 +1,7 @@
 import {
   authoredDesktopDraft,
   desktopDraftTakeSource,
+  releaseDeletedDraftSlot,
 } from "@/lib/persist/draft-take-source";
 import {
   desktopDraftDeliverySchema,
@@ -1261,7 +1262,9 @@ export function composerDraftRememberSynced(
  * Records `syncs` in one store write, each as `composerDraftRememberSynced`
  * would in turn: a drafts listing acknowledges every row it installed, and
  * each write saves the whole store. `installedAt` names, by draft id, the row
- * each listed document was installed into (`applyComposerHostDocuments`).
+ * each listed document was installed into (`applyComposerHostDocuments`); its
+ * acknowledgement lands on that row, and only while the row has no unsent
+ * edits.
  */
 export function composerDraftsRememberSynced(
   syncs: ReadonlyArray<ComposerDraftSync>,
@@ -1292,6 +1295,14 @@ function draftsWithSync(
   // only while that row still holds its id: a later row of the same listing
   // can re-key it, and the id then finds a row that never took the document.
   if (current?.draftId !== draftId) return drafts;
+  // The session acknowledges a listed document only while its id has no
+  // unsent edits, and asks that of the first row holding the id. The row the
+  // document went into answers for itself: its unsent edits stay unsent.
+  if (
+    installedAt !== undefined &&
+    current.generation > current.syncedGeneration
+  )
+    return drafts;
   const clearDirty = collectedGeneration >= current.generation;
   // The lookup above matched on `draftId`, so this row is the same draft
   // line the ACK names; clamping is safe within it and only within it. A
@@ -1471,9 +1482,9 @@ export function applyComposerHostDelete(draftId: string): DraftState | null {
       generation: current.generation,
       syncedGeneration: current.generation,
       hostRevision: 0,
-      // The deleted draft leaves the row with its id: the next edit here
-      // mints a new draft instead of re-creating the deleted one, and the
-      // host's tombstone, listed on every later connect, matches no row.
+      // The row no longer holds the deleted draft's identity: the next edit
+      // here mints a new draft instead of re-creating the deleted one, and
+      // the host's tombstone, listed on every later connect, matches no row.
       draftId: null,
       ownerHostId: null,
       origin: null,
@@ -1481,6 +1492,7 @@ export function applyComposerHostDelete(draftId: string): DraftState | null {
       publication: null,
     }),
   });
+  releaseDeletedDraftSlot({ kind: "chat-composer", key }, draftId);
   return current;
 }
 

@@ -178,6 +178,13 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     accountId: idSchema,
   }),
   z.strictObject({
+    kind: z.literal("release-draft-slot"),
+    address: draftTakeAddressSchema,
+    draftId: idSchema,
+    clearRevision: z.number().int().nonnegative(),
+    accountId: idSchema,
+  }),
+  z.strictObject({
     kind: z.literal("track-chat-draft-send"),
     send: chatDraftSendSchema,
   }),
