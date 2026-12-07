@@ -74,6 +74,9 @@ import {
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
+import { appLogger } from "@/lib/logger";
+import { isTileSurfacePaintHeld } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import { REVEAL_PAINT_HOLD_CAP_MS } from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
 import {
   getTileSurfaceEnvironment,
   publishTileSurfaceEnvironment,
@@ -3181,5 +3184,244 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     setDockHeight(300);
     await settleLegendList();
     expect(insetBelowPill()).toBe("304px");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A hidden chat tile skips its stream; a reveal mid-stream holds its paint
+// ---------------------------------------------------------------------------
+
+interface TurnStreamHandle {
+  /** Emits a snapshot whose run state is a streaming turn, or idle. */
+  readonly push: (
+    messages: ReadonlyArray<Message>,
+    turn: "streaming" | "settled",
+  ) => void;
+}
+
+/**
+ * `installChatStreamFactory` only ever emits idle snapshots, and a hidden tile
+ * keeps up at rest, so a stream needs a turn the host reports as running.
+ * Snapshots are still built by `emitChatSnapshot`; only the run state differs.
+ */
+function installTurnStreamFactory(
+  chat: EpicCanvasTileRef,
+  initial: ReadonlyArray<Message>,
+): TurnStreamHandle {
+  let callbacks: ChatStreamCallbacks | null = null;
+  const emit = (
+    target: ChatStreamCallbacks,
+    messages: ReadonlyArray<Message>,
+    turn: "streaming" | "settled",
+  ): void => {
+    emitChatSnapshot(
+      chat,
+      {
+        ...target,
+        onSnapshot: (frame) => {
+          target.onSnapshot({
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              runStatus: turn === "streaming" ? "running" : "idle",
+              turnInProgress: turn === "streaming",
+            },
+          });
+        },
+      },
+      messages,
+    );
+  };
+  __setChatStreamClientFactoryForTests((_epicId, _chatId, opened) => {
+    callbacks = opened;
+    setTimeout(() => {
+      opened.onConnectionStatus("open", null, null, null);
+      emit(opened, initial, "settled");
+    }, 0);
+    return {
+      sendAction: () => undefined,
+      sameTurnSteeringProtocolSupported: () => true,
+      draftBlobBridgeSupported: () => true,
+      requestTranscriptRange: () => undefined,
+      requestResnapshot: () => undefined,
+      close: () => undefined,
+    };
+  });
+  return {
+    push: (messages, turn) => {
+      if (callbacks === null) throw new Error("expected an open chat stream");
+      const open = callbacks;
+      act(() => {
+        emit(open, messages, turn);
+      });
+    },
+  };
+}
+
+/** Sorted: the list recycles its row elements, so DOM order is not row order. */
+function renderedRowIds(container: HTMLElement, instanceId: string): string[] {
+  return Array.from(
+    hostedRecord(container, instanceId).querySelectorAll("[data-message-id]"),
+    (row) => row.getAttribute("data-message-id") ?? "",
+  ).sort();
+}
+
+function liveMessageCount(): number {
+  const handle = __getChatSessionRegistryForTests().listHandles().at(0);
+  if (handle === undefined) throw new Error("expected a live chat session");
+  return handle.store.getState().messages.length;
+}
+
+describe("a hidden chat tile skips its stream (real ChatTile, ChatMessages and LegendList)", () => {
+  const COUNT = 80;
+  const GROWN = 90;
+
+  async function mountFollowingTurn(): Promise<{
+    readonly container: HTMLElement;
+    readonly stream: TurnStreamHandle;
+    readonly messages: ReadonlyArray<Message>;
+    readonly grown: ReadonlyArray<Message>;
+    readonly unmount: () => void;
+  }> {
+    const messages = buildLongTranscriptMessages(CHAT_TRACKED, COUNT);
+    const grown = appendLongTranscriptTail(
+      CHAT_TRACKED,
+      messages,
+      GROWN - COUNT,
+    );
+    setLegendListScrollContainerScrollHeightOverride(
+      transcriptScrollHeightPx(COUNT),
+    );
+    enableLegendListBrowserScrollEvents();
+    const stream = installTurnStreamFactory(CHAT_TRACKED, messages);
+    seedCanvas(pane("p1", [CHAT_TRACKED.instanceId]), [CHAT_TRACKED], "p1");
+    const { container, unmount } = renderMatrix(undefined);
+    await waitForHostedChatLoaded(container, CHAT_TRACKED.instanceId);
+    await settleLegendList();
+    await gestureToTrueBottom(
+      messagesScroll(container, CHAT_TRACKED.instanceId),
+    );
+    stream.push(messages, "streaming");
+    await settleLegendList();
+    return { container, stream, messages, grown, unmount };
+  }
+
+  /** The newest message the list has drawn, by its place in the transcript. */
+  const newestRowIndex = (container: HTMLElement): number =>
+    Math.max(
+      ...renderedRowIds(container, CHAT_TRACKED.instanceId).flatMap((id) => {
+        const index = Number(id.slice(id.lastIndexOf("-") + 1));
+        return Number.isNaN(index) ? [] : [index];
+      }),
+    );
+
+  it("C1 - draws no new rows while the turn streams, and catches up when it settles, still hidden", async () => {
+    const { container, stream, grown } = await mountFollowingTurn();
+
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    const newestAtHide = newestRowIndex(container);
+    const rowsAtHide = renderedRowIds(container, CHAT_TRACKED.instanceId);
+    stream.push(grown, "streaming");
+    await settleLegendList();
+
+    expect(liveMessageCount()).toBe(GROWN);
+    expect(renderedRowIds(container, CHAT_TRACKED.instanceId)).toEqual(
+      rowsAtHide,
+    );
+
+    setLegendListScrollContainerScrollHeightOverride(
+      transcriptScrollHeightPx(GROWN),
+    );
+    stream.push(grown, "settled");
+    await settleLegendList();
+    expect(newestRowIndex(container)).toBeGreaterThan(newestAtHide);
+    expect(newestRowIndex(container)).toBe(GROWN - 1);
+    expect(
+      hostedRecord(container, CHAT_TRACKED.instanceId).hasAttribute(
+        "data-paint-held",
+      ),
+    ).toBe(false);
+  });
+
+  it("C2 - a reveal mid-stream holds the record until the transcript reports itself laid out, well before the cap", async () => {
+    const { container, stream, grown } = await mountFollowingTurn();
+    const debug = vi.spyOn(appLogger, "debug");
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    stream.push(grown, "streaming");
+    await settleLegendList();
+    const newestAtHide = newestRowIndex(container);
+    const record = hostedRecord(container, CHAT_TRACKED.instanceId);
+
+    setLegendListScrollContainerScrollHeightOverride(
+      transcriptScrollHeightPx(GROWN),
+    );
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    expect(record.getAttribute("data-paint-held")).toBe("true");
+
+    let elapsedMs = 0;
+    while (record.hasAttribute("data-paint-held")) {
+      if (elapsedMs >= REVEAL_PAINT_HOLD_CAP_MS) {
+        throw new Error("the hold was never released by the transcript");
+      }
+      await advanceLegendListFrames(1);
+      elapsedMs += 16;
+    }
+
+    expect(elapsedMs).toBeLessThan(REVEAL_PAINT_HOLD_CAP_MS / 2);
+    expect(debug).not.toHaveBeenCalledWith(
+      "[chat-tile] revealed transcript painted before laid out",
+      expect.anything(),
+    );
+    expect(newestRowIndex(container)).toBeGreaterThan(newestAtHide);
+    const scrollNode = messagesScroll(container, CHAT_TRACKED.instanceId);
+    expect(scrollNode.dataset.scrollMode).toBe("following-end");
+    expect(scrollNode.scrollTop).toBe(maxScrollTopFor(scrollNode));
+  });
+
+  async function revealMidStream(): Promise<{
+    readonly unmount: () => void;
+  }> {
+    const { stream, grown, unmount } = await mountFollowingTurn();
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    stream.push(grown, "streaming");
+    await settleLegendList();
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    expect(isTileSurfacePaintHeld(CHAT_TRACKED.instanceId)).toBe(true);
+    return { unmount };
+  }
+
+  it("C3a - hiding during a hold releases it", async () => {
+    await revealMidStream();
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    expect(isTileSurfacePaintHeld(CHAT_TRACKED.instanceId)).toBe(false);
+  });
+
+  it("C3b - unmounting during a hold releases it", async () => {
+    const { unmount } = await revealMidStream();
+    unmount();
+    expect(isTileSurfacePaintHeld(CHAT_TRACKED.instanceId)).toBe(false);
+  });
+
+  it("C4 - a reveal with nothing behind takes no hold", async () => {
+    const { container, stream, grown } = await mountFollowingTurn();
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    expect(isTileSurfacePaintHeld(CHAT_TRACKED.instanceId)).toBe(false);
+
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    stream.push(grown, "settled");
+    await settleLegendList();
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    expect(isTileSurfacePaintHeld(CHAT_TRACKED.instanceId)).toBe(false);
+    expect(
+      hostedRecord(container, CHAT_TRACKED.instanceId).hasAttribute(
+        "data-paint-held",
+      ),
+    ).toBe(false);
   });
 });

@@ -44,6 +44,11 @@ declare global {
       ) => void;
       readonly rowCount: (name: ThreadName) => number;
       readonly hasText: (name: ThreadName, text: string) => boolean;
+      readonly setTurn: (name: ThreadName, streaming: boolean) => void;
+      readonly paint: (name: ThreadName) => {
+        readonly opacity: number;
+        readonly held: boolean;
+      } | null;
     };
   }
 }
@@ -473,4 +478,99 @@ test("round trips leave a following thread at the strict bottom", async ({
   const after = await view(page);
   expect(after.scrollTop, "scrollTop").toBeCloseTo(before.scrollTop, 0);
   await expectStrictBottom(page, "follower after round trips");
+});
+
+interface PaintFrame {
+  readonly opacity: number;
+  readonly held: boolean;
+  readonly hasMarker: boolean;
+  readonly fromEnd: number | null;
+  readonly mode: string | null;
+}
+
+declare global {
+  interface Window {
+    __paintFrames: PaintFrame[];
+    __stopPaintFrames: () => void;
+  }
+}
+
+/** Records the long thread's painted opacity, hold and transcript on every frame. */
+async function recordPaintFrames(page: Page, marker: string): Promise<void> {
+  await page.evaluate((text) => {
+    window.__paintFrames = [];
+    let running = true;
+    window.__stopPaintFrames = () => {
+      running = false;
+    };
+    const tick = (): void => {
+      const probe = window.__switchProbe;
+      const paint = probe.paint("long");
+      const view = probe.shown() === "long" ? probe.view() : null;
+      window.__paintFrames.push({
+        opacity: paint === null ? -1 : paint.opacity,
+        held: paint !== null && paint.held,
+        hasMarker: probe.hasText("long", text),
+        fromEnd: view === null ? null : view.fromEnd,
+        mode: view === null ? null : view.mode,
+      });
+      if (running) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }, marker);
+}
+
+test("a return mid-stream holds the record unpainted until its transcript is laid out, then paints it current and at the bottom", async ({
+  page,
+}) => {
+  await open(page, false);
+  await follow(page);
+  await page.evaluate(() => window.__switchProbe.setTurn("long", true));
+  await clickSwitch(page, "short");
+  const marker = "APPENDED-MID-STREAM";
+  await appendWhileHidden(page, marker);
+  await nextFrames(page, STILL_FRAMES);
+  expect(
+    await page.evaluate(
+      (text) => window.__switchProbe.hasText("long", text),
+      marker,
+    ),
+    "the hidden transcript skips the streamed turn",
+  ).toBe(false);
+
+  await recordPaintFrames(page, marker);
+  await clickSwitch(page, "long");
+  await page.waitForFunction(
+    () => {
+      const recent = window.__paintFrames.slice(-3);
+      return (
+        recent.length === 3 &&
+        recent.every((frame) => !frame.held && frame.opacity === 1)
+      );
+    },
+    undefined,
+    { polling: "raf" },
+  );
+  await page.evaluate(() => {
+    window.__stopPaintFrames();
+  });
+  const frames = await page.evaluate(() => window.__paintFrames);
+
+  const held = frames.filter((frame) => frame.held);
+  expect(held.length, "the reveal took a hold").toBeGreaterThan(0);
+  expect(
+    held.map((frame) => frame.opacity),
+    "every held frame is unpainted",
+  ).toEqual(held.map(() => 0));
+  const firstPainted = frames.find(
+    (frame) => !frame.held && frame.opacity === 1,
+  );
+  expect(firstPainted, "a painted frame follows the hold").toBeDefined();
+  expect(firstPainted?.hasMarker, "the first painted frame is current").toBe(
+    true,
+  );
+  expect(firstPainted?.mode).toBe("following-end");
+  expect(firstPainted?.fromEnd ?? Infinity).toBeLessThanOrEqual(
+    STRICT_BOTTOM_PX,
+  );
 });
