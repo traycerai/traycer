@@ -436,6 +436,7 @@ export class RemoteNetworks {
         await setRemotePartitionMode(partition, mode);
       }
     })();
+    void proxyReady.catch(() => undefined);
     const network: PartitionNetwork = {
       partition,
       userId,
@@ -598,7 +599,9 @@ export class RemoteNetworks {
     network.modeQueue = run.catch(() => undefined);
     if (targetMode === "home-only") {
       const priorReady = network.proxyReady;
-      network.proxyReady = priorReady.catch(() => undefined).then(() => run);
+      const nextReady = priorReady.catch(() => undefined).then(() => run);
+      void nextReady.catch(() => undefined);
+      network.proxyReady = nextReady;
     }
     return run;
   }
@@ -639,13 +642,21 @@ export class RemoteNetworks {
   isPartitionEgressContained(partition: string): boolean {
     if (this.disposed) return false;
     const network = this.networks.get(partition);
-    return network !== undefined && network.mode === "home-only";
+    return (
+      network !== undefined &&
+      network.credential !== null &&
+      network.mode === "home-only"
+    );
   }
 
   isSessionEgressContained(candidate: object): boolean {
     if (this.disposed) return false;
     for (const network of this.networks.values()) {
-      if (network.session === candidate && network.mode === "home-only") {
+      if (
+        network.session === candidate &&
+        network.credential !== null &&
+        network.mode === "home-only"
+      ) {
         return true;
       }
     }
@@ -659,14 +670,14 @@ export class RemoteNetworks {
   }): boolean {
     if (this.disposed || !input.hostSupportsEgressTunnel) return false;
     for (const network of this.networks.values()) {
-      if (
-        network.userId !== input.userId ||
-        network.hostId !== input.hostId ||
-        network.credential === null
-      ) {
+      if (network.userId !== input.userId || network.hostId !== input.hostId) {
         continue;
       }
-      if (network.mode !== "home-only" || network.upgradingToModeB) {
+      if (
+        network.credential === null ||
+        network.mode !== "home-only" ||
+        network.upgradingToModeB
+      ) {
         return false;
       }
     }
