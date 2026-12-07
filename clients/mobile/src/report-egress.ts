@@ -355,8 +355,9 @@ function debugImagesFor(
 }
 
 /**
- * A trail entry cut to its time, kind, level, masked message and the id of an
- * event it records, with `data` only under the keys its category names: a
+ * A trail entry cut to its time, kind, level, masked message (a tap's only as
+ * `tapTargetOf` writes it) and the id of an event it records, with `data`
+ * only under the keys its category names: a
  * request's origin, method and status code; a navigation's origins; a console
  * line's arguments as masked text. A line gui-app's logger wrote keeps only
  * its record's labels (`logRecordLabelsOnly`).
@@ -365,12 +366,16 @@ function debugImagesFor(
  */
 export function projectBreadcrumb(raw: unknown): Breadcrumb {
   const category = oneOf(PAGE_BREADCRUMB_CATEGORIES, fieldOf(raw, "category"));
+  const message = fieldOf(raw, "message");
   return {
     timestamp: numberOf(fieldOf(raw, "timestamp")),
     category,
     type: oneOf(BREADCRUMB_TYPES, fieldOf(raw, "type")),
     level: oneOf(SEVERITY_LEVELS, fieldOf(raw, "level")),
-    message: maskedLogTextOf(fieldOf(raw, "message")),
+    message:
+      category === "ui.click" || category === "ui.input"
+        ? tapTargetMessageOf(message)
+        : maskedLogTextOf(message),
     event_id: eventIdOf(fieldOf(raw, "event_id")),
     data: projectBreadcrumbData(category, fieldOf(raw, "data")),
   };
@@ -447,6 +452,53 @@ function maskedArgumentOf(argument: unknown): string {
     }
   }
   return `[${typeNameOf(argument)}]`;
+}
+
+// How many elements a tap's description names, the tapped one included; the
+// SDK's own description stops at the same depth.
+const TAP_TARGET_DEPTH = 5;
+const TEST_ID_PATTERN = "[A-Za-z0-9_.:-]{1,120}";
+const TEST_ID = new RegExp(`^${TEST_ID_PATTERN}$`, "u");
+const TAP_TARGET_ELEMENT = `[a-z][a-z0-9-]{0,63}(?:\\[data-testid="${TEST_ID_PATTERN}"\\])?`;
+const TAP_TARGET = new RegExp(
+  `^${TAP_TARGET_ELEMENT}(?: > ${TAP_TARGET_ELEMENT}){0,${TAP_TARGET_DEPTH - 1}}$`,
+  "u",
+);
+
+/**
+ * The element a tap or a keystroke landed on, as the trail names it: its tag
+ * and gui-app test id, after those of up to four ancestors, e.g.
+ * `div[data-testid="tile-canvas"] > button[data-testid="canvas-zoom-menu"]`.
+ * Test ids are fixed words and opaque ids. The SDK's own description adds each
+ * element's classes and its `aria-label`, `title`, `name` and `alt`, and a
+ * label or a title can carry a task's name, so `beforeBreadcrumb` replaces it
+ * with this one, built from the element, and `projectBreadcrumb` keeps a tap's
+ * message of exactly this shape and no other.
+ */
+export function tapTargetOf(element: Element): string {
+  const path: string[] = [];
+  let current: Element | null = element;
+  while (
+    current !== null &&
+    current.tagName !== "HTML" &&
+    path.length < TAP_TARGET_DEPTH
+  ) {
+    const tag = current.tagName.toLowerCase();
+    const testId = current.getAttribute("data-testid");
+    path.unshift(
+      testId !== null && TEST_ID.test(testId)
+        ? `${tag}[data-testid="${testId}"]`
+        : tag,
+    );
+    current = current.parentElement;
+  }
+  return path.join(" > ");
+}
+
+function tapTargetMessageOf(value: unknown): string | undefined {
+  return typeof value === "string" && TAP_TARGET.test(value)
+    ? value
+    : undefined;
 }
 
 function maskedLogTextOf(value: unknown): string | undefined {

@@ -131,7 +131,10 @@ device. Android sets no `android:screenOrientation`.
   (`projectBreadcrumb`, `src/report-egress.ts`): a path names the person, team, environment,
   organisation or session it acts on, and no list of route words can tell a
   word from a value in a parameter's place. The router keeps an in-memory
-  history, so the trail has no navigation entries.
+  history, so the trail has no navigation entries. A tap or a keystroke is
+  named by its element's tag and `data-testid` and its ancestors'
+  (`tapTargetOf`), never by the SDK's own description, which adds each
+  element's `aria-label` and `title`, where a task's name can be.
   The bar for what a phone report carries, set by the product owner: never
   an email address, a credential or secret (what the shared scrub catches),
   a raw object dumped into a report, or the path and query of a trail URL;

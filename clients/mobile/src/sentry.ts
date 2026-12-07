@@ -1,6 +1,12 @@
 import { App } from "@capacitor/app";
 import { Device } from "@capacitor/device";
-import { setContext, setTag, type BrowserOptions } from "@sentry/browser";
+import {
+  setContext,
+  setTag,
+  type Breadcrumb,
+  type BreadcrumbHint,
+  type BrowserOptions,
+} from "@sentry/browser";
 import type { VisibleScreen } from "@traycer-clients/shared/platform/runner-host";
 import {
   scrubSentryBreadcrumbInPlace,
@@ -11,6 +17,7 @@ import {
 import {
   closedReportTransport,
   projectBreadcrumb,
+  tapTargetOf,
   projectEvent,
   withNonErrorRejectionByType,
   type ApprovedReportDetails,
@@ -181,8 +188,8 @@ export function sentryInitOptions(
       scrubSentryEventInPlace(kept);
       return kept;
     },
-    beforeBreadcrumb: (breadcrumb) => {
-      const kept = projectBreadcrumb(breadcrumb);
+    beforeBreadcrumb: (breadcrumb, hint) => {
+      const kept = projectBreadcrumb(withTapTarget(breadcrumb, hint));
       scrubSentryBreadcrumbInPlace(kept);
       return kept;
     },
@@ -194,6 +201,28 @@ export function sentryInitOptions(
       scrubSentrySpanInPlace(span);
       return span;
     },
+  };
+}
+
+/**
+ * A tap or a keystroke named by `tapTargetOf`, from the element the SDK's hint
+ * carries, in place of the SDK's own description of it.
+ */
+function withTapTarget(
+  breadcrumb: Breadcrumb,
+  hint: BreadcrumbHint | undefined,
+): Breadcrumb {
+  if (
+    breadcrumb.category !== "ui.click" &&
+    breadcrumb.category !== "ui.input"
+  ) {
+    return breadcrumb;
+  }
+  const event: unknown = hint?.["event"];
+  const target = event instanceof Event ? event.target : event;
+  return {
+    ...breadcrumb,
+    message: target instanceof Element ? tapTargetOf(target) : undefined,
   };
 }
 
