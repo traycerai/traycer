@@ -41,8 +41,9 @@ import java.util.regex.Pattern;
  * <p>Reports group by what happened, the same facts on both platforms: the
  * platform, the screen that was open, whether the process crashed or was
  * killed (Android states it), and whether the app was in use or in the
- * background. Each is a tag as well, and the title names the screen, so the
- * issue list reads at a glance.
+ * background. Each is a tag as well, and the title names them all but the
+ * platform, e.g. `canvas (killed, in background)`, so the issue list reads at
+ * a glance.
  */
 final class WebContentProcessGone {
     static final String MESSAGE = "Web view content process ended";
@@ -63,10 +64,13 @@ final class WebContentProcessGone {
     private static final String PLATFORM = "android";
     private static final String APP_IN_USE = "in_use";
     private static final String APP_IN_BACKGROUND = "background";
-    private static final String IN_BACKGROUND_SUFFIX = " (in background)";
+    private static final String IN_BACKGROUND = ", in background";
     private static final Pattern SCREEN_KIND = Pattern.compile("[a-z][a-z_]{0,39}");
     private static final List<String> RENDER_PROCESS_STATES = Arrays.asList("crashed", "killed");
     private static final List<String> APP_STATES = Arrays.asList(APP_IN_USE, APP_IN_BACKGROUND);
+    private static final Pattern REPORT_MESSAGE = Pattern.compile(
+        Pattern.quote(MESSAGE + ": ") + SCREEN_KIND.pattern()
+            + " \\((" + String.join("|", RENDER_PROCESS_STATES) + ")(" + Pattern.quote(IN_BACKGROUND) + ")?\\)");
 
     private static final String UNHANDLED_RENDERER_ABORT = "crash wasn't handled by all associated";
     // The SDK's sender reads only `*.envelope` files and deletes one it cannot
@@ -89,7 +93,7 @@ final class WebContentProcessGone {
         String renderProcess = crashed ? "crashed" : "killed";
         String appState = inBackground ? APP_IN_BACKGROUND : APP_IN_USE;
         Message message = new Message();
-        message.setFormatted(MESSAGE + ": " + screen + (inBackground ? IN_BACKGROUND_SUFFIX : ""));
+        message.setFormatted(MESSAGE + ": " + screen + " (" + renderProcess + (inBackground ? IN_BACKGROUND : "") + ")");
         SentryEvent event = new SentryEvent();
         event.setMessage(message);
         event.setLevel(SentryLevel.ERROR);
@@ -101,12 +105,9 @@ final class WebContentProcessGone {
         return event;
     }
 
-    /** A title {@link #event} writes: the screen, and the app's state. */
+    /** A title {@link #event} writes, word by word from its fixed lists. */
     static boolean isReportMessage(String text) {
-        if (text == null || !text.startsWith(MESSAGE + ": ")) return false;
-        String rest = text.substring(MESSAGE.length() + 2);
-        if (rest.endsWith(IN_BACKGROUND_SUFFIX)) rest = rest.substring(0, rest.length() - IN_BACKGROUND_SUFFIX.length());
-        return SCREEN_KIND.matcher(rest).matches();
+        return text != null && REPORT_MESSAGE.matcher(text).matches();
     }
 
     /** A fingerprint {@link #event} writes, word by word from its fixed lists. */

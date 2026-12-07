@@ -224,7 +224,9 @@ device. Android sets no `android:screenOrientation`.
   not name never leaves the phone, save one exception on Android, whose
   serializer adds `sdk.packages` and `sdk.integrations` (the SDK's own module
   names, the same in every install) after `beforeSend`. One more report,
-  `Web view content process ended: <screen>` (plus ` (in background)`) at level
+  `Web view content process ended: <screen>` (iOS adds ` (in background)`;
+  Android adds what it states and the app's state, e.g. ` (crashed)` or
+  ` (killed, in background)`) at level
   error with tags `webview` (`main` / `host_page`), `screen` and `app_state`
   (`in_use` / `background`; Android adds `render_process`: `crashed` /
   `killed`), grouped by platform, screen and those states, when a web view's
