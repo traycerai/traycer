@@ -12,25 +12,34 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
+import java.util.UUID;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * One report per incident when a web view's content process ends, crashed
- * or killed.
+ * One report per incident when a web view's content process ends, crashed or
+ * killed.
  *
- * <p>For the app's own web view, WebView ends the whole app as soon as its
- * listeners have run, and the report may not be on disk by then: the SDK's
- * single sending thread can still be busy with an earlier envelope. On a
- * crash, Android 12+ also records the resulting abort as a native crash
- * (WebView's "crash wasn't handled by all associated webviews"), which the
- * SDK reports at the next launch. So before capturing, the event id is
- * written to a marker file, and the abort is turned into the same report
- * under that id: whichever of the two reaches Sentry first stands, and
- * Sentry discards the other as a duplicate.
+ * <p>The live report can be lost: for the app's own web view, WebView ends the
+ * whole app as soon as its listeners have run, and the SDK's single sending
+ * thread may still be busy with an earlier envelope, so the report is not yet
+ * on disk. A killed renderer ends the app with SIGKILL, which leaves no trace
+ * Android reports later, and Android before 12 records no native crashes. So
+ * each incident is first written to a marker file, which is the source of
+ * truth: the live report carries the marker's event id and timestamp, the
+ * next start of the main process captures the marker again with the same id
+ * and timestamp, and Sentry keeps whichever arrives first. A marker is deleted
+ * only once its replay has reached the SDK's disk queue.
+ *
+ * <p>On a crash, Android 12+ also records WebView's resulting abort ("crash
+ * wasn't handled by all associated webviews") as a native crash, reported at
+ * the next start. A marker covers it, so it is dropped; without one it becomes
+ * the same report under an id derived from the abort itself, so a retried
+ * abort keeps its identity.
  */
 final class WebContentProcessGone {
     static final String MESSAGE = "Web view content process ended";
@@ -47,46 +56,92 @@ final class WebContentProcessGone {
     private static final String UNHANDLED_RENDERER_ABORT = "crash wasn't handled by all associated";
     // Long enough to write the report to disk and usually to send it, short
     // enough that the main thread is back before WebView ends the app.
-    private static final long FLUSH_MILLIS = 1000;
-    // The abort follows the report within the flush wait; a marker further
-    // from the tombstone than this belongs to another incident.
-    private static final long MARKER_MATCH_WINDOW_MILLIS = 60_000;
+    private static final long LIVE_FLUSH_MILLIS = 1000;
+    // Off the main thread; as long as the SDK may take to give up on one
+    // stalled envelope ahead of the replay.
+    private static final long REPLAY_FLUSH_MILLIS = 35_000;
+    // WebView aborts within the live flush wait; an abort further from a
+    // marker than this belongs to another incident.
+    private static final long ABORT_MATCH_WINDOW_MILLIS = 60_000;
 
-    private final File marker;
+    /** One lost content process, as written to its marker. */
+    static final class Incident {
+        final SentryId eventId;
+        final long timestamp;
+        final String renderProcess;
+        final String webView;
 
-    WebContentProcessGone(File marker) {
-        this.marker = marker;
+        Incident(SentryId eventId, long timestamp, String renderProcess, String webView) {
+            this.eventId = eventId;
+            this.timestamp = timestamp;
+            this.renderProcess = renderProcess;
+            this.webView = webView;
+        }
+
+        SentryEvent toEvent() {
+            SentryEvent event = new SentryEvent(new Date(timestamp));
+            event.setEventId(eventId);
+            describe(event, webView, renderProcess);
+            return event;
+        }
+
+        boolean coversAbortAt(Date abortedAt) {
+            long elapsed = abortedAt.getTime() - timestamp;
+            return WEBVIEW_MAIN.equals(webView) && elapsed >= 0 && elapsed <= ABORT_MATCH_WINDOW_MILLIS;
+        }
+    }
+
+    private final File markers;
+    // Read before the SDK starts, so the abort reported at this start already
+    // sees every marker its incident left.
+    private final List<Incident> pending;
+
+    WebContentProcessGone(File markers) {
+        this.markers = markers;
+        this.pending = readMarkers();
     }
 
     /** The live report, from the web view's own callback. */
     void report(String webView, boolean crashed) {
-        SentryId eventId = new SentryId();
-        // Only the app's own web view takes the app down with it.
-        if (WEBVIEW_MAIN.equals(webView)) writeMarker(eventId, crashed);
-        SentryEvent event = new SentryEvent();
-        event.setEventId(eventId);
-        describe(event, webView, crashed ? RENDERER_CRASHED : RENDERER_KILLED);
-        Sentry.captureEvent(event);
-        Sentry.flush(FLUSH_MILLIS);
+        Incident incident = new Incident(new SentryId(), System.currentTimeMillis(), crashed ? RENDERER_CRASHED : RENDERER_KILLED, webView);
+        writeMarker(incident);
+        Sentry.captureEvent(incident.toEvent());
+        Sentry.flush(LIVE_FLUSH_MILLIS);
     }
 
     /**
-     * WebView's abort tombstone rewritten as the report it follows, under the
-     * marker's event id when the marker belongs to it; any other event as it
-     * came.
+     * Captures every marker found at this start again, under its own id and
+     * timestamp, and deletes the markers once the SDK has taken them all: a
+     * flush that returns before its deadline has drained the queue. If the
+     * process dies first, or the flush runs out of time, the markers stay and
+     * the next start replays the identical events. Blocks; call it off the
+     * main thread, in the main process only.
+     */
+    void replayPending() {
+        if (pending.isEmpty()) return;
+        for (Incident incident : pending) Sentry.captureEvent(incident.toEvent());
+        long started = System.nanoTime();
+        Sentry.flush(REPLAY_FLUSH_MILLIS);
+        if ((System.nanoTime() - started) / 1_000_000 >= REPLAY_FLUSH_MILLIS) return;
+        for (Incident incident : pending) markerFile(incident.eventId).delete();
+    }
+
+    /**
+     * WebView's abort tombstone: null when a marker covers its incident,
+     * otherwise the same report under an id derived from the abort. Any other
+     * event comes back as it came.
      */
     SentryEvent replaceRendererAbort(SentryEvent event) {
         if (!isUnhandledRendererAbort(event)) return event;
-        String renderProcess = RENDERER_CRASHED;
-        JSONObject written = readAndDeleteMarker();
-        if (written != null && belongsTo(written, event.getTimestamp())) {
-            event.setEventId(new SentryId(written.optString("eventId")));
-            renderProcess = written.optString("renderProcess", RENDERER_CRASHED);
+        for (Incident incident : pending) {
+            if (incident.coversAbortAt(event.getTimestamp())) return null;
         }
+        String abortKey = "web-view-abort:" + event.getTimestamp().getTime();
+        event.setEventId(new SentryId(UUID.nameUUIDFromBytes(abortKey.getBytes(StandardCharsets.UTF_8))));
         event.setExceptions(null);
         event.setThreads(null);
         event.setDebugMeta(null);
-        describe(event, WEBVIEW_MAIN, renderProcess);
+        describe(event, WEBVIEW_MAIN, RENDERER_CRASHED);
         return event;
     }
 
@@ -112,31 +167,42 @@ final class WebContentProcessGone {
         return false;
     }
 
-    private static boolean belongsTo(JSONObject written, Date abortedAt) {
-        long elapsed = abortedAt.getTime() - written.optLong("writtenAt", 0);
-        return elapsed >= 0 && elapsed <= MARKER_MATCH_WINDOW_MILLIS;
+    private File markerFile(SentryId eventId) {
+        return new File(markers, eventId + ".json");
     }
 
-    private void writeMarker(SentryId eventId, boolean crashed) {
-        try (FileOutputStream out = new FileOutputStream(marker)) {
+    private void writeMarker(Incident incident) {
+        markers.mkdirs();
+        try (FileOutputStream out = new FileOutputStream(markerFile(incident.eventId))) {
             JSONObject written = new JSONObject()
-                .put("eventId", eventId.toString())
-                .put("renderProcess", crashed ? RENDERER_CRASHED : RENDERER_KILLED)
-                .put("writtenAt", System.currentTimeMillis());
+                .put("eventId", incident.eventId.toString())
+                .put("timestamp", incident.timestamp)
+                .put("renderProcess", incident.renderProcess)
+                .put("webView", incident.webView);
             out.write(written.toString().getBytes(StandardCharsets.UTF_8));
         } catch (IOException | JSONException ignored) {
-            // Without a marker the abort is still reported, under its own id.
+            // Without a marker the live report and the abort still report it.
         }
     }
 
-    private JSONObject readAndDeleteMarker() {
-        if (!marker.exists()) return null;
-        try {
-            return new JSONObject(new String(Files.readAllBytes(marker.toPath()), StandardCharsets.UTF_8));
-        } catch (IOException | JSONException e) {
-            return null;
-        } finally {
-            marker.delete();
+    private List<Incident> readMarkers() {
+        File[] files = markers.listFiles();
+        if (files == null) return Collections.emptyList();
+        List<Incident> incidents = new ArrayList<>();
+        for (File file : files) {
+            try {
+                JSONObject written = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+                incidents.add(new Incident(
+                    new SentryId(written.getString("eventId")),
+                    written.getLong("timestamp"),
+                    written.getString("renderProcess"),
+                    written.getString("webView")
+                ));
+            } catch (IOException | JSONException | IllegalArgumentException e) {
+                // Unreadable: nothing in it can be reported.
+                file.delete();
+            }
         }
+        return Collections.unmodifiableList(incidents);
     }
 }

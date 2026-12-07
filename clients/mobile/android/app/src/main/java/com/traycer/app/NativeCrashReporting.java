@@ -26,7 +26,7 @@ final class NativeCrashReporting {
     static final String CONFIG_PLUGIN_ID = "TraycerCrashReporting";
     static final String TAG_COMMIT = "commit";
 
-    private static final String WEB_CONTENT_MARKER = "web-content-process-gone.json";
+    private static final String WEB_CONTENT_MARKERS = "web-content-process-gone";
 
     // Set once reporting has started in this process; null while it is off.
     private static WebContentProcessGone webContentProcessGone;
@@ -69,10 +69,11 @@ final class NativeCrashReporting {
     static void start(Context context) {
         Config config = Config.from(CapConfig.loadDefault(context).getPluginConfiguration(CONFIG_PLUGIN_ID).getConfigJSON());
         if (!config.enabled()) return;
-        WebContentProcessGone reporter = new WebContentProcessGone(new File(context.getNoBackupFilesDir(), WEB_CONTENT_MARKER));
+        WebContentProcessGone reporter = new WebContentProcessGone(new File(context.getNoBackupFilesDir(), WEB_CONTENT_MARKERS));
         boolean mainProcess = context.getPackageName().equals(processName(context));
         SentryAndroid.init(context, options -> configure(options, config, mainProcess, reporter));
         webContentProcessGone = reporter;
+        if (mainProcess) new Thread(reporter::replayPending, "WebContentProcessGoneReplay").start();
     }
 
     static void configure(SentryAndroidOptions options, Config config, boolean mainProcess, WebContentProcessGone reporter) {
@@ -112,11 +113,13 @@ final class NativeCrashReporting {
         options.setEnableRootCheck(false);
         options.setCollectAdditionalContext(false);
 
-        // ANRs and native crashes (Android 12+, no NDK) come from the exit
-        // record Android keeps for the whole app, every process included, and
-        // are read at the next start. Only the main process reads it, so each
-        // exit is reported once.
-        options.setAnrEnabled(mainProcess);
+        // From Android 11 the SDK reads ANRs, and from Android 12 native crashes
+        // (no NDK), from the exit record Android keeps for the whole app, every
+        // process included, at the next start. Only the main process reads it,
+        // so each exit is reported once. Below Android 11 the SDK's ANR
+        // detection is instead a watchdog inside each process, which
+        // `:hostpage` keeps for its own freezes.
+        options.setAnrEnabled(mainProcess || Build.VERSION.SDK_INT < Build.VERSION_CODES.R);
         options.setTombstoneEnabled(mainProcess);
 
         options.setBeforeSend((event, hint) -> CrashReportProjection.project(reporter.replaceRendererAbort(event)));

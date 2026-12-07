@@ -148,10 +148,11 @@ device. Android sets no `android:screenOrientation`.
   `plugins.TraycerCrashReporting` in `capacitor.config.ts` (`dsn`,
   `release`, `environment`, `commit`), computed by the page's own helpers so
   both layers report alike; an empty `dsn` is off. Errors only: crashes and
-  freezes (iOS: app hangs over 2 s and watchdog terminations; Android: ANRs
-  and native crashes from Android's own exit record, read at the next launch
-  by the main process only), no sessions, tracing, replay, screenshots or
-  network breadcrumbs (Android: no client reports either).
+  freezes (iOS: app hangs over 2 s and watchdog terminations; Android:
+  ANRs from Android's own exit record from Android 11 and native crashes
+  from it from Android 12, read at the next launch by the main process only,
+  and below Android 11 ANRs from a watchdog in every process), no sessions,
+  client reports, tracing, replay, screenshots or network breadcrumbs.
   `beforeSend` rebuilds every event from an allow-list: exception type and
   stack but never its wording, the page's approved
   `device` / `os` / `app` fields, the `commit` and `webview` tags, lifecycle
@@ -164,20 +165,22 @@ device. Android sets no `android:screenOrientation`.
   leaves the phone. One more report, `Web view content process ended` at
   level error with tag `webview` (`main` / `host_page`; Android adds
   `render_process`: `crashed` / `killed`), when a web view's content process
-  dies; recovery
-  is what it was (iOS: `SandboxNavigationGuard` forwards to Capacitor's
-  handler, `HostPageViewController` closes the page; Android:
+  dies; recovery is what it was (iOS: `SandboxNavigationGuard` forwards to
+  Capacitor's handler, `HostPageViewController` closes the page; Android:
   `WebContentProcessGoneListener` lets WebView end the app as before, and
-  `HostPageActivity` closes the page). On Android, WebView's abort after a
-  crash is also a native crash: `WebContentProcessGone.java` writes the
-  report's event id to a marker file before capturing it, and at the next
-  launch rewrites that abort's tombstone into the same report under the same
-  id, so one incident is one report even when the capture never reached
-  disk. Native
-  stacks are unreadable in Sentry unless the release lane uploads the
-  archive's dSYMs (Release builds `dwarf-with-dsym`) and the R8 mapping under
-  the UUID it passes as the Gradle property `sentryProguardUuid` (the
-  manifest's `io.sentry.proguard-uuid`; empty in local builds).
+  `HostPageActivity` closes the page). On Android the live report can be
+  lost (the app ends right after the callback, and a killed renderer leaves
+  no trace), so `WebContentProcessGone.java` first writes each incident to a
+  marker file: the live report carries the marker's event id and timestamp,
+  the next start of the main process captures it again under the same id and
+  timestamp (Sentry keeps one) and deletes the marker once that replay is
+  queued. WebView's abort after a crash, a native crash on Android 12+, is
+  dropped when a marker covers it, and otherwise becomes the same report
+  under an id derived from the abort. Native stacks are unreadable in Sentry
+  unless the release lane uploads the archive's dSYMs (Release builds
+  `dwarf-with-dsym`) and the R8 mapping under the UUID it passes as the
+  Gradle property `sentryProguardUuid` (the manifest's
+  `io.sentry.proguard-uuid`; empty in local builds).
 - `src/web/index.css` — its `@source` for `gui-app` is required or shared
   utility classes vanish from the bundle. `mobile.css` — mobile-only overrides.
 - `scripts/dev-run.ts` + `dev-ios.ts` / `dev-android.ts` — slot-consuming
