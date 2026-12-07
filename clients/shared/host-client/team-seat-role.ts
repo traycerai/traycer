@@ -28,7 +28,10 @@ export async function readOwnTeamSeatRoleViaHttp(
       }),
       abort.signal,
     );
-    if (response.status !== 200) return null;
+    if (response.status !== 200) {
+      void response.body?.cancel().catch(() => undefined);
+      return null;
+    }
     const raw: unknown = JSON.parse(
       await untilAborted(response.text(), abort.signal),
     );

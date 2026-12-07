@@ -122,6 +122,29 @@ describe("readOwnTeamSeatRoleViaHttp", () => {
     ).resolves.toBeNull();
   });
 
+  it("cancels the body of a refused answer it does not read", async () => {
+    const cancelled = vi.fn<() => void>();
+    const cancelRan = new Promise<void>((resolve) => {
+      cancelled.mockImplementation(resolve);
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(
+        async () =>
+          new Response(new ReadableStream({ cancel: cancelled }), {
+            status: 503,
+          }),
+      ),
+    );
+
+    await expect(
+      readOwnTeamSeatRoleViaHttp(AUTHN, BEARER, ENVIRONMENT_ID),
+    ).resolves.toBeNull();
+    await cancelRan;
+
+    expect(cancelled).toHaveBeenCalledTimes(1);
+  });
+
   it("returns null once the 10 s wait for an answer is over", async () => {
     vi.useFakeTimers();
     vi.stubGlobal(
