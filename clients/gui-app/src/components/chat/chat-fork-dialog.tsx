@@ -3,6 +3,7 @@ import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultra
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -227,7 +228,13 @@ interface ChatForkDialogProps {
   readonly onOpenChange: (open: boolean) => void;
 }
 
-export function ChatForkDialog(props: ChatForkDialogProps) {
+/**
+ * Mounted for the life of the chat tile, closed nearly all of it: memoized so
+ * a tile render with the same props (every stream frame) skips the body.
+ */
+export const ChatForkDialog = memo(function ChatForkDialog(
+  props: ChatForkDialogProps,
+) {
   const presentedOpen = useFocusedPaneModalOpen(props.open);
   // The dialog stays mounted per chat tile; gate the toolbar store's catalog
   // queries on `presentedOpen` - open AND pane-focused - so a closed dialog,
@@ -238,7 +245,7 @@ export function ChatForkDialog(props: ChatForkDialogProps) {
       <ChatForkDialogBody {...props} />
     </SurfaceActivityProvider>
   );
-}
+});
 
 function ChatForkModelPicker(props: {
   readonly store: ComposerToolbarStore;
