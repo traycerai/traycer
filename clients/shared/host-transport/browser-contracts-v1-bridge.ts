@@ -80,6 +80,8 @@ type PassedThroughClientFrameKind = Exclude<
   | "electronDialogClosed"
   | "nativeGuestReleaseRouteCapability"
   | "electronTabState"
+  | "remoteDesktopLifecycleReady"
+  | "openTabOnWindow"
 >;
 
 /**
@@ -283,10 +285,12 @@ export function projectBrowserSessionsClientFrameToV10(
     case "electronDialogOpened":
     case "electronDialogClosed":
     case "nativeGuestReleaseRouteCapability":
+    case "remoteDesktopLifecycleReady":
       return { kind: "ignored" };
     case "setViewport":
     case "attachTab":
     case "moveTab":
+    case "openTabOnWindow":
       return { kind: "unsupported", requestId: frame.requestId };
     case "electronTabLifecycleReady":
       // `desktopWindowId` is the one field stripped here: this line's host

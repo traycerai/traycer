@@ -1554,8 +1554,8 @@ const browserSessionsServerFrameV23Arms = [
   ),
 ] as const;
 
-/** The live `browser.sessions` server line, `@2.3`. */
-export const browserSessionsServerFrameSchema = lazySchema(() =>
+/** The server line of `@2.3`, frozen. */
+export const browserSessionsServerFrameV23Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserCdpRequestFrameSchema,
     ...withoutArms(browserSessionsServerFrameV21Schema.options, [
@@ -1564,8 +1564,8 @@ export const browserSessionsServerFrameSchema = lazySchema(() =>
     ...browserSessionsServerFrameV23Arms,
   ]),
 );
-export type BrowserSessionsServerFrame = z.infer<
-  typeof browserSessionsServerFrameSchema
+export type BrowserSessionsServerFrameV23 = z.infer<
+  typeof browserSessionsServerFrameV23Schema
 >;
 
 const browserSessionsClientFrameV23Arms = [
@@ -1680,8 +1680,8 @@ const browserSessionsClientFrameV23Arms = [
   ),
 ] as const;
 
-/** The live `browser.sessions` client line, `@2.3`. */
-export const browserSessionsClientFrameSchema = lazySchema(() =>
+/** The client line of `@2.3`, frozen. */
+export const browserSessionsClientFrameV23Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserCdpResultFrameSchema,
     electronTabStateFrameSchema,
@@ -1690,6 +1690,126 @@ export const browserSessionsClientFrameSchema = lazySchema(() =>
       electronTabStateFrameV20Schema,
     ]),
     ...browserSessionsClientFrameV23Arms,
+  ]),
+);
+export type BrowserSessionsClientFrameV23 = z.infer<
+  typeof browserSessionsClientFrameV23Schema
+>;
+
+// --- browser.sessions@2.4: jar-free remote desktop placement ----------------
+
+export const REMOTE_DESKTOP_LABEL_MAX_CHARS = 120;
+
+export const remoteDesktopRefusalReasonSchema = z.enum([
+  "host_disallows_remote_runtime",
+  "not_owner_scope",
+]);
+export type RemoteDesktopRefusalReason = z.infer<
+  typeof remoteDesktopRefusalReasonSchema
+>;
+
+export const remoteNativePlacementOutcomeSchema = z.enum([
+  "placed",
+  "not_accepted",
+  "route_gone",
+  "session_not_native",
+  "failed",
+]);
+export type RemoteNativePlacementOutcome = z.infer<
+  typeof remoteNativePlacementOutcomeSchema
+>;
+
+const browserSessionsServerFrameV24Arms = [
+  lazySchema(() =>
+    z
+      .object({
+        // Answer to `remoteDesktopLifecycleReady`: accepted as a jar-free
+        // remote route for this scope, or refused with why.
+        kind: z.literal("remoteDesktopLifecycleAcceptance"),
+        ...textFrameFields,
+        desktopWindowId: z.string().min(1),
+        accepted: z.boolean(),
+        refusalReason: remoteDesktopRefusalReasonSchema.nullable(),
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
+        // Answer to `openTabOnWindow`: placed on the asking window, or not
+        // placed with the outcome kind and human-readable reason.
+        kind: z.literal("openTabOnWindowResult"),
+        ...requestFrameFields,
+        result: z.discriminatedUnion("ok", [
+          z
+            .object({
+              ok: z.literal(true),
+              ...browserOpenedTabSchema.shape,
+              placement: z.literal("placed"),
+            })
+            .strict(),
+          z
+            .object({
+              ok: z.literal(false),
+              placement: z.enum([
+                "not_accepted",
+                "route_gone",
+                "session_not_native",
+                "failed",
+              ]),
+              reason: z.string(),
+            })
+            .strict(),
+        ]),
+      })
+      .strict(),
+  ),
+] as const;
+
+/** The live `browser.sessions` server line, `@2.4`. */
+export const browserSessionsServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserSessionsServerFrameV23Schema.options,
+    ...browserSessionsServerFrameV24Arms,
+  ]),
+);
+export type BrowserSessionsServerFrame = z.infer<
+  typeof browserSessionsServerFrameSchema
+>;
+
+const browserSessionsClientFrameV24Arms = [
+  lazySchema(() =>
+    z
+      .object({
+        // Main-only readiness for a remote desktop window that holds no local
+        // host attestation here (e.g. a Mac running only the desktop app).
+        kind: z.literal("remoteDesktopLifecycleReady"),
+        ...textFrameFields,
+        desktopWindowId: z.string().min(1),
+        deviceLabel: z.string().max(REMOTE_DESKTOP_LABEL_MAX_CHARS).nullable(),
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
+        // Explicit native demand from the tile/picker to open or wake a tab on
+        // the asking desktop window rather than falling back to headless.
+        kind: z.literal("openTabOnWindow"),
+        ...requestFrameFields,
+        sessionId: z.string().nullable(),
+        url: z.string(),
+        desktopWindowId: z.string().min(1),
+      })
+      .strict(),
+  ),
+] as const;
+
+/** The live `browser.sessions` client line, `@2.4`. */
+export const browserSessionsClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserSessionsClientFrameV23Schema.options,
+    ...browserSessionsClientFrameV24Arms,
   ]),
 );
 export type BrowserSessionsClientFrame = z.infer<
@@ -1718,16 +1838,61 @@ export const BROWSER_SESSIONS_V23_CLIENT_FRAME_KINDS = [
   "nativeGuestReleaseRouteCapability",
 ] as const satisfies readonly BrowserSessionsClientFrame["kind"][];
 
+/** The server frame kinds `@2.4` added; a 2.3 or older peer is sent none of them. */
+export const BROWSER_SESSIONS_V24_SERVER_FRAME_KINDS = [
+  "remoteDesktopLifecycleAcceptance",
+  "openTabOnWindowResult",
+] as const satisfies readonly BrowserSessionsServerFrame["kind"][];
+
+/** The client frame kinds `@2.4` added; a 2.3 or older peer is sent none of them. */
+export const BROWSER_SESSIONS_V24_CLIENT_FRAME_KINDS = [
+  "remoteDesktopLifecycleReady",
+  "openTabOnWindow",
+] as const satisfies readonly BrowserSessionsClientFrame["kind"][];
+
 /**
- * A 2.3 server frame as a 2.2 peer may receive it, or `null` for a 2.3 frame
- * kind or a `cdpRequest` carrying a 2.3 command. Frames 2.2 already spoke pass
- * through unchanged. Only the 2.3 additions are projected here; the 2.1
- * viewport frames keep their own gate.
+ * A live server frame as a 2.3 peer may receive it, or `null` for a 2.4 frame
+ * kind. Frames 2.3 already spoke pass through unchanged.
+ */
+export function projectBrowserSessionsServerFrameToV23(
+  frame: BrowserSessionsServerFrame,
+): BrowserSessionsServerFrameV23 | null {
+  switch (frame.kind) {
+    case "remoteDesktopLifecycleAcceptance":
+    case "openTabOnWindowResult":
+      return null;
+    default:
+      return frame;
+  }
+}
+
+/**
+ * A live client frame as a 2.3 peer may receive it, or `null` for a 2.4 frame
+ * kind. Frames 2.3 already spoke pass through unchanged.
+ */
+export function projectBrowserSessionsClientFrameToV23(
+  frame: BrowserSessionsClientFrame,
+): BrowserSessionsClientFrameV23 | null {
+  switch (frame.kind) {
+    case "remoteDesktopLifecycleReady":
+    case "openTabOnWindow":
+      return null;
+    default:
+      return frame;
+  }
+}
+
+/**
+ * A live server frame as a 2.2 peer may receive it, or `null` for a 2.3/2.4
+ * frame kind or a `cdpRequest` carrying a 2.3 command. Frames 2.2 already spoke
+ * pass through unchanged; the 2.1 viewport frames keep their own gate.
  */
 export function projectBrowserSessionsServerFrameToV22(
   frame: BrowserSessionsServerFrame,
 ): BrowserSessionsServerFrameV21 | null {
-  switch (frame.kind) {
+  const v23 = projectBrowserSessionsServerFrameToV23(frame);
+  if (v23 === null) return null;
+  switch (v23.kind) {
     case "startNativeCapture":
     case "stopNativeCapture":
     case "resetNativeInput":
@@ -1736,23 +1901,25 @@ export function projectBrowserSessionsServerFrameToV22(
     case "releaseStaleElectronGuest":
       return null;
     case "cdpRequest": {
-      const command = projectBrowserCdpCommandToV20(frame.command);
-      return command === null ? null : { ...frame, command };
+      const command = projectBrowserCdpCommandToV20(v23.command);
+      return command === null ? null : { ...v23, command };
     }
     default:
-      return frame;
+      return v23;
   }
 }
 
 /**
- * A 2.3 client frame as a 2.2 peer may receive it, or `null` for a 2.3 frame
- * kind or a `cdpResult` answering a 2.3 command. Frames 2.2 already spoke pass
- * through unchanged.
+ * A live client frame as a 2.2 peer may receive it, or `null` for a 2.3/2.4
+ * frame kind or a `cdpResult` answering a 2.3 command. Frames 2.2 already spoke
+ * pass through unchanged.
  */
 export function projectBrowserSessionsClientFrameToV22(
   frame: BrowserSessionsClientFrame,
 ): BrowserSessionsClientFrameV22 | null {
-  switch (frame.kind) {
+  const v23 = projectBrowserSessionsClientFrameToV23(frame);
+  if (v23 === null) return null;
+  switch (v23.kind) {
     case "desktopDevToolsPort":
     case "nativeCaptureRouteCapability":
     case "nativeCaptureBindingCapability":
@@ -1763,13 +1930,13 @@ export function projectBrowserSessionsClientFrameToV22(
     case "nativeGuestReleaseRouteCapability":
       return null;
     case "cdpResult": {
-      const result = projectBrowserCdpResultToV20(frame.result);
-      return result === null ? null : { ...frame, result };
+      const result = projectBrowserCdpResultToV20(v23.result);
+      return result === null ? null : { ...v23, result };
     }
     case "electronTabState":
-      return projectElectronTabStateToV20(frame);
+      return projectElectronTabStateToV20(v23);
     default:
-      return frame;
+      return v23;
   }
 }
 
@@ -1912,6 +2079,9 @@ export const BROWSER_SESSIONS_UX_CLIENT_FRAME_KINDS = [
   // frame for the same reason: the target window is the fact only the
   // renderer holds, and the host authorizes it against the stream's scope.
   "moveTab",
+  // Tile/picker request placing an opened or dormant tab onto the asking
+  // remote desktop window when accepted.
+  "openTabOnWindow",
 ] as const;
 
 export type BrowserSessionsUxClientFrame = Extract<
@@ -1959,6 +2129,18 @@ export const browserSessionsV22 = defineStreamRpcContract({
 export const browserSessionsV23 = defineStreamRpcContract({
   method: "browser.sessions",
   schemaVersion: { major: 2, minor: 3 } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameV23Schema,
+  clientFrameSchema: browserSessionsClientFrameV23Schema,
+});
+
+/**
+ * Jar-free remote desktop readiness, acceptance, and explicit per-window
+ * placement demand (`openTabOnWindow`).
+ */
+export const browserSessionsV24 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: { major: 2, minor: 4 } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
   serverFrameSchema: browserSessionsServerFrameSchema,
   clientFrameSchema: browserSessionsClientFrameSchema,
