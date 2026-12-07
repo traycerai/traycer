@@ -1030,7 +1030,7 @@ describe("what leaves the phone", () => {
 
     const crumbs = breadcrumbsOf(ordinary);
     const click = crumbOf(crumbs, "ui.click");
-    expect(fieldOf(click, "message")).toBe("button.save");
+    expect(fieldOf(click, "message")).toBeUndefined();
     expect(fieldOf(click, "data")).toBeUndefined();
     const consoleCrumb = crumbOf(crumbs, "console");
     expect(fieldOf(consoleCrumb, "message")).toBe("console <email>");

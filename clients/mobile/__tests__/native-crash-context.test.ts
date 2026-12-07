@@ -9,6 +9,7 @@ import {
 } from "@sentry/browser";
 import { forwardScopeToNative } from "../src/native-crash-context";
 import { PAGE_BREADCRUMB_CATEGORIES } from "../src/report-egress";
+import { approveVisibleScreen } from "../src/sentry";
 import { fieldOf, resetSentry, startClient } from "./sentry-test-support";
 
 /**
@@ -278,6 +279,87 @@ describe("forwardScopeToNative", () => {
     expect(String(url)).not.toContain("/v1");
     expect(String(url)).not.toContain("code=");
     expect(getIsolationScope().getLastBreadcrumb()?.data?.url).toBe(url);
+  });
+});
+
+describe("approveVisibleScreen", () => {
+  type BridgeCall =
+    | {
+        readonly method: "setContext";
+        readonly key: string;
+        readonly value: unknown;
+      }
+    | {
+        readonly method: "setTag";
+        readonly key: string;
+        readonly value: unknown;
+      };
+
+  const canvasCounts = { boards: 200, live_boards: 8 };
+
+  function recordCalls(): BridgeCall[] {
+    const calls: BridgeCall[] = [];
+    bridge.plugin.setContext.mockImplementation((options) => {
+      calls.push({
+        method: "setContext",
+        key: options.key,
+        value: options.value,
+      });
+      return Promise.resolve();
+    });
+    bridge.plugin.setTag.mockImplementation((options) => {
+      calls.push({
+        method: "setTag",
+        key: options.key,
+        value: options.value,
+      });
+      return Promise.resolve();
+    });
+    return calls;
+  }
+
+  it("clears the counts before the screen changes, then sets the new canvas counts", () => {
+    startClient("staging");
+    forwardScopeToNative(getIsolationScope());
+    bridge.plugin.setTag.mockClear();
+    bridge.plugin.setContext.mockClear();
+    const calls = recordCalls();
+
+    approveVisibleScreen({ kind: "chat" });
+    approveVisibleScreen({
+      kind: "canvas",
+      counts: { boards: 200, liveBoards: 8 },
+    });
+    approveVisibleScreen({ kind: "notifications" });
+
+    expect(calls).toEqual([
+      { method: "setContext", key: "screen_details", value: null },
+      { method: "setTag", key: "screen", value: "chat" },
+      { method: "setContext", key: "screen_details", value: null },
+      { method: "setTag", key: "screen", value: "canvas" },
+      { method: "setContext", key: "screen_details", value: canvasCounts },
+      { method: "setContext", key: "screen_details", value: null },
+      { method: "setTag", key: "screen", value: "notifications" },
+    ]);
+
+    // Every prefix: a screen is never paired with another screen's counts.
+    // Null counts are the gap between the clear and the new canvas counts.
+    let screen: string | null = null;
+    let counts: unknown = null;
+    for (const call of calls) {
+      if (call.method === "setTag" && call.key === "screen") {
+        screen = typeof call.value === "string" ? call.value : null;
+      }
+      if (call.method === "setContext" && call.key === "screen_details") {
+        counts = call.value;
+      }
+      if (counts !== null) {
+        expect({ screen, counts }).toEqual({
+          screen: "canvas",
+          counts: canvasCounts,
+        });
+      }
+    }
   });
 });
 

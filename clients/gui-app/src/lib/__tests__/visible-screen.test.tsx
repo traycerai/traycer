@@ -23,6 +23,7 @@ import {
   seedActiveEpicTabInTabsStore,
 } from "@/stores/tabs/test-support/tabs-store-fixtures";
 import type { TabRef } from "@/stores/tabs/types";
+import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
 import { useVisibleCanvasCountsStore } from "@/stores/visible-canvas-counts-store";
 
 const EPIC_TAB_ID = "tab-visible-screen";
@@ -91,11 +92,47 @@ function canvasWithTile(): EpicCanvasState {
   };
 }
 
+const CHAT_INSTANCE = "inst-chat";
+const ENGAGED_CANVAS_INSTANCE = "inst-canvas-engaged";
+
 function resetStores(): void {
   resetTabsStoreForTest();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useNotificationsPopoverStore.getState().setOpen(false);
   useVisibleCanvasCountsStore.setState({ byArtifactId: new Map() });
+  useEngagedMobileTileStore.setState({ byTabId: new Map() });
+}
+
+/** The first tile is a chat. A second tile is the canvas whose counts are published. */
+function taskWithChatFirst(): EpicCanvasState {
+  return {
+    root: {
+      kind: "pane",
+      id: "pane-1",
+      tabInstanceIds: [CHAT_INSTANCE, ENGAGED_CANVAS_INSTANCE],
+      activeTabId: CHAT_INSTANCE,
+      previewTabId: null,
+      activationHistory: [CHAT_INSTANCE],
+    },
+    activePaneId: "pane-1",
+    tilesByInstanceId: {
+      [CHAT_INSTANCE]: {
+        id: "chat-1",
+        instanceId: CHAT_INSTANCE,
+        type: "chat",
+        name: "Chat",
+        hostId: "host-1",
+      },
+      [ENGAGED_CANVAS_INSTANCE]: {
+        id: ARTIFACT_ID,
+        instanceId: ENGAGED_CANVAS_INSTANCE,
+        type: "canvas",
+        name: "Board",
+        hostId: "host-1",
+      },
+    },
+    sizesByGroupId: {},
+  };
 }
 
 function seedCanvas(boards: number, liveBoards: number): void {
@@ -257,6 +294,38 @@ describe("VisibleScreenPublisher", () => {
       kind: "canvas",
       counts: { boards: 201, liveBoards: 9 },
     });
+  });
+
+  it("reports the engaged canvas and that canvas's counts when the first tile is a chat", () => {
+    const canvas = taskWithChatFirst();
+    const engaged = canvas.tilesByInstanceId[ENGAGED_CANVAS_INSTANCE];
+    if (engaged === undefined) throw new Error("canvas tile missing");
+    seedActiveEpicTabInTabsStore(EPIC_TAB_ID);
+    useEpicCanvasStore.setState({
+      canvasByTabId: { [EPIC_TAB_ID]: canvas },
+    });
+    useVisibleCanvasCountsStore.setState({
+      byArtifactId: new Map([[ARTIFACT_ID, { boards: 200, liveBoards: 8 }]]),
+    });
+    useEngagedMobileTileStore.setState({
+      byTabId: new Map([[EPIC_TAB_ID, engaged]]),
+    });
+    const reportVisibleScreen = vi.fn();
+    renderPublisher(reportVisibleScreen);
+    expect(reportVisibleScreen).toHaveBeenCalledWith({
+      kind: "canvas",
+      counts: { boards: 200, liveBoards: 8 },
+    });
+  });
+
+  it("reports the first tile when the tab has not published one in use", () => {
+    seedActiveEpicTabInTabsStore(EPIC_TAB_ID);
+    useEpicCanvasStore.setState({
+      canvasByTabId: { [EPIC_TAB_ID]: taskWithChatFirst() },
+    });
+    const reportVisibleScreen = vi.fn();
+    renderPublisher(reportVisibleScreen);
+    expect(reportVisibleScreen).toHaveBeenCalledWith({ kind: "chat" });
   });
 
   it("does not report the same screen again", () => {

@@ -9,9 +9,16 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
+import androidx.lifecycle.Lifecycle;
+import androidx.lifecycle.LifecycleOwner;
+import androidx.lifecycle.LifecycleRegistry;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.PluginCall;
 import io.sentry.Breadcrumb;
 import io.sentry.DataCategory;
 import io.sentry.EnvelopeSender;
@@ -30,13 +37,17 @@ import io.sentry.SentryEvent;
 import io.sentry.SentryItemType;
 import io.sentry.SentryLevel;
 import io.sentry.SentryOptions;
-import io.sentry.android.core.AppState;
+import io.sentry.Session;
+import io.sentry.DateUtils;
+import io.sentry.android.core.AnrV2Integration;
 import io.sentry.android.core.SentryAndroid;
 import io.sentry.android.core.SentryAndroidOptions;
+import io.sentry.android.core.TombstoneIntegration;
 import io.sentry.android.core.cache.AndroidEnvelopeCache;
 import io.sentry.cache.EnvelopeCache;
 import io.sentry.cache.PersistingScopeObserver;
 import io.sentry.clientreport.DiscardReason;
+import io.sentry.protocol.Browser;
 import io.sentry.protocol.Mechanism;
 import io.sentry.protocol.Message;
 import io.sentry.protocol.SentryException;
@@ -45,6 +56,7 @@ import io.sentry.protocol.SentryThread;
 import io.sentry.protocol.User;
 import io.sentry.transport.ITransport;
 import io.sentry.transport.RateLimiter;
+import io.sentry.util.HintUtils;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -85,7 +97,9 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowActivityManager;
 
 /**
  * {@link NativeCrashReporting} as a capturing transport receives it after
@@ -111,9 +125,8 @@ public class NativeCrashReportingTest {
     public void clearCachedEnvelopes() throws Exception {
         flushTimeoutMillis = null;
         setStarted(null);
-        // A report's background word is this process-wide flag. Leave it in use
-        // so one test cannot change the message every later test stores.
-        setAppInBackground(false);
+        // Exit records are process-wide. A host-page case must not leak into the next test.
+        ShadowActivityManager.reset();
         deleteEnvelopes(RuntimeEnvironment.getApplication().getCacheDir());
     }
 
@@ -393,7 +406,7 @@ public class NativeCrashReportingTest {
     @Test
     public void reportWebContentProcessGone_storesTheReportAndSendsNothing() throws Exception {
         Started crashed = start(true, "abc123", null);
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        reportGone(WebContentProcessGone.WEBVIEW_MAIN, true);
         assertNoCrashSent();
         assertStoredReport(crashed, WebContentProcessGone.WEBVIEW_MAIN, "crashed", "abc123");
 
@@ -401,7 +414,7 @@ public class NativeCrashReportingTest {
         setStarted(null);
         deleteEnvelopes(RuntimeEnvironment.getApplication().getCacheDir());
         Started killed = start(true, "abc123", null);
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, false);
+        reportGone(WebContentProcessGone.WEBVIEW_MAIN, false);
         assertNoCrashSent();
         assertStoredReport(killed, WebContentProcessGone.WEBVIEW_MAIN, "killed", "abc123");
     }
@@ -411,7 +424,7 @@ public class NativeCrashReportingTest {
         Started started = start(true, "abc123", "not-on-the-wire");
         assertEquals("not-on-the-wire", started.options.getTags().get("dropped"));
         assertTrue(hasProcessor(started.options, "DefaultAndroidEventProcessor"));
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        reportGone(WebContentProcessGone.WEBVIEW_MAIN, true);
         SentryEvent event = readStoredEvent(started.options, onlyEnvelope(cacheDirectory(started.options)));
         assertNull(event.getUser());
         assertNull(event.getTag("dropped"));
@@ -422,7 +435,7 @@ public class NativeCrashReportingTest {
     @Test
     public void reportWebContentProcessGone_isSentAtTheNextStart() throws Exception {
         Started first = start(true, "abc123", null);
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        reportGone(WebContentProcessGone.WEBVIEW_MAIN, true);
         File stored = onlyEnvelope(cacheDirectory(first.options));
         SentryId id = readStoredEvent(first.options, stored).getEventId();
         assertNoCrashSent();
@@ -446,9 +459,9 @@ public class NativeCrashReportingTest {
         Sentry.close();
         File cache = RuntimeEnvironment.getApplication().getCacheDir();
         int before = countEnvelopes(cache);
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, false);
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, false);
+        reportGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        reportGone(WebContentProcessGone.WEBVIEW_MAIN, false);
+        reportGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, false);
         assertEquals(before, countEnvelopes(cache));
         assertEquals(before, countSuffix(cache, ".tmp"));
         assertEquals(0, envelopes.size());
@@ -501,7 +514,7 @@ public class NativeCrashReportingTest {
         });
         reader.start();
         try {
-            NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+            reportGone(WebContentProcessGone.WEBVIEW_MAIN, true);
         } finally {
             release.countDown();
             reader.join(15_000);
@@ -530,7 +543,7 @@ public class NativeCrashReportingTest {
             }
         });
         try {
-            NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+            reportGone(WebContentProcessGone.WEBVIEW_MAIN, true);
         } finally {
             started.options.setSerializer(real);
         }
@@ -568,7 +581,7 @@ public class NativeCrashReportingTest {
             }
         });
         try {
-            NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+            reportGone(WebContentProcessGone.WEBVIEW_MAIN, true);
         } finally {
             started.options.setSerializer(real);
         }
@@ -599,7 +612,7 @@ public class NativeCrashReportingTest {
         SentryId middleId = readStoredEvent(started.options, middle).getEventId();
         SentryId newestId = readStoredEvent(started.options, newest).getEventId();
 
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        reportGone(WebContentProcessGone.WEBVIEW_MAIN, true);
         assertNoCrashSent();
         assertFalse(oldest.exists());
         assertTrue(middle.exists());
@@ -646,7 +659,7 @@ public class NativeCrashReportingTest {
         File older = writeCachedReport(started.options, dir, now - 20_000);
         File newer = writeCachedReport(started.options, dir, now - 10_000);
 
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        reportGone(WebContentProcessGone.WEBVIEW_MAIN, true);
         assertNoCrashSent();
         assertTrue(older.exists());
         assertTrue(newer.exists());
@@ -691,7 +704,7 @@ public class NativeCrashReportingTest {
     public void reportWebContentProcessGone_storesTheHostPageForItsNextStart() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         Started first = start(false, "abc123", null);
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, false);
+        reportGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, false);
         assertEquals(envelopes.toString(), 0, envelopes.size());
         File stored = onlyEnvelope(new File(first.options.getCacheDirPath()));
         assertEquals(cachePath(context, "sentry-hostpage"), stored.getParentFile().getAbsolutePath());
@@ -750,7 +763,7 @@ public class NativeCrashReportingTest {
         Context context = RuntimeEnvironment.getApplication();
         Started main = start(true, "abc123", null);
         assertEquals(cachePath(context, "sentry"), main.options.getCacheDirPath());
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        reportGone(WebContentProcessGone.WEBVIEW_MAIN, true);
         assertNoCrashSent();
         File landed = onlyEnvelope(cacheDirectory(main.options));
         assertEquals(main.options.getCacheDirPath(), landed.getParentFile().getAbsolutePath());
@@ -761,7 +774,7 @@ public class NativeCrashReportingTest {
         deleteEnvelopes(context.getCacheDir());
         Started host = start(false, "abc123", null);
         assertEquals(cachePath(context, "sentry-hostpage"), host.options.getCacheDirPath());
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, false);
+        reportGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, false);
         assertEquals(0, envelopes.size());
         File hostLanded = onlyEnvelope(new File(host.options.getCacheDirPath()));
         assertEquals(host.options.getCacheDirPath(), hostLanded.getParentFile().getAbsolutePath());
@@ -772,7 +785,8 @@ public class NativeCrashReportingTest {
     @Test
     public void listener_returnsFalse() {
         WebView webView = new WebView(RuntimeEnvironment.getApplication());
-        boolean handled = new WebContentProcessGoneListener().onRenderProcessGone(webView, detail(true));
+        boolean handled = new WebContentProcessGoneListener(activityIn(Lifecycle.State.RESUMED))
+                .onRenderProcessGone(webView, detail(true));
         assertFalse(handled);
     }
 
@@ -797,7 +811,7 @@ public class NativeCrashReportingTest {
             breadcrumb.setData("arguments", Arrays.asList("board", "open"));
             scope.addBreadcrumb(breadcrumb);
         });
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        reportGone(WebContentProcessGone.WEBVIEW_MAIN, true);
 
         SentryEvent event = readStoredEvent(started.options, onlyEnvelope(cacheDirectory(started.options)));
         assertEquals("Web view content process ended: canvas (crashed)", event.getMessage().getFormatted());
@@ -823,7 +837,7 @@ public class NativeCrashReportingTest {
     @Test
     public void reportWebContentProcessGone_usesUnknownWhenTheScopeNamesNoScreen() throws Exception {
         Started started = start(true, "abc123", null);
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, false);
+        reportGone(WebContentProcessGone.WEBVIEW_MAIN, false);
         SentryEvent event = readStoredEvent(started.options, onlyEnvelope(cacheDirectory(started.options)));
         assertEquals("Web view content process ended: unknown (killed)", event.getMessage().getFormatted());
         assertEquals(WebContentProcessGone.SCREEN_UNKNOWN, event.getTag(CrashReportProjection.TAG_SCREEN));
@@ -836,7 +850,7 @@ public class NativeCrashReportingTest {
     public void reportWebContentProcessGone_namesTheHostPageEvenWhenTheScopeSaysCanvas() throws Exception {
         Started started = start(false, "abc123", null);
         Sentry.configureScope(scope -> scope.setTag(CrashReportProjection.TAG_SCREEN, "canvas"));
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, true);
+        reportGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, true);
         SentryEvent event = readStoredEvent(started.options, onlyEnvelope(new File(started.options.getCacheDirPath())));
         assertEquals("Web view content process ended: host_page (crashed)", event.getMessage().getFormatted());
         assertEquals(WebContentProcessGone.SCREEN_HOST_PAGE, event.getTag(CrashReportProjection.TAG_SCREEN));
@@ -846,22 +860,100 @@ public class NativeCrashReportingTest {
     }
 
     @Test
-    public void reportWebContentProcessGone_namesABackgroundEnd() throws Exception {
+    public void reportWebContentProcessGone_readsInUseFromTheShowingActivity() throws Exception {
         Started started = start(true, "abc123", null);
-        setAppInBackground(true);
+        // In front: the title names the end and not the background.
+        assertChatEnd(started, Lifecycle.State.RESUMED, "in_use", "Web view content process ended: chat (killed)");
+        deleteEnvelopes(new File(started.options.getCacheDirPath()));
+        // Paused (STARTED) and stopped (CREATED) are both not in front.
+        assertChatEnd(started, Lifecycle.State.STARTED, "background", "Web view content process ended: chat (killed, in background)");
+        deleteEnvelopes(new File(started.options.getCacheDirPath()));
+        assertChatEnd(started, Lifecycle.State.CREATED, "background", "Web view content process ended: chat (killed, in background)");
+    }
+
+    @Test
+    public void beforeSend_reportsAHostPageAnrWithoutThePage() {
+        assertHostPageExitDropped(true);
+    }
+
+    @Test
+    public void beforeSend_reportsAHostPageTombstoneWithoutThePage() {
+        assertHostPageExitDropped(false);
+    }
+
+    @Test
+    public void beforeSend_keepsThePageWhenTheExitIsTheMainProcess() {
+        Context context = RuntimeEnvironment.getApplication();
+        SentryAndroidOptions options = configured(context);
+        recordExit(context.getPackageName(), EXITED_AT);
         try {
-            Sentry.configureScope(scope -> scope.setTag(CrashReportProjection.TAG_SCREEN, "chat"));
-            NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, false);
-            SentryEvent event = readStoredEvent(started.options, onlyEnvelope(cacheDirectory(started.options)));
-            assertEquals("Web view content process ended: chat (killed, in background)", event.getMessage().getFormatted());
-            assertEquals("background", event.getTag(WebContentProcessGone.TAG_APP_STATE));
-            assertEquals("chat", event.getTag(CrashReportProjection.TAG_SCREEN));
-            assertEquals(
-                    Arrays.asList(WebContentProcessGone.FINGERPRINT_PREFIX, "android", "chat", "killed", "background"),
-                    event.getFingerprints());
+            assertPageKept(sendPageExit(options, anrAt(options)));
         } finally {
-            setAppInBackground(false);
+            ShadowActivityManager.reset();
         }
+    }
+
+    @Test
+    public void beforeSend_keepsThePageWhenAndroidHasNoMatchingExit() {
+        Context context = RuntimeEnvironment.getApplication();
+        SentryAndroidOptions options = configured(context);
+        ShadowActivityManager.reset();
+        assertPageKept(sendPageExit(options, tombstoneAt(options)));
+    }
+
+    @Test
+    public void addBreadcrumb_keepsTheTimeThePageRecorded() throws Exception {
+        init(config("abc123"), null);
+        Sentry.configureScope(scope -> scope.clearBreadcrumbs());
+        double recordedAt = 1700000100.25;
+        new CrashContextPlugin().addBreadcrumb(breadcrumbCall(recordedAt));
+        Breadcrumb stamped = lastBreadcrumb();
+        assertEquals(CrashContextPlugin.PAGE_ORIGIN, stamped.getOrigin());
+        assertEquals("fetch", stamped.getCategory());
+        assertEquals(Math.round(recordedAt * 1000), stamped.getTimestamp().getTime());
+
+        Sentry.configureScope(scope -> scope.clearBreadcrumbs());
+        long before = System.currentTimeMillis();
+        new CrashContextPlugin().addBreadcrumb(breadcrumbCall(null));
+        long after = System.currentTimeMillis();
+        Breadcrumb fresh = lastBreadcrumb();
+        assertEquals(CrashContextPlugin.PAGE_ORIGIN, fresh.getOrigin());
+        assertEquals("fetch", fresh.getCategory());
+        long at = fresh.getTimestamp().getTime();
+        assertTrue(fresh.getTimestamp().toString(), at >= before && at <= after);
+    }
+
+    @Test
+    public void reportWebContentProcessGone_marksAnOpenRunCrashed() throws Exception {
+        Started started = start(true, "abc123", null);
+        Sentry.startSession();
+        assertNotNull(currentSession());
+        reportGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        SentryEvent event = readStoredEvent(started.options, onlyEnvelope(cacheDirectory(started.options)));
+        // `.sentry-native/last_crash`, directly under this start's cache folder.
+        File marker = crashMarker(started.options);
+        assertTrue(marker.getAbsolutePath(), marker.isFile());
+        String text = new String(Files.readAllBytes(marker.toPath()), StandardCharsets.UTF_8);
+        assertEquals(DateUtils.getTimestamp(event.getTimestamp()), text);
+        assertFalse(text.contains("\n"));
+    }
+
+    @Test
+    public void reportWebContentProcessGone_leavesNoMarkerWhenNoRunIsOpen() throws Exception {
+        Started started = start(true, "abc123", null);
+        Sentry.endSession();
+        assertNull(currentSession());
+        reportGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        assertFalse(crashMarker(started.options).exists());
+    }
+
+    @Test
+    public void reportWebContentProcessGone_hostPageLeavesNoCrashMarker() throws Exception {
+        Started started = start(false, "abc123", null);
+        Sentry.startSession();
+        assertNotNull(currentSession());
+        reportGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, true);
+        assertFalse(crashMarker(started.options).exists());
     }
 
     @Test
@@ -940,16 +1032,192 @@ public class NativeCrashReportingTest {
     }
 
     /**
-     * {@code setInBackground} is package-private. The observer's owner is unused,
-     * so these callbacks are how a test in this package sets the process-wide flag.
+     * A showing activity. {@code createUnsafe} does not require the main thread.
+     * The state is stepped forward: a jump from {@code INITIALIZED} is not a
+     * transition the registry accepts.
      */
-    private static void setAppInBackground(boolean inBackground) {
-        AppState.LifecycleObserver observer = AppState.getInstance().new LifecycleObserver();
-        if (inBackground) {
-            observer.onStop(null);
-        } else {
-            observer.onStart(null);
+    private static Lifecycle activityIn(Lifecycle.State state) {
+        LifecycleRegistry registry = LifecycleRegistry.createUnsafe(new LifecycleOwner() {
+            @Override
+            public Lifecycle getLifecycle() {
+                return null;
+            }
+        });
+        if (state == Lifecycle.State.DESTROYED) {
+            registry.setCurrentState(Lifecycle.State.CREATED);
+            registry.setCurrentState(Lifecycle.State.DESTROYED);
+            return registry;
         }
+        if (state != Lifecycle.State.INITIALIZED) registry.setCurrentState(Lifecycle.State.CREATED);
+        if (state == Lifecycle.State.STARTED || state == Lifecycle.State.RESUMED) {
+            registry.setCurrentState(Lifecycle.State.STARTED);
+        }
+        if (state == Lifecycle.State.RESUMED) registry.setCurrentState(Lifecycle.State.RESUMED);
+        return registry;
+    }
+
+    /**
+     * The cases written before the activity decided in-use. They are the page
+     * in front, so the stored title stays without ", in background".
+     */
+    private static void reportGone(String webView, boolean crashed) {
+        NativeCrashReporting.reportWebContentProcessGone(webView, crashed, activityIn(Lifecycle.State.RESUMED));
+    }
+
+    private void assertChatEnd(Started started, Lifecycle.State state, String appState, String title) throws Exception {
+        Sentry.configureScope(scope -> scope.setTag(CrashReportProjection.TAG_SCREEN, "chat"));
+        NativeCrashReporting.reportWebContentProcessGone(
+                WebContentProcessGone.WEBVIEW_MAIN, false, activityIn(state));
+        SentryEvent event = readStoredEvent(started.options, onlyEnvelope(cacheDirectory(started.options)));
+        assertEquals(title, event.getMessage().getFormatted());
+        assertEquals(appState, event.getTag(WebContentProcessGone.TAG_APP_STATE));
+        assertEquals("chat", event.getTag(CrashReportProjection.TAG_SCREEN));
+        assertEquals(
+                Arrays.asList(WebContentProcessGone.FINGERPRINT_PREFIX, "android", "chat", "killed", appState),
+                event.getFingerprints());
+    }
+
+    private static final long EXITED_AT = 1_734_000_000_000L;
+
+    private SentryAndroidOptions configured(Context context) {
+        SentryAndroidOptions options = new SentryAndroidOptions();
+        NativeCrashReporting.configure(context, options, config("abc123"), true);
+        return options;
+    }
+
+    /** The page's screen, counts, browser and trail, as the main process saved them. */
+    private static SentryEvent pageExit() {
+        SentryEvent event = new SentryEvent();
+        event.setTag(CrashReportProjection.TAG_SCREEN, "canvas");
+        Map<String, Object> counts = new HashMap<>();
+        counts.put("boards", 200);
+        counts.put("live_boards", 8);
+        event.getContexts().put(CrashReportProjection.CONTEXT_SCREEN_DETAILS, counts);
+        Browser browser = new Browser();
+        browser.setName("Chrome");
+        browser.setVersion("120.0");
+        event.getContexts().setBrowser(browser);
+        Breadcrumb page = new Breadcrumb();
+        page.setOrigin(CrashContextPlugin.PAGE_ORIGIN);
+        page.setType("http");
+        page.setCategory("fetch");
+        page.setMessage("GET");
+        page.setData("url", "https://api.example/boards");
+        Breadcrumb lifecycle = new Breadcrumb();
+        lifecycle.setCategory("ui.lifecycle");
+        lifecycle.setData("state", "resumed");
+        lifecycle.setData("screen", "MainActivity");
+        event.setBreadcrumbs(Arrays.asList(page, lifecycle));
+        return event;
+    }
+
+    private void assertHostPageExitDropped(boolean anr) {
+        Context context = RuntimeEnvironment.getApplication();
+        SentryAndroidOptions options = configured(context);
+        recordExit(context.getPackageName() + HostPageActivity.PROCESS_SUFFIX, EXITED_AT);
+        try {
+            Object hint = anr ? anrAt(options) : tombstoneAt(options);
+            SentryEvent sent = sendPageExit(options, hint);
+            assertEquals(WebContentProcessGone.SCREEN_HOST_PAGE, sent.getTag(CrashReportProjection.TAG_SCREEN));
+            assertNull(sent.getContexts().get(CrashReportProjection.CONTEXT_SCREEN_DETAILS));
+            assertNull(sent.getContexts().get(Browser.TYPE));
+            assertNotNull(sent.getBreadcrumbs());
+            assertEquals(1, sent.getBreadcrumbs().size());
+            Breadcrumb kept = sent.getBreadcrumbs().get(0);
+            assertEquals("ui.lifecycle", kept.getCategory());
+            assertEquals("resumed", kept.getData("state"));
+            assertEquals("MainActivity", kept.getData("screen"));
+        } finally {
+            ShadowActivityManager.reset();
+        }
+    }
+
+    private static void assertPageKept(SentryEvent sent) {
+        assertEquals("canvas", sent.getTag(CrashReportProjection.TAG_SCREEN));
+        Map<?, ?> details = (Map<?, ?>) sent.getContexts().get(CrashReportProjection.CONTEXT_SCREEN_DETAILS);
+        assertNotNull(details);
+        assertEquals(200, ((Number) details.get("boards")).intValue());
+        assertEquals(8, ((Number) details.get("live_boards")).intValue());
+        Object browser = sent.getContexts().get(Browser.TYPE);
+        assertTrue(String.valueOf(browser), browser instanceof Browser);
+        assertEquals("Chrome", ((Browser) browser).getName());
+        assertEquals("120.0", ((Browser) browser).getVersion());
+        assertNotNull(sent.getBreadcrumbs());
+        assertEquals(2, sent.getBreadcrumbs().size());
+        assertEquals("fetch", sent.getBreadcrumbs().get(0).getCategory());
+        assertEquals("https://api.example/boards", sent.getBreadcrumbs().get(0).getData("url"));
+        assertEquals("ui.lifecycle", sent.getBreadcrumbs().get(1).getCategory());
+    }
+
+    private static SentryEvent sendPageExit(SentryAndroidOptions options, Object sdkHint) {
+        SentryOptions.BeforeSendCallback beforeSend = options.getBeforeSend();
+        assertNotNull(beforeSend);
+        SentryEvent sent = beforeSend.execute(pageExit(), HintUtils.createWithTypeCheckHint(sdkHint));
+        assertNotNull(sent);
+        return sent;
+    }
+
+    private static AnrV2Integration.AnrV2Hint anrAt(SentryOptions options) {
+        // The first long is the flush wait. The exit's time is the third argument.
+        return new AnrV2Integration.AnrV2Hint(0L, options.getLogger(), EXITED_AT, false, false);
+    }
+
+    private static TombstoneIntegration.TombstoneHint tombstoneAt(SentryOptions options) {
+        return new TombstoneIntegration.TombstoneHint(0L, options.getLogger(), EXITED_AT, false);
+    }
+
+    private static void recordExit(String processName, long timestamp) {
+        Context context = RuntimeEnvironment.getApplication();
+        ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        assertNotNull(manager);
+        Shadows.shadowOf(manager).addApplicationExitInfo(ShadowActivityManager.ApplicationExitInfoBuilder.newBuilder()
+                .setProcessName(processName)
+                .setTimestamp(timestamp)
+                .setPid(21)
+                .setReason(ApplicationExitInfo.REASON_ANR)
+                .setStatus(0)
+                .build());
+    }
+
+    /**
+     * {@code resolve} would send through a null bridge. The breadcrumb is already
+     * on the scope by then, so the test only has to let the call return.
+     */
+    private static PluginCall breadcrumbCall(Double timestamp) throws JSONException {
+        JSObject data = new JSObject();
+        if (timestamp != null) data.put("timestamp", timestamp.doubleValue());
+        data.put("type", "http");
+        data.put("category", "fetch");
+        data.put("level", "info");
+        data.put("message", "GET");
+        return new PluginCall(null, "TraycerCrashContext", "1", "addBreadcrumb", data) {
+            @Override
+            public void resolve() {}
+        };
+    }
+
+    private static Breadcrumb lastBreadcrumb() {
+        AtomicReference<Breadcrumb> found = new AtomicReference<>();
+        Sentry.configureScope(scope -> {
+            // The scope keeps breadcrumbs in a queue. Copy it to read the last one.
+            List<Breadcrumb> crumbs = new ArrayList<>(scope.getBreadcrumbs());
+            assertFalse(crumbs.isEmpty());
+            found.set(crumbs.get(crumbs.size() - 1));
+        });
+        Breadcrumb breadcrumb = found.get();
+        assertNotNull(breadcrumb);
+        return breadcrumb;
+    }
+
+    private static Session currentSession() {
+        AtomicReference<Session> found = new AtomicReference<>();
+        Sentry.configureScope(scope -> found.set(scope.getSession()));
+        return found.get();
+    }
+
+    /** The SDK's crash marker, beside the cached envelopes in this start's cache folder. */
+    private static File crashMarker(SentryOptions options) {
+        return new File(options.getCacheDirPath(), EnvelopeCache.NATIVE_CRASH_MARKER_FILE);
     }
 
     /**
@@ -1153,6 +1421,9 @@ public class NativeCrashReportingTest {
 
     private static void deleteEnvelopes(File dir) {
         if (dir == null || !dir.exists()) return;
+        // `.sentry-native/last_crash` sits under the cache folder. A leftover marks the next run crashed.
+        File marker = new File(dir, EnvelopeCache.NATIVE_CRASH_MARKER_FILE);
+        if (marker.isFile()) marker.delete();
         File[] children = dir.listFiles();
         if (children == null) return;
         for (File child : children) {
