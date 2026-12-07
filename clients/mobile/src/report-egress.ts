@@ -10,8 +10,9 @@
  * Nothing is copied from a report when a trusted source exists: the release
  * and environment come from the shell's config, the SDK's name and version
  * from the SDK itself, tags and contexts from what the shell approved. Every
- * other name - a breadcrumb's category and type, an exception's mechanism, a
- * dropped item's reason - is kept only if it is one of the fixed values the
+ * other name - push registration's failure classification, a breadcrumb's
+ * category and type, an exception's mechanism, a dropped item's reason - is
+ * kept only if it is one of the fixed values the
  * SDK and this app emit. Free text goes through `maskReportText`.
  *
  * Per envelope item: an `event` and a `session` are rebuilt, a
@@ -49,6 +50,7 @@ import {
   type SessionItem,
   type SessionStatus,
 } from "@sentry/core";
+import type { PushRegistrationFailure } from "./push-registration";
 import { REDACTED, maskReportText, originOf } from "./report-text-mask";
 
 /** The tags and contexts the shell itself approved (`sentry.ts`). */
@@ -180,7 +182,7 @@ export function projectEvent(
     logentry: logMessage === undefined ? undefined : { message: logMessage },
     exception: exceptions.length === 0 ? undefined : { values: exceptions },
     breadcrumbs: arrayOf(fieldOf(raw, "breadcrumbs"))?.map(projectBreadcrumb),
-    tags: details.tags,
+    tags: { ...details.tags, ...pushFailureTagOf(fieldOf(raw, "tags")) },
     contexts: details.contexts,
     debug_meta: images.length === 0 ? undefined : { images },
   };
@@ -535,6 +537,33 @@ function eventSdk(): SdkInfo {
     version: SDK_VERSION,
     settings: { infer_ip: "never" },
   };
+}
+
+/**
+ * Push registration's failure classification (`push-registration.ts`), the
+ * one tag a report supplies for itself: kept only as one of its fixed values.
+ * Listed as a record so the type holds this list to the classification both
+ * ways - a value added there fails to compile here until it is added.
+ */
+const PUSH_REGISTRATION_FAILURES: Readonly<
+  Record<PushRegistrationFailure, true>
+> = {
+  "provider-error": true,
+  "provider-timeout": true,
+  "listener-error": true,
+  "registration-error": true,
+  "upload-error": true,
+  unauthorized: true,
+  rejected: true,
+  "network-error": true,
+};
+
+function pushFailureTagOf(tags: unknown): Record<string, string> {
+  const failure = fieldOf(tags, "push.failure");
+  return typeof failure === "string" &&
+    Object.hasOwn(PUSH_REGISTRATION_FAILURES, failure)
+    ? { "push.failure": failure }
+    : {};
 }
 
 /** `value` when it is one of `allowed`, typed as that value. */

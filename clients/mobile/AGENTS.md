@@ -134,8 +134,9 @@ device. Android sets no `android:screenOrientation`.
   one: every envelope is rebuilt there
   from named fields alone, and nothing is copied from a report when a trusted
   source exists - release and environment from the baked config, tags and
-  contexts from what the shell approved, names (breadcrumb categories,
-  mechanism types, drop reasons) only from fixed enums, frames only from
+  contexts from what the shell approved, names (push registration's failure
+  classification, breadcrumb categories, mechanism types, drop reasons) only
+  from fixed enums, frames only from
   files of the exact `/assets/<name>-<hash>.js` shape the build emits, on the
   app's own origin - so a field nobody listed never
   leaves, whoever set it. Free text keeps only allowed span shapes

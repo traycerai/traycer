@@ -648,6 +648,91 @@ describe("what leaves the phone", () => {
     expect(maskReportText(maskReportText(ALLOW_TEXT))).toBe(ALLOW_MASKED);
   });
 
+  it("drops an open quote before the cut, and keeps a closed one", async () => {
+    const probe =
+      "info ".repeat(360) +
+      '{"password": "correct ' +
+      "horse battery staple ".repeat(1000) +
+      '"}';
+    const ordinary = `${"info ".repeat(600)}the end`;
+    const apostrophes = "don't O’Neill ".repeat(200);
+    const singleOpen = `${"info ".repeat(360)}'secret ${"horse ".repeat(1000)}`;
+    const closed = `${"info ".repeat(300)}'kept' ${"info ".repeat(300)}`;
+    const samples = [probe, ordinary, apostrophes, singleOpen, closed];
+    for (const sample of samples) {
+      expect(sample.length).toBeGreaterThan(TEXT_LIMIT);
+      const once = maskReportText(sample);
+      expect(once.length).toBeLessThanOrEqual(TEXT_LIMIT);
+      expect(maskReportText(once)).toBe(once);
+    }
+
+    const masked = maskReportText(probe);
+    expect(masked).toContain("info");
+    expect(masked.endsWith(`<redacted>${CUT_MARKER}`)).toBe(true);
+    expect(masked).not.toContain("horse");
+    expect(masked).not.toContain("battery");
+    expect(masked).not.toContain("staple");
+
+    const cut = maskReportText(ordinary);
+    expect(cut).toContain("info");
+    expect(cut.endsWith(CUT_MARKER)).toBe(true);
+    expect(cut).not.toContain("end");
+
+    const words = maskReportText(apostrophes);
+    expect(words).toContain("don't");
+    expect(words).toContain("O’Neill");
+
+    const single = maskReportText(singleOpen);
+    expect(single).toContain("info");
+    expect(single).not.toContain("secret");
+    expect(single).not.toContain("horse");
+
+    const kept = maskReportText(closed);
+    expect(kept).toContain("kept");
+    expect(kept).toContain("info");
+
+    const options = sentryInitOptions(phoneConfig(""), NETWORK);
+    const beforeBreadcrumb = options?.beforeBreadcrumb;
+    const beforeSend = options?.beforeSend;
+    if (beforeBreadcrumb === undefined || beforeSend === undefined) {
+      throw new Error("expected the phone hooks");
+    }
+    const recordedCrumb = beforeBreadcrumb(
+      { category: "console", message: probe },
+      {},
+    );
+    const atRecord = recordedCrumb?.message;
+    const recordedEvent = returnedEvent(
+      beforeSend(
+        {
+          type: undefined,
+          exception: { values: [{ type: "Error", value: probe }] },
+        },
+        {},
+      ),
+    );
+    const recordedValue = recordedEvent.exception?.values?.[0]?.value;
+
+    const sent = startClient("production");
+    addBreadcrumb({
+      category: "console",
+      level: "error",
+      message: probe,
+    });
+    captureException(new Error(probe));
+    await flushed();
+    const event = eventsFrom(sent)[0];
+    const consoleCrumb = breadcrumbsOf(event).find(
+      (breadcrumb) => fieldOf(breadcrumb, "category") === "console",
+    );
+    const wireMessage = fieldOf(consoleCrumb, "message");
+    const wireValue = fieldOf(exceptionOf(event), "value");
+    expect(atRecord).toBe(masked);
+    expect(wireMessage).toBe(atRecord);
+    expect(recordedValue).toBe(masked);
+    expect(wireValue).toBe(recordedValue);
+  });
+
   it("caps a long message before the shared hooks scan it", () => {
     const options = sentryInitOptions(
       {

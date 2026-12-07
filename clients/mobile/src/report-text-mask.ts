@@ -8,6 +8,9 @@
  * 1. The text is cut to a fixed length at a whitespace boundary, dropping the
  *    span the limit falls inside, so nothing below runs on an unbounded input
  *    and no half-span (the start of an email) is left looking like a word.
+ *    A quote left open by the cut is dropped from its opening mark on: the
+ *    redaction below only recognises a quoted credential whole, and would
+ *    leave the words of a cut-open passphrase looking like ordinary text.
  * 2. The shared credential and home-folder redaction runs on what is left.
  * 3. The text is split on whitespace, and a span is kept only if it is a word
  *    (letters in any script, with at most inner apostrophes or hyphens) or a
@@ -109,12 +112,58 @@ function maskOnce(text: string): string {
   return kept.length === 0 ? CUT : `${kept}${CUT_SUFFIX}`;
 }
 
-/** `text` up to the budget, ending at a whitespace boundary. */
+/**
+ * `text` up to the budget, ending at a whitespace boundary and before any
+ * quote the cut leaves open.
+ */
 function withinBudget(text: string): string {
   if (text.length <= MAX_TEXT_LENGTH) return text;
   let end = MAX_TEXT_LENGTH;
   while (end > 0 && !WHITESPACE.test(text.charAt(end))) end -= 1;
-  return text.slice(0, end).trimEnd();
+  const kept = text.slice(0, end);
+  const openQuote = openQuoteStart(kept);
+  return (openQuote < 0 ? kept : kept.slice(0, openQuote)).trimEnd();
+}
+
+/** Each quoting mark with the mark that closes it. */
+const CLOSING_QUOTES: ReadonlyMap<string, string> = new Map([
+  ['"', '"'],
+  ["'", "'"],
+  ["`", "`"],
+  ["“", "”"],
+  ["‘", "’"],
+  ["«", "»"],
+]);
+const LETTER = /\p{L}/u;
+
+/** Where a quote that `text` opens and never closes starts, or -1. */
+function openQuoteStart(text: string): number {
+  let start = -1;
+  let closing = "";
+  for (let index = 0; index < text.length; index += 1) {
+    const mark = text.charAt(index);
+    if (isApostrophe(text, index)) continue;
+    if (start >= 0) {
+      if (mark === closing) start = -1;
+      continue;
+    }
+    const closes = CLOSING_QUOTES.get(mark);
+    if (closes !== undefined) {
+      start = index;
+      closing = closes;
+    }
+  }
+  return start;
+}
+
+/** `'` or `’` between two letters is part of a word (`don't`), not a quote. */
+function isApostrophe(text: string, index: number): boolean {
+  const mark = text.charAt(index);
+  return (
+    (mark === "'" || mark === "’") &&
+    LETTER.test(text.charAt(index - 1)) &&
+    LETTER.test(text.charAt(index + 1))
+  );
 }
 
 /** The markers this module writes stay as they are, so masking twice is masking once. */

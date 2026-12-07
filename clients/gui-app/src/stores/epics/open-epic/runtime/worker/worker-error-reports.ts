@@ -26,6 +26,7 @@
 import {
   getClient,
   getCurrentScope,
+  type BrowserClient,
   registerWebWorker,
   type Event,
   type StackFrame,
@@ -56,8 +57,16 @@ interface WebWorkerIntegration {
   addWorker(worker: WorkerMessageChannel): void;
 }
 
-function installedWebWorkerIntegration(): WebWorkerIntegration | undefined {
-  return getClient()?.getIntegrationByName<WebWorkerIntegration>("WebWorker");
+/** The current client, when it is one that asked for worker reports. */
+function reportingClient():
+  | { client: BrowserClient; integration: WebWorkerIntegration }
+  | undefined {
+  const client = getClient<BrowserClient>();
+  const integration =
+    client?.getIntegrationByName<WebWorkerIntegration>("WebWorker");
+  return client === undefined || integration === undefined
+    ? undefined
+    : { client, integration };
 }
 
 /** The part of a dedicated worker's global scope this module uses. */
@@ -152,19 +161,20 @@ function typeOfReason(reason: unknown): string {
 
 /**
  * Page side: opts a just-constructed worker in, and listens for its reduced
- * rejections ahead of the bridge, which never sees them.
+ * rejections ahead of the bridge, which never sees them. They are reported
+ * through the client that enrolled the worker, never one put in its place.
  */
 export function enrollWorkerForErrorReports(
   worker: WorkerMessageChannel,
 ): void {
-  const integration = installedWebWorkerIntegration();
-  if (integration === undefined) return;
-  integration.addWorker(worker);
+  const reporting = reportingClient();
+  if (reporting === undefined) return;
+  reporting.integration.addWorker(worker);
   worker.addEventListener("message", (event) => {
     const rejection = fieldOf(event.data, REJECTION_KEY);
     if (!isWorkerFailure(rejection)) return;
     event.stopImmediatePropagation();
-    reportWorkerFailure("rejection", rejection);
+    reportWorkerFailure(reporting.client, "rejection", rejection);
   });
   worker.postMessage({ [OPT_IN_KEY]: true });
 }
@@ -182,7 +192,11 @@ export function reportRuntimeWorkerFatal(
   message: string,
   stack: string | null,
 ): void {
-  reportWorkerFailure("fatal", { message, stack });
+  bestEffort(() => {
+    const reporting = reportingClient();
+    if (reporting === undefined) return;
+    reportWorkerFailure(reporting.client, "fatal", { message, stack });
+  });
 }
 
 /**
@@ -192,19 +206,18 @@ export function reportRuntimeWorkerFatal(
  * a new page error.
  */
 function reportWorkerFailure(
+  client: BrowserClient,
   kind: "fatal" | "rejection",
   failure: WorkerFailure,
 ): void {
   bestEffort(() => {
-    const client = getClient();
-    if (client?.getIntegrationByName("WebWorker") === undefined) return;
     queueMicrotask(() => {
       bestEffort(() => {
-        // Through the client that asked for worker reports, or not at all: a
-        // client put in its place since then asked for nothing, and need not
-        // project what it sends the way the shell's does. Captured on that
-        // client object itself, so a switch while the event is being built
-        // cannot redirect it.
+        // Through `client`, the one that asked for these reports, or not at
+        // all: a client put in its place since then asked for nothing, and
+        // need not project what it sends the way the shell's does. Captured
+        // on that client object itself, so a switch while the event is being
+        // built cannot redirect it.
         const scope = getCurrentScope();
         if (scope.getClient() !== client) return;
         client.captureEvent(

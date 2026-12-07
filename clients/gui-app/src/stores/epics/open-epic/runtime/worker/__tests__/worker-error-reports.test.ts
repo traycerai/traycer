@@ -5,7 +5,7 @@
  * posts debug ids and reduced rejections, and the page builds events from a
  * closed set of fields.
  */
-import { flush, getClient, init } from "@sentry/browser";
+import { flush, getClient, init, webWorkerIntegration } from "@sentry/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createFakeBridgePair,
@@ -580,6 +580,65 @@ describe("worker error reports with webWorkerIntegration", () => {
     } finally {
       globalThis.queueMicrotask = original;
     }
+  });
+
+  it("drops a rejection once the enrolling client is no longer current", async () => {
+    await resetSentry();
+    const sentA = startWebWorkerClient(undefined);
+    const clientA = getClient();
+    if (clientA === undefined) throw new Error("expected client A");
+    const { page, worker } = openPorts();
+    const side = workerScope(worker, undefined, []);
+    listenForErrorReportOptIn(side.scope);
+    const reply = nextMessage(page);
+    const delivered = rejectionsDelivered(page, 1);
+    enrollWorkerForErrorReports(pageChannel(page, []));
+    await reply;
+
+    const sentB: unknown[] = [];
+    init({
+      dsn: "https://public@sentry.invalid/1",
+      defaultIntegrations: false,
+      integrations: [webWorkerIntegration({ worker: [] })],
+      transport: () => ({
+        send: (envelope) => {
+          sentB.push(envelope);
+          return Promise.resolve({ statusCode: 200 });
+        },
+        flush: () => Promise.resolve(true),
+      }),
+    });
+    side.reject(new Error("after the switch"));
+    await delivered;
+    await Promise.resolve();
+    const clientB = getClient();
+    if (clientB === undefined) throw new Error("expected client B");
+    const flushedA = await clientA.flush(2_000);
+    const flushedB = await clientB.flush(2_000);
+    if (!flushedA || !flushedB) {
+      throw new Error("Sentry client did not flush");
+    }
+    expect(eventsFrom(sentA)).toEqual([]);
+    expect(eventsFrom(sentB)).toEqual([]);
+  });
+
+  it("reports a rejection on the enrolling client while it stays current", async () => {
+    await resetSentry();
+    const sentA = startWebWorkerClient(undefined);
+    const { page, worker } = openPorts();
+    const side = workerScope(worker, undefined, []);
+    listenForErrorReportOptIn(side.scope);
+    const reply = nextMessage(page);
+    const delivered = rejectionsDelivered(page, 1);
+    enrollWorkerForErrorReports(pageChannel(page, []));
+    await reply;
+    side.reject(new Error("kept on the enrolling client"));
+    await whenCaptured(delivered);
+    const events = eventsFrom(sentA);
+    expect(events).toHaveLength(1);
+    expect(fieldOf(exceptionOf(events[0]), "value")).toBe(
+      "kept on the enrolling client",
+    );
   });
 
   it("keeps the report on the opted-in client when the parser switches clients", async () => {
