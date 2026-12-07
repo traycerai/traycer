@@ -530,7 +530,8 @@ describe("staged apply without matching ML-DSA evidence", () => {
 
           expect(result.outcome).toBe("applied");
           await assertApplied();
-          expect(milestones()).toEqual(["stop", "swap"]);
+          // A forced stop repeats the unit stop to cancel a pending relaunch.
+          expect(milestones()).toEqual(["stop", "stop", "swap"]);
         } finally {
           config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
         }
