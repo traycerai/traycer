@@ -6,30 +6,19 @@ import type {
 import type {
   EnvironmentNotice,
   EnvironmentStatusResponse,
-  LocalOverride,
   LocalOverrideTarget,
-  RemoteAccessState,
 } from "@traycer/protocol/host/environment-schemas";
 import {
   keepLocalTarget,
   keepLocalText,
   keptUndoFailedText,
-  localOverrideLabel,
-  MOVED_NOTICE_TEXT,
-  movedNoticeShown,
   noticeText,
-  REMOTE_ACCESS_QUESTION,
-  REMOTE_ACCESS_TEXT,
-  remoteAccessQuestionShown,
   reviewText,
-  sameOverrideTarget,
   SETUP_STEPS,
   setupView,
-  shownRemoteAccess,
   teamOwnedText,
   undoRefusalText,
 } from "@/components/settings/host-scope/host-access-model";
-import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 
 type Setup = EnvironmentStatusResponse["setup"];
 
@@ -73,18 +62,6 @@ function reviewEntry(overrides: Partial<ReviewHeldEntry>): ReviewHeldEntry {
 }
 
 describe("the fixed copy", () => {
-  it("states the question and the three remote-access answers in the person's words", () => {
-    expect(REMOTE_ACCESS_QUESTION).toBe(
-      "Allow other devices and agents on your account to reach this computer?",
-    );
-    expect(REMOTE_ACCESS_TEXT).toEqual({
-      on: "On. Other devices and agents signed in to your account can reach this computer.",
-      turning_off:
-        "Turning off. Other devices and agents are being disconnected.",
-      off: "Off. Other devices and agents can't reach this computer. Your settings still reach it.",
-    });
-  });
-
   it("names the setup steps in order", () => {
     expect(SETUP_STEPS).toEqual([
       { stage: "registering", label: "Registering this host" },
@@ -96,94 +73,12 @@ describe("the fixed copy", () => {
     ]);
   });
 
-  it("words the moved notice and the team line", () => {
-    expect(MOVED_NOTICE_TEXT).toBe(
-      "Your settings moved to Personal. Review what changed.",
-    );
+  it("words the team line and the keep-local lines", () => {
     expect(teamOwnedText("Acme")).toBe("These settings belong to Acme.");
     expect(keepLocalText("dev-box")).toBe("Keep dev-box's value on dev-box");
     expect(keptUndoFailedText("dev-box")).toBe(
       "Kept on dev-box, but couldn't undo the change everywhere.",
     );
-  });
-});
-
-describe("shownRemoteAccess", () => {
-  const cases: ReadonlyArray<
-    [
-      label: string,
-      status: RemoteAccessState,
-      lastAnswer: RemoteAccessState | null,
-      shown: RemoteAccessState,
-    ]
-  > = [
-    ["no answer, status on", "on", null, "on"],
-    ["no answer, status off", "off", null, "off"],
-    ["no answer, status turning_off", "turning_off", null, "turning_off"],
-    ["turning_off answer, status still on", "on", "turning_off", "turning_off"],
-    [
-      "turning_off answer, status turning_off",
-      "turning_off",
-      "turning_off",
-      "turning_off",
-    ],
-    ["turning_off answer, status off confirms it", "off", "turning_off", "off"],
-    ["an on answer falls through to a status of off", "off", "on", "off"],
-    ["an on answer falls through to a status of on", "on", "on", "on"],
-    ["an off answer falls through to a status of on", "on", "off", "on"],
-  ];
-  it.each(cases)("%s", (_label, status, lastAnswer, shown) => {
-    expect(shownRemoteAccess(status, lastAnswer)).toBe(shown);
-  });
-});
-
-describe("remoteAccessQuestionShown", () => {
-  const personal = { kind: "personal" } as const;
-  const team = { kind: "team", teamName: "Acme" } as const;
-  const cases: ReadonlyArray<
-    [
-      label: string,
-      overrides: Partial<EnvironmentStatusResponse>,
-      answered: boolean,
-      shown: boolean,
-    ]
-  > = [
-    [
-      "personal, off, unanswered",
-      { principal: personal, remoteAccess: "off" },
-      false,
-      true,
-    ],
-    [
-      "personal, off, already answered",
-      { principal: personal, remoteAccess: "off" },
-      true,
-      false,
-    ],
-    ["team principal", { principal: team, remoteAccess: "off" }, false, false],
-    [
-      "no principal yet",
-      { principal: null, remoteAccess: "off" },
-      false,
-      false,
-    ],
-    [
-      "personal, remote access on",
-      { principal: personal, remoteAccess: "on" },
-      false,
-      false,
-    ],
-    [
-      "personal, turning off",
-      { principal: personal, remoteAccess: "turning_off" },
-      false,
-      false,
-    ],
-  ];
-  it.each(cases)("%s", (_label, overrides, answered, shown) => {
-    expect(
-      remoteAccessQuestionShown(environmentStatusFixture(overrides), answered),
-    ).toBe(shown);
   });
 });
 
@@ -274,148 +169,6 @@ describe("setupView", () => {
       kind: "running",
       stepIndex: 2,
     });
-  });
-});
-
-describe("movedNoticeShown", () => {
-  const migration = notice({ source: "migration" });
-  const offline = notice({ source: "offline" });
-  interface MovedCase {
-    readonly label: string;
-    readonly setupRecord: Setup;
-    readonly notices: readonly EnvironmentNotice[];
-    readonly dismissed: boolean;
-    readonly shown: boolean;
-  }
-  const cases: readonly MovedCase[] = [
-    {
-      label: "setup done by state with a migration notice",
-      setupRecord: setup("applying", "done"),
-      notices: [migration],
-      dismissed: false,
-      shown: true,
-    },
-    {
-      label: "setup done by stage with a migration notice",
-      setupRecord: setup("done", "running"),
-      notices: [offline, migration],
-      dismissed: false,
-      shown: true,
-    },
-    {
-      label: "dismissed on this desktop",
-      setupRecord: setup("applying", "done"),
-      notices: [migration],
-      dismissed: true,
-      shown: false,
-    },
-    {
-      label: "no setup record",
-      setupRecord: null,
-      notices: [migration],
-      dismissed: false,
-      shown: false,
-    },
-    {
-      label: "setup still running",
-      setupRecord: setup("moving_settings", "running"),
-      notices: [migration],
-      dismissed: false,
-      shown: false,
-    },
-    {
-      label: "setup stopped",
-      setupRecord: setup("moving_settings", "failed"),
-      notices: [migration],
-      dismissed: false,
-      shown: false,
-    },
-    {
-      label: "no migration notice",
-      setupRecord: setup("applying", "done"),
-      notices: [offline],
-      dismissed: false,
-      shown: false,
-    },
-    {
-      label: "no notices at all",
-      setupRecord: setup("applying", "done"),
-      notices: [],
-      dismissed: false,
-      shown: false,
-    },
-  ];
-  it.each(cases)("$label", (movedCase) => {
-    expect(
-      movedNoticeShown(
-        environmentStatusFixture({ setup: movedCase.setupRecord }),
-        movedCase.notices,
-        movedCase.dismissed,
-      ),
-    ).toBe(movedCase.shown);
-  });
-});
-
-describe("localOverrideLabel and sameOverrideTarget", () => {
-  function override(target: LocalOverrideTarget): LocalOverride {
-    return { target, os: "any", value: "v", setAt: 1 };
-  }
-
-  it("names a variable by its key and a provider's variable by the provider and the key", () => {
-    expect(localOverrideLabel(override({ kind: "variable", key: "A" }))).toBe(
-      "A",
-    );
-    expect(
-      localOverrideLabel(
-        override({
-          kind: "env_override",
-          providerId: "claude-code",
-          key: "ANTHROPIC_API_KEY",
-        }),
-      ),
-    ).toBe("ANTHROPIC_API_KEY (Claude Code)");
-    expect(
-      localOverrideLabel(
-        override({ kind: "env_override", providerId: "codex", key: "K" }),
-      ),
-    ).toBe("K (Codex)");
-  });
-
-  const variableA: LocalOverrideTarget = { kind: "variable", key: "A" };
-  const variableB: LocalOverrideTarget = { kind: "variable", key: "B" };
-  const claudeK: LocalOverrideTarget = {
-    kind: "env_override",
-    providerId: "claude-code",
-    key: "K",
-  };
-  const codexK: LocalOverrideTarget = {
-    kind: "env_override",
-    providerId: "codex",
-    key: "K",
-  };
-  const claudeL: LocalOverrideTarget = {
-    kind: "env_override",
-    providerId: "claude-code",
-    key: "L",
-  };
-  const comparisons: ReadonlyArray<
-    [
-      label: string,
-      a: LocalOverrideTarget,
-      b: LocalOverrideTarget,
-      same: boolean,
-    ]
-  > = [
-    ["the same variable", variableA, { kind: "variable", key: "A" }, true],
-    ["two variables", variableA, variableB, false],
-    ["the same provider variable", claudeK, { ...claudeK }, true],
-    ["another provider, same key", claudeK, codexK, false],
-    ["the same provider, another key", claudeK, claudeL, false],
-    ["a variable and a provider variable", variableA, claudeK, false],
-    ["a provider variable and a variable", claudeK, variableA, false],
-  ];
-  it.each(comparisons)("%s", (_label, a, b, same) => {
-    expect(sameOverrideTarget(a, b)).toBe(same);
   });
 });
 

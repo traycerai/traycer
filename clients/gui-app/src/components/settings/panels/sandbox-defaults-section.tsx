@@ -230,6 +230,7 @@ export function SandboxDefaultsSection(props: {
               os: null,
               value: { ...defaults },
               revision: body.revision,
+              from: null,
             });
           }}
         />

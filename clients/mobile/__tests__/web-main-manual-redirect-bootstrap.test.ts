@@ -6,6 +6,19 @@ const boot = vi.hoisted(() => ({
   request: vi.fn(),
   onRender: null as (() => void) | null,
 }));
+const sentrySdk = vi.hoisted(() => {
+  const workerIntegration = { name: "WebWorker" };
+  return {
+    workerIntegration,
+    init: vi.fn(),
+    addIntegration: vi.fn(),
+    makeFetchTransport: vi.fn(),
+    webWorkerIntegration: vi.fn(() => workerIntegration),
+  };
+});
+const shellSentry = vi.hoisted(() => ({
+  sentryInitOptions: vi.fn(() => ({ dsn: "https://public@sentry.invalid/1" })),
+}));
 const WINDOW_LINEAGE_KEY = "traycer-gui-app:window-lineage";
 
 vi.mock("react-dom/client", () => ({
@@ -26,7 +39,12 @@ vi.mock("@capacitor/core", () => ({
 }));
 vi.mock("@capacitor/keyboard", () => ({ Keyboard: {} }));
 vi.mock("@capacitor/push-notifications", () => ({ PushNotifications: {} }));
-vi.mock("@sentry/browser", () => ({ init: vi.fn() }));
+vi.mock("@sentry/browser", () => ({
+  init: sentrySdk.init,
+  addIntegration: sentrySdk.addIntegration,
+  makeFetchTransport: sentrySdk.makeFetchTransport,
+  webWorkerIntegration: sentrySdk.webWorkerIntegration,
+}));
 vi.mock("capacitor-native-settings", () => ({
   AndroidSettings: {
     AppNotification: "notifications",
@@ -101,7 +119,10 @@ vi.mock("../src/mobile-runner-host", () => ({
     readonly listRegisteredHosts = vi.fn();
   },
 }));
-vi.mock("../src/sentry", () => ({ sentryInitOptions: () => null }));
+vi.mock("../src/sentry", () => ({
+  sentryInitOptions: shellSentry.sentryInitOptions,
+  attachBuildAndPhoneDetails: vi.fn(),
+}));
 vi.mock("../src/device-describer", () => ({ MobileDeviceDescriber: class {} }));
 vi.mock("../src/file-save", () => ({
   MobileFileSave: class {},
@@ -187,6 +208,18 @@ describe("mobile entry fetch installation", () => {
 
       const firstLineage = await mockGuiAppWithRealWindowLineage();
       await import("../src/web/main");
+      // The SDK's own network transport is what the closed projection wraps.
+      expect(shellSentry.sentryInitOptions).toHaveBeenCalledWith(
+        expect.anything(),
+        sentrySdk.makeFetchTransport,
+      );
+      expect(sentrySdk.webWorkerIntegration).toHaveBeenCalledWith({
+        worker: [],
+      });
+      expect(sentrySdk.addIntegration).toHaveBeenCalledTimes(1);
+      expect(sentrySdk.addIntegration).toHaveBeenCalledWith(
+        sentrySdk.workerIntegration,
+      );
       const installedFetch = window.fetch;
       expect(installedFetch).not.toBe(nativePlatformFetch);
       const response = await installedFetch("https://authn.example.invalid/", {
@@ -245,7 +278,9 @@ describe("mobile entry fetch installation", () => {
       const webRender = renderSignal();
 
       await mockGuiAppWithRealWindowLineage();
+      const integrationCalls = sentrySdk.addIntegration.mock.calls.length;
       await import("../src/web/main");
+      expect(sentrySdk.addIntegration.mock.calls.length).toBe(integrationCalls);
       expect(window.fetch).toBe(webPlatformFetch);
       await webRender.rendered;
     } finally {

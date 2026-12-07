@@ -852,6 +852,8 @@ function hostErrorToastMessage(error: HostRpcError, fallback: string) {
   if (error.code === "removed-by-person") return REMOVED_PROFILE_PIN_TEXT;
   // The host refused an account its environment holds, in its own words.
   if (error.code === "environment-managed") return error.message;
+  // A save whose computer left the environment its page read: nothing was saved.
+  if (error.code === "host-left-environment") return error.message;
   if (isLastOwnerRevokeError(error.message)) {
     return "Can't revoke the only Owner. Transfer ownership first.";
   }

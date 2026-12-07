@@ -92,6 +92,8 @@ function hostRefusesEnvironmentSave(message: string): boolean {
   );
 }
 
+// `remoteAccess` keeps a computer left Off listed by an authn from before
+// Remote access was always on; nothing reads the field.
 const HOSTS_PATH =
   "api/v3/hosts?include=binding,owner,remoteAccess,sandboxState";
 
@@ -348,7 +350,7 @@ function parseAnswer<T>(
  * reads as never enrolled; both only once the pid record is proven current
  * (`slotHost`). A host it does not prove leaves the placement unread.
  */
-async function enrolledHostId(): Promise<string | null> {
+export async function enrolledHostId(): Promise<string | null> {
   const own = hostEnrollmentRecordPath(config.environment);
   if (config.environment !== "dev") return enrollmentRecordHostId(own);
   const running = await slotHost();

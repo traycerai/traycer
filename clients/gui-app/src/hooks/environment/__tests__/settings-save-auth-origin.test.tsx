@@ -356,6 +356,7 @@ describe("settings save origin through the real AuthService", () => {
           os: null,
           value: { pinnedVersion: "1.2.0", autoDownload: false },
           revision: 3,
+          from: null,
         }),
       ).rejects.toBeDefined();
     });

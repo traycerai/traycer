@@ -19,18 +19,26 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
-  readConfigurationHistoryAnswer,
-  readConfigurationHostAnswer,
-  type ConfigurationHistoryAnswer,
-  type ConfigurationHostAnswer,
+  readConfigurationHistory,
+  readConfigurationHostList,
 } from "@traycer-clients/shared/environment/configuration-hosts";
-import type { EnvironmentHistoryRequest } from "@traycer/protocol/host/environment/configuration-contracts";
+import {
+  writeConfigurationItemForHost,
+  type ConfigurationItemWrite,
+  type ConfigurationItemWriteForHostAnswer,
+} from "@traycer-clients/shared/environment/configuration-settings";
+import type {
+  EnvironmentHistoryRequest,
+  EnvironmentHistoryResponse,
+} from "@traycer/protocol/host/environment/configuration-contracts";
+import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { HostScopedMutationContext } from "@/hooks/host/use-host-scoped-mutation";
 import {
   callEnvironmentCloud,
   environmentCloudHostError,
   type EnvironmentCloudMethod,
+  type EnvironmentCloudResponse,
   type EnvironmentCloudSend,
   type EnvironmentHandOver,
 } from "@/lib/environment/environment-cloud-calls";
@@ -181,19 +189,50 @@ export function beginEnvironmentCloudOperation(
     );
 }
 
+/** An item write held to `hostId` still being in its environment, or unheld for null. */
+export type EnvironmentItemWriteForHost = (
+  write: ConfigurationItemWrite,
+  hostId: string | null,
+) => Promise<ConfigurationItemWriteForHostAnswer>;
+
 /**
- * An environment's host list and history: authn's whole answers, each read
- * only through its `shown`, since a computer with Remote access off is named
- * only in the app running on it. Begun once per operation, as
- * {@link beginEnvironmentCloudOperation}.
+ * {@link beginEnvironmentCloudOperation}'s item write, naming the computer
+ * whose placement chose its environment. It is handed over as any write is.
+ */
+export function beginEnvironmentItemWriteForHost(
+  source: EnvironmentCloudSource | null,
+  handOver: EnvironmentHandOver,
+): EnvironmentItemWriteForHost {
+  const cloud = source === null ? null : source();
+  return (write, hostId) =>
+    readOnOperation(
+      cloud,
+      write.method === "PUT"
+        ? "environment.configuration.items.put"
+        : "environment.configuration.items.delete",
+      async (bound) => {
+        const answer = await writeConfigurationItemForHost(
+          bound,
+          write,
+          hostId,
+        );
+        await handOver(write.request.environmentId);
+        return answer;
+      },
+    );
+}
+
+/**
+ * An environment's host list and history, as authn answers them. Begun once
+ * per operation, as {@link beginEnvironmentCloudOperation}.
  */
 export interface EnvironmentCloudAnswers {
   readonly hostList: (
     environmentId: string,
-  ) => Promise<ConfigurationHostAnswer>;
+  ) => Promise<EnvironmentHostListResponseV12>;
   readonly history: (
     request: EnvironmentHistoryRequest,
-  ) => Promise<ConfigurationHistoryAnswer>;
+  ) => Promise<EnvironmentHistoryResponse>;
 }
 
 export function beginEnvironmentCloudAnswers(
@@ -203,11 +242,11 @@ export function beginEnvironmentCloudAnswers(
   return {
     hostList: (environmentId) =>
       readOnOperation(cloud, "environment.host.list", (bound) =>
-        readConfigurationHostAnswer(bound, environmentId),
+        readConfigurationHostList(bound, environmentId),
       ),
     history: (request) =>
       readOnOperation(cloud, "environment.history", (bound) =>
-        readConfigurationHistoryAnswer(bound, request),
+        readConfigurationHistory(bound, request),
       ),
   };
 }
@@ -330,7 +369,7 @@ interface UseEnvironmentCloudMutationArgs<
   readonly invalidateMethods: ReadonlyArray<keyof HostRpcRegistry & string>;
   readonly onSuccess?:
     | ((
-        data: ResponseOfMethod<HostRpcRegistry, Method>,
+        data: EnvironmentCloudResponse<Method>,
         variables: RequestOfMethod<HostRpcRegistry, Method>,
         hostId: string | null,
         captured: Captured,
@@ -350,7 +389,7 @@ export function useEnvironmentCloudMutation<
 >(
   args: UseEnvironmentCloudMutationArgs<Method, Captured>,
 ): UseMutationResult<
-  ResponseOfMethod<HostRpcRegistry, Method>,
+  EnvironmentCloudResponse<Method>,
   HostRpcError,
   RequestOfMethod<HostRpcRegistry, Method>,
   HostScopedMutationContext<Captured>
@@ -360,7 +399,7 @@ export function useEnvironmentCloudMutation<
   const handOver = useEnvironmentHandOver();
   const queryClient = useQueryClient();
   return useMutation<
-    ResponseOfMethod<HostRpcRegistry, Method>,
+    EnvironmentCloudResponse<Method>,
     HostRpcError,
     RequestOfMethod<HostRpcRegistry, Method>,
     HostScopedMutationContext<Captured>

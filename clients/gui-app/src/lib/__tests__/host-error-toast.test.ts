@@ -240,6 +240,19 @@ describe("toastFromHostError", () => {
     );
   });
 
+  it("shows the app's own sentence for a save whose computer left its environment", () => {
+    toastFromHostError(
+      makeError(
+        "host-left-environment",
+        "This computer is no longer in this environment. Nothing was saved.",
+      ),
+      "Couldn't remove profile.",
+    );
+    expect(toast.error).toHaveBeenCalledWith(
+      "This computer is no longer in this environment. Nothing was saved.",
+    );
+  });
+
   it("shows last-owner copy when the host message preserves that reason", () => {
     toastFromHostError(
       makeError("RPC_ERROR", "Cannot revoke the last owner"),
