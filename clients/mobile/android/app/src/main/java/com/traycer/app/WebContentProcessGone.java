@@ -13,7 +13,9 @@ import io.sentry.protocol.SentryException;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -79,12 +81,6 @@ final class WebContentProcessGone {
         String cacheDir = options.getCacheDirPath();
         if (cacheDir == null) return;
         File directory = new File(cacheDir);
-        // The SDK caps its cache (`maxCacheItems`) on its own writes only; an
-        // offline crash loop must not grow the folder past it either.
-        if (files(directory, EnvelopeCache.SUFFIX_ENVELOPE_FILE).length >= options.getMaxCacheItems()) {
-            options.getLogger().log(SentryLevel.DEBUG, "The SDK's cache is full; the web view report is not stored");
-            return;
-        }
         directory.mkdirs();
         String name = event.getEventId() + EnvelopeCache.SUFFIX_ENVELOPE_FILE;
         File writing = new File(directory, name + WRITING_SUFFIX);
@@ -96,6 +92,7 @@ final class WebContentProcessGone {
             writing.delete();
             return;
         }
+        makeRoom(directory, options.getMaxCacheItems());
         if (!writing.renameTo(new File(directory, name))) {
             options.getLogger().log(SentryLevel.ERROR, "Could not store the web view report");
             writing.delete();
@@ -113,6 +110,18 @@ final class WebContentProcessGone {
         for (File writing : files(new File(cacheDir), WRITING_SUFFIX)) {
             if (writing.lastModified() < abandonedBefore) writing.delete();
         }
+    }
+
+    /**
+     * The SDK caps its cache (`maxCacheItems`) on its own writes only, so an
+     * offline crash loop could grow the folder without bound. At the cap the
+     * oldest reports go, as the SDK's own rotation drops its oldest for new
+     * ones: this incident is always kept.
+     */
+    private static void makeRoom(File directory, int maxItems) {
+        File[] stored = files(directory, EnvelopeCache.SUFFIX_ENVELOPE_FILE);
+        Arrays.sort(stored, Comparator.comparingLong(File::lastModified));
+        for (int i = 0; i <= stored.length - maxItems; i++) stored[i].delete();
     }
 
     private static File[] files(File directory, String suffix) {
