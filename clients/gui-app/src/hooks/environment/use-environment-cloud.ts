@@ -19,17 +19,19 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
-  readConfigurationHistoryAnswer,
-  readConfigurationHostAnswer,
-  type ConfigurationHistoryAnswer,
-  type ConfigurationHostAnswer,
+  readConfigurationHistory,
+  readConfigurationHostList,
 } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   writeConfigurationItemForHost,
   type ConfigurationItemWrite,
   type ConfigurationItemWriteForHostAnswer,
 } from "@traycer-clients/shared/environment/configuration-settings";
-import type { EnvironmentHistoryRequest } from "@traycer/protocol/host/environment/configuration-contracts";
+import type {
+  EnvironmentHistoryRequest,
+  EnvironmentHistoryResponse,
+} from "@traycer/protocol/host/environment/configuration-contracts";
+import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { HostScopedMutationContext } from "@/hooks/host/use-host-scoped-mutation";
 import {
@@ -221,18 +223,16 @@ export function beginEnvironmentItemWriteForHost(
 }
 
 /**
- * An environment's host list and history: authn's whole answers, each read
- * only through its `shown`, since a computer with Remote access off is named
- * only in the app running on it. Begun once per operation, as
- * {@link beginEnvironmentCloudOperation}.
+ * An environment's host list and history, as authn answers them. Begun once
+ * per operation, as {@link beginEnvironmentCloudOperation}.
  */
 export interface EnvironmentCloudAnswers {
   readonly hostList: (
     environmentId: string,
-  ) => Promise<ConfigurationHostAnswer>;
+  ) => Promise<EnvironmentHostListResponseV12>;
   readonly history: (
     request: EnvironmentHistoryRequest,
-  ) => Promise<ConfigurationHistoryAnswer>;
+  ) => Promise<EnvironmentHistoryResponse>;
 }
 
 export function beginEnvironmentCloudAnswers(
@@ -242,11 +242,11 @@ export function beginEnvironmentCloudAnswers(
   return {
     hostList: (environmentId) =>
       readOnOperation(cloud, "environment.host.list", (bound) =>
-        readConfigurationHostAnswer(bound, environmentId),
+        readConfigurationHostList(bound, environmentId),
       ),
     history: (request) =>
       readOnOperation(cloud, "environment.history", (bound) =>
-        readConfigurationHistoryAnswer(bound, request),
+        readConfigurationHistory(bound, request),
       ),
   };
 }

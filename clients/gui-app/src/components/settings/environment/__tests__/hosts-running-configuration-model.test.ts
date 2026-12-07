@@ -44,7 +44,6 @@ describe("hostsRunningConfiguration", () => {
   it("lists a host the cloud calls offline with an old report", () => {
     const { hosts } = hostsRunningConfiguration({
       rows: [row("a", { reachable: false, lastReportedAt: 1 })],
-      hidden: [],
       localHostIds: NO_LOCAL,
       unreadHostIds: NO_LOCAL,
       personal: true,
@@ -54,23 +53,9 @@ describe("hostsRunningConfiguration", () => {
     expect(hosts.map((host) => host.hostId)).toEqual(["a"]);
   });
 
-  it("never adds a host the list hides from this app back from its own status", () => {
-    const { hosts } = hostsRunningConfiguration({
-      rows: [row("a", {})],
-      hidden: [row("hidden", {})],
-      localHostIds: NO_LOCAL,
-      unreadHostIds: NO_LOCAL,
-      personal: true,
-      runningByStatus: [firsthand("hidden", {}), firsthand("c", {})],
-      firsthand: [],
-    });
-    expect(hosts.map((host) => host.hostId)).toEqual(["a", "c"]);
-  });
-
   it("leaves out Local-row hosts, adds status-only hosts, lists a host once", () => {
     const { hosts } = hostsRunningConfiguration({
       rows: [row("a", {}), row("b", {}), row("local", {})],
-      hidden: [],
       localHostIds: new Set(["local"]),
       unreadHostIds: NO_LOCAL,
       personal: true,
@@ -91,7 +76,6 @@ describe("hostsRunningConfiguration", () => {
   it("leaves out a host whose last report says it has a Local row", () => {
     const { hosts } = hostsRunningConfiguration({
       rows: [row("moved", {}), row("partial", { hasLocalRow: true })],
-      hidden: [],
       localHostIds: NO_LOCAL,
       unreadHostIds: NO_LOCAL,
       personal: true,
@@ -104,7 +88,6 @@ describe("hostsRunningConfiguration", () => {
   it("counts a host that reported without saying whether it has a Local row", () => {
     const { hosts } = hostsRunningConfiguration({
       rows: [row("older", { hasLocalRow: null, lastReportedAt: 5 })],
-      hidden: [],
       localHostIds: NO_LOCAL,
       unreadHostIds: NO_LOCAL,
       personal: true,
@@ -120,7 +103,6 @@ describe("hostsRunningConfiguration", () => {
         row("computer", { kind: "personal", lastReportedAt: null }),
         row("sandbox", { kind: "sandbox", lastReportedAt: null }),
       ],
-      hidden: [],
       localHostIds: NO_LOCAL,
       unreadHostIds: NO_LOCAL,
       personal: true,
@@ -136,7 +118,6 @@ describe("hostsRunningConfiguration", () => {
         row("partial", { hasLocalRow: true }),
         row("silent", { kind: "personal", lastReportedAt: null }),
       ],
-      hidden: [],
       localHostIds: NO_LOCAL,
       unreadHostIds: NO_LOCAL,
       personal: false,
@@ -150,7 +131,6 @@ describe("hostsRunningConfiguration", () => {
     const own = firsthand("own", { isLocalMachine: true });
     const input = {
       rows: [row("own", {})],
-      hidden: [],
       localHostIds: NO_LOCAL,
       personal: true,
       runningByStatus: [own],
@@ -172,7 +152,6 @@ describe("hostsRunningConfiguration", () => {
     const own = firsthand("own", { isLocalMachine: true });
     const input = {
       rows: [],
-      hidden: [],
       localHostIds: NO_LOCAL,
       personal: true,
       runningByStatus: [own],
@@ -197,7 +176,6 @@ describe("hostsRunningConfiguration", () => {
     ];
     const colliding = hostsRunningConfiguration({
       rows,
-      hidden: [],
       localHostIds: NO_LOCAL,
       unreadHostIds: NO_LOCAL,
       personal: true,
@@ -213,7 +191,6 @@ describe("hostsRunningConfiguration", () => {
     ]);
     const unique = hostsRunningConfiguration({
       rows: [row("own", { hostLabel: "windows-test-machine" })],
-      hidden: [],
       localHostIds: NO_LOCAL,
       unreadHostIds: NO_LOCAL,
       personal: true,
@@ -222,84 +199,6 @@ describe("hostsRunningConfiguration", () => {
     });
     expect(unique.hosts[0]?.name).toBe("windows-test-machine");
     expect(unique.collisions).toEqual([]);
-  });
-});
-
-describe("hostsRunningConfiguration's hiddenRunning", () => {
-  function hiddenRunning(input: {
-    readonly hidden: readonly EnvironmentHostRecordV12[];
-    readonly localHostIds: ReadonlySet<string>;
-    readonly unreadHostIds: ReadonlySet<string>;
-    readonly runningByStatus: readonly FirsthandHost[];
-  }): boolean {
-    return hostsRunningConfiguration({
-      ...input,
-      rows: [],
-      personal: true,
-      firsthand: [],
-    }).hiddenRunning;
-  }
-  const none = { localHostIds: NO_LOCAL, unreadHostIds: NO_LOCAL };
-
-  it("is true for a hidden computer that reported and has no Local row", () => {
-    expect(
-      hiddenRunning({
-        ...none,
-        hidden: [row("hidden", {})],
-        runningByStatus: [],
-      }),
-    ).toBe(true);
-  });
-
-  it("is false for a hidden computer whose report says it has a Local row", () => {
-    expect(
-      hiddenRunning({
-        ...none,
-        hidden: [row("hidden", { hasLocalRow: true })],
-        runningByStatus: [],
-      }),
-    ).toBe(false);
-  });
-
-  it("is false for a hidden computer that never reported", () => {
-    expect(
-      hiddenRunning({
-        ...none,
-        hidden: [row("hidden", { lastReportedAt: null })],
-        runningByStatus: [],
-      }),
-    ).toBe(false);
-  });
-
-  it("is true for a hidden computer whose own status says it runs Personal, though its row says it has a Local row", () => {
-    expect(
-      hiddenRunning({
-        ...none,
-        hidden: [row("hidden", { hasLocalRow: true })],
-        runningByStatus: [firsthand("hidden", {})],
-      }),
-    ).toBe(true);
-  });
-
-  it("is false while the hidden computer is one this app has not read or holds a Local row for", () => {
-    const hidden = [row("hidden", {})];
-    const runningByStatus = [firsthand("hidden", {})];
-    expect(
-      hiddenRunning({
-        hidden,
-        runningByStatus,
-        localHostIds: new Set(["hidden"]),
-        unreadHostIds: NO_LOCAL,
-      }),
-    ).toBe(false);
-    expect(
-      hiddenRunning({
-        hidden,
-        runningByStatus,
-        localHostIds: NO_LOCAL,
-        unreadHostIds: new Set(["hidden"]),
-      }),
-    ).toBe(false);
   });
 });
 

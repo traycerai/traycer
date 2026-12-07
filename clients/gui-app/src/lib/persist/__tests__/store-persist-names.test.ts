@@ -37,7 +37,6 @@ import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
-import { useHostAccessPromptsStore } from "@/stores/hosts/host-access-prompts-store";
 import { useTerminalAccountMentionStore } from "@/stores/onboarding/terminal-account-mention-store";
 
 // Call-site regression guard for the full persist-name chain:
@@ -167,11 +166,6 @@ const STORE_PERSIST_NAME_CASES: ReadonlyArray<
   ],
   ["useLayoutStore", useLayoutStore, "traycer-gui-app:layout"],
   ["useWatchHostStore", useWatchHostStore, "traycer-gui-app:watch-host"],
-  [
-    "useHostAccessPromptsStore",
-    useHostAccessPromptsStore,
-    "traycer-gui-app:host-access-prompts",
-  ],
   [
     "useTerminalAccountMentionStore",
     useTerminalAccountMentionStore,
