@@ -187,7 +187,7 @@ export async function putConfigurationItem(
   cloud: EnvironmentCloud,
   request: EnvironmentConfigurationItemPutRequest,
 ): Promise<EnvironmentConfigurationItemWriteResponse> {
-  const { environmentId, kind, ...body } = request;
+  const { environmentId, kind, from, ...body } = request;
   return itemWriteOutcome(
     cloud,
     environmentId,
@@ -197,7 +197,11 @@ export async function putConfigurationItem(
       cloud,
       "PUT",
       `${environmentPath(environmentId)}/items/${encodeURIComponent(kind)}`,
-      { ...body, upload: null },
+      // Only a rename names `from`: an authn from before renames refuses a
+      // body that carries it, and a plain put must still reach that one.
+      from === null
+        ? { ...body, upload: null }
+        : { ...body, upload: null, from },
     ),
   );
 }

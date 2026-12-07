@@ -106,6 +106,7 @@ export function ConfigurationProfiles(props: {
         os: null,
         value: { ...z.record(z.string(), z.json()).parse(item.value), enabled },
         revision: item.revision,
+        from: null,
       },
       {
         onSuccess: (result) => {
@@ -246,6 +247,7 @@ function ConfigurationProfileEditor(props: {
             : { color: accentColorOverride }),
         },
         revision: baseline.revision,
+        from: null,
       },
       { onSuccess },
     );

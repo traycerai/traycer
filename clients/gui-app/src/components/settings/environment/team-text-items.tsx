@@ -491,13 +491,16 @@ function PhoneTeamTextEditor(props: TeamTextEditorProps): ReactNode {
       commitSavedText(
         {
           ...props,
+          name,
+          displayName,
+          onName: setName,
           value,
           saved,
           typedOn: PHONE_SAVE_ONLY,
         },
         "person",
       );
-      if (value === saved) dismiss();
+      if (value === saved && name.trim() === displayName) dismiss();
       return;
     }
     if (!NAME_PATTERN.test(name.trim())) return;
@@ -650,7 +653,6 @@ function PhoneTeamTextFields(props: {
         <Input
           id={nameId}
           value={props.name}
-          readOnly={!props.isNew}
           disabled={props.busy}
           spellCheck={false}
           font="mono"
@@ -688,10 +690,11 @@ function InlineTeamTextEditor(props: TeamTextEditorProps): ReactNode {
   const saved = shownText(props.item, props.pending, props.accepted);
   const displayName =
     props.item === null ? "" : storedName(props.item.key, props.providerId);
+  // A row remounted while its rename is in flight shows the new name.
   const [name, setName] = useState(() =>
     props.item === null
       ? textDraftName(props.draft, props.providerId)
-      : displayName,
+      : storedName(props.pending?.key ?? props.item.key, props.providerId),
   );
   const [value, setValue] = useState(() =>
     props.draft === null
@@ -717,6 +720,10 @@ function InlineTeamTextEditor(props: TeamTextEditorProps): ReactNode {
     currentItem: props.currentItem,
     draft: props.draft,
     busy: props.busy,
+    name,
+    displayName,
+    providerId: props.providerId,
+    onName: setName,
     value,
     saved,
     kind: props.kind,
@@ -818,6 +825,11 @@ interface SavedTextCommit {
   readonly currentItem: ConfigurationItem | null;
   readonly draft: ConfigurationItemWrite | null;
   readonly busy: boolean;
+  /** The name as typed, and the saved one it renames. */
+  readonly name: string;
+  readonly displayName: string;
+  readonly providerId: string | null;
+  readonly onName: (name: string) => void;
   readonly value: string;
   readonly saved: string;
   readonly kind: "variable" | "env_override";
@@ -831,15 +843,18 @@ interface SavedTextCommit {
  * A saved row's value, written by the person (a blur, the phone's Save) or by
  * the row as it unmounts. A revision change, or leaving the page, unmounts the
  * row without a blur, so the unmount writes a dirty value; the hook decides
- * what an unmount may send (`ConfigurationWriteTrigger`). A saved row's name
- * is read-only: a saved name is not renamed.
+ * what an unmount may send (`ConfigurationWriteTrigger`). A new name renames
+ * the row in the same save, keeping its value: the write's original is the
+ * row at its old key (`configuration-item-writes.ts` sends that as `from`).
  */
 function commitSavedText(
   snap: SavedTextCommit,
   trigger: ConfigurationWriteTrigger,
 ): void {
-  if (snap.item === null) return;
-  if (snap.busy || snap.value === snap.saved) return;
+  if (snap.item === null || snap.busy) return;
+  const key = savedTextKey(snap, snap.item, trigger);
+  if (key === null || (key === snap.item.key && snap.value === snap.saved))
+    return;
   putText({
     kind: snap.kind,
     draft: snap.draft,
@@ -848,11 +863,32 @@ function commitSavedText(
       trigger === "person"
         ? snap.onWrite
         : (write) => snap.onUnmountWrite(write, snap.typedOn.current),
-    key: snap.item.key,
+    key,
     os: snap.item.os,
     value: snap.value,
     original: snap.currentItem,
   });
+}
+
+/**
+ * Where a saved row's write goes: its own key, or the person's new name. An
+ * unmount never renames, so it writes nothing once the name was changed. A
+ * name that is not a variable name, or a row no longer read, snaps back to the
+ * saved name and the value is written as it stands.
+ */
+function savedTextKey(
+  snap: SavedTextCommit,
+  item: ConfigurationItem,
+  trigger: ConfigurationWriteTrigger,
+): string | null {
+  const name = snap.name.trim();
+  if (name === snap.displayName) return item.key;
+  if (trigger === "unmount") return null;
+  if (!NAME_PATTERN.test(name) || snap.currentItem === null) {
+    snap.onName(snap.displayName);
+    return item.key;
+  }
+  return snap.providerId === null ? name : `${snap.providerId}:${name}`;
 }
 
 function putText(input: {
@@ -893,7 +929,12 @@ function textRowWrite(
 ): ConfigurationItemWrite | null {
   if (pending === null) return null;
   if (item === null) return pending.original === null ? pending : null;
-  return sameConfigurationItemAddress(pending, item) ? pending : null;
+  // A rename's write is the renamed row's too: its original is that row.
+  return sameConfigurationItemAddress(pending, item) ||
+    (pending.original !== null &&
+      sameConfigurationItemAddress(pending.original, item))
+    ? pending
+    : null;
 }
 
 function EditableTextRow(props: {
@@ -944,7 +985,6 @@ function EditableTextRow(props: {
       <div className="flex min-w-0 items-center gap-1.5">
         <Input
           value={props.name}
-          readOnly={!isNew}
           disabled={props.busy}
           spellCheck={false}
           aria-label={

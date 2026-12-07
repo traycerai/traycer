@@ -428,6 +428,7 @@ async function writeToService(
       ? await send("environment.configuration.items.put", {
           ...address,
           value: edit.value,
+          from: null,
         })
       : await send("environment.configuration.items.delete", address);
   invalidateConfigurationReads(queryClient, environmentId, [

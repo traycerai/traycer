@@ -3,7 +3,10 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
-import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
+import type {
+  EnvironmentConfigurationItemRenameFrom,
+  EnvironmentConfigurationItemWriteResponse,
+} from "@traycer/protocol/host/environment/configuration-contracts";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
@@ -19,6 +22,7 @@ export interface ConfigurationItemWrite {
   readonly os: ConfigurationItem["os"];
   readonly action: "put" | "remove";
   readonly value: ConfigurationItem["value"];
+  /** The row the write was made over; at another key, the row it renames. */
   readonly original: ConfigurationItem | null;
 }
 
@@ -180,6 +184,31 @@ function submitDraft(
       ? { write, told: revision, typedAt: revision, submitted: write.value }
       : { ...held, write, submitted: write.value },
   ];
+}
+
+/**
+ * The revision a write is sent at. A write whose original was read at another
+ * key renames that row: it creates its key, so its revision is null, and the
+ * revision read is the old row's, in `from`.
+ */
+function sentRevision(
+  asked: ConfigurationItemWrite,
+  revision: number | null,
+): {
+  readonly revision: number | null;
+  readonly from: EnvironmentConfigurationItemRenameFrom | null;
+} {
+  const original = asked.original;
+  if (original === null || original.key === asked.key)
+    return { revision, from: null };
+  return {
+    revision: null,
+    from: {
+      key: original.key,
+      os: original.os,
+      revision: revision ?? original.revision,
+    },
+  };
 }
 
 /** Never a revision a newer read put in the row unseen, so a change since is refused. */
@@ -400,18 +429,20 @@ export function useConfigurationItemWrites(
       failure: null,
       drafts: submitDraft(current.drafts, write, revision),
     }));
+    // From the write as asked: a draft held at the new name is not the renamed row.
+    const sent = sentRevision(asked, revision);
     const request = {
       environmentId: source.environmentId,
       kind: write.kind,
       key: write.key,
       os: write.os,
-      revision,
+      revision: sent.revision,
     };
     let result: EnvironmentConfigurationItemWriteResponse;
     try {
       armOrigin(trigger === "unmount" ? typedOn : null);
       result = await (write.action === "put"
-        ? put.mutateAsync({ ...request, value: write.value })
+        ? put.mutateAsync({ ...request, value: write.value, from: sent.from })
         : remove.mutateAsync(request));
     } catch (error) {
       setState((current) =>
