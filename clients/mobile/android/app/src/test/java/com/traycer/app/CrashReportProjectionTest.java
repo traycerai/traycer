@@ -60,7 +60,7 @@ public class CrashReportProjectionTest {
     private static final String WORDING =
             "Failed for a.b@c.com at https://h.example/p?q=1 (id 42)";
     private static final String MASKED_WORDING =
-            "Failed for [email] at https://h.example/p?q=1 (id 42)";
+            "Failed for <email> at https://h.example/p?q=1 (id 42)";
 
     private static final String[] DROPPED = {
         "a.b@c.com",

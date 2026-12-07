@@ -254,7 +254,7 @@ public class NativeCrashReportingTest {
         JSONObject value = sent.getJSONObject("exception").getJSONArray("values").getJSONObject(0);
         assertEquals("IllegalStateException", value.getString("type"));
         assertEquals(
-                "Failed for [email] at https://h.example/p?q=1 (id 42)",
+                "Failed for <email> at https://h.example/p?q=1 (id 42)",
                 value.getString("value"));
         assertEquals("error", sent.getString("level"));
     }

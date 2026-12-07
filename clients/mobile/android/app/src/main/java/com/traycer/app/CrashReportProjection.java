@@ -137,7 +137,7 @@ final class CrashReportProjection {
     private static SentryException exception(SentryException source) {
         SentryException kept = new SentryException();
         kept.setType(source.getType());
-        if (source.getValue() != null) kept.setValue(EMAIL.matcher(source.getValue()).replaceAll("[email]"));
+        if (source.getValue() != null) kept.setValue(EMAIL.matcher(source.getValue()).replaceAll("<email>"));
         kept.setModule(source.getModule());
         kept.setThreadId(source.getThreadId());
         if (source.getMechanism() != null) {
