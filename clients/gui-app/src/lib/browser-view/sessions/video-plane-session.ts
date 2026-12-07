@@ -359,14 +359,8 @@ export function createVideoPlaneSession(options: {
         return;
       }
       if (frame.kind === "sdpOffer") {
-        // Duplicate and superseded rounds are the registry's call: it owns the
-        // round in flight, and this session is not necessarily its only viewer.
-        entry.acceptOffer({
-          negotiationId: frame.negotiationId,
-          sdp: frame.sdp,
-          port,
-          iceServers: frame.iceServers,
-        });
+        // This build never answers a video offer. Still pictures keep arriving
+        // on the same subscription; no answer and no ICE leave the host there.
         return;
       }
       if (frame.kind !== "iceCandidate") return;
