@@ -1463,13 +1463,10 @@ function draftsWithHostDocument(
   };
 }
 
-/**
- * Clears the row holding `draftId`, and returns that row as it was before,
- * or `null` when no row holds the id.
- */
-export function applyComposerHostDelete(draftId: string): DraftState | null {
+/** Clears the row holding `draftId`, and returns whether a row held it. */
+export function applyComposerHostDelete(draftId: string): boolean {
   const key = findComposerDraftKeyByDraftId(draftId);
-  if (key === null) return null;
+  if (key === null) return false;
   const drafts = useComposerDraftStore.getState().drafts;
   const current = ensureDraft(drafts, key);
   useComposerDraftStore.setState({
@@ -1493,7 +1490,7 @@ export function applyComposerHostDelete(draftId: string): DraftState | null {
     }),
   });
   releaseDeletedDraftSlot({ kind: "chat-composer", key }, draftId);
-  return current;
+  return true;
 }
 
 export function collectComposerDirtyWrites(): ReadonlyArray<{

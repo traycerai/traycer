@@ -424,6 +424,15 @@ describe("listed and streamed documents against a host delete", () => {
       };
     });
   };
+  const ownRow = (key: string, hostId: string) => {
+    useComposerDraftStore.setState((state) => {
+      const row = state.drafts[key];
+      if (row === undefined) throw new Error("no row to own");
+      return {
+        drafts: { ...state.drafts, [key]: { ...row, ownerHostId: hostId } },
+      };
+    });
+  };
   const countWrites = (store: {
     readonly subscribe: (listener: () => void) => () => void;
   }) => {
@@ -605,17 +614,7 @@ describe("listed and streamed documents against a host delete", () => {
 
   it("uploads a second holder owned by another host once: a delete on one host's line leaves the other's alone", async () => {
     seedComposerRow(address(0), "shared", 1);
-    const key = seedComposerRow(address(1), "shared", 1);
-    useComposerDraftStore.setState((state) => {
-      const row = state.drafts[key];
-      if (row === undefined) throw new Error("no row to own");
-      return {
-        drafts: {
-          ...state.drafts,
-          [key]: { ...row, ownerHostId: OTHER_HOST_ID },
-        },
-      };
-    });
+    ownRow(seedComposerRow(address(1), "shared", 1), OTHER_HOST_ID);
     bindComposerDraftHost(address(0), HOST_ID);
     bindComposerDraftHost(address(1), OTHER_HOST_ID);
     const log = hostLog();
@@ -830,17 +829,7 @@ describe("listed and streamed documents against a host delete", () => {
 
   it("keeps a document older than one host's delete out when another host's later delete clears a row of the same id during its image read", async () => {
     seedComposerRow(address(0), "shared", 1);
-    const key = seedComposerRow(address(1), "shared", 1);
-    useComposerDraftStore.setState((state) => {
-      const row = state.drafts[key];
-      if (row === undefined) throw new Error("no row to own");
-      return {
-        drafts: {
-          ...state.drafts,
-          [key]: { ...row, ownerHostId: OTHER_HOST_ID },
-        },
-      };
-    });
+    ownRow(seedComposerRow(address(1), "shared", 1), OTHER_HOST_ID);
     const log = hostLog();
     log.blob = parkBlobReads();
     const otherLog = hostLog();
@@ -947,6 +936,111 @@ describe("listed and streamed documents against a host delete", () => {
 
     expect(rowAt(0)?.content).toEqual(typed("listed"));
     expect(rowAt(0)?.hostRevision).toBe(12);
+  });
+
+  it("empties a row for the owner's delete at a lower revision than the revision of another host's delete that cleared the owner's row", async () => {
+    const otherLog = hostLog();
+    otherLog.rows = [
+      {
+        ...composerDocument("cross-delivered", 2, address(0)),
+        ownerHostId: OTHER_HOST_ID,
+      },
+    ];
+    const other = mountHost(otherLog, OTHER_HOST_ID);
+    await other.subscribed;
+    expect(rowAt(0)?.ownerHostId).toBe(OTHER_HOST_ID);
+    const firstLog = hostLog();
+    firstLog.tombstones = [{ draftId: "cross-delivered", revision: 10 }];
+    const first = mountHost(firstLog, HOST_ID);
+    await first.subscribed;
+    expect(rowAt(0)?.draftId).toBeNull();
+
+    const revived = untilComposer(
+      () => rowAt(0)?.ownerHostId === HOST_ID && rowAt(0)?.hostRevision === 12,
+    );
+    first.stream.emitFrame(
+      upsertFrame(composerDocument("cross-delivered", 12, address(0)), 12),
+    );
+    await revived;
+    expect(rowAt(0)?.content).toEqual(typed("listed"));
+    other.stream.emitFrame(deleteFrame("cross-delivered", 3));
+
+    expect(rowAt(0)?.draftId).toBeNull();
+    expect(rowAt(0)?.content).not.toEqual(typed("listed"));
+  });
+
+  it("installs a document of the owner at a lower revision than another host's delete that cleared the owner's row", async () => {
+    const key = seedComposerRow(address(0), "cleared-by-other", 1);
+    ownRow(key, OTHER_HOST_ID);
+    const first = mountHost(hostLog(), HOST_ID);
+    const other = mountHost(hostLog(), OTHER_HOST_ID);
+    await first.subscribed;
+    await other.subscribed;
+
+    first.stream.emitFrame(deleteFrame("cleared-by-other", 10));
+    expect(rowAt(0)?.draftId).toBeNull();
+    const landed = untilComposer(
+      () => rowAt(0)?.draftId === "cleared-by-other",
+    );
+    other.stream.emitFrame(
+      upsertFrame(
+        {
+          ...composerDocument("cleared-by-other", 3, address(0)),
+          ownerHostId: OTHER_HOST_ID,
+        },
+        3,
+      ),
+    );
+    await landed;
+
+    expect(rowAt(0)?.content).toEqual(typed("listed"));
+    expect(rowAt(0)?.hostRevision).toBe(3);
+  });
+
+  it("uploads a holder owned by another host once and acknowledges it with that host's revision after a delete of the id from a host that cleared the first holder", async () => {
+    ownRow(seedComposerRow(address(0), "shared", 1), OTHER_HOST_ID);
+    ownRow(seedComposerRow(address(1), "shared", 1), OTHER_HOST_ID);
+    bindComposerDraftHost(address(0), OTHER_HOST_ID);
+    bindComposerDraftHost(address(1), OTHER_HOST_ID);
+    const otherLog = hostLog();
+    const first = mountHost(hostLog(), HOST_ID);
+    const other = mountHost(otherLog, OTHER_HOST_ID);
+    await first.subscribed;
+    await other.subscribed;
+
+    first.stream.emitFrame(deleteFrame("shared", 10));
+    expect(rowAt(0)?.draftId).toBeNull();
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(address(1), typed("typed"), null);
+    await other.session.flush(["shared"]);
+
+    expect(otherLog.upserts.map((write) => write.draftId)).toEqual(["shared"]);
+    expect(rowAt(1)?.generation).toBe(rowAt(1)?.syncedGeneration);
+    expect(rowAt(1)?.hostRevision).toBe(1);
+  });
+
+  it("keeps a revival out that was reading its images when the same host's delete of the id clears no row, after another host's delete cleared the row", async () => {
+    seedComposerRow(address(0), "contested", 1);
+    const log = hostLog();
+    log.blob = parkBlobReads();
+    const first = mountHost(log, HOST_ID);
+    const other = mountHost(hostLog(), OTHER_HOST_ID);
+    await first.subscribed;
+    await other.subscribed;
+
+    other.stream.emitFrame(deleteFrame("contested", 5));
+    expect(rowAt(0)?.draftId).toBeNull();
+    first.stream.emitFrame(
+      upsertFrame(withImage(composerDocument("contested", 6, address(0))), 6),
+    );
+    await log.blob.requested;
+    first.stream.emitFrame(deleteFrame("contested", 7));
+    log.blob.release();
+    await vi.waitFor(heldReadsReleased);
+
+    expect(rowAt(0)?.draftId).toBeNull();
+    expect(rowAt(0)?.content).not.toEqual(typed("listed"));
   });
 
   it("leaves another holder of the id as seeded when a listing's refused older document would acknowledge it by id", async () => {

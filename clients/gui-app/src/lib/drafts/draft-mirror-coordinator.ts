@@ -202,27 +202,22 @@ const sessionClients = new Map<
   VersionedHostRequester<HostRpcRegistry>
 >();
 const knownLandingDraftIds = new Set<string>();
-interface DeletedComposerLine {
-  readonly revision: number;
-  /** The hosts whose tombstones for the id were applied on this line. */
-  readonly deliveredBy: ReadonlySet<string>;
-}
 
 /**
  * The draft lines host deletes took off chat-composer rows: by deleted id,
- * then by the cleared row's owner. A cleared row holds no id, so this is what
- * fences its line: a document from before the delete (still reading its
- * images when the delete landed), an acknowledgement no later than it (the
- * tombstone's own included), or the same tombstone listed again reaches no
- * chat-composer row, where it would land on the cleared row or on another row
- * holding the same id. The host's later revisions of the id, a revival among
- * them, land as on any row. One entry per owner of a row a host delete
- * cleared in this window.
+ * then by the host that delivered the delete, the revision of its latest
+ * delete of the id applied here. A revision numbers one host's line, and a
+ * chat-composer draft is listed only by the host that owns it, so the
+ * delivering host's entry fences the documents and acknowledgements that
+ * host owns. A cleared row holds no id, so this is what fences its line: a
+ * document from before the delete (still reading its images when the delete
+ * landed), an acknowledgement no later than it (the tombstone's own
+ * included), or the same tombstone listed again reaches no chat-composer row,
+ * where it would land on the cleared row or on another row holding the same
+ * id. The host's later revisions of the id, a revival among them, land as on
+ * any row, and another host's line of a shared legacy id is not fenced by it.
  */
-const deletedComposerLines = new Map<
-  string,
-  Map<string | null, DeletedComposerLine>
->();
+const deletedComposerLines = new Map<string, Map<string, number>>();
 const cloudScopeIdByHost = new Map<string, string | null>();
 const cloudScopeListeners = new Set<() => void>();
 const sessionListeners = new Set<() => void>();
@@ -852,54 +847,42 @@ function rememberListedSyncs(
 
 /**
  * Clear the chat-composer row holding `draftId` for the delete `hostId`
- * delivered at `revision`, once per delete. A tombstone names no owner, so
- * it is compared with the lines it can be on: `hostId`'s own, an unknown
- * owner's, and those `hostId`'s tombstones were applied on. One no later
- * than such a line is that delete listed again and leaves any other row
- * holding the id alone. A delete that clears no row moves those lines to its
- * revision, so a revival still reading its images stays out.
+ * delivered at `revision`, once per delete. A tombstone names no owner and
+ * numbers `hostId`'s line, so it is compared with `hostId`'s earlier deletes
+ * of the id alone: one no later than them is that delete listed again, and
+ * leaves any other row holding the id alone. A delete of an id a delete
+ * already took off a row here records its revision even when it clears no
+ * row, so a revival of `hostId`'s still reading its images stays out.
  */
 function applyComposerLineDelete(
   draftId: string,
   revision: number,
   hostId: string,
 ): void {
-  const lines =
-    deletedComposerLines.get(draftId) ??
-    new Map<string | null, DeletedComposerLine>();
-  const reached = [...lines].filter(
-    ([owner, line]) =>
-      owner === null || owner === hostId || line.deliveredBy.has(hostId),
-  );
-  if (reached.some(([, line]) => revision <= line.revision)) return;
+  const lines = deletedComposerLines.get(draftId);
+  const applied = lines?.get(hostId);
+  if (applied !== undefined && revision <= applied) return;
   const cleared = applyComposerHostDelete(draftId);
-  if (cleared === null) {
-    for (const [owner, line] of reached)
-      lines.set(owner, { ...line, revision });
-    return;
+  if (lines !== undefined) {
+    lines.set(hostId, revision);
+  } else if (cleared) {
+    deletedComposerLines.set(draftId, new Map([[hostId, revision]]));
   }
-  const deliveredBy = new Set(lines.get(cleared.ownerHostId)?.deliveredBy);
-  deliveredBy.add(hostId);
-  lines.set(cleared.ownerHostId, { revision, deliveredBy });
-  deletedComposerLines.set(draftId, lines);
 }
 
 /**
- * The latest recorded delete of `draftId` on a line that can be
- * `ownerHostId`'s: a different owner numbers its revisions apart, and a
- * `null` on either side is not known to be different.
+ * The latest recorded delete of `draftId` on `ownerHostId`'s line. A delete's
+ * own acknowledgement names no owner and is not known to be on another line,
+ * so it meets every host's.
  */
 function composerDeleteRevision(
   draftId: string,
   ownerHostId: string | null,
 ): number | null {
-  let latest: number | null = null;
-  for (const [owner, { revision }] of deletedComposerLines.get(draftId) ?? []) {
-    if (ownerHostId !== null && owner !== null && owner !== ownerHostId)
-      continue;
-    if (latest === null || revision > latest) latest = revision;
-  }
-  return latest;
+  const lines = deletedComposerLines.get(draftId);
+  if (lines === undefined) return null;
+  if (ownerHostId !== null) return lines.get(ownerHostId) ?? null;
+  return Math.max(...lines.values());
 }
 
 /** A chat-composer document older than the delete that cleared its row. */
