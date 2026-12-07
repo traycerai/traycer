@@ -11,7 +11,9 @@ import {
 import type {
   BodyBlockTarget,
   BodyBlockTargets,
+  HeldLaterState,
 } from "@/lib/editor/place-uncovered-body-changes";
+import type { HeldBodyStates } from "./held-body-states";
 import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
 import {
   bodyBatchContainsProof,
@@ -412,10 +414,27 @@ function placedBlocks(input: {
   return blocks;
 }
 
+/** An edit's position in its staging pass's held sequence. */
+export interface HeldPlacement {
+  readonly states: HeldBodyStates;
+  readonly index: number;
+}
+
+/** What a translation reads from its staging pass. */
+function heldReplay(
+  held: HeldPlacement | undefined,
+): Pick<BodyReplayBlocks, "later"> {
+  if (held === undefined) return { later: undefined };
+  return {
+    later: (block, seed) => held.states.holds(held.index, [block], seed),
+  };
+}
+
 interface PlacementTarget {
   readonly staging: BodyCarryStaging;
   readonly output: PassOutput;
   readonly attempt?: BodyCarryAttempt | undefined;
+  readonly held?: HeldPlacement | undefined;
   readonly readSource: ReadSnapshot;
   readonly raw: Uint8Array | undefined;
   readonly authority: Y.Snapshot | null;
@@ -425,6 +444,7 @@ interface PlacementTarget {
 export interface BodyReplayBlocks {
   readonly previous: BodyBlockTargets;
   readonly translated: Map<string, BodyBlockTarget>;
+  readonly later: HeldLaterState | undefined;
 }
 
 type Translate = (
@@ -1194,6 +1214,7 @@ export class OwedBodyWork {
               context,
             }),
             translated,
+            ...heldReplay(plan.target.held),
           },
         );
         if (result.kind === "unplaced") return false;

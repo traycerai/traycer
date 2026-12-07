@@ -3931,6 +3931,7 @@ export function createOpenEpicStore(
           artifactId,
           { candidate, authority: at.authority, attempt },
           inspectedIntervals,
+          at.authority,
         ),
         carries: [],
       };

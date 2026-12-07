@@ -112,13 +112,15 @@ function stageInChunks(
       ? withParagraph(doc(rebuiltSeedClient, null), "published words")
       : doc(nativeSeedClient, base);
   const candidate = doc(401, Y.encodeStateAsUpdate(seed));
+  const authority = Y.snapshot(seed);
   const batch = new BodyCarryBatch(
     artifactId,
-    { candidate, authority: Y.snapshot(seed), attempt: new BodyCarryAttempt() },
+    { candidate, authority, attempt: new BodyCarryAttempt() },
     inspectBodyCarrySources(
       artifactId,
       carries.map(({ source }) => source),
     ).intervals,
+    authority,
   );
   let at = 0;
   for (const size of chunks) {
