@@ -62,8 +62,10 @@ import "@/index.css";
  * reporting is available. The tile decides for itself what a reason closes.
  *
  * `window.__migrationComposer` is the driver: `giveReason` writes the task's
- * migration result naming the chat, `endReason` an empty result, and `sent`
- * lists the frames sent to the chat's stream.
+ * migration result naming the chat, `endReason` the result that leaves it open, and `sent`
+ * lists the frames sent to the chat's stream. The chat has no stated kind and
+ * is open at load, because the task's result names it exempt; a reason
+ * replaces that result, and `endReason` puts it back.
  * `browser-tests/chat-migration-composer.spec.ts` types into it and takes the
  * pictures of its screens.
  */
@@ -326,6 +328,10 @@ const NO_REASON: ChatMigrationResult = {
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
 };
 
+// The result that leaves the chat open: it names the chat exempt, so a chat
+// with no stated kind takes a person's message. A reason REPLACES it.
+const OPEN: Partial<ChatMigrationResult> = { exemptChatIds: NAMED };
+
 const REASONS: Readonly<Record<Reason, Partial<ChatMigrationResult>>> = {
   updating: { kindlessAreUpdating: true },
   unchecked: { uncheckedChatIds: NAMED },
@@ -377,6 +383,7 @@ function listChat(chatKind: "agent" | null, revision: number): void {
   );
 }
 listChat(null, 1);
+setResult(OPEN);
 
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6, supportedMajors: [1] },
@@ -551,7 +558,7 @@ createRoot(container).render(<RouterProvider router={router} />);
 window.__migrationComposer = {
   ready: true,
   giveReason,
-  endReason: () => setResult({}),
+  endReason: () => setResult(OPEN),
   sent: () => [...sentFrames],
   askQuestion,
   labelAgent: () => listChat("agent", 2),

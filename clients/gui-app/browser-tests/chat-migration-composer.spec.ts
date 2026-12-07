@@ -235,8 +235,10 @@ test("picture: agent", async ({ page }, testInfo) => {
 });
 
 test("picture: thread-refused", async ({ page }, testInfo) => {
+  // The chat is open to the person, so the app asks the host, which refuses a
+  // new thread while the task's chats are in their old format. A chat that is
+  // itself being updated is refused by the app before the host is asked.
   await openAt(page, DESKTOP_SHOT);
-  await give(page, "updating");
   await page.evaluate(() => window.__migrationComposer?.startThread());
   await expect(page.getByText(THREAD_REFUSED)).toBeVisible();
   await picture(page, testInfo, "thread-refused");
