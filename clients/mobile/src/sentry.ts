@@ -74,10 +74,13 @@ function originOf(value: string): string {
  * which the shared catalog pin guarantees. `@sentry/capacitor` hard-pins a
  * different `@sentry/browser` (4.3.0 → 10.69.0 against the catalog's 10.70.0),
  * and bun applies overrides globally - one that unified it would also drag
- * `@sentry/node` (the CLI's SDK) off its own pin. Until a Capacitor SDK
- * release pins the catalog's version, this shell reports the WebView layer
- * only; native (Swift / Kotlin) crashes stay with Apple's and Google's
- * consoles.
+ * `@sentry/node` (the CLI's SDK) off its own pin. So the page keeps
+ * `@sentry/browser`, and native (Swift / Kotlin) crashes, freezes and a web
+ * view's content process ending are reported by Sentry's own native SDKs,
+ * added directly to the native projects and started before the bridge from
+ * the `TraycerCrashReporting` block `capacitor.config.ts` writes (same DSN,
+ * release, environment and commit as here). The native SDKs keep no
+ * sessions: this SDK's session per page load is the only count of app runs.
  *
  * The four hooks are the same egress filter the desktop renderer installs,
  * from the same shared module and the same detection leaf
