@@ -7,6 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
   BrowserSessionInfo,
@@ -35,7 +36,9 @@ import type {
   BrowserReopenTabHere,
   BrowserReopenTabHereOutcome,
   BrowserSessionsState,
+  RemoteDesktopAcceptance,
 } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
+import type { ElectronTabBinding } from "@/lib/browser-view/sessions/electron-tab-directory";
 import { setMobileApp } from "@/lib/mobile-app";
 import {
   sessionInfo,
@@ -79,13 +82,21 @@ vi.mock(
     }),
   }),
 );
+/** This renderer's desktop window and its native binding, where a test is a desktop. */
+const desk = vi.hoisted(() => ({
+  windowId: null as string | null,
+  binding: null as ElectronTabBinding | null,
+}));
+
 vi.mock("@/lib/windows/desktop-window-id", () => ({
-  useDesktopWindowId: () => null,
+  useDesktopWindowId: () => desk.windowId,
 }));
 vi.mock("@/lib/browser-view/sessions/electron-tab-directory", () => ({
-  useElectronTabBindingOnHost: () => null,
+  useElectronTabBindingOnHost: () => desk.binding,
 }));
-vi.mock("../agent-browser-tile", () => ({ ElectronTabSurface: () => null }));
+vi.mock("../agent-browser-tile", () => ({
+  ElectronTabSurface: () => <div data-testid="native-tab" />,
+}));
 
 const PAGE = "http://localhost:3000";
 const DORMANT = { kind: "dormant", revision: 1 } as const;
@@ -98,30 +109,35 @@ interface TileExtras {
 
 const NO_EXTRAS: TileExtras = { reopenTabHere: null, nativePlacement: null };
 
+/** What the tile's client may do with a native tab on this host. */
+interface TileClient {
+  readonly canMaterializeElectron: boolean;
+  readonly remoteDesktopAcceptance: RemoteDesktopAcceptance | null;
+}
+
+const VIEWER: TileClient = {
+  canMaterializeElectron: false,
+  remoteDesktopAcceptance: null,
+};
+
 function tile(runtime: BrowserSessionInfo["runtime"]) {
   return tileWith(runtime, NO_EXTRAS);
 }
 
-function tileWith(runtime: BrowserSessionInfo["runtime"], extras: TileExtras) {
-  const session = sessionInfo({
-    hostId: "host-test",
-    runtime,
-    tabs: [
-      tabInfo({
-        url: PAGE,
-        status: runtime.kind === "dormant" ? "dormant" : "ready",
-        nativePlacement: extras.nativePlacement,
-      }),
-    ],
-  });
+function sessionTile(
+  session: BrowserSessionInfo,
+  tabId: string,
+  reopenTabHere: BrowserReopenTabHere | null,
+  client: TileClient,
+) {
   const sessions: BrowserSessionsState = {
     hostId: session.hostId,
     lifecycle: "live",
     inventoryReady: true,
-    canMaterializeElectron: false,
-    remoteDesktopAcceptance: null,
+    canMaterializeElectron: client.canMaterializeElectron,
+    remoteDesktopAcceptance: client.remoteDesktopAcceptance,
     remoteDesktopPlacementPending: false,
-    reopenTabHere: extras.reopenTabHere,
+    reopenTabHere,
     openTabOnWindow: () => Promise.reject(new Error("not used")),
     prepareOpenTabOnWindow: () => {
       throw new Error("not used");
@@ -151,7 +167,7 @@ function tileWith(runtime: BrowserSessionInfo["runtime"], extras: TileExtras) {
         node={{
           hostId: session.hostId,
           sessionId: session.sessionId,
-          tabId: "tab-1",
+          tabId,
           instanceId: "instance-1",
           viewportPreset: "responsive",
         }}
@@ -166,6 +182,21 @@ function tileWith(runtime: BrowserSessionInfo["runtime"], extras: TileExtras) {
       />
     </BrowserSessionsContext.Provider>
   );
+}
+
+function tileWith(runtime: BrowserSessionInfo["runtime"], extras: TileExtras) {
+  const session = sessionInfo({
+    hostId: "host-test",
+    runtime,
+    tabs: [
+      tabInfo({
+        url: PAGE,
+        status: runtime.kind === "dormant" ? "dormant" : "ready",
+        nativePlacement: extras.nativePlacement,
+      }),
+    ],
+  });
+  return sessionTile(session, "tab-1", extras.reopenTabHere, VIEWER);
 }
 
 function overlay(): HTMLElement {
@@ -251,6 +282,8 @@ afterEach(() => {
   cleanup();
   setMobileApp(false);
   hooks.client = null;
+  desk.windowId = null;
+  desk.binding = null;
   resetHostConnectionRegistryForTest();
   vi.useRealTimers();
 });
@@ -567,7 +600,7 @@ it("sends one reopenTabHere with a null window for a viewer, spinning and disabl
 });
 
 it.each([
-  ["not_owner", "Only the person who opened this tab can continue it here."],
+  ["not_owner", "Only the person who owns this browser can continue it here."],
   ["tab_not_found", "This tab is no longer open."],
   [
     "agent_busy_timeout",
@@ -628,4 +661,241 @@ it("streams the page again, not Open on, once the session's runtime moves to hea
   expect(screen.queryByText("Open on Studio Mac")).toBeNull();
   expect(screen.queryByRole("button", { name: "Continue here" })).toBeNull();
   expect(overlay()).toBeTruthy();
+});
+
+it("resolves a dormant sibling tab's Open on label from its holding sibling when complete", () => {
+  setMobileApp(true);
+  const streamClient = new ScreencastLineStreamClient(
+    true,
+    CURRENT_SCREENCAST_LINE,
+  );
+  hooks.client = streamClient;
+  const session = sessionInfo({
+    hostId: "host-test",
+    runtime: ELECTRON,
+    tabs: [
+      tabInfo({
+        tabId: "tab-1",
+        url: PAGE,
+        status: "ready",
+        boundWindowId: "window-b",
+        nativePlacement: { locality: "remote", deviceLabel: "Studio Mac" },
+      }),
+      tabInfo({
+        tabId: "tab-2",
+        url: PAGE,
+        status: "dormant",
+        boundWindowId: null,
+        nativePlacement: null,
+      }),
+    ],
+  });
+  renderPeekTile(
+    sessionTile(session, "tab-2", pendingReopen().reopenTabHere, VIEWER),
+  );
+  end(liveStream({ streamClient }));
+
+  expect(screen.getByText("Open on Studio Mac")).toBeTruthy();
+  expect(
+    screen.queryByText("Open in the desktop app on another device"),
+  ).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Continue on phone" }),
+  ).toBeTruthy();
+});
+
+it("shows Open elsewhere in desktop chrome when reopenTabHere is offered and Open natively when it is not", () => {
+  setMobileApp(false);
+  mountElsewhere(pendingReopen().reopenTabHere, "Studio Mac");
+  expect(screen.getByTestId("browser-native-elsewhere")).toBeTruthy();
+  expect(screen.getByText("Open elsewhere")).toBeTruthy();
+  expect(screen.queryByText("Open natively")).toBeNull();
+
+  cleanup();
+  mountElsewhere(null, "Studio Mac");
+  expect(screen.queryByTestId("browser-native-elsewhere")).toBeNull();
+  expect(screen.getByText("Open natively")).toBeTruthy();
+  expect(screen.queryByText("Open elsewhere")).toBeNull();
+});
+
+const ACCEPTED_WINDOW = "window-remote";
+const ACCEPTED_DESKTOP: TileClient = {
+  canMaterializeElectron: true,
+  remoteDesktopAcceptance: {
+    desktopWindowId: ACCEPTED_WINDOW,
+    accepted: true,
+    refusalReason: null,
+  },
+};
+
+/** The streamed tile of a one-tab session, on `client` in window `windowId`. */
+function mountStreamedOn(
+  windowId: string | null,
+  client: TileClient,
+  runtime: BrowserSessionInfo["runtime"],
+  reopenTabHere: BrowserReopenTabHere | null,
+) {
+  desk.windowId = windowId;
+  hooks.client = new ScreencastLineStreamClient(true, CURRENT_SCREENCAST_LINE);
+  const session = sessionInfo({
+    hostId: "host-test",
+    runtime,
+    tabs: [
+      tabInfo({
+        url: PAGE,
+        status: runtime.kind === "dormant" ? "dormant" : "ready",
+      }),
+    ],
+  });
+  return renderPeekTile(sessionTile(session, "tab-1", reopenTabHere, client));
+}
+
+it("offers Continue here on a tab streamed from home to a desktop the host accepted, and brings the page back as a real tab here", async () => {
+  const { calls, settle, reopenTabHere } = pendingReopen();
+  const view = mountStreamedOn(
+    ACCEPTED_WINDOW,
+    ACCEPTED_DESKTOP,
+    AWAKE,
+    reopenTabHere,
+  );
+  expect(overlay()).toBeTruthy();
+
+  pressContinue("Continue here");
+  expect(calls).toEqual([]);
+  expect(
+    screen.getByText(
+      "The page reloads here and stays here. Anything not saved on it is lost.",
+    ),
+  ).toBeTruthy();
+  await confirmReload();
+
+  expect(calls).toEqual([[SESSION_ID, "tab-1", ACCEPTED_WINDOW]]);
+  expect(screen.getByRole("button", { name: "Continue here" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  expect(screen.getByTestId("browser-continue-here-spinner")).toBeTruthy();
+
+  await act(() => {
+    settle.resolve({
+      ok: true,
+      sessionId: SESSION_ID,
+      tabId: "tab-1",
+      runtimeKind: "electron",
+      alreadyReachable: false,
+    });
+    return Promise.resolve();
+  });
+  desk.binding = {
+    hostId: "host-test",
+    sessionId: SESSION_ID,
+    tabId: "tab-1",
+    registrationId: "native-1",
+    control: vi.fn(async () => {}),
+    bindSurface: vi.fn(),
+  };
+  view.rerender(
+    sessionTile(
+      sessionInfo({
+        hostId: "host-test",
+        runtime: { kind: "electron", revision: 3 },
+        tabs: [
+          tabInfo({
+            url: PAGE,
+            status: "ready",
+            boundWindowId: ACCEPTED_WINDOW,
+          }),
+        ],
+      }),
+      "tab-1",
+      reopenTabHere,
+      ACCEPTED_DESKTOP,
+    ),
+  );
+
+  expect(screen.getByTestId("native-tab")).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Browser screencast controls" }),
+  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Continue here" })).toBeNull();
+});
+
+it("never offers it below 2.5, on a desktop the host has not accepted, on the home computer's own desktop, or for a session not running headless", async () => {
+  const offered = pendingReopen().reopenTabHere;
+  const cases: ReadonlyArray<
+    readonly [
+      string | null,
+      TileClient,
+      BrowserSessionInfo["runtime"],
+      BrowserReopenTabHere | null,
+    ]
+  > = [
+    [ACCEPTED_WINDOW, ACCEPTED_DESKTOP, AWAKE, null],
+    [
+      ACCEPTED_WINDOW,
+      {
+        canMaterializeElectron: false,
+        remoteDesktopAcceptance: {
+          desktopWindowId: ACCEPTED_WINDOW,
+          accepted: false,
+          refusalReason: "host_disallows_remote_runtime",
+        },
+      },
+      AWAKE,
+      offered,
+    ],
+    [
+      ACCEPTED_WINDOW,
+      { ...ACCEPTED_DESKTOP, canMaterializeElectron: false },
+      AWAKE,
+      offered,
+    ],
+    [
+      "window-a",
+      { canMaterializeElectron: true, remoteDesktopAcceptance: null },
+      AWAKE,
+      offered,
+    ],
+    [
+      ACCEPTED_WINDOW,
+      {
+        canMaterializeElectron: true,
+        remoteDesktopAcceptance: {
+          desktopWindowId: ACCEPTED_WINDOW,
+          accepted: false,
+          refusalReason: "host_disallows_remote_runtime",
+        },
+      },
+      AWAKE,
+      offered,
+    ],
+    [ACCEPTED_WINDOW, ACCEPTED_DESKTOP, DORMANT, offered],
+  ];
+  for (const [windowId, client, runtime, reopenTabHere] of cases) {
+    cleanup();
+    mountStreamedOn(windowId, client, runtime, reopenTabHere);
+    await act(() => Promise.resolve());
+
+    expect(overlay()).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Continue here" })).toBeNull();
+  }
+});
+
+it("toasts a refused Continue here from the streamed tile and stops spinning", async () => {
+  const toastError = vi.spyOn(toast, "error");
+  const { settle, reopenTabHere } = pendingReopen();
+  mountStreamedOn(ACCEPTED_WINDOW, ACCEPTED_DESKTOP, AWAKE, reopenTabHere);
+  pressContinue("Continue here");
+  await confirmReload();
+
+  await act(() => {
+    settle.resolve({ ok: false, reason: "agent_busy_timeout" });
+    return Promise.resolve();
+  });
+
+  expect(toastError).toHaveBeenCalledWith(
+    "An agent is still using this tab. Try again in a moment.",
+  );
+  expect(screen.queryByTestId("browser-continue-here-spinner")).toBeNull();
+  toastError.mockRestore();
 });
