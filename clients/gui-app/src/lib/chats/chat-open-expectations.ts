@@ -269,6 +269,7 @@ export function chatPlacementAuthority(args: {
   readonly token: string | null;
   readonly ownerUserId: string;
   readonly focusOnly: boolean;
+  readonly joinConnection?: true;
   readonly deferredFiling?: DeferredChatFiling;
   readonly checkDestination: ChatPlacementAuthority["allows"];
 }): ChatPlacementAuthority {
@@ -290,7 +291,9 @@ export function chatPlacementAuthority(args: {
     allows: (state, tabId, placement) =>
       (!focusOnly || placement.kind === "focused-existing") &&
       ((deferredFiling !== undefined && placement.kind === "created") ||
-        !hasUnprovenChatOccupant(state, address, ownerUserId)) &&
+        (args.joinConnection === true && placement.kind === "created"
+          ? mayJoinChatOpen(state, address, ownerUserId, token)
+          : !hasUnprovenChatOccupant(state, address, ownerUserId))) &&
       checkDestination(state, tabId, placement),
   };
 }
@@ -475,6 +478,26 @@ export function conflictingChatOpenNotice(
   return tiles.length === 1
     ? `${AGENT_OCCUPIED_ADDRESS_NOTICE} Close it to open this one.`
     : AGENT_OCCUPIED_ADDRESS_NOTICE;
+}
+
+function mayJoinChatOpen(
+  state: CanvasTiles,
+  address: ChatOpenAddress,
+  owner: string,
+  token: string | null,
+): boolean {
+  const key = keyOf(address);
+  return (openChatTiles(state).get(key)?.tiles ?? []).every((tile) => {
+    if (tile.ownerUserId !== undefined && tile.ownerUserId !== owner)
+      return false;
+    const surfaceOwner = readChatTileSurfaceOwner(tile);
+    if (surfaceOwner !== null && surfaceOwner !== owner) return false;
+    return (
+      token === null ||
+      surfaceOwner === owner ||
+      instancesUnder.get(key)?.has(tile.instanceId) === true
+    );
+  });
 }
 
 function admittedOnCanvas(

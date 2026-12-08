@@ -471,7 +471,10 @@ function ListedChatReferenceButton(props: {
   const onOpen = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
       const roleChangesAtClick = roleSetting.current.changes;
-      const readLegacyWinner = (ownerUserId: string): boolean => {
+      const readListedWinner = (
+        ownerUserId: string,
+        allowPublicId: boolean,
+      ): boolean => {
         if (roleSetting.current.changes !== roleChangesAtClick) return false;
         const state = handle.store.getState();
         const input = {
@@ -481,7 +484,7 @@ function ListedChatReferenceButton(props: {
           roleClaimsEnabled,
         };
         return (
-          legacyWinnerAt(input) &&
+          (allowPublicId || legacyWinnerAt(input)) &&
           listedChipStillNamedAt({ ...input, ownerUserId })
         );
       };
@@ -501,8 +504,11 @@ function ListedChatReferenceButton(props: {
           openDirectly(event, "listed-ownerless", () => {
             const current = readRow();
             if (current.kind === "owned") {
-              openByAddress(event, current.shown, () =>
-                readLegacyWinner(current.shown.identity.ownerUserId),
+              openByAddress(event, current.shown, (allowPublicId) =>
+                readListedWinner(
+                  current.shown.identity.ownerUserId,
+                  allowPublicId,
+                ),
               );
               return false;
             }
@@ -523,8 +529,8 @@ function ListedChatReferenceButton(props: {
           });
           return;
         case "owned":
-          openByAddress(event, row.shown, () =>
-            readLegacyWinner(row.shown.identity.ownerUserId),
+          openByAddress(event, row.shown, (allowPublicId) =>
+            readListedWinner(row.shown.identity.ownerUserId, allowPublicId),
           );
           return;
       }
