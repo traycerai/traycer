@@ -205,6 +205,16 @@ class BoundedIdSet {
 export const RETURN_TO_TARGET_STABILITY_MS = 20_000;
 
 /**
+ * How long, after a window wakes, the evidence kernel holds what it hears about
+ * a host that had a session before the sleep, waiting for that host's first
+ * outcome after the wake (`selection-evidence-kernel.ts`). It covers a sleeping
+ * computer's own re-attach to the relay (a backoff of 1, 2, 4, 8 s with jitter,
+ * then the dial) and a phone's redial of the cloud. A sleep is a machine event,
+ * so a bound is allowed. Equal to {@link RETURN_TO_TARGET_STABILITY_MS}.
+ */
+export const WAKE_SETTLE_MS = RETURN_TO_TARGET_STABILITY_MS;
+
+/**
  * Ceiling on the COLD-START HOLD (see `deriveDesiredEffective`): how long a
  * process that has never served may answer ∅ for a `restarting-expected`
  * LOCAL target before falling through to a usable fallback.

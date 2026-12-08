@@ -81,10 +81,10 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "This reporter's live relay parks, identified by connection id. Park end, fleet removal, ownership or direct-route change, and attachment retirement (including sign-out) clear them before another registration can inherit them.",
   },
-  "shared/host-selection/selection-evidence-kernel.ts::sleptSessionFailures": {
+  "shared/host-selection/selection-evidence-kernel.ts::settlingHosts": {
     class: "NOT-AN-ANSWER",
     reason:
-      "This window's count of failures still to follow sessions that outlived its sleep; each is used by the next failure and the host's next session clears it",
+      "The hosts this window had a session with before its last sleep and has not heard from since the wake; the host's next session or the end of the wake settle clears it",
   },
   "desktop/src/electron-main/account-caches/account-cache-authority.ts::named":
     {
