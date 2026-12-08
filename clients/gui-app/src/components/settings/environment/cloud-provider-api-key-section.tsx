@@ -136,6 +136,16 @@ function CloudProviderApiKeyField(props: {
   );
 }
 
+/**
+ * The key's own name in its prompt: Antigravity's key is a Gemini API key
+ * (`GEMINI_API_KEY`), not one Antigravity issues.
+ */
+function providerKeyName(providerId: ProviderKeyProviderId): string {
+  return providerId === "antigravity"
+    ? "Gemini"
+    : PROVIDER_DISPLAY_NAMES[providerId];
+}
+
 /** The field's markup: what the field above decided, drawn. */
 function CloudProviderApiKeyControls(props: {
   readonly inputId: string;
@@ -171,7 +181,7 @@ function CloudProviderApiKeyControls(props: {
           placeholder={
             props.configured
               ? "Replace stored key…"
-              : `Paste your ${PROVIDER_DISPLAY_NAMES[props.providerId]} API key`
+              : `Paste your ${providerKeyName(props.providerId)} API key`
           }
           value={props.draft}
           onChange={(event) => props.onDraft(event.target.value)}

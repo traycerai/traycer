@@ -220,7 +220,10 @@ describe("Antigravity cloud API key helpers and CloudProviderApiKeySection", () 
     await userEvent.click(
       await screen.findByRole("button", { name: /^Antigravity/ }),
     );
-    await screen.findByPlaceholderText("Paste your Antigravity API key");
+    await screen.findByPlaceholderText("Paste your Gemini API key");
+    expect(
+      screen.queryByPlaceholderText("Paste your Antigravity API key"),
+    ).toBeNull();
 
     expect(
       await screen.findByText(
