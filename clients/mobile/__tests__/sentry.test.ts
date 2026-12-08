@@ -34,7 +34,11 @@ import { scrubSentryEventInPlace } from "@traycer-clients/shared/platform/sentry
 import { appLogger } from "@traycer-clients/gui-app/src/lib/logger";
 import { reportRuntimeWorkerFatal } from "@/stores/epics/open-epic/runtime/worker/worker-error-reports";
 import { maskReportText } from "../src/report-text-mask";
-import { sentryInitOptions, type SentryBakedConfig } from "../src/sentry";
+import {
+  approveVisibleScreen,
+  sentryInitOptions,
+  type SentryBakedConfig,
+} from "../src/sentry";
 import {
   arrayOf,
   capturedEvent,
@@ -1974,6 +1978,32 @@ describe("what leaves the phone", () => {
     expect(fieldOf(cookieCrumb, "message")).toBe(cookieAtRecord);
     expect(cookieAtRecord).toBe("Cookie: <redacted>");
     expect(cookieAtRecord).toBe(maskReportText(cookie));
+  });
+
+  it("keeps the canvas counts on a fatal captured before the queued render", async () => {
+    const sent = startClientWith([webWorkerIntegration({ worker: [] })]);
+    approveVisibleScreen({
+      kind: "canvas",
+      counts: { boards: 200, liveBoards: 3 },
+    });
+    // The teardown queues this render, which withdraws the counts, and then
+    // reports the fatal. Captured in place, the fatal still has both.
+    const message = "deliberate test of a runtime worker fatal";
+    queueMicrotask(() => {
+      approveVisibleScreen({ kind: "canvas", counts: null });
+    });
+    reportRuntimeWorkerFatal(message, null);
+    await flushed();
+
+    const fatal = eventsFrom(sent).find(
+      (event) => fieldOf(exceptionOf(event), "value") === message,
+    );
+    if (fatal === undefined) throw new Error("expected the fatal");
+    expect(fieldOf(fieldOf(fatal, "tags"), "screen")).toBe("canvas");
+    expect(fieldOf(fieldOf(fatal, "contexts"), "screen_details")).toEqual({
+      boards: 200,
+      live_boards: 3,
+    });
   });
 });
 
