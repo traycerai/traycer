@@ -191,7 +191,7 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     {
       class: "NOT-AN-ANSWER",
       reason:
-        "Per desktop draft slot, the draft id a window's delete released, kept until that window's cleared row lands so no edit resolves onto it; cleared with the store, not a host or mint answer",
+        "Per desktop draft slot, the draft id a window's delete released, so no edit resolves onto it before that window's cleared row lands; entries stay until the store is cleared; not a host or mint answer",
     },
   "desktop/src/electron-main/desktop-state/desktop-state-service.ts::records": {
     class: "NOT-AN-ANSWER",
