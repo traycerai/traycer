@@ -38,6 +38,13 @@ export function installRealPoolEndpointEnvironment(
   };
   const openPoolTransport = (target: FakePoolEndpoint) =>
     target.openTransport("pool-t8-test-user", () => bearerSource);
+  const openCurrentPoolTransport = (): PoolTransportForTest => {
+    const currentEndpoint =
+      typeof endpoint === "function" ? endpoint() : endpoint;
+    const transport = openPoolTransport(currentEndpoint);
+    transports.push(transport);
+    return transport;
+  };
   installTestEpicSessionEnvironment({
     ...defaultTestEpicSessionEnvironment(),
     resolveHostClient: resolveHostClient ?? (() => null),
@@ -45,11 +52,48 @@ export function installRealPoolEndpointEnvironment(
       if (hostId !== POOL_HOST_ID) {
         return fakeDurableStreamTransports().opener(hostId);
       }
-      const currentEndpoint =
-        typeof endpoint === "function" ? endpoint() : endpoint;
-      const transport = openPoolTransport(currentEndpoint);
-      transports.push(transport);
-      return transport.durableTransport;
+      return openCurrentPoolTransport().durableTransport;
+    },
+    // One real transport to the pool, up to the end of one attach and no further.
+    attemptSharedSession: async (hostId: string, signal: AbortSignal) => {
+      if (hostId !== POOL_HOST_ID) return "not-shared";
+      const { remoteTransport } = openCurrentPoolTransport();
+      const { session, streamClient } = remoteTransport;
+      try {
+        if (
+          signal.aborted ||
+          session.isClosed() ||
+          session.terminalFatal() !== null ||
+          session.isReady()
+        ) {
+          return "settled";
+        }
+        await new Promise<void>((resolve) => {
+          const stopWatchingReady = session.subscribeAvailabilityRecovered(() =>
+            resolve(),
+          );
+          signal.addEventListener("abort", () => {
+            stopWatchingReady();
+            resolve();
+          });
+          void session
+            .sendUnary(
+              "host.status",
+              {},
+              null,
+              signal,
+              null,
+              undefined,
+              false,
+              null,
+            )
+            .catch(() => undefined)
+            .finally(() => resolve());
+        });
+        return "settled";
+      } finally {
+        streamClient.close("pool-test-attempt-settled");
+      }
     },
   });
   __setEpicRuntimeWorkerFactoryForTests(() => {

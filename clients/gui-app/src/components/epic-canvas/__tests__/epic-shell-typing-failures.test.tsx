@@ -123,15 +123,17 @@ describe("the card when Traycer cloud cannot open a task", () => {
     });
   });
 
-  it("clears the card by itself when a served task's pool session ended on a missing RPC floor and a later dial is compatible", async () => {
+  async function servedTaskLosesItsPoolFloor(
+    backendForPhysicalDial: (dial: number) => string,
+  ) {
     const endpoint = new FakePoolEndpoint("wss://pool.test/rpc-floor", {
       omittedStreamMethods: [],
       omittedRpcMethodsByBackend: { "no-floor": RELEASED_FLOOR_METHOD_NAMES },
       acknowledgeOpen: true,
-      backendForPhysicalDial: (dial) => (dial === 1 ? "no-floor" : "complete"),
+      backendForPhysicalDial,
     });
-    const { result, presentationKind, socketAt, dialPoolAgain } =
-      openPoolTaskOnShell(endpoint);
+    const shell = openPoolTaskOnShell(endpoint);
+    const { result, presentationKind, socketAt } = shell;
     await waitFor(() =>
       expect(socketAt(0).subscriptions.map(({ method }) => method)).toContain(
         "epic.state.subscribe",
@@ -139,24 +141,56 @@ describe("the card when Traycer cloud cannot open a task", () => {
     );
     sendPoolTaskSnapshots(socketAt(0), "before-floor-loss", "Task");
     await waitFor(() => expect(presentationKind()).toBe("ready"));
-
     act(() => socketAt(0).closeFromServer());
     await waitFor(() => expect(result.getByText(COMPUTER_COPY)).toBeTruthy(), {
       timeout: 10_000,
     });
     expect(result.queryByRole("button", { name: "Retry" })).toBeNull();
+    return { ...shell, endpoint };
+  }
 
-    dialPoolAgain();
-    await waitFor(
-      () =>
-        expect(socketAt(2).subscriptions.map(({ method }) => method)).toContain(
-          "epic.state.subscribe",
-        ),
-      { timeout: 10_000 },
+  const advance = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+
+  it("dials the pool by itself and reopens the task when a pool that ended on a missing RPC floor turns compatible", async () => {
+    const { result, presentationKind, socketAt } =
+      await servedTaskLosesItsPoolFloor((dial) =>
+        dial === 1 ? "no-floor" : "complete",
+      );
+    await advance(1_500);
+    await waitFor(() =>
+      expect(socketAt(2).subscriptions.map(({ method }) => method)).toContain(
+        "epic.state.subscribe",
+      ),
     );
     sendPoolTaskSnapshots(socketAt(2), "floor-met", "Task");
     await waitFor(() => expect(presentationKind()).toBe("ready"));
     expect(result.queryByText(COMPUTER_COPY)).toBeNull();
+  });
+
+  it("keeps redialing a pool that keeps missing the RPC floor, on a doubling pace, with the card unchanged", async () => {
+    const { result, endpoint, kindsSeen } = await servedTaskLosesItsPoolFloor(
+      (dial) => (dial === 0 ? "complete" : "no-floor"),
+    );
+    const seenBefore = kindsSeen.length;
+    const dialsAfter = async (ms: number) => {
+      await advance(ms);
+      return endpoint.sockets.length;
+    };
+    const first = await dialsAfter(1_500);
+    const second = await dialsAfter(2_500);
+    const none = await dialsAfter(2_500);
+    expect(first).toBe(3);
+    expect(second).toBe(4);
+    expect(none).toBe(4);
+    await advance(120_000);
+    expect(endpoint.sockets.length).toBeGreaterThan(5);
+    expect(endpoint.sockets.length).toBeLessThan(15);
+    expect(result.getByText(COMPUTER_COPY)).toBeTruthy();
+    expect(result.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(kindsSeen.slice(seenBefore)).not.toContain("establishing");
   });
 
   it("shows Retry, not the unserved copy, when a retryable capacity refusal outlasts the establishing deadline, and Retry opens the task once memory is free", async () => {

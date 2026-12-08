@@ -165,6 +165,7 @@ import {
   type EpicSessionUnserved,
 } from "@/lib/registries/epic-session-registry";
 import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
+import { processReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import {
   createEpicSessionHandle,
   type EpicSessionRequesterTarget,
@@ -240,6 +241,15 @@ export interface EpicSessionControllerEnvironment {
    * port. `null` makes those write-throughs a no-op; the tab name needs none.
    */
   readonly queryClient: QueryClient | null;
+  /**
+   * Brings the shared session to `hostId` to the end of one attach attempt
+   * (`settleSharedSessionAttempt`, as `useSharedSessionAttempt` builds it).
+   * Absent, nothing here dials a host on its own.
+   */
+  readonly attemptSharedSession?: (
+    hostId: string,
+    signal: AbortSignal,
+  ) => Promise<"settled" | "not-shared">;
 }
 
 /**
@@ -873,12 +883,56 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   /**
+   * Dials the pool on a widening schedule until stopped: 1 s, doubling to
+   * 30 s, on a process rebuild pacer. Each attempt brings the shared pool
+   * session to the end of one attach, so `readyRemoteSessionServes` answers
+   * off that session's `openAck`. A pool still refusing the session ends each
+   * attempt terminally and changes nothing on screen.
+   */
+  function dialPoolUntilStopped(): () => void {
+    const attempt = environment?.attemptSharedSession;
+    if (attempt === undefined) return () => undefined;
+    const pacer = processReconnectEngine().createRebuildPacer();
+    // The refusing session's own close is the streak's first quick close, so
+    // the first attempt waits the first rung rather than none.
+    pacer.markBuilt(Date.now(), POOL_HOST_ID);
+    pacer.nextRebuildDelayMs(Date.now());
+    let stopped = false;
+    let timer: number | null = null;
+    let inFlight: AbortController | null = null;
+    const schedule = (): void => {
+      if (stopped) return;
+      timer = window.setTimeout(run, pacer.nextRebuildDelayMs(Date.now()));
+    };
+    const run = (): void => {
+      timer = null;
+      if (stopped) return;
+      const controller = new AbortController();
+      inFlight = controller;
+      pacer.markBuilt(Date.now(), POOL_HOST_ID);
+      void attempt(POOL_HOST_ID, controller.signal)
+        .catch(() => undefined)
+        .finally(() => {
+          if (inFlight === controller) inFlight = null;
+          schedule();
+        });
+    };
+    schedule();
+    return () => {
+      stopped = true;
+      if (timer !== null) window.clearTimeout(timer);
+      inFlight?.abort();
+    };
+  }
+
+  /**
    * An unserved task clears by itself. Once the pool serves the task lanes
    * again - the reconnect a redeploy produces - the entry rebuilds exactly as
    * Retry does. Read off the refused handle's own transport, which stays open
    * for as long as the caller keeps the handle. A transport that ended on its
-   * own fatal (a pool missing this app's RPC floor) reports nothing again, so
-   * then the answer is the next ready session to the pool.
+   * own fatal (a pool missing this app's RPC floor) reports nothing again and
+   * nothing else on a window a computer serves dials the pool, so while it is
+   * closed the lift dials the pool itself and reads the next ready session.
    */
   function watchUnservedLift(
     entry: ControllerEntry,
@@ -905,9 +959,19 @@ function createEpicSessionController(): EpicSessionController {
     };
     const stopSupport = client.subscribeMethodSupport(check);
     const stopReadiness = subscribeRemoteSessionReadiness(check);
+    let stopDialing: (() => void) | null = null;
+    const dialWhileClosed = (): void => {
+      stopDialing ??= dialPoolUntilStopped();
+    };
+    const stopClosedWatch = client.isClosed()
+      ? null
+      : client.onClosed(dialWhileClosed);
+    if (stopClosedWatch === null) dialWhileClosed();
     return () => {
       stopSupport();
       stopReadiness();
+      stopClosedWatch?.();
+      stopDialing?.();
     };
   }
 
