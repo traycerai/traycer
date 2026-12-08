@@ -1655,6 +1655,71 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(harness.clients).toHaveLength(1);
   });
 
+  describe("an accepted guest of an account that leaves", () => {
+    async function acceptedGuest(): Promise<void> {
+      const session = await openLiveStream(harness, registry, "window-1");
+      session.emit(createTabFrame(), null);
+      await settle();
+      session.emit(
+        {
+          kind: "electronTabAccepted",
+          hasBinaryPayload: false,
+          requestId: "create-1",
+          sessionId: "session-1",
+          tabId: "tab-1",
+          registrationId: "registration-1",
+        },
+        null,
+      );
+      await settle();
+      expect(harness.tabs.accepted).toHaveLength(1);
+    }
+
+    it("closes when another account signs in", async () => {
+      await acceptedGuest();
+
+      harness.userId = "user-2";
+      harness.rotateBearer();
+      await settle();
+
+      expect(harness.tabs.released.map((tab) => tab.tabId)).toEqual(["tab-1"]);
+      // And what the account left in main beyond its births, once.
+      expect(harness.departedAccountCloses.count).toBe(1);
+
+      // The new account's own token refresh is no departure.
+      harness.rotateBearer();
+      await settle();
+      expect(harness.departedAccountCloses.count).toBe(1);
+    });
+
+    it("closes when the person signs out", async () => {
+      await acceptedGuest();
+
+      harness.userId = null;
+      harness.rotateBearer();
+      await settle();
+
+      expect(harness.tabs.released.map((tab) => tab.tabId)).toEqual(["tab-1"]);
+      expect(harness.departedAccountCloses.count).toBe(1);
+
+      // Signing in again from signed-out is no departure.
+      harness.userId = "user-1";
+      harness.rotateBearer();
+      await settle();
+      expect(harness.departedAccountCloses.count).toBe(1);
+    });
+
+    it("stays when the same account's token is refreshed", async () => {
+      await acceptedGuest();
+
+      harness.rotateBearer();
+      await settle();
+
+      expect(harness.tabs.released).toEqual([]);
+      expect(harness.departedAccountCloses.count).toBe(0);
+    });
+  });
+
   it("restarts a stream the host closed on an expired bearer, on the next rotation", async () => {
     const session = await openLiveStream(harness, registry, "window-1");
     expect(harness.clients).toHaveLength(1);

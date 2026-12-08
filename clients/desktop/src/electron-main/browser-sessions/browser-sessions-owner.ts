@@ -288,6 +288,13 @@ export interface BrowserSessionsRegistryDeps {
    */
   readonly subscribeBearerRotation: (listener: () => void) => () => void;
   /**
+   * The account main was signed in as has left - another signed in, or the
+   * person signed out. Called once per departure, after each stream has
+   * released its own guests: closes what that account left in main beyond
+   * them, the guests no stream holds and the popups guests opened.
+   */
+  readonly closeDepartedAccountGuests: () => void;
+  /**
    * OS human computer display label advertised on `remoteDesktopLifecycleReady`
    * when talking to a personal remote host (`null` if unavailable).
    */
@@ -317,6 +324,8 @@ export class BrowserSessionsRegistry {
   private readonly deps: BrowserSessionsRegistryDeps;
   private readonly stopLocalHostChanges: () => void;
   private readonly stopBearerRotations: () => void;
+  /** The account main was signed in as at the last bearer it was handed. */
+  private signedInUserId: string | null;
   private readonly stopDirectoryChanges: () => void;
   private readonly primaryProfileDeltas: { dispose: () => void };
   private forgetLedgerAckOrder = 0;
@@ -348,11 +357,17 @@ export class BrowserSessionsRegistry {
     this.stopLocalHostChanges = deps.subscribeLocalHostChange(() => {
       for (const stream of this.streams.values()) stream.retryLifecycleReady();
     });
+    this.signedInUserId = deps.userId();
     this.stopBearerRotations = deps.subscribeBearerRotation(() => {
       // BEFORE the streams are told, so a restart that follows resolves
       // against the new identity's registry rather than the old one's cache.
       deps.directory.reset();
+      const userId = deps.userId();
+      const departed =
+        this.signedInUserId !== null && userId !== this.signedInUserId;
+      this.signedInUserId = userId;
       for (const stream of this.streams.values()) stream.notifyBearerRotated();
+      if (departed) deps.closeDepartedAccountGuests();
     });
   }
 
@@ -1321,7 +1336,10 @@ class BrowserSessionsStream {
       // forget ledger are all priced against `openedUserId` - so pushing the
       // new credential down the open socket would attest B's identity on a
       // connection the host still bills to A. Torn down and, when there is
-      // someone to open it for, started again for the new one.
+      // someone to open it for, started again for the new one. A's guests
+      // go first, accepted ones included: a teardown alone keeps those alive
+      // on A's jar, to be restored under B.
+      this.electronTabs?.closeEveryGuest();
       this.teardown();
       this.openedUserId = null;
       this.terminal = false;

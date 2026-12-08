@@ -1333,6 +1333,29 @@ export class BrowserViewManager {
     return migrating.map(nativeCapabilityOf);
   }
 
+  /**
+   * The account main's guests were opened for has left: another signed in,
+   * or the person signed out. Every guest still here and every popup window
+   * a guest opened closes, the way a closing window's guests do - one
+   * account's work must never go on as the next's. Each stream has released
+   * the guests it held by then; what remains, a guest no stream holds a
+   * birth for or a popup, was that account's too. The host places the tabs
+   * again when that account is back.
+   */
+  async closeDepartedAccountGuests(): Promise<void> {
+    this.popups.closeAll();
+    await Promise.all(
+      Array.from(this.entries.guestValues(), (entry) =>
+        this.closeEntry(entry).catch((error: unknown) => {
+          log.warn("[browser-view] closing a departed account's guest failed", {
+            error: describeLogError(error),
+            guestKey: entry.guestKey,
+          });
+        }),
+      ),
+    );
+  }
+
   hasNativeTabsForWindow(windowId: string): boolean {
     return Array.from(this.entries.guestValues()).some(
       (entry) =>

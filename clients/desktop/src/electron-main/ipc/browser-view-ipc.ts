@@ -1005,6 +1005,13 @@ export function registerBrowserViewIpc(
         bridge.authSession.off("change", onChange);
       };
     },
+    closeDepartedAccountGuests: () => {
+      void manager.closeDepartedAccountGuests().catch((error: unknown) => {
+        log.warn("[browser-view] closing a departed account's guests failed", {
+          error: describeLogError(error),
+        });
+      });
+    },
     readDeviceLabel: () => readRemoteDesktopDeviceLabel(null),
     emit: (windowId, envelope) => {
       bridge.safeSendToWindow(
