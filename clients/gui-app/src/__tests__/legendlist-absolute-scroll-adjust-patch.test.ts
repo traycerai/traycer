@@ -52,12 +52,13 @@ function loadUpdateOneItemSize(
   }
   const body = source.slice(start, end + 2);
   const factory: unknown = runInNewContext(
-    `(function (getItemSize, setSize) { ${body}\n return updateOneItemSize; })`,
+    `(function (getItemSize, setSize, noteReaderAnchorReplacement) { ${body}\n return updateOneItemSize; })`,
     {},
   );
   if (typeof factory !== "function") throw new Error("no factory");
   const updateOneItemSize: unknown = Reflect.apply(factory, undefined, [
     () => 0,
+    () => undefined,
     () => undefined,
   ]);
   if (typeof updateOneItemSize !== "function") {
@@ -129,6 +130,56 @@ function loadFlushItemSizeUpdates(source: string): {
     },
     calls,
   };
+}
+
+/** The installed `getReaderAnchor`, for a list with no command, deferred pass
+ *  or first paint holding the view. */
+function loadGetReaderAnchor(source: string): (ctx: object) => unknown {
+  const start = source.indexOf("function getReaderAnchor(");
+  const end = source.indexOf("\n}\n", start);
+  if (start === -1 || end === -1) {
+    throw new Error("getReaderAnchor is not in the installed build");
+  }
+  const factory: unknown = runInNewContext(
+    `(function (hasActiveInitialScroll, peek$) { ${source.slice(start, end + 2)}\n return getReaderAnchor; })`,
+    {},
+  );
+  if (typeof factory !== "function") throw new Error("no factory");
+  const getReaderAnchor: unknown = Reflect.apply(factory, undefined, [
+    () => false,
+    () => true,
+  ]);
+  if (typeof getReaderAnchor !== "function") {
+    throw new Error("no getReaderAnchor");
+  }
+  return (ctx): unknown => Reflect.apply(getReaderAnchor, undefined, [ctx]);
+}
+
+/** The installed `canReaderAnchorOwnFirstPaint`, with the helpers it
+ *  calls from the same build. */
+function loadCanOwnFirstPaint(
+  source: string,
+): (ctx: object, anchor: object) => unknown {
+  const bodies = [
+    "isReaderAnchorUsable",
+    "canTransferFirstPaint",
+    "readerAnchorCandidateSurvives",
+    "canReaderAnchorOwnFirstPaint",
+  ].map((name) => {
+    const start = source.indexOf(`function ${name}(`);
+    const end = source.indexOf("\n}\n", start);
+    if (start === -1 || end === -1) {
+      throw new Error(`${name} is not in the installed build`);
+    }
+    return source.slice(start, end + 2);
+  });
+  const canOwn: unknown = runInNewContext(
+    `${bodies.join("\n")}\n canReaderAnchorOwnFirstPaint;`,
+    { Set },
+  );
+  if (typeof canOwn !== "function") throw new Error("no function");
+  return (ctx, anchor): unknown =>
+    Reflect.apply(canOwn, undefined, [ctx, anchor]);
 }
 
 /** Runs the installed measurement entry point with its surrounding scheduling
@@ -208,6 +259,35 @@ function loadApplyItemSize(source: string): {
     observe: (params) => {
       Reflect.apply(observe, undefined, [params]);
     },
+  };
+}
+
+/** The installed measurement path from `applyItemSize` down to the record of
+ *  which reader-anchor keys were replaced, with the layout around it stubbed. */
+function loadMeasureForReaderAnchor(
+  source: string,
+): (ctx: object, key: string, height: number) => void {
+  const bodies = [
+    "isReaderAnchorUsable",
+    "noteReaderAnchorReplacement",
+    "updateOneItemSize",
+    "applyItemSize",
+  ].map((name) => sliceFunction(source, name));
+  const apply: unknown = runInNewContext(
+    `const getItemSize = (ctx, key) => ctx.state.sizesKnown.get(key);
+    const setSize = () => {};
+    const requestEdgeAnchorRetake = () => {};
+    const isItemSizeOscillating = () => false;
+    const updateOtherAxisSizeIfNeeded = () => {};
+    const roundSize = (size) => size;
+    const checkAllSizesKnown = () => true;
+    ${bodies.join("\n")}
+    applyItemSize;`,
+    { Set, Map },
+  );
+  if (typeof apply !== "function") throw new Error("no applyItemSize");
+  return (ctx, key, height) => {
+    Reflect.apply(apply, undefined, [ctx, key, { height, width: 300 }]);
   };
 }
 
@@ -904,6 +984,90 @@ describe("@legendapp/list web patch", () => {
     "react-native.web.js",
     "react-native.web.mjs",
   ]) {
+    it(`${file} asks the caller's canHold before a reader anchor takes a pass`, () => {
+      const getReaderAnchor = loadGetReaderAnchor(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const anchored = (canHold: (() => boolean) | undefined) => {
+        const anchor = { generation: 2, candidates: [], canHold };
+        const state = {
+          readerAnchorCommitted: anchor,
+          readerAnchorFence: undefined as number | undefined,
+          props: { horizontal: false, keyExtractor: () => "k" },
+          scheduledWork: { has: () => false },
+        };
+        return { anchor, state };
+      };
+
+      const silent = anchored(undefined);
+      expect(getReaderAnchor({ state: silent.state })).toBe(silent.anchor);
+      const refusing = anchored(() => false);
+      expect(getReaderAnchor({ state: refusing.state })).toBeUndefined();
+      const retiring = anchored(() => {
+        retiring.state.readerAnchorFence = 2;
+        return true;
+      });
+      expect(getReaderAnchor({ state: retiring.state })).toBeUndefined();
+    });
+
+    it(`${file} gives a first paint only to a reader anchor that can take it`, () => {
+      const canOwn = loadCanOwnFirstPaint(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const owns = (change: {
+        readonly key: string;
+        readonly canHold: boolean;
+        readonly keyExtractor: boolean;
+        readonly scrollingTo: { isInitialScroll: boolean } | undefined;
+        readonly replaced: boolean;
+      }) => {
+        const anchor = {
+          generation: 1,
+          candidates: [{ key: change.key }],
+          canHold: () => change.canHold,
+        };
+        const state = {
+          readerAnchorCommitted: anchor,
+          readerAnchorFence: undefined,
+          props: {
+            data: ["row"],
+            horizontal: false,
+            keyExtractor: change.keyExtractor
+              ? (item: string) => item
+              : undefined,
+          },
+          scheduledWork: { has: () => false },
+          scrollingTo: change.scrollingTo,
+          pendingScrollToEnd: undefined,
+          readerAnchorReplaced: change.replaced
+            ? { generation: 1, keys: new Set([change.key]) }
+            : undefined,
+        };
+        return canOwn({ state }, anchor);
+      };
+      const usable = {
+        key: "row",
+        canHold: true,
+        keyExtractor: true,
+        scrollingTo: undefined,
+        replaced: false,
+      };
+
+      expect(owns(usable)).toBe(true);
+      // The list's own first-paint scroll is what the anchor takes over from.
+      expect(owns({ ...usable, scrollingTo: { isInitialScroll: true } })).toBe(
+        true,
+      );
+      expect(owns({ ...usable, key: "absent" })).toBe(false);
+      // A row replaced under this generation no longer stands for the point.
+      expect(owns({ ...usable, replaced: true })).toBe(false);
+      expect(owns({ ...usable, canHold: false })).toBe(false);
+      expect(owns({ ...usable, keyExtractor: false })).toBe(false);
+      expect(owns({ ...usable, scrollingTo: { isInitialScroll: false } })).toBe(
+        false,
+      );
+    });
+
     it(`${file} keeps the first known size across measurements before layout`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const { apply } = loadApplyItemSize(source);
@@ -1732,6 +1896,51 @@ describe("@legendapp/list web patch", () => {
         expect([...itemTypeChangedInBatch]).toEqual(["k"]);
       }
     });
+
+    for (const { name, loadedHeights, replaced } of [
+      {
+        name: "keeps a reader-anchor key through a same-height type change that later grows",
+        loadedHeights: [100, 120],
+        replaced: [],
+      },
+      {
+        name: "drops a reader-anchor key whose type changed with its size",
+        loadedHeights: [80],
+        replaced: ["k"],
+      },
+    ]) {
+      it(`${file} ${name}, in one size batch`, () => {
+        const measure = loadMeasureForReaderAnchor(
+          readFileSync(join(packageDir, file), "utf8"),
+        );
+        const { ctx, data } = twoRowList(undefined);
+        Object.assign(ctx.state, {
+          readerAnchorCommitted: { generation: 1, candidates: [{ key: "k" }] },
+          readerAnchorFence: undefined,
+          readerAnchorReplaced: undefined,
+          edgeAnchor: undefined,
+          userScrollAnchorReset: undefined,
+          remeasuredKeys: undefined,
+          minIndexSizeChanged: undefined,
+          didContainersLayout: true,
+          startBuffered: 0,
+          endBuffered: 1,
+        });
+        data[1].type = "placeholder:assistant";
+        measure(ctx, "k", 100);
+        data[1].type = "assistant";
+        for (const height of loadedHeights) measure(ctx, "k", height);
+
+        const record: unknown = Reflect.get(ctx.state, "readerAnchorReplaced");
+        const keys: unknown = isRecord(record) ? record.keys : undefined;
+        // The record's set is from the build's own realm, so no `instanceof`.
+        expect(
+          typeof keys === "object" && keys !== null && Symbol.iterator in keys
+            ? Array.from(keys as Iterable<string>)
+            : [],
+        ).toEqual(replaced);
+      });
+    }
 
     // The type a measurement was taken under is known whether or not the
     // average takes it: a row with a fixed size for its type is never
