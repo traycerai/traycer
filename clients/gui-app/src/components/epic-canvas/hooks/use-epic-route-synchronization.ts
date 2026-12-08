@@ -17,6 +17,7 @@ import {
 } from "@tanstack/react-router";
 import { v4 as uuidv4 } from "uuid";
 import { isOptionalFocusRequest } from "@/lib/optional-focus-requests";
+import { observeOpenedAgentTile } from "@/components/chat/focus-loading-agent-tile";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   useActiveEpicArtifactId,
@@ -60,11 +61,11 @@ import {
   CHAT_OPEN_EXPECTATION_UNCHANGED,
   type ChatOpenAddress,
   type ChatOpenExpectationInstall,
-  chatOpenInstallStillHeld,
   chatOpenPlacementBinding,
   chatPlacementAuthority,
   deferOccupiedChatOpenExpectation,
   hasUnprovenChatOccupant,
+  conflictingChatOpenNotice,
   discardUnplacedChatOpenExpectation,
   installChatOpenExpectation,
   openAgreesWithHeldExpectation,
@@ -72,14 +73,9 @@ import {
   readChatOpenExpectation,
   useHeldChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
-import {
-  TILE_NOT_PLACED,
-  type TilePlacement,
-} from "@/stores/epics/canvas/actions";
+import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
 import { toast } from "sonner";
-import { chatOpenRefusalNoticeId } from "@/lib/chats/address-open-notices";
 import {
-  AGENT_NOT_CHECKED_NOTICE,
   listedAgentMatch,
   type ListedAgentMatch,
 } from "@/components/chat/located-agent-open";
@@ -790,6 +786,21 @@ export function useEpicRouteSynchronization(
       epicId,
       answer: agentAnswer,
       intent,
+      observeCreated: (answer: AgentFocusOpen, instanceId: string) =>
+        observeOpenedAgentTile(
+          handle,
+          {
+            identity: {
+              taskId: epicId,
+              chatId: answer.target.id,
+              ownerUserId: answer.ownerUserId,
+            },
+            ownerHostId: answer.target.hostId,
+            publicId: answer.publicId,
+            title: answer.target.name,
+          },
+          instanceId,
+        ),
       readListed: (answer: AgentFocusOpen): ListedAgentMatch => {
         const hostId = getEpicSessionHandleHostId(handle) ?? sessionHostId;
         return hostId === null
@@ -1478,36 +1489,6 @@ function routeAutoOpenTarget(args: {
   return landing === null ? null : landingTileRef(landing, args.session);
 }
 
-/**
- * After the route's open: an open that placed nothing takes back the
- * expectation it filed, and an agent answer that placed nothing, other than a
- * chat still converting (refused before the canvas), ends with the
- * not-checked notice rather than in silence.
- */
-function settleRoutePlacement(
-  install: ChatOpenExpectationInstall,
-  placement: TilePlacement,
-  answer: AgentFocusOpen | null,
-  intent: TileOpenIntent,
-): void {
-  const forfeited = !chatOpenInstallStillHeld(install);
-  discardUnplacedChatOpenExpectation(install, placement);
-  if (
-    answer !== null &&
-    (placement.kind === "authority-refused" ||
-      (placement.kind === "not-placed" &&
-        !opensPendingMove(intent) &&
-        !forfeited))
-  ) {
-    const authority = intent.addressAuthority;
-    const token = authority?.deferredFiling?.token ?? authority?.token ?? null;
-    toast.error(
-      AGENT_NOT_CHECKED_NOTICE,
-      token === null ? undefined : { id: chatOpenRefusalNoticeId(token) },
-    );
-  }
-}
-
 /** The route's open, carrying the owner an agent answer verified. */
 function routeOpenIntent(
   target: EpicCanvasTileRef,
@@ -1536,6 +1517,7 @@ function checkRouteFocusReuse(
     })
   )
     return CHAT_OPEN_EXPECTATION_REFUSED;
+  if (answer.joinConnection) return CHAT_OPEN_EXPECTATION_UNCHANGED;
   return answer.existingInstanceId !== undefined &&
     openTileExistingInstanceId(intent) === answer.existingInstanceId
     ? CHAT_OPEN_EXPECTATION_UNCHANGED
@@ -1563,6 +1545,8 @@ function installAnswerExpectation(
     chatId: answer.target.id,
     hostId: answer.target.hostId,
   };
+  if (answer.joinConnection)
+    return checkRouteFocusReuse(address, answer, intent, readListed);
   if (
     hasUnprovenChatOccupant(
       useEpicCanvasStore.getState(),
@@ -1611,6 +1595,20 @@ interface RoutePlacementDecision {
   readonly answer: AgentFocusOpen | null;
   readonly intent: TileOpenIntent;
   readonly readListed: (answer: AgentFocusOpen) => ListedAgentMatch;
+  readonly observeCreated: (answer: AgentFocusOpen, instanceId: string) => void;
+}
+
+function routePlacementRefusal({
+  epicId,
+  answer,
+}: RoutePlacementDecision): string | undefined {
+  return answer === null
+    ? undefined
+    : conflictingChatOpenNotice(
+        useEpicCanvasStore.getState(),
+        { epicId, chatId: answer.target.id, hostId: answer.target.hostId },
+        { ownerUserId: answer.ownerUserId, publicId: answer.publicId },
+      );
 }
 
 function placeRouteAutoOpen(args: {
@@ -1629,7 +1627,8 @@ function placeRouteAutoOpen(args: {
   const install = installAnswerExpectation(decision);
   if (install === "retry") return;
   if (install.kind === "refused") {
-    toast.error(AGENT_NOT_CHECKED_NOTICE, { id: refusalNoticeId });
+    const notice = routePlacementRefusal(decision);
+    if (notice !== undefined) toast.error(notice, { id: refusalNoticeId });
     return;
   }
   const intent = withRoutePlacementAuthority({ ...decision, install });
@@ -1637,10 +1636,7 @@ function placeRouteAutoOpen(args: {
     const keepFocus = mayKeepRouteFocus(intent, tabId);
     if (keepFocus) spend(decision.answer !== null);
     discardUnplacedChatOpenExpectation(install, TILE_NOT_PLACED);
-    if (!keepFocus)
-      toast.error(AGENT_NOT_CHECKED_NOTICE, {
-        id: refusalNoticeId,
-      });
+
     return;
   }
   if (decision.answer === null) spend(false);
@@ -1651,7 +1647,9 @@ function placeRouteAutoOpen(args: {
         (placement.kind === "created" || placement.kind === "focused-existing"),
     );
   }
-  settleRoutePlacement(install, placement, decision.answer, intent);
+  if (decision.answer?.joinConnection === true && placement.kind === "created")
+    decision.observeCreated(decision.answer, placement.instanceId);
+  discardUnplacedChatOpenExpectation(install, placement);
 }
 
 function mayKeepRouteFocus(intent: TileOpenIntent, tabId: string): boolean {
@@ -1691,12 +1689,17 @@ function withRoutePlacementAuthority(
       },
       ...chatOpenPlacementBinding(install, answer.heldToken ?? null),
       ownerUserId: answer.ownerUserId,
-      focusOnly: answer.expected === null,
+      focusOnly: answer.expected === null && !answer.joinConnection,
+      ...(answer.joinConnection === true
+        ? { joinConnection: true as const }
+        : {}),
       checkDestination: (state, tabId, placement) => {
         if (!canSpendAgentFocusAnswer(answer.viewerUserId)) return false;
         if (!("tabId" in intent.target) || intent.target.tabId !== tabId)
           return false;
         const listed = readListed(answer);
+        if (answer.joinConnection)
+          return placement.kind === "created" && listed === "same";
         if (placement.kind === "created") return listed !== "collides";
         const canvas = state.canvasByTabId[tabId];
         return (

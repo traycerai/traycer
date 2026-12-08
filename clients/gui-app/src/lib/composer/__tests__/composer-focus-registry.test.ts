@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   focusActiveComposer,
   focusRegisteredActiveComposer,
+  focusRegisteredComposerSurface,
   registerComposerFocus,
 } from "../composer-focus-registry";
 import {
@@ -129,6 +130,65 @@ describe("composer-focus-registry", () => {
       expect(focus).toHaveBeenCalledTimes(1);
     } finally {
       unregisterInactive();
+    }
+  });
+
+  it("focuses only the requested active composer surface when another active surface is registered ahead of it", () => {
+    const inlineEditFocus = vi.fn();
+    const owningComposerFocus = vi.fn();
+    const unregisterInlineEdit = registerComposerFocus(
+      "inline-edit",
+      {
+        focus: inlineEditFocus,
+        containsActiveElement: () => false,
+        isEligible: () => true,
+      },
+      true,
+      () => true,
+    );
+    const unregisterOwning = registerComposerFocus(
+      "owning-composer",
+      {
+        focus: owningComposerFocus,
+        containsActiveElement: () => false,
+        isEligible: () => true,
+      },
+      true,
+      () => true,
+    );
+    const unregisterInactive = registerComposerFocus(
+      "inactive-partner",
+      {
+        focus: vi.fn(),
+        containsActiveElement: () => false,
+        isEligible: () => true,
+      },
+      false,
+      () => true,
+    );
+    const unregisterStale = registerComposerFocus(
+      "stale-active",
+      {
+        focus: vi.fn(),
+        containsActiveElement: () => false,
+        isEligible: () => true,
+      },
+      true,
+      () => false,
+    );
+
+    try {
+      expect(focusRegisteredComposerSurface("owning-composer")).toBe(true);
+      expect(owningComposerFocus).toHaveBeenCalledTimes(1);
+      expect(inlineEditFocus).not.toHaveBeenCalled();
+
+      expect(focusRegisteredComposerSurface("inactive-partner")).toBe(false);
+      expect(focusRegisteredComposerSurface("stale-active")).toBe(false);
+    } finally {
+      unregisterInlineEdit();
+      unregisterOwning();
+      unregisterInactive();
+      unregisterStale();
     }
   });
 });

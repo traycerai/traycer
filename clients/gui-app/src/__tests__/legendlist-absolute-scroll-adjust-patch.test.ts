@@ -133,37 +133,81 @@ function loadFlushItemSizeUpdates(source: string): {
 
 /** Runs the installed measurement entry point with its surrounding scheduling
  * and averaging boundaries stubbed; sizesKnown still changes between reports. */
-function loadApplyItemSize(
-  source: string,
-): (ctx: unknown, key: string, height: number) => void {
+function loadApplyItemSize(source: string): {
+  apply: (
+    ctx: unknown,
+    key: string,
+    height: number,
+    measuredCross: number | undefined,
+  ) => void;
+  measure: (ctx: unknown) => void;
+  observe: (params: unknown) => void;
+} {
   const body = sliceFunction(source, "applyItemSize");
+  const coordinator = [
+    "updateItemSizesBatch",
+    "mergeItemSizeUpdateResult",
+    "measureContainersInLayoutEffect",
+    "processContainerLayout",
+    ...(source.includes("function readMeasuredListCross(")
+      ? ["readMeasuredListCross"]
+      : []),
+  ]
+    .map((name) => sliceFunction(source, name))
+    .join("\n");
   const factory: unknown = runInNewContext(`(function (updateOneItemSize) {
     const isItemSizeOscillating = () => false;
     const updateOtherAxisSizeIfNeeded = () => {};
     const roundSize = (size) => size;
+    const setContainerLayoutBaseline = () => {};
+    const updateItemSizes = (ctx, measurement) => updateItemSizesBatch(ctx, [measurement]);
+    const isInMVCPActiveMode = () => true;
+    const cancelWebShrinkMeasurement = () => {};
+    const flushItemSizeUpdates = () => {};
+    const resolveContainerItemMetadata = () => undefined;
+    const peek$ = (ctx, field) => ctx.signals.get(field);
     ${body}
-    return applyItemSize;
+    ${coordinator}
+    return { apply: applyItemSize, measure: measureContainersInLayoutEffect, observe: processContainerLayout };
   })`);
   if (typeof factory !== "function") throw new Error("no factory");
-  const apply: unknown = Reflect.apply(factory, undefined, [
+  const functions: unknown = Reflect.apply(factory, undefined, [
     (
       ctx: { state: { sizesKnown: Map<string, number> } },
       key: string,
       size: { height: number },
     ) => {
       const before = ctx.state.sizesKnown.get(key);
-      ctx.state.sizesKnown.set(key, size.height);
-      return size.height - (before ?? 0);
+      const rounded = Math.round(size.height);
+      ctx.state.sizesKnown.set(key, rounded);
+      return rounded - (before ?? 0);
     },
   ]);
-  if (typeof apply !== "function") throw new Error("no applyItemSize");
-  return (ctx, key, height) => {
-    Reflect.apply(apply, undefined, [
-      ctx,
-      key,
-      { height, width: 300 },
-      undefined,
-    ]);
+  if (!isRecord(functions)) throw new Error("no measurement functions");
+  const { apply, measure, observe } = functions;
+  if (
+    typeof apply !== "function" ||
+    typeof measure !== "function" ||
+    typeof observe !== "function"
+  ) {
+    throw new Error("no measurement functions");
+  }
+  return {
+    apply: (ctx, key, height, measuredCross) => {
+      Reflect.apply(apply, undefined, [
+        ctx,
+        key,
+        { height, width: 300 },
+        undefined,
+        measuredCross,
+      ]);
+    },
+    measure: (ctx) => {
+      Reflect.apply(measure, undefined, [ctx]);
+    },
+    observe: (params) => {
+      Reflect.apply(observe, undefined, [params]);
+    },
   };
 }
 
@@ -235,6 +279,7 @@ function loadRetakeScheduler(
     "getEdgeAnchorRowRect",
     "isEdgeAnchorAtEdge",
     "recordEdgeAnchor",
+    "readMeasuredListCross",
     "clearEdgeAnchorRetake",
     "scheduleEdgeAnchorRetake",
     "requestEdgeAnchorRetake",
@@ -576,7 +621,7 @@ interface LayoutState {
   lastScrollDelta: number;
   scrollLength: number;
   positionsStaleFrom: number | undefined;
-  remeasuredKeys?: Map<string, number>;
+  remeasuredKeys?: Map<string, { extent: number; cross?: number }>;
 }
 
 const LAYOUT_ROWS = 40;
@@ -861,10 +906,10 @@ describe("@legendapp/list web patch", () => {
   ]) {
     it(`${file} keeps the first known size across measurements before layout`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const apply = loadApplyItemSize(source);
+      const { apply } = loadApplyItemSize(source);
       const state = {
         sizesKnown: new Map([["k", 0]]),
-        remeasuredKeys: undefined as Map<string, number> | undefined,
+        remeasuredKeys: undefined as LayoutState["remeasuredKeys"],
         indexByKey: new Map([["k", 0]]),
         containerItemKeys: new Map<string, number>(),
         didContainersLayout: true,
@@ -873,10 +918,146 @@ describe("@legendapp/list web patch", () => {
         props: { data: [{}], horizontal: false },
       };
       const ctx = { state };
-      apply(ctx, "k", 20);
-      apply(ctx, "k", 40);
-      expect(Array.from(state.remeasuredKeys ?? [])).toEqual([["k", 0]]);
+      apply(ctx, "k", 20, undefined);
+      apply(ctx, "k", 40, undefined);
+      expect(Array.from(state.remeasuredKeys ?? [])).toEqual([
+        ["k", { extent: 0 }],
+      ]);
     });
+
+    it(`${file} keeps the width sampled before an earlier row's size callback`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { measure } = loadApplyItemSize(source);
+      let width = 900;
+      const scroller = {
+        get offsetWidth() {
+          return width;
+        },
+        getBoundingClientRect: () => DOMRect.fromRect({ width }),
+      };
+      const edgeAnchor = {
+        key: "edge",
+        measuredExtent: 240,
+        measuredCross: 900,
+      };
+      const ctx = {
+        state: {
+          edgeAnchor,
+          sizesKnown: new Map([
+            ["earlier", 100],
+            ["edge", 240],
+          ]),
+          indexByKey: new Map([
+            ["earlier", 0],
+            ["edge", 1],
+          ]),
+          containerItemKeys: new Map([
+            ["earlier", 0],
+            ["edge", 1],
+          ]),
+          didContainersLayout: true,
+          startBuffered: 0,
+          endBuffered: 1,
+          refScroller: { current: { getScrollableNode: () => scroller } },
+          props: {
+            data: [{}, {}],
+            horizontal: false,
+            onItemSizeChanged: (info: { itemKey: string }) => {
+              if (info.itemKey === "earlier") width = 600;
+            },
+          },
+        },
+        signals: new Map([
+          ["containerItemKey0", "earlier"],
+          ["containerItemKey1", "edge"],
+        ]),
+        viewRefs: new Map(
+          [0, 1].map((id) => [
+            id,
+            {
+              current: {
+                getBoundingClientRect: () =>
+                  DOMRect.fromRect({
+                    height: width === 900 ? 150 : 250,
+                    width,
+                  }),
+              },
+            },
+          ]),
+        ),
+      };
+      measure(ctx);
+      expect(width).toBe(600);
+      expect(ctx.state.sizesKnown.get("edge")).toBe(150);
+      expect(edgeAnchor.measuredCross).toBe(900);
+    });
+
+    it.each([
+      { verified: true, height: 200.25 },
+      { verified: false, height: 200.25 },
+      { verified: false, height: 240 },
+    ])(
+      `${file} checks observer layout units before retaining width evidence ($verified, height $height)`,
+      ({ verified, height }) => {
+        const source = readFileSync(join(packageDir, file), "utf8");
+        const { apply, observe } = loadApplyItemSize(source);
+        const edgeAnchor = {
+          key: "edge",
+          measuredExtent: 240,
+          measuredCross: 599.75,
+        };
+        const ctx = {
+          state: {
+            edgeAnchor,
+            remeasuredKeys: undefined as LayoutState["remeasuredKeys"],
+            sizesKnown: new Map([["edge", 240]]),
+            indexByKey: new Map([["edge", 0]]),
+            containerItemKeys: new Map([["edge", 0]]),
+            didContainersLayout: true,
+            startBuffered: 0,
+            endBuffered: 0,
+            props: { data: [{}], horizontal: false },
+            refScroller: {
+              current: {
+                getScrollableNode: () => ({
+                  offsetWidth: 600,
+                  ownerDocument: {
+                    defaultView: {
+                      getComputedStyle: () => ({
+                        width: "600.25px",
+                        boxSizing: "border-box",
+                      }),
+                    },
+                  },
+                  getBoundingClientRect: () => DOMRect.fromRect({ width: 480 }),
+                }),
+              },
+            },
+          },
+          signals: new Map([["containerItemKey0", "edge"]]),
+        };
+        observe({
+          containerId: 0,
+          ctx,
+          rectangle: { width: 599.75, height },
+          state: { itemKey: "edge", horizontal: false },
+          ref: {
+            current: {
+              offsetWidth: 600,
+              offsetHeight: verified ? 200 : height + 20,
+              getBoundingClientRect: () =>
+                DOMRect.fromRect({ width: 480, height: 160.2 }),
+            },
+          },
+        });
+        expect(edgeAnchor.measuredCross).toBe(verified ? 600.25 : 599.75);
+        ctx.state.remeasuredKeys = undefined;
+        apply(ctx, "edge", 180, 550);
+        const records = (ctx.state as Pick<LayoutState, "remeasuredKeys">)
+          .remeasuredKeys;
+        expect(records?.get("edge")?.cross).toBe(verified ? 600.25 : undefined);
+      },
+    );
 
     it.each([
       {
@@ -884,6 +1065,36 @@ describe("@legendapp/list web patch", () => {
         detached: true,
         adjustment: 30,
         fractional: false,
+      },
+      {
+        change: "a detached placeholder measured as loaded in the same batch",
+        detached: true,
+        adjustment: 80,
+        fractional: false,
+        typeChanged: true,
+      },
+      {
+        change: "a detached loaded row remeasured at the same width",
+        detached: true,
+        adjustment: 80,
+        fractional: false,
+        sameWidth: true,
+      },
+      {
+        change:
+          "a detached loaded row with a width difference within tolerance",
+        detached: true,
+        adjustment: 80,
+        fractional: false,
+        priorCross: 899.5,
+      },
+      {
+        change:
+          "a detached loaded row with a width difference beyond tolerance",
+        detached: true,
+        adjustment: 30,
+        fractional: false,
+        priorCross: 899.25,
       },
       {
         change: "fractional detached extent",
@@ -899,7 +1110,14 @@ describe("@legendapp/list web patch", () => {
       },
     ])(
       `${file} preserves the expected anchor after $change`,
-      ({ detached, adjustment, fractional }) => {
+      ({
+        detached,
+        adjustment,
+        fractional,
+        typeChanged,
+        sameWidth,
+        priorCross,
+      }) => {
         const source = readFileSync(join(packageDir, file), "utf8");
         const { prepare, adjustments } = loadPrepareEdgePass(source);
         const row = document.createElement("div");
@@ -913,7 +1131,7 @@ describe("@legendapp/list web patch", () => {
         row.getBoundingClientRect = () =>
           DOMRect.fromRect({ y: fractional ? 19.875 : 90, height: 200 });
         scroller.getBoundingClientRect = () =>
-          DOMRect.fromRect({ y: 100, height: 400 });
+          DOMRect.fromRect({ y: 100, height: 400, width: 900 });
         const state = {
           idsInView: ["next"],
           positions: [0, 200],
@@ -927,7 +1145,15 @@ describe("@legendapp/list web patch", () => {
           ]),
           containerItemKeys: new Map([["edge", 1]]),
           refScroller: { current: { getScrollableNode: () => scroller } },
-          remeasuredKeys: fractional ? undefined : new Map([["edge", 100]]),
+          remeasuredKeys: fractional
+            ? undefined
+            : new Map([
+                [
+                  "edge",
+                  { extent: 100, cross: priorCross ?? (sameWidth ? 900 : 600) },
+                ],
+              ]),
+          itemTypeChangedInBatch: new Set(typeChanged ? ["edge"] : []),
           sizesKnown: new Map([["edge", 80]]),
           startBuffered: 0,
           endBuffered: 1,
@@ -937,6 +1163,8 @@ describe("@legendapp/list web patch", () => {
             head: "old",
             rowSize: detached ? 1 : 100,
             offset: 0,
+            cross: 900,
+            measuredCross: fractional ? 600 : 900,
             measuredExtent: 80.375,
           },
           didContainersLayout: true,
@@ -945,8 +1173,9 @@ describe("@legendapp/list web patch", () => {
         };
         const ctx = { state, viewRefs: new Map([[1, { current: row }]]) };
         if (fractional) {
-          loadApplyItemSize(source)(ctx, "edge", 200);
-          loadApplyItemSize(source)(ctx, "edge", 210);
+          const { apply } = loadApplyItemSize(source);
+          apply(ctx, "edge", 200, 900);
+          apply(ctx, "edge", 210, 900);
         }
         const pass = prepare(ctx);
         expect(pass).toBeDefined();
@@ -966,18 +1195,18 @@ describe("@legendapp/list web patch", () => {
       state.sizesKnown.set("r1", 60);
       state.sizesKnown.set("r2", 70);
       state.remeasuredKeys = new Map([
-        ["r0", 95],
-        ["r1", 100],
-        ["r2", 100],
-        ["r39", 100],
+        ["r0", { extent: 95, cross: 900 }],
+        ["r1", { extent: 100, cross: 900 }],
+        ["r2", { extent: 100, cross: 900 }],
+        ["r39", { extent: 100, cross: 900 }],
       ]);
       update(ctx, { scrollVelocity: 1, startIndex: 2 });
       expect(state.positions[2]).toBe(160);
       expect(state.positions[3]).toBe(230);
       expect(state.remeasuredKeys).toEqual(
         new Map([
-          ["r0", 95],
-          ["r39", 100],
+          ["r0", { extent: 95, cross: 900 }],
+          ["r39", { extent: 100, cross: 900 }],
         ]),
       );
     });

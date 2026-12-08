@@ -31,7 +31,13 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  queryOptions,
+  useQuery,
+} from "@tanstack/react-query";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { toast } from "sonner";
 import {
   afterEach,
@@ -832,6 +838,24 @@ function holdChatTile(owner: string | null): void {
   }
 }
 
+const BLOCKED_WITH_CLOSE_HINT =
+  "A different agent with the same ID is already open in this task. Close it to open this one.";
+
+/** Closes `instanceId` in `tabId` as closing its tab does. */
+function closeChatTab(tabId: string, instanceId: string): void {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  const pane =
+    canvas === undefined
+      ? undefined
+      : collectPanes(canvas.root).find((candidate) =>
+          candidate.tabInstanceIds.includes(instanceId),
+        );
+  if (pane === undefined) throw new Error(`no open tile ${instanceId}`);
+  act(() => {
+    useEpicCanvasStore.getState().closeCanvasTab(tabId, pane.id, instanceId);
+  });
+}
+
 describe("a click with the open's tab holding a tile at the chip's address", () => {
   function listedByPublicId(): OpenEpicStoreHandle {
     const handle = openEpicListing({ chats: [CHAT_A] });
@@ -858,7 +882,9 @@ describe("a click with the open's tab holding a tile at the chip's address", () 
     fireEvent.click(await chipOfChatA());
 
     await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      expect(toastError).toHaveBeenCalledWith(
+        "A different agent with the same ID is already open in this task. Close it to open this one.",
+      );
     });
     expect(resolveCalls(mocks.request)).toBe(1);
     expect(mocks.openTile).not.toHaveBeenCalled();
@@ -867,7 +893,32 @@ describe("a click with the open's tab holding a tile at the chip's address", () 
     expect(toastError).toHaveBeenCalledTimes(1);
   });
 
-  it("says it could not check an open the canvas turned into nothing placed, discarding the expectation it filed", async () => {
+  it("names the other agent's open tile as the reason, and the same chip opens once that tile is closed", async () => {
+    holdChatTile("owner-key-other");
+    answerAsTheListedAgent();
+    renderMarkdown(listedByPublicId(), `Ask ${PUBLIC_A} now.`);
+    const chip = await chipOfChatA();
+
+    fireEvent.click(chip);
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    expect(toastError.mock.calls[0]?.[0]).toBe(BLOCKED_WITH_CLOSE_HINT);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+
+    closeChatTab("tab-open", "inst-held");
+    toastError.mockClear();
+    fireEvent.click(chip);
+
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toHaveLength(1);
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).not.toContain("inst-held");
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("says nothing for an open the canvas turned into nothing placed, discarding the expectation it filed", async () => {
     navigation.mode = "nowhere";
     answerAsTheListedAgent();
     renderMarkdown(listedByPublicId(), `Ask ${PUBLIC_A} now.`);
@@ -875,15 +926,10 @@ describe("a click with the open's tab holding a tile at the chip's address", () 
     fireEvent.click(await chipOfChatA());
 
     await waitFor(() => {
-      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
     });
-    expect(toastError.mock.calls[0]?.[0]).toBe("Couldn't check this agent");
-    expect(String(toastError.mock.calls[0]?.[1]?.id)).toMatch(
-      /^address-open-refused:expectation-\d+$/,
-    );
-    expect(mocks.openTile).toHaveBeenCalledTimes(1);
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   it("stays silent for a chat the task's open session now lists converting: the navigation refuses it before the canvas", async () => {
@@ -1090,7 +1136,9 @@ describe("an open that states no expectation of its own, with an expectation hel
     held: ChatOpenExpectationEntry,
   ): void {
     expect(toastError).toHaveBeenCalledTimes(1);
-    expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    expect(toastError).toHaveBeenCalledWith(
+      "A different agent with the same ID is already open in this task. Close it to open this one.",
+    );
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(canvasNow()).toEqual(before);
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toEqual(held);
@@ -1165,7 +1213,9 @@ describe("an open that states no expectation of its own, with an expectation hel
         const { before, entry } = await clickB(held);
 
         await waitFor(() => {
-          expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+          expect(toastError).toHaveBeenCalledWith(
+            "A different agent with the same ID is already open in this task. Close it to open this one.",
+          );
         });
         expectNotChecked(before, entry);
         expect(tilesOf("tab-open")).toEqual(["inst-b", "inst-other"]);
@@ -1190,6 +1240,31 @@ describe("an open that states no expectation of its own, with an expectation hel
         expect(toastError).not.toHaveBeenCalled();
       },
     );
+
+    it("names the other agent as the reason when the same owner's check is for another public id, and the same chip opens once that tile is closed", async () => {
+      const { entry } = await clickB(CONTRADICTED[1].held);
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledTimes(1);
+      });
+      expect(toastError.mock.calls[0]?.[0]).toBe(BLOCKED_WITH_CLOSE_HINT);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toEqual(entry);
+      expect(mocks.openTile).not.toHaveBeenCalled();
+
+      closeChatTab("tab-open", "inst-b");
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      toastError.mockClear();
+      fireEvent.click(await chipOfChatA());
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toHaveLength(1);
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).not.toContain("inst-b");
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toMatchObject({
+        expected: AGENT_B,
+      });
+      expect(toastError).not.toHaveBeenCalled();
+    });
 
     it("refuses B's confirmed answer when the tile at the address is a mounted copy of A: nothing is focused and the tile stays A's", async () => {
       seedBTileUnderAnotherTile();
@@ -1219,7 +1294,9 @@ describe("an open that states no expectation of its own, with an expectation hel
       fireEvent.click(chip);
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        expect(toastError).toHaveBeenCalledWith(
+          "A different agent with the same ID is already open in this task. Close it to open this one.",
+        );
       });
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(canvasNow()).toEqual(before);
@@ -1268,7 +1345,9 @@ describe("an open that states no expectation of its own, with an expectation hel
       await pending.releaseAndSettle();
 
       await waitFor(() =>
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent"),
+        expect(toastError).toHaveBeenCalledWith(
+          "No agent you can open matches this reference.",
+        ),
       );
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(canvasNow()).toEqual(before);
@@ -1293,7 +1372,9 @@ describe("an open that states no expectation of its own, with an expectation hel
       await reCheck.releaseAndSettle();
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        expect(toastError).toHaveBeenCalledWith(
+          "A different agent with the same ID is already open in this task. Close it to open this one.",
+        );
       });
       expectNotChecked(before, entry);
     });
@@ -1311,7 +1392,9 @@ describe("an open that states no expectation of its own, with an expectation hel
 
     function expectRefusedBesideA(before: CanvasSnapshot): void {
       expect(toastError).toHaveBeenCalledTimes(1);
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      expect(toastError).toHaveBeenCalledWith(
+        "A different agent with the same ID is already open in this task. Close it to open this one.",
+      );
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(canvasNow()).toEqual(before);
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
@@ -1349,7 +1432,9 @@ describe("an open that states no expectation of its own, with an expectation hel
       fireEvent.click(chip);
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        expect(toastError).toHaveBeenCalledWith(
+          "A different agent with the same ID is already open in this task. Close it to open this one.",
+        );
       });
       expectRefusedBesideA(before);
     });
@@ -1384,7 +1469,9 @@ describe("a click with the task's header closed and an expectation held at the a
     const held = await clickHolding("agt-public-2");
 
     await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      expect(toastError).toHaveBeenCalledWith(
+        "A different agent with the same ID is already open in this task.",
+      );
     });
     expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(
       "tab-open",
@@ -1495,6 +1582,25 @@ describe("a role claim chip", () => {
         target: { epicId: OPEN_TASK_ID },
       });
       expect(mocks.request).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(cases)(
+    "says no agent is assigned when $name is removed between the draw and the click",
+    ({ prefix, install }) => {
+      const handle = install();
+      const { container } = renderMarkdown(handle, `Ask ${prefix} now.`);
+      const chip = onlyChip(container);
+
+      act(() => {
+        handle.store.setState({ agentRoles: { byAgentId: {} } });
+        fireEvent.click(chip);
+      });
+
+      expect(toastError.mock.calls).toEqual([
+        ["No agent is assigned to this role."],
+      ]);
+      expect(mocks.openTile).not.toHaveBeenCalled();
     },
   );
 
@@ -1757,20 +1863,20 @@ describe.each([
     expect(mocks.request).not.toHaveBeenCalled();
   });
 
-  it("opens nothing for a chat drawn only by its listed public id", async () => {
+  it("opens an ordinary tile for a chat drawn only by its listed public id", async () => {
     const handle = openEpicListing({ chats: [CHAT_A] });
     statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
     renderMarkdown(handle, `Ask ${PUBLIC_A} now.`);
 
     clickOffline(await chipOfChatA());
 
-    expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
-    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    expect(toastError).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
     expect(mocks.request).not.toHaveBeenCalled();
   });
 
-  it("opens nothing for a chat a storage-id scan finds but the old lookup does not single out, because a role claim of that chat also matches", async () => {
+  it("opens an ordinary tile for a listed chat the old lookup does not single out, because a role claim of that chat also matches", async () => {
     const prefix = CHAT_A_ID.slice(0, 8);
     mocks.roleClaims.current = {
       [CHAT_A_ID]: [roleClaim(`${prefix}${CLAIM_SUFFIX}`, CHAT_A_ID)],
@@ -1780,8 +1886,8 @@ describe.each([
 
     clickOffline(await chipOfChatA());
 
-    expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
-    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    expect(toastError).not.toHaveBeenCalled();
     expect(mocks.request).not.toHaveBeenCalled();
   });
 });
@@ -1819,7 +1925,7 @@ describe("a re-check that cannot answer", () => {
     ["a timeout", "timeout"],
     ["a refusal", "unauthorized"],
   ] as const)(
-    "opens nothing and asks no second time after %s",
+    "opens an ordinary tile and asks no second time after %s",
     async (_name, failure) => {
       const handle = openEpicListing({ chats: [CHAT_A] });
       statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
@@ -1830,10 +1936,10 @@ describe("a re-check that cannot answer", () => {
       fireEvent.click(chip);
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalled();
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
       });
       expect(resolveCalls(mocks.request)).toBe(1);
-      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(toastError).not.toHaveBeenCalled();
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
     },
   );
@@ -1921,7 +2027,7 @@ describe("a click reads the list's rows as they stand then", () => {
       asked: "its storage id, which still names it",
       text: CHAT_A_ID,
       goes: false,
-      says: [["This agent could not be identified"]],
+      says: [["No agent you can open matches this reference."]],
     },
     // The text names nothing any more, so the chip and its pending click go.
     {
@@ -2003,7 +2109,7 @@ describe("a click reads the list's rows as they stand then", () => {
     expect(reCheckSignal().aborted).toBe(false);
     await answered.releaseAndSettle();
     expect(toastError.mock.calls).toEqual([
-      ["This agent could not be identified"],
+      ["No agent you can open matches this reference."],
     ]);
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
@@ -2047,7 +2153,9 @@ describe("an offline click on the old lookup's winner", () => {
 
     fireEvent.click(chip);
 
-    expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    expect(toastError).toHaveBeenCalledWith(
+      "Can’t reach anything to look up this agent right now. Try again when you’re back online.",
+    );
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(mocks.request).not.toHaveBeenCalled();
   });
@@ -2070,22 +2178,24 @@ describe("an offline click on the old lookup's winner", () => {
       fireEvent.click(chip);
     });
 
-    expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    expect(toastError).toHaveBeenCalledWith(
+      "Can’t reach anything to look up this agent right now. Try again when you’re back online.",
+    );
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(mocks.request).not.toHaveBeenCalled();
   });
 });
 
 describe("whether the host can be asked is decided before the click", () => {
-  it("opens nothing when the host's support for the method is not known yet, even for the old lookup's winner", async () => {
+  it("opens an ordinary tile when the host's support for the method is not known yet", async () => {
     resetNegotiatedManifests();
     const handle = openEpicListing({ chats: [CHAT_A] });
     renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
 
     fireEvent.click(await chipOfChatA());
 
-    expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
-    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    expect(toastError).not.toHaveBeenCalled();
     expect(mocks.request).not.toHaveBeenCalled();
   });
 
@@ -2103,7 +2213,9 @@ describe("whether the host can be asked is decided before the click", () => {
 
       fireEvent.click(chip);
 
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      expect(toastError).toHaveBeenCalledWith(
+        "A different agent with the same ID is already open in this task. Close it to open this one.",
+      );
       expect(toastError).toHaveBeenCalledTimes(1);
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(mocks.request).not.toHaveBeenCalled();
@@ -2171,7 +2283,7 @@ describe("whether the host can be asked is decided before the click", () => {
       },
     );
 
-    it("refuses a chip drawn only by its public id, with no request", async () => {
+    it("opens an ordinary tile for a chip drawn only by its public id, with no request", async () => {
       const handle = openEpicListing({ chats: [CHAT_A] });
       statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
       renderMarkdown(handle, `Ask ${PUBLIC_A} now.`);
@@ -2180,8 +2292,8 @@ describe("whether the host can be asked is decided before the click", () => {
       act(() => handle.store.setState({ hostTransportStatus: "reconnecting" }));
       fireEvent.click(chip);
 
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
-      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      expect(toastError).not.toHaveBeenCalled();
       expect(mocks.request).not.toHaveBeenCalled();
     });
 
@@ -2215,7 +2327,7 @@ describe("whether the host can be asked is decided before the click", () => {
     ["a refusal", "unauthorized"],
     ["the method's own could-not-check", "unchecked"],
   ] as const)(
-    "has no fallback for the old lookup's winner once a re-check started and ended in %s",
+    "opens the listed chat as an ordinary tile once a re-check started and ended in %s",
     async (_name, failure) => {
       const handle = openEpicListing({ chats: [CHAT_A] });
       renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
@@ -2225,10 +2337,14 @@ describe("whether the host can be asked is decided before the click", () => {
       fireEvent.click(chip);
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalled();
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
       });
+      expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
+        node: { id: CHAT_A_ID, type: "chat", hostId: HOST_ID },
+      });
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
       expect(resolveCalls(mocks.request)).toBe(1);
-      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(toastError).not.toHaveBeenCalled();
     },
   );
 });
@@ -2547,7 +2663,7 @@ describe("a click when the serving host's chat.subscribe is below the open expec
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
   });
 
-  it("opens nothing when the chat was removed and listed again with a public id while the re-check was pending", async () => {
+  it("opens an ordinary tile when the chat was removed and listed again with a public id while the re-check was pending", async () => {
     const handle = openEpicListing({ chats: [CHAT_A] });
     const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
     act(() => {
@@ -2568,9 +2684,9 @@ describe("a click when the serving host's chat.subscribe is below the open expec
     await held.releaseAndSettle();
 
     await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
     });
-    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
   });
 
@@ -2603,7 +2719,9 @@ describe("a click when the serving host's chat.subscribe is below the open expec
     await held.releaseAndSettle();
 
     await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      expect(toastError).toHaveBeenCalledWith(
+        "No agent you can open matches this reference.",
+      );
     });
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
@@ -2652,7 +2770,9 @@ describe("a click when the serving host's chat.subscribe is below the open expec
     }
 
     expect(mocks.openTile).not.toHaveBeenCalled();
-    expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    expect(toastError).toHaveBeenCalledWith(
+      "No agent you can open matches this reference.",
+    );
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
   });
 
@@ -2681,7 +2801,9 @@ describe("a click when the serving host's chat.subscribe is below the open expec
 
     await held.releaseAndSettle();
 
-    expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    expect(toastError).toHaveBeenCalledWith(
+      "No agent you can open matches this reference.",
+    );
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
   });
@@ -2706,7 +2828,9 @@ describe("a click when the serving host's chat.subscribe is below the open expec
 
       await held.releaseAndSettle();
 
-      expect(toastError.mock.calls).toEqual([["Couldn't check this agent"]]);
+      expect(toastError.mock.calls).toEqual([
+        ["No agent you can open matches this reference."],
+      ]);
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
     },
@@ -2800,7 +2924,11 @@ describe("a click on a chip drawn by a prefix, with another chat listed since th
   it("opens nothing offline for an owned chip when the chat listed since shares the public-id prefix", async () => {
     await clickOfflineAsChatBLists(CHAT_A.userId, COMPETING.publicId);
 
-    expect(toastError.mock.calls).toEqual([["Couldn't check this agent"]]);
+    expect(toastError.mock.calls).toEqual([
+      [
+        "Can’t reach anything to look up this agent right now. Try again when you’re back online.",
+      ],
+    ]);
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(mocks.request).not.toHaveBeenCalled();
   });
@@ -2817,7 +2945,9 @@ describe("a click on a chip drawn by a prefix, with another chat listed since th
     const view = await clickBelowLineAsChatBLists(COMPETING.publicId);
 
     expect(view.container.querySelector("button")).not.toBeNull();
-    expect(toastError.mock.calls).toEqual([["Couldn't check this agent"]]);
+    expect(toastError.mock.calls).toEqual([
+      ["No agent you can open matches this reference."],
+    ]);
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
   });
@@ -3094,7 +3224,7 @@ describe("a chat the host is still converting from a terminal agent", () => {
     await held.releaseAndSettle();
 
     expect(toastError).toHaveBeenCalledWith(
-      "This agent could not be identified",
+      "No agent you can open matches this reference.",
     );
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
@@ -3117,7 +3247,9 @@ describe("a chat the host is still converting from a terminal agent", () => {
 
       await held.releaseAndSettle();
 
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      expect(toastError).toHaveBeenCalledWith(
+        "A different agent with the same ID is already open in this task. Close it to open this one.",
+      );
       expect(toastError).toHaveBeenCalledTimes(1);
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual(["inst-held"]);
@@ -3228,7 +3360,9 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
         return Promise.resolve();
       });
       if (peer === "at-rest") {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        expect(toastError).toHaveBeenCalledWith(
+          "This reference doesn’t say whose agent to open.",
+        );
         expect(mocks.openTile).not.toHaveBeenCalled();
       } else {
         expect(mocks.openTile).toHaveBeenCalledTimes(1);
@@ -3253,7 +3387,9 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       return Promise.resolve();
     });
 
-    expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    expect(toastError).toHaveBeenCalledWith(
+      "This reference doesn’t say whose agent to open.",
+    );
     expect(mocks.openTile).not.toHaveBeenCalled();
   });
 
@@ -3315,7 +3451,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
 
       if (reassigned) {
         expect(toastError).toHaveBeenCalledWith(
-          "This agent could not be identified",
+          "This reference now points to a different agent.",
         );
         expect(mocks.openTile).not.toHaveBeenCalled();
       } else {
@@ -3490,7 +3626,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     ]);
     await waitFor(() =>
       expect(toastError.mock.calls).toEqual([
-        ["This agent could not be identified"],
+        ["No agent you can open matches this reference."],
       ]),
     );
     expect(mocks.openTile).not.toHaveBeenCalled();
@@ -3604,7 +3740,9 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     state(client, "at-rest");
 
     await waitFor(() =>
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent"),
+      expect(toastError).toHaveBeenCalledWith(
+        "No agent you can open matches this reference.",
+      ),
     );
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(useEpicCanvasStore.getState().canvasByTabId["tab-open"]).toBe(
@@ -4161,17 +4299,12 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       return { client, releases };
     }
 
-    it("retires the tile the open placed in that write and says it once: only A's tile is open, no entry is held, and the notice is the refused placement's", async () => {
+    it("retires the tile the open placed in that write saying nothing: only A's tile is open and no entry is held", async () => {
       await clickedWithAArriving("before-placement");
 
       expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([FOREIGN]);
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-      // The forfeit is silent; the refused placement says it.
-      expect(toastError).toHaveBeenCalledTimes(1);
-      expect(toastError.mock.calls[0]?.[0]).toBe("Couldn't check this agent");
-      expect(String(toastError.mock.calls[0]?.[1]?.id)).toMatch(
-        /^address-open-refused:expectation-\d+$/,
-      );
+      expect(toastError).not.toHaveBeenCalled();
     });
 
     it("lets the chat's state go at once, once, with no later canvas event, when A's arrival retires the placed tile between the placement and the park", async () => {
@@ -4349,12 +4482,11 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
 
       state(client, "live");
 
-      await waitFor(() => {
-        expect(toastError).toHaveBeenCalledTimes(1);
-      });
-      expect(toastError.mock.calls[0]?.[0]).toBe("Couldn't check this agent");
       // One real placement attempt reached the navigation, and it placed nothing.
-      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(toastError).not.toHaveBeenCalled();
       expect(interposed).not.toBeNull();
       expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toEqual(interposed);
@@ -4444,7 +4576,9 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       await click.releaseAndSettle();
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        expect(toastError).toHaveBeenCalledWith(
+          "A different agent with the same ID is already open in this task. Close it to open this one.",
+        );
       });
       expect(toastError).toHaveBeenCalledTimes(1);
       expect(client.sessions).toHaveLength(0);
@@ -4776,11 +4910,73 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       state(client, "live");
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent isn’t in this task’s list yet.",
+        );
       });
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
     });
+
+    it.each([true, false])(
+      "refreshes the task list only when the live agent is absent (%s)",
+      async (absent) => {
+        const client = serveChat(AT_THE_LINE - 1);
+        resetNegotiatedStreamVersions();
+        attemptRecords(AT_THE_LINE - 1);
+        answerWithPublicId();
+        const handle = openEpicListing({ chats: absent ? [] : [CHAT_A] });
+        if (!absent) {
+          statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
+        }
+        const listKey = [
+          ...hostQueryKeys.methodScope(HOST_ID, "epic.listChatRecords"),
+          { epicId: OPEN_TASK_ID },
+          signedInViewerId(),
+          handle.store.getState().ingestFenceIdentity,
+        ];
+        const readList = vi.fn(() => Promise.resolve([]));
+        const list = queryOptions({
+          queryKey: listKey,
+          queryFn: readList,
+          initialData: [],
+          staleTime: Infinity,
+        });
+        function MountedList() {
+          useQuery(list);
+          return null;
+        }
+        render(
+          <>
+            <MountedList />
+            {messageIn(handle, `Ask ${PUBLIC_A} now.`)}
+          </>,
+          { wrapper: Providers },
+        );
+        const chip = await chipOfChatA();
+        const askedAtDraw = resolveCalls(mocks.request);
+        const held = holdReCheck();
+        fireEvent.click(chip);
+        await waitFor(() =>
+          expect(resolveCalls(mocks.request)).toBe(askedAtDraw + 1),
+        );
+        await answered(client, held);
+        state(client, "live");
+
+        if (absent) {
+          await waitFor(() =>
+            expect(toastError).toHaveBeenCalledWith(
+              "This agent isn’t in this task’s list yet.",
+            ),
+          );
+          expect(mocks.openTile).not.toHaveBeenCalled();
+        } else {
+          await waitFor(() => expect(mocks.openTile).toHaveBeenCalledTimes(1));
+          expect(toastError).not.toHaveBeenCalled();
+        }
+        expect(readList).toHaveBeenCalledTimes(absent ? 1 : 0);
+      },
+    );
 
     it("asks no attempt when the line is already known", async () => {
       const client = serveChat(AT_THE_LINE);
@@ -4807,7 +5003,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
         },
       ],
     ])(
-      "is not checked, and frees the chip for another press, when the attempt %s",
+      "opens an ordinary tile, and frees the chip for another press, when the attempt %s",
       async (_title, record) => {
         const client = serveChat(AT_THE_LINE - 1);
         resetNegotiatedStreamVersions();
@@ -4820,9 +5016,9 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
         state(client, "live");
 
         await waitFor(() => {
-          expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+          expect(mocks.openTile).toHaveBeenCalledTimes(1);
         });
-        expect(mocks.openTile).not.toHaveBeenCalled();
+        expect(toastError).not.toHaveBeenCalled();
         expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
         fireEvent.click(await chipOfChatA());
         await waitFor(() => {
@@ -4840,7 +5036,9 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       state(client, "live");
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent isn’t in this task’s list yet.",
+        );
       });
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
@@ -4920,7 +5118,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       expect(toastError).not.toHaveBeenCalled();
     });
 
-    it("says it could not check, and opens nothing, when the chat moves to the pool while the attempt runs, whatever line the attempt records for the first peer", async () => {
+    it("opens an ordinary tile when the chat moves to the pool while the attempt runs, whatever line the attempt records for the first peer", async () => {
       const client = serveChat(AT_THE_LINE - 1);
       resetNegotiatedStreamVersions();
       const gate = Promise.withResolvers<void>();
@@ -4943,14 +5141,14 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       });
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
       });
-      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(toastError).not.toHaveBeenCalled();
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
       expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
     });
 
-    it("says it could not check, and opens nothing, when the chat ends up served by no peer while the attempt runs on its own host, whatever line the attempt records", async () => {
+    it("opens an ordinary tile when the chat ends up served by no peer while the attempt runs on its own host, whatever line the attempt records", async () => {
       const client = serveChat(AT_THE_LINE - 1);
       serving.entry = remoteEntry(HOST_ID, null);
       const handle = listedReady();
@@ -4998,9 +5196,9 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
         });
 
         await waitFor(() => {
-          expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+          expect(mocks.openTile).toHaveBeenCalledTimes(1);
         });
-        expect(mocks.openTile).not.toHaveBeenCalled();
+        expect(toastError).not.toHaveBeenCalled();
         expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
         expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
       } finally {
@@ -5008,7 +5206,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       }
     });
 
-    it("says it could not check, and opens nothing, when the chat moves to the pool as the attempt settles, before the click carries on", async () => {
+    it("opens an ordinary tile when the chat moves to the pool as the attempt settles, before the click carries on", async () => {
       const client = serveChat(AT_THE_LINE - 1);
       resetNegotiatedStreamVersions();
       mocks.settleAttempt.mockImplementation((hostId) => {
@@ -5023,11 +5221,11 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       state(client, "live");
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
       });
+      expect(toastError).not.toHaveBeenCalled();
       expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
       expect(mocks.settleAttempt.mock.calls[0]?.[0]).toBe(HOST_ID);
-      expect(mocks.openTile).not.toHaveBeenCalled();
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
     });
 
@@ -5104,12 +5302,14 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       const client = serveChat(AT_THE_LINE - 1);
       resetNegotiatedStreamVersions();
       attemptRecords(null);
-      await clickWinner(client);
+      await clickAnswered(client);
 
       state(client, "live");
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent isn’t in this task’s list yet.",
+        );
       });
       expect(client.sessions[0]?.closed).toBe(true);
     });
@@ -5215,7 +5415,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
 
     it(
       "refuses at once when the re-check answers none",
-      refuseWith("none", "This agent could not be identified"),
+      refuseWith("none", "No agent you can open matches this reference."),
     );
 
     it(
@@ -5227,7 +5427,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
           ownerUserId: OWNER_KEY,
           publicId: PUBLIC_A,
         }),
-        "This agent could not be identified",
+        "No agent you can open matches this reference.",
       ),
     );
 
@@ -5240,7 +5440,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
           ownerUserId: OWNER_KEY,
           publicId: null,
         }),
-        "This agent could not be identified",
+        "No agent you can open matches this reference.",
       ),
     );
 
@@ -5270,7 +5470,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     });
   });
 
-  it("completes a waiting click with a could-not-check notice when the pool ends the chat's stream before any state, and frees the chip for another press", async () => {
+  it("completes a waiting click with an ordinary tile when the pool ends the chat's stream before any state, and frees the chip for another press", async () => {
     const client = serveChat(AT_THE_LINE - 1);
     const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
     await answered(client, held);
@@ -5284,18 +5484,11 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     });
 
     await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
     });
-    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
     expect(mocks.settleAttempt).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-    expect(
-      serving.witness?.endedUnservedFor({
-        hostId: HOST_ID,
-        epicId: OPEN_TASK_ID,
-        chatId: CHAT_A_ID,
-      }),
-    ).toBe(false);
 
     fireEvent.click(await chipOfChatA());
     await waitFor(() => {
@@ -5345,7 +5538,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "This agent could not be identified",
+        "No agent you can open matches this reference.",
       );
     });
     expect(mocks.openTile).not.toHaveBeenCalled();

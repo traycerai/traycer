@@ -15,6 +15,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
@@ -932,20 +933,37 @@ describe("a chip's check after the task's session handle is replaced", () => {
   });
 });
 
-describe("a chip for an agent whose loading tile sits in a retained header", () => {
-  it("keeps the refusal, and neither the header nor its selection moves", async () => {
-    const toastError = vi.spyOn(toast, "error");
-    const { chip } = await mountHiddenTile({
-      state: "loading",
-      behind: "header",
-    });
+describe("a chip for an agent whose tile with no current baseline sits in a retained header", () => {
+  it.each(["loading", "reconnecting"] as const)(
+    "opens a copy in the current tab that joins the %s session and reports a later mismatch on the copy",
+    async (state) => {
+      const toastError = vi.spyOn(toast, "error");
+      const { chip, stream, chatStreams } = await mountHiddenTile({
+        state,
+        behind: "header",
+      });
+      const session = getChatSessionRegistry().peek(TASK, CHAT, HOST);
+      expect(session).not.toBeNull();
 
-    fireEvent.click(chip);
+      fireEvent.click(chip);
 
-    await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
-    });
-    expect(useEpicCanvasStore.getState().activeTabId).toBe(SOURCE);
-    expectNothingOpenedOrFiled();
-  });
+      await waitFor(() => expect(chatTiles()).toHaveLength(2));
+      expect(chatTiles()).toContainEqual([TARGET, INSTANCE]);
+      const copy = chatTiles().find(([header]) => header === SOURCE)?.[1];
+      if (copy === undefined) throw new Error("no copy in the current tab");
+      await waitFor(() =>
+        expect(readMountedChatTileBinding(copy)?.handle).toBe(session),
+      );
+      expect(chatStreams).toHaveLength(1);
+      expect(useEpicCanvasStore.getState().activeTabId).toBe(SOURCE);
+      expect(screen.queryByText(MISMATCH)).toBeNull();
+
+      await baselineArrives(stream, OTHER_OWNER);
+
+      const notice = await screen.findByText(MISMATCH);
+      expect(resolveHostedTileOwnership(notice)?.instanceId).toBe(copy);
+      expect(chatTiles()).toHaveLength(2);
+      expect(toastError).not.toHaveBeenCalled();
+    },
+  );
 });

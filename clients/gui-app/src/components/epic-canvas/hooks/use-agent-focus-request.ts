@@ -6,6 +6,7 @@ import {
 import { useChatTileSurfaceRevision } from "@/lib/chats/chat-tile-surface-owner";
 import {
   hasUnprovenChatOccupant,
+  conflictingChatOpenNotice,
   openAgreesWithHeldExpectation,
   readChatOpenExpectation,
   useHeldChatOpenExpectation,
@@ -35,13 +36,19 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
-  AGENT_NOT_CHECKED_NOTICE,
   AGENT_NOT_IDENTIFIED_NOTICE,
   decideAgentOpen,
   listedAgentMatch,
   type AgentOpenVerdict,
   type ListedAgentMatch,
 } from "@/components/chat/located-agent-open";
+import {
+  AGENT_MATCH_UNAVAILABLE_NOTICE,
+  AGENT_TARGET_CHANGED_NOTICE,
+  AGENT_LOOKUP_UNAVAILABLE_NOTICE,
+  AGENT_LOOKUP_UNSUPPORTED_NOTICE,
+  AGENT_NOT_LISTED_NOTICE,
+} from "@/lib/chats/address-open-notices";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
@@ -114,6 +121,7 @@ export type AgentFocusRequest =
       readonly publicId: string | null;
       readonly existingInstanceId?: string;
       readonly heldToken?: string;
+      readonly joinConnection?: true;
     }
   /** Answered, and it opens nothing here; the person has been told why. */
   | { readonly kind: "refused"; readonly holdsLanding?: true };
@@ -134,10 +142,20 @@ const ASKING: PendingFocusRequest = { kind: "pending", asking: true };
  * no line yet: the one verdict that starts an attach attempt on that peer.
  */
 const AWAITING_LINE: PendingFocusRequest = { kind: "pending", asking: true };
-const LINE_NOT_STATED: Verdict = {
+const FOCUS_CHAT_NOT_LISTED = {
   kind: "refused",
-  notice: AGENT_NOT_CHECKED_NOTICE,
-};
+  notice: AGENT_NOT_LISTED_NOTICE,
+} as const;
+const FOCUS_CHAT_UNAVAILABLE = {
+  kind: "refused",
+  notice: AGENT_MATCH_UNAVAILABLE_NOTICE,
+} as const;
+
+function unavailableFocusVerdict(
+  listed: ListedAgentMatch,
+): Extract<Verdict, { kind: "refused" }> {
+  return listed === "absent" ? FOCUS_CHAT_NOT_LISTED : FOCUS_CHAT_UNAVAILABLE;
+}
 const NOT_ASKING: PendingFocusRequest = { kind: "pending", asking: false };
 const REFUSED: AgentFocusRequest = { kind: "refused" };
 const REFUSED_WITH_LANDING_HELD: AgentFocusRequest = {
@@ -341,7 +359,11 @@ function isRefusal(
   return verdict.kind === "refused" || verdict.kind === "fault";
 }
 
-type AnsweredPlacement = "places" | "held-by-other-owner" | `reuses:${string}`;
+type AnsweredPlacement =
+  | "places"
+  | "held-by-other-owner"
+  | `reuses:${string}`
+  | `unproven:${string}`;
 
 /**
  * How the route's open of the answered chat would land in this request's tab:
@@ -367,6 +389,11 @@ function answeredPlacementIn(
     modifiers: null,
     addressOwnerUserId: ownerUserId,
   };
+  const canvas = state.canvasByTabId[tab.tabId];
+  const hit =
+    state.openTabOrder.includes(tab.tabId) && canvas !== undefined
+      ? openTileHit(probe, canvas)
+      : null;
   if (
     hasUnprovenChatOccupant(
       state,
@@ -374,12 +401,8 @@ function answeredPlacementIn(
       ownerUserId,
     )
   ) {
-    return "held-by-other-owner";
+    return hit === null ? "held-by-other-owner" : `unproven:${hit.instanceId}`;
   }
-  if (!state.openTabOrder.includes(tab.tabId)) return "places";
-  const canvas = state.canvasByTabId[tab.tabId];
-  if (canvas === undefined) return "places";
-  const hit = openTileHit(probe, canvas);
   return hit === null ? "places" : `reuses:${hit.instanceId}`;
 }
 
@@ -411,7 +434,7 @@ function decideFocusVerdict(input: {
   // A peer whose handshake states no resolver cannot check the agent. One
   // not known yet waits for its handshake.
   if (facts.support === false) {
-    return { kind: "refused", notice: AGENT_NOT_CHECKED_NOTICE };
+    return { kind: "refused", notice: AGENT_LOOKUP_UNSUPPORTED_NOTICE };
   }
   // An answer or error kept from a query that can no longer run does not
   // count: the observer's own effective state, which also turns off when
@@ -423,22 +446,27 @@ function decideFocusVerdict(input: {
       error.code === "AGENT_REFERENCE_UNCHECKED" ||
       isTransientHostRpcFailure(error)
     ) {
-      return { kind: "refused", notice: AGENT_NOT_CHECKED_NOTICE };
+      return { kind: "refused", notice: AGENT_LOOKUP_UNAVAILABLE_NOTICE };
     }
     return { kind: "fault", error };
   }
   if (answer.result === undefined) return ASKING;
-  const agent = answer.result.match === "agent" ? answer.result.agent : null;
+  if (answer.result.match === "none") {
+    return { kind: "refused", notice: AGENT_MATCH_UNAVAILABLE_NOTICE };
+  }
+  const { agent } = answer.result;
   // The request names the public id the click proved. An answer for any
   // other agent - one this task's list knows the text as a storage id of, or
   // one whose public id changed - opens nothing, focuses nothing and files
   // no expectation.
+  if (agent.publicId === null) {
+    return { kind: "refused", notice: AGENT_MATCH_UNAVAILABLE_NOTICE };
+  }
   if (
-    agent === null ||
     agent.identity.taskId !== epicId ||
-    agent.publicId?.toLowerCase() !== publicId.toLowerCase()
+    agent.publicId.toLowerCase() !== publicId.toLowerCase()
   ) {
-    return { kind: "refused", notice: AGENT_NOT_IDENTIFIED_NOTICE };
+    return { kind: "refused", notice: AGENT_TARGET_CHANGED_NOTICE };
   }
   return decideFocusOpen({
     agent,
@@ -446,10 +474,12 @@ function decideFocusVerdict(input: {
     epicId,
     viewerUserId: input.viewerUserId,
     listed: facts.listed,
-    existingInstanceId: facts.answeredPlacement.startsWith("reuses:")
-      ? facts.answeredPlacement.slice("reuses:".length)
+    existingInstanceId: facts.answeredPlacement.includes(":")
+      ? facts.answeredPlacement.slice(facts.answeredPlacement.indexOf(":") + 1)
       : null,
-    answeredHeldByOtherOwner: facts.answeredPlacement === "held-by-other-owner",
+    answeredHeldByOtherOwner:
+      facts.answeredPlacement === "held-by-other-owner" ||
+      facts.answeredPlacement.startsWith("unproven:"),
     heldExpectation: facts.heldExpectation,
     servingSettled: facts.servingSettled,
     servingUnserved: facts.servingUnserved,
@@ -587,11 +617,6 @@ interface FocusOpenInput {
  */
 function decideFocusOpen(input: FocusOpenInput): Verdict {
   const { agent, heldExpectation } = input;
-  const target = {
-    id: agent.identity.chatId,
-    name: titleOrUntitled(agent.title),
-    hostId: agent.ownerHostId,
-  };
   const decideAt = (
     servingChatSubscribeVersion: SchemaVersion | null,
   ): AgentOpenVerdict =>
@@ -616,36 +641,89 @@ function decideFocusOpen(input: FocusOpenInput): Verdict {
     !input.servingPeerIsPool &&
     unlined.kind === "open-here" &&
     unlined.expected !== null;
-  if (needsLine && !input.servingSettled) {
-    return input.servingUnserved
-      ? { kind: "refused", notice: AGENT_NOT_CHECKED_NOTICE }
-      : ASKING;
+  const settled =
+    !needsLine || (input.servingSettled && input.servingVersion !== null);
+  const decided =
+    needsLine && settled ? decideAt(input.servingVersion) : unlined;
+  if (decided.kind === "not-checked" || input.servingUnserved) {
+    const conflict = conflictingChatOpenNotice(
+      useEpicCanvasStore.getState(),
+      {
+        epicId: input.epicId,
+        chatId: agent.identity.chatId,
+        hostId: agent.ownerHostId,
+      },
+      { ownerUserId: agent.identity.ownerUserId, publicId: agent.publicId },
+    );
+    if (conflict !== undefined) return focusOpenRefusal(input, conflict);
+    if (input.existingInstanceId === null && input.listed === "same") {
+      return focusOpenAnswer(
+        input,
+        {
+          expected: null,
+          ...(heldExpectation === null
+            ? {}
+            : { heldToken: heldExpectation.token }),
+        },
+        true,
+      );
+    }
   }
-  if (needsLine && input.servingVersion === null) return AWAITING_LINE;
-  const decided = needsLine ? decideAt(input.servingVersion) : unlined;
+  if (!settled) {
+    if (input.servingUnserved) return unavailableFocusVerdict(input.listed);
+    return input.servingSettled ? AWAITING_LINE : ASKING;
+  }
+  return focusAnswerVerdict(input, decided);
+}
+
+function focusAnswerVerdict(
+  input: FocusOpenInput,
+  decided: AgentOpenVerdict,
+): Verdict {
   switch (decided.kind) {
     case "open-here":
-      return {
-        kind: "open",
-        target: { ...target, type: "chat" },
-        expected: decided.expected,
-        askedText: input.askedText,
-        ownerUserId: agent.identity.ownerUserId,
-        viewerUserId: input.viewerUserId,
-        publicId: agent.publicId,
-        ...(decided.focusOnly && input.existingInstanceId !== null
-          ? { existingInstanceId: input.existingInstanceId }
-          : {}),
-        ...(decided.heldToken === undefined
-          ? {}
-          : { heldToken: decided.heldToken }),
-      };
+      return focusOpenAnswer(input, decided, false);
     case "not-identified":
     case "open-elsewhere":
       return focusOpenRefusal(input, AGENT_NOT_IDENTIFIED_NOTICE);
     case "not-checked":
-      return focusOpenRefusal(input, AGENT_NOT_CHECKED_NOTICE);
+      return focusOpenRefusal(
+        input,
+        unavailableFocusVerdict(input.listed).notice,
+      );
   }
+}
+
+function focusOpenAnswer(
+  input: FocusOpenInput,
+  decided: Pick<
+    Extract<AgentOpenVerdict, { kind: "open-here" }>,
+    "expected" | "focusOnly" | "heldToken"
+  >,
+  joinConnection: boolean,
+): Verdict {
+  const { agent, existingInstanceId } = input;
+  return {
+    kind: "open",
+    target: {
+      id: agent.identity.chatId,
+      name: titleOrUntitled(agent.title),
+      hostId: agent.ownerHostId,
+      type: "chat",
+    },
+    expected: decided.expected,
+    ...(joinConnection ? { joinConnection: true } : {}),
+    askedText: input.askedText,
+    ownerUserId: agent.identity.ownerUserId,
+    viewerUserId: input.viewerUserId,
+    publicId: agent.publicId,
+    ...(decided.focusOnly && existingInstanceId !== null
+      ? { existingInstanceId }
+      : {}),
+    ...(decided.heldToken === undefined
+      ? {}
+      : { heldToken: decided.heldToken }),
+  };
 }
 
 function focusOpenRefusal(input: FocusOpenInput, notice: string): Verdict {
@@ -760,28 +838,27 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     sessionHostId,
   });
 
-  const decided = useMemo(
-    (): Verdict =>
-      decideFocusVerdict({
-        answer: {
-          isEnabled: answer.isEnabled,
-          error: answer.error,
-          result,
-        },
-        epicId,
-        publicId,
-        viewerUserId,
-        facts: {
-          support,
-          listed,
-          answeredPlacement,
-          heldExpectation,
-          servingSettled,
-          servingUnserved,
-          servingPeerIsPool,
-          servingVersion,
-        },
-      }),
+  const decisionInput = useMemo(
+    () => ({
+      answer: {
+        isEnabled: answer.isEnabled,
+        error: answer.error,
+        result,
+      },
+      epicId,
+      publicId,
+      viewerUserId,
+      facts: {
+        support,
+        listed,
+        answeredPlacement,
+        heldExpectation,
+        servingSettled,
+        servingUnserved,
+        servingPeerIsPool,
+        servingVersion,
+      },
+    }),
     [
       answer.isEnabled,
       answer.error,
@@ -799,6 +876,10 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       servingVersion,
     ],
   );
+  const decided = useMemo(
+    () => decideFocusVerdict(decisionInput),
+    [decisionInput],
+  );
   // Only a validated answer that files an expectation and whose peer states
   // no line yet starts an attempt; a peer that still states none after it is
   // not checked.
@@ -807,10 +888,18 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     servingHostId,
     requestKey: `${String(focusedAt)}\u0000${publicId}`,
   });
-  const verdict =
-    decided === AWAITING_LINE && lineAttemptSettledOn(servingHostId)
-      ? LINE_NOT_STATED
-      : decided;
+  const lineUnavailable =
+    decided === AWAITING_LINE && lineAttemptSettledOn(servingHostId);
+  const verdict = useMemo(
+    () =>
+      lineUnavailable
+        ? decideFocusVerdict({
+            ...decisionInput,
+            facts: { ...decisionInput.facts, servingUnserved: true },
+          })
+        : decided,
+    [decided, decisionInput, lineUnavailable],
+  );
 
   // The verdict decided again with no fact taken from render: whether the
   // peer resolves references (unknown waits), the task's list, the tab's
@@ -821,7 +910,12 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     const support = readSupport();
     const serving = readServingNow();
     const peer = serving?.kind === "served" ? serving.hostId : null;
-    const live = decideFocusVerdict({
+    const currentListed = listedIn(handle.store.getState());
+    const servingVersion =
+      peer === null
+        ? null
+        : getNegotiatedStreamMethodVersion(peer, "chat.subscribe");
+    return decideFocusVerdict({
       answer: {
         isEnabled:
           answer.isEnabled &&
@@ -835,24 +929,22 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       viewerUserId,
       facts: {
         support,
-        listed: listedIn(handle.store.getState()),
+        listed: currentListed,
         answeredPlacement: placementIn(useEpicCanvasStore.getState()),
         heldExpectation:
           answeredServingKey === null
             ? null
             : readChatOpenExpectation(answeredServingKey),
         servingSettled: peer !== null,
-        servingUnserved: serving?.kind === "unserved",
+        servingUnserved:
+          serving?.kind === "unserved" ||
+          (servingVersion === null &&
+            peer !== null &&
+            lineAttemptSettledOn(peer)),
         servingPeerIsPool: peer === POOL_HOST_ID,
-        servingVersion:
-          peer === null
-            ? null
-            : getNegotiatedStreamMethodVersion(peer, "chat.subscribe"),
+        servingVersion,
       },
     });
-    return live === AWAITING_LINE && peer !== null && lineAttemptSettledOn(peer)
-      ? LINE_NOT_STATED
-      : live;
   });
 
   const key = keyOf({ epicId, tabId, publicId, focusedAt });
@@ -870,7 +962,12 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       isRefusal(verdict) || verdict.kind === "open" ? revalidate() : verdict;
     if (isRefusal(verdict) && !isRefusal(standing)) return;
     if (standing.kind === "fault") {
-      toastFromHostError(standing.error, AGENT_NOT_CHECKED_NOTICE);
+      toastFromHostError(
+        standing.error,
+        standing.error.code === "E_HOST_UNSUPPORTED"
+          ? AGENT_LOOKUP_UNSUPPORTED_NOTICE
+          : AGENT_LOOKUP_UNAVAILABLE_NOTICE,
+      );
       publish(key, REFUSED);
     } else if (standing.kind === "refused") {
       toast.error(standing.notice, { id: `agent-focus-refused:${key}` });
