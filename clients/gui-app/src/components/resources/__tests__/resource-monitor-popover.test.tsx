@@ -4923,6 +4923,7 @@ describe("ResourceMonitorPopover · stopping a shell rather than killing it", ()
       hostId: "host-1",
       epicId: "epic-1",
       commandId: "cmd-1",
+      chat: null,
     });
     expect(resourcesKillMock.mutate).not.toHaveBeenCalled();
   });
@@ -5040,6 +5041,7 @@ describe("ResourceMonitorPopover · stopping a shell rather than killing it", ()
       hostId: "host-1",
       epicId: "epic-1",
       commandId: "cmd-1",
+      chat: null,
     });
     // The shell's pids are NOT folded into the kill: the chat's are the only
     // ones signalled.
@@ -5066,6 +5068,7 @@ describe("ResourceMonitorPopover · stopping a shell rather than killing it", ()
       hostId: "host-1",
       epicId: "epic-1",
       commandId: "cmd-1",
+      chat: null,
     });
     expect(resourcesKillMock.mutate).not.toHaveBeenCalled();
   });

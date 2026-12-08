@@ -359,6 +359,7 @@ export function publishedChatSessionState(
     // view's rule: it has no queue surface, so it drops no queue text, and a
     // queue-pause notice stays in the transcript. Published and replica alike.
     queuePauseReasonProtocolSupported: false,
+    managedCommandsOpenOnly: null,
     draftBlobBridgeSupported: false,
     interviewDeliveryRetryProtocolSupported: false,
     turnInProgress: false,

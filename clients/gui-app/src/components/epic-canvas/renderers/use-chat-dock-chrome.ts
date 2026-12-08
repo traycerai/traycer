@@ -2,8 +2,8 @@ import { useCallback, useEffect, useId, useMemo } from "react";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type {
+  ChatManagedCommand,
   HeldManagedCommandUpdate,
-  ManagedCommand,
   ManagedCommandStatus,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { DockRowHotspot } from "@/components/chat/chat-lower-dock";
@@ -65,7 +65,7 @@ interface ChatDockChromeInput {
   readonly activeAgentsVisible: boolean;
   readonly backgroundVisible: boolean;
   readonly backgroundItems: ReadonlyArray<BackgroundItem> | undefined;
-  readonly runningManagedCommands: ReadonlyArray<ManagedCommand>;
+  readonly runningManagedCommands: ReadonlyArray<ChatManagedCommand>;
   readonly heldManagedCommands: ReadonlyArray<HeldManagedCommandUpdate>;
   /**
    * The Background pill's failure-flavoured pulse token, or `null` when the
@@ -93,11 +93,18 @@ const NO_BACKGROUND_ITEMS: ReadonlyArray<BackgroundItem> = [];
  * re-render of the same one does not.
  */
 export function failedManagedCommandPulseToken(
-  commands: ReadonlyArray<ManagedCommand>,
+  commands: ReadonlyArray<ChatManagedCommand>,
 ): string | null {
-  let latest: ManagedCommand | null = null;
+  let latest: ChatManagedCommand | null = null;
   for (const command of commands) {
-    if (command.status.state === "running") return null;
+    if (
+      command.status.state === "running" ||
+      command.starting === true ||
+      command.stopPending === true
+    ) {
+      return null;
+    }
+    if (command.statusUnknown === true) continue;
     if (latest === null || command.updatedAtMs > latest.updatedAtMs) {
       latest = command;
     }

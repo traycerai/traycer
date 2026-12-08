@@ -124,6 +124,7 @@ import {
   openChatEventSchemaPreProviderSelection,
   openChatSchema as openChatSchemaLive,
   openRuntimeEventSchema,
+  openRuntimeEventSchemaPreRemoteShell,
   openRuntimeEventSchemaPreSandboxSetupProposal,
   openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
@@ -144,6 +145,7 @@ import {
   worktreeIntentSchemaV10,
 } from "@traycer/protocol/host/worktree-schemas";
 import {
+  chatManagedCommandSchema,
   heldManagedCommandUpdateSchema,
   managedCommandSchema,
   managedCommandSchemaPreRelaunch,
@@ -174,6 +176,7 @@ import {
   chatTranscriptWindowSchemaPreProviderSelection,
   chatTranscriptWindowSchemaPreMessageDelivery,
   openChatRangeResponseSchema,
+  openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreSandboxSetupProposal,
   openChatRangeResponseSchemaPreSandbox,
   openChatRangeResponseSchemaPreFeedbackOrigin,
@@ -190,6 +193,7 @@ import {
   openChatTranscriptWindowSchemaPreConversation,
   openChatTranscriptWindowSchemaPreMcpApp,
   openChatTranscriptWindowSchema,
+  openChatTranscriptWindowSchemaPreRemoteShell,
   openChatTranscriptWindowSchemaPreSandboxSetupProposal,
   openChatTranscriptWindowSchemaPreSandbox,
   openChatTranscriptWindowSchemaPreFeedbackOrigin,
@@ -3194,6 +3198,10 @@ function managedCommandsChangedServerFrameSchema<
 
 const chatSubscribeManagedCommandsChangedServerFrameSchema = lazySchema(() =>
   managedCommandsChangedServerFrameSchema(managedCommandSchema),
+);
+
+const chatSubscribeManagedCommandsChangedServerFrameSchemaV151 = lazySchema(
+  () => managedCommandsChangedServerFrameSchema(chatManagedCommandSchema),
 );
 
 /**
@@ -8997,6 +9005,7 @@ export const chatSnapshotSchema = lazySchema(() =>
   chatSnapshotSchemaPreUltracode.extend({
     chat: chatSchemaLive,
     queue: chatQueueStateSchema,
+    managedCommands: z.array(chatManagedCommandSchema).default([]),
     ...ultracodeFallbackFields,
     ...deliveryWorktreeIntentFields,
   }),
@@ -9005,6 +9014,7 @@ export const openChatSnapshotSchema = lazySchema(() =>
   openChatSnapshotSchemaPreUltracode.extend({
     chat: openChatSchemaLive,
     queue: openChatQueueStateSchema,
+    managedCommands: z.array(chatManagedCommandSchema).default([]),
     ...ultracodeFallbackFields,
     ...deliveryWorktreeIntentFields,
   }),
@@ -9014,6 +9024,7 @@ export const chatWindowedSnapshotSchema = lazySchema(() =>
     tail: chatTranscriptWindowSchema,
     chat: chatRecordSchemaLive,
     queue: chatQueueStateSchema,
+    managedCommands: z.array(chatManagedCommandSchema).default([]),
     ...ultracodeFallbackFields,
     ...deliveryWorktreeIntentFields,
   }),
@@ -9061,6 +9072,7 @@ export const openChatWindowedSnapshotSchema = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreAccountWait.extend({
     tail: openChatTranscriptWindowSchema,
     queue: openChatQueueStateSchema,
+    managedCommands: z.array(chatManagedCommandSchema).default([]),
   }),
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV141 =
@@ -9300,11 +9312,15 @@ function composeOpenChatWindowedServerFrameSchema<
   TurnState extends typeof chatSubscribeTurnStateChangedServerFrameSchemaV144,
   Range extends z.ZodType,
   RuntimeEvent extends z.ZodType,
+  ManagedCommandsChanged extends
+    | typeof chatSubscribeManagedCommandsChangedServerFrameSchema
+    | typeof chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
 >(parts: {
   snapshot: Snapshot;
   turnState: TurnState;
   range: Range;
   runtimeEvent: RuntimeEvent;
+  managedCommandsChanged: ManagedCommandsChanged;
 }) {
   return z.discriminatedUnion("kind", [
     chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139.extend({
@@ -9317,7 +9333,7 @@ function composeOpenChatWindowedServerFrameSchema<
       range: parts.range,
     }),
     parts.turnState,
-    chatSubscribeManagedCommandsChangedServerFrameSchema,
+    parts.managedCommandsChanged,
     chatSubscribePortForwardsChangedServerFrameSchema,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,
@@ -9336,6 +9352,8 @@ const openChatSubscribeWindowedServerFrameSchemaV147 = lazySchema(() =>
     turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
     range: openChatRangeResponseSchemaPreSandboxSetupProposal,
     runtimeEvent: openRuntimeEventSchemaPreSandboxSetupProposal,
+    managedCommandsChanged:
+      chatSubscribeManagedCommandsChangedServerFrameSchema,
   }),
 );
 /**
@@ -9352,17 +9370,42 @@ const openChatSubscribeWindowedServerFrameSchemaV148 = lazySchema(() =>
     turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
     range: openChatRangeResponseSchemaPreSandbox,
     runtimeEvent: openRuntimeEventSchemaPreSandbox,
+    managedCommandsChanged:
+      chatSubscribeManagedCommandsChangedServerFrameSchema,
   }),
 );
 
+/** The open server frame `chat.subscribe@1.50` ships: 1.48's frames with the sandbox card. */
 const openChatSubscribeWindowedServerFrameSchemaV150 = lazySchema(() =>
   composeOpenChatWindowedServerFrameSchema({
     snapshot: openChatWindowedSnapshotSchemaV147.extend({
+      tail: openChatTranscriptWindowSchemaPreRemoteShell,
+    }),
+    turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
+    range: openChatRangeResponseSchemaPreRemoteShell,
+    runtimeEvent: openRuntimeEventSchemaPreRemoteShell,
+    managedCommandsChanged:
+      chatSubscribeManagedCommandsChangedServerFrameSchema,
+  }),
+);
+
+/**
+ * The open server frame `chat.subscribe@1.51` ships: 1.50's frames, with
+ * `managedCommands` rows that can name another host (`hostId`, `stopPending`,
+ * `starting`, `statusUnknown`) and shell cards stamped with host, last status
+ * and deleted.
+ */
+const openChatSubscribeWindowedServerFrameSchemaV151 = lazySchema(() =>
+  composeOpenChatWindowedServerFrameSchema({
+    snapshot: openChatWindowedSnapshotSchemaV147.extend({
+      managedCommands: z.array(chatManagedCommandSchema).default([]),
       tail: openChatTranscriptWindowSchema,
     }),
     turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
     range: openChatRangeResponseSchema,
     runtimeEvent: openRuntimeEventSchema,
+    managedCommandsChanged:
+      chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
   }),
 );
 
@@ -9374,6 +9417,8 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     turnState: chatSubscribeTurnStateChangedServerFrameSchemaV144,
     range: openChatRangeResponseSchema,
     runtimeEvent: openRuntimeEventSchema,
+    managedCommandsChanged:
+      chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
   }),
 );
 export const chatSubscribeServerFrameSchema = lazySchema(() =>
@@ -9382,7 +9427,7 @@ export const chatSubscribeServerFrameSchema = lazySchema(() =>
       snapshot: chatSnapshotSchema,
     }),
     chatSubscribeTurnStateChangedServerFrameSchemaV144,
-    chatSubscribeManagedCommandsChangedServerFrameSchema,
+    chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
     chatSubscribePortForwardsChangedServerFrameSchema,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,
@@ -9697,6 +9742,21 @@ export const chatSubscribeV150 = defineStreamRpcContract({
   clientFrameSchema: chatSubscribeV149.clientFrameSchema,
 });
 
+/**
+ * 1.51 carries a chat's open shells only, and shells on another host.
+ * `managedCommands` rows carry `hostId`, `stopPending`, `starting` and
+ * `statusUnknown`; shell start and restart cards carry `hostId`, and start
+ * cards carry `lastStatus` and `deleted`. Below 1.51 the host omits shells on
+ * another host and strips the new keys.
+ */
+export const chatSubscribeV151 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 51 } as const,
+  openRequestSchema: chatSubscribeV150.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV151,
+  clientFrameSchema: chatSubscribeV150.clientFrameSchema,
+});
+
 const chatSubscribeCommonServerFrameSchemasV141 =
   buildChatSubscribeCommonServerFrameSchemas({
     message: userMessageSchema,
@@ -9728,7 +9788,7 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
       range: chatRangeResponseSchema,
     }),
     chatSubscribeTurnStateChangedServerFrameSchemaV144,
-    chatSubscribeManagedCommandsChangedServerFrameSchema,
+    chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
     chatSubscribePortForwardsChangedServerFrameSchema,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,

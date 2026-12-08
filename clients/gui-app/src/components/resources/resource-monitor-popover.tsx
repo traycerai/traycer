@@ -763,6 +763,7 @@ function useResourceRowActions(
           hostId: target.hostId,
           epicId: target.epicId,
           commandId: target.commandId,
+          chat: null,
         });
         continue;
       }
@@ -2597,6 +2598,7 @@ function RowActionTrigger(props: {
         commandId={props.target.commandId}
         ariaLabel={`Stop ${props.label}`}
         isPending={props.isPending}
+        disabled={false}
         className={ROW_HOVER_REVEAL}
         onStop={onArm}
       />

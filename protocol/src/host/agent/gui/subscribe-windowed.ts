@@ -10,6 +10,7 @@ import {
   openChatEventSchema,
   openChatEventSchemaPreProviderSelection,
   openMessageSchema,
+  openMessageSchemaPreRemoteShell,
   openMessageSchemaPreSandboxSetupProposal,
   openMessageSchemaPreSandbox,
   openMessageSchemaPreFeedbackOrigin,
@@ -911,9 +912,15 @@ export const openChatTranscriptWindowSchemaPreSandbox = lazySchema(() =>
     messages: z.array(openMessageSchemaPreSandbox),
   }),
 );
-/** The live tail carries the host-written sandbox card from `chat.subscribe@1.50`. */
+/** The tail `chat.subscribe@1.50` ships: the sandbox card, and a shell stamp that names no host. */
+export const openChatTranscriptWindowSchemaPreRemoteShell = lazySchema(() =>
+  openChatTranscriptWindowSchemaPreSandbox.extend({
+    messages: z.array(openMessageSchemaPreRemoteShell),
+  }),
+);
+/** The live tail: `chat.subscribe@1.51` adds host, last status and deleted to shell cards. */
 export const openChatTranscriptWindowSchema = lazySchema(() =>
-  openChatTranscriptWindowSchemaPreSandboxSetupProposal.extend({
+  openChatTranscriptWindowSchemaPreRemoteShell.extend({
     messages: z.array(openMessageSchema),
   }),
 );
@@ -1363,9 +1370,15 @@ export const openChatRangeResponseSchemaPreSandbox = lazySchema(() =>
     messages: z.array(openMessageSchemaPreSandbox),
   }),
 );
-/** The live range carries the host-written sandbox card from `chat.subscribe@1.50`. */
+/** The range response `chat.subscribe@1.50` ships: the sandbox card, and a shell stamp that names no host. */
+export const openChatRangeResponseSchemaPreRemoteShell = lazySchema(() =>
+  openChatRangeResponseSchemaPreSandbox.extend({
+    messages: z.array(openMessageSchemaPreRemoteShell),
+  }),
+);
+/** The live range response: `chat.subscribe@1.51` adds host, last status and deleted to shell cards. */
 export const openChatRangeResponseSchema = lazySchema(() =>
-  openChatRangeResponseSchemaPreSandboxSetupProposal.extend({
+  openChatRangeResponseSchemaPreRemoteShell.extend({
     messages: z.array(openMessageSchema),
   }),
 );

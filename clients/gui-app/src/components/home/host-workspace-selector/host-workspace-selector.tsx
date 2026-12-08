@@ -2378,6 +2378,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
           hostId: surface.hostId,
           epicId: surface.epicId,
           commandId,
+          chat: null,
         }),
       stopTurn: () =>
         stopAgent.mutateAsync({
