@@ -201,7 +201,6 @@ function providersListEnvelope(providers: readonly ProviderCliState[]) {
 
 const queryMock = vi.hoisted(() => ({
   /** The cloud catalog's Traycer models, read for a sandbox refusal only. */
-  cloudTraycerModels: undefined as ReadonlyArray<ModelOption> | undefined,
   harnesses: [] as HarnessOption[],
   catalogHarnesses: [] as CatalogHarness[],
   selectedModelsByHarness: new Map<string, ReadonlyArray<ModelOption>>(),
@@ -592,11 +591,9 @@ function catalogHarnessesForRender(): CatalogHarness[] {
   }));
 }
 
-// The picker's cloud read of Traycer's models, made only when a sandbox
-// refusal opens it.
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
   useSandboxTraycerModels: () => ({
-    data: queryMock.cloudTraycerModels,
+    data: undefined,
     error: null,
     isPending: false,
   }),
@@ -840,14 +837,12 @@ import { ALL_PERMISSION_MODES } from "@traycer/protocol/persistence/epic/foundat
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { registerComposerFocus } from "@/lib/composer/composer-focus-registry";
 import { resetActiveModelPickerForTests } from "@/lib/commands/active-model-picker-registry";
-import { ComposerHostNotice } from "@/components/home/composer/composer-host-notice";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
 import {
   HostReadinessControllerContext,
   useHostReadinessController,
 } from "@/components/layout/host-readiness-controller-context";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
-import { sandboxAgentNotOfferedNotice } from "@/lib/sandboxes/sandbox-agent-refusal";
 import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
 const CODEX_HARNESS: HarnessOption = {
   id: "codex",
@@ -1190,7 +1185,6 @@ interface RenderPickerInput {
   readonly withServiceTier?: boolean;
   readonly withReasoning?: boolean;
   readonly disabled?: boolean;
-  readonly registerActivation?: boolean;
   readonly activityEnabled?: boolean;
   readonly createProfileHostId?: string | null;
   readonly profileAdmission?: ReadonlyMap<
@@ -1302,7 +1296,7 @@ function pickerHarnessWith(
           withServiceTier={resolvedInput.withServiceTier ?? false}
           withReasoning={resolvedInput.withReasoning ?? true}
           disabled={disabled}
-          registerActivation={resolvedInput.registerActivation ?? false}
+          registerActivation={false}
           createProfileHostId={resolvedInput.createProfileHostId ?? null}
           runTargetHostId={
             resolvedInput.runTargetHostId === undefined
@@ -1435,7 +1429,6 @@ function claudeProfilesForDropdown(): ProviderCliState["profiles"] {
 describe("<HarnessModelPicker />", () => {
   beforeEach(() => {
     installCatalog();
-    queryMock.cloudTraycerModels = undefined;
     queryMock.harnessesLoading = false;
     queryMock.harnessesError = null;
     queryMock.catalogHarnessesLoading = false;
@@ -1514,7 +1507,7 @@ describe("<HarnessModelPicker />", () => {
     const openRef: RefObject<OpenForHarness | null> = { current: null };
     const harness = renderPicker({ selection, openForHarnessRef: openRef });
 
-    act(() => openRef.current?.("traycer", null));
+    act(() => openRef.current?.("traycer"));
 
     expect(
       await screen.findByRole("textbox", { name: "Search Traycer models" }),
@@ -1560,7 +1553,7 @@ describe("<HarnessModelPicker />", () => {
     const openRef: RefObject<OpenForHarness | null> = { current: null };
     const harness = renderPicker({ selection, openForHarnessRef: openRef });
 
-    act(() => openRef.current?.("claude", null));
+    act(() => openRef.current?.("claude"));
 
     expect(
       await screen.findByRole("textbox", { name: "Search Claude models" }),
@@ -1583,57 +1576,6 @@ describe("<HarnessModelPicker />", () => {
       modelSlug: "claude-work-only",
       profileId: "work-profile",
     });
-  });
-
-  it("opens a sandbox refusal's Choose a model on what sandboxes offer: Traycer's cloud models, never this host's Claude or Codex", async () => {
-    const traycer: HarnessOption = {
-      ...CLAUDE_HARNESS,
-      id: "traycer",
-      label: "Traycer",
-      modes: ["gui"],
-    };
-    const models = [
-      model({
-        harnessId: "traycer",
-        slug: "traycer-model",
-        label: "Traycer test model",
-      }),
-    ];
-    queryMock.harnesses.push(traycer);
-    // This host lists Traycer with nothing to run; the rows are the cloud's.
-    queryMock.catalogHarnesses.push(catalogHarness(traycer, []));
-    queryMock.cloudTraycerModels = models;
-    const selection: HarnessModelSelection = {
-      harnessId: "codex",
-      modelSlug: "gpt-5.5",
-      profileId: null,
-    };
-    const harness = pickerHarness({ selection, registerActivation: true });
-    render(
-      <>
-        {harness.element(false, undefined)}
-        <ComposerHostNotice
-          notice={sandboxAgentNotOfferedNotice("codex", ["traycer"], {})}
-          onDismiss={() => undefined}
-        />
-      </>,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Choose a model" }));
-
-    expect(
-      await screen.findByRole("textbox", { name: "Search Traycer models" }),
-    ).not.toBeNull();
-    const rail = screen.getByRole("tablist", { name: "Model providers" });
-    expect(within(rail).getAllByRole("tab")).toEqual([
-      within(rail).getByRole("tab", { name: /^Traycer\b/ }),
-    ]);
-    expect(
-      screen.getByRole("option", { name: /Traycer test model/ }),
-    ).not.toBeNull();
-    expect(screen.queryByRole("option", { name: /GPT-5\.5/ })).toBeNull();
-    expect(screen.queryByRole("option", { name: /Claude Opus/ })).toBeNull();
-    expect(harness.store.getState().values.selection).toEqual(selection);
   });
 
   it("shows the selected harness, effort, fast mode, profile, and shortcut in the trigger tooltip", async () => {
@@ -5623,6 +5565,42 @@ describe("<HarnessModelPicker />", () => {
       } finally {
         unregister();
         composer.remove();
+        resetPrimaryFocusCoordinatorForTests();
+      }
+    });
+
+    it("does not fall back to an unfocused split partner on Esc when no composer is active", async () => {
+      const partnerFocus = vi.fn();
+      const partner = document.createElement("textarea");
+      document.body.append(partner);
+      const unregister = registerComposerFocus(
+        "inactive-split-partner",
+        {
+          focus: (isCurrent) => {
+            partnerFocus();
+            if (isCurrent()) partner.focus();
+          },
+          containsActiveElement: (activeElement) => activeElement === partner,
+          isEligible: () => partner.isConnected,
+        },
+        false,
+        () => false,
+      );
+
+      try {
+        renderPicker(undefined);
+        const composerInput = await openPicker();
+        fireEvent.keyDown(composerInput, { key: "Escape" });
+        await waitFor(() => {
+          expect(
+            screen.queryByRole("dialog", { name: "Select model" }),
+          ).toBeNull();
+        });
+        expect(partnerFocus).not.toHaveBeenCalled();
+        expect(document.activeElement).not.toBe(partner);
+      } finally {
+        unregister();
+        partner.remove();
         resetPrimaryFocusCoordinatorForTests();
       }
     });

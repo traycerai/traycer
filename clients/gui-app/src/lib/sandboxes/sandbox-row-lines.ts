@@ -280,7 +280,7 @@ export function sandboxDestroyAllIdleOffered(
  * server sends no name: row copy leaves the person out rather than saying
  * `a member`.
  */
-function facingMemberName(
+export function facingMemberName(
   member: SandboxMember,
   viewerUserId: string | null,
 ): string | null {

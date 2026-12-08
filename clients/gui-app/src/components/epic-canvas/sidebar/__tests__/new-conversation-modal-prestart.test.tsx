@@ -104,16 +104,25 @@ describe("the new-conversation modal's early agent", () => {
     });
     expect(pins.held).toBe(1);
     // The write the Send makes just before it dispatches the create.
-    testState.titleWriteError = new Error("the title write failed");
+    const titleWriteError = new Error("the title write failed");
+    testState.titleWriteError = titleWriteError;
+    // The Send is async, so its throw rejects the promise the composer drops;
+    // the workspace's vitest config ignores unhandled errors, so this capture
+    // is what proves the Send threw.
+    const raised: unknown[] = [];
+    const onRejection = (reason: unknown) => raised.push(reason);
+    process.on("unhandledRejection", onRejection);
     try {
-      expect(() => {
-        submit();
-      }).toThrow("the title write failed");
+      submit();
+      await waitFor(() => {
+        expect(raised).toEqual([titleWriteError]);
+      });
 
       expect(session.closed).toBe(true);
       expect(pins.held).toBe(0);
       expect(testState.createChat).not.toHaveBeenCalled();
     } finally {
+      process.off("unhandledRejection", onRejection);
       testState.titleWriteError = null;
     }
   });

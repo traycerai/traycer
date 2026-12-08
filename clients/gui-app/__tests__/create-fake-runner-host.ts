@@ -345,6 +345,7 @@ export function createFakeRunnerHost(
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
+    getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     getSandboxCatalogue: () =>
@@ -473,6 +474,7 @@ export function createFakeRunnerHost(
       Promise.resolve({ kind: "ok" as const, closedAt: null }),
     setVoiceSessionLive: () => Promise.resolve(),
     setVoiceSessionIndicator: () => Promise.resolve(),
+    reportVisibleScreen: () => undefined,
     requestHostRespawn: () => Promise.resolve({ kind: "restarted" as const }),
     forceRestartUnresponsiveHost: () =>
       Promise.resolve({ kind: "restarted" as const }),

@@ -42,6 +42,7 @@ export interface LowerScrollBudgetInput {
   readonly queueVisible: boolean;
   readonly backgroundVisible: boolean;
   readonly activeAgentsVisible: boolean;
+  readonly sandboxesVisible: boolean;
   readonly approvalVisible: boolean;
 }
 
@@ -52,7 +53,8 @@ export function lowerScrollRegionMaxHeightClass(
     Number(input.pinnedStackVisible) +
     Number(input.queueVisible) +
     Number(input.backgroundVisible) +
-    Number(input.activeAgentsVisible);
+    Number(input.activeAgentsVisible) +
+    Number(input.sandboxesVisible);
   const pressure = scrollRegions + Number(input.approvalVisible);
 
   if (pressure >= 3) {
@@ -77,6 +79,7 @@ export interface LowerSurfaceFrameInput {
   readonly filesChangedHasContent: boolean;
   readonly activeAgentsHasContent: boolean;
   readonly backgroundHasContent: boolean;
+  readonly sandboxesHasContent: boolean;
   /** Everything queued, user-typed sends and received A2A responses alike. */
   readonly queueItemCount: number;
 }
@@ -87,6 +90,7 @@ export interface LowerSurfaceFrame {
   readonly queueVisible: boolean;
   readonly dockAgentsVisible: boolean;
   readonly dockBackgroundVisible: boolean;
+  readonly dockSandboxesVisible: boolean;
   /**
    * `"connected"` when something is drawn in the dock's joined frame, which
    * the composer tucks into (no top padding of its own); `"normal"` when the
@@ -135,16 +139,22 @@ export function lowerSurfaceFrame(
     "background",
     input.backgroundHasContent,
   );
+  const dockSandboxesVisible = drawsInDock(
+    "sandboxes",
+    input.sandboxesHasContent,
+  );
   return {
     pinnedStackVisible,
     queueVisible,
     dockAgentsVisible,
     dockBackgroundVisible,
+    dockSandboxesVisible,
     topSpacing:
       pinnedStackVisible ||
       queueVisible ||
       dockAgentsVisible ||
-      dockBackgroundVisible
+      dockBackgroundVisible ||
+      dockSandboxesVisible
         ? "connected"
         : "normal",
   };

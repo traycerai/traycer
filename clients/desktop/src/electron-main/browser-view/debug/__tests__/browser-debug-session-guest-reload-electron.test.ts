@@ -10,10 +10,11 @@ import { build } from "esbuild";
 
 // A curated `cdpReload` on a `<webview>` guest must reload the guest. Sent as
 // CDP `Page.reload` it reloads the outermost page around the guest, which is
-// the app window. Only a real Electron window with a real guest can show that,
-// so the real `BrowserDebugSession` is bundled for Electron's main process and
-// driven by `guest-reload-electron-app/main.cjs`, which reports what each
-// document did.
+// the app window. And on a page a form POST produced, Electron cancels a reload,
+// so the guest has to visit that address afresh instead. Only a real Electron
+// window with a real guest can show either, so the real `BrowserDebugSession`
+// is bundled for Electron's main process and driven by
+// `guest-reload-electron-app/main.cjs`, which reports what each document did.
 
 const DESKTOP_ROOT = path.resolve(import.meta.dirname, "../../../../..");
 const ELECTRON_APP_DIR = path.join(
@@ -35,6 +36,17 @@ const stepSchema = z.object({
   markerBefore: z.string(),
   markerAfter: z.string(),
 });
+const entrySchema = z.object({ entries: z.number(), current: z.string() });
+const formStepSchema = z.object({
+  requests: z.array(z.string()),
+  before: entrySchema,
+  after: entrySchema,
+});
+const scrolledStepSchema = formStepSchema.extend({ scrollY: z.number() });
+const backWithForwardSchema = formStepSchema.extend({
+  forwardUrl: z.string(),
+  canGoForwardAfterReload: z.boolean(),
+});
 const reportSchema = z.object({
   result: z.object({
     origin: z.string(),
@@ -43,6 +55,21 @@ const reportSchema = z.object({
       reloadIgnoringCache: stepSchema,
       navigate: stepSchema,
       back: stepSchema,
+    }),
+    formSteps: z.object({
+      reload: formStepSchema,
+      hardReload: formStepSchema,
+      fragmentAction: formStepSchema,
+      anchor: formStepSchema,
+      pushState: formStepSchema,
+      replaceState: formStepSchema,
+      redirect303: formStepSchema,
+      linkAfterSubmit: formStepSchema,
+      backWithForward: backWithForwardSchema,
+      iframeForm: formStepSchema,
+      getFormHardReload: scrolledStepSchema,
+      stillLoading: formStepSchema,
+      curatedReload: formStepSchema,
     }),
     host: z.object({ markerBefore: z.string(), markerAfter: z.string() }),
     hostNavigations: z.number(),
@@ -187,7 +214,7 @@ async function runApp(workDir: string): Promise<Report> {
   }
 }
 
-describe("curated navigation of a real <webview> guest", () => {
+describe("reload and navigation of a real <webview> guest", () => {
   let workDir: string;
   let report: Report;
 
@@ -224,6 +251,69 @@ describe("curated navigation of a real <webview> guest", () => {
       ok: true,
     });
     expect(report.steps.back.urlAfter).toBe(`${report.origin}/a`);
+  });
+
+  // A fresh visit leaves a `link` entry, and Chrome's own reload a `reload`
+  // one. `/asset.js` is cached, so only a cache-bypassing reload asks again.
+  it.each([
+    ["reload", "form_submit /result", "GET /result", "link /result"],
+    ["hardReload", "form_submit /result", "GET /result", "link /result"],
+    ["curatedReload", "form_submit /result", "GET /result", "link /result"],
+    [
+      "fragmentAction",
+      "form_submit /result#top",
+      "GET /result",
+      "link /result",
+    ],
+    ["anchor", "link /result#a", "GET /result", "link /result"],
+    ["pushState", "link /other", "GET /other", "reload /other"],
+    ["replaceState", "form_submit /other", "GET /other", "link /other"],
+    ["redirect303", "form_submit /done", "GET /done", "link /done"],
+    [
+      "getFormHardReload",
+      "form_submit /search?",
+      "GET /search?",
+      "link /search?",
+    ],
+    ["stillLoading", "form_submit /slow?", "GET /slow?", "link /slow?"],
+  ] as const)(
+    "reloads a form's result page with one GET and no new history entry (%s)",
+    (step, from, sent, to) => {
+      const { requests, before, after } = report.formSteps[step];
+      expect(before.current).toBe(from);
+      expect(requests).toEqual([sent]);
+      expect(after).toEqual({ entries: before.entries, current: to });
+    },
+  );
+
+  it("opens a form's result page at its top, not where it was scrolled", () => {
+    expect(report.formSteps.getFormHardReload.scrollY).toBe(0);
+  });
+
+  it("bypasses cache on a hard reload after a plain link back to the same URL", () => {
+    const { requests, before, after } = report.formSteps.linkAfterSubmit;
+    expect(before.current).toBe("link /result");
+    expect(requests).toEqual(["GET /result", "GET /asset.js"]);
+    expect(after).toEqual({
+      entries: before.entries,
+      current: "reload /result",
+    });
+  });
+
+  it("opens a POST page reached by Back fresh and keeps its forward entry", () => {
+    const { requests, before, after, forwardUrl, canGoForwardAfterReload } =
+      report.formSteps.backWithForward;
+    expect(requests).toEqual(["GET /result"]);
+    expect(after).toEqual({ entries: before.entries, current: "link /result" });
+    expect(canGoForwardAfterReload).toBe(true);
+    expect(forwardUrl).toBe("/other");
+  });
+
+  it("does not repost a form submitted inside an iframe when reloading the top page", () => {
+    expect(report.formSteps.iframeForm.requests).toEqual([
+      "GET /frame-host",
+      "GET /form",
+    ]);
   });
 
   it("leaves the app window's document and navigations alone through all of it", () => {

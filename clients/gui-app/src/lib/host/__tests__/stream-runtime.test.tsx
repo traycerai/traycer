@@ -232,6 +232,7 @@ beforeEach(() => {
 });
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
+  readStreamClientViewer,
   useStreamHostId,
   useWsStreamClient,
   useStreamRuntimeBinding,
@@ -1436,6 +1437,16 @@ describe("HostStreamProvider", () => {
       subscribeSpy.mockRestore();
       notifySpy.mockRestore();
     }
+  });
+
+  it("records for the client it builds the user it built it for, which a reader of its frames takes as their viewer", () => {
+    mountLocalHost();
+
+    const { result } = renderHook(() => useWsStreamClient(), { wrapper });
+
+    const built = result.current;
+    if (built === null) throw new Error("no stream client was built");
+    expect(readStreamClientViewer(built)).toBe(FIXTURE_USER_ID);
   });
 
   describe("a host whose row is below the minimum version", () => {

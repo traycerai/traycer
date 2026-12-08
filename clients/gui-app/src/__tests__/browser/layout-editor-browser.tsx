@@ -281,7 +281,11 @@ function LiveDockChips(): ReactNode {
     regionId: "background",
     instanceId: SAMPLE_TILE_ID,
   });
-  // Four since L-139 added Todo, and the count is load-bearing rather than
+  const sandboxes = useLayoutRegion({
+    regionId: "sandboxes",
+    instanceId: SAMPLE_TILE_ID,
+  });
+  // Five dock members, and the count is load-bearing rather than
   // incidental: a `refs` table that misses a `SAMPLE_DOCK` chip hands it an
   // `undefined` hotspot - so it draws a chip that registers no region, and the
   // coverage claim below reports it as a region with no live leaf anywhere.
@@ -295,6 +299,7 @@ function LiveDockChips(): ReactNode {
     filesChanged: files.ref,
     activeAgents: agents.ref,
     background: background.ref,
+    sandboxes: sandboxes.ref,
     todo: todo.ref,
   };
   const chips = SAMPLE_DOCK.map((chip) => ({

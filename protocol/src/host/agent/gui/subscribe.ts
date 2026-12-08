@@ -125,6 +125,7 @@ import {
   openChatSchema as openChatSchemaLive,
   openRuntimeEventSchema,
   openRuntimeEventSchemaPreSandboxSetupProposal,
+  openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
   openRuntimeEventSchemaPreDelivery,
   openRuntimeEventSchemaPreHtml,
@@ -174,6 +175,7 @@ import {
   chatTranscriptWindowSchemaPreMessageDelivery,
   openChatRangeResponseSchema,
   openChatRangeResponseSchemaPreSandboxSetupProposal,
+  openChatRangeResponseSchemaPreSandbox,
   openChatRangeResponseSchemaPreFeedbackOrigin,
   openChatRangeResponseSchemaPreProviderSelection,
   openChatRangeResponseSchemaPreFeedbackDraft,
@@ -189,6 +191,7 @@ import {
   openChatTranscriptWindowSchemaPreMcpApp,
   openChatTranscriptWindowSchema,
   openChatTranscriptWindowSchemaPreSandboxSetupProposal,
+  openChatTranscriptWindowSchemaPreSandbox,
   openChatTranscriptWindowSchemaPreFeedbackOrigin,
   openChatTranscriptWindowSchemaPreProviderSelection,
   openChatTranscriptWindowSchemaPreFeedbackDraft,
@@ -288,9 +291,9 @@ export type ChatSubscribeOpenRequestV119 = z.infer<
 
 /**
  * What an open states it expects the chat to be (`chat.subscribe@1.49`): the
- * owner key and the public id an `agent.resolveReference` answer named.
- * `publicId` is null only on the open of a not-cloud-confirmed answer, which
- * the client guarantees; the serving host cannot tell why it is missing.
+ * owner key and, when known, the public id. A not-cloud-confirmed answer,
+ * a reference drawn from a pool row without a public id, or a saved tile
+ * with only an owner tag can send an owner-only expectation.
  *
  * `ownerUserId` is an account identifier: the host never logs it above DEBUG.
  */
@@ -9056,6 +9059,7 @@ const openChatWindowedSnapshotSchemaV147 = lazySchema(() =>
 );
 export const openChatWindowedSnapshotSchema = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreAccountWait.extend({
+    tail: openChatTranscriptWindowSchema,
     queue: openChatQueueStateSchema,
   }),
 );
@@ -9341,6 +9345,17 @@ const openChatSubscribeWindowedServerFrameSchemaV147 = lazySchema(() =>
  * dropped it.
  */
 const openChatSubscribeWindowedServerFrameSchemaV148 = lazySchema(() =>
+  composeOpenChatWindowedServerFrameSchema({
+    snapshot: openChatWindowedSnapshotSchemaV147.extend({
+      tail: openChatTranscriptWindowSchemaPreSandbox,
+    }),
+    turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
+    range: openChatRangeResponseSchemaPreSandbox,
+    runtimeEvent: openRuntimeEventSchemaPreSandbox,
+  }),
+);
+
+const openChatSubscribeWindowedServerFrameSchemaV150 = lazySchema(() =>
   composeOpenChatWindowedServerFrameSchema({
     snapshot: openChatWindowedSnapshotSchemaV147.extend({
       tail: openChatTranscriptWindowSchema,
@@ -9673,6 +9688,15 @@ export const chatSubscribeV149 = defineStreamRpcContract({
   clientFrameSchema: chatSubscribeV148.clientFrameSchema,
 });
 
+/** 1.50 carries the host's block for a sandbox the agent created. */
+export const chatSubscribeV150 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 50 } as const,
+  openRequestSchema: chatSubscribeV149.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV150,
+  clientFrameSchema: chatSubscribeV149.clientFrameSchema,
+});
+
 const chatSubscribeCommonServerFrameSchemasV141 =
   buildChatSubscribeCommonServerFrameSchemas({
     message: userMessageSchema,
@@ -9710,6 +9734,6 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
     ...chatSubscribeCommonServerFrameSchemasV141,
-    blockDeltaServerFrameSchema(runtimeEventSchemaPreSandboxSetupProposal),
+    blockDeltaServerFrameSchema(runtimeEventSchema),
   ]),
 );

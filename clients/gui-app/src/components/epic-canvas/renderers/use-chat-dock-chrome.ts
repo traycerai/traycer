@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo } from "react";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type {
   HeldManagedCommandUpdate,
   ManagedCommand,
@@ -34,6 +35,10 @@ import {
   buildRememberedBackgroundNodes,
   dedupeByTaskId,
 } from "@/lib/chat/background-item-tree";
+import {
+  chatAgentSandboxCounts,
+  chatAgentSandboxSummary,
+} from "@/lib/sandboxes/chat-agent-sandboxes";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { useArrangementValue, useRegionValues } from "@/lib/layout-overrides";
@@ -44,9 +49,9 @@ export interface ChatDockChrome {
   /** The one pill whose panel is attached above the composer, or `null`. */
   readonly openSection: ChatDockSection | null;
   readonly strip: ChatDockCompactStripValue;
-  /** The vertical order of the three reorderable dock rows. */
+  /** The vertical order of the dock's members. */
   readonly dockOrder: ReadonlyArray<ChatDockSection>;
-  /** This tile's layout region for each of the three reorderable rows. */
+  /** This tile's layout region for each dock member. */
   readonly hotspots: Readonly<Record<ChatDockSection, DockRowHotspot>>;
 }
 
@@ -68,6 +73,8 @@ interface ChatDockChromeInput {
    */
   readonly backgroundFailureToken: string | null;
   readonly portForwardCount: number;
+  /** The sandboxes this chat's agent created (`useChatAgentSandboxes`). */
+  readonly sandboxes: ReadonlyArray<SandboxSummary>;
   readonly queue: ChatSessionState["queue"];
   readonly todo: PinnedTodoSnapshot | null;
 }
@@ -131,6 +138,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   const changedFilesValues = useRegionValues("changedFiles");
   const runningAgentsValues = useRegionValues("runningAgents");
   const backgroundValues = useRegionValues("background");
+  const sandboxesValues = useRegionValues("sandboxes");
   const todoValues = useRegionValues("todo");
   const dockOrder = useMemo(
     () => dockRegionOrder.map(chatDockSection),
@@ -158,7 +166,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
 
   const changesPresent =
     input.snapshotLoaded && chatChangesPanelHasContent(input.restore);
-  // This tile's three dock regions, registered here because this is the
+  // This tile's dock regions, registered here because this is the
   // component that DRAWS them. There is exactly one gate deciding whether a
   // mounted component's region reaches the editor, and it is inside
   // `useLayoutRegion`: it registers nothing from a surface whose
@@ -181,6 +189,10 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   });
   const backgroundHotspot = useLayoutRegion({
     regionId: "background",
+    instanceId: input.chatId,
+  });
+  const sandboxesHotspot = useLayoutRegion({
+    regionId: "sandboxes",
     instanceId: input.chatId,
   });
   const todoHotspot = useLayoutRegion({
@@ -282,6 +294,25 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     hasContent: input.backgroundVisible,
   });
 
+  // The list is the app's own, not this chat's snapshot, so the member does
+  // not wait on `snapshotLoaded`: a sandbox is there whether or not the
+  // transcript has landed.
+  //
+  // Held as three numbers rather than as the counts object: the list is a new
+  // array on every refetch, and a pill whose numbers did not move must not be
+  // rebuilt for one.
+  const {
+    total: sandboxTotal,
+    awake: sandboxesAwake,
+    moving: sandboxesMoving,
+  } = chatAgentSandboxCounts(input.sandboxes);
+  const sandboxesHaveContent = sandboxTotal > 0;
+  const sandboxesChip = dockMemberFolded({
+    values: sandboxesValues,
+    ghost: sandboxesHotspot.ghost,
+    hasContent: sandboxesHaveContent,
+  });
+
   // Todo is a dock member too (L-139): same Full row / Chip / Hidden
   // semantics, same reordering, same pill treatment.
   const todo = input.todo;
@@ -303,6 +334,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     filesChanged: filesChip,
     activeAgents: agentsChip,
     background: backgroundChip,
+    sandboxes: sandboxesChip,
     todo: todoChip,
   };
   // The remembered pill only counts while its pill is actually there. Derived
@@ -334,9 +366,10 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     if (filesChip) sections.add("filesChanged");
     if (agentsChip) sections.add("activeAgents");
     if (backgroundChip) sections.add("background");
+    if (sandboxesChip) sections.add("sandboxes");
     if (todoChip) sections.add("todo");
     return sections;
-  }, [filesChip, agentsChip, backgroundChip, todoChip]);
+  }, [filesChip, agentsChip, backgroundChip, sandboxesChip, todoChip]);
 
   const chips = useMemo<ReadonlyArray<ChatDockCompactChipModel>>(() => {
     const models: ChatDockCompactChipModel[] = [];
@@ -357,6 +390,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         // the same row twice, not like two different measurements.
         text: `${changedFileCount}`,
         lineDeltas: changeTotals,
+        awake: false,
         label: filesChangedLabel(changedFileCount, changeTotals),
         detail: filesChangedDetail(changedFileCount, changeTotals),
         // Constant, so this fires on the chip's arrival and never again -
@@ -377,6 +411,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         // words it - the chip draws it, the sentence says it.
         working: agentsWorking,
         lineDeltas: null,
+        awake: false,
         text: `${agentsRunningCount}`,
         // The roster is the panel's row list folded into the sentence: the
         // chip is the only door to that list while the row is away, so its
@@ -407,6 +442,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         // panel's header dot reads the same `working`.
         working: backgroundWorking,
         lineDeltas: null,
+        awake: false,
         // Everything the panel lists, not just the running part: a chip that
         // said `0` over a pending wake read as an empty section.
         text: `${backgroundTotal}`,
@@ -421,6 +457,29 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
           (backgroundWorking ? "running" : null),
       });
     }
+    if (sandboxesChip) {
+      const summary = chatAgentSandboxSummary({
+        total: sandboxTotal,
+        awake: sandboxesAwake,
+        moving: sandboxesMoving,
+      });
+      models.push({
+        section: "sandboxes",
+        glyph: "sandboxes",
+        hotspotRef: sandboxesHotspot.ref,
+        // In flight is a sandbox between two states. One that is awake has
+        // arrived, and says so with the steady dot instead.
+        working: sandboxesMoving > 0,
+        lineDeltas: null,
+        awake: sandboxesAwake > 0,
+        text: `${sandboxTotal}`,
+        label: `Sandboxes. ${summary}.`,
+        detail: summary,
+        // The first sandbox arriving is the news; one more, or one coming to
+        // rest, is the same fact updated.
+        pulseToken: "sandboxes",
+      });
+    }
     if (todoChip && todoCounts !== null) {
       models.push({
         section: "todo",
@@ -428,6 +487,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         hotspotRef: todoHotspot.ref,
         working: false,
         lineDeltas: null,
+        awake: false,
         // `done/total`, the same measurement the full row prints at its right
         // edge, in the same order.
         text: `${todoCounts.done}/${todoCounts.total}`,
@@ -446,6 +506,10 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     filesChip,
     agentsChip,
     backgroundChip,
+    sandboxesChip,
+    sandboxTotal,
+    sandboxesAwake,
+    sandboxesMoving,
     todoChip,
     todoCounts,
     backgroundSummary,
@@ -460,6 +524,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     filesChangedHotspot.ref,
     activeAgentsHotspot.ref,
     backgroundHotspot.ref,
+    sandboxesHotspot.ref,
     todoHotspot.ref,
   ]);
 
@@ -489,6 +554,13 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
       ghost: backgroundHotspot.ghost,
       shown: backgroundValues.shown === "shown",
       hasContent: input.backgroundVisible,
+    },
+    sandboxes: {
+      hotspotRef: sandboxesHotspot.ref,
+      editing: sandboxesHotspot.editing,
+      ghost: sandboxesHotspot.ghost,
+      shown: sandboxesValues.shown === "shown",
+      hasContent: sandboxesHaveContent,
     },
     todo: {
       hotspotRef: todoHotspot.ref,

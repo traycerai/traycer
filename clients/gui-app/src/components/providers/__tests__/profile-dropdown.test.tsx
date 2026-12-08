@@ -9,7 +9,11 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import type { ProfileDropdownShortcutHint } from "../profile-dropdown";
-import { profileCommitId, resolveProfilePin } from "../provider-profile-model";
+import {
+  PROFILE_DISABLED_HINT,
+  profileCommitId,
+  resolveProfilePin,
+} from "../provider-profile-model";
 
 // Render the Radix dropdown menu inline + always-open so tests can assert /
 // click its rows without fighting pointer-open semantics in jsdom (mirrors
@@ -539,6 +543,41 @@ describe("<ProfileDropdown />", () => {
     expect(disabledLabel.parentElement).toBe(profileName.parentElement);
     expect(profileName.className).toContain("flex-1");
     expect(profileName.className).toContain("truncate");
+  });
+
+  it("refuses a pick of a disabled account with why and what to do where the list offers no switch", () => {
+    const onSelectProfile = vi.fn();
+    renderDropdown(
+      baseDropdownInput({
+        profiles: [WORK, PERSONAL_DISABLED],
+        profileEnablementAvailable: false,
+        onSelectProfile,
+      }),
+      false,
+    );
+
+    const disabledRow = screen.getByRole("menuitem", { name: /^Personal/ });
+    expect(disabledRow.getAttribute("aria-disabled")).toBe("true");
+    expect(disabledRow.textContent).toContain(PROFILE_DISABLED_HINT);
+    expect(disabledRow.getAttribute("aria-label")).toContain(
+      PROFILE_DISABLED_HINT,
+    );
+    fireEvent.click(disabledRow);
+    expect(onSelectProfile).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("menuitem", { name: "Work" }).textContent,
+    ).not.toContain(PROFILE_DISABLED_HINT);
+  });
+
+  it("names no refusal on a disabled account the list can switch on and pick", () => {
+    renderDropdown(
+      baseDropdownInput({ profiles: [WORK, PERSONAL_DISABLED] }),
+      false,
+    );
+
+    const disabledRow = screen.getByRole("menuitem", { name: /^Personal/ });
+    expect(disabledRow.getAttribute("aria-disabled")).toBeNull();
+    expect(disabledRow.textContent).not.toContain(PROFILE_DISABLED_HINT);
   });
 
   it("keeps selection and enablement as sibling actions", () => {

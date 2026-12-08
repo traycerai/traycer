@@ -522,7 +522,7 @@ describe("requestedAgentReadiness", () => {
     ).toEqual({ kind: "unusable" });
   });
 
-  it("distinguishes an unoffered agent from one the sandbox has turned off", () => {
+  it("treats a missing or disabled agent as unavailable on the destination", () => {
     expect(
       requestedAgentReadiness(
         "codex",
@@ -530,7 +530,7 @@ describe("requestedAgentReadiness", () => {
         [providerRow("codex", null)],
         null,
       ),
-    ).toEqual({ kind: "not-offered" });
+    ).toEqual({ kind: "unusable" });
     expect(
       requestedAgentReadiness(
         "codex",

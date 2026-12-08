@@ -305,6 +305,7 @@ export function openResolvedArtifact(
         epicId: artifactEpicId,
         focus: {
           focusArtifactId: artifact.artifactId,
+          focusAgentPublicId: undefined,
           focusedAt: Date.now(),
           focusThreadId: undefined,
           migrationSource: undefined,

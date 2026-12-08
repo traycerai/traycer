@@ -157,6 +157,7 @@ async function mountComposer(renderer: Renderer) {
       hostId: identity.hostId,
       editorRef,
       selectionRef: { current: null },
+      isActive: false,
       onReady: ready.resolve,
     }),
   );

@@ -485,7 +485,7 @@ import {
   commitProfileSelection,
   commitSelection,
 } from "@/stores/composer/commit-selection";
-import { CHECKING_SANDBOX_AGENTS } from "@/lib/sandboxes/sandbox-strings";
+import { CHECKING_SANDBOX_MODELS } from "@/lib/sandboxes/sandbox-strings";
 import { chipModelName } from "@/stores/composer/composer-toolbar-store";
 import {
   pendingSendSurfaceKey,
@@ -1140,7 +1140,7 @@ describe("a landing composer with a sandbox staged", () => {
     it("holds Send behind the checking notice while the sandbox's list loads, and refuses nothing", async () => {
       await stageAndPressSend(undefined, true);
 
-      expect(screen.getByText(CHECKING_SANDBOX_AGENTS)).toBeDefined();
+      expect(screen.getByText(CHECKING_SANDBOX_MODELS)).toBeDefined();
       expect(
         screen.getByRole("button", { name: "Submit landing" }),
       ).toHaveProperty("disabled", true);

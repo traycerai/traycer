@@ -2,10 +2,13 @@
  * The modules the in-Epic new-conversation modal reads, answered for a suite
  * that mounts the REAL `NewConversationModalBody`, `ComposerBody` and
  * `ComposerPromptEditor`: the modal's placement, its host, toolbar and
- * workspace surfaces, and the renderer's file drop host. Imported first by
- * each such suite, before anything that loads the modal, so the mocks are in
- * place when it loads. What a case sets and reads is `testState`.
+ * workspace surfaces, the renderer's file drop host, and the stream transport
+ * of the early agent a typed message starts (none until a case installs one
+ * with `installPrestartHost`). Imported first by each such suite, before
+ * anything that loads the modal, so the mocks are in place when it loads.
+ * What a case sets and reads is `testState`.
  */
+import "@/lib/epics/__tests__/new-chat-prestart-host-mocks";
 import type { ReactNode, RefObject } from "react";
 import { vi } from "vitest";
 import type { ModelOption } from "@/components/home/data/landing-options";

@@ -79,6 +79,7 @@ export function SessionImportOpenTaskButton(props: {
               focus: {
                 focusedAt: undefined,
                 focusArtifactId: undefined,
+                focusAgentPublicId: undefined,
                 focusThreadId: undefined,
                 migrationSource: undefined,
               },

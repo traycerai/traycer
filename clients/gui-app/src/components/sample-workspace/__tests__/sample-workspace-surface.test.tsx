@@ -229,6 +229,7 @@ describe("SampleWorkspaceBody - content", () => {
     expect(agents.textContent).toContain("2 running");
     const background = screen.getByTestId("background-items-panel");
     expect(background.textContent).toContain("running");
+    expect(screen.getAllByTestId("sample-sandboxes-row")).toHaveLength(2);
     expect(screen.getByTestId("pinned-todo-panel")).not.toBeNull();
     expect(screen.getByTestId("queued-message-rows")).not.toBeNull();
 
@@ -293,6 +294,7 @@ describe("SampleWorkspaceBody - pointable, under the edit firewall", () => {
       "changedFiles",
       "runningAgents",
       "background",
+      "sandboxes",
       "attachImage",
       "access",
       "model",

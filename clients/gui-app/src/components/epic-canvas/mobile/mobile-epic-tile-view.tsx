@@ -49,6 +49,7 @@ import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useEpicCanvas } from "@/stores/epics/canvas/store";
+import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
 import {
   useIsMobileSwitcherOpen,
   useMobileSwitcherStore,
@@ -109,6 +110,12 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
     primary: selection,
     secondary,
     onEngage: setEngagedSlot,
+  });
+  usePublishEngagedTile({
+    tabId,
+    engagedSlot,
+    primary: selection,
+    secondary,
   });
   // Must be called before the empty-pane early return (hooks are
   // unconditional); it is 0 everywhere except an overlay-keyboard browser.
@@ -274,6 +281,34 @@ function useHostedTileEngagement(args: {
       document.removeEventListener("focusin", listener, true);
     };
   }, [twoTiles]);
+}
+
+/**
+ * Publishes the tile the person is using in this tab
+ * (`useEngagedMobileTileStore`), so the phone's crash reports name the one in
+ * use of two side by side, and takes it back when the view unmounts.
+ */
+function usePublishEngagedTile(args: {
+  readonly tabId: string;
+  readonly engagedSlot: MobileTileSlot;
+  readonly primary: MobileTileSelection | null;
+  readonly secondary: MobileTileSelection | null;
+}): void {
+  const { tabId, engagedSlot, primary, secondary } = args;
+  const tile = (engagedSlot === "secondary" ? secondary : primary)?.ref ?? null;
+  useEffect(() => {
+    if (tile === null) return undefined;
+    useEngagedMobileTileStore.setState((state) => ({
+      byTabId: new Map(state.byTabId).set(tabId, tile),
+    }));
+    return () => {
+      useEngagedMobileTileStore.setState((state) => {
+        const byTabId = new Map(state.byTabId);
+        byTabId.delete(tabId);
+        return { byTabId };
+      });
+    };
+  }, [tabId, tile]);
 }
 
 interface SplitChooser {

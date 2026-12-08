@@ -31,6 +31,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { ChatMessages } from "@/components/chat/chat-messages";
+import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { buildPinnedTodoRenderState } from "@/components/chat/chat-pinned-todos";
 import { queuedPromptMessageIds } from "@/components/chat/chat-queue-utils";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
@@ -117,6 +118,14 @@ const TAIL_BYTES = Number(params.get("tailBytes") ?? 16 * 1024);
 /** The gap between two skeleton chunks; `?skeletonChunkMs=` slows the index
  *  stream down the way a slow link does. */
 const SKELETON_CHUNK_MS = Number(params.get("skeletonChunkMs") ?? 0);
+/**
+ * `?heightCap=`: the tallest element the transcript may assume, in px, in
+ * place of the browser's measured cap (about 16.7 million px). A cap of a few
+ * thousand px makes this fixture's few hundred rows a chat taller than it, so
+ * the list holds a slice of the chat (`transcript-row-slice.ts`).
+ */
+const HEIGHT_CAP_PARAM = params.get("heightCap");
+const HEIGHT_CAP = HEIGHT_CAP_PARAM === null ? null : Number(HEIGHT_CAP_PARAM);
 
 /**
  * The composer dock the transcript scrolls under (`composerOverlayHeight`,
@@ -1552,33 +1561,35 @@ export function WindowedFixture(): ReactElement {
       >
         {blank ? null : (
           <TileMinimapScope tileInstanceId={instance.id}>
-            <ChatMessages
-              key={`${instance.id}:${String(instance.mount)}`}
-              taskTitle="Chat scroll model"
-              taskId={TASK_ID}
-              epicId={EPIC_ID}
-              hostId={null}
-              payerHostId={null}
-              messages={messages}
-              transcriptWindow={transcriptWindow}
-              onVisibleOrdinalRangeChange={reportVisibleRange}
-              onFindReadOrdinalChange={reportFindReadOrdinal}
-              baselineEpoch={state.transcriptBaselineEpoch}
-              hydrationSequence={state.transcriptHydrationSequence}
-              coldRewrittenMessageIds={state.coldRewrittenMessageIds}
-              backgroundItems={state.backgroundItems}
-              getMessageActions={noMessageActions}
-              nextStepActions={null}
-              instanceId={instance.id}
-              visible={!hidden}
-              systemOverlayActive={false}
-              scrollRequest={null}
-              onScrollRequestSettled={null}
-              layoutHandleRef={null}
-              composerOverlayHeight={NO_DOCK ? 0 : dockHeightFor(draftLines)}
-              onReaderMoved={noteReaderMoved}
-              subagentDrillIn={subagentDrillIn}
-            />
+            <ElementHeightCapOverrideContext value={HEIGHT_CAP}>
+              <ChatMessages
+                key={`${instance.id}:${String(instance.mount)}`}
+                taskTitle="Chat scroll model"
+                taskId={TASK_ID}
+                epicId={EPIC_ID}
+                hostId={null}
+                payerHostId={null}
+                messages={messages}
+                transcriptWindow={transcriptWindow}
+                onVisibleOrdinalRangeChange={reportVisibleRange}
+                onFindReadOrdinalChange={reportFindReadOrdinal}
+                baselineEpoch={state.transcriptBaselineEpoch}
+                hydrationSequence={state.transcriptHydrationSequence}
+                coldRewrittenMessageIds={state.coldRewrittenMessageIds}
+                backgroundItems={state.backgroundItems}
+                getMessageActions={noMessageActions}
+                nextStepActions={null}
+                instanceId={instance.id}
+                visible={!hidden}
+                systemOverlayActive={false}
+                scrollRequest={null}
+                onScrollRequestSettled={null}
+                layoutHandleRef={null}
+                composerOverlayHeight={NO_DOCK ? 0 : dockHeightFor(draftLines)}
+                onReaderMoved={noteReaderMoved}
+                subagentDrillIn={subagentDrillIn}
+              />
+            </ElementHeightCapOverrideContext>
           </TileMinimapScope>
         )}
       </div>

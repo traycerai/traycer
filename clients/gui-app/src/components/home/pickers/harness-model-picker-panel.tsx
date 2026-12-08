@@ -1,6 +1,6 @@
 import { PopoverContent } from "@/components/ui/popover";
 import { useCoarsePointerOpenAutoFocus } from "@/hooks/ui/use-coarse-pointer-open-autofocus";
-import { focusActiveComposer } from "@/lib/composer/composer-focus-registry";
+import { focusRegisteredActiveComposer } from "@/lib/composer/composer-focus-registry";
 import { LEADER_SCOPE_MODEL_PICKER } from "@/lib/keybindings/leader-scope";
 import { HarnessModelPickerSearch } from "@/components/home/pickers/harness-model-picker-search";
 import { HarnessModelPickerList } from "@/components/home/pickers/harness-model-picker-list";
@@ -9,12 +9,6 @@ import {
   PickerProviderAuthLine,
   PickerTerminalSetupGuidance,
 } from "@/components/home/pickers/harness-model-picker-auth-line";
-import { PickerSandboxCredentialLine } from "@/components/home/pickers/harness-sandbox-credential-line";
-import { useOnTeamSandbox } from "@/hooks/sandboxes/use-on-team-sandbox";
-import {
-  TEAM_SANDBOX_HARNESS_UNAVAILABLE,
-  teamSandboxHarnessBlocked,
-} from "@/lib/sandboxes/team-sandbox-harness";
 import { PickerProfileDropdown } from "@/components/home/pickers/picker-profile-dropdown";
 import type { ProfileDropdownOpenHandle } from "@/components/providers/profile-dropdown";
 import { TerminalAccountFirstMention } from "@/components/home/pickers/terminal-account-first-mention";
@@ -84,8 +78,6 @@ export interface HarnessModelPickerPanelBodyProps {
   readonly activeDescendant: string | undefined;
   readonly catalogHarnesses: ReadonlyArray<HarnessOption>;
   readonly fallbackHarnesses: ReadonlyArray<HarnessOption>;
-  /** See `VisibleRailEntriesInput.offeredAgents`. */
-  readonly offeredAgents: ReadonlyArray<string> | null;
   readonly profilesByHarnessId: ReadonlyMap<
     GuiHarnessId,
     ReadonlyArray<ProviderProfile>
@@ -225,15 +217,15 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
           : "max-h-[var(--radix-popover-content-available-height)]",
         "w-[min(86vw,30rem)]",
       )}
-      // Return focus to the composer editor (not the trigger pill) on close so
-      // the user can keep typing after picking a model. No-op on surfaces with
-      // no registered composer (e.g. the terminal launcher), where Radix's
-      // default focus restore stands. An embedded picker never asks: the
-      // registry falls back to ANY registered composer, which from outside
-      // one would pull an unrelated chat to the front.
+      // Return focus to the active composer editor (not the trigger pill) on
+      // close so the user can keep typing after picking a model. No-op when no
+      // composer currently owns focus (e.g. the terminal launcher, or a split
+      // partner whose editor is not active), where Radix's default focus
+      // restore stands. An embedded picker never asks, keeping focus on its own
+      // trigger instead of pulling an active chat composer to the front.
       onCloseAutoFocus={(event) => {
         if (!closeFocusesComposer) return;
-        if (focusActiveComposer()) event.preventDefault();
+        if (focusRegisteredActiveComposer()) event.preventDefault();
       }}
       ref={contentRef}
       // The search field is the first tabbable descendant, so Radix's own
@@ -292,7 +284,6 @@ export function HarnessModelPickerPanelBody(
     activeDescendant,
     catalogHarnesses,
     fallbackHarnesses,
-    offeredAgents,
     profilesByHarnessId,
     removedProfilesByHarnessId,
     resolvedActiveProviderId,
@@ -340,15 +331,6 @@ export function HarnessModelPickerPanelBody(
     createProfileDisabledReason,
     profileAdmission,
   } = props;
-  // On a team sandbox only a harness whose credential stays a placeholder is
-  // offered; any other is listed, not selectable.
-  const onTeamSandbox = useOnTeamSandbox(runTargetHostId);
-  const teamBlocked =
-    activeProvider !== null &&
-    teamSandboxHarnessBlocked(
-      activeProvider.sandboxCredentialMode,
-      onTeamSandbox,
-    );
   const openAddProfile = useProviderProfileAddFlowStore(
     (state) => state.openForHarness,
   );
@@ -406,7 +388,6 @@ export function HarnessModelPickerPanelBody(
           onRefresh={onRefreshCatalog}
           refreshDisabledReason={hostUnavailableLabel ?? undefined}
           onOpenProviderSettings={onOpenProviderSettings}
-          offeredAgents={offeredAgents}
         />
         <div
           ref={bindProfileDropdownContainer}
@@ -481,16 +462,6 @@ export function HarnessModelPickerPanelBody(
               onClosePicker={onClosePicker}
             />
           )}
-          {teamBlocked ? (
-            <p
-              className="px-3 py-1 text-ui-xs text-muted-foreground"
-              data-testid="picker-team-sandbox-unavailable"
-            >
-              {TEAM_SANDBOX_HARNESS_UNAVAILABLE}
-            </p>
-          ) : (
-            <PickerSandboxCredentialLine harness={activeProvider} />
-          )}
           <div className="min-h-0 flex-1 overflow-hidden">
             <HarnessModelPickerList
               idPrefix={idPrefix}
@@ -532,7 +503,6 @@ export function HarnessModelPickerPanelBody(
                   : null
               }
               onRetryModels={onRetryModels}
-              rowsDisabled={teamBlocked}
             />
           </div>
           {ultracodeFooter === null ? null : (

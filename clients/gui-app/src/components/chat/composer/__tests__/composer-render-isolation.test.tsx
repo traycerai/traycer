@@ -23,15 +23,20 @@ import {
   PaneActivationFocusIntentContext,
   type PaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
+import { PaneFocusProbeContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   focusTerminalInstance,
   registerTerminalFocus,
   resetTerminalFocusRegistryForTests,
 } from "@/lib/terminals/terminal-focus-registry";
-import { focusActiveComposer } from "@/lib/composer/composer-focus-registry";
+import {
+  focusActiveComposer,
+  registerComposerFocus,
+} from "@/lib/composer/composer-focus-registry";
 import { PrimaryFocusCoordinatorProvider } from "@/lib/focus/primary-focus-coordinator-provider";
 import {
   handlePrimaryFocus,
+  hasPrimaryFocusIntent,
   resetPrimaryFocusCoordinatorForTests,
 } from "@/lib/focus/primary-focus-coordinator";
 
@@ -190,6 +195,140 @@ describe("ComposerPromptEditor render isolation", () => {
       frames[1]?.(0);
     });
     expect(viewFocus).toHaveBeenCalledTimes(2);
+  });
+
+  it("reveals the caret on the next frame after synchronous Safari focus retires the composer intent, unless focus moves away", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+    );
+    const dispatchSpy = vi.spyOn(EditorView.prototype, "dispatch");
+    const handleRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const view = render(
+      <Harness
+        profileRender={() => undefined}
+        handleRef={handleRef}
+        initialContent={emptyContent()}
+        initialSelection={null}
+        stabilizeImageAttachmentCaret={false}
+      />,
+    );
+    await waitFor(() => expect(handleRef.current?.isReady()).toBe(true));
+    const editorDom = view.container.querySelector<HTMLElement>(
+      "[data-composer-editor]",
+    );
+    expect(editorDom).not.toBeNull();
+    if (editorDom === null) throw new Error("editor element missing");
+
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    const viewFocus = vi.spyOn(EditorView.prototype, "focus");
+    dispatchSpy.mockClear();
+    const scrollTransactionCount = (): number =>
+      dispatchSpy.mock.calls.filter(([tr]) => tr.scrolledIntoView).length;
+
+    expect(focusActiveComposer()).toBe(true);
+    expect(document.activeElement).toBe(editorDom);
+    expect(hasPrimaryFocusIntent((target) => target.kind === "composer")).toBe(
+      false,
+    );
+    expect(frames).toHaveLength(1);
+
+    act(() => {
+      frames[0]?.(0);
+    });
+    expect(viewFocus).toHaveBeenCalledTimes(1);
+    expect(scrollTransactionCount()).toBe(1);
+
+    editorDom.blur();
+    const competingSurface = document.createElement("button");
+    view.container.append(competingSurface);
+    expect(focusActiveComposer()).toBe(true);
+    expect(document.activeElement).toBe(editorDom);
+    expect(frames).toHaveLength(2);
+
+    competingSurface.focus();
+    act(() => {
+      frames[1]?.(0);
+    });
+    expect(document.activeElement).toBe(competingSurface);
+    expect(viewFocus).toHaveBeenCalledTimes(1);
+    expect(scrollTransactionCount()).toBe(1);
+  });
+
+  it("does not steal focus into an inactive split partner when mounted with isActive in an unfocused pane", () => {
+    vi.useFakeTimers();
+    const externalControl = document.createElement("button");
+    const partner = document.createElement("textarea");
+    document.body.append(externalControl, partner);
+    externalControl.focus();
+    const partnerFocus = vi.fn();
+    const unregisterPartner = registerComposerFocus(
+      "inactive-split-partner",
+      {
+        focus: (isCurrent) => {
+          partnerFocus();
+          if (isCurrent()) partner.focus();
+        },
+        containsActiveElement: (activeElement) => activeElement === partner,
+        isEligible: () => partner.isConnected,
+      },
+      false,
+      () => false,
+    );
+    const handleRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const pickerStore = createComposerPickerStore();
+
+    try {
+      render(
+        <PaneFocusProbeContext.Provider value={() => false}>
+          <ComposerPromptEditor
+            ref={(instance) => {
+              handleRef.current = instance;
+            }}
+            initialContent={emptyContent()}
+            initialSelection={null}
+            pickerStore={pickerStore}
+            placeholder="test"
+            editorClassName={undefined}
+            isActive
+            disabled={false}
+            slashProviderId="claude"
+            hasPastedImageBytes={null}
+            ingestPastedComposerImages={null}
+            stabilizeImageAttachmentCaret={false}
+            onDocumentChange={() => undefined}
+            onSelectionChange={() => undefined}
+            onSubmit={() => undefined}
+            onPaste={() => undefined}
+            onDragOver={() => undefined}
+            onDrop={() => undefined}
+            onKeyDown={undefined}
+            onFocus={() => undefined}
+            onBlur={() => undefined}
+            onEditorReady={null}
+          />
+        </PaneFocusProbeContext.Provider>,
+      );
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+
+      expect(handleRef.current?.isReady()).toBe(true);
+      expect(partnerFocus).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(externalControl);
+    } finally {
+      unregisterPartner();
+      externalControl.remove();
+      partner.remove();
+      vi.useRealTimers();
+    }
   });
 
   it("does not overwrite restored terminal focus after its delayed editor mount", async () => {

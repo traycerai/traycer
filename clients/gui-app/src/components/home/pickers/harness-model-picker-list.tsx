@@ -46,8 +46,6 @@ interface HarnessModelPickerListProps {
   readonly onSignInProfile: (() => void) | null;
   readonly onChooseAccount: (() => void) | null;
   readonly onRetryModels: (() => void) | null;
-  /** Every row listed but not selectable. */
-  readonly rowsDisabled: boolean;
 }
 
 export function HarnessModelPickerList(
@@ -82,7 +80,6 @@ export function HarnessModelPickerList(
     onSignInProfile,
     onChooseAccount,
     onRetryModels,
-    rowsDisabled,
   } = props;
 
   const stateRow = ModelRowsState({
@@ -157,7 +154,6 @@ export function HarnessModelPickerList(
               onHover={onHover}
               onActive={onActive}
               onSelect={onSelect}
-              disabled={rowsDisabled}
             />
           </div>
         );

@@ -170,6 +170,7 @@ it("saves no row for a caret placed in a chat with no row, and saves the typed t
       hostId: identity.hostId,
       editorRef,
       selectionRef: { current: null },
+      isActive: false,
       onReady: ready.resolve,
     }),
   );

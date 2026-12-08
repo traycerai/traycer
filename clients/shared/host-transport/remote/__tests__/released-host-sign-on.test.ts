@@ -287,7 +287,7 @@ describe("released personal host, remote door", () => {
     }
   }, 20_000);
 
-  it("keeps the sign-in off a team computer and a sandbox, and the door hears the refusal", async () => {
+  it("rejects the legacy account-bearer fallback for a team computer or sandbox", async () => {
     for (const row of [TEAM_ROW, SANDBOX_ROW]) {
       const relay = new FakeRelayHost();
       const signIn = new MutableBearerLease(SIGN_IN, USER_ID);

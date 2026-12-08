@@ -302,9 +302,9 @@ function carriesSkeletonResume(version: SchemaVersion | null): boolean {
  * Opens the chat stream. An open whose expectation no 1.49 peer has accepted
  * yet pins the minor that carries it: a peer below would drop it unread, so
  * the open is refused before the subscribe is sent, and the session closes
- * with the pinned-version fatal error. Once accepted, an open is not pinned:
- * each subscribe states the expectation at the line it negotiated, so a peer
- * below 1.49 (the server pool for a chat at rest) is sent the open without it.
+ * with the pinned-version fatal error. A new session for an already accepted
+ * open can negotiate below 1.49 and send its subscribe without the expectation.
+ * Acceptance does not change the version floor of the current session.
  */
 function openChatSubscribeSession(
   client: IStreamClient<HostStreamRpcRegistry>,

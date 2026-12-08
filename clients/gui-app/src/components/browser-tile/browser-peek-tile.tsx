@@ -62,11 +62,6 @@ import {
   useScreencastArmedStore,
 } from "@/stores/screencast-armed-store";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
-import { toast } from "sonner";
-import {
-  CREDENTIALED_URL_REFUSAL_DESCRIPTION,
-  credentialedUrlRefusal,
-} from "@/hooks/host/use-host-credential-refusal";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
 
 /**
@@ -477,14 +472,6 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     initialUrl: node.initialUrl,
     disabled: client === null,
     onNavigateUrl: (url) => {
-      // A sandbox's browser is not sent a URL carrying a sign-in.
-      const refusal = credentialedUrlRefusal(hostEntry, url);
-      if (refusal !== null) {
-        toast.warning(refusal, {
-          description: CREDENTIALED_URL_REFUSAL_DESCRIPTION,
-        });
-        return false;
-      }
       session.requestNav({ kind: "navigate", url });
       return true;
     },
@@ -658,6 +645,9 @@ function ScreencastPeekSurface(props: {
       ? {}
       : screencastArmedInputAttributes(inputOwnerId)),
     autoComplete: "off",
+    // Without a hint the soft keyboard's action key can be "Next", which moves
+    // focus to the app's next field instead of sending Enter to the page.
+    enterKeyHint: "enter" as const,
     disabled: props.showStartPage,
     className: "pointer-events-none absolute left-0 top-0 size-px opacity-0",
     ...session.imeHandlers,

@@ -24,7 +24,6 @@ import {
 
 import { loadSecretDetails } from "@/components/settings/details/secret-details-status";
 import { sandboxDetailsProvider } from "@/lib/sandboxes/sandbox-details-provider";
-import { unusedSettingLabel } from "@/components/settings/details/details-unused-setting";
 
 type HistoryResponse = ResponseOfMethod<HostRpcRegistry, "environment.history">;
 type HistorySubject = RequestOfMethod<
@@ -53,7 +52,7 @@ function hostStatus(
   return {
     hostId: host.hostId,
     name: host.hostName,
-    item: host.state === "not_used" ? unusedSettingLabel(host.reason) : null,
+    item: null,
     state: host.state,
     reason: null,
     at: host.at,
@@ -72,8 +71,6 @@ function hostStatus(
  */
 export function detailsNowSummary(hosts: readonly DetailsHostStatus[]): string {
   const usedHosts = hosts.filter((host) => host.state !== "not_used");
-  if (usedHosts.length === 0 && hosts.length > 0)
-    return "No settings to apply on sandboxes";
   const failed = usedHosts.find(
     (host) => host.state === "not_applied" || host.state === "failed",
   );
@@ -161,14 +158,10 @@ async function loadEnvironmentDetails(
   context: DetailsProviderContext,
   diagnostics: boolean,
 ): Promise<DetailsEntry> {
-  // A computer with Remote access off is named only in its own app, judged
-  // by the history's own answer.
-  const response = (
-    await context.environmentAnswers.history({
-      environmentId: subject.environmentId,
-      subject: historySubject(subject),
-    })
-  ).shown(context.ownHostId);
+  const response = await context.environmentAnswers.history({
+    environmentId: subject.environmentId,
+    subject: historySubject(subject),
+  });
   const history = detailsHistory(response);
   const latest = history.entries.toSorted((a, b) => b.at - a.at).at(0);
   let title = TITLES[subject.kind] ?? "Settings";

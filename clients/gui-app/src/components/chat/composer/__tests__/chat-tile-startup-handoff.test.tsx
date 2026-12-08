@@ -99,6 +99,8 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({
     data: { sandboxes: answers.sandboxes },
   }),
+  // The chat's own sandboxes row: none of these chats has one.
+  useSandboxListSelection: () => ({ data: undefined }),
 }));
 // The tile-open seam: the terminal the refusal opens is recorded, not drawn.
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -424,6 +426,7 @@ function surfaceProps(snapshotLoaded: boolean): SurfaceProps {
       isViewer: false,
       canAct: true,
       readOnlyNotice: null,
+      sandboxesReadOnly: false,
     },
     turn: {
       activeTurnStatus: null,

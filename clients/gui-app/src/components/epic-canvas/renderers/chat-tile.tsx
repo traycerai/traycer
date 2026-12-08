@@ -85,6 +85,7 @@ import {
   queueWithoutPersistedPrompts,
 } from "@/components/chat/chat-queue-utils";
 import { ChatMarkdownLinkProvider } from "@/components/chat/chat-markdown-link-provider";
+import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import {
   ChatForkDialog,
   type ChatForkDialogTarget,
@@ -176,8 +177,9 @@ import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   useChatById,
   useEpicChatPendingMove,
-  useEpicLiveArtifactTitle,
   useOpenEpicId,
+  useOwnerCheckedLiveChatTitle,
+  type ChatTitleOwner,
 } from "@/lib/epic-selectors";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import {
@@ -187,7 +189,9 @@ import {
   useWorkspaceMentionRoots,
   worktreeBindingIsFolderless,
 } from "@/hooks/composer/use-workspace-mention-roots";
-import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import { useChatTileSessionBinding } from "@/lib/registries/chat-session-registry";
+import { useAgentChipIdentityMismatch } from "@/components/chat/focus-loading-agent-tile";
+import { useChatTileLiveSurface } from "@/lib/chats/chat-tile-surface-owner";
 import { notifyChatTileSessionAcquired } from "@/components/epic-canvas/chat-prewarm-handoff";
 import { useEpicParked } from "@/lib/epics/epic-parking";
 import {
@@ -297,6 +301,7 @@ import {
   useChatEvictionServing,
   useChatServing,
   useChatServingHostId,
+  useTakeServingHandoff,
 } from "@/lib/chats/chat-serving-witness";
 import {
   useEvictedChatSend,
@@ -341,6 +346,14 @@ import {
   useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { cloudRowKeepsChatTileLive } from "@/lib/chats/unified-chat-list";
+import {
+  readChatOpenExpectation,
+  useAdmittedChatOpenMember,
+  useChatOpenExpectation,
+  useChatOpenInstanceCreatedHere,
+  useChatTitleOwner,
+  useConfirmedChatOpenMember,
+} from "@/lib/chats/chat-open-expectations";
 import { flattenCollaborators } from "@/hooks/epics/use-epic-collaborators-query";
 import {
   canReadCachedCollaborators,
@@ -407,7 +420,10 @@ import {
 } from "@/stores/tabs/use-system-tab-modal";
 import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
 import { autoModeRuleDraftWorkspace } from "@/lib/auto-mode/auto-mode-rule-copy";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  tagMatchedChatTile,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
 import {
   makeSnapshotCumulativeBundleDiffTile,
   makeSnapshotCumulativeDiffTile,
@@ -528,6 +544,7 @@ interface ChatTileProps {
 }
 
 interface ChatTileSessionViewProps {
+  readonly titleOwner?: ChatTitleOwner;
   readonly cloudChat?: CloudChatSummary;
   readonly ownerHostId?: string;
   readonly restingSandbox?: RestingChatSandbox;
@@ -640,6 +657,87 @@ function beginChatTileWait(hostId: string): {
   };
 }
 
+function useChatTileOwnerScope(node: EpicNodeRef, servingKey: ChatServingKey) {
+  const { hostId } = servingKey;
+  const ownerUserId = node.type === "chat" ? node.ownerUserId : undefined;
+  // A tile opened by reference is untagged until its own pool read matches;
+  // it routes by the owner its expectation names from placement on.
+  const admitted = useAdmittedChatOpenMember(servingKey, node.instanceId);
+  const routingOwnerUserId = ownerUserId ?? admitted?.expected.ownerUserId;
+  const ownerEntry = useHostDirectoryEntry(hostId);
+  const ownerIsTeamSandbox =
+    ownerEntry !== null && isTeamSandboxHostDirectoryEntry(ownerEntry);
+  const ownerPoolState = useChatOwnerPoolState(
+    routingOwnerUserId === undefined ? null : hostId,
+  );
+  // The registry supplies an admitted instance's owner. This arm supplies
+  // only a saved tag, under the same legacy eligibility as an ordinary tile.
+  const sessionOwnerUserId =
+    ownerPoolState === "legacy" && !ownerUserId?.startsWith("env_")
+      ? undefined
+      : ownerUserId;
+  useTagMatchedChatTile({
+    servingKey,
+    instanceId: node.instanceId,
+    tagged: ownerUserId !== undefined,
+    eligible:
+      ownerPoolState !== "legacy" ||
+      (routingOwnerUserId?.startsWith("env_") === true && ownerIsTeamSandbox),
+  });
+  return {
+    ownerUserId,
+    routingOwnerUserId,
+    ownerIsTeamSandbox,
+    ownerPoolState,
+    sessionOwnerUserId,
+  };
+}
+
+/**
+ * Tags a tile this instance's own placement created once its own pool read
+ * matched, by the ordinary constructor's eligibility, so it keeps its owner as
+ * an ordinary owner-tagged tile after the expectation is gone. A tile that was
+ * already open when the expectation was filed is never retagged.
+ */
+function useTagMatchedChatTile(input: {
+  readonly servingKey: ChatServingKey;
+  readonly instanceId: string;
+  readonly tagged: boolean;
+  readonly eligible: boolean;
+}): void {
+  const { servingKey, instanceId, tagged, eligible } = input;
+  const confirmed = useConfirmedChatOpenMember(servingKey, instanceId);
+  const createdHere = useChatOpenInstanceCreatedHere(servingKey, instanceId);
+  // A computer's acceptance confirms the address and tags nothing.
+  const matchedOnPool = confirmed !== null && !confirmed.checked;
+  const token = confirmed?.token ?? null;
+  const ownerUserId = confirmed?.expected.ownerUserId ?? null;
+  const { epicId, chatId, hostId } = servingKey;
+  useEffect(() => {
+    if (!matchedOnPool || !createdHere || tagged || !eligible) return;
+    if (token === null || ownerUserId === null) return;
+    const address = { epicId, chatId, hostId };
+    tagMatchedChatTile({
+      address,
+      token,
+      instanceId,
+      ownerUserId,
+      isCurrent: () => readChatOpenExpectation(address)?.token === token,
+    });
+  }, [
+    matchedOnPool,
+    createdHere,
+    tagged,
+    eligible,
+    token,
+    ownerUserId,
+    epicId,
+    chatId,
+    hostId,
+    instanceId,
+  ]);
+}
+
 function useChatTileTranscript(
   node: EpicNodeRef,
   servingKey: ChatServingKey,
@@ -647,13 +745,13 @@ function useChatTileTranscript(
   parked: boolean,
 ) {
   const { hostId, chatId } = servingKey;
-  const ownerUserId = node.type === "chat" ? node.ownerUserId : undefined;
-  const ownerEntry = useHostDirectoryEntry(hostId);
-  const ownerIsTeamSandbox =
-    ownerEntry !== null && isTeamSandboxHostDirectoryEntry(ownerEntry);
-  const ownerPoolState = useChatOwnerPoolState(
-    ownerUserId === undefined ? null : hostId,
-  );
+  const {
+    ownerUserId,
+    routingOwnerUserId,
+    ownerIsTeamSandbox,
+    ownerPoolState,
+    sessionOwnerUserId,
+  } = useChatTileOwnerScope(node, servingKey);
   // A chat whose folded create this renderer saw land needs no record: the
   // host answered only once the chat was committed, so the subscribe-first
   // race the record gate closes cannot occur. The marker stands in only until
@@ -666,17 +764,24 @@ function useChatTileTranscript(
   }, [canOpen, createLanded, hostId, epicId, chatId]);
   const enabled =
     !parked && (canOpen || createLanded || ownerPoolState !== "legacy");
-  const handle = useChatSessionHandle(chatId, hostId, {
+  const binding = useChatTileSessionBinding(chatId, hostId, {
     enabled,
     instanceId: node.instanceId,
-    ownerUserId:
-      ownerPoolState === "legacy" && !ownerUserId?.startsWith("env_")
-        ? undefined
-        : ownerUserId,
+    ownerUserId: sessionOwnerUserId,
     ownerPoolState,
   });
+  const handle = binding?.handle ?? null;
   // The selected live binding alone can adopt an open recovery attempt.
   useLayoutEffect(() => handle?.retainLiveView?.(), [handle]);
+  useChatTileLiveSurface({
+    epicId: servingKey.epicId,
+    chatId,
+    hostId,
+    instanceId: node.instanceId,
+    ownerTag: ownerUserId,
+    handle,
+    address: binding?.address ?? null,
+  });
   const witnessedHost = useChatServingHostId({
     ...servingKey,
     offlineOwner:
@@ -688,7 +793,7 @@ function useChatTileTranscript(
   const eviction = useChatEvictionServing({
     ...servingKey,
     offlineOwner:
-      ownerUserId !== undefined &&
+      routingOwnerUserId !== undefined &&
       !ownerIsTeamSandbox &&
       servingHostId === POOL_HOST_ID,
     activeServingHostId: servingHostId,
@@ -737,9 +842,62 @@ function ChatTileForChat(props: ChatTileProps) {
   return <LiveChatTile {...props} />;
 }
 
+/**
+ * Existence evidence for a chat with no record here that this tile did not
+ * open across hosts: a published cloud row, or an open by address.
+ */
+function useRecordlessOpenEvidence(args: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly tabHostId: string;
+  readonly wanted: boolean;
+}): boolean {
+  const tabHostClientForRecordEvidence = useTabHostClient();
+  const cloudChatsForRecordEvidence = useCloudChatList({
+    client: tabHostClientForRecordEvidence,
+    taskId: args.epicId,
+    enabled: args.wanted,
+  });
+  // The id alone is not the identity: `chatId` is host-minted and the list
+  // deliberately carries every task-visible row including collaborators'. A
+  // row proves this tab's chat when it is the viewer's own, or when the tab's
+  // host owns it, since that host minted the id: a collaborator's chat opened
+  // on the host serving this task. A collaborator's row on another host is a
+  // different chat. Same predicate the canvas's two record gates read.
+  const isCloudKnown =
+    args.wanted &&
+    (cloudChatsForRecordEvidence.data?.chats.some(
+      (chat) =>
+        chat.identity.chatId === args.chatId &&
+        cloudRowKeepsChatTileLive(chat, args.tabHostId),
+    ) ??
+      false);
+  // An open by address is evidence too: the click that filed it had the agent
+  // confirmed by the cloud or found in this task's list, so the chat exists
+  // even when it is not the viewer's own and has no record here. The serving
+  // host still refuses it if it is not the chat the click named.
+  const openedByAddress =
+    useChatOpenExpectation({
+      epicId: args.epicId,
+      chatId: args.chatId,
+      hostId: args.tabHostId,
+    }) !== null;
+  return isCloudKnown || openedByAddress;
+}
+
 function LiveChatTile(props: ChatTileProps) {
+  const chipIdentityMismatch = useAgentChipIdentityMismatch(
+    props.node.instanceId,
+  );
   const { node, viewTabId, isActive } = props;
   const epicId = useOpenEpicId();
+  const titleOwner = useChatTitleOwner(
+    node.type === "chat"
+      ? { epicId, chatId: node.id, hostId: node.hostId }
+      : null,
+    node.instanceId,
+    node.type === "chat" ? node.ownerUserId : undefined,
+  );
   // Gate the host `chat.subscribe` on this tile having some EVIDENCE that the
   // chat exists (mirrors the terminal tile's `enabled: agent !== null`). The
   // gate exists for exactly one race - a chat created here, subscribed to
@@ -810,27 +968,12 @@ function LiveChatTile(props: ChatTileProps) {
   // chat. For a same-host tab that resolves to the same host id the canvas's
   // `useCloudChatList` already keyed its copy of `epic.listCloudChats` under,
   // so the two share one cache entry and one request.
-  const tabHostClientForRecordEvidence = useTabHostClient();
-  const wantsCloudRecordEvidence = chatRecord === null && !isCrossHostOpen;
-  const cloudChatsForRecordEvidence = useCloudChatList({
-    client: tabHostClientForRecordEvidence,
-    taskId: epicId,
-    enabled: wantsCloudRecordEvidence,
+  const recordlessEvidence = useRecordlessOpenEvidence({
+    epicId,
+    chatId: node.id,
+    tabHostId,
+    wanted: chatRecord === null && !isCrossHostOpen,
   });
-  // The id alone is not the identity: `chatId` is host-minted and the list
-  // deliberately carries every task-visible row including collaborators'. A
-  // row proves this tab's chat when it is the viewer's own, or when the tab's
-  // host owns it, since that host minted the id: a collaborator's chat opened
-  // on the host serving this task. A collaborator's row on another host is a
-  // different chat. Same predicate the canvas's two record gates read.
-  const isCloudKnown =
-    wantsCloudRecordEvidence &&
-    (cloudChatsForRecordEvidence.data?.chats.some(
-      (chat) =>
-        chat.identity.chatId === node.id &&
-        cloudRowKeepsChatTileLive(chat, tabHostId),
-    ) ??
-      false);
   // Renderer parking: a parked epic holds no
   // `chat.subscribe`, because that subscription claims a VISIBLE lease on the
   // epic through the host's chat session and one survivor pins the slot.
@@ -848,9 +991,13 @@ function LiveChatTile(props: ChatTileProps) {
     useChatTileTranscript(
       node,
       servingKey,
-      chatRecord !== null || isCrossHostOpen || isCloudKnown,
+      chatRecord !== null || isCrossHostOpen || recordlessEvidence,
       epicParked,
     );
+  // After the transcript's serving read has its own retain: a click that
+  // placed this tile parked the serving state its open was decided on until
+  // now.
+  useTakeServingHandoff(node.instanceId);
   useEffect(() => {
     if (handle !== null) {
       notifyChatTileSessionAcquired(
@@ -1024,6 +1171,11 @@ function LiveChatTile(props: ChatTileProps) {
       data-node-id={node.id}
     >
       {deadTileBanner}
+      {chipIdentityMismatch ? (
+        <p role="status" className="shrink-0 px-3 py-2 text-sm">
+          This is a different agent than the one you selected
+        </p>
+      ) : null}
       <ChatTileCatchingUpBanner
         chat={servingKey}
         sandboxSays={sandbox.line !== null}
@@ -1049,6 +1201,7 @@ function LiveChatTile(props: ChatTileProps) {
               <PaneActivationFocusIntentContext value={loadFocusHold.intent}>
                 <ChatLoadAutofocusContext value={loadFocusHold.loadAutofocus}>
                   <ChatTileSessionView
+                    titleOwner={titleOwner}
                     handle={handle}
                     node={node}
                     viewTabId={viewTabId}
@@ -2357,46 +2510,54 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                   <TranscriptQueuePauseReasonSupportContext
                     value={queuePauseReasonSupport}
                   >
-                    <ChatSessionMessagesSurface
-                      snapshotLoaded={view.transcriptLoaded}
-                      thinkingTokensSource={view.handle.store}
-                      connectionStatus={view.connectionStatus}
-                      fatalClose={view.fatalClose}
-                      preSnapshotRetries={view.preSnapshotRetries}
-                      preSnapshotReloadStartedAt={
-                        view.preSnapshotReloadStartedAt
-                      }
-                      onRetry={view.onChatRetryFromUser}
-                      preContent={view.preContent}
-                      restoreContext={view.restoreContext}
-                      node={view.node}
-                      taskTitle={view.taskTitle}
-                      epicId={view.currentEpicId}
-                      viewTabId={view.viewTabId}
-                      tabHostId={view.tabHostId}
-                      workspaceRoots={view.linkResolutionRoots}
-                      messages={view.messages}
-                      activeTurnId={view.activeTurnId}
-                      transcriptWindow={view.transcriptWindow}
-                      onVisibleOrdinalRangeChange={onVisibleOrdinalRangeChange}
-                      onFindReadOrdinalChange={onFindReadOrdinalChange}
-                      baselineEpoch={view.transcriptBaselineEpoch}
-                      layoutHandleRef={view.transcriptLayoutHandleRef}
-                      hydrationSequence={view.transcriptHydrationSequence}
-                      coldRewrittenMessageIds={view.coldRewrittenMessageIds}
-                      backgroundItems={view.lower.backgroundItems}
-                      scrollRequest={backgroundScrollRequest}
-                      onScrollRequestSettled={onScrollRequestSettled}
-                      surfaceVisible={view.surfaceVisible}
-                      systemOverlayActive={systemOverlayActive}
-                      getMessageActions={view.getMessageActions}
-                      nextStepActions={view.nextStepActions}
-                      planActions={view.planActions}
-                      composerOverlayHeight={
-                        lowerSurfacesElement === null ? 0 : lowerSurfacesHeight
-                      }
-                      subagentDrillIn={subagentDrillIn}
-                    />
+                    <ChatViewerContext
+                      value={view.lower.access.sandboxesReadOnly}
+                    >
+                      <ChatSessionMessagesSurface
+                        snapshotLoaded={view.transcriptLoaded}
+                        thinkingTokensSource={view.handle.store}
+                        connectionStatus={view.connectionStatus}
+                        fatalClose={view.fatalClose}
+                        preSnapshotRetries={view.preSnapshotRetries}
+                        preSnapshotReloadStartedAt={
+                          view.preSnapshotReloadStartedAt
+                        }
+                        onRetry={view.onChatRetryFromUser}
+                        preContent={view.preContent}
+                        restoreContext={view.restoreContext}
+                        node={view.node}
+                        taskTitle={view.taskTitle}
+                        epicId={view.currentEpicId}
+                        viewTabId={view.viewTabId}
+                        tabHostId={view.tabHostId}
+                        workspaceRoots={view.linkResolutionRoots}
+                        messages={view.messages}
+                        activeTurnId={view.activeTurnId}
+                        transcriptWindow={view.transcriptWindow}
+                        onVisibleOrdinalRangeChange={
+                          onVisibleOrdinalRangeChange
+                        }
+                        onFindReadOrdinalChange={onFindReadOrdinalChange}
+                        baselineEpoch={view.transcriptBaselineEpoch}
+                        layoutHandleRef={view.transcriptLayoutHandleRef}
+                        hydrationSequence={view.transcriptHydrationSequence}
+                        coldRewrittenMessageIds={view.coldRewrittenMessageIds}
+                        backgroundItems={view.lower.backgroundItems}
+                        scrollRequest={backgroundScrollRequest}
+                        onScrollRequestSettled={onScrollRequestSettled}
+                        surfaceVisible={view.surfaceVisible}
+                        systemOverlayActive={systemOverlayActive}
+                        getMessageActions={view.getMessageActions}
+                        nextStepActions={view.nextStepActions}
+                        planActions={view.planActions}
+                        composerOverlayHeight={
+                          lowerSurfacesElement === null
+                            ? 0
+                            : lowerSurfacesHeight
+                        }
+                        subagentDrillIn={subagentDrillIn}
+                      />
+                    </ChatViewerContext>
                   </TranscriptQueuePauseReasonSupportContext>
                 </SandboxSetupTaskTranscript>
                 {/*
@@ -2744,7 +2905,15 @@ function useChatTileSessionViewModel(
   const { handle, node, viewTabId, tileId, isActive, currentEpicId } = props;
   const isCopy = !props.isLiveSession;
   const viewModelHostId = useTabHostId();
-  const projectedChatTitle = useEpicLiveArtifactTitle(node.id);
+  const titleOwner = props.titleOwner ?? {
+    ownerUserId: props.cloudChat?.identity.ownerUserId ?? null,
+    withheld: false,
+  };
+  const ownerCheckedTitle = useOwnerCheckedLiveChatTitle(node.id, titleOwner);
+  // Before this tile's own read matched, only its saved name: the drawn row's.
+  const projectedChatTitle = titleOwner.withheld
+    ? node.name
+    : ownerCheckedTitle;
   // Surface visibility for the stream-flush coordinator's tiered flush rate:
   // on screen = the pane is shown AND this tab is the pane's front tab. Pane
   // focus (`isActive`'s `globallyActive` half) is deliberately excluded - an
@@ -5009,6 +5178,7 @@ function useChatTileSessionViewModel(
       ownerHostId: props.ownerHostId,
       isCopy: isCopy || readOnlyPool,
       isViewer: accessFlags.isViewer && !canParkCreatorMessage,
+      sandboxesReadOnly: accessFlags.isViewer,
       canAct,
       readOnlyNotice: props.readOnlyNotice,
       restingSandbox: props.restingSandbox,

@@ -145,7 +145,6 @@ import {
 } from "./provider-settings-tabs";
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 
 type ProviderId = ProviderCliState["providerId"];
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
@@ -1536,6 +1535,10 @@ function ProviderDetail({
     hostId,
     "providers.setProfileEnabled",
   );
+  // The provider's own switch waits on a profile only beside a managed
+  // sign-in: a provider that lists no profile can still be turned on. The
+  // profiles' switches, the terminal sign-in's included, show wherever the
+  // host takes them.
   const profileEnablementAvailable =
     hasManagedProfiles && supportsProfileEnablement;
   const anyProfileEnablementPending = state.profiles.some((profile) =>
@@ -1561,14 +1564,10 @@ function ProviderDetail({
   // choosing anything, which is why this gate used to read the sticky mode
   // instead of the effective flag.
   const detailPaneInert = !state.enabled;
-  // A sandbox takes no sign-in: every control that would start one (Add
-  // profile, Retry, Sign in, Switch account, the deep link's auto-reauth)
-  // reads `canAddProfile`, so folding the refusal in here holds all of them
-  // and says why.
-  const credentialRefusal = useHostCredentialRefusal(null);
-  const canAddProfile =
-    credentialRefusal === null &&
-    providerCanStartProfileOauth(state, isSelectedHostLocal);
+  const canAddProfile = providerCanStartProfileOauth(
+    state,
+    isSelectedHostLocal,
+  );
   // A focus intent names a profile by its wire `profileId`, while the selection
   // holds its commit id - `null` for the Terminal account, whose wire id is
   // the "ambient" sentinel. Comparing the two raw values made a sign-in link
@@ -1610,7 +1609,6 @@ function ProviderDetail({
     hostId,
     isSelectedHostLocal,
     canAddProfile,
-    credentialRefusal,
     startInReauth: shouldStartInReauth,
     failedAttempt: failedProfileAttempt,
     onAddProfile: openAddProfile,
@@ -1618,7 +1616,7 @@ function ProviderDetail({
     onDismissFailedAttempt: () => setFailedProfileAttempt(null),
     selectedProfileId,
     onSelectedProfileIdChange: setSelectedProfileId,
-    profileEnablementAvailable,
+    profileEnablementAvailable: supportsProfileEnablement,
     profileEnablementPending,
     onSetProfileEnabled: (profileId, enabled) =>
       setProfileEnabled.mutate({
@@ -1843,8 +1841,6 @@ interface ProviderProfileTabProps {
   readonly isSelectedHostLocal: boolean;
   readonly canAddProfile: boolean;
   readonly onUsageSignIn: (() => void) | null;
-  /** `useHostCredentialRefusal` for the scoped host; see `canAddProfile`. */
-  readonly credentialRefusal: string | null;
   readonly startInReauth: boolean;
   readonly failedAttempt: FailedProviderProfileAttempt | null;
   readonly onAddProfile: () => void;
@@ -1857,47 +1853,6 @@ interface ProviderProfileTabProps {
     profileId: string | null,
     enabled: boolean,
   ) => void;
-}
-
-/**
- * A sandbox host says its credentials live in the account
- * (`providers.list@10.5`). Its key and sign-in controls could only ever be
- * refused, so the one line that says where they are managed stands in their
- * place; on every other host the controls (`children`) render as they did.
- * Reads the panel's own query key, so there is no second fetch.
- */
-function CredentialsManagedInAccountOr(props: {
-  readonly children: ReactNode;
-}): ReactNode {
-  const managedInAccount =
-    useProvidersList({ enabled: true, subscribed: true }).data
-      ?.credentialsManagedInAccount === true;
-  return managedInAccount ? <AccountManagedCredentialsLine /> : props.children;
-}
-
-function AccountManagedCredentialsLine(): ReactNode {
-  return (
-    <div
-      data-testid="credentials-managed-in-account"
-      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground"
-    >
-      <p className="min-w-0">
-        Sign-ins and keys for sandboxes are stored in your account, where agents
-        can use them and never read them.
-      </p>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        data-testid="credentials-managed-in-account-link"
-        onClick={() => {
-          navigateToSettingsSection("secrets");
-        }}
-      >
-        Secrets
-      </Button>
-    </div>
-  );
 }
 
 function ProviderEnvTab(props: {
@@ -1927,18 +1882,6 @@ function ProviderOffHint(props: {
       or change its settings.
     </p>
   );
-}
-
-/**
- * Where a sandbox says credentials live, on a provider that has no Account
- * tab to say it. A provider with a key says it on Account. Any other host
- * renders nothing.
- */
-function ProviderUsageCredentialsNote(props: {
-  readonly state: ProviderCliState;
-}): ReactNode {
-  if (props.state.apiKey.supported) return null;
-  return <CredentialsManagedInAccountOr>{null}</CredentialsManagedInAccountOr>;
 }
 
 function ProviderTabBody({
@@ -2002,20 +1945,17 @@ function ProviderTabBody({
     // body unmounts with the tab (Radix `TabsContent`).
     case "account":
       return (
-        <CredentialsManagedInAccountOr>
-          <ProviderApiKeySection
-            state={state}
-            draft={apiKeyDraft}
-            onDraftChange={onApiKeyDraftChange}
-            expectedEnvironmentId={null}
-            environmentName={null}
-          />
-        </CredentialsManagedInAccountOr>
+        <ProviderApiKeySection
+          state={state}
+          draft={apiKeyDraft}
+          onDraftChange={onApiKeyDraftChange}
+          expectedEnvironmentId={null}
+          environmentName={null}
+        />
       );
     case "usage":
       return (
         <div className="flex flex-col gap-3">
-          <ProviderUsageCredentialsNote state={state} />
           <ProviderProfileScopedSection
             state={state}
             {...profileTab}

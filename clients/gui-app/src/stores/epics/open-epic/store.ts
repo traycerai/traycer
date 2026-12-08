@@ -67,6 +67,15 @@ import {
   applyChatRecordStarterRows,
 } from "./chat-record-starters";
 import {
+  applyChatRecordRefRemoval,
+  applyChatRecordRefUpsert,
+  chatRecordRefsForNewViewer,
+  chatRecordRefsFromSnapshot,
+  EMPTY_CHAT_RECORD_REFS,
+  type ChatRecordRefRow,
+  type ChatRecordRefs,
+} from "./chat-record-refs";
+import {
   applyChatRecordInitialPermissionModeRows,
   EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
 } from "./chat-record-initial-permission-modes";
@@ -525,6 +534,12 @@ export interface OpenEpicState {
   /** Main-thread, like {@link OpenEpicState.chatRecordHeads}. */
   readonly chatRecordStarters: Readonly<Record<string, string>>;
   /**
+   * Every chat row the record list serves, one per owner and chat, with its
+   * public id: what an agent reference matches and collides with. Main-thread,
+   * like {@link OpenEpicState.chatRecordHeads}; see `./chat-record-refs`.
+   */
+  readonly chatRecordRefs: ChatRecordRefs;
+  /**
    * The permission mode a settings-less chat's composer seeds from, by record
    * key. Main-thread, like {@link OpenEpicState.chatRecordStarters}.
    */
@@ -894,6 +909,21 @@ export interface OpenEpicState {
    */
   applyChatRecordEvictions: (rows: readonly ChatRecordEvictionRow[]) => void;
   /**
+   * Restates {@link OpenEpicState.chatRecordRefs} from the rows of an
+   * `epic.listChatRecords` SNAPSHOT, merged against the request's dispatch
+   * sequence: a row a stream delta wrote after dispatch stays even when the
+   * snapshot omits it, and a chat removed after dispatch stays removed even
+   * when the snapshot lists it. Never called for the `unchanged` arm, which
+   * keeps them as they stand.
+   */
+  applyChatRecordRefs: (
+    rows: readonly ChatRecordRefRow[],
+    issuedAtSeq: number | null,
+    publicIdStated: boolean,
+    /** The viewer the list was asked for: a snapshot for anyone but the signed-in viewer is dropped. */
+    askedForViewer: string,
+  ) => void;
+  /**
    * The chat-record ingest counter as it stands now - the value a list
    * request captures at dispatch and passes back to
    * {@link OpenEpicState.applyChatRecords} as `issuedAtSeq`. Monotonic, per
@@ -931,6 +961,20 @@ export interface OpenEpicState {
    * host-scoped and covers every open epic, and this store is one of them.
    */
   applyChatRecordDelta: (delta: ChatRecordDelta) => void;
+  /**
+   * Folds ONE `host.chatRecords.subscribe` chat delta into
+   * {@link OpenEpicState.chatRecordRefs}, beside
+   * {@link OpenEpicState.applyChatRecordDelta}. Ordered by the stream, not by
+   * revision: an upsert restates its own row, its public id stated when the
+   * frame's minor carries the key, and a removal drops every owner's row
+   * under the chat id. `answeredForViewer` is the user the stream instance
+   * that answered was built for; a frame from an unknown viewer (`null`) or
+   * any but the signed-in one changes nothing.
+   */
+  applyChatRecordRefDelta: (
+    delta: ChatRecordDelta,
+    answeredForViewer: string | null,
+  ) => void;
   /** Reconcile an acknowledged mutation without manufacturing a host-stream event. */
   applyConfirmedChatMutation: (mutation: ConfirmedChatMutation) => void;
   /**
@@ -4745,6 +4789,7 @@ export function createOpenEpicStore(
           // until a list answer or a delta carries one.
           chatRecordHeads: EMPTY_CHAT_RECORD_HEADS,
           chatRecordStarters: EMPTY_CHAT_RECORD_STARTERS,
+          chatRecordRefs: EMPTY_CHAT_RECORD_REFS,
           chatRecordInitialPermissionModes:
             EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
           // List-only, like the head: restated by each snapshot.
@@ -5074,6 +5119,25 @@ export function createOpenEpicStore(
             const next = evictedChatIdsOfSnapshot(held, rows);
             if (next !== held) set({ evictedChatIds: next });
           },
+          applyChatRecordRefs: (
+            rows,
+            issuedAtSeq,
+            publicIdStated,
+            askedForViewer,
+          ) => {
+            // The same spelling of the viewer the list request is keyed by.
+            const viewer =
+              useAuthStore.getState().contextMetadata?.userId ?? "";
+            if (askedForViewer !== viewer) return;
+            const held = get().chatRecordRefs;
+            const next = chatRecordRefsFromSnapshot(
+              held,
+              rows,
+              issuedAtSeq,
+              publicIdStated,
+            );
+            if (next !== held) set({ chatRecordRefs: next });
+          },
           applyChatRecordTouches: (patches) => {
             // No head plane to fold in, unlike the rows path above: a recency
             // patch carries the recency pair and nothing else, so it says
@@ -5147,6 +5211,26 @@ export function createOpenEpicStore(
             runtime.command({
               kind: "apply-confirmed-chat-mutation",
               payload: { mutation },
+            });
+          },
+          applyChatRecordRefDelta: (delta, answeredForViewer) => {
+            const viewer =
+              useAuthStore.getState().contextMetadata?.userId ?? null;
+            if (answeredForViewer === null || answeredForViewer !== viewer) {
+              return;
+            }
+            set({
+              chatRecordRefs:
+                delta.kind === "upsert"
+                  ? applyChatRecordRefUpsert(
+                      get().chatRecordRefs,
+                      delta.record,
+                      Object.hasOwn(delta.record, "publicId"),
+                    )
+                  : applyChatRecordRefRemoval(
+                      get().chatRecordRefs,
+                      delta.chatId,
+                    ),
             });
           },
           applyChatRecordDelta: (delta) => {
@@ -5682,6 +5766,11 @@ export function createOpenEpicStore(
       chatPublicationRedirectRevisionSupported: null,
       chatPublicationTargetCoverage: [],
       chatRecordListAnswerSequence: 0,
+      // Every row the previous viewer's list served, and its public id, goes
+      // now: the next viewer's chips match only what its own list serves.
+      chatRecordRefs: chatRecordRefsForNewViewer(
+        store.getState().chatRecordRefs,
+      ),
     });
     // Re-derive the record slices from the RETAINED raw rows, then re-project.
     // The slices are built for one owner (a `byId` keyed on `chatId` can hold

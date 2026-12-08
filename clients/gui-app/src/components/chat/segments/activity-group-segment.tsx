@@ -458,6 +458,7 @@ function ActivityChildRow(props: ActivityChildRowProps) {
           artifact={segment.artifact}
           mcpApp={segment.mcpApp}
           feedbackDraft={segment.feedbackDraft}
+          sandbox={segment.sandbox ?? null}
           variant="row"
           headerFindUnitId={
             segment.agentMessageSend === null ? headerFindUnitId : null

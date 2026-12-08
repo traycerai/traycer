@@ -154,7 +154,6 @@ export function ModalFixture() {
               }
               catalogHarnesses={[HARNESS]}
               fallbackHarnesses={[HARNESS]}
-              offeredAgents={null}
               profilesByHarnessId={new Map()}
               removedProfilesByHarnessId={EMPTY_REMOVED_PROFILES_BY_HARNESS_ID}
               resolvedActiveProviderId="claude"

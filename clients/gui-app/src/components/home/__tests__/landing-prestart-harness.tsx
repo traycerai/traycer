@@ -158,7 +158,6 @@ export function mountPrestartHarness(
           editor: editorHandleForPrompt(SUBMITTED_PROMPT),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled,
           toolbar: {
             ...latest.toolbarStore.getState(),

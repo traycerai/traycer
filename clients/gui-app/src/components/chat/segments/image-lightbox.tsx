@@ -1,12 +1,7 @@
-import { lazy, Suspense, useRef, type ReactNode } from "react";
+import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { isClipboardImageMediaType } from "@traycer-clients/shared/images/clipboard-image-media";
-import {
-  Dialog,
-  DialogContent,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useOpenSavedFile } from "@/hooks/files/use-open-saved-file";
 import { useOpenLinkWithPending } from "@/lib/links/open-link";
 import { imageMutationKeys } from "@/lib/query-keys";
@@ -46,6 +41,7 @@ const UntrustedSvgLightbox = lazy(() =>
 export function ImageLightbox(props: ImageLightboxProps): ReactNode {
   const openInBrowser = useOpenLinkWithPending();
   const contentRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
   const fileSave = useFileSaveHost();
   const openSaved = useOpenSavedFile();
   const alt = props.alt.length > 0 ? props.alt : "Image";
@@ -101,17 +97,23 @@ export function ImageLightbox(props: ImageLightboxProps): ReactNode {
   );
 
   return (
-    <Dialog>
+    <Dialog open={open} onOpenChange={setOpen}>
       <div className={cn("group relative", props.className)}>
-        <DialogTrigger asChild>
-          <button
-            type="button"
-            className="block max-h-full max-w-full cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            aria-label={`Open ${alt}`}
-          >
-            {props.children}
-          </button>
-        </DialogTrigger>
+        {/* A mouse press leaves focus where it was, and the viewer, opened
+            without a Radix trigger, hands focus back there when it closes.
+            Focus left on the image drew its ring after the closing Escape and
+            kept its action bar on. Tab still reaches the image, and focus
+            comes back to it. */}
+        <button
+          type="button"
+          className="block max-h-full max-w-full cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label={`Open ${alt}`}
+          aria-haspopup="dialog"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => setOpen(true)}
+        >
+          {props.children}
+        </button>
         {/* Hover is the disclosure on a fine pointer; a coarse pointer has no
             hover state to reach it with, so the same bar is simply present
             there - the app's standing answer for hover-gated chrome. */}

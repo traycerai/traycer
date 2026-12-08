@@ -84,7 +84,6 @@ const host = vi.hoisted(() => ({
   noteAuthoredEdit: null as (() => void) | null,
   codexAvailable: false,
   hostlessSource: false,
-  sandboxOfferedAgents: ["claude"] as ReadonlyArray<string>,
   providers: undefined as ReadonlyArray<ProviderCliState> | undefined,
   providerStatus: "success" as "pending" | "error" | "success",
   providerFetching: false,
@@ -179,10 +178,6 @@ export function setComposerPlacementUnavailable(unavailable: boolean): void {
 
 export function setComposerPlacementHostless(hostless: boolean): void {
   host.hostlessSource = hostless;
-}
-
-export function setSandboxOfferedAgents(agents: ReadonlyArray<string>): void {
-  host.sandboxOfferedAgents = agents;
 }
 
 let releaseCreate = (): void => undefined;
@@ -534,7 +529,6 @@ vi.mock(
     useSandboxCatalogue: () => ({
       data: host.poolCatalogue ?? {
         providers: [],
-        offeredAgents: host.sandboxOfferedAgents,
       },
       isFetching: false,
       isError: false,
@@ -968,7 +962,6 @@ beforeEach(() => {
   useSelectionAuthorityStore.getState().reset();
   useSurfaceHostSelectionStore.setState({ selections: {} });
   host.hostlessSource = false;
-  host.sandboxOfferedAgents = ["claude"];
   host.toolbar = null;
   host.editContent = null;
   host.installEditor = null;

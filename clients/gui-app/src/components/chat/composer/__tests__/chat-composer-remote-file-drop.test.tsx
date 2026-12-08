@@ -416,7 +416,6 @@ beforeEach(() => {
   queryClient = new QueryClient();
   answers.harnesses = [harnessRow("traycer", {})];
   answers.providers = [providerRow("traycer", null)];
-  answers.catalogue = { providers: [], offeredAgents: ["traycer"] };
   answers.sandboxes = [];
   answers.tabHostId = "host-local";
   answers.localHostId = null;

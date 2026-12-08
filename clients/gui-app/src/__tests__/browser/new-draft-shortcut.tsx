@@ -219,7 +219,6 @@ export function OwnershipAnswer(props: {
           hostId: localHost.hostId,
           owner: { kind: "user", id: userId },
           kind: "personal",
-          remoteAccess: false,
         },
       );
     }
@@ -270,7 +269,6 @@ window.__newDraftShortcut = {
               hostId: localHost.hostId,
               owner: { kind: "user", id: userId },
               kind: "personal",
-              remoteAccess: false,
               sharingGeneration: null,
               environmentId: null,
             },

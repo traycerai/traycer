@@ -61,6 +61,12 @@ vi.mock("@/components/layout/bridges/notification-focus-bridge", () => ({
 vi.mock("@/components/layout/bridges/notification-emission-controller", () => ({
   NotificationEmissionController: () => null,
 }));
+// Always mounted by RootComponent, and it reports the screen in front to the
+// runner host. This harness has no RunnerHostProvider, so stub it like the
+// other shell bridges.
+vi.mock("@/components/layout/bridges/visible-screen-publisher", () => ({
+  VisibleScreenPublisher: () => null,
+}));
 vi.mock("@/hooks/notifications/use-app-icon-badge", () => ({
   useAppIconBadge: () => undefined,
 }));
@@ -381,6 +387,7 @@ describe("app route tab-strip navigation", () => {
       search: {
         focusedAt: undefined,
         focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
         focusPaneId: undefined,
@@ -399,6 +406,7 @@ describe("app route tab-strip navigation", () => {
       search: {
         focusedAt: undefined,
         focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
         focusPaneId: undefined,

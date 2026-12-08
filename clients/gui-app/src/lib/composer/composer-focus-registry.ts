@@ -63,26 +63,30 @@ function ownsFocusNow(entry: Entry): boolean {
 }
 
 export function focusActiveComposer(): boolean {
-  let fallback: Entry | null = null;
   for (const entry of entries) {
-    if (entry.isActive) {
-      if (ownsFocusNow(entry) && requestPrimaryFocusIfEligible(entry.target)) {
-        return true;
-      }
-      continue;
+    if (ownsFocusNow(entry) && requestPrimaryFocusIfEligible(entry.target)) {
+      return true;
     }
-    fallback = entry;
   }
-  if (fallback === null) return false;
-  return requestPrimaryFocusIfEligible(fallback.target);
+  for (const entry of entries) {
+    if (
+      !entry.isActive &&
+      entry.isSurfaceFocusedNow() &&
+      requestPrimaryFocusIfEligible(entry.target)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
  * Focuses a composer only when one has explicitly registered as active.
  *
- * Mount-time autofocus must not use `focusActiveComposer`'s inactive fallback:
- * while the newly active composer's surface is still loading, a retained split
- * partner may be the only endpoint in the registry.
+ * Mount-time autofocus and picker close hand-offs must not use
+ * `focusActiveComposer`'s inactive fallback: while the newly active
+ * composer's surface is still loading, a retained split partner may be the
+ * only endpoint in the registry.
  */
 export function focusRegisteredActiveComposer(): boolean {
   for (const entry of entries) {

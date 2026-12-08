@@ -147,12 +147,13 @@ interface ChatTimelineItemSizeOscillationInfo {
 
 export interface ChatTimelineProps {
   /**
-   * The rows to draw, hydrated bodies and placeholders together.
-   *
-   * A full-length list on the windowed line: `transcriptListRows` fills every
-   * ordinal the window says exists, so scrolling reaches the top of the CHAT
-   * rather than the top of what happens to be loaded. On the legacy line every
-   * row is hydrated and this is just the rendered messages.
+   * The rows to draw, hydrated bodies and placeholders together: the slice of
+   * the chat's rows the owner keeps within the browser's height cap
+   * (`transcript-row-slice.ts`), which for a chat under the cap is every row.
+   * Within the slice the list is full-length on the windowed line:
+   * `transcriptListRows` fills every ordinal the window says exists, so
+   * scrolling reaches the slice's real rows rather than only what happens to be
+   * loaded. On the legacy line every row is hydrated.
    */
   readonly rows: ReadonlyArray<TranscriptListRow>;
   /**
@@ -219,6 +220,11 @@ export interface ChatTimelineProps {
    * false; this timeline adds its own geometry settle on top.
    */
   readonly isReattachSuppressed?: () => boolean;
+  /**
+   * True while `rows` ends before the chat's latest row. Nothing grants follow
+   * then: the list's bottom is not the chat's.
+   */
+  readonly isTailOutsideList?: () => boolean;
   /**
    * Whether the transcript window is voided and its replacement index has not
    * returned: the rows are skeleton and placeholders at estimated heights, so
@@ -288,6 +294,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   isFollowCorrectionSuppressed,
   resolveSuppressedEndLanding,
   isReattachSuppressed,
+  isTailOutsideList,
   isTranscriptWindowInvalidated,
   navigationHighlightedMessageId,
   navigationHighlightedBlockId,
@@ -323,6 +330,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       isCorrectionSuppressed: isFollowCorrectionSuppressed,
       resolveSuppressedEndLanding,
       isReattachSuppressed: isLatchReattachSuppressed,
+      isTailOutsideList,
     },
   );
 

@@ -738,7 +738,6 @@ describe("bot list", () => {
           hostId: THIS_HOST_ID,
           owner,
           kind: "machine",
-          remoteAccess: true,
         },
       });
     }

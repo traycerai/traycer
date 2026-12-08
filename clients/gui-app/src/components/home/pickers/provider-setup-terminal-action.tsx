@@ -72,7 +72,7 @@ function EpicSetupTerminalButton(props: {
     <SetupTerminalButton
       guidance={props.guidance}
       isPending={login.isPending}
-      unavailableHint={login.credentialRefusal}
+      unavailableHint={null}
       onStart={() => {
         props.onBeforeStart();
         login.start();
@@ -99,9 +99,7 @@ function LandingSetupTerminalButton(props: {
     <SetupTerminalButton
       guidance={props.guidance}
       isPending={login.isPending}
-      unavailableHint={
-        hostStarting ? HOST_PROGRESS_IDLE_HEADING : login.credentialRefusal
-      }
+      unavailableHint={hostStarting ? HOST_PROGRESS_IDLE_HEADING : null}
       onStart={() => {
         // Binds the start page BEFORE the request: the panel this terminal
         // opens into is mounted per bound draft, so resolving after the host
@@ -122,8 +120,8 @@ function SetupTerminalButton(props: {
   readonly guidance: ProviderSetupGuidance;
   readonly isPending: boolean;
   /**
-   * Why the terminal cannot start now (a sandbox's credentials, a host still
-   * starting): the button is disabled and this replaces the hint.
+   * Why the terminal cannot start now (a host still starting): the button is
+   * disabled and this replaces the hint.
    */
   readonly unavailableHint: string | null;
   readonly onStart: () => void;

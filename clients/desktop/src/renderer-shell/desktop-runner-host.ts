@@ -107,6 +107,7 @@ import type {
   TraycerShellConfig,
   TraycerShellConfigSetInput,
   TraycerShellProbeResult,
+  VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
 import type {
   HostGetInstallationInfoResponse,
@@ -182,6 +183,7 @@ import type {
   TraycerModelsFetchResult,
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
+  SandboxFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
@@ -330,6 +332,10 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxCostFetchResult>;
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult>;
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -1531,6 +1537,13 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.getSandboxCost(bearerToken, sandboxId);
   }
 
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult> {
+    return this.bridge.getSandbox(bearerToken, sandboxId);
+  }
+
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -1564,6 +1577,11 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   setVoiceSessionIndicator(indicator: VoiceSessionIndicator): Promise<void> {
     return this.bridge.setVoiceSessionIndicator(indicator);
+  }
+
+  reportVisibleScreen(screen: VisibleScreen): void {
+    // The desktop's reports are unchanged: it names no screen.
+    void screen;
   }
 
   getTraycerModels(bearerToken: string): Promise<TraycerModelsFetchResult> {

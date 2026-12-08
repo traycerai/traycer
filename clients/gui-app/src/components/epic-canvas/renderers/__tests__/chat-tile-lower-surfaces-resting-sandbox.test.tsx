@@ -75,6 +75,7 @@ import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-con
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { ChatStateLineContext } from "@/components/epic-canvas/renderers/chat-state-line";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 const EMPTY_BACKGROUND_STOP_TASK_IDS: ReadonlySet<string> = new Set();
 
@@ -99,6 +100,7 @@ function render(ui: ReactElement) {
         <LazyMotion features={domAnimation}>{ui}</LazyMotion>
       </TooltipProvider>
     </TabHostProvider>,
+    { wrapper: WithTestQueryClient },
   );
 }
 
@@ -209,6 +211,7 @@ function interviewState(
 
 const FRESH_ACCESS = {
   isViewer: false,
+  sandboxesReadOnly: false,
   isCopy: false,
   canAct: false,
   readOnlyNotice: null,
@@ -269,6 +272,7 @@ describe("the composer of a chat on a resting sandbox", () => {
       const interactionProps = props(
         {
           isViewer,
+          sandboxesReadOnly: isViewer,
           isCopy: true,
           canAct: false,
           readOnlyNotice: null,
@@ -307,6 +311,7 @@ describe("the composer of a chat on a resting sandbox", () => {
         {...props(
           {
             isViewer: true,
+            sandboxesReadOnly: true,
             isCopy: false,
             canAct: false,
             readOnlyNotice: null,
@@ -382,7 +387,13 @@ describe("the composer slot of a destroyed sandbox's chat", () => {
         >
           <ChatLowerInteractionSurfaces
             {...props(
-              { isViewer, isCopy: false, canAct: false, readOnlyNotice: line },
+              {
+                isViewer,
+                sandboxesReadOnly: isViewer,
+                isCopy: false,
+                canAct: false,
+                readOnlyNotice: line,
+              },
               null,
             )}
           />

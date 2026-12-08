@@ -32,7 +32,10 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicChatRecordListAuthoritative: () => true,
   useEpicNodeHostId: () => null,
   useEpicChatRetraction: () => null,
-  useEpicTabDisplayTitle: (node: { readonly name: string }) => node.name,
+  useEpicTabDisplayTitle: (node: { readonly name: string }) => ({
+    display: node.name,
+    saveable: node.name,
+  }),
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => true,
@@ -115,6 +118,14 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => null,
   useHostClient: () => null,
+}));
+// The owner of a tab opened by address is a host query, which this
+// provider-less suite has no client for; no tab here was opened that way.
+vi.mock("@/hooks/agent/use-agent-reference-query", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/agent/use-agent-reference-query")
+  >()),
+  useReconfirmedAddressOwner: () => null,
 }));
 vi.mock("@/components/epic-canvas/renderers/use-chat-tile-host-label", () => ({
   useChatTileHostLabel: () => null,

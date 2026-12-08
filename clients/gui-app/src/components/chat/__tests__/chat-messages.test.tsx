@@ -45,7 +45,9 @@ import {
   type TileFindContextValue,
 } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX } from "@/components/chat/chat-messages-scroll-helpers";
+import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { ScrollToTopRequestEvent } from "@/lib/dom/scroll-to-top-request";
+import { holdTranscriptRow } from "@/lib/sandbox/overlay-owner";
 import { captureChatFreeScrollingOffset } from "@/components/chat/chat-scroll-restoration";
 import {
   evictChatTabState,
@@ -1030,6 +1032,7 @@ interface RenderChatMessagesOptions {
   readonly groupId?: string;
   readonly withSiblingChrome?: boolean;
   readonly strictMode?: boolean;
+  readonly heightCap?: number | null;
   /**
    * Models a HOSTED chat's DOM shape - the tile's own
    * wrapper carries the hosted-record identity attributes instead of a
@@ -1200,31 +1203,33 @@ function renderChatMessages(options: RenderChatMessagesOptions) {
         {...scopeAttributes}
         style={{ height: VIEWPORT_HEIGHT_PX, width: VIEWPORT_WIDTH_PX }}
       >
-        <ChatMessagesWithDrillIn
-          taskTitle={state.taskTitle}
-          taskId={taskId}
-          epicId={epicId}
-          hostId={null}
-          payerHostId={null}
-          messages={state.messages}
-          baselineEpoch={state.baselineEpoch}
-          hydrationSequence={state.hydrationSequence}
-          backgroundItems={state.backgroundItems}
-          getMessageActions={() => null}
-          nextStepActions={null}
-          instanceId={instanceId}
-          visible={state.visible}
-          systemOverlayActive={state.systemOverlayActive}
-          scrollRequest={state.scrollRequest}
-          onScrollRequestSettled={state.onScrollRequestSettled}
-          onReaderMoved={null}
-          layoutHandleRef={layoutHandleRef}
-          composerOverlayHeight={state.composerOverlayHeight}
-          transcriptWindow={state.transcriptWindow}
-          onVisibleOrdinalRangeChange={state.onVisibleOrdinalRangeChange}
-          onFindReadOrdinalChange={noOpOnFindReadOrdinalChange}
-          coldRewrittenMessageIds={state.coldRewrittenMessageIds}
-        />
+        <ElementHeightCapOverrideContext value={options.heightCap ?? null}>
+          <ChatMessagesWithDrillIn
+            taskTitle={state.taskTitle}
+            taskId={taskId}
+            epicId={epicId}
+            hostId={null}
+            payerHostId={null}
+            messages={state.messages}
+            baselineEpoch={state.baselineEpoch}
+            hydrationSequence={state.hydrationSequence}
+            backgroundItems={state.backgroundItems}
+            getMessageActions={() => null}
+            nextStepActions={null}
+            instanceId={instanceId}
+            visible={state.visible}
+            systemOverlayActive={state.systemOverlayActive}
+            scrollRequest={state.scrollRequest}
+            onScrollRequestSettled={state.onScrollRequestSettled}
+            onReaderMoved={null}
+            layoutHandleRef={layoutHandleRef}
+            composerOverlayHeight={state.composerOverlayHeight}
+            transcriptWindow={state.transcriptWindow}
+            onVisibleOrdinalRangeChange={state.onVisibleOrdinalRangeChange}
+            onFindReadOrdinalChange={noOpOnFindReadOrdinalChange}
+            coldRewrittenMessageIds={state.coldRewrittenMessageIds}
+          />
+        </ElementHeightCapOverrideContext>
       </div>
       {options.withSiblingChrome === true ? siblingChrome() : null}
     </div>
@@ -12753,6 +12758,290 @@ describe("ChatMessages scroll policy", () => {
       const handle = layoutHandleRef.current;
       if (handle === null) throw new Error("layout handle not published");
       expect(await handle.whenLaidOut()).toBe("hidden");
+    });
+  });
+
+  describe("row slice pins and reader cancellation", () => {
+    function makeSlicedTranscript(count: number): ChatMessageModel[] {
+      return Array.from({ length: count }, (_unused, index) => ({
+        ...makeMessage(index, index % 2 === 0 ? "user" : "assistant"),
+        id: `message-${String(index)}`,
+        completedAt: 1,
+        runState: null,
+      }));
+    }
+
+    function currentSliceKeys(): string[] {
+      const data: readonly unknown[] =
+        legendListRefHolder.current?.getState().data ?? [];
+      const keys: string[] = [];
+      for (const row of data) {
+        if (
+          typeof row === "object" &&
+          row !== null &&
+          "key" in row &&
+          typeof row.key === "string"
+        ) {
+          keys.push(row.key);
+        }
+      }
+      return keys;
+    }
+
+    it("refuses an out-of-budget End reveal while a row in this list is pinned, and allows it once released", () => {
+      const messages = makeSlicedTranscript(40);
+      const instanceId = "row-slice-pin-local";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "message-0",
+        anchorIndex: 0,
+        offset: 0,
+      });
+
+      renderChatMessages({
+        instanceId,
+        messages,
+        heightCap: 2000,
+      });
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+
+      let releasePin: (() => void) | null = null;
+      act(() => {
+        releasePin = holdTranscriptRow("message-0");
+      });
+      onTestFinished(() => {
+        releasePin?.();
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+      expect(
+        screen.getByRole("button", { name: "Scroll to end" }),
+      ).toBeTruthy();
+
+      act(() => {
+        releasePin?.();
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+
+      expect(currentSliceKeys()).toContain("message-39");
+      expect(currentSliceKeys()).not.toContain("message-0");
+    });
+
+    it("does not block slice moves when the pinned row belongs to another tile", () => {
+      const messages = makeSlicedTranscript(40);
+      const instanceId = "row-slice-pin-other-tile";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "message-0",
+        anchorIndex: 0,
+        offset: 0,
+      });
+
+      renderChatMessages({
+        instanceId,
+        messages,
+        heightCap: 2000,
+      });
+
+      let releaseOtherPin: (() => void) | null = null;
+      act(() => {
+        releaseOtherPin = holdTranscriptRow("other-tile-message-0");
+      });
+      onTestFinished(() => {
+        releaseOtherPin?.();
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+
+      expect(currentSliceKeys()).toContain("message-39");
+      expect(currentSliceKeys()).not.toContain("message-0");
+    });
+
+    it("cancels a queued reveal continuation if a reader gesture arrives before the slice commits", () => {
+      const messages = makeSlicedTranscript(40);
+      const instanceId = "row-slice-gesture-cancels-reveal";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "message-0",
+        anchorIndex: 0,
+        offset: 0,
+      });
+
+      const { container } = renderChatMessages({
+        instanceId,
+        messages,
+        heightCap: 2000,
+      });
+
+      const list = legendListRefHolder.current;
+      const scroller = list?.getScrollableNode() ?? null;
+      const scope = container.querySelector<HTMLElement>(
+        "[data-chat-keyboard-scroll-scope]",
+      );
+      if (list === null || scroller === null || scope === null) {
+        throw new Error("Expected mounted timeline list, scroller, and scope");
+      }
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+
+      const scrollToEndSpy = vi.spyOn(list, "scrollToEnd");
+
+      act(() => {
+        scope.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "End", bubbles: true }),
+        );
+        scroller.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: -40, bubbles: true }),
+        );
+      });
+
+      expect(currentSliceKeys()).toContain("message-39");
+      expect(scrollToEndSpy).not.toHaveBeenCalled();
+    });
+
+    it("retries a blocked external message scroll request once the blocking pinned row is released", async () => {
+      const messages = makeSlicedTranscript(40);
+      const instanceId = "row-slice-pin-scroll-request";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "message-0",
+        anchorIndex: 0,
+        offset: 0,
+      });
+
+      const onScrollRequestSettled = vi.fn();
+      const { rerenderWith } = renderChatMessages({
+        instanceId,
+        messages,
+        heightCap: 2000,
+        onScrollRequestSettled,
+      });
+      await settleLegendList();
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+
+      let releasePin: (() => void) | null = null;
+      act(() => {
+        releasePin = holdTranscriptRow("message-0");
+      });
+      onTestFinished(() => {
+        releasePin?.();
+      });
+
+      rerenderWith({
+        scrollRequest: {
+          kind: "message",
+          messageId: "message-39",
+          blockId: null,
+          requestId: 77,
+        },
+      });
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+      expect(onScrollRequestSettled).not.toHaveBeenCalled();
+
+      // An unrelated pin change must keep the slice unchanged while message-0
+      // still blocks the request.
+      let releaseOtherPin: (() => void) | null = null;
+      act(() => {
+        releaseOtherPin = holdTranscriptRow("other-tile-row");
+      });
+      onTestFinished(() => {
+        releaseOtherPin?.();
+      });
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+      expect(onScrollRequestSettled).not.toHaveBeenCalled();
+
+      // Releasing the blocking pin wakes the pending request and lands it.
+      act(() => {
+        releasePin?.();
+      });
+
+      await waitFor(() => {
+        expect(onScrollRequestSettled).toHaveBeenCalledWith(77, "landed");
+      });
+      expect(currentSliceKeys()).toContain("message-39");
+    });
+
+    it("cancels a pin-blocked external message scroll request when the reader wheels, so releasing the pin later does not jump the transcript", async () => {
+      const messages = makeSlicedTranscript(40);
+      const instanceId = "row-slice-pin-scroll-request-wheel-cancel";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "message-0",
+        anchorIndex: 0,
+        offset: 0,
+      });
+
+      const onScrollRequestSettled = vi.fn();
+      const { rerenderWith } = renderChatMessages({
+        instanceId,
+        messages,
+        heightCap: 2000,
+        onScrollRequestSettled,
+      });
+      await settleLegendList();
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+
+      let releasePin: (() => void) | null = null;
+      act(() => {
+        releasePin = holdTranscriptRow("message-0");
+      });
+      onTestFinished(() => {
+        releasePin?.();
+      });
+
+      rerenderWith({
+        scrollRequest: {
+          kind: "message",
+          messageId: "message-39",
+          blockId: null,
+          requestId: 78,
+        },
+      });
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+      expect(onScrollRequestSettled).not.toHaveBeenCalled();
+
+      // A wheel gesture cancels the unissued request immediately.
+      act(() => {
+        fireEvent.wheel(getScrollNode(), { deltaY: 120 });
+      });
+
+      expect(onScrollRequestSettled).toHaveBeenCalledWith(78, "cancelled");
+
+      // Releasing the pin afterward must not resurrect the cancelled request.
+      act(() => {
+        releasePin?.();
+      });
+      await settleLegendList();
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+      expect(onScrollRequestSettled).toHaveBeenCalledTimes(1);
     });
   });
 });

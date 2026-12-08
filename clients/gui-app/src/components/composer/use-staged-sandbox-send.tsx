@@ -586,7 +586,6 @@ export function useSetupLineFacts(
         regionLabel: "",
         shapeLabel: "",
         smallerShapeAffordable: false,
-        offeredAgents: catalogue?.offeredAgents ?? null,
         sandboxAwake,
         sandboxStoppable,
         sandboxResting,
@@ -622,7 +621,6 @@ export function useSetupLineFacts(
           stageBalanceMc(user, configuration, teamBalanceMc),
           smallest.awakeMcPerHour,
         ),
-      offeredAgents: catalogue.offeredAgents ?? null,
       sandboxAwake,
       sandboxStoppable,
       sandboxResting,
@@ -657,7 +655,7 @@ function useSandboxGetStagedReadinessLine(
 
 /**
  * What a staged resubmit did: `true` its create went out, `false` it was
- * refused because no agent runs on the new host, `"not-sent"` it can be
+ * refused because the selected agent is unavailable, `"not-sent"` it can be
  * retried, or, while the send is still being prepared (its images read and
  * inlined), a promise of whether it reached its create.
  */

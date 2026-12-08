@@ -10,9 +10,18 @@
  *
  * The open-epic sessions are REAL, so a delta that reaches one is asserted by
  * reading the record table it was supposed to change - the same table
- * `epic.listChatRecords` fills.
+ * `epic.listChatRecords` fills. So is the record of whom a stream client was
+ * built for, which is where the mount reads a frame's viewer.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import type {
   ChatRecordSummaryStreamV16,
@@ -29,6 +38,10 @@ import {
   hostConnectionRefCountForTest,
   resetHostConnectionRegistryForTest,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
+import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { recordStreamClientViewer } from "@/lib/host/stream-runtime-context";
 import { HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -39,6 +52,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { subscribeRecordListDeltaStamps } from "@/lib/records/record-list-delta-stamps";
 
 interface OpenedStream {
@@ -58,7 +72,14 @@ interface StreamState {
   closes: number;
   support: StreamMethodSupport | null;
   hostId: string | null;
-  hasClient: boolean;
+  /**
+   * The app-wide stream client the mount sits under. ONE object across renders:
+   * the mount keys its effect on the client's identity, so a mock that minted
+   * one per render would re-run the effect on EVERY rerender - and the
+   * host-change test below could then pass because the client changed, not
+   * because `hostId` did.
+   */
+  client: IHostStreamClient<HostStreamRpcRegistry> | null;
 }
 
 const streamState = vi.hoisted((): StreamState => ({
@@ -66,17 +87,7 @@ const streamState = vi.hoisted((): StreamState => ({
   closes: 0,
   support: "supported",
   hostId: "host-A",
-  hasClient: true,
-}));
-
-/**
- * ONE stable client object across renders. The mount keys its effect on the
- * client's identity, so a mock that minted `{ stub: true }` per render would
- * re-run the effect on EVERY rerender - and the host-change test below could
- * then pass because the client changed, not because `hostId` did.
- */
-const stubWsStreamClient = vi.hoisted((): { readonly stub: true } => ({
-  stub: true,
+  client: null,
 }));
 
 vi.mock(
@@ -107,11 +118,11 @@ vi.mock(
   }),
 );
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
-  // Only its NULL-ness is read by the mount; the stub client is handed to the
-  // stubbed stream class above, which ignores it. Referentially stable on
-  // purpose - see `stubWsStreamClient`.
-  useWsStreamClient: () => (streamState.hasClient ? stubWsStreamClient : null),
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
+  useWsStreamClient: () => streamState.client,
   useStreamMethodSupport: () => streamState.support,
   // The mount now reads its host id off the SAME `StreamRuntimeBinding` as
   // the client (`useStreamHostId`), not the separately-updating
@@ -252,6 +263,33 @@ function fatalClose(code: string): StreamCloseReason {
   };
 }
 
+function signedInAs(userId: string): void {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: userId, email: `${userId}@example.com` },
+      { userId, username: userId },
+      [],
+    );
+}
+
+/** The app-wide stream client as a build for `userId` leaves it. */
+function streamClientBuiltFor(userId: string): void {
+  const client = new FakeStreamClient(true);
+  recordStreamClientViewer(client, userId);
+  streamState.client = client;
+}
+
+/** Signed in as `userId`, on a stream client built for that account. */
+function signedInOnOwnStream(userId: string): void {
+  signedInAs(userId);
+  streamClientBuiltFor(userId);
+}
+
+beforeEach(() => {
+  signedInOnOwnStream("user-a");
+});
+
 afterEach(() => {
   useAuthStore.getState().setSignedOut();
   observeOwnHistoryRecordChange.mockClear();
@@ -262,7 +300,7 @@ afterEach(() => {
   streamState.closes = 0;
   streamState.support = "supported";
   streamState.hostId = "host-A";
-  streamState.hasClient = true;
+  streamState.client = null;
 });
 
 describe("<ChatRecordsStreamMount />", () => {
@@ -474,12 +512,13 @@ describe("<ChatRecordsStreamMount />", () => {
   });
 
   it("waits for a transport and a bound host before subscribing", () => {
-    streamState.hasClient = false;
+    const client = streamState.client;
+    streamState.client = null;
     const first = render(<ChatRecordsStreamMount />);
     expect(streamState.opened).toHaveLength(0);
     first.unmount();
 
-    streamState.hasClient = true;
+    streamState.client = client;
     streamState.hostId = null;
     const second = render(<ChatRecordsStreamMount />);
     expect(streamState.opened).toHaveLength(0);
@@ -719,19 +758,109 @@ describe("<ChatRecordsStreamMount /> reopen lane", () => {
   });
 });
 
-describe("<ChatRecordsStreamMount /> the History edge of a team host's chat", () => {
-  function signedInAs(userId: string): void {
-    useAuthStore
-      .getState()
-      .setSignedIn(
-        { userId, userName: userId, email: `${userId}@example.com` },
-        { userId, username: userId },
-        [],
-      );
+describe("<ChatRecordsStreamMount /> the chat references of the viewer its stream client was built for", () => {
+  const STAMP: RecordListRevision = { epoch: "E", revision: 5 };
+
+  function upsert(chatId: string): ChatRecordDelta {
+    return {
+      kind: "upsert",
+      epicId: "epic-1",
+      record: record({ chatId, ownerUserId: "user-a" }),
+    };
   }
 
-  it("bumps for an environment-owned `own` row, though its owner is not the viewer", () => {
+  function announcedStamps(): RecordListRevision[] {
+    const announced: RecordListRevision[] = [];
+    onTestFinished(
+      subscribeRecordListDeltaStamps("epic-1", (revision) => {
+        announced.push(revision);
+      }),
+    );
+    return announced;
+  }
+
+  /** Upsert and remove frames, each announcing its own revision. */
+  function emitEveryFrameKind(): readonly RecordListRevision[] {
+    const stamps: readonly RecordListRevision[] = [
+      { epoch: "E", revision: 5 },
+      { epoch: "E", revision: 6 },
+      { epoch: "E", revision: 7 },
+    ];
+    emit(upsert("chat-pushed"), stamps[0]);
+    emit(upsert("chat-second"), stamps[1]);
+    emit(
+      {
+        kind: "remove",
+        epicId: "epic-1",
+        chatId: "chat-second",
+        reason: "deleted",
+      },
+      stamps[2],
+    );
+    return stamps;
+  }
+
+  it("announces the stamp of upsert and remove frames from a client built for the signed-in viewer", () => {
+    openEpic("epic-1", "host-A");
+    const announced = announcedStamps();
+    render(<ChatRecordsStreamMount />);
+
+    const stamps = emitEveryFrameKind();
+
+    expect(announced).toEqual(stamps);
+  });
+
+  it("takes a frame while that viewer is signed in, and after an account switch drops the next one and announces no stamp for it", () => {
+    const handle = openEpic("epic-1", "host-A");
+    const announced = announcedStamps();
+    render(<ChatRecordsStreamMount />);
+
+    emit(upsert("before"), STAMP);
+    expect(Object.keys(handle.store.getState().chatRecordRefs.byKey)).toEqual([
+      chatRecordKey("user-a", "before"),
+    ]);
+
     signedInAs("user-b");
+    expect(handle.store.getState().chatRecordRefs.byKey).toEqual({});
+    emit(upsert("after"), { epoch: "E", revision: 6 });
+
+    expect(handle.store.getState().chatRecordRefs.byKey).toEqual({});
+    expect(announced).toEqual([STAMP]);
+  });
+
+  it.each([
+    {
+      client: "built for another account than the one signed in",
+      arrange: (): void => {
+        signedInAs("user-b");
+      },
+    },
+    {
+      client: "whose builder recorded no viewer",
+      arrange: (): void => {
+        streamState.client = new FakeStreamClient(true);
+      },
+    },
+  ])(
+    "changes no chat reference and announces no stamp for a chat, terminal-agent or terminal-removal frame from a client $client",
+    ({ arrange }) => {
+      arrange();
+      const handle = openEpic("epic-1", "host-A");
+      const announced = announcedStamps();
+      render(<ChatRecordsStreamMount />);
+      const before = handle.store.getState().chatRecordRefs;
+
+      emitEveryFrameKind();
+
+      expect(handle.store.getState().chatRecordRefs).toBe(before);
+      expect(announced).toEqual([]);
+    },
+  );
+});
+
+describe("<ChatRecordsStreamMount /> the History edge of a team host's chat", () => {
+  it("bumps for an environment-owned `own` row, though its owner is not the viewer", () => {
+    signedInOnOwnStream("user-b");
     render(<ChatRecordsStreamMount />);
 
     emit(
@@ -755,7 +884,6 @@ describe("<ChatRecordsStreamMount /> the History edge of a team host's chat", ()
   });
 
   it("does not attribute a team row the stream answered for the previous account to the account signed in at delivery", () => {
-    signedInAs("user-a");
     render(<ChatRecordsStreamMount />);
 
     // Control: with the opening account still signed in, the same shape of
@@ -803,7 +931,7 @@ describe("<ChatRecordsStreamMount /> the History edge of a team host's chat", ()
   });
 
   it("does not bump for a collaborator's `foreign` row", () => {
-    signedInAs("user-b");
+    signedInOnOwnStream("user-b");
     render(<ChatRecordsStreamMount />);
 
     emit(
