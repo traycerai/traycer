@@ -104,4 +104,35 @@ describe("PrimaryFocusCoordinatorProvider", () => {
       expect(document.activeElement).toBe(endpoint);
     },
   );
+
+  it("does not snap focus back to a composer on streaming DOM mutations after focus blurs to body", async () => {
+    vi.useFakeTimers();
+    try {
+      const target = { kind: "composer", surfaceId: "chat-a" } as const;
+      const view = render(
+        <PrimaryFocusCoordinatorProvider>
+          <HandoffProbe target={target} />
+        </PrimaryFocusCoordinatorProvider>,
+      );
+      const endpoint = view.getByRole("textbox", { name: "primary endpoint" });
+      expect(document.activeElement).toBe(endpoint);
+      expect(focus).toHaveBeenCalledTimes(1);
+
+      endpoint.blur();
+      expect(document.activeElement).not.toBe(endpoint);
+
+      act(() => {
+        view.container.appendChild(document.createElement("div"));
+      });
+      await act(async () => {
+        await Promise.resolve();
+        vi.advanceTimersByTime(100);
+      });
+
+      expect(focus).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).not.toBe(endpoint);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

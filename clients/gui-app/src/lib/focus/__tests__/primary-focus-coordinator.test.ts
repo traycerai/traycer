@@ -239,6 +239,79 @@ describe("PrimaryFocusCoordinator", () => {
     expect(focus).toHaveBeenCalledTimes(1);
   });
 
+  it("retires a composer intent once focus lands so later reconciles do not snap focus back", () => {
+    let activeElement: Element | null = null;
+    const target = document.createElement("input");
+    const focus = vi.fn(() => {
+      activeElement = target;
+    });
+    const coordinator = new PrimaryFocusCoordinator({
+      activeElement: () => activeElement,
+      documentVisible: () => true,
+    });
+    const intentStates: boolean[] = [];
+    const unsubscribe = coordinator.subscribeToIntent((hasIntent) => {
+      intentStates.push(hasIntent);
+    });
+    coordinator.register(
+      COMPOSER,
+      endpoint({
+        focus,
+        activeElement: () => target,
+        eligible: () => true,
+      }),
+    );
+
+    coordinator.request(COMPOSER);
+
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(coordinator.hasIntent(() => true)).toBe(false);
+    expect(intentStates).toEqual([false, true, false]);
+
+    activeElement = null;
+    expect(coordinator.reconcile()).toBe(false);
+    coordinator.register(
+      COMPOSER,
+      endpoint({
+        focus,
+        activeElement: () => target,
+        eligible: () => true,
+      }),
+    );
+    expect(focus).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it("retires a deferred composer intent once focus lands via handleFocus", () => {
+    let activeElement: Element | null = null;
+    const target = document.createElement("input");
+    const focus = vi.fn();
+    const coordinator = new PrimaryFocusCoordinator({
+      activeElement: () => activeElement,
+      documentVisible: () => true,
+    });
+    coordinator.register(
+      COMPOSER,
+      endpoint({
+        focus,
+        activeElement: () => target,
+        eligible: () => true,
+      }),
+    );
+
+    coordinator.request(COMPOSER);
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(coordinator.hasIntent(() => true)).toBe(true);
+
+    activeElement = target;
+    coordinator.handleFocus(target);
+    expect(coordinator.hasIntent(() => true)).toBe(false);
+
+    activeElement = null;
+    expect(coordinator.reconcile()).toBe(false);
+    expect(focus).toHaveBeenCalledTimes(1);
+  });
+
   it("restores the semantic owner when its endpoint relocates", () => {
     let activeElement: Element | null = null;
     const first = document.createElement("textarea");
