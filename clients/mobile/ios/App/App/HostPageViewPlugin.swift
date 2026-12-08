@@ -11,8 +11,9 @@ import WebKit
 /// that only this view holds the credentials for. WebKit applies a data
 /// store's proxy settings from iOS 18; below that the action is not offered.
 ///
-/// WebKit sends an IP-literal loopback host (`127.0.0.1`, `[::1]`) direct,
-/// around the proxy, so a page on one opens at `localhost` on the same port.
+/// WebKit sends an IP-literal host (`127.0.0.1`, `[::1]`, and the `0.0.0.0`
+/// and `[::]` a server listening on every interface prints) direct, around the
+/// proxy, so a page on one opens at `localhost` on the same port.
 /// `viewOpened` carries the URL the view loads; `src/host-page-view.ts` maps
 /// that origin's connections back to the page's own host.
 ///
@@ -33,14 +34,14 @@ public class HostPageViewPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "close", returnType: CAPPluginReturnPromise),
     ]
 
-    /// The page as the web view loads it: an IP-literal loopback host moves to `localhost`.
+    /// The page as the web view loads it: an IP-literal loopback or unspecified host moves to `localhost`.
     private struct Page {
         let url: URL
 
         init?(_ text: String?) {
             guard let text, var components = URLComponents(string: text), components.scheme == "http",
                   let host = components.host?.lowercased(), !host.isEmpty else { return nil }
-            if ["127.0.0.1", "::1", "[::1]"].contains(host) {
+            if ["127.0.0.1", "::1", "[::1]", "0.0.0.0", "::", "[::]"].contains(host) {
                 components.host = "localhost"
             }
             guard let url = components.url else { return nil }

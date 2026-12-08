@@ -52,11 +52,11 @@ export function isMacLocalAddress(address: string): boolean {
  *
  * Loopback means the home computer: `localhost`, `*.localhost`, `127.0.0.1`
  * and `[::1]` go to the tunnel with the address value the host dials, so
- * `[::1]:5173` never lands on a server bound to `127.0.0.1:5173`. `0.0.0.0`,
- * which a server listening on every interface prints, goes to the home's
- * `127.0.0.1`, where that server answers. Every other spelling of a Mac-local
- * address is refused, so the Mac's own loopback is never reachable from the
- * partition.
+ * `[::1]:5173` never lands on a server bound to `127.0.0.1:5173`. `0.0.0.0`
+ * and `[::]`, which a server listening on every interface prints, go to the
+ * home's `127.0.0.1` and `::1`, where that server answers. Every other
+ * spelling of a Mac-local address is refused, so the Mac's own loopback is
+ * never reachable from the partition.
  */
 export function classifyAuthority(
   authority: string,
@@ -92,7 +92,7 @@ export function classifyAuthority(
   if (hostname === "127.0.0.1" || hostname === "0.0.0.0") {
     return { kind: "loopback", address: "127.0.0.1", port };
   }
-  if (hostname === "[::1]") {
+  if (hostname === "[::1]" || hostname === "[::]") {
     return { kind: "loopback", address: "::1", port };
   }
   const literal =

@@ -421,6 +421,8 @@ describe("RemoteProxyListener", () => {
         if (host === "localtest.me") {
           return [{ address: "127.0.0.1", family: 4 }];
         }
+        if (host === "zero.test") return [{ address: "0.0.0.0", family: 4 }];
+        if (host === "unspecified.test") return [{ address: "::", family: 6 }];
         return [];
       });
 
@@ -473,13 +475,33 @@ describe("RemoteProxyListener", () => {
       expect(zeroConnect.head).toBe("HTTP/1.1 200 Connection Established");
       expect(zeroConnect.body).toBe(httpReply);
 
-      const zeroNetRefusal = await sendConnectAndExchange(
+      const unspecifiedConnect = await sendConnectAndExchange(
         proxyPort,
-        `0.1.2.3:${canary.port}`,
+        `[::]:${canary.port}`,
         [authHeader(cred)],
-        "",
+        "PING\r\n",
       );
-      expect(zeroNetRefusal.head).toContain("HTTP/1.1 403 Forbidden");
+      expect(unspecifiedConnect.head).toBe(
+        "HTTP/1.1 200 Connection Established",
+      );
+      expect(unspecifiedConnect.body).toBe(httpReply);
+
+      // Only the literals: the rest of 0.0.0.0/8, the mapped spelling, and a
+      // name that resolves to an unspecified address stay refused.
+      for (const authority of [
+        `0.1.2.3:${canary.port}`,
+        `[::ffff:0.0.0.0]:${canary.port}`,
+        `zero.test:${canary.port}`,
+        `unspecified.test:${canary.port}`,
+      ]) {
+        const refusal = await sendConnectAndExchange(
+          proxyPort,
+          authority,
+          [authHeader(cred)],
+          "PING\r\n",
+        );
+        expect(refusal.head).toContain("HTTP/1.1 403 Forbidden");
+      }
 
       const mappedRefusal = await sendConnectAndExchange(
         proxyPort,
@@ -503,6 +525,7 @@ describe("RemoteProxyListener", () => {
         { address: "localhost", port: canary.port },
         { address: "127.0.0.1", port: canary.port },
         { address: "127.0.0.1", port: canary.port },
+        { address: "::1", port: canary.port },
       ]);
     },
   );
