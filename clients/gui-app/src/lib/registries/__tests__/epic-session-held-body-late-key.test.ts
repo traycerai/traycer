@@ -4,7 +4,7 @@
  * body, and still belongs on the computer once, in its own line.
  */
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, waitFor } from "@testing-library/react";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -740,6 +740,59 @@ it("shows a served read-only successor as read-only", async () => {
   const before = rig.text();
   await rig.typeKeys(" vn3f");
   expect(rig.text()).toEqual(before);
+}, 20_000);
+
+it("completes the hand-over during a composition and carries its characters once", async () => {
+  const name = "composition-at-hand-over";
+  const rig = await openFocusRig({
+    name,
+    paragraphs: ["published words"],
+    staysOnComputer: false,
+    minors: { pool: 5, computer: 5 },
+  });
+  const root = rig.editorRoot();
+  assertTestFixture(root, "expected the editor");
+  await rig.clickInto(0, "published words".length);
+  const text = root.querySelector("p")?.firstChild;
+  if (!(text instanceof Text)) throw new Error("expected the paragraph text");
+  const compose = (typed: string) =>
+    act(() => {
+      text.data = `published words${typed}`;
+      for (const type of ["beforeinput", "input"])
+        root.dispatchEvent(
+          new InputEvent(type, {
+            bubbles: true,
+            isComposing: true,
+            inputType: "insertCompositionText",
+          }),
+        );
+    });
+  act(() => {
+    root.dispatchEvent(
+      new CompositionEvent("compositionstart", { bubbles: true }),
+    );
+  });
+  compose(" vn3");
+  await rig.servers.poolLeaves();
+  await rig.servers.computerSeeds({
+    paragraphs: ["published words"],
+    position: 71,
+  });
+  await waitFor(() =>
+    expect(
+      __getOpenEpicRegistryForTests().heldArtifactBody(
+        `epic-${name}`,
+        rig.servers.artifactId,
+      ),
+    ).toBeNull(),
+  );
+  compose(" vn3a");
+  act(() => {
+    root.dispatchEvent(
+      new CompositionEvent("compositionend", { bubbles: true, data: " vn3a" }),
+    );
+  });
+  await rig.reaches(["published words vn3a"]);
 }, 20_000);
 
 it.each(LATE_KEYS)(

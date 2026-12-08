@@ -275,6 +275,11 @@ export function useCollabTileEditor(
   const [fallbackBinding, setFallbackBinding] =
     useState<CollaborationBinding | null>(null);
   const composing = useRef(false);
+  /**
+   * A rebuild held until the composition ends: it replaces the view, which
+   * would end the word being composed.
+   */
+  const rebuildAfterComposition = useRef<(() => void) | null>(null);
   const inputSettledListeners = useRef(new Set<() => void>());
   if (
     fallbackBinding !== null &&
@@ -347,12 +352,21 @@ export function useCollabTileEditor(
     if (editor === null || editor.isDestroyed) return undefined;
     const root = editor.view.dom;
     let wakeQueued = false;
+    // On compositionend this runs after ProseMirror's own flush, so the
+    // committed characters are in the document before a held rebuild.
     const wake = () => {
       if (wakeQueued) return;
       wakeQueued = true;
       queueMicrotask(() => {
         wakeQueued = false;
         if (editor.isDestroyed) return;
+        const rebuild = rebuildAfterComposition.current;
+        if (rebuild !== null && !composing.current && !editor.view.composing) {
+          rebuildAfterComposition.current = null;
+          flushEditorDOM(editor.view);
+          rebuild();
+          return;
+        }
         for (const listener of inputSettledListeners.current) listener();
       });
     };
@@ -385,16 +399,19 @@ export function useCollabTileEditor(
       editor.off("transaction", transaction);
       stopChildChanges();
       composing.current = false;
+      rebuildAfterComposition.current = null;
     };
   }, [editor]);
 
+  // The in-place install keeps the view, so it does not wait for a
+  // composition to end: ProseMirror keeps a composition that the install's
+  // transaction does not touch. An editor waiting to be rebuilt takes none.
   const prepareInstall = useCallback(
     (binding: CollaborationBinding): PreparedEditorInstall | null => {
       if (
         editor === null ||
         editor.isDestroyed ||
-        editor.view.composing ||
-        composing.current
+        rebuildAfterComposition.current !== null
       )
         return null;
       let mutations = 0;
@@ -548,23 +565,27 @@ export function useCollabTileEditor(
           stopObserving();
           setFallbackBinding(binding);
           void error;
-          rebuildEditor(
-            editor,
-            prepared,
-            () => setGeneration((value) => value + 1),
-            true,
-          );
+          const rebuild = () =>
+            rebuildEditor(
+              editor,
+              prepared,
+              () => setGeneration((value) => value + 1),
+              true,
+            );
+          if (composing.current || editor.view.composing)
+            rebuildAfterComposition.current = rebuild;
+          else rebuild();
         },
       };
     },
     [editor, focusHandover, user],
   );
 
+  // The flush puts the characters composed so far into the document, so the
+  // capture that follows a drain carries them.
   const drain = useCallback(
     () =>
       editor !== null &&
-      !composing.current &&
-      !editor.view.composing &&
       flushEditorDOM(editor.view) &&
       artifactImagesSettled(editor) &&
       drainEditorInput(editor),

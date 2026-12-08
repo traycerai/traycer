@@ -1,4 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
+import type { Editor } from "@tiptap/core";
 import { Plugin, type Transaction } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
 import { Awareness } from "y-protocols/awareness";
@@ -20,6 +21,48 @@ function body(text: string) {
   paragraph.insert(0, [content]);
   fragment.insert(0, [paragraph]);
   return { doc, fragment, awareness: new Awareness(doc) };
+}
+
+/** The paragraph's text node: where the platform puts composed characters. */
+function paragraphTextNode(editor: Editor): Text {
+  const node = editor.view.dom.querySelector("p")?.firstChild;
+  if (!(node instanceof Text)) throw new Error("Expected paragraph text");
+  return node;
+}
+
+function startComposition(editor: Editor): void {
+  editor.view.dom.dispatchEvent(
+    new CompositionEvent("compositionstart", { bubbles: true }),
+  );
+}
+
+/** What the platform does per keystroke: change the DOM text, then report it. */
+function composeText(editor: Editor, text: string): void {
+  paragraphTextNode(editor).data = text;
+  for (const type of ["beforeinput", "input"])
+    editor.view.dom.dispatchEvent(
+      new InputEvent(type, {
+        bubbles: true,
+        isComposing: true,
+        inputType: "insertCompositionText",
+      }),
+    );
+}
+
+function endComposition(editor: Editor, data: string): void {
+  editor.view.dom.dispatchEvent(
+    new CompositionEvent("compositionend", { bubbles: true, data }),
+  );
+}
+
+function copyOf(source: CollaborationBinding): CollaborationBinding {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(source.doc));
+  return {
+    doc,
+    fragment: doc.getXmlFragment("default"),
+    awareness: new Awareness(doc),
+  };
 }
 
 async function openEditor(
@@ -143,6 +186,82 @@ describe("transactional editor handoff", () => {
       expect(Y.encodeStateAsUpdate(successor.doc)).toEqual(successorBefore);
       expect(Y.encodeStateAsUpdate(outgoing.doc)).toEqual(outgoingBefore);
     } finally {
+      hook.unmount();
+      outgoing.doc.destroy();
+      successor.doc.destroy();
+    }
+  });
+
+  it("installs the successor during a composition and keeps the composed text once", async () => {
+    const outgoing = body("old");
+    const { editor, handoff, hook } = await openEditor(outgoing, "none");
+    const view = editor.view;
+    const successor = { doc: null as Y.Doc | null };
+    try {
+      act(() => {
+        startComposition(editor);
+        composeText(editor, "olde");
+      });
+      expect(editor.view.composing).toBe(true);
+      act(() => {
+        expect(handoff.drain()).toBe(true);
+      });
+      expect(outgoing.fragment.toJSON()).toBe("<paragraph>olde</paragraph>");
+      const candidate = copyOf(outgoing);
+      successor.doc = candidate.doc;
+      const proposal = handoff.prepareInstall(candidate);
+      if (proposal === null) throw new Error("Expected preparation");
+      act(() => proposal.install());
+      expect(editor.view).toBe(view);
+      expect(editor.view.composing).toBe(true);
+      expect(editor.isDestroyed).toBe(false);
+      act(() => composeText(editor, "olden"));
+      act(() => endComposition(editor, "olden"));
+      await waitFor(() =>
+        expect(candidate.fragment.toJSON()).toBe(
+          "<paragraph>olden</paragraph>",
+        ),
+      );
+      expect(editor.state.doc.textContent).toBe("olden");
+      expect(outgoing.fragment.toJSON()).toBe("<paragraph>olde</paragraph>");
+    } finally {
+      hook.unmount();
+      outgoing.doc.destroy();
+      successor.doc?.destroy();
+    }
+  });
+
+  it("rebuilds an install that threw only after the composition ends", async () => {
+    const outgoing = body("old");
+    const successor = body("secured");
+    const { editor, handoff, hook } = await openEditor(outgoing, "clear");
+    const attempt = () => {
+      if (!handoff.drain()) return;
+      const proposal = handoff.prepareInstall(successor);
+      if (proposal === null) return;
+      try {
+        proposal.install();
+      } catch (error) {
+        proposal.fallback(error);
+      }
+    };
+    const stop = handoff.onInputSettled(() => act(attempt));
+    try {
+      act(() => {
+        startComposition(editor);
+        composeText(editor, "olde");
+      });
+      act(attempt);
+      expect(editor.view.composing).toBe(true);
+      expect(editor.isDestroyed).toBe(false);
+      expect(handoff.prepareInstall(successor)).toBeNull();
+      act(() => endComposition(editor, "olde"));
+      await waitFor(() => expect(editor.isDestroyed).toBe(true));
+      await waitFor(() =>
+        expect(hook.result.current?.state.doc.textContent).toBe("secured"),
+      );
+    } finally {
+      stop();
       hook.unmount();
       outgoing.doc.destroy();
       successor.doc.destroy();
