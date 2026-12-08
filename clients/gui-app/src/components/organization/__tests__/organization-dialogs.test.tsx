@@ -65,7 +65,13 @@ const state = vi.hoisted(() => {
     readonly userId: string;
     readonly displayName: string;
   }> = [];
-  return { command, collaboratorRows, organization, view };
+  return {
+    command,
+    collaboratorRows,
+    organization,
+    view,
+    poolWithoutComputer: false,
+  };
 });
 
 const queryClient = new QueryClient({
@@ -124,6 +130,10 @@ vi.mock("@/lib/host", () => ({
   useHostClient: () => ({}),
 }));
 
+vi.mock("@/lib/host/serving-decision", () => ({
+  usePoolWithoutComputer: () => state.poolWithoutComputer,
+}));
+
 vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
   useEpicCollaboratorsQuery: () => ({
     data: { flatRows: state.collaboratorRows },
@@ -144,6 +154,7 @@ function resetOrganization(): void {
     { taskId: "task-1", version: "0", color: null, icon: null },
   ];
   state.view.taskLabels = {};
+  state.poolWithoutComputer = false;
   state.collaboratorRows.length = 0;
 }
 
@@ -257,6 +268,77 @@ afterEach(() => {
 });
 
 describe("organization dialogs", () => {
+  it("keeps pool fallback read-only until task label state arrives, then allows assignment edits", async () => {
+    state.poolWithoutComputer = true;
+    const { rerender } = renderDialog({
+      kind: "labels",
+      taskId: "task-1",
+      canEdit: false,
+      poolFallback: true,
+    });
+    expect(
+      screen.queryByRole("button", { name: /Remove .* from task/ }),
+    ).toBeNull();
+
+    state.view.taskLabels = { "task-1": { labels: [], removed: [] } };
+    state.view.catalog = [
+      label({ ownerId: "user-1", labelId: "label-1", name: "Urgent" }),
+    ];
+    rerender(
+      withQueryClient(
+        <OrganizationDialogHost
+          dialog={{
+            kind: "labels",
+            taskId: "task-1",
+            canEdit: false,
+            poolFallback: true,
+          }}
+          onClose={vi.fn()}
+        />,
+      ),
+    );
+
+    expect(
+      screen.getByText(
+        "Labels are visible to everyone with access to this task.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Create label" })).toBeTruthy();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("checkbox", { name: "Urgent" }));
+    await waitFor(() =>
+      expect(state.command).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "labels" }),
+      ),
+    );
+  });
+
+  it("keeps present task labels read-only when a computer is serving", () => {
+    state.view.taskLabels = { "task-1": { labels: [], removed: [] } };
+    state.poolWithoutComputer = false;
+    renderDialog({
+      kind: "labels",
+      taskId: "task-1",
+      canEdit: false,
+      poolFallback: true,
+    });
+    expect(
+      screen.getByText("You can inspect labels and copy them to your catalog."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("keeps a non-tab labels dialog read-only while the pool serves", () => {
+    state.view.taskLabels = { "task-1": { labels: [], removed: [] } };
+    state.poolWithoutComputer = true;
+    renderDialog({ kind: "labels", taskId: "task-1", canEdit: false });
+    expect(
+      screen.getByText("You can inspect labels and copy them to your catalog."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
   it("restores focus to a persistent dropdown trigger after its item opens a dialog", async () => {
     const user = userEvent.setup();
     render(<DropdownFocusHarness />);
