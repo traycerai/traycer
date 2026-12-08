@@ -7,6 +7,7 @@ import {
   it,
   onTestFinished,
   vi,
+  type Mock,
 } from "vitest";
 import {
   createHostTokenSource,
@@ -127,6 +128,7 @@ import {
   createDoorAwareRetryingMessenger,
   DEFAULT_TRANSPORT_RETRY_POLICY,
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { poolSessionPresence } from "@traycer-clients/shared/host-transport/remote/pool-session-presence";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
@@ -451,6 +453,26 @@ function narratorSurface(): HTMLElement | null {
     screen.queryByTestId("window-host-modal") ??
     screen.queryByTestId("window-host-startup-card")
   );
+}
+
+/**
+ * Replaces the page's `location` with one whose `reload` is a spy, and puts
+ * the real one back when the test ends.
+ */
+function stubPageReload(): Mock<() => void> {
+  const original = Object.getOwnPropertyDescriptor(window, "location");
+  const reload = vi.fn();
+  Object.defineProperty(window, "location", {
+    configurable: true,
+    writable: true,
+    value: { ...window.location, reload },
+  });
+  onTestFinished(() => {
+    if (original !== undefined) {
+      Object.defineProperty(window, "location", original);
+    }
+  });
+  return reload;
 }
 
 function applySnapshot(overrides: Partial<SelectionKernelSnapshot>): void {
@@ -1202,14 +1224,14 @@ describe("<WindowHostModalHost />", () => {
         expect(narratorSurface()).toBeNull();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
         expect(
-          screen.queryByTestId("client-update-required-download-page"),
+          screen.queryByTestId("client-update-required-reload"),
         ).toBeNull();
       } else {
         expect(
           (await screen.findByTestId("window-host-modal")).textContent,
         ).toContain("Update Traycer to continue");
         expect(
-          screen.getByTestId("client-update-required-download-page"),
+          screen.getByTestId("client-update-required-reload"),
         ).toBeTruthy();
       }
     } finally {
@@ -4219,6 +4241,105 @@ describe("<WindowHostModalHost />", () => {
       cleanup();
       useSelectionAuthorityStore.getState().reset();
       useHostDoorStateStore.setState({ byHost: new Map() });
+    }
+  });
+
+  it("asks for an app update in the dialog and the startup card when Traycer cloud refuses this app's version, with no description, Retry or Report issue", async () => {
+    // `no-usable-host` is a settled failure (`hasSettledFailure`), so Report
+    // issue and Retry would be drawn for the `offline` variant here: their
+    // absence is the variant's own doing.
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    const reload = stubPageReload();
+    const door = poolSessionPresence.versionDoor(POOL_HOST_ID, USER_A);
+    onTestFinished(() => {
+      door.admitted();
+    });
+    act(() => {
+      door.refused({
+        code: "INCOMPATIBLE",
+        reason: "refused",
+        incompatibleMethods: null,
+        upgradeGuidance: {
+          clientShouldUpgrade: true,
+          hostShouldUpgrade: false,
+        },
+      });
+    });
+    const presentations = [
+      { name: "dialog", gate: GATE_OPEN, testId: "window-host-modal" },
+      {
+        name: "startup card",
+        gate: GATE_BLOCKING,
+        testId: "window-host-startup-card",
+      },
+    ] as const;
+    for (const presentation of presentations) {
+      applySnapshot({
+        attached: true,
+        effectiveHostId: null,
+        targetHostId: null,
+        noPeerPresentation: "offline",
+        leases: [],
+      });
+      renderHostWithGate(
+        { ...EMPTY_PRESENTATION, targetKind: "remote", canManageHost: false },
+        false,
+        new MockTraycerCli(),
+        presentation.gate,
+      );
+
+      const surface = await screen.findByTestId(presentation.testId);
+      expect(surface.getAttribute("data-variant"), presentation.name).toBe(
+        "update-client-for-pool",
+      );
+      expect(surface.getAttribute("data-cause"), presentation.name).toBe(
+        "no-usable-host",
+      );
+      expect(
+        within(surface).getByRole("heading").textContent,
+        presentation.name,
+      ).toBe("Update Traycer to continue");
+      expect(
+        screen.queryByTestId("window-host-modal-description"),
+        presentation.name,
+      ).toBeNull();
+      expect(
+        screen.queryByTestId("window-host-startup-card-description"),
+        presentation.name,
+      ).toBeNull();
+      expect(
+        within(surface).queryByTestId("window-host-modal-retry"),
+        presentation.name,
+      ).toBeNull();
+      expect(
+        within(surface).queryByRole("button", { name: /report issue/i }),
+        presentation.name,
+      ).toBeNull();
+      expect(
+        within(surface).queryByTestId(
+          "window-host-modal-client-compatibility-detail",
+        ),
+        presentation.name,
+      ).toBeNull();
+      // A browser tab has no updater, so the remedy is to load the page again.
+      expect(
+        within(surface).queryByTestId("client-update-required-download-page"),
+        presentation.name,
+      ).toBeNull();
+      fireEvent.click(
+        within(surface).getByTestId("client-update-required-reload"),
+      );
+      expect(reload, presentation.name).toHaveBeenCalledTimes(
+        presentations.indexOf(presentation) + 1,
+      );
+      expect(
+        within(surface).getByTestId("client-update-required-reload")
+          .textContent,
+        presentation.name,
+      ).toBe("Reload");
+
+      cleanup();
+      useSelectionAuthorityStore.getState().reset();
     }
   });
 
