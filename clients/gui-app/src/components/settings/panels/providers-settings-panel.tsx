@@ -105,6 +105,7 @@ import {
   type FailedProviderProfileAttempt,
 } from "./add-provider-profile-dialog";
 import { ProviderProfileScopedSection } from "./provider-profile-scoped-section";
+import { profileControlsHold } from "./provider-profile-controls-hold";
 import {
   ProvidersPageSignInHoldProvider,
   useProvidersPageSignInHolds,
@@ -1941,6 +1942,10 @@ function buildAntigravityAccountContext(
     onSelectedProfileIdChange: profileTab.onSelectedProfileIdChange,
     onAddProfile: profileTab.onAddProfile,
     canAddProfile: profileTab.canAddProfile,
+    addProfileDisabledReason: profileControlsHold(
+      state,
+      profileTab.isSelectedHostLocal,
+    ).signInUnavailableHint,
     profileEnablementAvailable: profileTab.profileEnablementAvailable,
     profileEnablementPending: profileTab.profileEnablementPending,
     onSetProfileEnabled: profileTab.onSetProfileEnabled,

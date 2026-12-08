@@ -20,6 +20,8 @@ export interface AntigravityAccountTabContext {
   readonly onSelectedProfileIdChange: (profileId: string | null) => void;
   readonly onAddProfile: (() => void) | null;
   readonly canAddProfile: boolean;
+  /** Why Add is held, as the Profiles tab says it; `null` when it is not. */
+  readonly addProfileDisabledReason: string | null;
   readonly profileEnablementAvailable: boolean;
   readonly profileEnablementPending: (profileId: string | null) => boolean;
   readonly onSetProfileEnabled: (

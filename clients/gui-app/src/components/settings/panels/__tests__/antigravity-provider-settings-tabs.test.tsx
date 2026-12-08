@@ -52,6 +52,7 @@ import {
   resolveAntigravityAccountSelection,
 } from "@/components/settings/panels/antigravity-account-selection";
 import { AntigravityAccountScopeBar } from "@/components/settings/panels/antigravity-account-scope-bar";
+import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { ProviderMcpTab } from "@/components/settings/panels/provider-mcp-tab";
 import { ProviderPluginsTab } from "@/components/settings/panels/provider-plugins-tab";
 import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-tab";
@@ -1097,6 +1098,11 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     });
 
     const scopeBar = screen.getByTestId("antigravity-account-scope-bar");
+    // Add is held for the reason the Profiles tab gives.
+    const addRow = within(scopeBar).getByText("Add a profile");
+    expect(tooltipTextNear(addRow)).toBe(
+      "Antigravity does not support browser sign-in. Authenticate with its own CLI.",
+    );
     const terminalOption = within(scopeBar).getByText(
       /Antigravity's own login/i,
     );
@@ -1169,6 +1175,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
                 onSelectedProfileIdChange: () => undefined,
                 onAddProfile: null,
                 canAddProfile: false,
+                addProfileDisabledReason: null,
                 profileEnablementAvailable: false,
                 profileEnablementPending: () => false,
                 onSetProfileEnabled: () => undefined,
@@ -1236,6 +1243,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
                 onSelectedProfileIdChange: () => undefined,
                 onAddProfile: null,
                 canAddProfile: false,
+                addProfileDisabledReason: null,
                 profileEnablementAvailable: false,
                 profileEnablementPending: () => false,
                 onSetProfileEnabled: () => undefined,
@@ -1278,6 +1286,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       onSelectedProfileIdChange: () => undefined,
       onAddProfile: null,
       canAddProfile: false,
+      addProfileDisabledReason: null,
       profileEnablementAvailable: false,
       profileEnablementPending: () => false,
       onSetProfileEnabled: () => undefined,
@@ -1496,6 +1505,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       onSelectedProfileIdChange: () => undefined,
       onAddProfile: null,
       canAddProfile: false,
+      addProfileDisabledReason: null,
       profileEnablementAvailable: false,
       profileEnablementPending: () => false,
       onSetProfileEnabled: () => undefined,
@@ -1731,6 +1741,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       onSelectedProfileIdChange: () => undefined,
       onAddProfile: null,
       canAddProfile: false,
+      addProfileDisabledReason: null,
       profileEnablementAvailable: false,
       profileEnablementPending: () => false,
       onSetProfileEnabled: () => undefined,
