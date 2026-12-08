@@ -192,6 +192,8 @@ describe("the app's projection of a room carrying a command ledger", () => {
     // that never had one, so the projection does not depend on the ledger.
     await withLedger.rename("Renamed spec");
     await control.rename("Renamed spec");
+    // The incremental path, before any full projection.
+    expect(withLedger.project()).toEqual(control.project());
     await withLedger.resnapshot();
     await control.resnapshot();
     const renamed = control.project();
