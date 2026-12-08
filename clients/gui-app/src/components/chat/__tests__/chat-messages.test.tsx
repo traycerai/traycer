@@ -12191,5 +12191,75 @@ describe("ChatMessages scroll policy", () => {
       expect(currentSliceKeys()).toContain("message-39");
       expect(scrollToEndSpy).not.toHaveBeenCalled();
     });
+
+    it("retries a blocked external message scroll request once the blocking pinned row is released", async () => {
+      const messages = makeSlicedTranscript(40);
+      const instanceId = "row-slice-pin-scroll-request";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "message-0",
+        anchorIndex: 0,
+        offset: 0,
+      });
+
+      const onScrollRequestSettled = vi.fn();
+      const { rerenderWith } = renderChatMessages({
+        instanceId,
+        messages,
+        heightCap: 2000,
+        onScrollRequestSettled,
+      });
+      await settleLegendList();
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+
+      let releasePin: (() => void) | null = null;
+      act(() => {
+        releasePin = holdTranscriptRow("message-0");
+      });
+      onTestFinished(() => {
+        releasePin?.();
+      });
+
+      rerenderWith({
+        scrollRequest: {
+          kind: "message",
+          messageId: "message-39",
+          blockId: null,
+          requestId: 77,
+        },
+      });
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+      expect(onScrollRequestSettled).not.toHaveBeenCalled();
+
+      // An unrelated pin change must keep the slice unchanged while message-0
+      // still blocks the request.
+      let releaseOtherPin: (() => void) | null = null;
+      act(() => {
+        releaseOtherPin = holdTranscriptRow("other-tile-row");
+      });
+      onTestFinished(() => {
+        releaseOtherPin?.();
+      });
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+      expect(onScrollRequestSettled).not.toHaveBeenCalled();
+
+      // Releasing the blocking pin wakes the pending request and lands it.
+      act(() => {
+        releasePin?.();
+      });
+
+      await waitFor(() => {
+        expect(onScrollRequestSettled).toHaveBeenCalledWith(77, "landed");
+      });
+      expect(currentSliceKeys()).toContain("message-39");
+    });
   });
 });

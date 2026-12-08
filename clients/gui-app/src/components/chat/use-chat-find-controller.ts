@@ -112,7 +112,11 @@ interface ChatFindControllerArgs {
    * of the chat) and calls `then` once it does; `false` when there is nothing
    * to bring in.
    */
-  readonly revealRowInSlice: (rowKey: string, then: () => void) => boolean;
+  readonly revealRowInSlice: (
+    rowKey: string,
+    then: () => void,
+    onCancel: () => void,
+  ) => boolean;
   readonly getScroller: () => HTMLElement | null;
   /** Calls afterSettle only once row navigation can no longer correct the scroll. */
   readonly scrollToLocation: (
@@ -357,12 +361,16 @@ export function useChatFindController(
       }
       // A row of the chat outside the list's slice: land once the slice
       // around it is in place.
-      const revealing = revealRowInSlice(rowKey, () => {
-        if (findRevealGenerationRef.current !== generation) return;
-        const revealed = locate();
-        if (revealed === null) afterSettle();
-        else land(revealed);
-      });
+      const revealing = revealRowInSlice(
+        rowKey,
+        () => {
+          if (findRevealGenerationRef.current !== generation) return;
+          const revealed = locate();
+          if (revealed === null) afterSettle();
+          else land(revealed);
+        },
+        onLandingCancelled,
+      );
       if (!revealing) afterSettle();
     },
     [

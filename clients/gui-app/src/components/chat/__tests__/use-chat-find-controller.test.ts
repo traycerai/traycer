@@ -513,7 +513,17 @@ describe("useChatFindController - deferred settle gates reveal", () => {
     vi.restoreAllMocks();
   });
 
-  function renderController(messages: ReadonlyArray<ChatMessageModel>): {
+  function renderController(
+    messages: ReadonlyArray<ChatMessageModel>,
+    sliceOptions: {
+      readonly rowIndexByKey?: ReadonlyMap<string, number>;
+      readonly revealRowInSlice?: (
+        rowKey: string,
+        then: () => void,
+        onCancel: () => void,
+      ) => boolean;
+    } | null,
+  ): {
     readonly getAdapter: () => ChatFindAdapter;
     readonly getController: () => {
       readonly scheduleMountedHighlightSync: () => void;
@@ -558,10 +568,11 @@ describe("useChatFindController - deferred settle gates reveal", () => {
       () => {
         const messagesRef = useRef(messages);
         messagesRef.current = messages;
-        const rowIndexByKeyRef = useRef(
-          new Map(
-            messages.map((message, index) => [message.id, index] as const),
-          ),
+        const rowIndexByKeyRef = useRef<ReadonlyMap<string, number>>(
+          sliceOptions?.rowIndexByKey ??
+            new Map(
+              messages.map((message, index) => [message.id, index] as const),
+            ),
         );
         const backgroundToolBlockIdsRef = useRef<ReadonlySet<string>>(
           EMPTY_BACKGROUND_TOOL_BLOCK_IDS,
@@ -578,7 +589,8 @@ describe("useChatFindController - deferred settle gates reveal", () => {
           requestIndexJump: () => undefined,
           requestIndexRead: () => undefined,
           rowIndexByKeyRef,
-          revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
+          revealRowInSlice:
+            sliceOptions?.revealRowInSlice ?? NOTHING_OUTSIDE_THE_LIST,
           getScroller,
           scrollToLocation,
           cancelManualNavigation,
@@ -656,7 +668,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
         capturedAfterSettles.push(afterSettle);
       },
     );
-    const { getAdapter, getController } = renderController(messages);
+    const { getAdapter, getController } = renderController(messages, null);
     const adapter = getAdapter();
 
     act(() => {
@@ -705,7 +717,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
         capturedAfterSettles.push(afterSettle);
       },
     );
-    const { getAdapter } = renderController(firstMessages);
+    const { getAdapter } = renderController(firstMessages, null);
     const adapter = getAdapter();
 
     act(() => {
@@ -767,7 +779,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
         capturedAfterSettles.push(afterSettle);
       },
     );
-    const { getAdapter } = renderController(messages);
+    const { getAdapter } = renderController(messages, null);
     const adapter = getAdapter();
 
     act(() => {
@@ -823,7 +835,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
         capturedOnCancelleds.push(onCancelled);
       },
     );
-    const { getAdapter, getController } = renderController(messages);
+    const { getAdapter, getController } = renderController(messages, null);
     const adapter = getAdapter();
 
     act(() => {
@@ -894,6 +906,66 @@ describe("useChatFindController - deferred settle gates reveal", () => {
     const secondAfterSettle = capturedAfterSettles[1];
     act(() => secondAfterSettle());
     flushFrames();
+    expect(adapter.getSnapshot().exactHighlight).toBe("painted");
+  });
+
+  it("retires the pending find reveal when an out-of-slice reveal is cancelled, allowing passive highlight on later mount without scrolling", () => {
+    const messages = transcriptWithOffscreenText(
+      "msg-slice-cancelled",
+      "slice-cancelled-needle and again slice-cancelled-needle",
+    );
+    const capturedThens: Array<() => void> = [];
+    const capturedCancels: Array<() => void> = [];
+    const revealRowInSlice = vi.fn(
+      (_rowKey: string, then: () => void, onCancel: () => void): boolean => {
+        capturedThens.push(then);
+        capturedCancels.push(onCancel);
+        return true;
+      },
+    );
+    const { getAdapter, getController } = renderController(messages, {
+      rowIndexByKey: new Map(),
+      revealRowInSlice,
+    });
+    const adapter = getAdapter();
+
+    act(() => {
+      void adapter.search({
+        requestId: 1,
+        query: "slice-cancelled-needle",
+        matchCase: false,
+      });
+    });
+    flushOneFrame();
+
+    expect(revealRowInSlice).toHaveBeenCalledTimes(1);
+    expect(scrollToLocation).not.toHaveBeenCalled();
+    expect(adapter.getSnapshot().exactHighlight).toBe("pending");
+
+    // Reader gesture discards the queued slice reveal before commit.
+    act(() => capturedCancels[0]());
+    flushFrames();
+
+    expect(scrollToLocation).not.toHaveBeenCalled();
+    expect(adapter.getSnapshot().exactHighlight).toBe("pending");
+
+    // If the discarded commit callback ever ran late, it must remain a no-op.
+    act(() => capturedThens[0]());
+    flushFrames();
+    expect(scrollToLocation).not.toHaveBeenCalled();
+
+    // When the reader later brings the row into view, the retained active match
+    // paints passively instead of staying stuck behind a pending-navigation flag.
+    const row = mountRow("msg-slice-cancelled");
+    mountUnit(
+      row,
+      chatFindSegmentUnitId("msg-slice-cancelled-seg"),
+      "slice-cancelled-needle and again slice-cancelled-needle",
+    );
+    act(() => getController().scheduleMountedHighlightSync());
+    flushFrames();
+
+    expect(scrollToLocation).not.toHaveBeenCalled();
     expect(adapter.getSnapshot().exactHighlight).toBe("painted");
   });
 });
