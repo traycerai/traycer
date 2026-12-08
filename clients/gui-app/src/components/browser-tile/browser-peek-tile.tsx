@@ -68,6 +68,7 @@ import {
   useScreencastArmedStore,
 } from "@/stores/screencast-armed-store";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
+import { toast } from "sonner";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
 
 /**
