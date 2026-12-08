@@ -13,6 +13,7 @@ import {
 import {
   use,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -101,6 +102,9 @@ import {
 import { UserMessageAttachmentGallery } from "./user-message-attachment-gallery";
 import { BrowserReferenceChips } from "./browser-reference-chips";
 import { ComposerArea } from "@/components/home/composer/composer-shell";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { chatTileCatalogActivity } from "@/components/epic-canvas/renderers/chat-tile-surface-activity";
+import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { LivePulse } from "@/components/ui/live-pulse";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { A2APeerPicture } from "./segments/a2a-peer-picture";
@@ -772,6 +776,21 @@ function InlineUserMessageEditor({
   editing: ChatMessageEditing;
 }): ReactNode {
   const [pickerStore] = useState(() => createComposerPickerStore());
+  const paneFocused = usePaneFocused();
+  const tabSelected = useTabBodySelected();
+  const focused = chatTileCatalogActivity(
+    paneFocused,
+    tabSelected,
+    editing.isActive,
+  );
+  const focusedRef = useRef(focused);
+  useLayoutEffect(() => {
+    focusedRef.current = focused;
+  }, [focused]);
+  useEffect(() => {
+    if (focused) return;
+    pickerStore.getState().close();
+  }, [focused, pickerStore]);
   const hostClient = useTabHostClient();
   const tabHostId = useTabHostId();
   const resolvedMentionRoots = useWorkspaceMentionRoots(
@@ -844,8 +863,7 @@ function InlineUserMessageEditor({
     profileId: editing.slashProfileId,
     mentionRoots: resolvedMentionRoots,
     currentEpicId: editing.currentEpicId,
-    // The inline editor mounts only while a message is being edited - active.
-    isActive: true,
+    isActive: focused,
     // An edited message is re-sent to THIS chat; there is no fork to offer.
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
   });
@@ -919,6 +937,10 @@ function InlineUserMessageEditor({
     const scrollSnapshot = captureScrollSnapshot(containerRef.current);
     let attempt = 0;
     const focusWhenReady = (): void => {
+      if (!focusedRef.current) {
+        focusFrameRef.current = null;
+        return;
+      }
       editorRef.current?.focusAtEnd("hold-view");
       restoreScrollSnapshot(scrollSnapshot);
       attempt += 1;
@@ -956,7 +978,7 @@ function InlineUserMessageEditor({
         slashProviderId={editing.slashProviderId}
         hasPastedImageBytes={hasPastedImageBytes}
         ingestPastedComposerImages={ingestPastedComposerImages}
-        isActive
+        isActive={focused}
         disabled={editing.pending}
         placeholder="Edit message"
         editorClassName="max-h-[min(60vh,18rem)] min-h-9 overflow-y-auto text-ui leading-7 text-foreground"
@@ -976,6 +998,7 @@ function InlineUserMessageEditor({
     ),
     [
       editing,
+      focused,
       handleEditorKeyDown,
       ingestPastedComposerImages,
       onDragOver,

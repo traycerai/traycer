@@ -79,6 +79,12 @@ import { resetLandingImageBudgetReservationsForTesting } from "@/lib/composer/la
 import { formatFullTimestamp, formatMessageTime } from "@/lib/relative-time";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { PaneFocusProbeContext } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  focusRegisteredActiveComposer,
+  registerComposerFocus,
+} from "@/lib/composer/composer-focus-registry";
+import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
 
 // The inline edit composer now runs `reingestPendingImages` on mount and
 // a real file paste through `LandingImageWrite.put` - both write to the window's image
@@ -2155,6 +2161,7 @@ function editingUserActions(content: JsonContent): ChatMessageUserActions {
     enabled: true,
     confirmingDelete: false,
     editing: {
+      isActive: true,
       initialContent: content,
       currentContent: content,
       pending: false,
@@ -2808,5 +2815,70 @@ describe("<UserMessageBody /> inline edit, a file dropped from the desktop", () 
       expect(editor.textContent).toContain(REPORT_PATH);
     });
     expect(reportableErrorToastMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("<UserMessageBody /> inline edit focus activity", () => {
+  afterEach(() => {
+    cleanup();
+    resetPrimaryFocusCoordinatorForTests();
+  });
+
+  it("does not steal registered-active focus from a split partner when its tile is inactive inside a focused surface", async () => {
+    const actions = editingUserActions(INLINE_EDIT_INITIAL_CONTENT);
+    const baseEditing = actions.editing;
+    if (baseEditing === null) throw new Error("expected editing actions");
+
+    render(
+      <PaneFocusProbeContext.Provider value={() => true}>
+        <TooltipProvider>
+          <UserMessageBody
+            actions={{
+              ...actions,
+              editing: { ...baseEditing, isActive: false },
+            }}
+            message={{
+              ...plainUserMessage("Edit this message"),
+              structuredContent: INLINE_EDIT_INITIAL_CONTENT,
+            }}
+          />
+        </TooltipProvider>
+      </PaneFocusProbeContext.Provider>,
+    );
+
+    const inlineEditor = await screen.findByRole("textbox", {
+      name: "Edit message",
+    });
+
+    const activePaneComposer = document.createElement("textarea");
+    document.body.append(activePaneComposer);
+    const activePaneFocus = vi.fn();
+    const unregisterPartner = registerComposerFocus(
+      "active-split-pane-composer",
+      {
+        focus: (isCurrent) => {
+          activePaneFocus();
+          if (isCurrent()) activePaneComposer.focus();
+        },
+        containsActiveElement: (activeElement) =>
+          activeElement === activePaneComposer,
+        isEligible: () => activePaneComposer.isConnected,
+      },
+      true,
+      () => true,
+    );
+
+    try {
+      expect(focusRegisteredActiveComposer()).toBe(true);
+      expect(activePaneFocus).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(activePaneComposer);
+      expect(document.activeElement).not.toBe(inlineEditor);
+      expect(
+        composerPickerMocks.useComposerPickerItems,
+      ).toHaveBeenLastCalledWith(expect.objectContaining({ isActive: false }));
+    } finally {
+      unregisterPartner();
+      activePaneComposer.remove();
+    }
   });
 });

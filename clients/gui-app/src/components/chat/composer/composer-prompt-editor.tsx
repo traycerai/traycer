@@ -31,6 +31,7 @@ import type {
 } from "@/lib/composer/file-attachments";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
+import { useComposerFocusSurfaceId } from "@/components/home/composer/composer-focus-surface-context";
 import { registerComposerFocus } from "@/lib/composer/composer-focus-registry";
 import {
   cancelPrimaryFocusIntent,
@@ -399,7 +400,9 @@ function useIngestPastedComposerImagesGetter(
 }
 
 function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
-  const composerSurfaceId = useId();
+  const inheritedSurfaceId = useComposerFocusSurfaceId();
+  const fallbackSurfaceId = useId();
+  const composerSurfaceId = inheritedSurfaceId ?? fallbackSurfaceId;
   const {
     initialContent,
     initialSelection,
@@ -458,11 +461,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const initialSelectionRef = useRef(normalizedInitial.selection);
   const initialAutofocusSelectionPreparedRef = useRef(false);
   const isActiveRef = useRef(isActive);
-  const isPaneFocusedNowRef = useRef(isPaneFocusedNow);
   useLayoutEffect(() => {
     isActiveRef.current = isActive;
-    isPaneFocusedNowRef.current = isPaneFocusedNow;
-  }, [isActive, isPaneFocusedNow]);
+  }, [isActive]);
   useEffect(() => {
     onSubmitRef.current = onSubmit;
     onDocumentChangeRef.current = onDocumentChange;
@@ -627,7 +628,13 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     // `onDocumentChange` for a document that never changed. Suppress it: this
     // call carries no content change to report.
     editor.setEditable(!disabled, false);
-  }, [editor, disabled]);
+    if (disabled) {
+      cancelPrimaryFocusIntent(
+        (target) =>
+          target.kind === "composer" && target.surfaceId === composerSurfaceId,
+      );
+    }
+  }, [composerSurfaceId, editor, disabled]);
 
   useLayoutEffect(() => {
     if (editor === null) return;
@@ -652,6 +659,8 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
             window.requestAnimationFrame(() => {
               if (
                 editor.isDestroyed ||
+                !editor.isEditable ||
+                !isPaneFocusedNow() ||
                 !isEditorDomEligible(editor) ||
                 !editor.view.hasFocus()
               ) {
@@ -675,11 +684,14 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
           activeElement === editor.view.dom ||
           (activeElement !== null && editor.view.dom.contains(activeElement)),
         // A modal dialog aria-hides (and may inert) the chat behind it while
-        // its own new-agent composer stays mounted. Both editors can still
-        // claim `isActive` in the same pane; the hidden one's DOM is connected
-        // but cannot own keyboard focus. Let the registry skip it so a picker
-        // closing in the dialog returns focus to the dialog's editor.
-        isEligible: () => isEditorDomEligible(editor),
+        // its own new-agent composer stays mounted, a disabled editor ignores
+        // ProseMirror's `view.focus()` (which would strand an unfulfilled
+        // intent), and an unfocused pane must never reclaim focus on reconcile.
+        isEligible: () =>
+          !editor.isDestroyed &&
+          editor.isEditable &&
+          isPaneFocusedNow() &&
+          isEditorDomEligible(editor),
       },
       isActive,
       isPaneFocusedNow,
@@ -791,9 +803,11 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const canFocusEditor = useCallback(
     (liveEditor: Editor): boolean =>
       isActiveRef.current &&
-      isPaneFocusedNowRef.current() &&
+      !liveEditor.isDestroyed &&
+      liveEditor.isEditable &&
+      isPaneFocusedNow() &&
       isEditorDomEligible(liveEditor),
-    [],
+    [isPaneFocusedNow],
   );
 
   const clear = useCallback(() => {
