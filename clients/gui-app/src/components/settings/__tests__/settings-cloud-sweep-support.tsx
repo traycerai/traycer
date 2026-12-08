@@ -241,6 +241,7 @@ export function nullBoundReadReport(): string[] {
     const route = hostRpcRouteOf(read.method);
     if (route !== "target-host" && route !== "sender-host") continue;
     if (read.hostId !== null && read.hostId !== POOL_HOST_ID) continue;
+    if (!read.ran || read.concealed) continue;
     lines.add(
       `read ${read.method} -> ${read.hostId === null ? "none" : "pool"}  via ${read.chain.join(" < ")}`,
     );

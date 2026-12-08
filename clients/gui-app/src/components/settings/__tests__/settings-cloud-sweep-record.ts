@@ -5,6 +5,7 @@ import type {
   hostRpcRouteOf,
   HostRpcDispatchDecision,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 
 /**
@@ -27,6 +28,21 @@ interface RecordedRead {
   readonly method: string;
   readonly hostId: string | null;
   readonly chain: readonly string[];
+  /**
+   * The read left its idle pending state: it fetched, or settled. A read its
+   * caller holds disabled, or one rendered inside a hidden `<Activity>` (whose
+   * effects, and so its query observer, never run), stays idle and pending.
+   */
+  readonly ran: boolean;
+  /** Rendered inside a scope gate's hidden body, which nothing on screen shows. */
+  readonly concealed: boolean;
+}
+
+function queryRan(result: unknown): boolean {
+  if (typeof result !== "object" || result === null) return false;
+  const status: unknown = Reflect.get(result, "status");
+  const fetchStatus: unknown = Reflect.get(result, "fetchStatus");
+  return status !== "pending" || fetchStatus === "fetching";
 }
 
 export const refusals: Refusal[] = [];
@@ -121,13 +137,17 @@ interface ReadOptions {
 export function recordingRead<Args extends ReadOptions, Result>(
   actual: (args: Args) => Result,
 ): (args: Args) => Result {
-  return (args) => {
+  return function useRecordedRead(args) {
+    const concealed = usePortalConcealed();
+    const result = actual(args);
     reads.push({
       method: args.method,
       hostId: args.client?.getActiveHostId() ?? null,
       chain: componentChain(),
+      ran: queryRan(result),
+      concealed,
     });
-    return actual(args);
+    return result;
   };
 }
 
@@ -157,7 +177,7 @@ export function recordingQueries<Hook extends (...args: never[]) => unknown>(
   actual: Hook,
 ): Hook {
   return new Proxy(actual, {
-    apply(target, thisArg, args: unknown[]) {
+    apply: function useRecordedQueries(target, thisArg, args: unknown[]) {
       const options: unknown = args[0];
       const hostId = activeHostIdOf(
         typeof options === "object" && options !== null
@@ -165,10 +185,17 @@ export function recordingQueries<Hook extends (...args: never[]) => unknown>(
           : null,
       );
       const chain = componentChain();
-      for (const method of requestMethods(options)) {
-        reads.push({ method, hostId, chain });
-      }
+      const concealed = usePortalConcealed();
       const result: unknown = Reflect.apply(target, thisArg, args);
+      requestMethods(options).forEach((method, index) => {
+        reads.push({
+          method,
+          hostId,
+          chain,
+          ran: Array.isArray(result) ? queryRan(result[index]) : true,
+          concealed,
+        });
+      });
       return result;
     },
   });
