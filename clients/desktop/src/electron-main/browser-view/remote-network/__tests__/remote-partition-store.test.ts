@@ -106,7 +106,7 @@ describe("remote-partition-store", () => {
     await rm(electronState.userDataDir, { recursive: true, force: true });
   });
 
-  it("uses an in-memory partition with no persist: prefix and writes no disk index when saved logins is off, and removes existing persisted partitions when turned off", async () => {
+  it("uses an in-memory partition with no persist: prefix and writes no disk index when saved logins is off, and keeps the persisted partitions on disk until a removal names them", async () => {
     const pPersisted = remotePartitionFor("user-a", "host-1");
     expect(pPersisted.startsWith("persist:traycer-remote-")).toBe(true);
     await recordRemotePartition({

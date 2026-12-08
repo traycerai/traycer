@@ -718,10 +718,12 @@ describe("remote-network IPC wiring", () => {
       "connected Traycer hosts",
     );
 
+    // Off leaves every persisted remote partition on disk, unused, for
+    // turning saving on again to bring back.
     await setSavedLoginsHandler({}, false);
     expect(isBrowserSavedLoginsEnabled()).toBe(false);
-    expect(remotePartitionsOfUser("user-a")).toEqual([]);
-    expect(remotePartitionsOfUser("user-b")).toEqual([]);
+    expect(remotePartitionsOfUser("user-b")).toEqual([pB]);
+    expect(getOrCreateSession(pB).clearStorageDataCalls).toBe(0);
 
     await initBrowserSavedLogins(join(state.userDataDir, "logins-on.json"));
     await recordRemotePartition({
@@ -800,8 +802,9 @@ describe("remote-network IPC wiring", () => {
     });
 
     // A tab of this computer's own host and an accepted real tab are
-    // recreated. A real tab its home had not accepted yet is still on the
-    // persisted partition, and closes with it.
+    // recreated. A real tab its home had not accepted yet is left on the
+    // persisted partition, as an unaccepted tab of this computer's own host
+    // is left on its jar: nothing closes it.
     const local = guest("local-host", "local-tab");
     const real = guest("host-1", "real-tab");
     const unaccepted = guest("host-1", "unaccepted-tab");
@@ -811,17 +814,89 @@ describe("remote-network IPC wiring", () => {
 
     await setSavedLogins({}, false);
 
-    expect(reportedGuests()).toEqual([local, real, unaccepted]);
-    // The recreated ones once the pref names the new jar, before the removal
-    // could close a re-placed tab again; the one the removal closed only once
-    // its partition is wiped.
-    expect(state.reported[0]?.wipes.get(persisted) ?? 0).toBe(0);
-    expect(state.reported.at(-1)?.wipes.get(persisted)).toBe(1);
+    expect(reportedGuests()).toEqual([local, real]);
+    expect(getOrCreateSession(persisted).clearStorageDataCalls).toBe(0);
 
     state.reported.length = 0;
     state.recreated.push(local, real);
     await setSavedLogins({}, true);
     expect(reportedGuests()).toEqual([local, real]);
+  });
+
+  it("brings a real tab back on its persisted partition, signed in as before, when saving is turned off and on again", async () => {
+    const bridge = makeBridge({
+      userId: "user-a",
+      token: "tok-a",
+      verified: true,
+    });
+    registerBrowserViewIpc(bridge as never);
+    disposers.push(...bridge.disposeFns);
+    const setSavedLogins = bridge.handlers.get(
+      RunnerHostInvoke.browserViewSaveLoginsSet,
+    );
+    if (setSavedLogins === undefined) throw new Error("missing toggle");
+    const persisted = remotePartitionFor("user-a", "host-1");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: persisted,
+    });
+    const real = guest("host-1", "real-tab");
+
+    // Off: the tab's home places it again in memory, signed out, and its
+    // persisted partition stays on disk with what it holds, unused.
+    state.recreated.push(real);
+    await setSavedLogins({}, false);
+    expect(reportedGuests()).toEqual([real]);
+    expect(remotePartitionFor("user-a", "host-1")).not.toBe(persisted);
+    expect(remotePartitionsOfUser("user-a")).toEqual([persisted]);
+    const onDisk = JSON.parse(
+      await readFile(browserRemotePartitionsFilePath(), "utf8"),
+    ) as { readonly entries: ReadonlyArray<{ readonly partition: string }> };
+    expect(onDisk.entries.map((entry) => entry.partition)).toEqual([persisted]);
+
+    // On: its home places it again on that same partition, which nothing has
+    // cleared, so the sign-in saved there is back.
+    state.reported.length = 0;
+    state.recreated.push(real);
+    await setSavedLogins({}, true);
+    expect(reportedGuests()).toEqual([real]);
+    expect(remotePartitionFor("user-a", "host-1")).toBe(persisted);
+    expect(remotePartitionsOfUser("user-a")).toEqual([persisted]);
+    expect(getOrCreateSession(persisted).clearStorageDataCalls).toBe(0);
+    expect(getOrCreateSession(persisted).clearCacheCalls).toBe(0);
+  });
+
+  it("clears with Forget saved logins the persisted remote partitions turning saving off kept", async () => {
+    const bridge = makeBridge({
+      userId: "user-a",
+      token: "tok-a",
+      verified: true,
+    });
+    registerBrowserViewIpc(bridge as never);
+    disposers.push(...bridge.disposeFns);
+    const setSavedLogins = bridge.handlers.get(
+      RunnerHostInvoke.browserViewSaveLoginsSet,
+    );
+    const forget = bridge.handlers.get(
+      RunnerHostInvoke.browserViewForgetLogins,
+    );
+    if (setSavedLogins === undefined || forget === undefined) {
+      throw new Error("missing browser-view handlers");
+    }
+    const persisted = remotePartitionFor("user-a", "host-1");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: persisted,
+    });
+
+    await setSavedLogins({}, false);
+    expect(remotePartitionsOfUser("user-a")).toEqual([persisted]);
+    expect(getOrCreateSession(persisted).clearStorageDataCalls).toBe(0);
+
+    await forget({}, {});
+    expect(getOrCreateSession(persisted).clearStorageDataCalls).toBe(1);
   });
 
   it("tells the homes of every guest Forget saved logins recreated", async () => {

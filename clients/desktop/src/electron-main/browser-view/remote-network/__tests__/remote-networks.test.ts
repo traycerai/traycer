@@ -1313,11 +1313,8 @@ describe("RemoteNetworks", () => {
 
     const ensuring = networks.ensure("host-a");
     await vi.waitFor(() => expect(opened).toHaveLength(1));
-    // Settings turns saving off, and its removal finds nothing recorded yet.
+    // Settings turns saving off before anything is recorded.
     await setBrowserSavedLoginsEnabled(false);
-    await removeRemotePartitions((entry) =>
-      entry.partition.startsWith("persist:"),
-    );
     probing.setReady(true, "supported");
 
     const answer = await ensuring;
@@ -1328,7 +1325,7 @@ describe("RemoteNetworks", () => {
     expect(state.sessions.get(persisted)?.proxyConfigs ?? []).toEqual([]);
   });
 
-  it("retires the persisted network it built and starts again in memory when saving logins is turned off while the proxy is set", async () => {
+  it("retires the persisted network it built, keeping its partition on disk, and starts again in memory when saving logins is turned off while the proxy is set", async () => {
     await setBrowserSavedLoginsEnabled(true);
     const row = makeRemoteEntry({
       hostId: "host-a",
@@ -1374,11 +1371,14 @@ describe("RemoteNetworks", () => {
     expect(networks.answerChallenge(makeProxyChallenge(persistedPort))).toBe(
       null,
     );
-    expect(persistedSession.clearStorageDataCalls).toBe(1);
+    // The persisted partition stays on disk with what it holds, unused, as
+    // turning saving off leaves every one, for turning it on to bring back.
+    expect(persistedSession.clearStorageDataCalls).toBe(0);
     const onDisk = JSON.parse(
       await readFile(browserRemotePartitionsFilePath(), "utf8"),
-    ) as { readonly entries: readonly unknown[] };
-    expect(onDisk.entries).toEqual([]);
+    ) as { readonly entries: ReadonlyArray<{ readonly partition: string }> };
+    expect(onDisk.entries.map((entry) => entry.partition)).toEqual([persisted]);
+    expect(remotePartitionsOfUser("user-a")).toEqual([persisted, inMemory]);
   });
 
   it("keeps the port a retired network's session still points at from the next listener, even when the OS hands it straight back", async () => {
