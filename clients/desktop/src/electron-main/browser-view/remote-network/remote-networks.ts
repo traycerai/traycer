@@ -207,6 +207,14 @@ export class RemoteNetworks {
   >();
   private readonly pendingEmitWrites = new Map<string, Set<Promise<void>>>();
   private readonly forgetEpochs = new Map<string, number>();
+  /**
+   * The origins each remote partition's pages showed this run. localStorage
+   * is not enumerable, so these are the only names a site clear has for the
+   * localStorage it must empty, as the primary capture's remembered origins
+   * are for the shared jar. Kept apart from that capture, which a remote page
+   * never enters.
+   */
+  private readonly visitedOrigins = new WeakMap<object, Set<string>>();
   private disposed = false;
 
   constructor(private readonly deps: RemoteNetworksDeps) {
@@ -278,6 +286,14 @@ export class RemoteNetworks {
     const target = asRemoteEntry(await this.deps.directory.resolve(hostId));
     if (target === null) return { kind: "unavailable" };
     const partition = partitionForTarget(target.hostId);
+    // A home partition is persisted or in memory by the saved-logins pref, so
+    // turning saving on or off while this run waits makes its partition stale.
+    // The run then starts again on the current one, under the same queued
+    // promise, so a caller that joined it gets the current partition too.
+    const isStale = (): boolean =>
+      partitionForTarget(target.hostId) !== partition;
+    const retry = (): Promise<RemoteNetworkAnswer> =>
+      this.ensurePartitionNow(userId, hostId, partitionForTarget, isolated);
     if (isolated) {
       let release = this.pendingIsolatedReleases.get(partition);
       while (release !== undefined) {
@@ -292,9 +308,11 @@ export class RemoteNetworks {
     let existing = this.networks.get(partition);
     if (existing !== undefined && existing.credential !== null) {
       await existing.proxyReady;
+      if (this.disposed || this.deps.userId() !== userId) {
+        return { kind: "unavailable" };
+      }
+      if (isStale()) return retry();
       if (
-        this.disposed ||
-        this.deps.userId() !== userId ||
         existing.credential === null ||
         this.networks.get(partition) !== existing
       ) {
@@ -336,6 +354,10 @@ export class RemoteNetworks {
       link.end();
       return { kind: "unavailable" };
     }
+    if (isStale()) {
+      link.end();
+      return retry();
+    }
     const afterProbe = asRemoteEntry(this.deps.directory.peek(hostId));
     if (afterProbe === null) {
       link.end();
@@ -354,6 +376,12 @@ export class RemoteNetworks {
     if (network === null) {
       link.end();
       return { kind: "unavailable" };
+    }
+    const built = network !== existing;
+    if (isStale() && !this.disposed && this.deps.userId() === userId) {
+      link.end();
+      if (built) await this.retireStaleNetwork(network);
+      return retry();
     }
     const liveTarget = asRemoteEntry(this.deps.directory.peek(hostId));
     if (
@@ -381,9 +409,18 @@ export class RemoteNetworks {
     network.transportKey = transportKeyOf(liveTarget);
     network.credential = mintProxyCredential();
     await network.proxyReady;
+    if (this.disposed || this.deps.userId() !== userId) {
+      return { kind: "unavailable" };
+    }
+    if (isStale()) {
+      if (built) {
+        await this.retireStaleNetwork(network);
+      } else if (this.networks.get(partition) === network) {
+        this.tearDown(network, "stale");
+      }
+      return retry();
+    }
     if (
-      this.disposed ||
-      this.deps.userId() !== userId ||
       network.credential === null ||
       this.networks.get(partition) !== network
     ) {
@@ -402,6 +439,23 @@ export class RemoteNetworks {
       partition,
     });
     return { kind: "ready", partition, mode: network.mode };
+  }
+
+  /**
+   * Retires a network an ensure built for a partition that went stale before
+   * any page was born into it: its listener, and its record with whatever its
+   * jar holds. A persisted one must not stay on disk once saving is off.
+   */
+  private async retireStaleNetwork(network: PartitionNetwork): Promise<void> {
+    if (this.networks.get(network.partition) === network) {
+      this.tearDown(network, "stale");
+      this.retireListener(network);
+    }
+    await removeRemotePartitions(
+      (entry) =>
+        entry.partition === network.partition &&
+        entry.userId === network.userId,
+    ).catch(() => undefined);
   }
 
   private async createNetwork(
@@ -659,7 +713,28 @@ export class RemoteNetworks {
   async clearSiteInTab(domain: string, guestSession: object): Promise<void> {
     const partitionSession = this.sessions.get(guestSession);
     if (partitionSession === undefined) return;
-    await clearBrowserSite(domain, partitionSession, () => []);
+    await clearBrowserSite(domain, partitionSession, () =>
+      this.visitedOriginsOf(partitionSession),
+    );
+  }
+
+  /** A remote partition's page committed `url`: its origin is nameable now. */
+  noteVisitedOrigin(guestSession: object, url: string): void {
+    const partitionSession = this.sessions.get(guestSession);
+    if (partitionSession === undefined) return;
+    const origin = httpOriginOf(url);
+    if (origin === null) return;
+    const origins = this.visitedOrigins.get(partitionSession);
+    if (origins === undefined) {
+      this.visitedOrigins.set(partitionSession, new Set([origin]));
+    } else {
+      origins.add(origin);
+    }
+  }
+
+  /** The origins {@link noteVisitedOrigin} recorded for this partition. */
+  visitedOriginsOf(partitionSession: object): readonly string[] {
+    return [...(this.visitedOrigins.get(partitionSession) ?? [])];
   }
 
   /**
@@ -903,18 +978,20 @@ export async function clearRemoteSiteForUser(
   domain: string,
 ): Promise<void> {
   await everyPartitionOf(userId, async (entry, partitionSession) => {
+    const visitedOrigins = (): readonly string[] =>
+      active?.visitedOriginsOf(partitionSession) ?? [];
     if (
       active?.hasObserver(entry.partition) === true ||
       !isPersistedRemotePartition(entry.partition) ||
       active?.isKnownTeamHost(entry.hostId) === true
     ) {
-      await clearBrowserSite(domain, partitionSession, () => []);
+      await clearBrowserSite(domain, partitionSession, visitedOrigins);
       return;
     }
     const before = browserStorageCookies(
       await partitionSession.cookies.get({ domain }),
     ).filter((cookie) => cookieDomainInScope(cookie.domain, domain));
-    await clearBrowserSite(domain, partitionSession, () => []);
+    await clearBrowserSite(domain, partitionSession, visitedOrigins);
     if (before.length === 0) return;
     const after = browserStorageCookies(
       await partitionSession.cookies.get({ domain }),
@@ -996,6 +1073,18 @@ export async function forgetRemoteLoginsForUser(
       );
     }
   });
+}
+
+/** The origin of an http(s) URL; `null` for any other. */
+function httpOriginOf(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? parsed.origin
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 async function everyPartitionOf(

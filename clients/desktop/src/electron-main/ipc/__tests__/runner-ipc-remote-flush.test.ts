@@ -499,6 +499,7 @@ import {
 } from "../../browser-view/remote-network/remote-partition-store";
 import { BROWSER_COOKIE_REMOVAL_GRACE_MS } from "../../browser-view/storage/browser-cookie-change-observer";
 import { RemoteNetworks } from "../../browser-view/remote-network/remote-networks";
+import { FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS } from "../../browser-sessions/browser-sessions-owner";
 import { EpicWindowOwnership } from "../../windows/epic-window-ownership";
 import { PerWindowState } from "../../windows/per-window-state";
 import { installHostWakeRecovery } from "../../startup/host-wake-recovery";
@@ -1113,6 +1114,33 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
       );
     } finally {
       perfSpy.mockRestore();
+    }
+  });
+
+  it("lets a window close and a quit go on once a stalled remote partition flush passes the final-flush deadline", async () => {
+    const { bridge } = await setupBridgeAndOpenHosts();
+    const stalled = vi
+      .spyOn(RemoteNetworks.prototype, "flushAllPartitions")
+      .mockImplementation(() => new Promise<void>(() => undefined));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let quitDone = false;
+      let closeDone = false;
+      void bridge.captureFinalBrowserState().then(() => {
+        quitDone = true;
+      });
+      void bridge.captureFinalBrowserStateForWindow("window-1").then(() => {
+        closeDone = true;
+      });
+
+      await vi.advanceTimersByTimeAsync(FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS);
+
+      expect(stalled).toHaveBeenCalledTimes(2);
+      expect(quitDone).toBe(true);
+      expect(closeDone).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      stalled.mockRestore();
     }
   });
 

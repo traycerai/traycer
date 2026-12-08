@@ -590,6 +590,23 @@ describe("clear-site IPC jar targeting", () => {
     expect(fixture.forgetAllResets).toBe(1);
   });
 
+  it("re-runs a forget-all that did not finish clearing when it registers, and marks it cleared", async () => {
+    const ledger =
+      await import("../../browser-view/storage/browser-forget-ledger");
+    await ledger.recordForgetAllBrowserLogins();
+    expect(ledger.browserForgetLedgerPendingClears().forgetAll).not.toBeNull();
+    const { registerBrowserViewIpc } = await import("../browser-view-ipc");
+
+    registerBrowserViewIpc(makeBridge() as never);
+
+    // The boot pass reads the jar plane's principal before its first await,
+    // while registration is still declaring everything after that pass.
+    await vi.waitFor(() =>
+      expect(ledger.browserForgetLedgerPendingClears().forgetAll).toBeNull(),
+    );
+    expect(fixture.jarClears).toEqual([fixture.durablePartition]);
+  });
+
   it("confirms in main before clearing ONE saved login, and refuses a cancelled dialog", async () => {
     // H05's residual, closed by H10: a renderer looping the saved-sites list
     // used to reproduce forget-all one domain at a time with no dialog, because

@@ -142,7 +142,10 @@ vi.mock("../../browser-session", () => ({
 
 import { createServer as createRawServer } from "node:net";
 import { ensureBrowserViewSessionForPartition } from "../../browser-session";
-import { initBrowserSavedLogins } from "../../storage/browser-saved-logins";
+import {
+  initBrowserSavedLogins,
+  setBrowserSavedLoginsEnabled,
+} from "../../storage/browser-saved-logins";
 import {
   browserRemotePartitionsFilePath,
   initRemotePartitionStore,
@@ -1121,5 +1124,108 @@ describe("RemoteNetworks", () => {
         probe.once("error", reject);
       }),
     ).rejects.toThrow();
+  });
+
+  it("starts again on the in-memory partition, recording nothing on disk, when saving logins is turned off during the probe", async () => {
+    await setBrowserSavedLoginsEnabled(true);
+    const row = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Home A",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/a",
+      publicKey: "a2V5LWE=",
+    });
+    const probing = new FakeTunnelSessionPort(false, "unknown");
+    const opened: FakeTunnelSessionPort[] = [];
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => {
+        const next =
+          opened.length === 0
+            ? probing
+            : new FakeTunnelSessionPort(true, "supported");
+        opened.push(next);
+        return next;
+      },
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+      onPartitionDelta: () => false,
+    });
+    activeNetworks.push(networks);
+    const persisted = remotePartitionFor("user-a", "host-a");
+
+    const ensuring = networks.ensure("host-a");
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    // Settings turns saving off, and its removal finds nothing recorded yet.
+    await setBrowserSavedLoginsEnabled(false);
+    await removeRemotePartitions((entry) =>
+      entry.partition.startsWith("persist:"),
+    );
+    probing.setReady(true, "supported");
+
+    const answer = await ensuring;
+    const inMemory = remotePartitionFor("user-a", "host-a");
+    expect(inMemory).not.toBe(persisted);
+    expect(answer).toMatchObject({ kind: "ready", partition: inMemory });
+    expect(remotePartitionsOfUser("user-a")).toEqual([inMemory]);
+    expect(state.sessions.get(persisted)?.proxyConfigs ?? []).toEqual([]);
+  });
+
+  it("retires the persisted network it built and starts again in memory when saving logins is turned off while the proxy is set", async () => {
+    await setBrowserSavedLoginsEnabled(true);
+    const row = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Home A",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/a",
+      publicKey: "a2V5LWE=",
+    });
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => new FakeTunnelSessionPort(true, "supported"),
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+      onPartitionDelta: () => false,
+    });
+    activeNetworks.push(networks);
+    const persisted = remotePartitionFor("user-a", "host-a");
+    const persistedSession = getOrCreateSession(persisted);
+    const proxySet = Promise.withResolvers<void>();
+    persistedSession.setProxy = async (config) => {
+      persistedSession.proxyConfigs.push(config);
+      await proxySet.promise;
+    };
+
+    const ensuring = networks.ensure("host-a");
+    await vi.waitFor(() =>
+      expect(persistedSession.proxyConfigs).toHaveLength(1),
+    );
+    const persistedPort = proxyPortFromSession(persisted);
+    expect(remotePartitionsOfUser("user-a")).toEqual([persisted]);
+    // Settings turns saving off while the persisted network is still coming up.
+    await setBrowserSavedLoginsEnabled(false);
+    proxySet.resolve();
+
+    const answer = await ensuring;
+    const inMemory = remotePartitionFor("user-a", "host-a");
+    expect(answer).toMatchObject({ kind: "ready", partition: inMemory });
+    expect(networks.answerChallenge(makeProxyChallenge(persistedPort))).toBe(
+      null,
+    );
+    expect(persistedSession.clearStorageDataCalls).toBe(1);
+    const onDisk = JSON.parse(
+      await readFile(browserRemotePartitionsFilePath(), "utf8"),
+    ) as { readonly entries: readonly unknown[] };
+    expect(onDisk.entries).toEqual([]);
   });
 });

@@ -179,7 +179,10 @@ import { zoomPercentToFactor } from "../windows/window-zoom";
 import { registerBrowserViewIpc } from "./browser-view-ipc";
 import { relaysPagePrompts } from "../browser-view/capture/native-dialog-relay";
 import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../ipc-contracts/guest-prompt-channel";
-import type { BrowserSessionsRegistry } from "../browser-sessions/browser-sessions-owner";
+import {
+  FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS,
+  type BrowserSessionsRegistry,
+} from "../browser-sessions/browser-sessions-owner";
 import { registerPipCaptureIpc } from "./pip-capture-ipc";
 import type { BrowserViewManager } from "../browser-view/browser-view-manager";
 import { registerMenuIpc } from "./menu-ipc";
@@ -1426,8 +1429,40 @@ export class RunnerIpcBridge {
   async captureFinalBrowserState(): Promise<void> {
     await Promise.all([
       this.browserSessions?.captureFinalPrimaryProfiles(null),
-      this.flushRemotePartitions?.(),
+      this.flushRemotePartitionsBeforeTeardown(),
     ]);
+  }
+
+  /**
+   * The remote partitions' last flush before a window close or quit, under
+   * the same bound as the primary capture beside it. It waits on cookie reads
+   * and index writes, so a stalled one must not hold the close or quit. A
+   * flush that finishes inside the bound is awaited in full, and its failure
+   * still reaches the caller.
+   */
+  private async flushRemotePartitionsBeforeTeardown(): Promise<void> {
+    const flush = this.flushRemotePartitions?.();
+    if (flush === undefined) return;
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<"late">((resolve) => {
+      timer = setTimeout(() => {
+        resolve("late");
+      }, FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS);
+    });
+    try {
+      const outcome = await Promise.race([
+        flush.then(() => "flushed" as const),
+        deadline,
+      ]);
+      if (outcome === "late") {
+        log.warn(
+          "[desktop] final remote partition flush passed its deadline - continuing",
+          { deadlineMs: FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS },
+        );
+      }
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -1483,7 +1518,7 @@ export class RunnerIpcBridge {
   async captureFinalBrowserStateForWindow(windowId: string): Promise<void> {
     await Promise.all([
       this.browserSessions?.captureFinalPrimaryProfiles(windowId),
-      this.flushRemotePartitions?.(),
+      this.flushRemotePartitionsBeforeTeardown(),
     ]);
   }
 

@@ -30,6 +30,7 @@ class FakePartitionCookieJar {
   private readonly listeners = new Set<CookieChangeListener>();
   readonly proxyConfigs: ProxyConfig[] = [];
   clearStorageDataCalls = 0;
+  readonly localStorageClears: string[] = [];
 
   async setProxy(config: ProxyConfig): Promise<void> {
     this.proxyConfigs.push(config);
@@ -37,7 +38,20 @@ class FakePartitionCookieJar {
 
   async clearCache(): Promise<void> {}
 
-  async clearStorageData(): Promise<void> {
+  async clearStorageData(
+    options:
+      | { readonly origin: string; readonly storages: readonly string[] }
+      | undefined,
+  ): Promise<void> {
+    // One origin's localStorage, as a site clear asks for it: no cookie goes.
+    if (
+      options !== undefined &&
+      options.storages.length === 1 &&
+      options.storages[0] === "localstorage"
+    ) {
+      this.localStorageClears.push(options.origin);
+      return;
+    }
     this.clearStorageDataCalls += 1;
     const removed = this.jar.splice(0);
     for (const cookie of removed) {
@@ -650,6 +664,51 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       },
     });
     expect(await coldSession.cookies.get({})).toHaveLength(1);
+  });
+
+  it("clears the localStorage of the in-scope origins a remote partition's pages showed this run, on clearSiteInTab and clearRemoteSiteForUser", async () => {
+    const entries = new Map<string, HostDirectoryEntry>([
+      [
+        "live-home",
+        makeRemoteEntry({
+          hostId: "live-home",
+          label: "Live Home",
+          kind: "personal",
+          ownerId: "user-a",
+          ownerKind: "user",
+        }),
+      ],
+    ]);
+    const networks = makeNetworks({
+      userId: () => "user-a",
+      entries,
+      delivered: [],
+      online: () => true,
+      onPortOpen: () => undefined,
+    });
+    const live = await networks.ensure("live-home");
+    if (live.kind !== "ready") throw new Error("expected ready");
+    const liveSession = getOrCreateSession(live.partition);
+
+    networks.noteVisitedOrigin(liveSession, "https://app.tab-clear.test/login");
+    networks.noteVisitedOrigin(liveSession, "https://keep-me.test/");
+    networks.noteVisitedOrigin(liveSession, "about:blank");
+    // A page outside any remote partition is not this module's to name.
+    const notRemote = getOrCreateSession("persist:traycer-browser");
+    networks.noteVisitedOrigin(notRemote, "https://app.tab-clear.test/");
+
+    await networks.clearSiteInTab("tab-clear.test", liveSession);
+    expect(liveSession.localStorageClears).toEqual([
+      "https://app.tab-clear.test",
+    ]);
+
+    networks.noteVisitedOrigin(liveSession, "https://www.clear-me.test/home");
+    await clearRemoteSiteForUser("user-a", "clear-me.test");
+    expect(liveSession.localStorageClears).toEqual([
+      "https://app.tab-clear.test",
+      "https://www.clear-me.test",
+    ]);
+    expect(networks.visitedOriginsOf(notRemote)).toEqual([]);
   });
 
   it("suppresses per-key removals on forgetRemoteLoginsForUser, sends forget to each personal home (or queues offline), and skips team homes", async () => {

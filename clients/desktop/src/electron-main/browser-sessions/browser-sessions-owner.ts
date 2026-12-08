@@ -563,9 +563,11 @@ export class BrowserSessionsRegistry {
    * discards that queue, so the removals must outlive it on disk too.
    *
    * A stream still settling a host-requested release of a `primary` tab is
-   * tried first. The home seeds the page it reopens in that tab's place only
-   * after the release's `remotePartitionReleaseFlushed`, and that answer
-   * follows this delta only on the same connection.
+   * tried first, and keeps the delta even while its attach sync is still
+   * reading its snapshot: queued there, it goes out ahead of the release's
+   * `remotePartitionReleaseFlushed`. The home seeds the page it reopens in
+   * that tab's place only after that answer, and the answer follows this
+   * delta only on the same connection.
    */
   sendRemotePartitionCookiesDelta(
     userId: string,
@@ -583,6 +585,12 @@ export class BrowserSessionsRegistry {
         // Sent with the host away, the delta is only queued, so the caller
         // keeps its removals for the next attach sync as well.
         return stream.isHostAttached();
+      }
+      if (
+        stream.isReleasingPrimaryTab() &&
+        stream.enqueueRemotePartitionAttachDelta(delta)
+      ) {
+        return true;
       }
       if (
         bufferingCandidate === null &&
@@ -692,6 +700,13 @@ export class BrowserSessionsRegistry {
     }
     return addressed.size;
   }
+}
+
+/** One connection's attach sync, and the deltas it buffers while it reads. */
+interface RemotePartitionAttachRun {
+  readonly connectionId: string;
+  readonly queue: BrowserRemotePartitionCookiesDelta[];
+  buffering: boolean;
 }
 
 /**
@@ -808,9 +823,12 @@ class BrowserSessionsStream {
   private openedPersonalRemote = false;
   private remotePartitionAttachSyncStartedConnectionId: string | null = null;
   private remotePartitionAttachSyncedConnectionId: string | null = null;
-  private remotePartitionAttachBufferingConnectionId: string | null = null;
-  private readonly remotePartitionAttachQueue: BrowserRemotePartitionCookiesDelta[] =
-    [];
+  /**
+   * The attach sync that owns this stream's attach state, while it runs. Only
+   * it buffers into its queue, and only it may change that state: a run that
+   * a newer one replaced drains nothing but its own queue.
+   */
+  private remotePartitionAttach: RemotePartitionAttachRun | null = null;
   /** The latest attach sync, which a release's flush waits behind. */
   private remotePartitionAttachSyncRun: Promise<void> | null = null;
 
@@ -1172,17 +1190,21 @@ class BrowserSessionsStream {
   }
 
   isBufferingRemotePartitionAttach(): boolean {
+    const run = this.remotePartitionAttach;
     return (
+      run !== null &&
+      run.buffering &&
       this.connectionId !== null &&
-      this.remotePartitionAttachBufferingConnectionId === this.connectionId
+      run.connectionId === this.connectionId
     );
   }
 
   enqueueRemotePartitionAttachDelta(
     delta: BrowserRemotePartitionCookiesDelta,
   ): boolean {
-    if (!this.isBufferingRemotePartitionAttach()) return false;
-    this.remotePartitionAttachQueue.push(delta);
+    const run = this.remotePartitionAttach;
+    if (run === null || !this.isBufferingRemotePartitionAttach()) return false;
+    run.queue.push(delta);
     return true;
   }
 
@@ -1562,6 +1584,9 @@ class BrowserSessionsStream {
       this.sendLifecycleReadyIfReady();
     } else if (status === "open") {
       this.sendLifecycleReadyIfReady();
+      // An attach sync that a held reconnect cut short starts again on the
+      // same connection; one that completed or is still running does not.
+      this.startRemotePartitionAttachSyncIfDue();
       if (
         this.deps.jar.readForgetLedger(this.hostId).revision >
         this.sentForgetLedgerRevision
@@ -1708,24 +1733,34 @@ class BrowserSessionsStream {
           "continued",
         );
       }
-      const connectionId = this.connectionId;
-      if (
-        !this.disposed &&
-        frame.accepted &&
-        connectionId !== null &&
-        this.connectionStatus === "open" &&
-        this.openedPersonalRemote &&
-        (this.client?.supportsRemotePartitionCookieWriteBack() ?? false) &&
-        this.ownerIsCurrent() &&
-        this.remotePartitionAttachSyncStartedConnectionId !== connectionId
-      ) {
-        this.remotePartitionAttachSyncStartedConnectionId = connectionId;
-        this.remotePartitionAttachSyncRun =
-          this.runRemotePartitionAttachSync(connectionId);
-      }
+      this.startRemotePartitionAttachSyncIfDue();
       return;
     }
     this.emit({ kind: "frame", frame });
+  }
+
+  /**
+   * Starts this connection's attach sync once the home has accepted this
+   * window: at most one per connection, unless a held reconnect cut it short
+   * (see {@link runRemotePartitionAttachSync}).
+   */
+  private startRemotePartitionAttachSyncIfDue(): void {
+    const connectionId = this.connectionId;
+    if (
+      this.disposed ||
+      this.remoteDesktopAcceptance?.accepted !== true ||
+      connectionId === null ||
+      this.connectionStatus !== "open" ||
+      !this.openedPersonalRemote ||
+      !(this.client?.supportsRemotePartitionCookieWriteBack() ?? false) ||
+      !this.ownerIsCurrent() ||
+      this.remotePartitionAttachSyncStartedConnectionId === connectionId
+    ) {
+      return;
+    }
+    this.remotePartitionAttachSyncStartedConnectionId = connectionId;
+    this.remotePartitionAttachSyncRun =
+      this.runRemotePartitionAttachSync(connectionId);
   }
 
   private sendLifecycleReadyIfReady(): void {
@@ -1832,18 +1867,18 @@ class BrowserSessionsStream {
   }
 
   private retireRemotePartitionAttach(): void {
-    const userId = this.openedUserId;
-    if (userId !== null && this.remotePartitionAttachQueue.length > 0) {
-      this.persistDeltasAsPending(
-        userId,
-        this.remotePartitionAttachQueue.splice(0),
-      );
-    } else {
-      this.remotePartitionAttachQueue.length = 0;
+    const run = this.remotePartitionAttach;
+    this.remotePartitionAttach = null;
+    if (run !== null) {
+      run.buffering = false;
+      const userId = this.openedUserId;
+      const queued = run.queue.splice(0);
+      if (userId !== null && queued.length > 0) {
+        this.persistDeltasAsPending(userId, queued);
+      }
     }
     this.remotePartitionAttachSyncStartedConnectionId = null;
     this.remotePartitionAttachSyncedConnectionId = null;
-    this.remotePartitionAttachBufferingConnectionId = null;
   }
 
   private persistDeltasAsPending(
@@ -1876,8 +1911,11 @@ class BrowserSessionsStream {
     const userId = this.openedUserId;
     if (userId === null || !this.openedPersonalRemote) return;
     try {
-      await this.remotePartitionAttachSyncRun;
+      await this.settledRemotePartitionAttach();
       await this.deps.remotePartitions.flushPartition(userId, this.hostId);
+      // A delta the flush queued behind an attach sync still reading its
+      // snapshot goes out when that sync ends, so the answer waits for it.
+      await this.settledRemotePartitionAttach();
     } catch (error) {
       log.warn(
         "[browser-sessions] flushing a remote partition after a release failed",
@@ -1886,6 +1924,15 @@ class BrowserSessionsStream {
           error: describeLogError(error),
         },
       );
+    }
+  }
+
+  /** Resolves once no attach sync runs here, whichever one started last. */
+  private async settledRemotePartitionAttach(): Promise<void> {
+    for (;;) {
+      const running = this.remotePartitionAttachSyncRun;
+      await running;
+      if (this.remotePartitionAttachSyncRun === running) return;
     }
   }
 
@@ -1909,12 +1956,33 @@ class BrowserSessionsStream {
     });
   }
 
+  /**
+   * One connection's attach sync: the pending forget and removals, then the
+   * whole-partition snapshot, then whatever changed while the snapshot was
+   * read. It owns a run, with its own queue and buffering flag, and changes
+   * the stream's attach state only while it is still the stream's current
+   * run, so a sync that a newer connection's replaced drains only what it
+   * buffered itself.
+   *
+   * A held reconnect cuts a sync short (the stream is not `open`) without
+   * retiring the connection. The started marker is then cleared, so the
+   * `continued` resume starts it again on the same connection. A sync that
+   * ends any other way is not retried until a new connection attaches.
+   */
   private async runRemotePartitionAttachSync(
     connectionId: string,
   ): Promise<void> {
     const userId = this.openedUserId;
     if (userId === null) return;
+    const run: RemotePartitionAttachRun = {
+      connectionId,
+      queue: [],
+      buffering: false,
+    };
+    this.remotePartitionAttach = run;
+    const current = (): boolean => this.remotePartitionAttach === run;
     const stillValid = (): boolean =>
+      current() &&
       !this.disposed &&
       this.openedUserId === userId &&
       this.openedPersonalRemote &&
@@ -1924,8 +1992,25 @@ class BrowserSessionsStream {
       this.client.supportsRemotePartitionCookieWriteBack() &&
       this.remoteDesktopAcceptance?.accepted === true &&
       this.ownerIsCurrent();
+    const abandon = (): void => {
+      run.buffering = false;
+      const queued = run.queue.splice(0);
+      if (queued.length > 0) this.persistDeltasAsPending(userId, queued);
+      if (!current()) return;
+      this.remotePartitionAttach = null;
+      if (
+        !this.disposed &&
+        this.connectionId === connectionId &&
+        this.connectionStatus !== "open"
+      ) {
+        this.remotePartitionAttachSyncStartedConnectionId = null;
+      }
+    };
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (!stillValid()) return;
+      if (!stillValid()) {
+        abandon();
+        return;
+      }
       try {
         await this.deps.remotePartitions.flushPartition(userId, this.hostId);
       } catch (error) {
@@ -1937,9 +2022,12 @@ class BrowserSessionsStream {
           },
         );
       }
-      if (!stillValid()) return;
-      this.remotePartitionAttachBufferingConnectionId = connectionId;
-      this.remotePartitionAttachQueue.length = 0;
+      if (!stillValid()) {
+        abandon();
+        return;
+      }
+      run.buffering = true;
+      run.queue.length = 0;
       const epochBefore = this.deps.remotePartitions.forgetEpoch(
         userId,
         this.hostId,
@@ -1956,33 +2044,26 @@ class BrowserSessionsStream {
           hostId: this.hostId,
           error: describeLogError(error),
         });
-        this.persistDeltasAsPending(
-          userId,
-          this.remotePartitionAttachQueue.splice(0),
-        );
-        this.remotePartitionAttachBufferingConnectionId = null;
+        abandon();
         return;
       }
       if (!stillValid()) {
-        this.persistDeltasAsPending(
-          userId,
-          this.remotePartitionAttachQueue.splice(0),
-        );
-        this.remotePartitionAttachBufferingConnectionId = null;
+        abandon();
         return;
       }
       if (
         this.deps.remotePartitions.forgetEpoch(userId, this.hostId) !==
         epochBefore
       ) {
-        this.remotePartitionAttachBufferingConnectionId = null;
-        this.remotePartitionAttachQueue.length = 0;
+        run.buffering = false;
+        run.queue.length = 0;
         continue;
       }
       if (snapshotCookies === null) {
-        this.remotePartitionAttachBufferingConnectionId = null;
+        run.buffering = false;
+        run.queue.length = 0;
+        this.remotePartitionAttach = null;
         this.remotePartitionAttachSyncedConnectionId = connectionId;
-        this.remotePartitionAttachQueue.length = 0;
         return;
       }
       let flushed = false;
@@ -2018,19 +2099,11 @@ class BrowserSessionsStream {
             error: describeLogError(error),
           },
         );
-        this.persistDeltasAsPending(
-          userId,
-          this.remotePartitionAttachQueue.splice(0),
-        );
-        this.remotePartitionAttachBufferingConnectionId = null;
+        abandon();
         return;
       }
       if (!flushed || !stillValid()) {
-        this.persistDeltasAsPending(
-          userId,
-          this.remotePartitionAttachQueue.splice(0),
-        );
-        this.remotePartitionAttachBufferingConnectionId = null;
+        abandon();
         return;
       }
       // The flush cleared what it sent; with the host away that only queued.
@@ -2041,8 +2114,8 @@ class BrowserSessionsStream {
         this.deps.remotePartitions.forgetEpoch(userId, this.hostId) !==
         epochBefore
       ) {
-        this.remotePartitionAttachBufferingConnectionId = null;
-        this.remotePartitionAttachQueue.length = 0;
+        run.buffering = false;
+        run.queue.length = 0;
         continue;
       }
       const sentSnapshot =
@@ -2051,16 +2124,13 @@ class BrowserSessionsStream {
           capturedAt,
         }) ?? false;
       if (!sentSnapshot) {
-        this.persistDeltasAsPending(
-          userId,
-          this.remotePartitionAttachQueue.splice(0),
-        );
-        this.remotePartitionAttachBufferingConnectionId = null;
+        abandon();
         return;
       }
-      this.remotePartitionAttachBufferingConnectionId = null;
+      run.buffering = false;
+      this.remotePartitionAttach = null;
       this.remotePartitionAttachSyncedConnectionId = connectionId;
-      const queued = this.remotePartitionAttachQueue.splice(0);
+      const queued = run.queue.splice(0);
       for (const [index, delta] of queued.entries()) {
         const sent =
           this.holdsLivePrimaryTab() &&
@@ -2075,11 +2145,7 @@ class BrowserSessionsStream {
       }
       return;
     }
-    this.persistDeltasAsPending(
-      userId,
-      this.remotePartitionAttachQueue.splice(0),
-    );
-    this.remotePartitionAttachBufferingConnectionId = null;
+    abandon();
   }
 
   private async sendRemoteDesktopLifecycleReady(

@@ -191,7 +191,16 @@ interface CoalescingWindow {
   readonly suppressedRemovals: Map<string, SuppressedRemoval>;
   readonly quietTimer: NodeJS.Timeout;
   readonly maxWaitTimer: NodeJS.Timeout;
+  /**
+   * How many slice reads have already failed for the evidence this window
+   * carries. A failed read puts its window back once (see
+   * {@link BrowserCookieChangeObserver.retainAfterFailedRead}).
+   */
+  failedReads: number;
 }
+
+/** A failed slice read is retried this many times before its window drops. */
+const FAILED_READ_RETRIES = 1;
 
 export class BrowserCookieChangeObserver {
   private readonly options: BrowserCookieChangeObserverOptions;
@@ -359,6 +368,20 @@ export class BrowserCookieChangeObserver {
    * already-running slice reads/emits to complete.
    */
   async flush(): Promise<void> {
+    await this.flushOpenWindows();
+    // A read that failed above put its window back for one retry. Reading it
+    // again now, rather than on its timer, is what lets a caller that answers
+    // after this flush (a release, a last-tab close) say what was owed has
+    // gone when the failure was a transient one. A second failure drops it.
+    const retried = [...this.windows]
+      .filter(([, window]) => window.failedReads > 0)
+      .map(([domain]) => domain);
+    if (retried.length > 0) {
+      await Promise.all(retried.map((domain) => this.flushWindow(domain)));
+    }
+  }
+
+  private async flushOpenWindows(): Promise<void> {
     const triggered = [...this.windows.keys()].map((domain) =>
       this.flushWindow(domain),
     );
@@ -514,6 +537,7 @@ export class BrowserCookieChangeObserver {
       maxWaitTimer: setTimeout(() => {
         void this.flushWindow(domain);
       }, BROWSER_COOKIE_DELTA_MAX_WAIT_MS),
+      failedReads: 0,
     };
     this.windows.set(domain, window);
     return window;
@@ -555,23 +579,54 @@ export class BrowserCookieChangeObserver {
     window: CoalescingWindow,
     epoch: number,
   ): Promise<void> {
+    let delta: BrowserPrimaryProfileDelta;
     try {
-      const delta = await this.readSlice(
-        domain,
-        window.removedKeys,
-        window.issuedAt,
-      );
-      // Any suppression that opened, closed, or did both while the slice was
-      // being read moved the epoch. The slice describes the jar from before
-      // it, so it is dropped - which subsumes asking whether a suppression
-      // happens to be standing right now.
-      if (this.suppressionEpoch !== epoch) return;
+      delta = await this.readSlice(domain, window.removedKeys, window.issuedAt);
+    } catch (error) {
+      log.warn("[browser-view] cookie delta capture failed", {
+        error: describeLogError(error),
+      });
+      this.retainAfterFailedRead(domain, window, epoch);
+      return;
+    }
+    // Any suppression that opened, closed, or did both while the slice was
+    // being read moved the epoch. The slice describes the jar from before
+    // it, so it is dropped - which subsumes asking whether a suppression
+    // happens to be standing right now.
+    if (this.suppressionEpoch !== epoch) return;
+    try {
       this.options.emit(delta);
     } catch (error) {
       log.warn("[browser-view] cookie delta capture failed", {
         error: describeLogError(error),
       });
     }
+  }
+
+  /**
+   * A slice read failed after its window was dropped. Its removals are logout
+   * evidence that nothing else carries: a remote partition's whole-partition
+   * snapshot never removes by absence, so losing them here leaves the home
+   * holding a cookie the person removed. They go back into the domain's
+   * window, beside anything that changed since, to be read again on that
+   * window's timers or by the next {@link flush}. The retried read drops
+   * every key that has come back, as any read does. Once only: evidence
+   * whose read already failed and was retried is dropped as before, so a jar
+   * that cannot be read is not polled forever. Nothing is kept across a
+   * suppression or a dispose, which drop a read's slice anyway.
+   */
+  private retainAfterFailedRead(
+    domain: string,
+    failed: CoalescingWindow,
+    epoch: number,
+  ): void {
+    if (this.suppressionEpoch !== epoch || this.isSuppressed()) return;
+    if (failed.failedReads >= FAILED_READ_RETRIES) return;
+    const window = this.windows.get(domain) ?? this.openWindow(domain);
+    for (const [keyId, key] of failed.removedKeys) {
+      if (!window.removedKeys.has(keyId)) window.removedKeys.set(keyId, key);
+    }
+    window.failedReads = Math.max(window.failedReads, failed.failedReads + 1);
   }
 
   /**

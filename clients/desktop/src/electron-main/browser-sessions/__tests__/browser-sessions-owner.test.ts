@@ -22,7 +22,10 @@ import type {
 } from "@traycer-clients/shared/platform/browser-view";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
-import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  hostListItemToDirectoryEntry,
+  type HostListFetchResult,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import { log } from "../../app/logger";
 import { createBrowserSessionsHostDirectory } from "../browser-sessions-transport";
 import {
@@ -3060,14 +3063,12 @@ describe("desktop DevTools port reports", () => {
   });
 });
 
+/** A personal home as production reads it: a host-list row, converted. */
 function personalRemoteEntry(hostId: string): HostDirectoryEntry {
-  return {
-    ...LOCAL_HOST_ENTRY,
-    hostId,
-    label: `Computer ${hostId}`,
-    kind: "remote",
-    owner: PERSONAL_OWNER,
-  };
+  const listed = hostListResultForOwner(hostId, PERSONAL_OWNER);
+  const item = listed.kind === "ok" ? listed.response.hosts[0] : undefined;
+  if (item === undefined) throw new Error("expected a host-list row");
+  return hostListItemToDirectoryEntry(item, `wss://relay.test/${hostId}`);
 }
 
 function acceptanceFrame(
@@ -3199,12 +3200,25 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
       remoteHostId,
       4,
     );
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(remote.framesOfKind("remoteDesktopLifecycleReady")).toHaveLength(
         1,
-      ),
-    );
+      );
+      expect(remote.framesOfKind("electronTabLifecycleReady")).toHaveLength(1);
+    });
+    // A personal home is on this machine's jar plane: it gets the same attach
+    // burst, naming this machine's own host, but no native capture.
+    expect(remote.framesOfKind("electronTabLifecycleReady")).toEqual([
+      {
+        kind: "electronTabLifecycleReady",
+        hasBinaryPayload: false,
+        coLocatedHostId: "host-1",
+        desktopWindowId: "window-remote",
+      },
+    ]);
+    expect(remote.framesOfKind("primaryProfileForgetLedger")).toHaveLength(1);
     expect(remote.framesOfKind("nativeCaptureRouteCapability")).toHaveLength(0);
+    expect(local.framesOfKind("primaryProfileForgetLedger")).toHaveLength(1);
     registry.dispose();
   });
 

@@ -1058,9 +1058,14 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           return;
         case "releaseElectronTab":
           if (connected && !disposed) {
-            void release(frame).finally(() => {
-              options.onReleaseSettled(frame);
-            });
+            // Wanted until the release is answered: closing the last guest
+            // drops its birth's demand, and the owner could otherwise let the
+            // stream go before the release's flush and answer had run.
+            void holdingDemand(
+              release(frame).finally(() => {
+                options.onReleaseSettled(frame);
+              }),
+            );
           }
           return;
         case "releaseStaleElectronGuest":

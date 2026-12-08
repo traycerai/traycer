@@ -51,6 +51,19 @@ const state = vi.hoisted(() => ({
     readonly message: string;
     readonly detail: string;
   }>,
+  managerOptions: null as {
+    readonly observePrimaryProfileOrigin: (
+      url: string,
+      webContents: { readonly session: object },
+      profile: "primary" | "isolated",
+    ) => void;
+  } | null,
+  remoteSessions: new Set<object>(),
+  visitedOriginNotes: [] as Array<{
+    readonly guestSession: object;
+    readonly url: string;
+  }>,
+  primaryObservedUrls: [] as string[],
 }));
 
 function getOrCreateSession(partition: string): FakeSession {
@@ -142,6 +155,10 @@ vi.mock("../../app/cert-trust", () => ({
 
 vi.mock("../../browser-view/browser-view-manager", () => ({
   BrowserViewManager: class {
+    constructor(options: NonNullable<typeof state.managerOptions>) {
+      state.managerOptions = options;
+    }
+
     readClearSiteTarget(): null {
       return null;
     }
@@ -246,7 +263,9 @@ vi.mock("../../browser-sessions/browser-sessions-transport", () => ({
 
 vi.mock("../../browser-view/storage/browser-storage-state", () => ({
   BrowserPrimaryProfileSnapshotCoordinator: class {
-    observe(): void {}
+    observe(url: string): void {
+      state.primaryObservedUrls.push(url);
+    }
     retainSeededOrigins(): void {}
     rememberedOrigins(): readonly { readonly origin: string }[] {
       return [];
@@ -301,6 +320,18 @@ vi.mock(
       ): Promise<void> {
         state.clearSiteInTabCalls.push({ domain, guestSession });
         await super.clearSiteInTab(domain, guestSession);
+      }
+
+      override isRemoteSession(candidate: object): boolean {
+        return (
+          state.remoteSessions.has(candidate) ||
+          super.isRemoteSession(candidate)
+        );
+      }
+
+      override noteVisitedOrigin(guestSession: object, url: string): void {
+        state.visitedOriginNotes.push({ guestSession, url });
+        super.noteVisitedOrigin(guestSession, url);
       }
     }
     return {
@@ -443,6 +474,10 @@ describe("remote-network IPC wiring", () => {
     state.endNetworksExceptCalls.length = 0;
     state.clearSiteInTabCalls.length = 0;
     state.confirmationDetails.length = 0;
+    state.managerOptions = null;
+    state.remoteSessions.clear();
+    state.visitedOriginNotes.length = 0;
+    state.primaryObservedUrls.length = 0;
     await initBrowserSavedLogins(join(state.userDataDir, "logins.json"));
     await initRemotePartitionStore(browserRemotePartitionsFilePath());
   });
@@ -488,6 +523,35 @@ describe("remote-network IPC wiring", () => {
       { windowId: "window-1", tabs: [taskATabInWindow1] },
     ]);
     expect(state.endNetworksExceptCalls).toHaveLength(0);
+  });
+
+  it("names a real tab's committed origins to its remote partition, and keeps them out of the shared jar's capture", async () => {
+    const bridge = makeBridge({
+      userId: "user-a",
+      token: "tok-a",
+      verified: true,
+    });
+    registerBrowserViewIpc(bridge as never);
+    disposers.push(...bridge.disposeFns);
+    const observe = state.managerOptions?.observePrimaryProfileOrigin;
+    if (observe === undefined) {
+      throw new Error("missing observePrimaryProfileOrigin");
+    }
+    const realTab = getOrCreateSession(remotePartitionFor("user-a", "host-1"));
+    state.remoteSessions.add(realTab);
+
+    observe("https://app.realtab.test/login", { session: realTab }, "primary");
+    observe("https://iso.realtab.test/", { session: realTab }, "isolated");
+    observe(
+      "https://shared.test/",
+      { session: getOrCreateSession("persist:traycer-browser") },
+      "primary",
+    );
+
+    expect(state.visitedOriginNotes).toEqual([
+      { guestSession: realTab, url: "https://app.realtab.test/login" },
+    ]);
+    expect(state.primaryObservedUrls).toEqual(["https://shared.test/"]);
   });
 
   it("handles forget-all, clear-one-saved-site, real-tab clear-site, saved-logins off, and account sign-out/switch", async () => {
@@ -613,7 +677,7 @@ describe("remote-network IPC wiring", () => {
     expect(onDisk.entries.map((e) => e.userId)).toEqual(["user-b"]);
   });
 
-  it("removes all remote partitions and disk index entries before desktopStateClear resolves without touching primary jar", async () => {
+  it("removes all remote partitions and disk index entries after the accepted clear and before desktopStateClear resolves, without touching primary jar", async () => {
     const pA = remotePartitionFor("user-a", "host-1");
     await writeFile(
       browserRemotePartitionsFilePath(),
@@ -671,11 +735,12 @@ describe("remote-network IPC wiring", () => {
     const pending = clearHandler({}, { requestId: "req-1" }).then(() => {
       resolved = true;
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    // The clear is accepted first, so a refused one deletes nothing. The
+    // partitions' removal then holds the reply.
+    await vi.waitFor(() => expect(state.releaseClear).not.toBeNull());
 
+    expect(serviceClear).toHaveBeenCalledTimes(1);
     expect(resolved).toBe(false);
-    expect(serviceClear).not.toHaveBeenCalled();
 
     const release = state.releaseClear;
     if (release === null) throw new Error("expected deferred clear");
