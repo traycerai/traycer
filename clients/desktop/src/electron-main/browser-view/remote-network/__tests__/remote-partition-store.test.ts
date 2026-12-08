@@ -1,5 +1,12 @@
 // @vitest-environment node
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -136,6 +143,97 @@ describe("remote-partition-store", () => {
     expect(remotePartitionsOfUser("user-a")).toEqual([pMem]);
   });
 
+  it("keeps every index row that still reads, sets a damaged index aside before anything overwrites it, and starts fresh on a missing one", async () => {
+    const indexPath = browserRemotePartitionsFilePath();
+    const pA = remotePartitionFor("user-a", "host-1");
+    const damagedText = JSON.stringify({
+      entries: [
+        { userId: "user-a", hostId: "host-1", partition: pA },
+        { userId: "user-a", hostId: "host-2", partition: "not-a-partition" },
+      ],
+    });
+    await writeFile(indexPath, damagedText);
+    await initRemotePartitionStore(indexPath);
+    expect(remotePartitionsOfUser("user-a")).toEqual([pA]);
+    const aside = (await readdir(electronState.userDataDir)).filter((name) =>
+      name.startsWith("browser-remote-partitions.json.damaged-"),
+    );
+    expect(aside).toHaveLength(1);
+    expect(
+      await readFile(join(electronState.userDataDir, aside[0] ?? ""), "utf8"),
+    ).toBe(damagedText);
+
+    // The next write keeps the recovered row beside the new one.
+    const pB = remotePartitionFor("user-a", "host-3");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-3",
+      partition: pB,
+    });
+    const rewritten = JSON.parse(await readFile(indexPath, "utf8")) as {
+      readonly entries: ReadonlyArray<{ readonly partition: string }>;
+    };
+    expect(rewritten.entries.map((entry) => entry.partition)).toEqual([pA, pB]);
+
+    // Unparseable: nothing recovered, and set aside too.
+    await writeFile(indexPath, "{not json");
+    await initRemotePartitionStore(indexPath);
+    expect(remotePartitionsOfUser("user-a")).toEqual([]);
+    expect(
+      (await readdir(electronState.userDataDir)).filter((name) =>
+        name.startsWith("browser-remote-partitions.json.damaged-"),
+      ),
+    ).toHaveLength(2);
+
+    // Missing is simply empty: nothing to set aside.
+    await rm(indexPath, { force: true });
+    await initRemotePartitionStore(indexPath);
+    expect(remotePartitionsOfUser("user-a")).toEqual([]);
+    expect(
+      (await readdir(electronState.userDataDir)).filter((name) =>
+        name.startsWith("browser-remote-partitions.json.damaged-"),
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("clears a persisted partition directory no index row names when a reset selects it, and nothing else on disk", async () => {
+    const partitionsDir = join(electronState.userDataDir, "Partitions");
+    const tracked = remotePartitionFor("user-a", "host-1");
+    const untracked = remotePartitionFor("user-lost", "host-lost");
+    for (const name of [
+      tracked.slice("persist:".length),
+      untracked.slice("persist:".length),
+      "traycer-remote-mem-0123456789abcdef0123456789abcdef",
+      "some-other-partition",
+    ]) {
+      await mkdir(join(partitionsDir, name), { recursive: true });
+    }
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: tracked,
+    });
+
+    // An account change keeps the current account's rows; a directory no
+    // row names has no known account, so it goes.
+    await removeRemotePartitions((entry) => entry.userId !== "user-a");
+    expect(electronState.storageClears).toEqual([untracked]);
+    expect(remotePartitionsOfUser("user-a")).toEqual([tracked]);
+
+    // A removal of one named partition leaves an untracked one alone.
+    electronState.storageClears.length = 0;
+    await removeRemotePartitions(
+      (entry) => entry.partition === remotePartitionFor("user-a", "host-9"),
+    );
+    expect(electronState.storageClears).toEqual([]);
+
+    // A reset of everything takes both, and never an unrelated directory.
+    await removeRemotePartitions(() => true);
+    expect([...electronState.storageClears].sort()).toEqual(
+      [tracked, untracked].sort(),
+    );
+  });
+
   it("removes only the departing account's partitions and index rows while leaving another account's partition untouched", async () => {
     const pA = remotePartitionFor("user-a", "host-1");
     const pB = remotePartitionFor("user-b", "host-1");
@@ -192,8 +290,7 @@ describe("remote-partition-store", () => {
     const clearing = removeRemotePartitions(() => true).then(() => {
       settled = true;
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(electronState.releaseClear).not.toBeNull());
     expect(settled).toBe(false);
 
     const release = electronState.releaseClear;
@@ -246,8 +343,7 @@ describe("remote-partition-store", () => {
       hostId: "host-3",
       partition: pC,
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(electronState.releaseClear).not.toBeNull());
     const release = electronState.releaseClear;
     if (release === null) throw new Error("expected deferred clear");
     release();

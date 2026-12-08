@@ -1,5 +1,6 @@
 import { app, session } from "electron";
 import { createHash } from "node:crypto";
+import { readdir, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -52,18 +53,26 @@ const pendingRemovalSchema = z.strictObject({
 });
 type PendingRemotePartitionRemoval = z.infer<typeof pendingRemovalSchema>;
 
+const indexEntrySchema = z.strictObject({
+  userId: z.string().min(1),
+  hostId: z.string().min(1),
+  partition: z.string().startsWith(PERSISTED_PREFIX),
+  pendingForgetAt: z.number().nullable().default(null),
+  pendingRemovals: z.array(pendingRemovalSchema).default([]),
+});
 const indexSchema = z.strictObject({
-  entries: z.array(
-    z.strictObject({
-      userId: z.string().min(1),
-      hostId: z.string().min(1),
-      partition: z.string().startsWith(PERSISTED_PREFIX),
-      pendingForgetAt: z.number().nullable().default(null),
-      pendingRemovals: z.array(pendingRemovalSchema).default([]),
-    }),
-  ),
+  entries: z.array(indexEntrySchema),
+});
+/** The index's outer shape, with each row left to be checked on its own. */
+const indexEnvelopeSchema = z.strictObject({
+  entries: z.array(z.unknown()),
 });
 type RemotePartitionIndex = z.infer<typeof indexSchema>;
+/**
+ * A persisted partition's directory under the profile's `Partitions`, named
+ * by {@link remotePartitionFor} without its `persist:` prefix.
+ */
+const PERSISTED_PARTITION_DIRECTORY = /^traycer-remote-[0-9a-f]{32}$/;
 export type RemotePartitionEntry = RemotePartitionIndex["entries"][number];
 
 export interface RemotePartitionRecordInput {
@@ -97,7 +106,15 @@ export function browserRemotePartitionsFilePath(): string {
   return join(app.getPath("userData"), REMOTE_PARTITION_FILE_NAME);
 }
 
-/** `on-ready`, beside the saved-logins pref the names depend on. */
+/**
+ * `on-ready`, beside the saved-logins pref the names depend on.
+ *
+ * Every row that still reads is kept. An index that cannot be read whole (a
+ * read error, broken JSON, a row that no longer parses) is moved aside
+ * before anything can write over it, and the partitions its lost rows named
+ * are left on disk untracked: the next removal finds them by their
+ * directories (see {@link removeRemotePartitions}).
+ */
 export async function initRemotePartitionStore(
   filePath: string,
 ): Promise<void> {
@@ -106,7 +123,61 @@ export async function initRemotePartitionStore(
     EMPTY_INDEX,
     (value) => indexSchema.safeParse(value).data ?? EMPTY_INDEX,
   );
-  persisted = (await store.load()).entries;
+  const read = await readIndexRows(filePath);
+  persisted = read.entries;
+  if (read.damaged) await setDamagedIndexAside(filePath);
+}
+
+async function readIndexRows(filePath: string): Promise<{
+  readonly entries: readonly RemotePartitionEntry[];
+  readonly damaged: boolean;
+}> {
+  let text: string;
+  try {
+    text = await readFile(filePath, "utf8");
+  } catch (error) {
+    const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+    if (!missing) {
+      log.warn("[remote-network] partition index unreadable", {
+        error: describeLogError(error),
+      });
+    }
+    return { entries: [], damaged: !missing };
+  }
+  let envelope: z.infer<typeof indexEnvelopeSchema>;
+  try {
+    envelope = indexEnvelopeSchema.parse(JSON.parse(text));
+  } catch (error) {
+    log.warn("[remote-network] partition index unparseable", {
+      error: describeLogError(error),
+    });
+    return { entries: [], damaged: true };
+  }
+  const entries: RemotePartitionEntry[] = [];
+  let dropped = 0;
+  for (const row of envelope.entries) {
+    const parsed = indexEntrySchema.safeParse(row);
+    if (parsed.success) entries.push(parsed.data);
+    else dropped += 1;
+  }
+  if (dropped > 0) {
+    log.warn("[remote-network] partition index rows unreadable", {
+      dropped,
+      kept: entries.length,
+    });
+  }
+  return { entries, damaged: dropped > 0 };
+}
+
+/** Keeps the damaged index for diagnosis; the next write starts a new one. */
+async function setDamagedIndexAside(filePath: string): Promise<void> {
+  try {
+    await rename(filePath, `${filePath}.damaged-${Date.now()}`);
+  } catch (error) {
+    log.warn("[remote-network] damaged partition index not set aside", {
+      error: describeLogError(error),
+    });
+  }
 }
 
 export function setRemotePartitionRemovalHook(
@@ -502,6 +573,12 @@ export function flushPendingRemotePartitionWriteBack(
  * first (the hook), then its storage, then its index row, which is on disk
  * when this resolves.
  *
+ * A persisted partition's directory that no row names (its row was lost
+ * with a damaged index) is offered to `select` too, as a row whose account
+ * and computer are unknown (both empty). So a reset of everything, or of
+ * every account but one, clears it rather than reporting it gone while its
+ * logins stay on disk.
+ *
  * Every selected partition is attempted, whatever the ones before it did, and
  * the first failure is re-thrown at the end; a partition whose clear failed
  * keeps its row, so the next removal tries it again.
@@ -515,7 +592,11 @@ export function removeRemotePartitions(
 async function removeNow(
   select: (entry: RemotePartitionEntry) => boolean,
 ): Promise<void> {
-  const chosen = [...persisted, ...inMemory.values()].filter(select);
+  const chosen = [
+    ...persisted,
+    ...inMemory.values(),
+    ...(await untrackedPersistedPartitions()),
+  ].filter(select);
   if (chosen.length === 0) return;
   let failure: { readonly error: unknown } | null = null;
   const removed = new Set<string>();
@@ -547,4 +628,26 @@ async function removeNow(
     partitions: [...removed],
   });
   if (failure !== null) throw failure.error;
+}
+
+async function untrackedPersistedPartitions(): Promise<
+  readonly RemotePartitionEntry[]
+> {
+  let names: string[];
+  try {
+    names = await readdir(join(app.getPath("userData"), "Partitions"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      log.warn("[remote-network] partition directories unreadable", {
+        error: describeLogError(error),
+      });
+    }
+    return [];
+  }
+  const tracked = new Set(persisted.map((entry) => entry.partition));
+  return names
+    .filter((name) => PERSISTED_PARTITION_DIRECTORY.test(name))
+    .map((name) => `persist:${name}`)
+    .filter((partition) => !tracked.has(partition))
+    .map((partition) => emptyEntry({ userId: "", hostId: "", partition }));
 }
