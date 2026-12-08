@@ -1,0 +1,418 @@
+import { describe, expect, it, vi } from "vitest";
+import type {
+  IStreamSession,
+  StreamFrameEnvelope,
+} from "@traycer/protocol/host-transport/stream-session";
+import {
+  CANVAS_SUBSCRIBE_METHOD,
+  type CanvasSubscribeOpenRequestV10,
+  type CanvasSubscribeServerFrameV10,
+} from "@traycer/protocol/host/epic/canvas-subscribe";
+import {
+  RecordsCanvasLayoutStore,
+  type CanvasStreamClient,
+} from "../records-canvas-layout-store";
+
+interface CapturedSession {
+  readonly method: string;
+  readonly params: CanvasSubscribeOpenRequestV10;
+  readonly sent: StreamFrameEnvelope[];
+  readonly emit: (frame: CanvasSubscribeServerFrameV10) => void;
+  closed: boolean;
+}
+
+function createFakeStreamClient(): {
+  readonly client: CanvasStreamClient;
+  readonly sessions: CapturedSession[];
+} {
+  const sessions: CapturedSession[] = [];
+  const client: CanvasStreamClient = {
+    subscribe: (method, params): IStreamSession => {
+      let frameHandler:
+        | ((envelope: StreamFrameEnvelope, binary: Uint8Array | null) => void)
+        | null = null;
+      const captured: CapturedSession = {
+        method,
+        params,
+        sent: [],
+        emit: (frame) => {
+          frameHandler?.(frame, null);
+        },
+        closed: false,
+      };
+      sessions.push(captured);
+      return {
+        sendClientFrame: (envelope) => {
+          captured.sent.push(envelope);
+        },
+        onServerFrame: (handler) => {
+          frameHandler = handler;
+        },
+        onStatusChange: () => undefined,
+        requestReconnect: () => undefined,
+        hasSentOpenRequest: () => true,
+        getNegotiatedSchemaVersion: () => ({ major: 1, minor: 0 }),
+        close: () => {
+          captured.closed = true;
+        },
+      };
+    },
+  };
+  return { client, sessions };
+}
+
+function baseSnapshotFrame(overrides: {
+  readonly tooLarge: boolean;
+  readonly readOnly: boolean;
+  readonly byteLength: number;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+}): CanvasSubscribeServerFrameV10 {
+  return {
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    artifactId: "art-1",
+    snapshot: {
+      v: 1,
+      title: "Demo",
+      pages: [{ id: "p1", name: "Page 1", pos: "a0" }],
+      boards: {
+        "a.html": { x: 0, y: 0, w: 300, h: 400, pos: "a0", page: "p1" },
+        "b.html": { x: 400, y: 0, w: 300, h: 400, pos: "a1", page: "p1" },
+      },
+      order: ["a.html", "b.html"],
+      notes: {
+        n1: {
+          type: "sticky",
+          x: 10,
+          y: 20,
+          w: 120,
+          h: 80,
+          text: "hi",
+          page: "p1",
+        },
+      },
+      extra: {},
+    },
+    canUndo: overrides.canUndo,
+    canRedo: overrides.canRedo,
+    revision: 1,
+    byteLength: overrides.byteLength,
+    tooLarge: overrides.tooLarge,
+    readOnly: overrides.readOnly,
+  };
+}
+
+describe("RecordsCanvasLayoutStore", () => {
+  it("subscribes on canvas.subscribe, waits for first snapshot, and sends typed mutations", () => {
+    const { client, sessions } = createFakeStreamClient();
+    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].method).toBe(CANVAS_SUBSCRIBE_METHOD);
+    expect(sessions[0].params).toEqual({
+      epicId: "epic-1",
+      artifactId: "art-1",
+    });
+    expect(store.isReady()).toBe(false);
+
+    const listener = vi.fn<() => void>();
+    const unsub = store.subscribe(listener);
+
+    sessions[0].emit(
+      baseSnapshotFrame({
+        tooLarge: false,
+        readOnly: false,
+        byteLength: 512,
+        canUndo: true,
+        canRedo: false,
+      }),
+    );
+
+    expect(store.isReady()).toBe(true);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().canUndo).toBe(true);
+    expect(store.getSnapshot().byteLength).toBe(512);
+
+    store.renameBoard("a.html", "Home");
+    store.resizeBoard("a.html", { x: 0, y: 0, w: 320, h: 500 }, true);
+    store.moveItems(
+      [{ boardPath: "a.html", x: 50, y: 60 }],
+      [{ noteId: "n1", x: 15, y: 25 }],
+    );
+    store.moveBoardOrder("b.html", "a.html");
+    store.addNote("n2", {
+      type: "sticky",
+      x: 1,
+      y: 2,
+      text: "new",
+      page: "p1",
+    });
+    store.setNoteText("n1", "updated");
+    store.updateNote("n1", { h: 180 }, true);
+    store.removeNotes(["n1"]);
+    store.addPage("p2", "Page 2");
+    store.renamePage("p2", "Flows");
+    store.removePage("p2");
+    store.undo();
+    store.redo();
+
+    expect(sessions[0].sent).toEqual([
+      {
+        kind: "setBoardMetadata",
+        hasBinaryPayload: false,
+        boardPath: "a.html",
+        patch: { title: "Home" },
+      },
+      {
+        kind: "resizeBoard",
+        hasBinaryPayload: false,
+        boardPath: "a.html",
+        x: 0,
+        y: 0,
+        w: 320,
+        h: 500,
+        auto: true,
+      },
+      {
+        kind: "moveItems",
+        hasBinaryPayload: false,
+        boards: [{ boardPath: "a.html", x: 50, y: 60 }],
+        notes: [{ noteId: "n1", x: 15, y: 25 }],
+      },
+      {
+        kind: "reorderBoards",
+        hasBinaryPayload: false,
+        orderedBoardPaths: ["b.html", "a.html"],
+      },
+      {
+        kind: "addNote",
+        hasBinaryPayload: false,
+        noteId: "n2",
+        note: { type: "sticky", x: 1, y: 2, text: "new", page: "p1" },
+      },
+      {
+        kind: "updateNote",
+        hasBinaryPayload: false,
+        noteId: "n1",
+        patch: { text: "updated" },
+        auto: false,
+      },
+      {
+        kind: "updateNote",
+        hasBinaryPayload: false,
+        noteId: "n1",
+        patch: { h: 180 },
+        auto: true,
+      },
+      {
+        kind: "removeNotes",
+        hasBinaryPayload: false,
+        noteIds: ["n1"],
+      },
+      {
+        kind: "addPage",
+        hasBinaryPayload: false,
+        pageId: "p2",
+        name: "Page 2",
+        pos: null,
+      },
+      {
+        kind: "renamePage",
+        hasBinaryPayload: false,
+        pageId: "p2",
+        name: "Flows",
+      },
+      {
+        kind: "removePage",
+        hasBinaryPayload: false,
+        pageId: "p2",
+      },
+      { kind: "undo", hasBinaryPayload: false },
+      { kind: "redo", hasBinaryPayload: false },
+    ]);
+
+    unsub();
+    store.dispose();
+    expect(sessions[0].closed).toBe(true);
+  });
+
+  it("surfaces non-auto writeRefused, ignores auto writeRefused, and keeps deletions enabled while tooLarge", () => {
+    const { client, sessions } = createFakeStreamClient();
+    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    sessions[0].emit(
+      baseSnapshotFrame({
+        tooLarge: true,
+        readOnly: false,
+        byteLength: 5_000_000,
+        canUndo: false,
+        canRedo: false,
+      }),
+    );
+
+    sessions[0].emit({
+      kind: "writeRefused",
+      hasBinaryPayload: false,
+      artifactId: "art-1",
+      reason: "tooLarge",
+      commandKind: "resizeBoard",
+      auto: true,
+      message: "Canvas layout exceeds cap",
+    });
+    expect(store.getSnapshot().writeRefusal).toBeNull();
+
+    sessions[0].emit({
+      kind: "writeRefused",
+      hasBinaryPayload: false,
+      artifactId: "art-1",
+      reason: "tooLarge",
+      commandKind: "addNote",
+      auto: false,
+      message: "Canvas layout exceeds cap",
+    });
+    expect(store.getSnapshot().writeRefusal).toEqual({
+      reason: "tooLarge",
+      commandKind: "addNote",
+      message: "Canvas layout exceeds cap",
+    });
+
+    store.removeNotes(["n1"]);
+    expect(sessions[0].sent).toContainEqual({
+      kind: "removeNotes",
+      hasBinaryPayload: false,
+      noteIds: ["n1"],
+    });
+    expect(store.getSnapshot().writeRefusal).toBeNull();
+
+    store.dispose();
+  });
+
+  it("drops local mutations in viewer readOnly mode", () => {
+    const { client, sessions } = createFakeStreamClient();
+    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    sessions[0].emit(
+      baseSnapshotFrame({
+        tooLarge: false,
+        readOnly: true,
+        byteLength: 512,
+        canUndo: false,
+        canRedo: false,
+      }),
+    );
+
+    store.renameBoard("a.html", "Blocked");
+    store.addNote("n2", {
+      type: "sticky",
+      x: 0,
+      y: 0,
+      text: "blocked",
+      page: "p1",
+    });
+    store.removeNotes(["n1"]);
+    store.presence.publishDrag("p1", { name: "Viewer", color: "#112233" }, [
+      { kind: "board", id: "a.html", x: 10, y: 20 },
+    ]);
+    expect(sessions[0].sent).toHaveLength(0);
+
+    store.dispose();
+  });
+
+  it("publishes monotonic cursor/drag presence, filters out self, and clears on dispose", () => {
+    const { client, sessions } = createFakeStreamClient();
+    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    const user = { name: "Ada", color: "#2244aa" };
+    store.presence.publishCursor("p1", 10, 20, user);
+    store.presence.publishDrag("p1", user, [
+      { kind: "board", id: "a.html", x: 100, y: 200, w: 300, h: 400 },
+    ]);
+
+    const cursorFrame = sessions[0].sent[0];
+    expect(cursorFrame.kind).toBe("presence.cursor");
+    const ownSessionId =
+      typeof cursorFrame["sessionId"] === "string"
+        ? cursorFrame["sessionId"]
+        : "";
+    expect(ownSessionId.length).toBeGreaterThan(0);
+
+    sessions[0].emit({
+      kind: "presence",
+      hasBinaryPayload: false,
+      artifactId: "art-1",
+      cursors: [
+        {
+          hostId: "host-a",
+          local: true,
+          sessionId: ownSessionId,
+          page: "p1",
+          x: 10,
+          y: 20,
+          user,
+          updatedAtMs: 100,
+        },
+        {
+          hostId: "host-a",
+          local: true,
+          sessionId: "other-tab",
+          page: "p1",
+          x: 30,
+          y: 40,
+          user: { name: "Second Tab", color: "#33aa55" },
+          updatedAtMs: 101,
+        },
+        {
+          hostId: "host-b",
+          local: false,
+          sessionId: "peer-1",
+          page: "p1",
+          x: 50,
+          y: 60,
+          user: { name: "Grace", color: "#aa3355" },
+          updatedAtMs: 102,
+        },
+      ],
+      drags: [
+        {
+          hostId: "host-a",
+          local: true,
+          sessionId: ownSessionId,
+          page: "p1",
+          user,
+          items: [{ kind: "board", id: "a.html", x: 100, y: 200 }],
+          updatedAtMs: 100,
+        },
+        {
+          hostId: "host-b",
+          local: false,
+          sessionId: "peer-1",
+          page: "p1",
+          user: { name: "Grace", color: "#aa3355" },
+          items: [{ kind: "board", id: "b.html", x: 555, y: 666 }],
+          updatedAtMs: 105,
+        },
+      ],
+    });
+
+    const snap = store.presence.getSnapshot();
+    expect(snap.cursors.map((c) => c.key)).toEqual([
+      "host-a:other-tab",
+      "host-b:peer-1",
+    ]);
+    expect(snap.drags.map((d) => d.key)).toEqual(["host-b:peer-1"]);
+
+    store.dispose();
+    expect(sessions[0].sent.slice(-2)).toEqual([
+      {
+        kind: "presence.cursor.clear",
+        hasBinaryPayload: false,
+        sessionId: ownSessionId,
+        seq: 2,
+      },
+      {
+        kind: "presence.drag.end",
+        hasBinaryPayload: false,
+        page: "p1",
+        sessionId: ownSessionId,
+        seq: 2,
+      },
+    ]);
+  });
+});
