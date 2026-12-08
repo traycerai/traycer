@@ -18,23 +18,11 @@ import {
   expectNeverReadOnly,
   expectTypedWordsOnce,
   openAllOnPool,
+  setTaskLanes,
 } from "@/lib/registries/test-support/epic-session-wait-rig-more";
 
 const COMPUTER = "host-a";
 const POOL_SESSION = 1;
-
-/** The task lanes of one session: the pool's, or the computer's. */
-function setTaskLanes(
-  rig: WaitRig,
-  sessionIndex: number,
-  status: "reconnecting" | "open",
-): void {
-  const session = rig.spy.sessions[sessionIndex];
-  act(() => {
-    session.status?.onConnectionStatus(status, null, null, null);
-    session.state?.onConnectionStatus(status, null, null, null);
-  });
-}
 
 /**
  * Hands the pool's worker a word over the window's own pipe, without an edit

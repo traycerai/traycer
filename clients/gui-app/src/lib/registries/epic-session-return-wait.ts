@@ -28,10 +28,22 @@ const PAUSE_LIMIT_MS = 30_000;
  * waits is cut off. Shorter, and a window leaves a pool that was about to answer
  * its last batch.
  *
- * Only time the window is awake counts: a pool cannot answer a window that is
- * frozen in the background.
+ * The time is counted in ticks, and a gap between two ticks counts at most
+ * {@link POOL_AWAY_GAP_CAP_MS}: a longer gap is a freeze (a phone app in the
+ * background, a machine asleep), when the window runs nothing and the pool
+ * cannot answer it.
  */
 const POOL_AWAY_LIMIT_MS = 90_000;
+
+/** How often the time of a pool out of reach is counted. */
+const POOL_AWAY_TICK_MS = 5_000;
+
+/**
+ * The most a gap between two ticks counts. Above the one minute to which
+ * Chrome's intensive throttling delays a hidden tab's timers, so a window that
+ * is hidden but running counts in full.
+ */
+const POOL_AWAY_GAP_CAP_MS = 70_000;
 
 /** One document that is open in the window, held open on the computer. */
 interface OpenDocument {
@@ -66,10 +78,12 @@ interface RunningPause {
  * not.
  */
 interface PoolAwayClock {
-  /** Awake time still to pass before the pool is given up. */
-  remainingMs: number;
-  /** Set while the window is awake: when the time began to run, and its timer. */
-  running: { readonly since: number; readonly timer: number } | null;
+  /** The time counted so far. */
+  countedMs: number;
+  /** When the last tick counted. */
+  lastTickAt: number;
+  /** The next tick; null once the pool is given up. */
+  timer: number | null;
   givenUp: boolean;
   /** The confirmed revision of each involved document, to see an answer by. */
   readonly revisions: Map<string, number | null>;
@@ -107,7 +121,7 @@ export interface EpicSessionReturnWait {
  * it too, with nothing paused.
  *
  * Time decides nothing about a word: the limit only ends a try. Only a pool
- * that answers nothing while the window is awake is given up after a time.
+ * that answers nothing while the window runs is given up after a time.
  */
 export function createEpicSessionReturnWait({
   lifecycle,
@@ -157,13 +171,8 @@ export function createEpicSessionReturnWait({
 
   const subscriptions = [
     lifecycle.subscribe(() => {
-      if (lifecycle.canPause()) {
-        runPoolAwayClock();
-        noteChange();
-      } else {
-        stopPoolAwayClock();
-        sendAgain("the window is leaving or suspended");
-      }
+      if (lifecycle.canPause()) noteChange();
+      else sendAgain("the window is leaving or suspended");
     }),
     outgoing.store.subscribe(noteChange),
     outgoing.observeBodyDelivery?.(noteChange),
@@ -189,36 +198,37 @@ export function createEpicSessionReturnWait({
     return outgoing.store.getState().hostTransportStatus === "open";
   }
 
-  /** Lets the pool's time run on, while the window is awake. */
-  function runPoolAwayClock(): void {
-    const clock = poolAway;
-    if (clock === null || clock.givenUp || clock.running !== null) return;
-    if (!lifecycle.canPause()) return;
-    clock.running = {
-      since: Date.now(),
-      timer: window.setTimeout(() => {
-        clock.running = null;
-        clock.remainingMs = 0;
-        clock.givenUp = true;
-        noteChange();
-      }, clock.remainingMs),
-    };
-  }
-
-  /** Stops the pool's time and keeps what has passed. */
-  function stopPoolAwayClock(): void {
-    const clock = poolAway;
-    if (clock === null || clock.running === null) return;
-    window.clearTimeout(clock.running.timer);
-    clock.remainingMs = Math.max(
-      0,
-      clock.remainingMs - (Date.now() - clock.running.since),
+  /** Schedules the next tick, no later than the time left. */
+  function scheduleTick(clock: PoolAwayClock): void {
+    clock.timer = window.setTimeout(
+      () => {
+        tick(clock);
+      },
+      Math.min(POOL_AWAY_TICK_MS, POOL_AWAY_LIMIT_MS - clock.countedMs),
     );
-    clock.running = null;
   }
 
+  /** Counts the time since the last tick, at most the cap. */
+  function tick(clock: PoolAwayClock): void {
+    const now = Date.now();
+    clock.countedMs += Math.min(
+      Math.max(0, now - clock.lastTickAt),
+      POOL_AWAY_GAP_CAP_MS,
+    );
+    clock.lastTickAt = now;
+    if (clock.countedMs < POOL_AWAY_LIMIT_MS) {
+      scheduleTick(clock);
+      return;
+    }
+    clock.timer = null;
+    clock.givenUp = true;
+    noteChange();
+  }
+
+  /** Ends the count, and its tick with it. */
   function dropPoolAwayClock(): void {
-    stopPoolAwayClock();
+    const timer = poolAway?.timer ?? null;
+    if (timer !== null) window.clearTimeout(timer);
     poolAway = null;
   }
 
@@ -261,9 +271,10 @@ export function createEpicSessionReturnWait({
     )
       dropPoolAwayClock();
     if (poolAway === null && unreachable && computerConnected()) {
-      poolAway = {
-        remainingMs: POOL_AWAY_LIMIT_MS,
-        running: null,
+      const clock: PoolAwayClock = {
+        countedMs: 0,
+        lastTickAt: Date.now(),
+        timer: null,
         givenUp: false,
         revisions: new Map(
           involved.map((artifactId) => [
@@ -272,7 +283,8 @@ export function createEpicSessionReturnWait({
           ]),
         ),
       };
-      runPoolAwayClock();
+      poolAway = clock;
+      scheduleTick(clock);
     }
   }
 
