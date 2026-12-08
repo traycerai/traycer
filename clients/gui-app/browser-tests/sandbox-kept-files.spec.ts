@@ -1,16 +1,35 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 /**
  * A frozen sandbox's tile says what its kept files cost between why it is
  * frozen and when it is removed, at the narrow tile and a wide window: the
  * line keeps its place, stays on one line, and leaves the removal date on
- * the tile.
+ * the tile. In Costs, the rates and the ledger, Kept files included, share
+ * one label column and one value column.
  */
+async function openFixture(
+  page: Page,
+  width: number,
+  query: string,
+): Promise<void> {
+  await page.setViewportSize({ width, height: 900 });
+  await page.goto(`${fixture("sandbox-kept-files")}${query}`);
+  await expect(page.locator("html")).toHaveCSS("font-size", "16px");
+}
+
 async function box(locator: Locator) {
   const result = await locator.boundingBox();
   if (result === null) throw new Error("Expected an element box");
   return result;
+}
+
+async function lefts(cells: Locator): Promise<ReadonlySet<number>> {
+  const all = await cells.all();
+  const xs = await Promise.all(
+    all.map(async (cell) => Math.round((await box(cell)).x)),
+  );
+  return new Set(xs);
 }
 
 const TILES = [
@@ -22,9 +41,7 @@ for (const width of [390, 1280] as const) {
   test(`at ${String(width)}px a frozen tile's kept files sit between its cause and its removal date`, async ({
     page,
   }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto(fixture("sandbox-kept-files"));
-    await expect(page.locator("html")).toHaveCSS("font-size", "16px");
+    await openFixture(page, width, "");
     for (const tile of TILES) {
       await expect(
         page
@@ -64,5 +81,45 @@ for (const width of [390, 1280] as const) {
         ),
       ).toBe(true);
     }
+  });
+
+  test(`at ${String(width)}px the Costs rates and ledger share one label column and one value column`, async ({
+    page,
+  }) => {
+    await openFixture(page, width, "");
+    const panel = page
+      .getByTestId("shot-costs-personal")
+      .getByTestId("sandbox-card-cost");
+    await expect(panel.getByTestId("sandbox-card-kept-files")).toBeVisible();
+    await expect(panel.locator("dl")).toHaveCount(2);
+    await nextFrames(page, 2);
+    expect((await lefts(panel.locator("dt"))).size).toBe(1);
+    expect((await lefts(panel.locator("dd"))).size).toBe(1);
+    expect(
+      await panel.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+    ).toBe(true);
+  });
+
+  test(`at ${String(width)}px the Costs runway warning spans both columns`, async ({
+    page,
+  }) => {
+    await openFixture(page, width, "?burn");
+    const panel = page
+      .getByTestId("shot-costs-personal")
+      .getByTestId("sandbox-card-cost");
+    const warning = panel.getByTestId("sandbox-balance-warning");
+    await expect(warning).toBeVisible();
+    await nextFrames(page, 2);
+    const [panelBox, warningBox, label] = await Promise.all([
+      box(panel),
+      box(warning),
+      box(panel.locator("dt").first()),
+    ]);
+    expect(Math.round(warningBox.x)).toBe(Math.round(label.x));
+    expect(Math.round(warningBox.x + warningBox.width)).toBe(
+      Math.round(panelBox.x + panelBox.width),
+    );
   });
 }

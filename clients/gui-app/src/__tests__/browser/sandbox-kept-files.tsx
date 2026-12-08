@@ -65,13 +65,15 @@ import "@/index.css";
  * Both sandboxes froze on Dec 9, so each is removed on Jan 8. The person's
  * kept files cost $1.23 at the next top-up, the team's $2.05. The page is as
  * wide as the viewport, so a spec reads the narrow tile by its viewport.
- * `?theme=dark` draws it dark.
+ * `?theme=dark` draws it dark. `?burn` gives the person an awake burn against
+ * their empty balance, so the Costs ledger ends with its runway warning.
  */
 const params = new URLSearchParams(window.location.search);
 useSettingsStore
   .getState()
   .setTheme(params.get("theme") === "dark" ? "dark" : "light");
 useSettingsStore.setState({ uiFontSize: 16 });
+const AWAKE_BURN_MC_PER_HOUR = params.has("burn") ? 140 : 0;
 
 const FIXTURE_TOKEN = "sandbox-kept-files-fixture-token";
 const AUTHN_BASE_URL = "http://127.0.0.1:9";
@@ -298,7 +300,7 @@ class KeptFilesRunnerHost extends MockRunnerHost {
                 frozenCost(PERSONAL_SANDBOX.id, 1_221),
                 frozenCost(TEAM_SANDBOX.id, 2_050),
               ],
-              awakeBurnMillicreditsPerHour: 0,
+              awakeBurnMillicreditsPerHour: AWAKE_BURN_MC_PER_HOUR,
               todayYoursMillicredits: 0,
               todayByEnvironment: [],
             },

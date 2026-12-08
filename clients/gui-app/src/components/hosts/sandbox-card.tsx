@@ -634,7 +634,9 @@ function SandboxGuestConfigFailure(props: {
 
 /**
  * Rate, today's charge, and the personal ledger as separate rows. A team's
- * sandbox keeps the rate lines and skips the ledger.
+ * sandbox keeps the rate lines and skips the ledger. Every group is a subgrid
+ * of one two-column grid, so each label and each value lines up with every
+ * other row of the tab.
  */
 export function SandboxCostsPanel(props: {
   readonly sandbox: HostScopeSandbox;
@@ -645,7 +647,7 @@ export function SandboxCostsPanel(props: {
   }
   return (
     <div
-      className="flex min-w-0 flex-col gap-3 text-ui-xs"
+      className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-3 text-ui-xs"
       data-testid="sandbox-card-cost"
     >
       <SandboxCostRates
@@ -671,7 +673,7 @@ function SandboxCostRates(props: {
     props.ownerKind === "user"
   ) {
     return (
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+      <dl className="col-span-full grid grid-cols-subgrid gap-y-1">
         <dt className="text-muted-foreground">Rate</dt>
         <dd>Free</dd>
       </dl>
@@ -681,7 +683,7 @@ function SandboxCostRates(props: {
   if (price === null) return null;
   const storage = Math.max(price.suspendedMc, price.stoppedMc);
   return (
-    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+    <dl className="col-span-full grid grid-cols-subgrid gap-y-1">
       <dt className="text-muted-foreground">Rate</dt>
       <dd>{`${awakeHourlyRate(price.awakeMc, price.offer ?? null)} while awake`}</dd>
       <dt className="text-muted-foreground">Storage rate</dt>
@@ -710,7 +712,7 @@ function SandboxCostLedger(props: {
   const keptFilesMc = sandboxKeptFilesMc(cost);
   return (
     <>
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+      <dl className="col-span-full grid grid-cols-subgrid gap-y-1">
         <SandboxLedgerRow
           label="Today"
           testId="sandbox-card-cost-today"
@@ -768,7 +770,12 @@ function SandboxCostLedger(props: {
           {formatBalance(balanceMc, burn, props.frozen)}
         </dd>
       </dl>
-      <SandboxRunwayWarningLine warning={warning} />
+      {/* An empty grid item would still take a row and its gap. */}
+      {warning.kind === "none" ? null : (
+        <div className="col-span-full">
+          <SandboxRunwayWarningLine warning={warning} />
+        </div>
+      )}
     </>
   );
 }
