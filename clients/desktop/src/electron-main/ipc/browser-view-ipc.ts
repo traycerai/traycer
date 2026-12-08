@@ -130,6 +130,7 @@ import {
   forgetRemoteLoginsForUser,
   RemoteNetworks,
 } from "../browser-view/remote-network/remote-networks";
+import { followRemoteAccount } from "../browser-view/remote-network/remote-account-departure";
 import {
   flushPendingRemotePartitionWriteBack,
   isRemoteIsolatedPartition,
@@ -1023,28 +1024,25 @@ export function registerBrowserViewIpc(
   );
   /**
    * A network belongs to main's verified account: any other state ends it.
-   * The data goes only on a real departure - a sign-out removes every remote
-   * partition, an account change every other account's; a session main has
-   * merely not verified yet removes nothing.
+   * The data and main's relay sessions go only on a real departure - a
+   * sign-out takes every remote partition, an account change every other
+   * account's; a session main has merely not verified yet removes nothing.
    */
   const followAccountForRemoteTabs = (): void => {
-    createdRemoteNetworks.endNetworksExcept(
-      jarPlanePrincipal()?.userId ?? null,
-    );
-    const snapshot = bridge.authSession.get();
-    const accountId =
-      snapshot.status === "signed-out" ? null : snapshot.profile?.userId;
-    if (accountId === undefined) return;
-    void removeRemotePartitions((entry) => entry.userId !== accountId).catch(
-      (error: unknown) => {
-        log.warn(
-          "[remote-network] removing a departed account's partitions failed",
-          {
-            error: describeLogError(error),
-          },
-        );
+    followRemoteAccount({
+      verifiedUserId: () => jarPlanePrincipal()?.userId ?? null,
+      namedAccountId: () => {
+        const snapshot = bridge.authSession.get();
+        return snapshot.status === "signed-out"
+          ? null
+          : snapshot.profile?.userId;
       },
-    );
+      endNetworksExcept: (userId) => {
+        createdRemoteNetworks.endNetworksExcept(userId);
+      },
+      removePartitionsNotOwnedBy: (accountId) =>
+        removeRemotePartitions((entry) => entry.userId !== accountId),
+    });
   };
   bridge.authSession.on("change", followAccountForRemoteTabs);
   const stopFollowingDirectoryForRemoteTabs =
