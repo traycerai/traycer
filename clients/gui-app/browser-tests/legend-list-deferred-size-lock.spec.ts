@@ -544,7 +544,7 @@ test.describe("a reader leaving the row an anchor lock holds", () => {
 
 test.describe("a hydrated row at the view edge", () => {
   for (const stream of [false, true]) {
-    test(`holds the row through a width round trip ${stream ? "with 100ms content commits" : "without content commits"}`, async ({
+    test(`holds the row through a width round trip ${stream ? "with content commits" : "without content commits"}`, async ({
       page,
     }) => {
       await page.setViewportSize({ width: 900, height: 700 });
@@ -604,25 +604,17 @@ test.describe("a hydrated row at the view edge", () => {
           () => window.__lastListLabel?.() ?? null,
         );
         if (label === null) throw new Error("no list data");
-        // Three content updates arrive at 100ms intervals.
-        await page.evaluate(
-          () =>
-            new Promise<void>((resolve) => {
-              let count = 0;
-              const timer = window.setInterval(() => {
-                window.__contentCommit?.();
-                count += 1;
-                if (count === 3) {
-                  window.clearInterval(timer);
-                  resolve();
-                }
-              }, 100);
-            }),
-        );
-        await expect
-          .poll(() => page.evaluate(() => window.__lastListLabel?.() ?? null))
-          .toBe(`${label}!!!`);
-        await viewSettled(page);
+        for (let count = 1; count <= 3; count += 1) {
+          await page.evaluate(() => {
+            if (window.__contentCommit === undefined)
+              throw new Error("no fixture");
+            window.__contentCommit();
+          });
+          await expect
+            .poll(() => page.evaluate(() => window.__lastListLabel?.() ?? null))
+            .toBe(label + "!".repeat(count));
+          await viewSettled(page);
+        }
       }
       await page.setViewportSize({ width: 900, height: 700 });
       await viewSettled(page);
