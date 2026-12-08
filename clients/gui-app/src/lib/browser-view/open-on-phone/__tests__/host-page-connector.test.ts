@@ -125,6 +125,24 @@ describe("HostPageConnection", () => {
     ]);
   });
 
+  it("opens an unspecified page host on its own family's loopback", async () => {
+    const { connection, client, view } = harness();
+
+    await dialAt(connection, view, { host: "0.0.0.0", port: 8000 });
+    await dialAt(connection, view, { host: "[::]", port: 8001 });
+
+    expect(client.subscribes).toEqual([
+      {
+        method: LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+        params: { port: 8000, address: "127.0.0.1" },
+      },
+      {
+        method: LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+        params: { port: 8001, address: "::1" },
+      },
+    ]);
+  });
+
   it("closes the view when the host does not admit the session", async () => {
     const { connection, client, view } = harness();
     const resets: HostTunnelResetReason[] = [];

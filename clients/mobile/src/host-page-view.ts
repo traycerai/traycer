@@ -64,7 +64,8 @@ export interface HostPageViewPluginSlice {
   /**
    * A view started, loading `url`; views open in the order `open` was called.
    * `url` differs from the one opened when the platform moved the page's host
-   * (iOS opens an IP-literal loopback page at `localhost`).
+   * (iOS opens an IP-literal loopback or unspecified page at `localhost`,
+   * Android an unspecified one).
    */
   addListener(
     eventName: "viewOpened",
