@@ -40,6 +40,7 @@ import {
   chatSubscribeV148,
   chatSubscribeV149,
   chatSubscribeV150,
+  chatSubscribeV151,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -668,11 +669,18 @@ import {
 import {
   managedCommandConfigureAgentShellV10,
   managedCommandConfigureV10,
+  managedCommandCreateUpgradeV10ToV11,
   managedCommandCreateV10,
+  managedCommandCreateV11,
   managedCommandDeleteV10,
   managedCommandDeliverHeldV10,
   managedCommandListV10,
+  managedCommandReadBackV10,
+  managedCommandRestartUpgradeV10ToV11,
   managedCommandRestartV10,
+  managedCommandRestartV11,
+  managedCommandStopForAgentV10,
+  managedCommandStopRemoteV10,
   managedCommandStartUpgradeV10ToV11,
   managedCommandStartV10,
   managedCommandStartV11,
@@ -11866,11 +11874,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "managedCommand.create": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: managedCommandCreateV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: managedCommandCreateV11,
+          upgradeFromPreviousVersion: managedCommandCreateUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -11921,10 +11933,53 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "managedCommand.restart": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: managedCommandRestartV10,
+          upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: managedCommandRestartV11,
+          upgradeFromPreviousVersion: managedCommandRestartUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "managedCommand.stopForAgent": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: managedCommandStopForAgentV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "managedCommand.stopRemote": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: managedCommandStopRemoteV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "managedCommand.readBack": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: managedCommandReadBackV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -17132,7 +17187,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 50,
+      latestMinor: 51,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17365,6 +17420,9 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // tile carrying one pins this minor, since an older host strips it.
         49: { contract: chatSubscribeV149 },
         50: { contract: chatSubscribeV150 },
+        // @1.51: a chat's open shells only, and shells on another host; shell
+        // cards carry host, last status and deleted (stripped below).
+        51: { contract: chatSubscribeV151 },
       },
     },
   },

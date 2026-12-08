@@ -35,15 +35,25 @@ import {
   managedCommandControlResponseSchema,
   managedCommandControlResponseSchemaV10,
   managedCommandCreateRequestSchema,
+  managedCommandCreateRequestSchemaV11,
   managedCommandCreateResponseSchema,
+  managedCommandCreateResponseSchemaV11,
   managedCommandDeleteRequestSchema,
   managedCommandDeleteResponseSchema,
   managedCommandDeliverHeldRequestSchema,
   managedCommandDeliverHeldResponseSchema,
   managedCommandListRequestSchema,
   managedCommandListResponseSchema,
+  managedCommandReadBackRequestSchema,
+  managedCommandReadBackResponseSchema,
   managedCommandRestartRequestSchema,
+  managedCommandRestartRequestSchemaV11,
   managedCommandRestartResponseSchema,
+  managedCommandRestartResponseSchemaV11,
+  managedCommandStopForAgentRequestSchema,
+  managedCommandStopForAgentResponseSchema,
+  managedCommandStopRemoteRequestSchema,
+  managedCommandStopRemoteResponseSchema,
   managedCommandViewRequestSchema,
   managedCommandViewResponseSchema,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
@@ -145,6 +155,25 @@ export const managedCommandCreateV10 = defineRpcContract({
   responseSchema: managedCommandCreateResponseSchema,
 });
 
+export const managedCommandCreateV11 = defineRpcContract({
+  method: "managedCommand.create",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: managedCommandCreateRequestSchemaV11,
+  responseSchema: managedCommandCreateResponseSchemaV11,
+});
+
+export const managedCommandCreateUpgradeV10ToV11 = defineUpgradePath<
+  typeof managedCommandCreateV10,
+  typeof managedCommandCreateV11
+>({
+  from: managedCommandCreateV10.schemaVersion,
+  to: managedCommandCreateV11.schemaVersion,
+  upgradeRequest: (request) =>
+    managedCommandCreateRequestSchemaV11.parse(request),
+  upgradeResponse: (response) =>
+    managedCommandCreateResponseSchemaV11.parse(response),
+});
+
 export const managedCommandListV10 = defineRpcContract({
   method: "managedCommand.list",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -181,6 +210,46 @@ export const managedCommandRestartV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: managedCommandRestartRequestSchema,
   responseSchema: managedCommandRestartResponseSchema,
+});
+
+export const managedCommandRestartV11 = defineRpcContract({
+  method: "managedCommand.restart",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: managedCommandRestartRequestSchemaV11,
+  responseSchema: managedCommandRestartResponseSchemaV11,
+});
+
+export const managedCommandRestartUpgradeV10ToV11 = defineUpgradePath<
+  typeof managedCommandRestartV10,
+  typeof managedCommandRestartV11
+>({
+  from: managedCommandRestartV10.schemaVersion,
+  to: managedCommandRestartV11.schemaVersion,
+  upgradeRequest: (request) =>
+    managedCommandRestartRequestSchemaV11.parse(request),
+  upgradeResponse: (response) =>
+    managedCommandRestartResponseSchemaV11.parse(response),
+});
+
+export const managedCommandStopForAgentV10 = defineRpcContract({
+  method: "managedCommand.stopForAgent",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: managedCommandStopForAgentRequestSchema,
+  responseSchema: managedCommandStopForAgentResponseSchema,
+});
+
+export const managedCommandStopRemoteV10 = defineRpcContract({
+  method: "managedCommand.stopRemote",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: managedCommandStopRemoteRequestSchema,
+  responseSchema: managedCommandStopRemoteResponseSchema,
+});
+
+export const managedCommandReadBackV10 = defineRpcContract({
+  method: "managedCommand.readBack",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: managedCommandReadBackRequestSchema,
+  responseSchema: managedCommandReadBackResponseSchema,
 });
 
 /**

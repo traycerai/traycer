@@ -179,7 +179,7 @@ export function useFocusActions(): FocusActions {
 
   const openBackground = useCallback(
     (row: FocusBackgroundRow) => {
-      openChat(row.epicId, row.chatId, row.hostId);
+      openChat(row.epicId, row.chatId, row.chatHostId);
     },
     [openChat],
   );
@@ -232,6 +232,10 @@ export function useFocusActions(): FocusActions {
           hostId: target.hostId,
           epicId: target.epicId,
           commandId: target.commandId,
+          chat:
+            row.chatHostId === null || row.chatHostId === target.hostId
+              ? null
+              : { hostId: row.chatHostId, chatId: row.chatId },
         },
         { onSettled: () => endStopping(row.key) },
       );

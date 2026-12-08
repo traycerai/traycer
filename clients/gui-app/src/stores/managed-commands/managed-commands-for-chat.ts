@@ -2,8 +2,8 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { create, useStore } from "zustand";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type {
+  ChatManagedCommand,
   HeldManagedCommandUpdate,
-  ManagedCommand,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
 import {
   getChatSessionRegistry,
@@ -36,6 +36,7 @@ import type {
 type ManagedCommandsChatSlice = Pick<
   ChatSessionState,
   | "managedCommands"
+  | "managedCommandsOpenOnly"
   | "heldUpdates"
   | "connectionStatus"
   | "snapshotLoaded"
@@ -47,6 +48,7 @@ type ManagedCommandsChatSlice = Pick<
 // the snapshot has yet to land): no commands, and a stream still connecting.
 const emptyChatSlice = create<ManagedCommandsChatSlice>()(() => ({
   managedCommands: [],
+  managedCommandsOpenOnly: null,
   heldUpdates: [],
   connectionStatus: "connecting",
   snapshotLoaded: false,
@@ -64,9 +66,21 @@ function useChatSliceStore(epicId: string, chatId: string, hostId: string) {
  * now outranks one that finished a second ago, which is what a human scanning
  * for "what is live" is looking for.
  */
-function compareManagedCommands(a: ManagedCommand, b: ManagedCommand): number {
-  const aRunning = a.status.state === "running";
-  const bRunning = b.status.state === "running";
+function isLiveManagedCommand(command: ChatManagedCommand): boolean {
+  return (
+    command.status.state === "running" ||
+    command.starting === true ||
+    command.stopPending === true ||
+    command.statusUnknown === true
+  );
+}
+
+function compareManagedCommands(
+  a: ChatManagedCommand,
+  b: ChatManagedCommand,
+): number {
+  const aRunning = isLiveManagedCommand(a);
+  const bRunning = isLiveManagedCommand(b);
   if (aRunning !== bRunning) return aRunning ? -1 : 1;
   return b.updatedAtMs - a.updatedAtMs;
 }
@@ -80,7 +94,7 @@ export function useManagedCommandsForChat(
   epicId: string,
   chatId: string,
   hostId: string,
-): readonly ManagedCommand[] {
+): readonly ChatManagedCommand[] {
   const commands = useStore(
     useChatSliceStore(epicId, chatId, hostId),
     (state) => state.managedCommands,
@@ -97,16 +111,13 @@ export function useRunningManagedCommandsForChat(options: {
   epicId: string;
   chatId: string;
   hostId: string;
-}): readonly ManagedCommand[] {
+}): readonly ChatManagedCommand[] {
   const commands = useManagedCommandsForChat(
     options.epicId,
     options.chatId,
     options.hostId,
   );
-  return useMemo(
-    () => commands.filter((command) => command.status.state === "running"),
-    [commands],
-  );
+  return useMemo(() => commands.filter(isLiveManagedCommand), [commands]);
 }
 
 /**
@@ -174,7 +185,7 @@ export function useManagedCommandOnHost(args: {
   readonly epicId: string;
   readonly hostId: string;
   readonly commandId: string;
-}): ManagedCommand | null {
+}): ChatManagedCommand | null {
   const { epicId, hostId, commandId } = args;
   const subscribe = useCallback(
     (onChange: () => void) =>
@@ -217,8 +228,8 @@ export function useManagedCommandOnHost(args: {
  * account of what it finds.
  */
 export type ManagedCommandPresence =
-  | { readonly kind: "present"; readonly command: ManagedCommand }
-  | { readonly kind: "stale"; readonly command: ManagedCommand }
+  | { readonly kind: "present"; readonly command: ChatManagedCommand }
+  | { readonly kind: "stale"; readonly command: ChatManagedCommand }
   | { readonly kind: "absent" }
   | { readonly kind: "unknown" };
 
@@ -248,6 +259,10 @@ export function useManagedCommandPresence(args: {
     hostId,
   );
   const ownerAnswered = useStore(ownerStore, (state) => state.snapshotLoaded);
+  const ownerOpenOnly = useStore(
+    ownerStore,
+    (state) => state.managedCommandsOpenOnly,
+  );
   // A fork can display a shell owned by another chat on the same host. Read
   // freshness from the session that actually supplied the command.
   const commandFresh = useCommandFreshness(
@@ -260,6 +275,9 @@ export function useManagedCommandPresence(args: {
     return commandFresh
       ? { kind: "present", command: live }
       : { kind: "stale", command: live };
+  // A line that sends open shells only omits every ended one, so absence from
+  // its set proves no deletion; the start card carries that stamp itself.
+  if (ownerOpenOnly === true) return { kind: "unknown" };
   return ownerAnswered ? { kind: "absent" } : { kind: "unknown" };
 }
 
@@ -287,7 +305,7 @@ function findManagedCommandOnHost(
   epicId: string,
   hostId: string,
   commandId: string,
-): ManagedCommand | null {
+): ChatManagedCommand | null {
   if (commandId.length === 0) return null;
   for (const handle of hostHandles(epicId, hostId)) {
     const found = handle.store

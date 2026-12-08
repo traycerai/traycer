@@ -65,6 +65,8 @@ function collectOwnerShells(
       args.hostId,
     );
     for (const command of handle?.store.getState().managedCommands ?? []) {
+      // A shell on another host holds nothing in this host's worktree.
+      if ((command.hostId ?? args.hostId) !== args.hostId) continue;
       const live =
         command.status.state === "running" ||
         command.status.state === "interrupted";
