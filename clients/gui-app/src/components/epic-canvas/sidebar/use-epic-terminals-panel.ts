@@ -17,6 +17,7 @@ import { toast } from "sonner";
 import { useHostDirectory } from "@/lib/host";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useTerminalKillFor } from "@/hooks/terminal/use-terminal-kill-for-mutation";
 import { useTerminalList } from "@/hooks/terminal/use-terminal-list-query";
@@ -88,6 +89,11 @@ export interface EpicTerminalRowAuthority {
 }
 
 export interface EpicTerminalsPanel extends EpicTerminalRowAuthority {
+  /**
+   * The task is served from Traycer cloud, which holds no terminals: the list
+   * reads nothing and shows only the way to a computer.
+   */
+  readonly computerNeeded: boolean;
   readonly rows: ReadonlyArray<TerminalSidebarSessionRow>;
   readonly failedCreates: ReadonlyArray<EpicTerminalDurableCreateJobView>;
   readonly isLoading: boolean;
@@ -145,6 +151,34 @@ export function resolveTerminalSidebarRenameMode(args: {
   return "capable";
 }
 
+/**
+ * Whether the list is still loading or has failed. Neither, on Traycer cloud:
+ * it reads nothing there, so it waits for nothing.
+ */
+function terminalsListState(args: {
+  readonly computerNeeded: boolean;
+  readonly failedCreateCount: number;
+  readonly closeCapability: TerminalCloseCapability;
+  readonly fleetGapPending: boolean;
+  readonly rowCount: number;
+  readonly listPending: boolean;
+  readonly listFailed: boolean;
+  readonly durableUnread: boolean;
+}): { readonly isLoading: boolean; readonly isError: boolean } {
+  if (args.computerNeeded) return { isLoading: false, isError: false };
+  const empty = args.rowCount === 0;
+  return {
+    isLoading:
+      args.failedCreateCount === 0 &&
+      (args.closeCapability === "unknown" ||
+        (args.fleetGapPending && empty) ||
+        (empty &&
+          (args.listPending ||
+            (args.closeCapability === "capable" && args.durableUnread)))),
+    isError: args.closeCapability !== "unknown" && args.listFailed && empty,
+  };
+}
+
 export function useEpicTerminalsPanel(args: {
   readonly epicId: string;
 }): EpicTerminalsPanel {
@@ -167,19 +201,28 @@ export function useEpicTerminalsPanel(args: {
   // from host A listed, killed and renamed host B's terminals, and opened them
   // as B-bound tiles under A's Epic.
   const hostClient = useEpicSessionHostClient();
-  const list = useTerminalList({ kind: "epic", epicId }, hostClient);
+  const sessionHostId = useEpicSessionHostId();
+  // Traycer cloud serves no terminal method, so neither read below is opened
+  // on it: the list and the durable authority both stay on no host.
+  const computerNeeded = sessionHostId === POOL_HOST_ID;
+  const list = useTerminalList(
+    { kind: "epic", epicId },
+    computerNeeded ? null : hostClient,
+  );
   const taskHomeFor = useTaskHomeDirectoryFor(epicId);
   // Manual escape hatch for a stranded error state: host-scoped queries get
   // no automatic retry/refetch routes (transport already retried), so without
   // this the only recoveries are accidental (collapse/re-expand remounts the
   // body) or the stream-driven `availability-recovered` invalidation.
   const refetchList = list.refetch;
-  const sessionHostId = useEpicSessionHostId();
   const retry = useCallback(() => {
     if (sessionHostId !== null) redialHostForRetry(sessionHostId);
     void refetchList();
   }, [refetchList, sessionHostId]);
-  const activeHostId = sessionHostId ?? UNKNOWN_HOST_PLACEHOLDER;
+  const activeHostId =
+    sessionHostId === null || computerNeeded
+      ? UNKNOWN_HOST_PLACEHOLDER
+      : sessionHostId;
   const durableAuthority = useHostPlainTerminalAuthority({
     hostId: activeHostId,
     scope: { kind: "epic", epicId },
@@ -339,20 +382,22 @@ export function useEpicTerminalsPanel(args: {
     [durableAuthority.collection],
   );
 
+  const listState = terminalsListState({
+    computerNeeded,
+    failedCreateCount: failedCreates.length,
+    closeCapability,
+    fleetGapPending: incompleteFleet && !fleetGapSettled,
+    rowCount: rows.length,
+    listPending: list.isPending,
+    listFailed: list.isError,
+    durableUnread: durableAuthority.collection === undefined,
+  });
   return {
+    computerNeeded,
     rows,
     failedCreates,
-    isLoading:
-      failedCreates.length === 0 &&
-      (closeCapability === "unknown" ||
-        (incompleteFleet && !fleetGapSettled && rows.length === 0) ||
-        (rows.length === 0 &&
-          (list.isPending ||
-            (closeCapability === "capable" &&
-              durableAuthority.collection === undefined)))),
-    isError: Boolean(
-      closeCapability !== "unknown" && list.isError && rows.length === 0,
-    ),
+    isLoading: listState.isLoading,
+    isError: listState.isError,
     errorMessage: list.error?.message ?? null,
     isRetrying: list.isFetching,
     retry,

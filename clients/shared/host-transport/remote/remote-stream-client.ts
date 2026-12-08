@@ -1,4 +1,7 @@
-import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import type {
+  IncompatibilityUpgradeGuidance,
+  VersionedRpcRegistry,
+} from "@traycer/protocol/framework/index";
 import type {
   SchemaVersion,
   VersionedStreamRpcRegistry,
@@ -232,6 +235,12 @@ export class RemoteStreamClient<
 
   subscribeMethodSupport(listener: () => void): () => void {
     return this.session.subscribeMethodSupport(listener);
+  }
+
+  getMethodUpgradeGuidance<Method extends keyof StreamRegistry & string>(
+    method: Method,
+  ): IncompatibilityUpgradeGuidance | null {
+    return this.session.getMethodUpgradeGuidance?.(method) ?? null;
   }
 
   getMethodSchemaVersion<Method extends keyof StreamRegistry & string>(

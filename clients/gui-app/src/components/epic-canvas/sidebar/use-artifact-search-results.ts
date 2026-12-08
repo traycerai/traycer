@@ -29,6 +29,7 @@ import {
 } from "@/stores/epics/left-panel-store";
 import { useEpicSearchArtifacts } from "@/hooks/epic/use-epic-search-artifacts-query";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 const EMPTY_HITS: ReadonlyArray<SearchArtifactHit> = Object.freeze([]);
 
@@ -127,7 +128,8 @@ export function useArtifactSearchResults(args: {
     ? query.data
     : sameScopeRetained;
 
-  const isUnsupported = query.error?.code === "E_HOST_UNSUPPORTED";
+  const isUnsupported =
+    query.error !== null && isUnservedMethodCode(query.error.code);
   const isError = query.isError && !isUnsupported;
 
   // Read filter (renderer-only). Resolve each hit's authoritative `updatedAt`

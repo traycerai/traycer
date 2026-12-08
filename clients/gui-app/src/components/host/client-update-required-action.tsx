@@ -180,6 +180,33 @@ export function ClientUpdateRequiredAction(props: {
     );
   }
 
+  return renderUpdateFallback(snapshot);
+}
+
+/**
+ * The same remedy where no epoch floor is known - Traycer cloud serves this
+ * task's lanes only to a newer app, and says nothing about which build. Any
+ * newer build the updater holds is offered; there is no recovery plan to
+ * resolve, so nothing staged is discarded on a guess.
+ */
+export function ClientUpdateAction(): ReactNode {
+  const { bridge, snapshot } = useDesktopAppUpdates();
+  const openInstallGuidance = useDesktopDialogStore(
+    (state) => state.openInstallGuidance,
+  );
+  useUpdateCheckOnBlockingMount(bridge);
+  const cachedUpdateAction = renderCachedUpdateAction({
+    bridge,
+    snapshot,
+    cachedUpdateSufficient: true,
+    openInstallGuidance,
+  });
+  if (cachedUpdateAction !== null) return cachedUpdateAction;
+  return renderUpdateFallback(snapshot);
+}
+
+/** Where every update action lands once the updater holds nothing to install. */
+function renderUpdateFallback(snapshot: DesktopAppUpdateSnapshot): ReactNode {
   // THE MOBILE SHELL. Every desktop arm above needs the updater bridge (or a
   // recovery plan, which is bridge-gated), so a Capacitor build always falls
   // through to here - and the releases page below is a desktop remedy a phone

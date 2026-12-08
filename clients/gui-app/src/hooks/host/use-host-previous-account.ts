@@ -17,6 +17,7 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { hostMaintenanceMutationKeys, queryKeys } from "@/lib/query-keys";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 const READ = "host.previousAccount.read";
 
@@ -66,7 +67,7 @@ export function useHostPreviousAccount(
 function hidesHold(error: Error | null): boolean {
   if (!(error instanceof HostRpcError)) return false;
   return (
-    error.code === "E_HOST_UNSUPPORTED" ||
+    isUnservedMethodCode(error.code) ||
     error.code === "FORBIDDEN" ||
     error.code === "E_ROLE_FORBIDDEN" ||
     hostRefusalOf(error)?.doorReason === "local_record_stalled"

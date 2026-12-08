@@ -16,6 +16,7 @@ import {
   withHistoryRowPeer,
   type HistoryListedTask,
 } from "@/lib/history-composition/history-row-peer";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /**
  * Default stale window for the title/context readers of
@@ -230,7 +231,7 @@ function combineTaskContextResults(
         .map((result) => result.error)
         .find(
           (error): error is HostRpcError =>
-            error !== null && error.code !== "E_HOST_UNSUPPORTED",
+            error !== null && !isUnservedMethodCode(error.code),
         ) ?? null,
   };
 }

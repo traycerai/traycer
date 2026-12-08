@@ -111,6 +111,7 @@ import {
 } from "@/stores/file-tree/file-tree-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 const WORKSPACE_FILE_LIST_METHOD = "workspace.subscribeFileList";
 
@@ -362,7 +363,7 @@ interface HostPathSearchResult {
  * Transient failures (timeouts, connection drops) deliberately do NOT latch.
  */
 function isHostCannotServeError(error: HostRpcError): boolean {
-  if (error.code === "E_HOST_UNSUPPORTED") return true;
+  if (isUnservedMethodCode(error.code)) return true;
   return (
     error.code === "RPC_ERROR" &&
     error.message.includes("No resolver registered")

@@ -80,6 +80,7 @@ export function createPoolSuccessors(options: PoolSuccessorOptions) {
       state.epicDeleted !== null ||
       state.poolTaskStatus === "replace" ||
       state.poolTaskStatus === "refused" ||
+      state.poolTaskStatus === "unserved" ||
       (state.snapshotLoaded && state.poolTaskStatus === "status-ready")
     ) {
       stop(handle);

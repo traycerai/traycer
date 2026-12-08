@@ -12,6 +12,7 @@ import type {
   BotSearchFilters,
   BotSearchScope,
 } from "@/stores/bots/bot-search-store";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /** Results per page, per host asked. */
 export const BOT_SEARCH_PAGE_SIZE = 20;
@@ -153,7 +154,7 @@ function unreachableOf(
   return [
     {
       botId: source.scope.botId,
-      reason: error.code === "E_HOST_UNSUPPORTED" ? "unsupported" : "offline",
+      reason: isUnservedMethodCode(error.code) ? "unsupported" : "offline",
     },
   ];
 }
