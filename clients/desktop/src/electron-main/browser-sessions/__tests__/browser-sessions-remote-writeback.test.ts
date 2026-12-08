@@ -2012,6 +2012,8 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
               capturedAt: delta.capturedAt,
             });
           },
+          acknowledgeForget: (userId, hostId, forgottenAt) =>
+            acknowledgeRemotePartitionForget(userId, hostId, forgottenAt),
         },
       };
     }
