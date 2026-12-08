@@ -506,6 +506,10 @@ interface LockState {
   sizesKnown: Map<string, number>;
   sizes: Map<string, number>;
   positionsStaleFrom: number | undefined;
+  positionsLastItem: { id: string; top: number; end: number } | undefined;
+  mvcpDeferredBaselineLastItem:
+    | { id: string; top: number; end: number }
+    | undefined;
   mvcpDeferredBaseline: Map<string, number> | undefined;
   mvcpDeferredBaselineNearCount: number | undefined;
   mvcpDeferredBaselineCurrentCount: number | undefined;
@@ -533,6 +537,8 @@ function lockList(): { ctx: { state: LockState }; state: LockState } {
     sizesKnown: new Map(lockRowIds.map((id) => [id, 100])),
     sizes: new Map(),
     positionsStaleFrom: undefined,
+    positionsLastItem: undefined,
+    mvcpDeferredBaselineLastItem: undefined,
     mvcpDeferredBaseline: undefined,
     mvcpDeferredBaselineNearCount: undefined,
     mvcpDeferredBaselineCurrentCount: undefined,
@@ -1229,9 +1235,39 @@ describe("@legendapp/list web patch", () => {
       ]);
       state.mvcpDeferredBaselineNearCount = 2;
       state.mvcpDeferredBaselineCurrentCount = 2;
+      state.mvcpDeferredBaselineLastItem = { id: "r99", top: 9900, end: 10000 };
 
       expect(release(ctx, 9800, 50)).toEqual({ id: "r99", position: 9900 });
     });
+
+    for (const extent of [0, 100]) {
+      it(`${file} uses the captured final row extent ${extent} after it grows`, () => {
+        const source = readFileSync(join(packageDir, file), "utf8");
+        const { baseline, release } = loadLockFunctions(source);
+        const { ctx, state } = lockList();
+        state.scroll = 9800;
+        state.sizesKnown.set("r99", extent);
+        state.positionsLastItem = { id: "r99", top: 9900, end: 9900 + extent };
+        state.mvcpDeferredBaseline = new Map(baseline(ctx));
+        expect(state.mvcpDeferredBaselineLastItem).toEqual({
+          id: "r99",
+          top: 9900,
+          end: 9900 + extent,
+        });
+        state.mvcpDeferredReplaced = new Set(["r98"]);
+
+        // The same row grows while the frame waits; the captured extent says
+        // whether it occupied space when the view was painted.
+        state.sizesKnown.set("r99", 200);
+        state.positionsLastItem = { id: "r99", top: 9900, end: 10100 };
+
+        expect(release(ctx, 9800, 50)).toEqual(
+          extent === 0
+            ? { id: "r98", position: 9800 }
+            : { id: "r99", position: 9900 },
+        );
+      });
+    }
 
     it(`${file} does not hold a row that was first measured while the frame waited`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
@@ -1279,16 +1315,17 @@ describe("@legendapp/list web patch", () => {
 
     it(`${file} does not hold the last row of the data when it was first measured while the frame waited`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { release } = loadLockFunctions(source);
+      const { baseline, release } = loadLockFunctions(source);
       const { ctx, state } = lockList();
+      state.scroll = 9800;
+      state.sizesKnown.delete("r99");
+      // The estimated final row had positive extent inside the captured view.
+      state.positionsLastItem = { id: "r99", top: 9900, end: 10000 };
+      state.mvcpDeferredBaseline = new Map(baseline(ctx));
+
+      state.sizesKnown.set("r99", 100);
       state.mvcpDeferredReplaced = new Set(["r98"]);
       state.mvcpDeferredFirstMeasured = new Set(["r99"]);
-      state.mvcpDeferredBaseline = new Map([
-        ["r98", 9800],
-        ["r99", 9900],
-      ]);
-      state.mvcpDeferredBaselineNearCount = 2;
-      state.mvcpDeferredBaselineCurrentCount = 2;
 
       const held = release(ctx, 9800, 50);
 
