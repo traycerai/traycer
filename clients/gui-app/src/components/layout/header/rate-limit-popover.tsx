@@ -2867,6 +2867,14 @@ function RateLimitProviderProfileRow({
   const disabledWithoutUsage =
     !profile.enabled && !signedOutWithoutUsage && hasNoCachedUsage;
   const planLabel = resolveProfileRowPlanLabel(profile, state);
+  // A provider-level Refresh writes this profile's reading, not the list, so
+  // the label takes whichever of the two is newer.
+  const lastGoodAt = query.data?.lastGoodAt ?? null;
+  const usageUpdatedAt =
+    lastGoodAt !== null &&
+    (profile.usageUpdatedAt === null || lastGoodAt > profile.usageUpdatedAt)
+      ? lastGoodAt
+      : profile.usageUpdatedAt;
 
   return (
     <div
@@ -2893,7 +2901,7 @@ function RateLimitProviderProfileRow({
             onSetShownOnStrip={onSetShownOnStrip}
           />
           <ProfileUsageUpdatedLabel
-            updatedAt={profile.usageUpdatedAt}
+            updatedAt={usageUpdatedAt}
             refreshing={query.isFetching || refreshProfileStatus.isPending}
             signedOut={signedOutWithoutUsage}
             notChecked={disabledWithoutUsage}

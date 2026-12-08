@@ -844,7 +844,7 @@ function renderPopover() {
  */
 function renderPopoverWithScope(scope: HostScope, hasExplicitPick: boolean) {
   const client = new QueryClient();
-  const rendered = render(
+  const tree = () => (
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <Popover open>
@@ -859,9 +859,16 @@ function renderPopoverWithScope(scope: HostScope, hasExplicitPick: boolean) {
           />
         </Popover>
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { ...rendered, client };
+  const rendered = render(tree());
+  // The mocked queries are read at render: a test that changes them
+  // re-renders to show what the cache would push.
+  return {
+    ...rendered,
+    client,
+    rerenderPopover: () => rendered.rerender(tree()),
+  };
 }
 
 /**
@@ -2391,6 +2398,59 @@ describe("<RateLimitPopover /> rail", () => {
       },
       { force: true },
     );
+  });
+
+  it("moves a profile card's Updated time when a provider Refresh brings a newer reading than the list's", () => {
+    const managed = providerProfile({
+      profileId: "work-profile",
+      kind: "managed",
+      label: "Work",
+      tier: "Pro",
+      usageUpdatedAt: NOW - 4 * 60_000,
+    });
+    mocks.configured = [
+      {
+        providerId: "codex",
+        lane: "ephemeralProcess",
+        profiles: [managed],
+        fetchEligibility: { ambient: false, managedProfiles: true },
+      },
+    ];
+    const stale = readyResult(codexReady());
+    mocks.results = {
+      [resultKey("codex", "work-profile")]: {
+        ...stale,
+        data:
+          stale.data === undefined
+            ? undefined
+            : { ...stale.data, lastGoodAt: NOW - 4 * 60_000 },
+      },
+    };
+    // The forced read lands in this profile's reading, not in the list.
+    mocks.fetchProviderRateLimits.mockImplementation(() => {
+      mocks.results = {
+        [resultKey("codex", "work-profile")]: {
+          ...stale,
+          data:
+            stale.data === undefined
+              ? undefined
+              : { ...stale.data, lastGoodAt: Date.now() },
+        },
+      };
+      return Promise.resolve();
+    });
+
+    const { rerenderPopover } = renderPopover();
+    fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
+    const card = (): HTMLElement =>
+      screen.getByTestId("rate-limit-profile-card-codex-work-profile");
+    expect(within(card()).getByText("4m ago")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Codex" }));
+    rerenderPopover();
+
+    expect(within(card()).queryByText("4m ago")).toBeNull();
+    expect(within(card()).getByText("Just now")).toBeTruthy();
   });
 
   it("keeps a disabled profile's cached usage visible and exposes only direct maintenance refresh", () => {
