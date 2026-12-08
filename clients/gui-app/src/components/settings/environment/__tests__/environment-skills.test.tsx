@@ -502,7 +502,6 @@ describe("The Skills page", () => {
     );
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).queryByRole("button", { name: "Edit" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Evolve" })).toBeNull();
   });
 
   it("gives a viewer Preview alone, with no Remove", async () => {
@@ -1225,44 +1224,10 @@ describe("A provider's Skills tab on Personal or a team", () => {
       ["proj-only", "folder on this computer · app"],
       ["wt-only", "folder on this computer · app · feature"],
     ]);
-    const add = (entry: string): HTMLElement => {
-      const row = within(card).getByText(entry).closest("li");
-      if (row === null) throw new Error(`no row for ${entry}`);
-      return within(row).getByRole("button", { name: "Add to Acme" });
-    };
-    await userEvent.click(add("scratch"));
-    await userEvent.click(add("wt-only"));
-
-    await waitFor(() => {
-      expect(harness.paramsOf("providers.nativeMutate")).toEqual([
-        {
-          providerId: "claude-code",
-          mutation: {
-            kind: "promoteToPersonal",
-            intentOperationId: null,
-            entryKind: "skills",
-            scope: "global",
-            workspaceRoot: null,
-            name: "scratch",
-          },
-          executableWriteGrant: null,
-          expectedEnvironmentId: "env-a",
-        },
-        {
-          providerId: "claude-code",
-          mutation: {
-            kind: "promoteToPersonal",
-            intentOperationId: null,
-            entryKind: "skills",
-            scope: "project",
-            workspaceRoot: "/Users/dev/app-wt",
-            name: "wt-only",
-          },
-          executableWriteGrant: null,
-          expectedEnvironmentId: "env-a",
-        },
-      ]);
-    });
+    expect(
+      within(card).queryByRole("button", { name: "Add to Acme" }),
+    ).toBeNull();
+    expect(harness.paramsOf("providers.nativeMutate")).toEqual([]);
   });
 });
 
@@ -1809,7 +1774,10 @@ describe("The Skills page's update policies", () => {
       )
         .getAllByRole("button")
         .map((button) => button.textContent);
-    expect(options("review")).toEqual(["Frozen"]);
+    expect(options("review")).toEqual(["Evolve", "Frozen"]);
+    expect(
+      within(rowOf("review")).getByRole("button", { name: "Evolve" }),
+    ).toHaveProperty("disabled", true);
     expect(options("find-skills")).toEqual(["Auto-update", "Frozen"]);
   });
 });

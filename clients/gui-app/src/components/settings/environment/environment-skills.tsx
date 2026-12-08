@@ -862,17 +862,23 @@ function rowNamed(
 }
 
 /**
- * The policies a skill can take: Auto-update only for one with something to
- * follow, a built-in or a skill from a source.
+ * The selectable policies, plus an existing legacy Evolve value.
  */
 function policyOptions(skill: EnvironmentSkillV11): ReadonlyArray<{
   readonly value: EnvironmentSkillPolicy;
   readonly label: string;
+  readonly disabled?: boolean;
 }> {
   const follows = skill.origin === "bundled";
-  return (["auto-update", "frozen"] as const)
+  const choices = (["auto-update", "frozen"] as const)
     .filter((policy) => follows || policy !== "auto-update")
     .map((policy) => ({ value: policy, label: SKILL_POLICY_LABELS[policy] }));
+  return skill.policy === "evolve"
+    ? [
+        { value: "evolve", label: SKILL_POLICY_LABELS.evolve, disabled: true },
+        ...choices,
+      ]
+    : choices;
 }
 
 /** What a choice's confirm says. */
