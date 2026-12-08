@@ -1311,6 +1311,9 @@ export function WindowedFixture(): ReactElement {
       appendTurn: () => host.appendTurn(false, false),
       appendCardTurn: () => host.appendTurn(true, false),
       appendTallCardTurn: () => host.appendTurn(true, true),
+      scrollUpThenCommit: () => {
+        throw new Error("scrollUpThenCommit is legacy line only");
+      },
       insertAboveInRow: () => {
         throw new Error("legacy line only");
       },

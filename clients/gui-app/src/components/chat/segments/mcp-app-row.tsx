@@ -1,3 +1,4 @@
+import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import {
   useCallback,
   useContext,
@@ -449,7 +450,10 @@ function LiveMcpApp(props: LiveMcpAppProps) {
     };
   }, []);
   useEffect(() => {
-    approvalRef.current?.scrollIntoView({ block: "nearest" });
+    const approvalNode = approvalRef.current;
+    if (approvalNode === null) return;
+    announceChatTimelineReveal(approvalNode);
+    approvalNode.scrollIntoView({ block: "nearest" });
   }, [approval]);
 
   const decideApproval = (approved: boolean): void => {
@@ -686,7 +690,7 @@ function useFullscreenSurface(
     shownRef.current = fullscreen;
     if (fullscreen) {
       surface.showPopover();
-      exitRef.current?.focus();
+      exitRef.current?.focus({ preventScroll: true });
       return;
     }
     surface.hidePopover();
@@ -697,9 +701,9 @@ function useFullscreenSurface(
       surface.contains(active)
     ) {
       const expand = expandRef.current;
-      expand?.focus();
+      expand?.focus({ preventScroll: true });
       if (expand === null || document.activeElement !== expand) {
-        surface.querySelector("iframe")?.focus();
+        surface.querySelector("iframe")?.focus({ preventScroll: true });
       }
     }
   }, [surfaceRef, exitRef, expandRef, fullscreen]);
@@ -723,7 +727,7 @@ function useFullscreenSurface(
       (cameBack
         ? (surface.querySelector("iframe") ?? exitRef.current)
         : exitRef.current
-      )?.focus();
+      )?.focus({ preventScroll: true });
     };
     document.addEventListener("focusin", onFocusIn);
     return () => document.removeEventListener("focusin", onFocusIn);

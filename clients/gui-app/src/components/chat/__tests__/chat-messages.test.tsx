@@ -120,6 +120,7 @@ import {
   enableLegendListBrowserScrollEvents,
   installLegendListTestClock,
   installLegendListViewportMetrics,
+  setLegendListMessageRowHeightOverrides,
   setLegendListScrollContainerScrollHeightOverride,
   settleLegendList,
 } from "./legend-list-test-environment";
@@ -1612,6 +1613,32 @@ describe("ChatMessages scroll policy", () => {
     expect(getScrollNode().scrollTop).toBe(parked);
   });
 
+  it.each([
+    { button: 1, mode: "free-scrolling" },
+    { button: 0, mode: "following-end" },
+  ])(
+    "a button $button press on the content leaves the transcript $mode when the view then moves",
+    async ({ button, mode }) => {
+      const messages = makeTranscript(20);
+      renderChatMessages({
+        messages,
+        scrollStateKey: `pointerdown-button-${String(button)}`,
+      });
+      await settleLegendList();
+
+      // A middle-button press starts the browser's autoscroll: the reader's,
+      // where a primary click on a row is not.
+      act(() => {
+        fireEvent.pointerDown(screen.getAllByText(/User message \d+/)[0], {
+          button,
+        });
+      });
+      await fireScrollTopAndFlush(0);
+
+      expect(getScrollNode().dataset.scrollMode).toBe(mode);
+    },
+  );
+
   /**
    * Edge-aware wheel cancellation. A downward wheel
    * at the true live edge must not cancel follow (clamped momentum shape:
@@ -2033,6 +2060,71 @@ describe("ChatMessages scroll policy", () => {
           expect(isJumpPillVisible()).toBe(true);
         },
       );
+    });
+
+    describe("Space", () => {
+      function pressSpace(
+        target: HTMLElement,
+        init: { readonly shiftKey: boolean },
+      ): KeyboardEvent {
+        const event = new KeyboardEvent("keydown", {
+          key: " ",
+          shiftKey: init.shiftKey,
+          bubbles: true,
+          cancelable: true,
+        });
+        act(() => {
+          target.dispatchEvent(event);
+        });
+        return event;
+      }
+
+      async function freeReaderWithScrollBy() {
+        renderChatMessages({
+          messages: makeTranscript(20),
+          scrollStateKey: "kbd-space-key",
+        });
+        await settleLegendList();
+        await enterFreeScrollingAwayFromEnd();
+        await waitForPillVisible();
+        const scrollNode = getScrollNode();
+        const scrollBy = vi.fn();
+        Object.defineProperty(scrollNode, "scrollBy", {
+          configurable: true,
+          value: scrollBy,
+        });
+        return { scrollNode, scrollBy };
+      }
+
+      it("pages by seven eighths of the viewport, smoothly, and Shift+Space pages back", async () => {
+        const { scrollNode, scrollBy } = await freeReaderWithScrollBy();
+        const step = Math.floor(scrollNode.clientHeight * 0.875);
+        expect(step).toBeGreaterThan(0);
+
+        const down = pressSpace(scrollNode, { shiftKey: false });
+        expect(down.defaultPrevented).toBe(true);
+        expect(scrollBy).toHaveBeenLastCalledWith({
+          top: step,
+          behavior: "smooth",
+        });
+
+        pressSpace(scrollNode, { shiftKey: true });
+        expect(scrollBy).toHaveBeenLastCalledWith({
+          top: -step,
+          behavior: "smooth",
+        });
+      });
+
+      it("is left to a button inside the transcript", async () => {
+        const { scrollNode, scrollBy } = await freeReaderWithScrollBy();
+        const button = document.createElement("button");
+        scrollNode.appendChild(button);
+
+        const event = pressSpace(button, { shiftKey: false });
+
+        expect(event.defaultPrevented).toBe(false);
+        expect(scrollBy).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -8838,12 +8930,23 @@ describe("ChatMessages scroll policy", () => {
           if (result === "size") {
             const list = legendListRefHolder.current;
             expect(list).not.toBeNull();
-            // Disclosure: mid-list row grows without an app scroll command.
-            const midId = base[6]?.id;
-            expect(midId).toBeTruthy();
+            // The disclosure changes painted geometry as well as the list's
+            // measurement, including the range the anchor can scroll into.
+            const midId = base[14].id;
+            if (list === null) {
+              throw new Error("no disclosure row");
+            }
+            assertRowMounted(midId);
+            const disclosureHeight = 240;
+            setLegendListMessageRowHeightOverrides(
+              new Map([[midId, disclosureHeight]]),
+            );
+            setLegendListScrollContainerScrollHeightOverride(
+              getScrollNode().scrollHeight + disclosureHeight - 90,
+            );
             act(() => {
-              list?.setItemSize(midId, {
-                height: 240,
+              list.setItemSize(midId, {
+                height: disclosureHeight,
                 width: VIEWPORT_WIDTH_PX,
               });
             });
@@ -8882,6 +8985,9 @@ describe("ChatMessages scroll policy", () => {
             const offsetAfter = viewportOffsetForKey(awayAnchorId);
             expect(offsetAfter, mutation.label).toBeCloseTo(offsetBefore, 0);
             expect(isJumpPillVisible(), mutation.label).toBe(true);
+          }
+          if (result === "size") {
+            setLegendListMessageRowHeightOverrides(new Map());
           }
         }
       }
