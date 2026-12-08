@@ -43,6 +43,8 @@ const mocks = await vi.hoisted(async () => {
   const { createStore } = await import("zustand/vanilla");
   const { idleWriteAdmission } =
     await import("@/stores/epics/open-epic/test-support/write-admission-fixture");
+  const { EMPTY_ROOMS_PROJECTION } =
+    await import("@/stores/epics/open-epic/runtime/epic-runtime-projection");
   const artifactsState: {
     byId: Record<string, ArtifactProjection>;
     allIds: string[];
@@ -51,6 +53,10 @@ const mocks = await vi.hoisted(async () => {
     store: createStore(() => ({
       ...idleWriteAdmission,
       artifacts: artifactsState,
+      permissionRole: "owner" as const,
+      accessLost: false,
+      epicDeleted: null,
+      artifactRooms: EMPTY_ROOMS_PROJECTION.artifactRooms,
     })),
   };
   return {
@@ -80,6 +86,8 @@ vi.mock("@/stores/epics/canvas/store", () => ({
 }));
 
 import { useArtifactDocTitleFollow } from "../use-artifact-doc-title-follow";
+
+const noReadinessSubscription = (_listener: () => void) => () => undefined;
 
 const editors: Editor[] = [];
 
@@ -126,6 +134,9 @@ function renderTitleFollow(editor: Editor) {
       node: artifactNode(),
       viewTabId: VIEW_TAB_ID,
       editable: true,
+      serverReady: true,
+      isServerReady: () => true,
+      subscribeReadiness: noReadinessSubscription,
     }),
   );
 }

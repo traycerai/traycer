@@ -1,3 +1,4 @@
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import {
   createContext,
   use,
@@ -49,6 +50,9 @@ interface TileCanvasProps {
  */
 export function TileCanvas(props: TileCanvasProps) {
   const { epicId, tabId } = props;
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   const { snapshotLoaded, snapshotFetchError } = useSnapshotLoading();
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
     selectHasActiveInitialChatHandoffForEpic(state, epicId),
@@ -67,7 +71,9 @@ export function TileCanvas(props: TileCanvasProps) {
     >
       {/* A message sent to a staged sandbox waits here, behind its setup
           line, until the agent on the sandbox takes it. */}
-      <PendingSandboxSendStrip epicId={epicId} tabId={tabId} />
+      <div inert={readOnly}>
+        <PendingSandboxSendStrip epicId={epicId} tabId={tabId} />
+      </div>
       <div className="relative min-h-0 w-full flex-1">
         <TileCanvasBody
           epicId={epicId}

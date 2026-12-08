@@ -551,6 +551,7 @@ function createDirtyEpicHandle(
   const awareness = new Awareness(doc);
   const store = create<OpenEpicState>()((set, get) => ({
     ...idleWriteAdmission,
+    displayedWriterByArtifactId: {},
     epicId,
     doc,
     awareness,
@@ -596,6 +597,7 @@ function createDirtyEpicHandle(
     connectionStatus: "open",
     hostTransportStatus: "open",
     recordsTransportStatus: "open",
+    controlTransportStatus: "open",
     cloudSyncStatus: "connected",
     durabilityStatus: null,
     durabilityPauseReason: null,

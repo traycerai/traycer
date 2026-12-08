@@ -777,7 +777,7 @@ describe("a route that names an agent by its public id", () => {
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "This agent could not be identified",
+        "This reference now points to a different agent.",
         expect.anything(),
       );
     });
@@ -916,7 +916,7 @@ describe("a route that names an agent by its public id", () => {
       await answerHandled();
       expect(activeArtifactId()).toBe(BYSTANDER_ID);
       expect(toastError).toHaveBeenCalledWith(
-        "Couldn't check this agent",
+        "This agent could not be identified",
         expect.anything(),
       );
       expect(expectationOfTheChat()).toBeNull();
@@ -1316,7 +1316,7 @@ describe("a route that names an agent by its public id", () => {
     ).toBe(true);
   });
 
-  it("opens nothing and files no expectation when a tile of another owner arrives at the address between the answer and the open: the route installs nothing, and the request refuses as not checked", async () => {
+  it("opens nothing and files no expectation when a tile of another owner arrives at the address between the answer and the open: the route installs nothing, and the request names the other open agent", async () => {
     tileLeaves.armed = {
       when: answerStatesExpectation,
       happens: () => {
@@ -1342,7 +1342,7 @@ describe("a route that names an agent by its public id", () => {
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "Couldn't check this agent",
+        "A different agent with the same ID is already open in this task. Close it to open this one.",
         expect.anything(),
       );
     });
@@ -1362,7 +1362,7 @@ describe("a route that names an agent by its public id", () => {
     expect(distinctNotices()).toHaveLength(1);
   });
 
-  it("files no expectation, installs none and says it could not check, when a tile of another owner is already open at the address in another header tab: the other tab's tile and the active tab are as they were", async () => {
+  it("files no expectation, installs none and names the other open agent, when a tile of another owner is already open at the address in another header tab: the other tab's tile and the active tab are as they were", async () => {
     recordsStore.set([
       {
         id: CHAT_ID,
@@ -1386,7 +1386,7 @@ describe("a route that names an agent by its public id", () => {
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "Couldn't check this agent",
+        "A different agent with the same ID is already open in this task. Close it to open this one.",
         expect.anything(),
       );
     });
@@ -1406,7 +1406,7 @@ describe("a route that names an agent by its public id", () => {
     expect(toastError).toHaveBeenCalledTimes(1);
   });
 
-  it("says the refused placement once, and no plain not-checked notice on top of it, when a tile of another owner forfeits the route's filing before its open places", async () => {
+  it("says only the request's own refusal when a tile of another owner forfeits the route's filing before its open places", async () => {
     recordsStore.set([
       {
         id: CHAT_ID,
@@ -1444,7 +1444,7 @@ describe("a route that names an agent by its public id", () => {
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "Couldn't check this agent",
+        "A different agent with the same ID is already open in this task. Close it to open this one.",
         expect.anything(),
       );
     });
@@ -1462,26 +1462,17 @@ describe("a route that names an agent by its public id", () => {
       ),
     ).toEqual(["inst-of-another-owner"]);
     expect(expectationOfTheChat()).toBeNull();
-    // The forfeit is silent. The refused placement and the request's own
-    // refusal are each keyed; no plain notice (no key) is said on top.
-    expect(
-      toastError.mock.calls.filter(([, options]) =>
-        String(options?.id).startsWith("address-open-refused:"),
-      ),
-    ).toHaveLength(1);
+    // The forfeit and the refused placement are silent.
     expect([
       ...new Set(
-        toastError.mock.calls.map(([, options]) =>
-          String(options?.id).split("\u0000")[0]?.replace(/\d+$/, "#"),
+        toastError.mock.calls.map(
+          ([, options]) => String(options?.id).split("\u0000")[0],
         ),
       ),
-    ]).toEqual([
-      "address-open-refused:expectation-#",
-      "agent-focus-refused:route-focus-epic",
-    ]);
+    ]).toEqual(["agent-focus-refused:route-focus-epic"]);
   });
 
-  it("says it could not check an open that placed nothing after the route's own checks passed, and takes the expectation back", async () => {
+  it("says nothing for an open that placed nothing after the route's own checks passed, and takes the expectation back", async () => {
     // The route's header tab is discarded after the answer is published and
     // before the route opens: the canvas holds no tab to place in, and no
     // predicate the route checks beforehand sees that.
@@ -1504,15 +1495,12 @@ describe("a route that names an agent by its public id", () => {
 
     mountWith(INTENT, listTheChat);
 
-    await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith(
-        "Couldn't check this agent",
-        expect.anything(),
-      );
-    });
     await answerHandled();
-    expect(distinctNotices()).toHaveLength(1);
-    expect(expectationOfTheChat()).toBeNull();
+    await waitFor(() => {
+      expect(installChatOpenExpectation).toHaveBeenCalled();
+      expect(expectationOfTheChat()).toBeNull();
+    });
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   it("stays silent for a chat the task's open session lists converting: the open is refused before the canvas", async () => {
@@ -1607,18 +1595,14 @@ describe("placing a published answer the viewer may no longer use", () => {
 
       mount(INTENT);
 
-      await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith(
-          "Couldn't check this agent",
-          expect.anything(),
-        );
-      });
+      await answerHandled();
       await waitFor(() => {
         expect(hostMocks.request).toHaveBeenCalledTimes(requests);
       });
       expect(installChatOpenExpectation).not.toHaveBeenCalled();
       expect(openTiles()).toEqual([]);
       expect(expectationOfTheChat()).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
     },
   );
 
@@ -1638,10 +1622,7 @@ describe("placing a published answer the viewer may no longer use", () => {
       mount(INTENT);
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith(
-          "Couldn't check this agent",
-          expect.anything(),
-        );
+        expect(installChatOpenExpectation).toHaveBeenCalled();
       });
       await waitFor(() => {
         expect(hostMocks.request).toHaveBeenCalledTimes(requests);
@@ -1649,6 +1630,7 @@ describe("placing a published answer the viewer may no longer use", () => {
       expect(install).toHaveBeenCalledTimes(1);
       expect(openTiles()).toEqual([]);
       expect(expectationOfTheChat()).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
     },
   );
 });

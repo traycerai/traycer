@@ -1,6 +1,7 @@
 import type { Editor } from "@tiptap/core";
 import {
   absolutePositionToRelativePosition,
+  relativePositionToAbsolutePosition,
   ProsemirrorBinding,
   ySyncPluginKey,
 } from "@tiptap/y-tiptap";
@@ -17,6 +18,39 @@ export function editorYjsBinding(editor: Editor): ProsemirrorBinding | null {
     return null;
   }
   return state.binding;
+}
+
+/** Resolve through the binding, verifying the upstream first-character fallback. */
+export function editorRelativeToAbsolutePosition(
+  relative: Y.RelativePosition,
+  binding: ProsemirrorBinding,
+  fallback: number,
+): number | null {
+  const position = relativePositionToAbsolutePosition(
+    binding.doc,
+    binding.type,
+    relative,
+    binding.mapping,
+  );
+  if (position !== null) return position;
+  const actual = Y.createAbsolutePositionFromRelativePosition(
+    relative,
+    binding.doc,
+  );
+  try {
+    const expected = Y.createAbsolutePositionFromRelativePosition(
+      editorAbsoluteToRelativePosition(fallback, binding),
+      binding.doc,
+    );
+    return actual !== null &&
+      expected !== null &&
+      actual.type === expected.type &&
+      actual.index === expected.index
+      ? fallback
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 export function editorAbsoluteToRelativePosition(

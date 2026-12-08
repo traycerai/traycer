@@ -4,6 +4,7 @@ import { z } from "zod";
 import { MousePointer2 } from "lucide-react";
 import type { Viewport } from "@xyflow/react";
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
+import type { CanvasRecordsPresencePort } from "./canvas-layout-store";
 
 const cursorSchema = z.object({
   artifactId: z.string(),
@@ -16,7 +17,7 @@ const cursorSchema = z.object({
   }),
 });
 interface CanvasCursor {
-  readonly clientId: number;
+  readonly key: string;
   readonly x: number;
   readonly y: number;
   readonly user: CollabUser;
@@ -24,13 +25,31 @@ interface CanvasCursor {
 const EMPTY: readonly CanvasCursor[] = [];
 function cursorStore(
   awareness: Awareness | null,
+  presence: CanvasRecordsPresencePort | null,
   artifactId: string,
   page: string,
 ) {
   let snapshot: readonly CanvasCursor[] = EMPTY;
   const read = (): void => {
-    snapshot = [];
-    if (awareness === null) return;
+    if (presence !== null) {
+      const next: CanvasCursor[] = [];
+      for (const entry of presence.getSnapshot().cursors) {
+        if (entry.page === page) {
+          next.push({
+            key: entry.key,
+            x: entry.x,
+            y: entry.y,
+            user: entry.user,
+          });
+        }
+      }
+      snapshot = next;
+      return;
+    }
+    if (awareness === null) {
+      snapshot = EMPTY;
+      return;
+    }
     const next: CanvasCursor[] = [];
     for (const [clientId, state] of awareness.getStates()) {
       if (clientId === awareness.clientID) continue;
@@ -39,8 +58,14 @@ function cursorStore(
         parsed.success &&
         parsed.data.artifactId === artifactId &&
         parsed.data.page === page
-      )
-        next.push({ clientId, ...parsed.data });
+      ) {
+        next.push({
+          key: String(clientId),
+          x: parsed.data.x,
+          y: parsed.data.y,
+          user: parsed.data.user,
+        });
+      }
     }
     snapshot = next;
   };
@@ -52,6 +77,11 @@ function cursorStore(
         read();
         notify();
       };
+      if (presence !== null) {
+        const unsubscribe = presence.subscribe(update);
+        update();
+        return unsubscribe;
+      }
       awareness?.on("change", update);
       update();
       return () => awareness?.off("change", update);
@@ -60,18 +90,20 @@ function cursorStore(
 }
 export function CanvasCursors({
   awareness,
+  presence,
   artifactId,
   page,
   viewport,
 }: {
   readonly awareness: Awareness | null;
+  readonly presence: CanvasRecordsPresencePort | null;
   readonly artifactId: string;
   readonly page: string;
   readonly viewport: Viewport;
 }) {
   const store = useMemo(
-    () => cursorStore(awareness, artifactId, page),
-    [awareness, artifactId, page],
+    () => cursorStore(awareness, presence, artifactId, page),
+    [awareness, presence, artifactId, page],
   );
   const cursors = useSyncExternalStore(
     store.subscribe,
@@ -85,7 +117,7 @@ export function CanvasCursors({
     >
       {cursors.map((cursor) => (
         <div
-          key={cursor.clientId}
+          key={cursor.key}
           className="absolute flex items-start gap-1 text-(--canvas-cursor-color)"
           style={
             {

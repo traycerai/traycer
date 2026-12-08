@@ -1,3 +1,5 @@
+import { use } from "react";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 // TODO: extract a shared `<StatusBarTile>` between this file and
 // `./ticket-tile.tsx` - the two implementations only differ in
 // `artifactType` ("story" vs. "ticket"), the test-id, and the props
@@ -55,6 +57,9 @@ function StatusPill(props: {
   artifactType: "ticket" | "story";
 }) {
   const { artifactId, artifactType } = props;
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   const { epicId } = useOpenEpicHandle();
   const liveArtifact = useEpicArtifact(artifactId);
   const role = useEpicPermissionRole();
@@ -122,7 +127,11 @@ function StatusPill(props: {
           {current.label}
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" data-testid="status-pill-menu">
+      <DropdownMenuContent
+        inert={readOnly}
+        align="start"
+        data-testid="status-pill-menu"
+      >
         {STATUS_OPTIONS.map((option) => (
           <DropdownMenuItem
             key={option.value}
@@ -149,9 +158,15 @@ function StatusPill(props: {
 }
 
 export function StoryTile(props: StoryTileProps) {
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-2 border-b border-canvas-border/40 px-6 py-2">
+      <div
+        inert={readOnly}
+        className="flex items-center gap-2 border-b border-canvas-border/40 px-6 py-2"
+      >
         <StatusPill artifactId={props.node.id} artifactType="story" />
       </div>
       <div className="relative flex min-h-0 flex-1">

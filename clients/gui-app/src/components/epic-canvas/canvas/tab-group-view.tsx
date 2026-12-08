@@ -1,3 +1,5 @@
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
   isPoolHostDirectoryEntry,
@@ -25,6 +27,7 @@ import { browserSessionTileId } from "@/stores/epics/canvas/tile-schema/browser-
 import { requestPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
 import {
   memo,
+  use,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -39,6 +42,7 @@ import {
 import { Button } from "@/components/ui/button";
 import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
+import { useHeldArtifactRecordIds } from "@/components/epic-canvas/hooks/use-held-artifact-record-ids";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -250,6 +254,9 @@ export const TabGroupView = memo(function TabGroupView(
   props: TabGroupViewProps,
 ) {
   const { epicId, tabId, pane } = props;
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   const tabs = usePaneTabRefs(tabId, pane);
   const navigateNested = useEpicNestedFocusNavigation();
   const prepareSetActiveTileTabFocusTarget = useEpicCanvasStore(
@@ -573,65 +580,77 @@ export const TabGroupView = memo(function TabGroupView(
             onPointerCancelCapture={paneActivation.onPointerCancelCapture}
           >
             {showTabStrip ? (
-              <TabStrip
-                epicId={epicId}
-                tabId={tabId}
-                groupId={pane.id}
-                tabs={tabs}
-                activeTabId={pane.activeTabId}
-                onSelectTab={handleSelectTab}
-                onCloseTab={handleCloseTab}
-                onPromotePreview={handlePromotePreview}
-                onSplit={handleSplit}
-                onCloseGroup={handleCloseGroup}
-                onOpenBlankTab={handleOpenBlankTab}
-                canRenameTabs={canRenameTabs}
-                taskPane={taskPane}
-                taskTools={taskTools}
-                canCloseOtherTiles={canCloseOtherTiles}
-                onCloseOtherTiles={handleCloseOtherTiles}
-                menuHandlers={{
-                  onClose: handleCloseTab,
-                  onCloseOthers: (gid, tid) =>
-                    navigateNested(
-                      epicId,
-                      tabId,
-                      () =>
-                        prepareCloseOtherCanvasTabsFocusTarget(tabId, gid, tid),
-                      "user",
-                    ),
-                  onCloseRight: (gid, tid) =>
-                    navigateNested(
-                      epicId,
-                      tabId,
-                      () =>
-                        prepareCloseRightCanvasTabsFocusTarget(tabId, gid, tid),
-                      "user",
-                    ),
-                  onCloseAll: (gid) =>
-                    navigateNested(
-                      epicId,
-                      tabId,
-                      () => prepareCloseAllCanvasTabsFocusTarget(tabId, gid),
-                      "user",
-                    ),
-                  onSplit: handleSplitFromMenu,
-                  onRevealInSidebar: handleRevealInSidebar,
-                  onRename: handleRename,
-                }}
-              />
+              <div inert={readOnly}>
+                <TabStrip
+                  epicId={epicId}
+                  tabId={tabId}
+                  groupId={pane.id}
+                  tabs={tabs}
+                  activeTabId={pane.activeTabId}
+                  onSelectTab={handleSelectTab}
+                  onCloseTab={handleCloseTab}
+                  onPromotePreview={handlePromotePreview}
+                  onSplit={handleSplit}
+                  onCloseGroup={handleCloseGroup}
+                  onOpenBlankTab={handleOpenBlankTab}
+                  canRenameTabs={canRenameTabs}
+                  taskPane={taskPane}
+                  taskTools={taskTools}
+                  canCloseOtherTiles={canCloseOtherTiles}
+                  onCloseOtherTiles={handleCloseOtherTiles}
+                  menuHandlers={{
+                    onClose: handleCloseTab,
+                    onCloseOthers: (gid, tid) =>
+                      navigateNested(
+                        epicId,
+                        tabId,
+                        () =>
+                          prepareCloseOtherCanvasTabsFocusTarget(
+                            tabId,
+                            gid,
+                            tid,
+                          ),
+                        "user",
+                      ),
+                    onCloseRight: (gid, tid) =>
+                      navigateNested(
+                        epicId,
+                        tabId,
+                        () =>
+                          prepareCloseRightCanvasTabsFocusTarget(
+                            tabId,
+                            gid,
+                            tid,
+                          ),
+                        "user",
+                      ),
+                    onCloseAll: (gid) =>
+                      navigateNested(
+                        epicId,
+                        tabId,
+                        () => prepareCloseAllCanvasTabsFocusTarget(tabId, gid),
+                        "user",
+                      ),
+                    onSplit: handleSplitFromMenu,
+                    onRevealInSidebar: handleRevealInSidebar,
+                    onRename: handleRename,
+                  }}
+                />
+              </div>
             ) : null}
             <div
               data-testid="tab-group-body"
               className="relative flex min-h-0 flex-1 flex-col"
             >
               {activeTab === null ? (
-                <PaneOpener
-                  epicId={epicId}
-                  tabId={tabId}
-                  groupId={pane.id}
-                  active={globallyActive}
-                />
+                <div inert={readOnly} className="flex min-h-0 flex-1">
+                  <PaneOpener
+                    epicId={epicId}
+                    tabId={tabId}
+                    groupId={pane.id}
+                    active={globallyActive}
+                  />
+                </div>
               ) : null}
               {activeTab !== null
                 ? mountedTabs.map((tab) => {
@@ -660,6 +679,11 @@ export const TabGroupView = memo(function TabGroupView(
                           !selected && !keepsBox && "hidden",
                         )}
                         aria-hidden={selected ? undefined : true}
+                        inert={
+                          readOnly
+                            ? !isMarkdownArtifactKind(tab.type)
+                            : undefined
+                        }
                       >
                         <TabBodySelectedContext.Provider value={selected}>
                           <ActiveTabBody
@@ -675,11 +699,13 @@ export const TabGroupView = memo(function TabGroupView(
                     );
                   })
                 : null}
-              <PaneDropZone
-                paneId={pane.id}
-                viewTabId={tabId}
-                tabCount={pane.tabInstanceIds.length}
-              />
+              <div inert={readOnly}>
+                <PaneDropZone
+                  paneId={pane.id}
+                  viewTabId={tabId}
+                  tabCount={pane.tabInstanceIds.length}
+                />
+              </div>
             </div>
           </div>
           <PaneEmphasis activeInstanceId={activeTab?.instanceId ?? null} />
@@ -2169,6 +2195,9 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   const snapshotLoaded = useEpicSnapshotLoaded();
   const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
   const liveArtifact = useEpicArtifact(activeTab.id);
+  const heldRecordIds = useHeldArtifactRecordIds(
+    liveArtifact === null && isMarkdownArtifactKind(activeTab.type),
+  );
   // The projection feeding `liveArtifact` is served by the EPIC SESSION's
   // host - NOT the app-wide active one, which is what this comment used to
   // say and what the read below used to be. `EpicSessionProvider` keeps the
@@ -2229,6 +2258,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
       snapshotLoaded,
       isSelfDeleted,
       isPendingCreate,
+      recordHeld: heldRecordIds.has(activeTab.id),
       recordListAuthorizesChatAbsence: chatRecordListAuthoritative,
       retractedAsDeleted: tabRetraction === "deleted",
     },
@@ -2509,6 +2539,7 @@ interface ComputeIsRemoteDeletedArgs {
    * creation. The projection miss is "creation in flight", not deletion.
    */
   readonly isPendingCreate: boolean;
+  readonly recordHeld: boolean;
   /** The host whose projection `liveArtifact` was resolved from. */
   readonly projectionHostId: string | null;
   /**
@@ -2561,13 +2592,8 @@ function computeIsRemoteDeleted(args: ComputeIsRemoteDeletedArgs): boolean {
   } = args;
   if (!snapshotLoaded) return false;
   if (leafArtifact === null) return false;
-  // POSITIVE evidence, so it outranks every exemption below - each of those
-  // exists because a missing projection is not proof of deletion, and this is
-  // the one signal that IS proof. In particular it outranks the cross-host
-  // exemption (a record on another host is invisible to this projection, but
-  // a delete the host announced is not an inference) and the cloud-known
-  // exemption (a published copy outliving the chat is exactly the ghost row
-  // the record plane's tombstones exist to retract).
+  // The chat record plane's deletion delta is positive evidence, including
+  // when the bound chat is cross-host or its published copy still exists.
   if (retractedAsDeleted) return true;
   // Until the app-wide host binding and both record lists answer, absence
   // cannot be classified. A disabled or failed query is not evidence that the
@@ -2597,7 +2623,7 @@ function computeIsRemoteDeleted(args: ComputeIsRemoteDeletedArgs): boolean {
   ) {
     return false;
   }
-  if (liveArtifact !== null) return false;
+  if (liveArtifact !== null || args.recordHeld) return false;
   if (isSelfDeleted) return false;
   if (isPendingCreate) return false;
   if (leafArtifact.type === "chat" && isCloudKnown) return false;

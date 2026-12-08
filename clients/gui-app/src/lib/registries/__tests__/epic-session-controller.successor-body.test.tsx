@@ -5,8 +5,7 @@
  * negotiated (`test-support/successor-body-rig.ts`).
  *
  * Each case says what the window shows, what each server was sent, and what
- * each server's copy is in the end. A case marked "guard" passes on the base
- * and must stay green.
+ * each server's copy is in the end.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup } from "@testing-library/react";
@@ -323,12 +322,12 @@ describe("the successor holds what the old server confirmed", () => {
       expect(next.received()).toHaveLength(0);
     });
 
-    it("guard: a computer's later position does not count for the word it confirmed before, since its answer comes before the chain", async () => {
+    it("sends both locally acknowledged computer edits to a pool revision missing them", async () => {
       const scenario = await open("computer-later", [computer(5), pool(5)], 10);
       const { artifactId } = scenario;
       await confirmWords(scenario, scenario.first, [
         { word: "vb", position: undefined },
-        { word: "vc", position: 12 },
+        { word: "vc", position: undefined },
       ]);
       // The pool's copy is at 12 and has neither word.
       const next = await scenario.moveToNext({
@@ -337,8 +336,11 @@ describe("the successor holds what the old server confirmed", () => {
       });
       await scenario.settle();
 
-      expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
-      expect(next.received()).toHaveLength(0);
+      expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+      expect(scenario.shown()).toEqual([`${SEED} vq`, `${SEED} vb vc`]);
+      expect(textOf(next.doc, artifactId)).toEqual(scenario.shown());
+      expect(next.received()).toHaveLength(1);
+      expect(scenario.unsynced()).toBe(false);
     });
 
     it("a copy at an earlier position is behind, even with the same text, and holds once it reaches the position", async () => {
@@ -422,10 +424,11 @@ describe("the successor holds what the old server confirmed", () => {
     });
 
     it("raises the request with the pool floor and reoffers it after the candidate binding changes", async () => {
-      const scenario = await open(
+      const scenario = await openWithAppSessions(
         "minimum-position-floor-rise",
-        [pool(6), computer(6)],
+        [pool(6), computer(6), computer(6)],
         10,
+        new Map([[2, { paragraphs: [SEED], seedPosition: 10 }]]),
       );
       const { artifactId } = scenario;
       await confirmWords(scenario, scenario.first, [
@@ -492,28 +495,10 @@ describe("the successor holds what the old server confirmed", () => {
       await scenario.settle();
 
       expect(candidate.guid).not.toBe(originalGuid);
-      const freshGuid = candidate.guid;
-      expect(positionRequests(candidate)).toEqual([
-        {
-          envelope: {
-            kind: "needPublishedSeq",
-            artifactId,
-            docGuid: originalGuid,
-            minPublishedSeq: 11,
-            hasBinaryPayload: false,
-          },
-          binaryPayload: null,
-        },
-        {
-          envelope: {
-            kind: "needPublishedSeq",
-            artifactId,
-            docGuid: originalGuid,
-            minPublishedSeq: 12,
-            hasBinaryPayload: false,
-          },
-          binaryPayload: null,
-        },
+      const freshComputer = scenario.servers().at(2);
+      assertTestFixture(freshComputer, "expected replacement computer session");
+      const freshGuid = freshComputer.guid;
+      expect(positionRequests(freshComputer)).toEqual([
         {
           envelope: {
             kind: "needPublishedSeq",
@@ -527,14 +512,14 @@ describe("the successor holds what the old server confirmed", () => {
       ]);
       expect(scenario.shownBy()).toBe(POOL_HOST_ID);
 
-      const requestsBeforeReconnect = positionRequests(candidate);
-      scenario.lose(candidate);
+      const requestsBeforeReconnect = positionRequests(freshComputer);
+      scenario.lose(freshComputer);
       await scenario.settle();
-      expect(positionRequests(candidate)).toEqual(requestsBeforeReconnect);
+      expect(positionRequests(freshComputer)).toEqual(requestsBeforeReconnect);
 
-      scenario.reconnect(candidate);
+      scenario.reconnect(freshComputer);
       await scenario.settle();
-      expect(positionRequests(candidate)).toEqual([
+      expect(positionRequests(freshComputer)).toEqual([
         ...requestsBeforeReconnect,
         {
           envelope: {
@@ -548,10 +533,24 @@ describe("the successor holds what the old server confirmed", () => {
         },
       ]);
       expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+
+      freshComputer.refresh(
+        (fragment) => typeAtEnd(fragment, "first-word second-word"),
+        { publishedSeq: 12 },
+      );
+      await scenario.settle();
+      expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
+      expect(scenario.shown()).toEqual([`${SEED} first-word second-word`]);
+      scenario.type("current-write");
+      await scenario.settle();
+      expect(freshComputer.received()).toHaveLength(1);
+      expect(textOf(freshComputer.doc, artifactId)).toEqual([
+        `${SEED} first-word second-word current-write`,
+      ]);
     });
 
     it("keeps the existing 30-second pool-send pause when a request has no answer", async () => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 1 });
       const scenario = await open(
         "minimum-position-pause-limit",
         [pool(6), computer(6)],
@@ -662,11 +661,11 @@ describe("the successor holds what the old server confirmed", () => {
     it("the old room's text is not the document and takes nothing; the same computer at minor 5 opens it and takes typing", async () => {
       const scenario = await openWithAppSessions(
         "never-closed",
-        [pool(5), computer(1), computer(1)],
+        [pool(5), computer(1), computer(1), computer(5)],
         10,
-        // The pool is replaced and the window opens a fresh session on the computer.
         new Map([
           [2, { paragraphs: ["old room words"], seedPosition: undefined }],
+          [3, { paragraphs: [SEED], seedPosition: 12 }],
         ]),
       );
       const { artifactId } = scenario;
@@ -705,17 +704,20 @@ describe("the successor holds what the old server confirmed", () => {
       });
       await scenario.settle();
 
+      const currentComputer = scenario.servers().at(3);
+      assertTestFixture(currentComputer, "expected current computer session");
       expect(scenario.shown()).toEqual([SEED]);
       expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
       scenario.type("vq2");
       await scenario.settle();
       expect(sentToComputers(scenario)).toHaveLength(1);
-      expect(textOf(served.doc, artifactId)).toEqual([`${SEED} vq2`]);
+      expect(currentComputer.received()).toHaveLength(1);
+      expect(textOf(currentComputer.doc, artifactId)).toEqual([`${SEED} vq2`]);
     });
   });
 
-  describe("holds and behind, by the same text", () => {
-    it("guard: a confirmed word with no position and a copy that states one hold by same text", async () => {
+  describe("replaying edits against independent body content", () => {
+    it("an independently saved identical paragraph needs no additional write", async () => {
       const scenario = await open(
         "no-confirmed-position",
         [pool(5), computer(5)],
@@ -737,7 +739,7 @@ describe("the successor holds what the old server confirmed", () => {
       expect(textOf(next.doc, artifactId)).toEqual([`${SEED} vb`]);
     });
 
-    it("guard: the same characters with other marks are behind", async () => {
+    it("keeps the peer’s marks when placing the plain authored paragraph", async () => {
       const scenario = await open("marks", [pool(1), computer(1)], undefined);
       const { artifactId } = scenario;
       await confirmWords(scenario, scenario.first, [
@@ -749,50 +751,38 @@ describe("the successor holds what the old server confirmed", () => {
         9,
         true,
       );
+      const peer = textOf(marked, artifactId);
       const next = await scenario.moveToNext({
         seed: marked,
         seedPosition: undefined,
       });
       await scenario.settle();
 
-      expect(scenario.shownBy()).toBe(POOL_HOST_ID);
-      expect(next.received()).toHaveLength(0);
-
-      // The computer's copy loses the marks: the same content holds.
-      next.refresh((fragment) => setBoldFirst(fragment, 9, false), {});
-      await scenario.settle();
-
       expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
-      expect(scenario.unsynced()).toBe(false);
-      expect(next.received()).toHaveLength(0);
+      expect(scenario.shown()).toEqual([...peer, `${SEED} vb`]);
+      expect(textOf(next.doc, artifactId)).toEqual(scenario.shown());
+      expect(next.received()).toHaveLength(1);
     });
 
-    it("guard: a document in its room, and a computer at minor 1, work by same text", async () => {
+    it("places the missing word on a minor-1 room document", async () => {
       const scenario = await open("room", [pool(1), computer(1)], undefined);
       const { artifactId } = scenario;
       await confirmWords(scenario, scenario.first, [
         { word: "vb", position: undefined },
       ]);
-      // Behind: the computer has not read the pool's word.
       const next = await scenario.moveToNext({
         seed: bodyDoc(artifactId, [SEED], 7006),
         seedPosition: undefined,
       });
       await scenario.settle();
-      expect(scenario.shownBy()).toBe(POOL_HOST_ID);
-      expect(next.received()).toHaveLength(0);
-
-      // It reads it: the same text holds.
-      next.refresh((fragment) => typeAtEnd(fragment, "vb"), {});
-      await scenario.settle();
-
-      expect(scenario.shown()).toEqual([`${SEED} vb`]);
       expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
+      expect(scenario.shown()).toEqual([`${SEED} vb`]);
+      expect(textOf(next.doc, artifactId)).toEqual(scenario.shown());
+      expect(next.received()).toHaveLength(1);
       expect(scenario.unsynced()).toBe(false);
-      expect(next.received()).toHaveLength(0);
     });
 
-    it("guard: a computer at minor 3 with a chain document and no positions is behind by text, then holds by text", async () => {
+    it("places the missing word when a minor-3 computer serves no position", async () => {
       const scenario = await open("minor-3", [pool(5), computer(3)], 10);
       const { artifactId } = scenario;
       await confirmWords(scenario, scenario.first, [
@@ -803,20 +793,15 @@ describe("the successor holds what the old server confirmed", () => {
         seedPosition: undefined,
       });
       await scenario.settle();
-      expect(scenario.shownBy()).toBe(POOL_HOST_ID);
-      expect(next.received()).toHaveLength(0);
-
-      next.refresh((fragment) => typeAtEnd(fragment, "vb"), {});
-      await scenario.settle();
-
-      expect(scenario.shown()).toEqual([`${SEED} vb`]);
       expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
+      expect(scenario.shown()).toEqual([`${SEED} vb`]);
+      expect(textOf(next.doc, artifactId)).toEqual(scenario.shown());
+      expect(next.received()).toHaveLength(1);
       expect(scenario.unsynced()).toBe(false);
-      expect(next.received()).toHaveLength(0);
     });
   });
 
-  describe("the same computer comes back, with its copy as the only proof", () => {
+  describe("an acknowledged edit returns through an unanswered pool write", () => {
     /**
      * The document is on the chain: the first computer's seed states a position.
      * It confirms `vw` with no position and dies. Another person writes
@@ -826,6 +811,7 @@ describe("the successor holds what the old server confirmed", () => {
     async function returnWithCopy(
       returning: ProofHost,
       copy: readonly string[],
+      holdSuccessorAck: boolean,
     ) {
       const scenario = await open(
         `returns-${returning.hostId}`,
@@ -836,11 +822,22 @@ describe("the successor holds what the old server confirmed", () => {
       await confirmWords(scenario, scenario.first, [
         { word: "vw", position: undefined },
       ]);
+      const epicId = `epic-returns-${returning.hostId}-${String(ordinal)}`;
+      const sourceHandle = __getOpenEpicRegistryForTests().peek(epicId);
+      assertTestFixture(
+        sourceHandle,
+        "expected the confirming computer handle",
+      );
+      const confirmed = sourceHandle
+        .readAcknowledgedBodyCarry?.(artifactId)
+        .at(0);
+      assertTestFixture(confirmed, "expected the acknowledged source cut");
       scenario.lose(scenario.first);
       const poolServer = await scenario.moveToNext({
         seed: bodyDoc(artifactId, [`${SEED} vu`], 7015),
         seedPosition: undefined,
       });
+      poolServer.answers = false;
       await scenario.settle();
       const back = await scenario.moveToNext({
         seed: bodyDoc(artifactId, copy, 7016),
@@ -848,44 +845,80 @@ describe("the successor holds what the old server confirmed", () => {
         sameAs:
           returning.hostId === COMPUTER_HOST_ID ? scenario.first : undefined,
       });
+      back.answers = !holdSuccessorAck;
       await scenario.settle();
-      return { scenario, poolServer, back, artifactId };
+      return {
+        scenario,
+        poolServer,
+        back,
+        artifactId,
+        epicId,
+        sourceHandle,
+        confirmed,
+      };
     }
 
-    it("the window takes that copy, reads synced, and places nothing it confirmed", async () => {
-      const { scenario, poolServer, back, artifactId } = await returnWithCopy(
-        computer(5),
+    it.each([
+      {
+        caseName: "an independent merged copy",
+        copy: [`${SEED} vw vu`],
+        expected: [`${SEED} vw vu`, `${SEED} vw`],
+      },
+      {
+        caseName: "a copy missing the confirmed word",
+        copy: [SEED],
+        expected: [`${SEED} vw`],
+      },
+    ])(
+      "places the acknowledged edit by LCS on $caseName",
+      async ({ copy, expected }) => {
+        const {
+          scenario,
+          poolServer,
+          back,
+          artifactId,
+          epicId,
+          sourceHandle,
+          confirmed,
+        } = await returnWithCopy(computer(5), copy, true);
+
+        expect(scenario.shown()).toEqual(expected);
+        expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
+        const acknowledgedBefore =
+          sourceHandle.readAcknowledgedBodyCarry?.(artifactId) ?? [];
+        expect(acknowledgedBefore.map(({ cutId }) => cutId)).toContain(
+          confirmed.cutId,
+        );
+        expect(back.received()).toHaveLength(1);
+        expect(poolServer.received()).toHaveLength(1);
+        expect(textOf(back.doc, artifactId)).toEqual(copy);
+
+        back.answers = true;
+        await scenario.settle();
+        expect(textOf(back.doc, artifactId)).toEqual(expected);
+        expect(scenario.shown()).toEqual(expected);
+        const acknowledgedAfter =
+          sourceHandle.readAcknowledgedBodyCarry?.(artifactId) ?? [];
+        expect(acknowledgedAfter.map(({ cutId }) => cutId)).not.toContain(
+          confirmed.cutId,
+        );
+        expect(
+          __getOpenEpicRegistryForTests().heldArtifactBody(epicId, artifactId),
+        ).toBeNull();
+      },
+    );
+
+    it("places the same conflict on a different computer", async () => {
+      const { scenario, back } = await returnWithCopy(
+        otherComputer(5),
         [`${SEED} vw vu`],
+        false,
       );
 
-      expect(scenario.shown()).toEqual([`${SEED} vw vu`]);
-      expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
-      expect(scenario.unsynced()).toBe(false);
-      expect(back.received()).toHaveLength(0);
-      expect(poolServer.received()).toHaveLength(0);
-      expect(textOf(back.doc, artifactId)).toEqual([`${SEED} vw vu`]);
-    });
-
-    it("the window takes that computer's copy even when it lacks the word the computer confirmed", async () => {
-      // The computer set its log aside: its own copy is the only proof.
-      const { scenario, back, artifactId } = await returnWithCopy(computer(5), [
-        SEED,
-      ]);
-
-      expect(scenario.shown()).toEqual([SEED]);
-      expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
-      expect(scenario.unsynced()).toBe(false);
-      expect(back.received()).toHaveLength(0);
-      expect(textOf(back.doc, artifactId)).toEqual([SEED]);
-    });
-
-    it("guard: another computer with the same merged copy is behind", async () => {
-      const { scenario, back } = await returnWithCopy(otherComputer(5), [
-        `${SEED} vw vu`,
-      ]);
-
-      expect(scenario.shownBy()).not.toBe(OTHER_COMPUTER_HOST_ID);
-      expect(back.received()).toHaveLength(0);
+      expect(scenario.shownBy()).toBe(OTHER_COMPUTER_HOST_ID);
+      expect(scenario.shown()).toEqual([`${SEED} vw vu`, `${SEED} vw`]);
+      expect(textOf(back.doc, scenario.artifactId)).toEqual(scenario.shown());
+      expect(back.received()).toHaveLength(1);
     });
   });
 
