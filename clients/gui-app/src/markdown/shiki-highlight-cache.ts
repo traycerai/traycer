@@ -226,7 +226,7 @@ export interface HighlightCacheSlot {
 }
 
 interface ShownCode extends OrphanedPrefix {
-  readonly key: string;
+  readonly cacheKey: string;
 }
 
 interface OwnedEntry {
@@ -247,7 +247,7 @@ export function createHighlightCacheSlot(): HighlightCacheSlot {
     const previous = owned;
     owned = null;
     if (previous === null) return null;
-    if (cache.get(previous.shown.key) !== previous.entry) return null;
+    if (cache.get(previous.shown.cacheKey) !== previous.entry) return null;
     previous.entry.owners -= 1;
     return previous;
   }
@@ -269,19 +269,19 @@ export function createHighlightCacheSlot(): HighlightCacheSlot {
       return;
     }
     if (!streaming) previous.entry.kept = false;
-    dropIfUnowned(previous.shown.key);
+    dropIfUnowned(previous.shown.cacheKey);
   }
 
   /** Owns the entry for `shown`, once committed, in place of the last one. */
   function claim(): void {
     if (!attached) return;
-    const entry = shown === null ? undefined : cache.get(shown.key);
+    const entry = shown === null ? undefined : cache.get(shown.cacheKey);
     if (owned !== null && owned.entry === entry) return;
     const previous = disown();
     if (previous !== null) release(previous);
     if (shown === null || entry === undefined) return;
     entry.owners += 1;
-    orphans.delete(shown.key);
+    orphans.delete(shown.cacheKey);
     owned = { shown, entry };
   }
 
@@ -300,7 +300,7 @@ export function createHighlightCacheSlot(): HighlightCacheSlot {
       }
       cache.delete(key);
       cache.set(key, entry);
-      shown = { key, theme, lang, code };
+      shown = { cacheKey: key, theme, lang, code };
       claim();
       return entry.node;
     },
@@ -309,7 +309,9 @@ export function createHighlightCacheSlot(): HighlightCacheSlot {
       if (orphans.size > 0) dropExtendedOrphans(theme, lang, code);
       const key = cacheKey(theme, lang, code);
       shown =
-        storeEntry(key, render) === null ? null : { key, theme, lang, code };
+        storeEntry(key, render) === null
+          ? null
+          : { cacheKey: key, theme, lang, code };
       claim();
     },
     setStreaming(next) {
@@ -328,7 +330,7 @@ export function createHighlightCacheSlot(): HighlightCacheSlot {
         return;
       }
       if (previous.entry.owners > 0 || previous.entry.kept) return;
-      orphan(previous.shown.key, {
+      orphan(previous.shown.cacheKey, {
         theme: previous.shown.theme,
         lang: previous.shown.lang,
         code: previous.shown.code,

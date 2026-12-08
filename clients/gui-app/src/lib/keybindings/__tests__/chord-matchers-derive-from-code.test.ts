@@ -233,6 +233,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // (every key from an Android soft keyboard) is sent under its own name, so
   // the page acts on it. Forwarded to the page, not a registered chord.
   "gui-app/src/lib/browser-view/sessions/screencast-input-encoding.ts": 5,
+  // Composer startup preserves typed characters and recognizes modifiers and
+  // IME composition before the editor mounts.
+  "gui-app/src/lib/composer/startup-keys.ts": 6,
   "gui-app/src/lib/keybindings/bare-key-owner.ts": 1,
   "gui-app/src/lib/keybindings/chord.ts": 4,
   // The macOS Ctrl+N/P/J/K list aliases are a platform text-editing
