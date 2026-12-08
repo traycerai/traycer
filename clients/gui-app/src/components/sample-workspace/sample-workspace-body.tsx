@@ -422,7 +422,8 @@ export function SampleWorkspaceBody() {
  * does not exist.
  */
 function sampleSandboxRow(sandbox: SandboxSummary): ReactNode {
-  const offer = sandboxCardOffer(sandbox);
+  // A sample sandbox is the person's own, which offers Add credits when out.
+  const offer = sandboxCardOffer(sandbox, true);
   const shape = sandboxShapeTags(sandbox);
   const idleTag = sandboxIdleTag(sandbox, sandbox.idleMinutes);
   return (
@@ -441,6 +442,7 @@ function sampleSandboxRow(sandbox: SandboxSummary): ReactNode {
             pendingVerb={null}
             onOpen={sampleNoop}
             onRest={sampleNoop}
+            onWake={sampleNoop}
             onDestroy={sampleNoop}
           />
         ) : null

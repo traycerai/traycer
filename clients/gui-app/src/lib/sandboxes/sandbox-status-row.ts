@@ -233,27 +233,37 @@ export function sandboxStatusQuiet(state: HostSandboxState): boolean {
   return state === "destroyed" || state === "failed";
 }
 
+/** The wake Settings offers a resting sandbox: Start for a stopped one. */
+export type SandboxCardWake = "resume" | "start";
+
 export interface SandboxCardOffer {
   readonly open: boolean;
   /** Suspend, or Stop in its place where Settings offers Stop alone. */
   readonly rest: "suspend" | "stop" | null;
+  readonly wake: SandboxCardWake | null;
   readonly destroy: boolean;
 }
 
 /**
- * Open for every listed sandbox; Suspend, Stop and Destroy where the
- * Settings row offers them. Where Settings offers Keep and Stop (an agent's
+ * Open for every listed sandbox; Suspend, Stop, Resume, Start and Destroy
+ * where the Settings row offers them. Where Settings offers Keep and Stop (an agent's
  * own awake sandbox) the card offers Suspend instead: a suspended one keeps
  * all a stopped one keeps and wakes on use the same way, so Stop is left to
  * a sandbox Settings offers Stop alone. The card reads no reachability or
  * settings status, so an awake sandbox whose host is offline or whose
  * settings failed to apply offers Suspend here where Settings offers Stop.
+ * `frozenOffersAddCredits` is Settings' own answer for the row: an
+ * out-of-credits sandbox offers Resume only to someone who cannot add
+ * credits.
  */
-export function sandboxCardOffer(summary: SandboxSummary): SandboxCardOffer {
+export function sandboxCardOffer(
+  summary: SandboxSummary,
+  frozenOffersAddCredits: boolean,
+): SandboxCardOffer {
   const actions = sandboxRowActions({
     summary,
     unreachable: false,
-    frozenOffersAddCredits: false,
+    frozenOffersAddCredits,
     settingsFailed: false,
   });
   const offered = (action: SandboxRowAction): boolean =>
@@ -261,9 +271,13 @@ export function sandboxCardOffer(summary: SandboxSummary): SandboxCardOffer {
   let rest: SandboxCardOffer["rest"] = null;
   if (offered("suspend") || offered("keep")) rest = "suspend";
   else if (offered("stop")) rest = "stop";
+  let wake: SandboxCardOffer["wake"] = null;
+  if (offered("resume")) wake = "resume";
+  else if (offered("start")) wake = "start";
   return {
     open: summary.state !== "destroyed",
     rest,
+    wake,
     destroy: offered("destroy"),
   };
 }

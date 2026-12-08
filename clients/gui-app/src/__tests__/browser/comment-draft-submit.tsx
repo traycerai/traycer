@@ -243,6 +243,8 @@ export function CommentDraftSubmitFixture(): ReactElement {
           tileId={TILE_ID}
           editor={artifactEditor}
           onCreated={() => undefined}
+          canUseServer
+          canSubmit={() => true}
         />
       </EpicSessionContext.Provider>
     </QueryClientProvider>

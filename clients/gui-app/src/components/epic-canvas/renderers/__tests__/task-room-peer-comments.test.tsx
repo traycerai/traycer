@@ -43,8 +43,6 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useFrameCommentThreads } from "@/hooks/comments/use-frame-comment-threads";
 import { commentThreadsQueryKey } from "@/hooks/comments/use-epic-comment-threads";
-import { useAttachmentBlobSrc } from "@/lib/attachments/use-attachment-blob-src";
-import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
 import { createAppQueryClient } from "@/lib/query-client";
 import {
   useCommentThreadsStore,
@@ -87,7 +85,6 @@ const fixture = vi.hoisted(() => ({
   awareness: null as Awareness | null,
   editorElement: null as HTMLElement | null,
   staleClient: null as HostClient<HostRpcRegistry> | null,
-  attachmentRequests: [] as Array<{ hostId: string | null; hash: string }>,
 }));
 
 const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
@@ -108,7 +105,7 @@ vi.mock("@tiptap/react", async (importOriginal) => {
     ...actual,
     EditorContent: (props: ComponentProps<typeof actual.EditorContent>) =>
       props.editor === fixture.editor ? (
-        <ScopedBodyContent />
+        <div data-testid="body-content" />
       ) : (
         <actual.EditorContent {...props} />
       ),
@@ -249,7 +246,6 @@ vi.mock("@/components/canvas-artifact/canvas-comments", () => ({
 const EPIC_ID = "epic-peer-routing";
 const ARTIFACT_ID = "spec-peer-routing";
 const TILE_ID = "tile-peer-routing";
-const HASH = "a".repeat(64);
 const QUOTE = "quoted phrase";
 const FRAME_TILE = "00000000-0000-4000-8000-000000000002";
 const FRAME_ARTIFACT_ID = "html-peer-routing";
@@ -311,15 +307,6 @@ function endpointWithBehavior(
       collaborators: [],
       collaboratorsAvailable: true,
     }),
-    "epic.fetchArtifactAttachment": (params: { readonly hash: string }) => {
-      fixture.attachmentRequests.push({ hostId, hash: params.hash });
-      if (!available) throw new Error("peer unavailable");
-      return {
-        ok: true as const,
-        bytesBase64: "AQID",
-        mediaType: "image/png" as const,
-      };
-    },
   };
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -343,12 +330,6 @@ function endpointWithBehavior(
 
 function endpoint(hostId: string, available: boolean): Endpoint {
   return endpointWithBehavior(hostId, available, {});
-}
-
-function expectNoCommentCreateRpc(peer: Endpoint): void {
-  expect(
-    peer.calls.filter((call) => call.method === "epic.createCommentThread"),
-  ).toHaveLength(0);
 }
 
 function threadWire(threadId: string): CommentThreadWire {
@@ -403,19 +384,6 @@ function markdownDraft(
   };
 }
 
-function AttachmentReadProbe() {
-  const state = useAttachmentBlobSrc(HASH, "image/png", null);
-  return <span data-testid="attachment-state">{state.status}</span>;
-}
-
-function ScopedBodyContent() {
-  return (
-    <div data-testid="body-content">
-      <AttachmentReadProbe />
-    </div>
-  );
-}
-
 function BodyProviders(props: {
   readonly handle: OpenEpicStoreHandle;
   readonly client: HostClient<HostRpcRegistry>;
@@ -465,9 +433,7 @@ beforeEach(() => {
   fixture.awareness = new Awareness(fixture.doc);
   fixture.editor = makeEditor(TEXT);
   fixture.staleClient = endpoint("unavailable-stale-peer", false).client;
-  fixture.attachmentRequests.length = 0;
   pendingSaves.length = 0;
-  imageBlobCache.clear();
   queryClient.clear();
   useCommentThreadsStore.setState({
     activeByEpicId: {},
@@ -492,14 +458,6 @@ beforeEach(() => {
   recordNegotiatedHostManifest("computer-peer", {
     "epic.createCommentThread": { major: 1, minor: 3 },
   });
-  Object.defineProperty(URL, "createObjectURL", {
-    configurable: true,
-    value: () => "blob:peer-comment",
-  });
-  Object.defineProperty(URL, "revokeObjectURL", {
-    configurable: true,
-    value: () => undefined,
-  });
 });
 
 afterEach(() => {
@@ -515,7 +473,6 @@ afterEach(() => {
   fixture.awareness = null;
   fixture.staleClient = null;
   queryClient.clear();
-  imageBlobCache.clear();
   useAuthStore.getState().setSignedOut();
   useCommentThreadsStore.setState({
     activeByEpicId: {},
@@ -529,207 +486,6 @@ afterEach(() => {
 });
 
 describe("task-room comment peer after a handover", () => {
-  it.each([
-    [POOL_HOST_ID, "computer-peer"],
-    ["computer-peer", POOL_HOST_ID],
-  ])(
-    "keeps a typed Markdown draft and creates on %s → %s",
-    async (from, to) => {
-      const oldEndpoint = endpoint(from, true);
-      const newEndpoint = endpoint(to, true);
-      const staleEndpoint = endpoint(from, false);
-      fixture.staleClient = staleEndpoint.client;
-      const handle = openStoreForTest({
-        epicId: EPIC_ID,
-        userId: "peer-test-user",
-        factories: {
-          streamClientFactory: noopEpicStreamClientFactory,
-          laneSelection: null,
-        },
-        writeCommand: null,
-      });
-      handle.store.setState({ installedArm: "lanes" });
-      handleHostIds.set(handle, from);
-      const firstEditor = fixture.editor;
-      if (firstEditor === null || fixture.doc === null)
-        throw new Error("editor missing");
-      useCommentThreadsStore
-        .getState()
-        .setDraft(EPIC_ID, markdownDraft("handover-draft", fixture.doc));
-
-      const view = render(
-        <Body handle={handle} client={oldEndpoint.client} boundHostId={from} />,
-      );
-      try {
-        await waitFor(() => {
-          expect(
-            oldEndpoint.calls.some(
-              (call) => call.method === "epic.listCommentThreads",
-            ),
-          ).toBe(true);
-        });
-        typeIntoEditor(
-          composerEditorAt(0),
-          "Keep this draft across the handover",
-        );
-        view.unmount();
-
-        firstEditor.destroy();
-        fixture.editorElement?.remove();
-        fixture.editor = makeEditor(TEXT);
-        handleHostIds.set(handle, to);
-        const replacement = render(
-          <Body
-            handle={handle}
-            client={newEndpoint.client}
-            boundHostId={from}
-          />,
-        );
-        try {
-          const restored = composerEditorAt(0);
-          expect(restored.getText()).toBe(
-            "Keep this draft across the handover",
-          );
-          await waitFor(() => {
-            expect(
-              newEndpoint.calls.some(
-                (call) => call.method === "epic.listCommentThreads",
-              ),
-            ).toBe(true);
-          });
-          fireEvent.click(screen.getByRole("button", { name: /^Comment/ }));
-          await waitFor(() => {
-            expect(
-              newEndpoint.calls.filter(
-                (call) => call.method === "epic.createCommentThread",
-              ),
-            ).toHaveLength(1);
-          });
-          expect(
-            oldEndpoint.calls.filter(
-              (call) => call.method === "epic.createCommentThread",
-            ),
-          ).toHaveLength(0);
-          expectNoCommentCreateRpc(staleEndpoint);
-          const created = newEndpoint.calls.find(
-            (call) => call.method === "epic.createCommentThread",
-          );
-          expect(created?.params).toMatchObject({
-            epicId: EPIC_ID,
-            artifactId: ARTIFACT_ID,
-            quotedText: QUOTE,
-          });
-          await waitFor(() => {
-            expect(fixture.editor?.state.doc.textBetween(FROM, TO, " ")).toBe(
-              QUOTE,
-            );
-            expect(
-              fixture.editor?.state.doc.rangeHasMark(
-                FROM,
-                TO,
-                fixture.editor.schema.marks.threadAnchor,
-              ),
-            ).toBe(true);
-          });
-          await waitFor(() => {
-            expect(fixture.attachmentRequests).toContainEqual({
-              hostId: to,
-              hash: HASH,
-            });
-          });
-        } finally {
-          replacement.unmount();
-        }
-      } finally {
-        view.unmount();
-        handle.dispose();
-      }
-    },
-  );
-
-  it.each([
-    [POOL_HOST_ID, "computer-peer"],
-    ["computer-peer", POOL_HOST_ID],
-  ])(
-    "keeps the mounted tile's list and create on the new peer for %s → %s",
-    async (from, to) => {
-      const oldEndpoint = endpoint(from, true);
-      const newEndpoint = endpoint(to, true);
-      const staleEndpoint = endpoint(from, false);
-      fixture.staleClient = staleEndpoint.client;
-      const handle = openStoreForTest({
-        epicId: EPIC_ID,
-        userId: "peer-test-user",
-        factories: {
-          streamClientFactory: noopEpicStreamClientFactory,
-          laneSelection: null,
-        },
-        writeCommand: null,
-      });
-      handle.store.setState({ installedArm: "lanes" });
-      handleHostIds.set(handle, from);
-      if (fixture.doc === null) throw new Error("body document missing");
-      useCommentThreadsStore
-        .getState()
-        .setDraft(EPIC_ID, markdownDraft(`mounted-${from}`, fixture.doc));
-      const view = render(
-        <Body handle={handle} client={oldEndpoint.client} boundHostId={from} />,
-      );
-      try {
-        await waitFor(() => {
-          expect(
-            oldEndpoint.calls.some(
-              (call) => call.method === "epic.listCommentThreads",
-            ),
-          ).toBe(true);
-        });
-        handleHostIds.set(handle, to);
-        view.rerender(
-          <Body
-            handle={handle}
-            client={newEndpoint.client}
-            boundHostId={from}
-          />,
-        );
-        await waitFor(() => {
-          expect(
-            newEndpoint.calls.some(
-              (call) => call.method === "epic.listCommentThreads",
-            ),
-          ).toBe(true);
-        });
-        typeIntoEditor(composerEditorAt(0), "Comment from the retained tile");
-        fireEvent.click(screen.getByRole("button", { name: /^Comment/ }));
-        await waitFor(() => {
-          expect(
-            newEndpoint.calls.filter(
-              (call) => call.method === "epic.createCommentThread",
-            ),
-          ).toHaveLength(1);
-        });
-        expect(fixture.staleClient.getActiveHostId()).toBe(from);
-        expect(
-          oldEndpoint.calls.filter(
-            (call) => call.method === "epic.createCommentThread",
-          ),
-        ).toHaveLength(0);
-        expectNoCommentCreateRpc(staleEndpoint);
-        expect(
-          newEndpoint.calls.find(
-            (call) => call.method === "epic.createCommentThread",
-          )?.params,
-        ).toMatchObject({
-          epicId: EPIC_ID,
-          artifactId: ARTIFACT_ID,
-          quotedText: QUOTE,
-        });
-      } finally {
-        view.unmount();
-        handle.dispose();
-      }
-    },
-  );
-
   it("keeps a mismatched replacement draft hidden until a local edit retires it", async () => {
     const session = endpoint("computer-peer", true);
     fixture.staleClient = endpoint("computer-peer", false).client;

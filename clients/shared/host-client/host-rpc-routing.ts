@@ -1115,6 +1115,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "bot.subscribe": "target-host",
   "browser.screencast": "target-host",
   "browser.sessions": "target-host",
+  "canvas.subscribe": "target-host",
   "chat.serving.subscribe": "pool-only",
   "chat.subscribe": "target-host-live-pool-at-rest",
   // The doorbell of the host that answered a read, never another: its
