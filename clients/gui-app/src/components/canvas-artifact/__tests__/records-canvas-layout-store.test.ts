@@ -7,7 +7,9 @@ import type {
   StreamFrameEnvelope,
 } from "@traycer/protocol/host-transport/stream-session";
 import {
+  CANVAS_PRESENCE_MAX_DRAG_ITEMS,
   CANVAS_SUBSCRIBE_METHOD,
+  canvasSubscribeClientFrameSchemaV10,
   type CanvasSubscribeOpenRequestV10,
   type CanvasSubscribeServerFrameV10,
 } from "@traycer/protocol/host/epic/canvas-subscribe";
@@ -514,6 +516,119 @@ describe("RecordsCanvasLayoutStore", () => {
     expect(store.getSnapshot().readOnly).toBe(true);
     store.renameBoard("a.html", "still viewer read-only");
     expect(sessions[0].sent).toHaveLength(0);
+
+    store.dispose();
+  });
+
+  it("preserves back-to-back unconfirmed resizes and note text edits before the next snapshot, and caps drag presence items", () => {
+    const { client, sessions } = createFakeStreamClient();
+    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    sessions[0].emit(
+      baseSnapshotFrame({
+        tooLarge: false,
+        readOnly: false,
+        byteLength: 512,
+        canUndo: false,
+        canRedo: false,
+      }),
+    );
+
+    // Back-to-back width then height edit before a snapshot arrives preserves both dimensions.
+    const initialBoard = store.getLatestLayout().boards["a.html"];
+    expect(
+      store.resizeBoard(
+        "a.html",
+        {
+          x: initialBoard.x ?? 0,
+          y: initialBoard.y ?? 0,
+          w: 640,
+          h: initialBoard.h ?? 400,
+        },
+        false,
+      ),
+    ).toBe(true);
+    const afterWidth = store.getLatestLayout().boards["a.html"];
+    expect(afterWidth.w).toBe(640);
+    expect(
+      store.resizeBoard(
+        "a.html",
+        {
+          x: afterWidth.x ?? 0,
+          y: afterWidth.y ?? 0,
+          w: afterWidth.w ?? 300,
+          h: 900,
+        },
+        false,
+      ),
+    ).toBe(true);
+
+    expect(sessions[0].sent.slice(0, 2)).toEqual([
+      {
+        kind: "resizeBoard",
+        hasBinaryPayload: false,
+        boardPath: "a.html",
+        x: 0,
+        y: 0,
+        w: 640,
+        h: 400,
+        auto: false,
+      },
+      {
+        kind: "resizeBoard",
+        hasBinaryPayload: false,
+        boardPath: "a.html",
+        x: 0,
+        y: 0,
+        w: 640,
+        h: 900,
+        auto: false,
+      },
+    ]);
+
+    // Back-to-back note edits "hi" -> "draft" -> "draft" (no-op) -> "hi" (must NOT be dropped!).
+    store.setNoteText("n1", "draft");
+    store.setNoteText("n1", "draft");
+    store.setNoteText("n1", "hi");
+    expect(sessions[0].sent.slice(2, 4)).toEqual([
+      {
+        kind: "updateNote",
+        hasBinaryPayload: false,
+        noteId: "n1",
+        patch: { text: "draft" },
+        auto: false,
+      },
+      {
+        kind: "updateNote",
+        hasBinaryPayload: false,
+        noteId: "n1",
+        patch: { text: "hi" },
+        auto: false,
+      },
+    ]);
+
+    // Drag presence caps items to CANVAS_PRESENCE_MAX_DRAG_ITEMS so the frame remains wire-valid.
+    const oversizedItems = Array.from(
+      { length: CANVAS_PRESENCE_MAX_DRAG_ITEMS + 25 },
+      (_, idx) => ({
+        kind: "note" as const,
+        id: `n-${idx}`,
+        x: idx,
+        y: idx,
+      }),
+    );
+    store.presence.publishDrag(
+      "p1",
+      { name: "Ada", color: "#2244aa" },
+      oversizedItems,
+    );
+    const dragFrame = sessions[0].sent.at(-1);
+    const parsedDrag = canvasSubscribeClientFrameSchemaV10.safeParse(dragFrame);
+    expect(parsedDrag.success).toBe(true);
+    if (parsedDrag.success && parsedDrag.data.kind === "presence.drag") {
+      expect(parsedDrag.data.items).toHaveLength(
+        CANVAS_PRESENCE_MAX_DRAG_ITEMS,
+      );
+    }
 
     store.dispose();
   });

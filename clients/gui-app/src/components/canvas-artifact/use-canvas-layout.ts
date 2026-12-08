@@ -59,12 +59,14 @@ export function useRecordsCanvasLayout(
     return () => {
       unsubscribe();
       next.dispose();
+      setReadyEntry((current) => (current?.store === next ? null : current));
     };
   }, [wsStreamClient, epicId, artifactId]);
 
   if (
     readyEntry === null ||
     wsStreamClient === null ||
+    !readyEntry.store.isActive() ||
     readyEntry.client !== wsStreamClient ||
     readyEntry.epicId !== epicId ||
     readyEntry.artifactId !== artifactId

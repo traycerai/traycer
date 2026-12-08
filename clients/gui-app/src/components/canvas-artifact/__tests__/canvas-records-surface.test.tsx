@@ -216,4 +216,96 @@ describe("CanvasArtifactSurface records switch", () => {
     expect(mockState.yjsFragmentCalls).toBeGreaterThan(0);
     expect(mockState.yjsAwarenessCalls).toBeGreaterThan(0);
   });
+
+  it("does not serve a disposed records store when the same wsStreamClient returns after going null", async () => {
+    const { useRecordsCanvasLayout } = await import("../use-canvas-layout");
+    const sessions: Array<{
+      readonly emit: (frame: CanvasSubscribeServerFrameV10) => void;
+      closed: boolean;
+    }> = [];
+    const client: CanvasStreamClient = {
+      subscribe: (_method, _params): IStreamSession => {
+        let handler: ((frame: CanvasSubscribeServerFrameV10) => void) | null =
+          null;
+        const entry = {
+          emit: (frame: CanvasSubscribeServerFrameV10) => {
+            handler?.(frame);
+          },
+          closed: false,
+        };
+        sessions.push(entry);
+        return {
+          sendClientFrame: () => undefined,
+          onServerFrame: (fn) => {
+            handler = (frame) => fn(frame, null);
+          },
+          onStatusChange: () => undefined,
+          requestReconnect: () => undefined,
+          hasSentOpenRequest: () => true,
+          getNegotiatedSchemaVersion: () => ({ major: 1, minor: 0 }),
+          close: () => {
+            entry.closed = true;
+          },
+        };
+      },
+    };
+    const makeSnapshot = (title: string): CanvasSubscribeServerFrameV10 => ({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      artifactId: "art-1",
+      snapshot: {
+        v: 1,
+        title,
+        pages: [{ id: "p1", name: "Page 1", pos: "a0" }],
+        boards: {},
+        order: [],
+        notes: {},
+        extra: {},
+      },
+      canUndo: false,
+      canRedo: false,
+      revision: 1,
+      byteLength: 128,
+      tooLarge: false,
+      readOnly: false,
+    });
+
+    const observed: Array<boolean | null> = [];
+    function Probe({
+      streamClient,
+    }: {
+      readonly streamClient: CanvasStreamClient | null;
+    }) {
+      const store = useRecordsCanvasLayout(streamClient, "epic-1", "art-1");
+      observed.push(store === null ? null : store.isActive());
+      return (
+        <div data-testid="probe">
+          {store === null ? "null" : String(store.isActive())}
+        </div>
+      );
+    }
+
+    const { rerender, unmount } = render(<Probe streamClient={client} />);
+    expect(sessions).toHaveLength(1);
+    act(() => {
+      sessions[0].emit(makeSnapshot("First"));
+    });
+    expect(observed.at(-1)).toBe(true);
+
+    rerender(<Probe streamClient={null} />);
+    expect(sessions[0].closed).toBe(true);
+    expect(observed.at(-1)).toBeNull();
+
+    rerender(<Probe streamClient={client} />);
+    expect(sessions).toHaveLength(2);
+    expect(observed).not.toContain(false);
+
+    act(() => {
+      sessions[1].emit(makeSnapshot("Second"));
+    });
+    expect(observed.at(-1)).toBe(true);
+
+    unmount();
+    expect(sessions[1].closed).toBe(true);
+  });
 });

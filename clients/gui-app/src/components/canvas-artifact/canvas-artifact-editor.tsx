@@ -1199,11 +1199,7 @@ function CanvasEditorSurface({
       navigation,
       renameBoard: (path, title) => store.renameBoard(path, title),
       setNoteText: (id, text) => {
-        if (
-          Object.hasOwn(snapshot.notes, id) &&
-          snapshot.notes[id].text !== text
-        )
-          store.setNoteText(id, text);
+        if (Object.hasOwn(snapshot.notes, id)) store.setNoteText(id, text);
       },
       updateNote: (id, patch) => {
         if (Object.hasOwn(snapshot.notes, id))
