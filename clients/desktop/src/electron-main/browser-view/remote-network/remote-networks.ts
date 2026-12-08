@@ -854,8 +854,9 @@ export class RemoteNetworks {
    * once its cookie observer has flushed: its credential, its listener, its
    * observer, and its hold on main's session to that home, which would
    * otherwise keep that session connected with nothing using it. Its jar
-   * stays as it is, a persisted one on disk, and turning saving back on
-   * builds a network for it again on demand.
+   * stays as it is: a persisted one on disk, for turning saving back on to
+   * build a network for again on demand, and an in-memory one until the next
+   * saving-off period starts, which clears it before any tab is on it.
    */
   async endNetworksOffCurrentPartition(): Promise<void> {
     const isStale = (network: PartitionNetwork): boolean =>

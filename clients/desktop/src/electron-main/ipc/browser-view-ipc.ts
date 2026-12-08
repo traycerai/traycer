@@ -38,6 +38,7 @@ import type {
 import { hostPlatformFromProcessPlatform } from "../browser-view/manager/browser-view-chords";
 import { pickGuestReset } from "../browser-view/manager/browser-view-guest-rest";
 import {
+  BROWSER_VIEW_EPHEMERAL_PARTITION,
   BROWSER_VIEW_PARTITION,
   createBrowserViewWebPreferences,
   cancelBrowserViewDownload,
@@ -203,6 +204,34 @@ export function registerBrowserViewIpc(
   // read is still in flight, since the tile that read is from is live there.
   const rememberedClearSiteOrigins = (): readonly string[] =>
     primaryProfileSnapshots.clearableOrigins();
+  /**
+   * Empties this computer's throwaway `primary` jar: when a saving-off period
+   * starts, and when the account changes. No cookie observer watches this
+   * jar, so nothing of the clear reaches a host.
+   */
+  const clearThrowawayPrimaryJar = async (): Promise<void> => {
+    const throwawayJar = ensureBrowserViewSessionForPartition(
+      BROWSER_VIEW_EPHEMERAL_PARTITION,
+    );
+    await throwawayJar.clearStorageData();
+    await throwawayJar.clearCache();
+  };
+  const warnThrowawayJarClearFailed = (error: unknown): void => {
+    log.warn("[browser-view] clearing the throwaway browser jar failed", {
+      error: describeLogError(error),
+    });
+  };
+  /**
+   * The saved-logins toggle and the account-change clear of the throwaway jar,
+   * one at a time and each to its end: no outcome depends on when the next
+   * one arrived.
+   */
+  let jarPeriodChain: Promise<unknown> = Promise.resolve();
+  const inJarPeriodOrder = <T>(step: () => Promise<T>): Promise<T> => {
+    const run = jarPeriodChain.then(step);
+    jarPeriodChain = run.catch(() => undefined);
+    return run;
+  };
   /**
    * Every jar a `primary` login can be sitting in right now, durable one first.
    *
@@ -1072,15 +1101,33 @@ export function registerBrowserViewIpc(
    * sign-out takes every remote partition, an account change every other
    * account's; a session main has merely not verified yet removes nothing.
    */
+  const namedAccountId = (): string | null | undefined => {
+    const snapshot = bridge.authSession.get();
+    return snapshot.status === "signed-out" ? null : snapshot.profile?.userId;
+  };
+  /**
+   * The account the throwaway `primary` jar has been browsed under. It is one
+   * jar for every account, so when another account is named - or none, on a
+   * sign-out - it is emptied: the next account never browses as this one.
+   * A session main has merely not verified yet names no account and changes
+   * nothing, nor does a refresh of the same account's sign-in.
+   */
+  let throwawayJarAccountId = namedAccountId();
+  const followAccountForThrowawayJar = (): void => {
+    const accountId = namedAccountId();
+    if (accountId === undefined) return;
+    const previous = throwawayJarAccountId;
+    throwawayJarAccountId = accountId;
+    if (previous === undefined || previous === accountId) return;
+    void inJarPeriodOrder(clearThrowawayPrimaryJar).catch(
+      warnThrowawayJarClearFailed,
+    );
+  };
+  bridge.authSession.on("change", followAccountForThrowawayJar);
   const followAccountForRemoteTabs = (): void => {
     followRemoteAccount({
       verifiedUserId: () => jarPlanePrincipal()?.userId ?? null,
-      namedAccountId: () => {
-        const snapshot = bridge.authSession.get();
-        return snapshot.status === "signed-out"
-          ? null
-          : snapshot.profile?.userId;
-      },
+      namedAccountId,
       endNetworksExcept: (userId) => {
         createdRemoteNetworks.endNetworksExcept(userId);
       },
@@ -1451,46 +1498,63 @@ export function registerBrowserViewIpc(
   // Toggling just switches which jar `primary` guests are born into and brings
   // the live tiles back on it at the same URL. Nothing is copied either way:
   // turning saving off leaves the `persist:` jar on disk untouched (that is
-  // what "Forget all" is for), and turning it back on drops the in-memory one.
-  // A real tab's persisted remote partition is kept the same way: off leaves
-  // it on disk unused, and on places the tab back on it, signed in as before.
+  // what "Forget all" is for). A real tab's persisted remote partition is
+  // kept the same way: off leaves it on disk unused, and on places the tab
+  // back on it, signed in as before.
+  //
+  // The throwaway jars - this computer's own and each home's in-memory
+  // partition - keep one name for the whole run, so a saving-off period
+  // starts by emptying them, before the pref flips and while no tab is on
+  // them: it starts signed out, whatever an earlier period signed in there.
+  // Toggles run one at a time, each to its end, so where a tab lands never
+  // depends on when the next toggle arrived.
+  const setSaveLogins = async (enabled: boolean): Promise<boolean> => {
+    if (!enabled && isBrowserSavedLoginsEnabled()) {
+      await removeRemotePartitions(
+        (entry) => !isPersistedRemotePartition(entry.partition),
+      ).catch((error: unknown) => {
+        log.warn("[browser-view] clearing the in-memory home jars failed", {
+          error: describeLogError(error),
+        });
+      });
+      await clearThrowawayPrimaryJar().catch(warnThrowawayJarClearFailed);
+    }
+    // The pref flip takes the whole-jar barrier: the login import writes
+    // the durable jar only while saving is ON and re-reads the pref inside
+    // its own barrier, so a toggle can no longer slip between that read and
+    // the write. The pref only - the tab recreation below runs outside, as
+    // it must not queue jar work behind a gate it is itself holding. A
+    // toggle confirmed while an import holds the barrier waits its budget
+    // and then fails, and is retried after.
+    const settled = await jarSerializer.runOnEveryDomain(
+      () => setBrowserSavedLoginsEnabled(enabled),
+      BARRIER_ACTION_TIMEOUT_MS,
+    );
+    // Open the target jar first, so the recreated guests attach to an
+    // already-hardened session. The pref has flipped, so a real tab's home
+    // places it again on the partition the pref names now.
+    ensureBrowserViewSession(PRIMARY_PROFILE_REQUEST);
+    sessions.reportGuestsClosed(
+      await manager.recreateNativeTabsOnCurrentPartition(),
+      "replaced",
+    );
+    // The home networks the tabs left end, their jars kept. The pref has
+    // flipped, which is all the person asked for, so a teardown that fails
+    // is logged rather than answered as a failed toggle.
+    await remoteNetworks
+      ?.endNetworksOffCurrentPartition()
+      .catch((error: unknown) => {
+        log.warn("[browser-view] ending the home networks saving left failed", {
+          error: describeLogError(error),
+        });
+      });
+    return settled;
+  };
   bridge.handleInvoke(
     RunnerHostInvoke.browserViewSaveLoginsSet,
-    async (_event, payload): Promise<boolean> => {
+    (_event, payload): Promise<boolean> => {
       const enabled = browserViewIpcPayload.saveLogins.parse(payload);
-      // The pref flip takes the whole-jar barrier: the login import writes
-      // the durable jar only while saving is ON and re-reads the pref inside
-      // its own barrier, so a toggle can no longer slip between that read and
-      // the write. The pref only - the tab recreation below runs outside, as
-      // it must not queue jar work behind a gate it is itself holding. A
-      // toggle confirmed while an import holds the barrier waits its budget
-      // and then fails, and is retried after.
-      const settled = await jarSerializer.runOnEveryDomain(
-        () => setBrowserSavedLoginsEnabled(enabled),
-        BARRIER_ACTION_TIMEOUT_MS,
-      );
-      // Open the target jar first, so the recreated guests attach to an
-      // already-hardened session. The pref has flipped, so a real tab's home
-      // places it again on the partition the pref names now.
-      ensureBrowserViewSession(PRIMARY_PROFILE_REQUEST);
-      sessions.reportGuestsClosed(
-        await manager.recreateNativeTabsOnCurrentPartition(),
-        "replaced",
-      );
-      // The home networks the tabs left end, their jars kept. The pref has
-      // flipped, which is all the person asked for, so a teardown that fails
-      // is logged rather than answered as a failed toggle.
-      await remoteNetworks
-        ?.endNetworksOffCurrentPartition()
-        .catch((error: unknown) => {
-          log.warn(
-            "[browser-view] ending the home networks saving left failed",
-            {
-              error: describeLogError(error),
-            },
-          );
-        });
-      return settled;
+      return inJarPeriodOrder(() => setSaveLogins(enabled));
     },
   );
 
@@ -1689,6 +1753,7 @@ export function registerBrowserViewIpc(
     setBrowserViewOnScreenProbe(() => false);
     desktopControl.dispose();
     bridge.authSession.off("change", followAccountForRemoteTabs);
+    bridge.authSession.off("change", followAccountForThrowawayJar);
     stopFollowingDirectoryForRemoteTabs();
     stopObservingNativeTabClosed();
     createdRemoteNetworks.dispose();
