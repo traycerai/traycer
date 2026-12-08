@@ -4003,6 +4003,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
             ...selection,
             previousEffectiveHostId,
             servingPeer: selection.servingPeer,
+            previousServingPeer: previous.servingPeer,
             noPeerPresentation: selection.noPeerPresentation,
             cause:
               returning === null ? resolveCause(cause, selection) : "recovery",
