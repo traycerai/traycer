@@ -44,6 +44,8 @@ const state = vi.hoisted(() => ({
   listenedPorts: [] as number[],
   clearHook: null as ((partition: string) => Promise<void>) | null,
   redirectDirectToPort: null as number | null,
+  /** The next listener asking the OS for any port is handed this one. */
+  forceNextListenPort: null as number | null,
   realConnect: null as ((opts: NetConnectOpts) => Socket) | null,
 }));
 
@@ -82,6 +84,26 @@ vi.mock("node:net", async (importOriginal) => {
       listener: Parameters<typeof actual.createServer>[1],
     ): Server => {
       const server = actual.createServer(options, listener);
+      const listen = server.listen.bind(server) as (
+        ...args: unknown[]
+      ) => Server;
+      Object.assign(server, {
+        listen: (...args: unknown[]): Server => {
+          const [first, ...rest] = args;
+          const forced = state.forceNextListenPort;
+          if (
+            forced !== null &&
+            typeof first === "object" &&
+            first !== null &&
+            "port" in first &&
+            first.port === 0
+          ) {
+            state.forceNextListenPort = null;
+            return listen({ ...first, port: forced }, ...rest);
+          }
+          return listen(...args);
+        },
+      });
       server.once("listening", () => {
         const addr = server.address();
         if (addr !== null && typeof addr !== "string") {
@@ -272,6 +294,7 @@ describe("RemoteNetworks", () => {
     state.listenedPorts.length = 0;
     state.clearHook = null;
     state.redirectDirectToPort = null;
+    state.forceNextListenPort = null;
     await initBrowserSavedLogins(join(state.userDataDir, "logins.json"));
     await initRemotePartitionStore(browserRemotePartitionsFilePath());
   });
@@ -1308,5 +1331,189 @@ describe("RemoteNetworks", () => {
       await readFile(browserRemotePartitionsFilePath(), "utf8"),
     ) as { readonly entries: readonly unknown[] };
     expect(onDisk.entries).toEqual([]);
+  });
+
+  it("keeps the port a retired network's session still points at from the next listener, even when the OS hands it straight back", async () => {
+    await setBrowserSavedLoginsEnabled(true);
+    const row = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Home A",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/a",
+      publicKey: "a2V5LWE=",
+    });
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => new FakeTunnelSessionPort(true, "supported"),
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+      onPartitionDelta: () => false,
+    });
+    activeNetworks.push(networks);
+    const persisted = remotePartitionFor("user-a", "host-a");
+    const persistedSession = getOrCreateSession(persisted);
+    const proxySet = Promise.withResolvers<void>();
+    persistedSession.setProxy = async (config) => {
+      persistedSession.proxyConfigs.push(config);
+      await proxySet.promise;
+    };
+
+    const ensuring = networks.ensure("host-a");
+    await vi.waitFor(() =>
+      expect(persistedSession.proxyConfigs).toHaveLength(1),
+    );
+    const persistedPort = proxyPortFromSession(persisted);
+    // Saving is turned off, so the persisted network is retired and the run
+    // starts again in memory. The OS hands the retired port to the next
+    // listener that asks for one.
+    await setBrowserSavedLoginsEnabled(false);
+    state.forceNextListenPort = persistedPort;
+    proxySet.resolve();
+
+    const answer = await ensuring;
+    const inMemory = remotePartitionFor("user-a", "host-a");
+    expect(answer).toMatchObject({ kind: "ready", partition: inMemory });
+    expect(state.forceNextListenPort).toBeNull();
+    expect(proxyPortFromSession(inMemory)).not.toBe(persistedPort);
+    expect(networks.answerChallenge(makeProxyChallenge(persistedPort))).toBe(
+      null,
+    );
+  });
+
+  it("never answers a page left on a retired port with another home's credential while its partition is being rebuilt", async () => {
+    let rowA: HostDirectoryEntry = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Sandbox A",
+      kind: "sandbox",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/s",
+      publicKey: "a2V5LXM=",
+    });
+    const rowB = makeRemoteEntry({
+      hostId: "host-b",
+      label: "Home B",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/b",
+      publicKey: "a2V5LWI=",
+    });
+    const firstA = new FakeTunnelSessionPort(true, "supported");
+    const rebuiltA = new FakeTunnelSessionPort(false, "unknown");
+    const sessionsA = [firstA, rebuiltA];
+    let openedA = 0;
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async (hostId) => (hostId === "host-a" ? rowA : rowB),
+        peek: (hostId) => (hostId === "host-a" ? rowA : rowB),
+      },
+      openSession: (target) => {
+        if (target.hostId !== "host-a") {
+          return new FakeTunnelSessionPort(true, "supported");
+        }
+        const next = sessionsA[openedA] ?? null;
+        openedA += 1;
+        return next;
+      },
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+      onPartitionDelta: () => false,
+    });
+    activeNetworks.push(networks);
+
+    const a = await networks.ensure("host-a");
+    if (a.kind !== "ready") throw new Error("expected host-a ready");
+    const portA = proxyPortFromSession(a.partition);
+    // Host A's session ends and its kind changes: the next ensure retires
+    // its listener and probes again, while host A's pages still point at
+    // portA.
+    firstA.emitClosed(true);
+    rowA = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Personal A",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/p",
+      publicKey: "a2V5LXA=",
+    });
+    const rebuilding = networks.ensure("host-a");
+    await vi.waitFor(() => expect(openedA).toBe(2));
+
+    // Meanwhile host B's network starts, and the OS offers it portA.
+    state.forceNextListenPort = portA;
+    const b = await networks.ensure("host-b");
+    if (b.kind !== "ready") throw new Error("expected host-b ready");
+    expect(state.forceNextListenPort).toBeNull();
+    const portB = proxyPortFromSession(b.partition);
+    expect(portB).not.toBe(portA);
+    expect(proxyPortFromSession(a.partition)).toBe(portA);
+    expect(networks.answerChallenge(makeProxyChallenge(portA))).toBe(null);
+
+    rebuiltA.setReady(true, "supported");
+    const rebuilt = await rebuilding;
+    if (rebuilt.kind !== "ready") throw new Error("expected host-a rebuilt");
+    expect(proxyPortFromSession(rebuilt.partition)).not.toBe(portA);
+  });
+
+  it("frees a retired port for any listener once its session points at its new one", async () => {
+    await setBrowserSavedLoginsEnabled(true);
+    const rows = new Map<string, HostDirectoryEntry>([
+      [
+        "host-a",
+        makeRemoteEntry({
+          hostId: "host-a",
+          label: "Home A",
+          kind: "personal",
+          ownerId: "user-a",
+          websocketUrl: "wss://relay.test/a",
+          publicKey: "a2V5LWE=",
+        }),
+      ],
+      [
+        "host-b",
+        makeRemoteEntry({
+          hostId: "host-b",
+          label: "Home B",
+          kind: "personal",
+          ownerId: "user-a",
+          websocketUrl: "wss://relay.test/b",
+          publicKey: "a2V5LWI=",
+        }),
+      ],
+    ]);
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async (hostId) => rows.get(hostId) ?? null,
+        peek: (hostId) => rows.get(hostId) ?? null,
+      },
+      openSession: () => new FakeTunnelSessionPort(true, "supported"),
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+      onPartitionDelta: () => false,
+    });
+    activeNetworks.push(networks);
+
+    const first = await networks.ensure("host-a");
+    if (first.kind !== "ready") throw new Error("expected host-a ready");
+    const oldPort = proxyPortFromSession(first.partition);
+    await networks.removePartition(first.partition);
+    const again = await networks.ensure("host-a");
+    if (again.kind !== "ready") throw new Error("expected host-a again");
+    expect(proxyPortFromSession(again.partition)).not.toBe(oldPort);
+
+    // Host A's session points at its new port, so its old one is free.
+    state.forceNextListenPort = oldPort;
+    const b = await networks.ensure("host-b");
+    if (b.kind !== "ready") throw new Error("expected host-b ready");
+    expect(proxyPortFromSession(b.partition)).toBe(oldPort);
+    expect(networks.answerChallenge(makeProxyChallenge(oldPort))).not.toBe(
+      null,
+    );
   });
 });
