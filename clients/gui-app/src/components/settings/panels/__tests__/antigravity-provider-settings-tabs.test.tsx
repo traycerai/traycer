@@ -21,6 +21,8 @@ import {
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import type {
+  NativeListResultV1016,
+  NativeMutationResult,
   ProviderMcpCapabilities,
   ProviderNativeCapabilities,
   ProviderPluginsCapabilities,
@@ -1580,6 +1582,348 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
         workspaceRoot: null,
         mutation: { action: "remove", id: "acme-plugin" },
       },
+    });
+  });
+
+  describe("a dialog opened for one account, when the tab re-resolves to another", () => {
+    const secondManagedProfile = pinProfile({
+      profileId: "ag-two",
+      label: "Second Antigravity",
+      kind: "managed",
+      enabled: true,
+      authStatus: "authenticated",
+      aliases: [],
+      personNotice: null,
+      terminalOnThisComputer: false,
+      otherNames: [],
+    });
+    // No pin resolves to the first profile; a refresh that drops it
+    // re-resolves the same tab to the second.
+    const both = antigravityProviderState([
+      managedProfile,
+      secondManagedProfile,
+    ]);
+    const secondOnly = antigravityProviderState([secondManagedProfile]);
+
+    function accountContextFor(state: ProviderCliState) {
+      return {
+        state,
+        selectedProfileId: null,
+        onSelectedProfileIdChange: () => undefined,
+        onAddProfile: null,
+        canAddProfile: false,
+        addProfileDisabledReason: null,
+        profileEnablementAvailable: false,
+        profileEnablementPending: () => false,
+        onSetProfileEnabled: () => undefined,
+      };
+    }
+
+    function liveHost(
+      native: (kind: string) => NativeListResultV1016 | null,
+      mutateRequests: RequestOfMethod<
+        HostRpcRegistry,
+        "providers.nativeMutate"
+      >[],
+      mutateResult: NativeMutationResult,
+    ) {
+      return setupLivePanelHost({
+        listVersion: { major: 10, minor: 16 },
+        mutateVersion: { major: 1, minor: 6 },
+        handlers: {
+          "providers.list": (req) => ({
+            providers: [both],
+            native: req.native === null ? null : native(req.native.kind),
+          }),
+          "providers.nativeMutate": (req) => {
+            mutateRequests.push(req);
+            return { result: mutateResult };
+          },
+        },
+      });
+    }
+
+    it("closes the MCP Remove and Add dialogs, and removes nothing; with the account unchanged, Remove reaches it", async () => {
+      const mutateRequests: RequestOfMethod<
+        HostRpcRegistry,
+        "providers.nativeMutate"
+      >[] = [];
+      const { queryClient, runnerHost } = liveHost(
+        (kind) =>
+          kind === "mcp"
+            ? {
+                ok: true,
+                kind: "mcp",
+                servers: [
+                  {
+                    name: "shared_srv",
+                    enabled: true,
+                    transport: { type: "stdio", command: "npx", env: null },
+                    status: "connected",
+                    statusSource: "probe",
+                    statusDetail: null,
+                    tools: [],
+                    discoveryPending: false,
+                    instructions: null,
+                    configOnly: false,
+                    stdioDegraded: false,
+                  },
+                ],
+              }
+            : null,
+        mutateRequests,
+        { ok: true, kind: "mcp", servers: [] },
+      );
+      const view = (state: ProviderCliState) => (
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={runnerHost}>
+            <TooltipProvider>
+              <ProviderMcpTab
+                providerId="antigravity"
+                capabilities={ANTIGRAVITY_MCP_CAPS}
+                providerLabel="Antigravity"
+                cliBinaryResolved
+                accountContext={accountContextFor(state)}
+              />
+            </TooltipProvider>
+          </RunnerHostProvider>
+        </QueryClientProvider>
+      );
+      const { rerender } = render(view(both));
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Delete shared_srv" }),
+      );
+      expect(await screen.findByText("Remove MCP server")).toBeTruthy();
+      rerender(view(secondOnly));
+      await waitFor(() => {
+        expect(screen.queryByText("Remove MCP server")).toBeNull();
+      });
+
+      fireEvent.click(
+        (await screen.findAllByRole("button", { name: /add mcp server/i }))[0],
+      );
+      expect(await screen.findByRole("dialog")).toBeTruthy();
+      rerender(view(both));
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      expect(mutateRequests).toEqual([]);
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Delete shared_srv" }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+      await waitFor(() => {
+        expect(mutateRequests).toHaveLength(1);
+      });
+      expect(mutateRequests[0]).toMatchObject({
+        account: { kind: "managed", profileId: "ag-cli" },
+        mutation: {
+          kind: "mcp",
+          mutation: { action: "remove", name: "shared_srv" },
+        },
+      });
+    });
+
+    it("closes an MCP remedy confirmation even when the other account offers the same remedy", async () => {
+      const remedy = {
+        id: "trust-workspace",
+        label: "Trust this folder",
+        confirmation: "Antigravity will run this folder's MCP servers.",
+      };
+      const mutateRequests: RequestOfMethod<
+        HostRpcRegistry,
+        "providers.nativeMutate"
+      >[] = [];
+      const { queryClient, runnerHost } = liveHost(
+        (kind) =>
+          kind === "mcp"
+            ? {
+                ok: true,
+                kind: "mcp",
+                servers: [
+                  {
+                    name: "shared_srv",
+                    enabled: true,
+                    transport: { type: "stdio", command: "npx", env: null },
+                    status: "connected",
+                    statusSource: "probe",
+                    statusDetail: null,
+                    tools: [],
+                    discoveryPending: false,
+                    instructions: null,
+                    configOnly: false,
+                    stdioDegraded: false,
+                    remedy,
+                  },
+                ],
+              }
+            : null,
+        mutateRequests,
+        { ok: true, kind: "mcp", servers: [] },
+      );
+      const view = (state: ProviderCliState) => (
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={runnerHost}>
+            <TooltipProvider>
+              <ProviderMcpTab
+                providerId="antigravity"
+                capabilities={{
+                  ...ANTIGRAVITY_MCP_CAPS,
+                  actionScopes: {
+                    ...ANTIGRAVITY_MCP_CAPS.actionScopes,
+                    applyRemedy: ["global"],
+                  },
+                }}
+                providerLabel="Antigravity"
+                cliBinaryResolved
+                accountContext={accountContextFor(state)}
+              />
+            </TooltipProvider>
+          </RunnerHostProvider>
+        </QueryClientProvider>
+      );
+      // The second account's list is read first, so it is already cached
+      // and offers the same remedy the moment the tab re-resolves to it.
+      const { rerender } = render(view(secondOnly));
+      await screen.findByRole("button", {
+        name: `${remedy.label} shared_srv`,
+      });
+      rerender(view(both));
+      await waitFor(() => {
+        expect(queryClient.isFetching()).toBe(0);
+      });
+
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: `${remedy.label} shared_srv`,
+        }),
+      );
+      expect(await screen.findByText(remedy.confirmation)).toBeTruthy();
+      rerender(view(secondOnly));
+      expect(
+        screen.getByRole("button", { name: `${remedy.label} shared_srv` }),
+      ).toBeTruthy();
+      expect(screen.queryByText(remedy.confirmation)).toBeNull();
+      expect(mutateRequests).toEqual([]);
+    });
+
+    it("closes the plugin Remove confirmation and the Add panel, and sends nothing to the other account", async () => {
+      const mutateRequests: RequestOfMethod<
+        HostRpcRegistry,
+        "providers.nativeMutate"
+      >[] = [];
+      const { queryClient, runnerHost } = liveHost(
+        (kind) =>
+          kind === "plugins"
+            ? {
+                ok: true,
+                kind: "plugins",
+                plugins: [
+                  {
+                    id: "acme-plugin",
+                    name: "acme-plugin",
+                    displayName: "Acme Plugin",
+                    version: "1.0.0",
+                    description: "Installed plugin",
+                    enabled: true,
+                    source: "antigravity",
+                    readOnly: false,
+                    hasIcon: false,
+                    hasDarkIcon: false,
+                  },
+                ],
+              }
+            : null,
+        mutateRequests,
+        { ok: true, kind: "plugins", plugins: [] },
+      );
+      const view = (state: ProviderCliState) => (
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={runnerHost}>
+            <TooltipProvider>
+              <ProviderPluginsTab
+                state={state}
+                accountContext={accountContextFor(state)}
+              />
+            </TooltipProvider>
+          </RunnerHostProvider>
+        </QueryClientProvider>
+      );
+      const { rerender } = render(view(both));
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Remove acme-plugin" }),
+      );
+      expect(await screen.findByText("Remove plugin")).toBeTruthy();
+      rerender(view(secondOnly));
+      await waitFor(() => {
+        expect(screen.queryByText("Remove plugin")).toBeNull();
+      });
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: /add from source/i }),
+      );
+      expect(screen.getByLabelText(/source/i)).toBeTruthy();
+      rerender(view(both));
+      await waitFor(() => {
+        expect(screen.queryByLabelText(/source/i)).toBeNull();
+      });
+      expect(mutateRequests).toEqual([]);
+    });
+
+    it("closes an open skill and the composer, so neither writes to the other account", async () => {
+      const { queryClient, runnerHost } = liveHost(
+        (kind) =>
+          kind === "skills"
+            ? {
+                ok: true,
+                kind: "skills",
+                skills: [
+                  {
+                    name: "shared-skill",
+                    description: "Shared name skill",
+                    path: "/tmp/ag/config/skills/shared-skill",
+                    source: "provider",
+                  },
+                ],
+              }
+            : null,
+        [],
+        { ok: true, kind: "skills", skills: [] },
+      );
+      const view = (state: ProviderCliState) => (
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={runnerHost}>
+            <TooltipProvider>
+              <ProviderSkillsTab
+                state={state}
+                accountContext={accountContextFor(state)}
+              />
+            </TooltipProvider>
+          </RunnerHostProvider>
+        </QueryClientProvider>
+      );
+      const { rerender } = render(view(both));
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^Open shared-skill/ }),
+      );
+      expect(await screen.findByRole("dialog")).toBeTruthy();
+      rerender(view(secondOnly));
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+
+      fireEvent.click(
+        (await screen.findAllByRole("button", { name: /add skill/i }))[0],
+      );
+      expect(await screen.findByRole("dialog")).toBeTruthy();
+      rerender(view(both));
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
     });
   });
 

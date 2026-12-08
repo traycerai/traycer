@@ -37,6 +37,20 @@ export interface AntigravityAccountSelection {
   readonly isTerminalSharedScope: boolean;
 }
 
+/**
+ * Whether two resolved accounts are the same one; `null` is an accountless
+ * provider's. A dialog opened for one account closes when the tab re-resolves
+ * to another, so its write never reaches an account it was not opened for.
+ */
+export function sameAntigravityAccount(
+  a: ProviderNativeAccountSelector | null,
+  b: ProviderNativeAccountSelector | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.kind === "terminal" || b.kind === "terminal") return a.kind === b.kind;
+  return a.profileId === b.profileId;
+}
+
 function accountSelectorForProfile(
   profile: ProviderProfile,
 ): ProviderNativeAccountSelector {
