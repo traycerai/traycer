@@ -1946,6 +1946,7 @@ describe("the chat chip is the composer's picker", () => {
             sinceCreatedAt: 0,
           },
           pendingMillicredits: 0,
+          dueMillicredits: 0,
           segments: [],
           todayMillicredits: 30,
           todayAwakeMs: null,
@@ -1953,6 +1954,7 @@ describe("the chat chip is the composer's picker", () => {
         },
       ],
       awakeBurnMillicreditsPerHour: 120,
+      payerDue: null,
       todayYoursMillicredits: 30,
       todayByEnvironment: [],
     };

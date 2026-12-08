@@ -236,6 +236,7 @@ function insufficientCreditRefusal(): Extract<
     creditSource: "team-allowance",
     newRateMcPerHour: null,
     currentAwakeBurnMcPerHour: null,
+    amountDue: null,
     message: null,
   };
 }

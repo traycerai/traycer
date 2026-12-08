@@ -303,6 +303,7 @@ describe("the empty task canvas while its first sandbox send waits", () => {
         shortfallMc: 120,
         newRateMcPerHour: null,
         currentAwakeBurnMcPerHour: null,
+        amountDue: null,
         message: "refused",
       }),
     );
@@ -2076,6 +2077,7 @@ describe("a send whose sandbox cannot take it", () => {
         shortfallMc: 120,
         newRateMcPerHour: null,
         currentAwakeBurnMcPerHour: null,
+        amountDue: null,
         message: "refused",
       });
       mount();

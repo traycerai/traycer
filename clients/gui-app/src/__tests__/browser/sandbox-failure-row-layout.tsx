@@ -151,6 +151,7 @@ class SandboxLayoutRunnerHost extends MockRunnerHost {
             costs: {
               sandboxes: [],
               awakeBurnMillicreditsPerHour: 0,
+              payerDue: null,
               todayYoursMillicredits: 0,
               todayByEnvironment: [],
             },

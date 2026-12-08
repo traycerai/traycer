@@ -1111,6 +1111,29 @@ export const sandboxCreateAcceptedSchema: z.ZodType<SandboxCreateAccepted> =
 export type SandboxCreditSource = "personal" | "team-allowance" | "team";
 
 /**
+ * Who owes for sandbox usage on an `amount-due` refusal: the caller, or the
+ * team whose environment the sandbox is in.
+ */
+export type SandboxDuePayerScope =
+  | { readonly kind: "personal" }
+  | { readonly kind: "team"; readonly environmentId: string };
+
+export const sandboxDuePayerScopeSchema: z.ZodType<SandboxDuePayerScope> =
+  lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("personal") }),
+      z.object({ kind: z.literal("team"), environmentId: z.string().min(1) }),
+    ]),
+  );
+
+/**
+ * The `insufficient_credit` reason for a payer with unpaid sandbox usage: the
+ * refusal then carries `payerScope` and `payerDueMillicredits`, and no
+ * shortfall. A caller who may not read the payer's amount gets `denied`.
+ */
+export const SANDBOX_CREDIT_REASON_AMOUNT_DUE = "amount-due";
+
+/**
  * The control plane's typed refusal body: `{ code, ... }`, the rest per code.
  * Known codes:
  *
@@ -1121,9 +1144,10 @@ export type SandboxCreditSource = "personal" | "team-allowance" | "team";
  *    of the provider, see `SandboxCatalogueProvider.creatable`;
  *    `provider-withdrawn`: no new sandbox of that operating system is made
  *    any more, and the rows already on it carry `withdrawalEndsAt`).
- *  - `insufficient_credit` (`402`): the create gate refused; `reason`
- *    (`denied`, `unverified`, `unsupported-subscription`), the shortfall
- *    (`null` when the balance is unknown) and the burn it was computed from.
+ *  - `insufficient_credit` (`402`): the create or wake gate refused; `reason`
+ *    (`denied`, `unverified`, `unsupported-subscription`, `amount-due`), the
+ *    shortfall (`null` when the balance is unknown, and on `amount-due`) and
+ *    the burn it was computed from.
  *  - `provider_unavailable` (`503`), `provider_failed` (`502`, with the row,
  *    now `failed`).
  *  - `sandbox_transition_conflict` (`409`): the row is mid-transition.
@@ -1149,6 +1173,14 @@ export interface SandboxRefusalBody {
    * verbatim (`team_pods_full` names the team and its admins).
    */
   readonly message?: string | null;
+  /**
+   * Who owes, on an `amount-due` refusal; absent on every other refusal and
+   * from a server before amount due. A scope this build does not know reads
+   * as `null`, so the refusal keeps its code.
+   */
+  readonly payerScope?: SandboxDuePayerScope | null;
+  /** What that payer owes for sandbox usage, on an `amount-due` refusal. */
+  readonly payerDueMillicredits?: number | null;
 }
 
 export const sandboxRefusalBodySchema: z.ZodType<SandboxRefusalBody> =
@@ -1165,6 +1197,13 @@ export const sandboxRefusalBodySchema: z.ZodType<SandboxRefusalBody> =
       newRateMcPerHour: z.number().nullable().optional(),
       currentAwakeBurnMcPerHour: z.number().nullable().optional(),
       message: z.string().nullable().optional(),
+      payerScope: sandboxDuePayerScopeSchema.nullable().optional().catch(null),
+      payerDueMillicredits: z
+        .number()
+        .nonnegative()
+        .nullable()
+        .optional()
+        .catch(null),
     }),
   );
 
@@ -1283,6 +1322,12 @@ export interface SandboxCost {
    * `/:id/cost` carries it) and from a server before the field.
    */
   readonly history: readonly SandboxHistoryEntry[];
+  /**
+   * This sandbox's charges not yet paid. `0` when the server sends none:
+   * nothing is outstanding on the row, its lookup failed, or a server before
+   * the field. `null` when the server could not total them.
+   */
+  readonly dueMillicredits: number | null;
 }
 
 /** One History line: an operation and the span it governed. */
@@ -1330,6 +1375,7 @@ export const sandboxCostSchema: z.ZodType<SandboxCost> = lazySchema(() =>
     // One unreadable entry (a state newer than this build) must not fail
     // the cost, and with it the page's figures.
     history: z.array(sandboxHistoryEntrySchema).default([]).catch([]),
+    dueMillicredits: z.number().nonnegative().nullable().default(0),
   }),
 );
 
@@ -1353,6 +1399,33 @@ export const sandboxEnvironmentTodaySchema: z.ZodType<SandboxEnvironmentToday> =
     }),
   );
 
+/**
+ * What each payer the viewer may read owes for sandbox usage. `null` on an
+ * amount the server could not total; `personalMillicredits` is `null` too
+ * when the viewer's own account is not one it reads (a team-scoped caller).
+ */
+export interface SandboxPayerDue {
+  readonly personalMillicredits: number | null;
+  /** One entry per team environment the viewer reaches, `0` when it owes nothing. */
+  readonly teams: readonly {
+    readonly environmentId: string;
+    readonly dueMillicredits: number | null;
+  }[];
+}
+
+export const sandboxPayerDueSchema: z.ZodType<SandboxPayerDue> = lazySchema(
+  () =>
+    z.object({
+      personalMillicredits: z.number().nonnegative().nullable(),
+      teams: z.array(
+        z.object({
+          environmentId: z.string().min(1),
+          dueMillicredits: z.number().nonnegative().nullable(),
+        }),
+      ),
+    }),
+);
+
 /** `GET /api/sandboxes/cost`: every listed sandbox's cost and the user's burn. */
 export interface UserSandboxCost {
   readonly sandboxes: readonly SandboxCost[];
@@ -1369,6 +1442,12 @@ export interface UserSandboxCost {
    * server before the field.
    */
   readonly todayByEnvironment: readonly SandboxEnvironmentToday[];
+  /**
+   * What the viewer's payers owe for sandbox usage. `null` when the server
+   * sends none: no payer the viewer reads owes anything, its lookup failed,
+   * or a server before the field.
+   */
+  readonly payerDue: SandboxPayerDue | null;
 }
 
 export const userSandboxCostSchema: z.ZodType<UserSandboxCost> = lazySchema(
@@ -1378,5 +1457,6 @@ export const userSandboxCostSchema: z.ZodType<UserSandboxCost> = lazySchema(
       awakeBurnMillicreditsPerHour: z.number().nonnegative(),
       todayYoursMillicredits: z.number().nonnegative().default(0),
       todayByEnvironment: z.array(sandboxEnvironmentTodaySchema).default([]),
+      payerDue: sandboxPayerDueSchema.nullable().default(null),
     }),
 );

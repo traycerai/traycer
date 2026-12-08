@@ -166,6 +166,7 @@ describe("sandboxCostTodayMc", () => {
         sinceCreatedAt: midnight - 3 * DAY_MS,
       },
       pendingMillicredits: 0,
+      dueMillicredits: 0,
       segments,
       todayMillicredits: 0,
       todayAwakeMs: null,

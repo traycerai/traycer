@@ -3,6 +3,7 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxSettingsSteps } from "@traycer/protocol/host/sandbox-settings";
+import type { SandboxRefusalAmountDue } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { PendingStageRetryAction } from "@/lib/sandboxes/pending-sandbox-send-transition";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { create } from "zustand";
@@ -80,6 +81,11 @@ type StagedSandboxFailureDetail =
       readonly kind: "credits";
       readonly shortfallMc: number | null;
       readonly creditSource?: "personal" | "team-allowance" | "team" | null;
+      /**
+       * What the payer owes, when the refusal was for unpaid sandbox usage.
+       * Optional because a failure persisted by an older build has none.
+       */
+      readonly amountDue?: SandboxRefusalAmountDue | null;
     }
   | { readonly kind: "unverified" }
   | { readonly kind: "shape" }

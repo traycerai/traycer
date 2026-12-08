@@ -425,6 +425,7 @@ describe("HostAutoUpdateRow sandbox routing", () => {
         creditSource: null,
         newRateMcPerHour: null,
         currentAwakeBurnMcPerHour: null,
+        amountDue: null,
         message: null,
       }),
     );

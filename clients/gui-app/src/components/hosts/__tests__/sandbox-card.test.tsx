@@ -328,6 +328,7 @@ const COST: SandboxCost = {
     sinceCreatedAt: new Date(2026, 9, 1, 12).getTime(),
   },
   pendingMillicredits: 500,
+  dueMillicredits: 0,
   segments: [],
   todayMillicredits: 0,
   todayAwakeMs: null,
@@ -609,6 +610,7 @@ describe("per state", () => {
     mocks.costs = {
       sandboxes: [costToday(3)],
       awakeBurnMillicreditsPerHour: 120,
+      payerDue: null,
       todayYoursMillicredits: 0,
       todayByEnvironment: [],
     };
@@ -622,6 +624,7 @@ describe("per state", () => {
     mocks.costs = {
       sandboxes: [costToday(20)],
       awakeBurnMillicreditsPerHour: 120,
+      payerDue: null,
       todayYoursMillicredits: 0,
       todayByEnvironment: [],
     };
@@ -797,6 +800,7 @@ describe("rates", () => {
     mocks.costs = {
       sandboxes: [{ ...costToday(100), currentRateMillicreditsPerHour: 0 }],
       awakeBurnMillicreditsPerHour: 0,
+      payerDue: null,
       todayYoursMillicredits: 0,
       todayByEnvironment: [],
     };
@@ -819,6 +823,7 @@ describe("rates", () => {
         },
       ],
       awakeBurnMillicreditsPerHour: 250,
+      payerDue: null,
       todayYoursMillicredits: 0,
       todayByEnvironment: [],
     };
@@ -841,6 +846,7 @@ describe("rates", () => {
         },
       ],
       awakeBurnMillicreditsPerHour: 0,
+      payerDue: null,
       todayYoursMillicredits: 0,
       todayByEnvironment: [],
     };
@@ -1332,6 +1338,7 @@ describe("Automations row", () => {
     mocks.costs = {
       sandboxes: [costToday(3)],
       awakeBurnMillicreditsPerHour: 120,
+      payerDue: null,
       todayYoursMillicredits: 0,
       todayByEnvironment: [],
     };
@@ -1354,6 +1361,7 @@ describe("Automations row", () => {
     mocks.costs = {
       sandboxes: [costToday(3)],
       awakeBurnMillicreditsPerHour: 120,
+      payerDue: null,
       todayYoursMillicredits: 0,
       todayByEnvironment: [],
     };
@@ -2286,6 +2294,7 @@ describe("Overview Costs and Secrets tabs", () => {
     mocks.costs = {
       sandboxes: [COST],
       awakeBurnMillicreditsPerHour: 120,
+      payerDue: null,
       todayYoursMillicredits: 0,
       todayByEnvironment: [],
     };
@@ -2301,6 +2310,7 @@ describe("Overview Costs and Secrets tabs", () => {
     mocks.costs = {
       sandboxes: [{ ...COST, pendingMillicredits: 0 }],
       awakeBurnMillicreditsPerHour: 120,
+      payerDue: null,
       todayYoursMillicredits: 0,
       todayByEnvironment: [],
     };
@@ -2373,6 +2383,7 @@ describe("Overview Costs and Secrets tabs", () => {
     mocks.costs = {
       sandboxes: [COST],
       awakeBurnMillicreditsPerHour: 120,
+      payerDue: null,
       todayYoursMillicredits: 0,
       todayByEnvironment: [],
     };
@@ -2386,6 +2397,7 @@ describe("Overview Costs and Secrets tabs", () => {
     mocks.costs = {
       sandboxes: [COST],
       awakeBurnMillicreditsPerHour: 120,
+      payerDue: null,
       todayYoursMillicredits: 0,
       todayByEnvironment: [],
     };

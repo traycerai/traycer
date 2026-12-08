@@ -469,6 +469,7 @@ function stagedWakeFailure(
         kind: "credits",
         shortfallMc: answered.shortfallMc,
         creditSource: answered.creditSource ?? null,
+        amountDue: answered.amountDue,
       };
     if (answered.kind === "refused")
       return { kind: "credits", shortfallMc: null };
@@ -791,6 +792,7 @@ function createFailureForLine(
             kind: "credits",
             shortfallMc: failure.shortfallMc,
             creditSource: failure.creditSource ?? null,
+            amountDue: failure.amountDue,
           };
     }
     if (failure.code === SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED) {

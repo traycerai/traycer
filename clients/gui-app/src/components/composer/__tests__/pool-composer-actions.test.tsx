@@ -548,6 +548,7 @@ function teamCreditRefusal(): Extract<
     creditSource: "team",
     newRateMcPerHour: null,
     currentAwakeBurnMcPerHour: null,
+    amountDue: null,
     message: null,
   };
 }
@@ -1170,6 +1171,7 @@ describe("PoolComposerActions", () => {
         shortfallMc: null,
         newRateMcPerHour: null,
         currentAwakeBurnMcPerHour: null,
+        amountDue: null,
         message: null,
       });
       renderActions("epic-personal");

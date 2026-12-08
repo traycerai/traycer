@@ -124,6 +124,7 @@ function sandboxCostFixture(
       sinceCreatedAt: 1_791_000_000_000,
     },
     pendingMillicredits: 0,
+    dueMillicredits: 0,
     segments: [],
     todayMillicredits: 0,
     todayAwakeMs: null,
@@ -136,6 +137,7 @@ function setEmptyListCostRow(sandboxId: string): void {
   costs.current = {
     sandboxes: [sandboxCostFixture(sandboxId, { history: [], segments: [] })],
     awakeBurnMillicreditsPerHour: 0,
+    payerDue: null,
     todayYoursMillicredits: 0,
     todayByEnvironment: [],
   };

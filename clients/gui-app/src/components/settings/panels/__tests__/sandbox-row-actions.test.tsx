@@ -774,6 +774,7 @@ describe("<SandboxRowActions />", () => {
           shortfallMc: 100,
           newRateMcPerHour: null,
           currentAwakeBurnMcPerHour: null,
+          amountDue: null,
           message: null,
         }),
       ),

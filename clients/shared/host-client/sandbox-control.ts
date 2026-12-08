@@ -1,5 +1,6 @@
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
+  SANDBOX_CREDIT_REASON_AMOUNT_DUE,
   SANDBOX_REFUSAL_CODE_FROZEN,
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
   SANDBOX_REFUSAL_CODE_NOT_FOUND,
@@ -26,9 +27,11 @@ import {
   type SandboxCost,
   type SandboxCreateAccepted,
   type SandboxCreateRequest,
+  type SandboxDuePayerScope,
   type SandboxLifecycleVerb,
   type SandboxListResponse,
   type SandboxPatchRequest,
+  type SandboxRefusalBody,
   type SandboxSummary,
   type SandboxVerbGesture,
   type UserSandboxCost,
@@ -111,6 +114,8 @@ export type SandboxControlFailure =
       readonly currentAwakeBurnMcPerHour: number | null;
       /** A server-composed sentence for the person, shown verbatim. */
       readonly message: string | null;
+      /** What the payer owes, on an `amount-due` refusal; `null` on every other. */
+      readonly amountDue: SandboxRefusalAmountDue | null;
     }
   | { readonly kind: "network-error"; readonly detail: string }
   /**
@@ -119,6 +124,15 @@ export type SandboxControlFailure =
    * user-facing line.
    */
   | { readonly kind: "unavailable"; readonly reason: string };
+
+/**
+ * An `insufficient_credit` refusal whose payer has unpaid sandbox usage
+ * (`reason: "amount-due"`): who owes, and how much.
+ */
+export interface SandboxRefusalAmountDue {
+  readonly payerScope: SandboxDuePayerScope;
+  readonly payerDueMillicredits: number;
+}
 
 export type SandboxListFetchResult =
   | { readonly kind: "ok"; readonly response: SandboxListResponse }
@@ -376,12 +390,28 @@ function failureOf(status: number, body: unknown): SandboxControlFailure {
       newRateMcPerHour: refusal.data.newRateMcPerHour ?? null,
       currentAwakeBurnMcPerHour: refusal.data.currentAwakeBurnMcPerHour ?? null,
       message: refusal.data.message ?? null,
+      amountDue: amountDueOf(refusal.data),
     };
   }
   return {
     kind: "network-error",
     detail: `the control plane answered HTTP ${status} without a typed refusal`,
   };
+}
+
+/** An `amount-due` refusal's payer and amount; `null` unless it names both. */
+function amountDueOf(body: SandboxRefusalBody): SandboxRefusalAmountDue | null {
+  const { payerScope, payerDueMillicredits } = body;
+  if (
+    body.reason !== SANDBOX_CREDIT_REASON_AMOUNT_DUE ||
+    payerScope === undefined ||
+    payerScope === null ||
+    payerDueMillicredits === undefined ||
+    payerDueMillicredits === null
+  ) {
+    return null;
+  }
+  return { payerScope, payerDueMillicredits };
 }
 
 function isSuccess(status: number): boolean {
@@ -1105,6 +1135,7 @@ export type SandboxWakeOutcome =
       readonly shortfallMc: number | null;
       readonly creditSource?: SandboxCreditSource | null;
       readonly burnMcPerHour: number | null;
+      readonly amountDue: SandboxRefusalAmountDue | null;
     }
   | { readonly kind: "wake-not-available" }
   | { readonly kind: "not-wakeable"; readonly state: HostSandboxState | null }
@@ -1327,6 +1358,7 @@ function outcomeOfWakeFailure(
       shortfallMc: failure.shortfallMc,
       creditSource: failure.creditSource ?? null,
       burnMcPerHour: failure.currentAwakeBurnMcPerHour,
+      amountDue: failure.amountDue,
     };
   }
   return {

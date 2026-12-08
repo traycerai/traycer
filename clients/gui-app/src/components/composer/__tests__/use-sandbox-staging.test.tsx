@@ -1693,6 +1693,7 @@ describe("useSandboxStaging sandbox rows' lines", () => {
         sinceCreatedAt: 0,
       },
       pendingMillicredits: 0,
+      dueMillicredits: 0,
       segments: [],
       todayMillicredits,
       todayAwakeMs: null,
@@ -1708,6 +1709,7 @@ describe("useSandboxStaging sandbox rows' lines", () => {
     mocks.costs = {
       sandboxes: [cost("sbx-box-awake", 30)],
       awakeBurnMillicreditsPerHour: 0,
+      payerDue: null,
       todayYoursMillicredits: 30,
       todayByEnvironment: [],
     };
@@ -1719,6 +1721,7 @@ describe("useSandboxStaging sandbox rows' lines", () => {
     mocks.costs = {
       sandboxes: [cost("sbx-team-box", 50)],
       awakeBurnMillicreditsPerHour: 0,
+      payerDue: null,
       todayYoursMillicredits: 0,
       todayByEnvironment: [],
     };

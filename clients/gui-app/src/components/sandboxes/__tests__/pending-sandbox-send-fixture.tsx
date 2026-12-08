@@ -1690,6 +1690,7 @@ export const CREDITS_REFUSED: SandboxCreateFetchResult = {
   shortfallMc: 120,
   newRateMcPerHour: null,
   currentAwakeBurnMcPerHour: null,
+  amountDue: null,
   message: "refused",
 };
 

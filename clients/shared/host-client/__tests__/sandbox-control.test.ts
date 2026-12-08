@@ -261,6 +261,7 @@ describe("runSandboxVerbViaHttp", () => {
       creditSource: null,
       newRateMcPerHour: null,
       currentAwakeBurnMcPerHour: null,
+      amountDue: null,
       message: null,
     });
   });
@@ -313,6 +314,7 @@ describe("runSandboxVerbViaHttp", () => {
       creditSource: "team-allowance",
       newRateMcPerHour: 120,
       currentAwakeBurnMcPerHour: 60,
+      amountDue: null,
       message: null,
     });
   });
@@ -362,6 +364,7 @@ describe("runSandboxVerbViaHttp", () => {
       creditSource: null,
       newRateMcPerHour: null,
       currentAwakeBurnMcPerHour: null,
+      amountDue: null,
       message,
     });
   });
@@ -1403,6 +1406,7 @@ describe("openSandboxAutomationViaHttp", () => {
       creditSource: null,
       newRateMcPerHour: null,
       currentAwakeBurnMcPerHour: null,
+      amountDue: null,
       message: "Every pod of Alpha is full. Ask an admin to add one.",
     });
   });
@@ -1603,6 +1607,7 @@ describe("ensureSandboxAwake", () => {
           shortfallMc: null,
           newRateMcPerHour: null,
           currentAwakeBurnMcPerHour: null,
+          amountDue: null,
           message: null,
         }),
         reads: [awake],
@@ -1710,6 +1715,7 @@ describe("ensureSandboxAwake", () => {
           creditSource: "team-allowance",
           newRateMcPerHour: 120,
           currentAwakeBurnMcPerHour: 60,
+          amountDue: null,
           message: null,
         }),
         reads: [awake],
@@ -1720,6 +1726,7 @@ describe("ensureSandboxAwake", () => {
       shortfallMc: 70,
       creditSource: "team-allowance",
       burnMcPerHour: 60,
+      amountDue: null,
     });
   });
 
@@ -1733,6 +1740,7 @@ describe("ensureSandboxAwake", () => {
       creditSource: null,
       newRateMcPerHour: null,
       currentAwakeBurnMcPerHour: null,
+      amountDue: null,
       message: null,
     });
     expect(
@@ -1928,6 +1936,7 @@ describe("ensureSandboxAwake", () => {
         shortfallMc: null,
         newRateMcPerHour: null,
         currentAwakeBurnMcPerHour: null,
+        amountDue: null,
         message: null,
       };
       const cases: readonly {

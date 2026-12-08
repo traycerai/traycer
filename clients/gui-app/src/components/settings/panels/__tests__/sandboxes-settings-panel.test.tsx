@@ -2526,6 +2526,7 @@ describe("<SandboxesSettingsPanel />", () => {
               sinceCreatedAt: 0,
             },
             pendingMillicredits: 0,
+            dueMillicredits: 0,
             segments: [],
             todayMillicredits: rowTodayMc,
             todayAwakeMs: null,
@@ -2533,6 +2534,7 @@ describe("<SandboxesSettingsPanel />", () => {
           },
         ],
         awakeBurnMillicreditsPerHour: 120,
+        payerDue: null,
         todayYoursMillicredits: 0,
         todayByEnvironment,
       };

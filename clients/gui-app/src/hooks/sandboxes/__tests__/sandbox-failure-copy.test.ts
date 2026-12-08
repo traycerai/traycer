@@ -26,6 +26,7 @@ function refused(
     shortfallMc: detail.shortfallMc,
     newRateMcPerHour: null,
     currentAwakeBurnMcPerHour: null,
+    amountDue: null,
     message: null,
   };
 }
@@ -255,6 +256,7 @@ describe("sandboxFailureMessage", () => {
         shortfallMc: null,
         newRateMcPerHour: null,
         currentAwakeBurnMcPerHour: null,
+        amountDue: null,
         message: sentence,
       }),
     ).toBe(sentence);
@@ -273,6 +275,7 @@ describe("sandboxFailureMessage", () => {
         shortfallMc: null,
         newRateMcPerHour: null,
         currentAwakeBurnMcPerHour: null,
+        amountDue: null,
         message: "",
       }),
     ).toBe("Every team sandbox is full; ask an admin to add one.");
@@ -301,6 +304,7 @@ describe("sandboxFailureMessage", () => {
         shortfallMc: null,
         newRateMcPerHour: null,
         currentAwakeBurnMcPerHour: null,
+        amountDue: null,
         message: "raw server text",
       }),
     ).toContain("stays awake");

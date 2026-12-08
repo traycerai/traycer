@@ -42,6 +42,7 @@ function renderCreditFailureOn(rows: ReadonlyArray<HostDirectoryEntry>): void {
               creditSource: "personal",
               newRateMcPerHour: null,
               currentAwakeBurnMcPerHour: null,
+              amountDue: null,
               message: null,
             }),
             code: SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,

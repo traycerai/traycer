@@ -1139,6 +1139,7 @@ describe("useOpenAutomationTerminal readiness and stale completions", () => {
       shortfallMc: null,
       newRateMcPerHour: null,
       currentAwakeBurnMcPerHour: null,
+      amountDue: null,
       message: "Guest diagnostic must stay private",
     });
     renderHarness({

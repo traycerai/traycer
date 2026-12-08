@@ -255,6 +255,7 @@ function refusedAnswer(fields: {
     shortfallMc: null,
     newRateMcPerHour: null,
     currentAwakeBurnMcPerHour: null,
+    amountDue: null,
     message: null,
   };
 }

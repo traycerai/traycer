@@ -51,6 +51,7 @@ const FAILED: SandboxCostsFetchResult = {
 const IDLE_COSTS = {
   sandboxes: [],
   awakeBurnMillicreditsPerHour: 0,
+  payerDue: null,
   todayYoursMillicredits: 0,
   todayByEnvironment: [],
 };

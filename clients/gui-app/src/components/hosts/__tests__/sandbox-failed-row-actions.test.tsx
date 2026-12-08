@@ -65,6 +65,7 @@ function refusedCreate(): Extract<
     shortfallMc: 1_200,
     newRateMcPerHour: 1_200,
     currentAwakeBurnMcPerHour: 0,
+    amountDue: null,
     message: null,
     creditSource: "team",
   };

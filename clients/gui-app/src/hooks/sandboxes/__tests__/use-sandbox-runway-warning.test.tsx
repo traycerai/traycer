@@ -38,6 +38,7 @@ function burning(mcPerHour: number): UserSandboxCost {
   return {
     sandboxes: [],
     awakeBurnMillicreditsPerHour: mcPerHour,
+    payerDue: null,
     todayYoursMillicredits: 0,
     todayByEnvironment: [],
   };

@@ -837,6 +837,7 @@ describe("sandbox row operations", () => {
           shortfallMc: 210,
           newRateMcPerHour: 210,
           currentAwakeBurnMcPerHour: 0,
+          amountDue: null,
           message: null,
           creditSource: source,
         });

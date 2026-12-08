@@ -6,6 +6,7 @@ const COSTS = {
   awakeBurnMillicreditsPerHour: 0,
   todayYoursMillicredits: 0,
   todayByEnvironment: [],
+  payerDue: null,
 };
 
 function jsonResponse(status: number, body: unknown): Response {

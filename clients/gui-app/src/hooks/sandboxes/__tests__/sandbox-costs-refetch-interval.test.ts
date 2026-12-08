@@ -20,6 +20,7 @@ function costRow(
       sinceCreatedAt: 1_791_000_000_000,
     },
     pendingMillicredits: 0,
+    dueMillicredits: 0,
     segments: [],
     todayMillicredits: 0,
     todayAwakeMs: null,
@@ -37,6 +38,7 @@ function costsOf(
     awakeBurnMillicreditsPerHour,
     todayYoursMillicredits: 0,
     todayByEnvironment: [],
+    payerDue: null,
   };
 }
 

@@ -1018,6 +1018,7 @@ describe("runStagedSandbox refusals", () => {
       kind: "credits",
       shortfallMc: 1_200_000,
       creditSource: "personal",
+      amountDue: null,
       freshCreateKey: true,
     });
     expect(stageOf().phase).toBe("creating");
@@ -1709,6 +1710,7 @@ describe("runStagedSandbox on a resting sandbox", () => {
           shortfallMc: 120,
           creditSource: "team-allowance",
           burnMcPerHour: null,
+          amountDue: null,
         }),
     });
 
@@ -1716,6 +1718,7 @@ describe("runStagedSandbox on a resting sandbox", () => {
       kind: "credits",
       shortfallMc: 120,
       creditSource: "team-allowance",
+      amountDue: null,
     });
   });
 
