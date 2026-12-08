@@ -44,6 +44,10 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () => ({ auth }),
 }));
 
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: (hostId: string) => findTestHost(hostId),
+}));
+
 const HOST_A: HostDirectoryEntry = {
   hostId: "host-A",
   label: "Host A",
@@ -626,7 +630,7 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
     });
     expect(auth.setProfileRecordEnabled).toHaveBeenCalledTimes(1);
 
-    act(() => resolveRecord({ kind: "ok", enabled: true }));
+    act(() => resolveRecord({ kind: "ok" }));
     await waitFor(() => {
       expect(gate.result.current.enablePending).toBe(false);
       expect(gate.result.current.disabled).toBe(false);
@@ -640,15 +644,11 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
     warning.mockRestore();
   });
 
-  it("says so when the computer's list still disagrees with the saved record", async () => {
+  it("names the computer that has not picked up the saved record", async () => {
     const queryClient = createAppQueryClient();
     const warning = vi.spyOn(toast, "warning");
     auth.setProfileRecordEnabled.mockReset();
-    auth.setProfileRecordEnabled.mockResolvedValue({
-      kind: "ok",
-      enabled: true,
-    });
-    // No `environment.readNow` handler: a computer that cannot be asked.
+    auth.setProfileRecordEnabled.mockResolvedValue({ kind: "ok" });
     const spine = new HostClient<HostRpcRegistry>({
       registry: hostRpcRegistry,
       invalidator: createHostQueryInvalidator(queryClient),
@@ -658,6 +658,7 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
         requestId: () => "req-record-enable-behind",
         handlers: {
           "providers.list": () => recordProvidersList(false),
+          "environment.readNow": () => ({ applied: false }),
         },
       }),
     });
@@ -685,7 +686,7 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
 
     await waitFor(() =>
       expect(warning).toHaveBeenCalledExactlyOnceWith(
-        "Saved. This computer hasn't picked up the change yet.",
+        "Saved. Host A hasn't picked up the change yet.",
       ),
     );
     warning.mockRestore();

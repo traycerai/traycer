@@ -41,7 +41,7 @@ afterEach(() => {
 });
 
 describe("setProfileRecordEnabledViaHttp", () => {
-  it("preserves item fields and confirms nothing from a bodyless 204 write", async () => {
+  it("preserves item fields and accepts a bodyless 204 write", async () => {
     const fetchMock = fetchMockFor(
       response(200, JSON.stringify({ items: [managedProfile] })),
       response(204, ""),
@@ -59,7 +59,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
       null,
     );
 
-    expect(result).toEqual({ kind: "failed" });
+    expect(result).toEqual({ kind: "ok", enabled: null });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
       "https://authn.example.test/api/v3/environments/environment-1/items?kind=managed_profile",
@@ -104,7 +104,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
         }),
       ),
       response(200, JSON.stringify({ items: [currentItem] })),
-      Response.json({ item: { value: { enabled: false } } }),
+      response(204, ""),
     );
     vi.stubGlobal("fetch", fetchMock);
 
@@ -119,7 +119,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
       null,
     );
 
-    expect(result).toEqual({ kind: "ok", enabled: false });
+    expect(result).toEqual({ kind: "ok", enabled: null });
     expect(fetchMock).toHaveBeenCalledTimes(4);
     const firstWrite = fetchMock.mock.calls[1]?.[1];
     const retriedWrite = fetchMock.mock.calls[3]?.[1];

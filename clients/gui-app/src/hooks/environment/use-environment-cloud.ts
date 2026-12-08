@@ -175,18 +175,22 @@ export function useEnvironmentHandOver(): EnvironmentHandOver {
 
 /**
  * Hands a write the app made at authn in `environmentId` to one host, for a
- * write that belongs to that host's own list. It answers once a read the host
- * began after the call is applied; a host that is older, unreachable or out of
- * time leaves the write as today.
+ * write that belongs to that host's own list. True once a read the host began
+ * after the call is applied; false when it could not read then, or is older,
+ * unreachable or out of time, which leaves the write as today.
  */
 export async function handOverToHost(
   client: HostClient<HostRpcRegistry>,
   environmentId: string,
-): Promise<void> {
+): Promise<boolean> {
   try {
-    await client.request("environment.readNow", { environmentId });
+    const answer = await client.request("environment.readNow", {
+      environmentId,
+    });
+    return answer.applied;
   } catch {
     // The write stands; the host's bell brings it.
+    return false;
   }
 }
 

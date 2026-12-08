@@ -334,7 +334,7 @@ const providerMocks = vi.hoisted(() => {
     setEnabledMutate: vi.fn<SetEnabledMutate>(),
     setProfileEnabledMutate: vi.fn(),
     setProfileRecordEnabled: vi.fn<SetProfileRecordEnabled>(() =>
-      Promise.resolve({ kind: "ok", enabled: false }),
+      Promise.resolve({ kind: "ok" }),
     ),
     setProfileRecordColor: vi.fn<
       ProfileRecordColorClient["setProfileRecordColor"]
@@ -1854,6 +1854,7 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
       },
       "environment.status": options.status,
       "environment.host.read": options.binding,
+      "environment.readNow": () => ({ applied: true }),
       "providers.setProfileEnabled": (request) => ({
         profileId: request.profileId,
         enabled: request.enabled,
@@ -3078,10 +3079,7 @@ describe("<ProvidersSettingsPanel />", () => {
     providerMocks.setEnabledMutate.mockClear();
     providerMocks.setProfileEnabledMutate.mockReset();
     providerMocks.setProfileRecordEnabled.mockReset();
-    providerMocks.setProfileRecordEnabled.mockResolvedValue({
-      kind: "ok",
-      enabled: false,
-    });
+    providerMocks.setProfileRecordEnabled.mockResolvedValue({ kind: "ok" });
     providerMocks.setProfileRecordColor.mockClear();
     providerMocks.setEnvOverrideMutate.mockClear();
     providerMocks.setEnvOverrideVariables.mockClear();

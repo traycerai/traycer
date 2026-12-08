@@ -10,33 +10,20 @@ import {
   type ExpectedHost,
 } from "../environment/expected-host";
 
-type ProfileRecordWriteFailure =
+type ProfileRecordEnablementFailure =
   | { readonly kind: "forbidden" }
   | { readonly kind: "conflict" }
   | { readonly kind: "failed" };
 
-type ProfileRecordSessionFailure =
-  | { readonly kind: "unauthorized" }
-  | { readonly kind: "not-found" };
-
-/** `enabled` is what authn answered the record now holds, not what was asked for. */
 export type ProfileRecordEnablementResult =
-  | { readonly kind: "ok"; readonly enabled: boolean }
-  | ProfileRecordWriteFailure;
-
-export type ProfileRecordColorResult =
   | { readonly kind: "ok" }
-  | ProfileRecordWriteFailure;
+  | ProfileRecordEnablementFailure;
 
-type ProfileRecordEnabledWriteResult =
-  | ProfileRecordEnablementResult
-  | ProfileRecordSessionFailure;
-
-/** `written` is the body of a 200, the item as authn now holds it; null for any other success. */
 type ProfileRecordItemWriteResult =
-  | { readonly kind: "ok"; readonly written: unknown }
-  | ProfileRecordSessionFailure
-  | ProfileRecordWriteFailure;
+  | { readonly kind: "ok"; readonly enabled: boolean | null }
+  | { readonly kind: "unauthorized" }
+  | { readonly kind: "not-found" }
+  | ProfileRecordEnablementFailure;
 
 export interface ProfileRecordEnablementClient {
   setProfileRecordEnabled(
@@ -58,7 +45,7 @@ export interface ProfileRecordColorClient {
     harnessId: string,
     change: ProfileRecordColorChange,
     callerSignal: AbortSignal | null,
-  ): Promise<ProfileRecordColorResult>;
+  ): Promise<ProfileRecordEnablementResult>;
 }
 
 export interface ProfileRecordEnabledChange {
@@ -87,7 +74,7 @@ const writtenEnablementSchema = z.object({
  * A revision-checked edit on the person's session, with no local write. The only
  * retry is the one a `host_not_bound` refusal earns.
  */
-export async function setProfileRecordEnabledViaHttp(
+export function setProfileRecordEnabledViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
   environmentId: string,
@@ -96,8 +83,8 @@ export async function setProfileRecordEnabledViaHttp(
   enabled: boolean,
   expectedHost: ExpectedHost | null,
   callerSignal: AbortSignal | null,
-): Promise<ProfileRecordEnabledWriteResult> {
-  const result = await writeProfileRecordItem({
+): Promise<ProfileRecordItemWriteResult> {
+  return writeProfileRecordItem({
     authnBaseUrl,
     bearerToken,
     environmentId,
@@ -107,12 +94,6 @@ export async function setProfileRecordEnabledViaHttp(
     expectedHost,
     callerSignal,
   });
-  if (result.kind !== "ok") return result;
-  // The caller hands this value on as the cloud's, so an answer without it confirms nothing.
-  const confirmed = writtenEnablementSchema.safeParse(result.written);
-  return confirmed.success
-    ? { kind: "ok", enabled: confirmed.data.item.value.enabled }
-    : { kind: "failed" };
 }
 
 export async function setProfileRecordColorViaHttp(
@@ -123,7 +104,7 @@ export async function setProfileRecordColorViaHttp(
   change: ProfileRecordColorChange,
   expectedHost: ExpectedHost | null,
   callerSignal: AbortSignal | null,
-): Promise<ProfileRecordColorResult> {
+): Promise<ProfileRecordEnablementResult> {
   const result = await writeProfileRecordItem({
     authnBaseUrl,
     bearerToken,
@@ -254,11 +235,14 @@ async function writeProfileRecordItemIn(
         : { kind: "conflict" };
     }
     if (!written.ok) return { kind: "failed" };
-    if (written.status !== 200) return { kind: "ok", written: null };
-    const answered: unknown = JSON.parse(
-      await untilAborted(written.text(), abort.signal),
+    if ("color" in patch || written.status === 204)
+      return { kind: "ok", enabled: null };
+    if (written.status !== 200) return { kind: "failed" };
+    const confirmed = writtenEnablementSchema.safeParse(
+      JSON.parse(await untilAborted(written.text(), abort.signal)),
     );
-    return { kind: "ok", written: answered };
+    if (!confirmed.success) return { kind: "failed" };
+    return { kind: "ok", enabled: confirmed.data.item.value.enabled };
   } catch {
     return { kind: "failed" };
   } finally {

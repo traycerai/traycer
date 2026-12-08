@@ -558,9 +558,7 @@ describe("TeamProviders profiles", () => {
         ],
       },
     };
-    teamProfileRecordHttpBoundary.itemWriteBody = {
-      item: { value: { enabled: false } },
-    };
+    teamProfileRecordHttpBoundary.itemWriteStatus = 204;
     const harness = mountTeamPageThroughBoundary(
       "admin",
       {
