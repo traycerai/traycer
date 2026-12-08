@@ -1685,6 +1685,11 @@ describe("the browser.sessions jar plane lives in main", () => {
       expect(harness.tabs.released.map((tab) => tab.tabId)).toEqual(["tab-1"]);
       // And what the account left in main beyond its births, once.
       expect(harness.departedAccountCloses.count).toBe(1);
+
+      // The new account's own token refresh is no departure.
+      harness.rotateBearer();
+      await settle();
+      expect(harness.departedAccountCloses.count).toBe(1);
     });
 
     it("closes when the person signs out", async () => {
