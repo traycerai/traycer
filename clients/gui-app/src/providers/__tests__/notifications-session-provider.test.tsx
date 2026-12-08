@@ -6760,5 +6760,79 @@ describe("<NotificationsSessionProvider />", () => {
         expect(legacySession.closeCount).toBe(1);
       });
     });
+
+    it("reopens notifications.subscribe if host support returns while sibling lanes stay open", async () => {
+      const queryClient = new QueryClient();
+      const streamClient = new MockWsStreamClient();
+      hostState.id = mockLocalHostEntry.hostId;
+      streamState.client = streamClient;
+      streamState.cloudFeedSupport = "supported";
+      streamState.notificationsRoomSupport = "unknown";
+
+      const view = render(
+        <QueryClientProvider client={queryClient}>
+          <NotificationsSessionProvider>
+            <div />
+          </NotificationsSessionProvider>
+        </QueryClientProvider>,
+      );
+
+      act(() => {
+        resetAuth("signed-in", "alice@example.com", "alice@example.com");
+      });
+
+      await waitFor(() => {
+        expect(streamClient.subscribedMethods).toContain(
+          "notifications.subscribe",
+        );
+      });
+      const firstLegacySession = streamClient.sessionFor(
+        "notifications.subscribe",
+      );
+      const hostFeedSession = streamClient.sessionFor(
+        "host.notifications.feed.subscribe",
+      );
+      const cloudFeedSession = streamClient.sessionFor(
+        "host.notifications.cloudFeed.subscribe",
+      );
+
+      act(() => {
+        streamState.notificationsRoomSupport = "unsupported";
+        view.rerender(
+          <QueryClientProvider client={queryClient}>
+            <NotificationsSessionProvider>
+              <div />
+            </NotificationsSessionProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitFor(() => {
+        expect(firstLegacySession.closeCount).toBe(1);
+      });
+      expect(hostFeedSession.closeCount).toBe(0);
+      expect(cloudFeedSession.closeCount).toBe(0);
+
+      act(() => {
+        streamState.notificationsRoomSupport = "supported";
+        view.rerender(
+          <QueryClientProvider client={queryClient}>
+            <NotificationsSessionProvider>
+              <div />
+            </NotificationsSessionProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitFor(() => {
+        expect(
+          streamClient.subscribedMethods.filter(
+            (method) => method === "notifications.subscribe",
+          ),
+        ).toHaveLength(2);
+      });
+      expect(hostFeedSession.closeCount).toBe(0);
+      expect(cloudFeedSession.closeCount).toBe(0);
+    });
   });
 });

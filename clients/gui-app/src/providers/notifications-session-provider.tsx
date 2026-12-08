@@ -1476,19 +1476,54 @@ function NotificationsSessionBody(
   }, [opensLegacyNotificationsRoom]);
 
   const openLegacyNotificationsRoom = useCallback(
-    (
-      reconnect: HostConnectionLease["reconnect"],
-      createNotificationsStream: NotificationsStreamClientFactory,
-      onAuthError: (() => void) | null,
-    ): void => {
-      if (!opensLegacyNotificationsRoom) return;
+    (settledFeedMode: NotificationFeedMode, cloudAuthorized: boolean): void => {
+      if (!opensLegacyNotificationsRoom || disposerRef.current !== null) return;
+      if (!cloudAuthorized || servingHostId === null) return;
+      const hostConnection = hostConnectionRef.current;
+      if (hostConnection === null) return;
+      const override = getNotificationsStreamFactoryOverride();
+      if (override === null && servingStreamClient === null) return;
+      const openedAccountId =
+        useAuthStore.getState().contextMetadata?.userId ?? null;
+      const shouldOpen =
+        (settledFeedMode === "cloud" &&
+          openedAccountId !== null &&
+          cloudFeedStreamClient !== null) ||
+        settledFeedMode === "local";
+      if (!shouldOpen) return;
+      const onAuthError = signInRecoveryForStream(
+        servingHostId,
+        onStreamAuthError,
+      );
+      const createNotificationsStream: NotificationsStreamClientFactory = (
+        callbacks: NotificationsStreamCallbacks,
+      ) => {
+        if (override !== null) {
+          return override(callbacks);
+        }
+        if (servingStreamClient === null) {
+          throw new Error(
+            "NotificationsSessionProvider: serving host stream client missing at open time.",
+          );
+        }
+        return new NotificationsStreamClient({
+          wsStreamClient: servingStreamClient,
+          callbacks,
+        });
+      };
       disposerRef.current = openNotificationsStream(
-        reconnect,
+        hostConnection.reconnect,
         createNotificationsStream,
         onAuthError,
       );
     },
-    [opensLegacyNotificationsRoom],
+    [
+      opensLegacyNotificationsRoom,
+      servingHostId,
+      servingStreamClient,
+      cloudFeedStreamClient,
+      onStreamAuthError,
+    ],
   );
 
   const openForCurrentUser = useCallback(
@@ -1526,23 +1561,6 @@ function NotificationsSessionBody(
       hostConnectionRef.current = hostConnection;
       const reconnect = hostConnection.reconnect;
       openedStreamClientRef.current = servingStreamClient;
-      const createNotificationsStream = (
-        callbacks: NotificationsStreamCallbacks,
-      ) => {
-        const override = getNotificationsStreamFactoryOverride();
-        if (override !== null) {
-          return override(callbacks);
-        }
-        if (servingStreamClient === null) {
-          throw new Error(
-            "NotificationsSessionProvider: serving host stream client missing at open time.",
-          );
-        }
-        return new NotificationsStreamClient({
-          wsStreamClient: servingStreamClient,
-          callbacks,
-        });
-      };
       // Host-selected activity planes (#906) replaced the notifications-room
       // awareness reader that used to carry agent-activity presence, and moved
       // it out of the cloud-only branch.
@@ -1580,11 +1598,7 @@ function NotificationsSessionBody(
         // Legacy hosts still deliver collaboration events on the per-user
         // Notifications room, so keep that replica live alongside the cloud
         // feed whenever the serving host still advertises `notifications.subscribe`.
-        openLegacyNotificationsRoom(
-          reconnect,
-          createNotificationsStream,
-          onAuthError,
-        );
+        openLegacyNotificationsRoom(settledFeedMode, cloudAuthorized);
         openCloudFeedLane(
           reconnect,
           cloudFeedStreamClient,
@@ -1618,11 +1632,7 @@ function NotificationsSessionBody(
       // account's server-side collaboration data, not this machine's - which is
       // why `tearDownCloudLanes` closes this exact ref on a verdict loss.
       if (settledFeedMode === "local" && cloudAuthorized) {
-        openLegacyNotificationsRoom(
-          reconnect,
-          createNotificationsStream,
-          onAuthError,
-        );
+        openLegacyNotificationsRoom(settledFeedMode, cloudAuthorized);
       }
       if (
         hostDisposerRef.current === null &&
@@ -1895,6 +1905,7 @@ function NotificationsSessionBody(
     // no-op on every pass but the one where the admission arrives, and on a
     // verdict holder (whose lane is already open) it does nothing at all.
     openActivityLane(isSignedIn);
+    openLegacyNotificationsRoom(settledFeedMode, isSignedIn);
   }, [
     servingHostId,
     status,
@@ -1918,6 +1929,7 @@ function NotificationsSessionBody(
     // admission arriving could run a closure captured before it did - the
     // effect existing for a late signal while holding an early reading of it.
     openActivityLane,
+    openLegacyNotificationsRoom,
   ]);
 
   useEffect(() => {
