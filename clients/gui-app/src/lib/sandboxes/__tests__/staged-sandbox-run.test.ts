@@ -1025,6 +1025,35 @@ describe("runStagedSandbox refusals", () => {
     expect(useSurfaceHostSelectionStore.getState().selections).toEqual({});
   });
 
+  it("carries a create refusal's amount due to the staged credits failure", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const amountDue = {
+      payerScope: { kind: "personal" },
+      payerDueMillicredits: 37_000,
+    } as const;
+    const { deps } = harness(
+      {
+        createSandbox: () => ({
+          ...refusal(402, SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT),
+          reason: "amount-due",
+          creditSource: "personal",
+          amountDue,
+        }),
+      },
+      true,
+    );
+
+    await run(false, deps);
+
+    expect(stageOf().failure).toEqual({
+      kind: "credits",
+      shortfallMc: null,
+      creditSource: "personal",
+      amountDue,
+      freshCreateKey: true,
+    });
+  });
+
   it.each([
     [
       "an unverifiable balance",
@@ -1719,6 +1748,37 @@ describe("runStagedSandbox on a resting sandbox", () => {
       shortfallMc: 120,
       creditSource: "team-allowance",
       amountDue: null,
+    });
+  });
+
+  it("carries a refused wake's amount due to the staged credits failure", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, {
+      ...RESTING,
+      configuration: { kind: "team", teamId: "team-acme", teamName: "Acme" },
+    });
+    const { deps } = harness({}, false);
+    const amountDue = {
+      payerScope: { kind: "team", environmentId: "env_1" },
+      payerDueMillicredits: 37_000,
+    } as const;
+
+    await run(false, {
+      ...deps,
+      wake: () =>
+        Promise.resolve({
+          kind: "credit-gate",
+          shortfallMc: null,
+          creditSource: "team",
+          burnMcPerHour: null,
+          amountDue,
+        }),
+    });
+
+    expect(stageOf().failure).toEqual({
+      kind: "credits",
+      shortfallMc: null,
+      creditSource: "team",
+      amountDue,
     });
   });
 

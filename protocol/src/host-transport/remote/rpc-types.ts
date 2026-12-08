@@ -4,8 +4,8 @@ import {
   type EnvironmentStaleWrite,
 } from "../../framework/environment-stale-write";
 import {
-  SANDBOX_AMOUNT_DUE_CODE,
   amountDueForCode,
+  isAmountDueCarryingCode,
   type SandboxAmountDue,
 } from "../../framework/sandbox-amount-due";
 import {
@@ -177,9 +177,10 @@ export class HostRpcError extends Error {
    */
   readonly staleWrite: EnvironmentStaleWrite | null;
   /**
-   * The payer and the amount, on `SANDBOX_AMOUNT_DUE`. `null` on every other
-   * code, when the envelope omitted it (a host before the field), or when it
-   * failed schema parse.
+   * The payer and the amount, on a `SANDBOX_FROZEN` or `SANDBOX_CREDIT_SHORT`
+   * raised for unpaid sandbox usage. `null` on every other code, on those
+   * codes for any other reason, when the envelope omitted it (a host before
+   * the field), or when it failed schema parse.
    */
   readonly amountDue: SandboxAmountDue | null;
   /** In the shape a door refusal takes; `null` on every other answer: the socket stays up. */
@@ -213,10 +214,9 @@ export class HostRpcError extends Error {
       details.code === ENVIRONMENT_WRITE_STALE_CODE
         ? (details.staleWrite ?? null)
         : null;
-    this.amountDue =
-      details.code === SANDBOX_AMOUNT_DUE_CODE
-        ? (details.amountDue ?? null)
-        : null;
+    this.amountDue = isAmountDueCarryingCode(details.code)
+      ? (details.amountDue ?? null)
+      : null;
     this.doorRefusal = details.doorRefusal ?? null;
   }
 

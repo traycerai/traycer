@@ -3,11 +3,13 @@
  *
  * traycer-server refuses a create or wake for a payer with unpaid sandbox
  * usage (`402 insufficient_credit`, `reason: "amount-due"`), naming the payer
- * and the amount. The app reads that body itself; a host that woke the
- * sandbox for a routed call answers `SANDBOX_AMOUNT_DUE` with the same two
- * fields on the error envelope. It lives in `framework/` because the error
- * envelope does, and `host/sandbox-control.ts` re-exports it so there is one
- * definition.
+ * and the amount. The app reads that body itself. A host that woke the
+ * sandbox for a routed call answers with the code it raises for any credit
+ * refusal, `SANDBOX_FROZEN` (a personal payer) or `SANDBOX_CREDIT_SHORT` (a
+ * team), and adds the same two fields on the error envelope. A client that
+ * predates the field keeps reading those codes as it always has. It lives in
+ * `framework/` because the error envelope does, and `host/sandbox-control.ts`
+ * re-exports it so there is one definition.
  */
 import { z } from "zod";
 import { lazySchema } from "./lazy-schema";
@@ -38,8 +40,10 @@ export const sandboxAmountDueSchema: z.ZodType<SandboxAmountDue> = lazySchema(
     }),
 );
 
-/** The error code that carries `amountDue`. */
-export const SANDBOX_AMOUNT_DUE_CODE = "SANDBOX_AMOUNT_DUE";
+/** Whether `code` is one of the credit refusals that may carry `amountDue`. */
+export function isAmountDueCarryingCode(code: string): boolean {
+  return code === "SANDBOX_FROZEN" || code === "SANDBOX_CREDIT_SHORT";
+}
 
 /**
  * The envelope field. Optional so every `{ code, message }` that parsed before
@@ -50,12 +54,12 @@ export const amountDueWireFieldSchema = lazySchema(() =>
   sandboxAmountDueSchema.optional().catch(undefined),
 );
 
-/** The amount on `SANDBOX_AMOUNT_DUE` only; `null` on any other code. */
+/** The amount on a credit refusal that carries one; `null` otherwise. */
 export function amountDueForCode(
   code: string,
   amountDue: unknown,
 ): SandboxAmountDue | null {
-  if (code !== SANDBOX_AMOUNT_DUE_CODE) return null;
+  if (!isAmountDueCarryingCode(code)) return null;
   const parsed = sandboxAmountDueSchema.safeParse(amountDue);
   return parsed.success ? parsed.data : null;
 }
