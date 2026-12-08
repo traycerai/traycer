@@ -186,7 +186,7 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     {
       class: "NOT-AN-ANSWER",
       reason:
-        "The draft id a host delete took off a desktop editor slot's row, by slot key, until that window's cleared row lands",
+        "The draft id a host delete took off a draft address's row, by slot key, so an edit there is not resolved onto it; kept until the next Clear of desktop state",
     },
   "desktop/src/electron-main/desktop-state/desktop-state-service.ts::admittedDraftEdits":
     {
