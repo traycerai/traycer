@@ -1201,6 +1201,24 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
     observer.dispose();
   });
 
+  it("fails closed before attach: withholds every removal until it is listening, then none", () => {
+    const observer = new BrowserCookieChangeObserver({
+      cookies: new FakeCookieChangeSource(),
+      emit: () => undefined,
+      now: () => Date.now(),
+      monotonicNow: () => Date.now(),
+      coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+      includeSessionCookieRemovals: true,
+      startupRemovalGrace: false,
+      onLocalCookieWrite: () => undefined,
+    });
+    expect(observer.withholdsRemovalsNow()).toBe(true);
+
+    observer.attach();
+    expect(observer.withholdsRemovalsNow()).toBe(false);
+    observer.dispose();
+  });
+
   it("drops a session cookie removal re-set inside the coalescing window, and from the first event withholds only housekeeping removals", async () => {
     const source = new FakeCookieChangeSource();
     const refreshed = makeSessionCookie({
