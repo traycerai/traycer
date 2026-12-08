@@ -50,6 +50,7 @@ import {
   hostNotificationEntrySchemaV21,
   hostNotificationEntrySchemaV22,
   hiddenHostNotificationKinds,
+  formatHostNotificationPresentation,
   visibleHostNotificationKinds,
   ALL_HOST_NOTIFICATION_KINDS,
   RELEASED_HOST_NOTIFICATION_KINDS,
@@ -1446,5 +1447,146 @@ describe("access.readonly.retired is center-only: cloudFeed@1.8+ only, every oth
         visibleHostNotificationKinds(surface, { major: 1, minor }),
       ).toContain("access.readonly.retired");
     }
+  });
+});
+
+const COLLAB_KINDS = [
+  "collab.invited",
+  "collab.role.changed",
+  "collab.revoked",
+  "collab.thread.created",
+  "collab.comment.added",
+  "collab.thread.resolved",
+  "collab.thread.deleted",
+] as const;
+
+describe("collab.* kinds are cloud-only: cloudFeed@1.9+ only, every other surface unchanged", () => {
+  it("ordinary host surfaces never carry collab kinds at any negotiated version", () => {
+    const ordinary: ReadonlyArray<{
+      readonly surface: HostNotificationsSurface;
+      readonly major: number;
+      readonly minor: number;
+    }> = [
+      { surface: { method: "host.notifications.list" }, major: 1, minor: 0 },
+      { surface: { method: "host.notifications.list" }, major: 2, minor: 6 },
+      { surface: { method: "host.notifications.list" }, major: 2, minor: 99 },
+      {
+        surface: { method: "host.notifications.feed.subscribe" },
+        major: 1,
+        minor: 0,
+      },
+      {
+        surface: { method: "host.notifications.feed.subscribe" },
+        major: 1,
+        minor: 10,
+      },
+      {
+        surface: { method: "host.notifications.subscribe" },
+        major: 1,
+        minor: 0,
+      },
+    ];
+    for (const { surface, major, minor } of ordinary) {
+      const visible = visibleHostNotificationKinds(surface, { major, minor });
+      for (const kind of COLLAB_KINDS) {
+        expect(visible).not.toContain(kind);
+      }
+    }
+  });
+
+  it("the cloud relay withholds collab kinds through @1.8 and carries them from @1.9 onward", () => {
+    const surface: HostNotificationsSurface = {
+      method: "host.notifications.cloudFeed.subscribe",
+    };
+    for (const minor of [0, 1, 2, 3, 4, 5, 6, 7, 8]) {
+      const visible = visibleHostNotificationKinds(surface, {
+        major: 1,
+        minor,
+      });
+      for (const kind of COLLAB_KINDS) {
+        expect(visible).not.toContain(kind);
+      }
+    }
+    for (const minor of [9, 10]) {
+      const visible = visibleHostNotificationKinds(surface, {
+        major: 1,
+        minor,
+      });
+      for (const kind of COLLAB_KINDS) {
+        expect(visible).toContain(kind);
+      }
+    }
+  });
+
+  it("formats presentation copy for known collab payloads and falls back safely when malformed", () => {
+    const base = {
+      id: "collab-entry-1",
+      updatedAt: 1_700_000_000_000,
+      readAt: null,
+      sourceRef: "epic-1",
+      epicId: "epic-1",
+      chatId: null,
+      outcome: "completed" as const,
+    };
+    expect(
+      formatHostNotificationPresentation({
+        ...base,
+        kind: "collab.invited",
+        severity: "needs_action",
+        payload: {
+          kind: "collab_invited",
+          epicId: "epic-1",
+          actorName: "Alice",
+        },
+      }),
+    ).toEqual({
+      title: "Collaboration",
+      body: "Alice invited you to an epic",
+    });
+    expect(
+      formatHostNotificationPresentation({
+        ...base,
+        kind: "collab.role.changed",
+        severity: "info",
+        payload: {
+          kind: "collab_role_changed",
+          epicId: "epic-1",
+          actorName: "Alice",
+          newRole: "editor",
+        },
+      }),
+    ).toEqual({
+      title: "Collaboration",
+      body: 'Alice changed your role in an epic to "editor"',
+    });
+    expect(
+      formatHostNotificationPresentation({
+        ...base,
+        kind: "collab.thread.created",
+        severity: "info",
+        payload: {
+          kind: "collab_thread_created",
+          epicId: "epic-1",
+          artifactType: "spec",
+          artifactId: "art-1",
+          threadId: "th-1",
+          actorName: "Bob",
+        },
+      }),
+    ).toEqual({
+      title: "Collaboration",
+      body: "Bob mentioned you in a comment on an epic",
+    });
+    expect(
+      formatHostNotificationPresentation({
+        ...base,
+        kind: "collab.revoked",
+        severity: "info",
+        payload: {},
+      }),
+    ).toEqual({
+      title: "Collaboration",
+      body: "Your access to an epic was removed",
+    });
   });
 });

@@ -267,6 +267,8 @@ function controllableSession(): ControllableSession {
       return () => availability.delete(listener);
     },
     subscribeReadinessLost: () => () => undefined,
+    isHostAttached: () => session.ready,
+    subscribeHostAttached: () => () => undefined,
     getMethodSupport: () => methodSupport,
     getMethodSchemaVersion: () => methodSchemaVersion,
     subscribeMethodSupport: (listener) => {

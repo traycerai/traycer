@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type {
   IStreamSession,
@@ -16,7 +17,10 @@ import type {
 } from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserSessionsUxServerFrame } from "@traycer/protocol/host/browser/contracts";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
-import { openBrowserSessionsSession } from "@/lib/browser-view/sessions/browser-sessions-session";
+import {
+  openBrowserSessionsSession,
+  type BrowserSessionsStatus,
+} from "@/lib/browser-view/sessions/browser-sessions-session";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
 import { epicScope } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 
@@ -31,16 +35,13 @@ function recordingCallbacks(): {
     readonly lifecycle: BrowserSessionsLifecycle;
     readonly errorMessage: string | null;
     readonly continuity: StreamContinuity;
+    readonly remoteDesktopPlacementPending: boolean;
   }>;
   readonly frames: BrowserSessionsUxServerFrame[];
   readonly bound: BrowserViewNativeTabCapability[];
   readonly released: BrowserViewNativeTabCapability[];
   readonly callbacks: {
-    readonly onStatus: (
-      lifecycle: BrowserSessionsLifecycle,
-      errorMessage: string | null,
-      continuity: StreamContinuity,
-    ) => void;
+    readonly onStatus: (status: BrowserSessionsStatus) => void;
     readonly onFrame: (frame: BrowserSessionsUxServerFrame) => void;
     readonly onTabBound: (capability: BrowserViewNativeTabCapability) => void;
     readonly onTabReleased: (
@@ -52,6 +53,7 @@ function recordingCallbacks(): {
     lifecycle: BrowserSessionsLifecycle;
     errorMessage: string | null;
     continuity: StreamContinuity;
+    remoteDesktopPlacementPending: boolean;
   }> = [];
   const frames: BrowserSessionsUxServerFrame[] = [];
   const bound: BrowserViewNativeTabCapability[] = [];
@@ -62,8 +64,13 @@ function recordingCallbacks(): {
     bound,
     released,
     callbacks: {
-      onStatus: (lifecycle, errorMessage, continuity) => {
-        statuses.push({ lifecycle, errorMessage, continuity });
+      onStatus: (status) => {
+        statuses.push({
+          lifecycle: status.lifecycle,
+          errorMessage: status.errorMessage,
+          continuity: status.continuity,
+          remoteDesktopPlacementPending: status.remoteDesktopPlacementPending,
+        });
       },
       onFrame: (frame) => {
         frames.push(frame);
@@ -110,6 +117,8 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
         lifecycle: "live",
         errorMessage: null,
         continuity: null,
+        remoteDesktopPlacementPending: false,
+        supportsReopenTabHere: false,
       },
     });
     expect(statuses).toEqual([]);
@@ -121,6 +130,8 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
         lifecycle: "live",
         errorMessage: null,
         continuity: null,
+        remoteDesktopPlacementPending: true,
+        supportsReopenTabHere: false,
       },
     });
     bridge.emitSessionsStreamEvent({
@@ -128,7 +139,12 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
       event: { kind: "frame", frame: SNAPSHOT_FRAME },
     });
     expect(statuses).toEqual([
-      { lifecycle: "live", errorMessage: null, continuity: null },
+      {
+        lifecycle: "live",
+        errorMessage: null,
+        continuity: null,
+        remoteDesktopPlacementPending: true,
+      },
     ]);
     expect(frames).toEqual([SNAPSHOT_FRAME]);
 
@@ -183,6 +199,8 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
         lifecycle: "reconnecting",
         errorMessage: null,
         continuity: "held",
+        remoteDesktopPlacementPending: false,
+        supportsReopenTabHere: false,
       },
     });
     bridge.emitSessionsStreamEvent({
@@ -192,12 +210,24 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
         lifecycle: "live",
         errorMessage: null,
         continuity: "continued",
+        remoteDesktopPlacementPending: false,
+        supportsReopenTabHere: false,
       },
     });
 
     expect(statuses).toEqual([
-      { lifecycle: "reconnecting", errorMessage: null, continuity: "held" },
-      { lifecycle: "live", errorMessage: null, continuity: "continued" },
+      {
+        lifecycle: "reconnecting",
+        errorMessage: null,
+        continuity: "held",
+        remoteDesktopPlacementPending: false,
+      },
+      {
+        lifecycle: "live",
+        errorMessage: null,
+        continuity: "continued",
+        remoteDesktopPlacementPending: false,
+      },
     ]);
   });
 
@@ -375,5 +405,35 @@ describe("openBrowserSessionsSession on a shell with no browserView bridge", () 
       "continued",
       null,
     ]);
+  });
+});
+
+describe("openBrowserSessionsSession reports the negotiated reopenTabHere capability", () => {
+  function statusAfterHandshake(minor: number): BrowserSessionsStatus {
+    const client = new FakeStreamClient(false);
+    const statuses: BrowserSessionsStatus[] = [];
+    const { callbacks } = recordingCallbacks();
+    openBrowserSessionsSession({
+      key: KEY,
+      userId: "user-1",
+      browserView: null,
+      openTransport: () => ({ wsStreamClient: client, close: () => undefined }),
+      callbacks: { ...callbacks, onStatus: (status) => statuses.push(status) },
+    });
+    const stream = client.sessions.at(0);
+    if (stream === undefined) throw new Error("expected a subscribed session");
+    stream.negotiatedSchemaVersion = { major: 2, minor };
+    stream.emitStatus("open");
+    const status = statuses.at(-1);
+    if (status === undefined) throw new Error("expected a status");
+    return status;
+  }
+
+  it("is true on a connection that negotiated 2.5", () => {
+    expect(statusAfterHandshake(5).supportsReopenTabHere).toBe(true);
+  });
+
+  it("is false on a connection that negotiated 2.4", () => {
+    expect(statusAfterHandshake(4).supportsReopenTabHere).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 import { useMemo, useSyncExternalStore } from "react";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
+import type { ChatManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import { isRunningBackgroundRoot } from "@/lib/home-focus/focus-background";
 import {
   getChatSessionHandleHostId,
@@ -15,7 +15,7 @@ export interface WarmChatBackground {
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string | null;
-  readonly managedCommands: ReadonlyArray<ManagedCommand>;
+  readonly managedCommands: ReadonlyArray<ChatManagedCommand>;
   readonly backgroundItems: ReadonlyArray<BackgroundItem>;
 }
 
@@ -120,7 +120,10 @@ function readWarmChatBackground(): ReadonlyArray<WarmChatBackground> {
         chatId: handle.chatId,
         hostId: getChatSessionHandleHostId(handle),
         managedCommands: state.managedCommands.filter(
-          (command) => command.status.state === "running",
+          (command) =>
+            command.status.state === "running" ||
+            command.starting === true ||
+            command.stopPending === true,
         ),
         // Filtered at READ time with the same predicate the builder uses, so a
         // chat whose only background items are scheduled wakeups contributes

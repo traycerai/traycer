@@ -2097,7 +2097,10 @@ export function projectChatServerFrameForVersion(
         projectProviderSelectionFrame(
           projectQueuedWorktreeIntentFrame(
             projectSandboxSetupProposalFrame(
-              projectSandboxFrame(frame, negotiated),
+              projectSandboxFrame(
+                projectRemoteShellsFrame(frame, negotiated),
+                negotiated,
+              ),
               negotiated,
             ),
             negotiated,
@@ -2249,4 +2252,157 @@ function projectSandboxFrame(
     return { ...frame, event };
   }
   return projectTranscriptRows(frame, projectSandboxBlocks);
+}
+
+/** The first `chat.subscribe` minor that carries a shell on another host. */
+export const CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR = 51;
+
+function stripRemoteShellFieldsFromManagedCommandCard(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  const hasHostId = "hostId" in value;
+  const hasLastStatus = "lastStatus" in value;
+  const hasDeleted = "deleted" in value;
+  if (!hasHostId && !hasLastStatus && !hasDeleted) return value;
+  const {
+    hostId: _hostId,
+    lastStatus: _lastStatus,
+    deleted: _deleted,
+    ...rest
+  } = value;
+  return rest;
+}
+
+function stripRemoteShellFieldsFromToolBlock(block: unknown): unknown {
+  if (!isRecord(block) || block.type !== "tool_call") return block;
+  if (!("managedCommand" in block) || block.managedCommand === null) {
+    return block;
+  }
+  const managedCommand = stripRemoteShellFieldsFromManagedCommandCard(
+    block.managedCommand,
+  );
+  return managedCommand === block.managedCommand
+    ? block
+    : { ...block, managedCommand };
+}
+
+function stripRemoteShellFieldsFromRow(row: unknown): unknown {
+  if (
+    !isRecord(row) ||
+    row.role !== "assistant" ||
+    !Array.isArray(row.blocks)
+  ) {
+    return row;
+  }
+  const original = row.blocks;
+  const blocks = original.map(stripRemoteShellFieldsFromToolBlock);
+  return blocks.every((block, index) => block === original[index])
+    ? row
+    : { ...row, blocks };
+}
+
+function stripRemoteShellFieldsFromContainer(value: unknown): unknown {
+  if (!isRecord(value) || !Array.isArray(value.messages)) return value;
+  const original = value.messages;
+  const messages = original.map(stripRemoteShellFieldsFromRow);
+  return messages.every((row, index) => row === original[index])
+    ? value
+    : { ...value, messages };
+}
+
+function projectManagedCommandsBeforeRemoteShells(value: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  let changed = false;
+  const projected: unknown[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) {
+      projected.push(item);
+      continue;
+    }
+    // A row names a host only when its shell runs on another one, and an
+    // older app would send that shell's id to the chat's host.
+    if (typeof item.hostId === "string" && item.hostId.length > 0) {
+      changed = true;
+      continue;
+    }
+    const hasNewFields =
+      "hostId" in item ||
+      "stopPending" in item ||
+      "starting" in item ||
+      "statusUnknown" in item;
+    if (!hasNewFields) {
+      projected.push(item);
+      continue;
+    }
+    changed = true;
+    const {
+      hostId: _hostId,
+      stopPending: _stopPending,
+      starting: _starting,
+      statusUnknown: _statusUnknown,
+      ...rest
+    } = item;
+    projected.push(rest);
+  }
+  return changed ? projected : value;
+}
+
+function projectRemoteShellsFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR
+  ) {
+    return frame;
+  }
+  if (frame.kind === "managedCommandsChanged") {
+    const managedCommands = projectManagedCommandsBeforeRemoteShells(
+      frame.managedCommands,
+    );
+    return managedCommands === frame.managedCommands
+      ? frame
+      : { ...frame, managedCommands };
+  }
+  if (
+    frame.kind === "blockDelta" &&
+    isRecord(frame.event) &&
+    frame.event.type === "tool_call.completed" &&
+    "managedCommand" in frame.event &&
+    frame.event.managedCommand !== null
+  ) {
+    const managedCommand = stripRemoteShellFieldsFromManagedCommandCard(
+      frame.event.managedCommand,
+    );
+    return managedCommand === frame.event.managedCommand
+      ? frame
+      : { ...frame, event: { ...frame.event, managedCommand } };
+  }
+  if (frame.kind === "range") {
+    const range = stripRemoteShellFieldsFromContainer(frame.range);
+    return range === frame.range ? frame : { ...frame, range };
+  }
+  if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
+  const original = frame.snapshot;
+  const chat = stripRemoteShellFieldsFromContainer(original.chat);
+  const tail = stripRemoteShellFieldsFromContainer(original.tail);
+  const managedCommands =
+    "managedCommands" in original
+      ? projectManagedCommandsBeforeRemoteShells(original.managedCommands)
+      : original.managedCommands;
+  if (
+    chat === original.chat &&
+    tail === original.tail &&
+    managedCommands === original.managedCommands
+  ) {
+    return frame;
+  }
+  const snapshot = { ...original };
+  if (chat !== original.chat) snapshot.chat = chat;
+  if (tail !== original.tail) snapshot.tail = tail;
+  if (managedCommands !== original.managedCommands) {
+    snapshot.managedCommands = managedCommands;
+  }
+  return { ...frame, snapshot };
 }

@@ -80,6 +80,14 @@ type PassedThroughClientFrameKind = Exclude<
   | "electronDialogClosed"
   | "nativeGuestReleaseRouteCapability"
   | "electronTabState"
+  | "remoteDesktopLifecycleReady"
+  | "openTabOnWindow"
+  | "reopenTabHere"
+  | "remotePartitionCookiesSnapshot"
+  | "remotePartitionCookiesDelta"
+  | "forgetRemotePartitionCookies"
+  | "remotePartitionReleaseFlushed"
+  | "electronTabGuestClosed"
 >;
 
 /**
@@ -174,6 +182,8 @@ function liftSessionInfoFromV10(
     ...rest,
     scope: { kind: "epic", epicId },
     tabs: tabs.map(liftTabInfoFromV10),
+    // `@1` records no opener; read as an agent's, as the live line's default.
+    openedBy: "agent",
   };
 }
 
@@ -185,7 +195,7 @@ function liftSessionInfoFromV10(
  * other window to speak of.
  */
 function liftTabInfoFromV10(tab: BrowserTabInfoV10): BrowserTabInfo {
-  return { ...tab, boundWindowId: null };
+  return { ...tab, boundWindowId: null, nativePlacement: null };
 }
 
 /**
@@ -249,7 +259,7 @@ export function liftBrowserSessionsServerFrameFromV10(
 }
 
 /**
- * One live client frame in the `@1` shape, or a refusal for the two frames that
+ * One live client frame in the `@1` shape, or a refusal for the four frames that
  * line never had.
  *
  * The frozen schemas are `.strict()`, so a field the live line added is not a
@@ -283,10 +293,18 @@ export function projectBrowserSessionsClientFrameToV10(
     case "electronDialogOpened":
     case "electronDialogClosed":
     case "nativeGuestReleaseRouteCapability":
+    case "remoteDesktopLifecycleReady":
+    case "remotePartitionCookiesSnapshot":
+    case "remotePartitionCookiesDelta":
+    case "forgetRemotePartitionCookies":
+    case "remotePartitionReleaseFlushed":
+    case "electronTabGuestClosed":
       return { kind: "ignored" };
     case "setViewport":
     case "attachTab":
     case "moveTab":
+    case "openTabOnWindow":
+    case "reopenTabHere":
       return { kind: "unsupported", requestId: frame.requestId };
     case "electronTabLifecycleReady":
       // `desktopWindowId` is the one field stripped here: this line's host

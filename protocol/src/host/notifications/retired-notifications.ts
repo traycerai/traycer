@@ -46,6 +46,13 @@ const RETIRED_OPERATIONS: ReadonlySet<string> = new Set(
 export const SILENT_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   "team.role.changed",
   "access.readonly.retired",
+  "collab.invited",
+  "collab.role.changed",
+  "collab.revoked",
+  "collab.thread.created",
+  "collab.comment.added",
+  "collab.thread.resolved",
+  "collab.thread.deleted",
 ];
 
 const SILENT_KINDS: ReadonlySet<string> = new Set(

@@ -1,5 +1,5 @@
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
+import type { ChatManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import {
   compareAscending,
   shallowEqualRow,
@@ -27,7 +27,7 @@ export interface FocusBackgroundChat {
   readonly chatTitle: string | null;
   /** Running commands only - the caller filters, because "running" is a
    * property of the live status rather than of the row. */
-  readonly managedCommands: ReadonlyArray<ManagedCommand>;
+  readonly managedCommands: ReadonlyArray<ChatManagedCommand>;
   readonly backgroundItems: ReadonlyArray<BackgroundItem>;
 }
 
@@ -74,20 +74,31 @@ export function buildFocusBackground(
   previous: ReadonlyArray<FocusBackgroundRow>,
 ): ReadonlyArray<FocusBackgroundRow> {
   const rows = chats.flatMap((chat) => [
-    ...chat.managedCommands.map((command): FocusBackgroundRow => ({
-      key: managedCommandRowKey(chat, command.id),
-      epicId: chat.epicId,
-      chatId: chat.chatId,
-      taskTitle: chat.taskTitle,
-      chatTitle: chat.chatTitle,
-      hostId: chat.hostId,
-      label: command.description,
-      kind: "managed-command",
-      itemKind: null,
-      startedAtMs:
-        command.status.state === "running" ? command.status.startedAtMs : null,
-      stoppable: chat.hostId !== null,
-    })),
+    ...chat.managedCommands.map((command): FocusBackgroundRow => {
+      const targetHostId = command.hostId ?? chat.hostId;
+      return {
+        key: managedCommandRowKey(targetHostId, chat.epicId, command.id),
+        epicId: chat.epicId,
+        chatId: chat.chatId,
+        taskTitle: chat.taskTitle,
+        chatTitle: chat.chatTitle,
+        hostId: targetHostId,
+        chatHostId: chat.hostId,
+        label: command.description,
+        kind: "managed-command",
+        itemKind: null,
+        startedAtMs:
+          command.status.state === "running" &&
+          command.starting !== true &&
+          command.statusUnknown !== true
+            ? command.status.startedAtMs
+            : null,
+        stoppable:
+          targetHostId !== null &&
+          command.stopPending !== true &&
+          command.starting !== true,
+      };
+    }),
     ...chat.backgroundItems
       .filter(isRunningBackgroundRoot)
       .map((item): FocusBackgroundRow => ({
@@ -97,6 +108,7 @@ export function buildFocusBackground(
         taskTitle: chat.taskTitle,
         chatTitle: chat.chatTitle,
         hostId: chat.hostId,
+        chatHostId: chat.hostId,
         label: item.title,
         kind: "background-item",
         itemKind: item.kind,
@@ -134,13 +146,14 @@ const MANAGED_COMMAND_KEY_PREFIX = "managed-command";
 const FOCUS_KEY_SEPARATOR = "\u0000";
 
 function managedCommandRowKey(
-  chat: FocusBackgroundChat,
+  targetHostId: string | null,
+  epicId: string,
   commandId: string,
 ): string {
   return [
     MANAGED_COMMAND_KEY_PREFIX,
-    chat.hostId ?? "",
-    chat.epicId,
+    targetHostId ?? "",
+    epicId,
     commandId,
   ].join(FOCUS_KEY_SEPARATOR);
 }

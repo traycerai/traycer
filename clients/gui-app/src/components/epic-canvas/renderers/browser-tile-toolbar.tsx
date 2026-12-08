@@ -93,6 +93,7 @@ export function BrowserTileToolbar(props: {
       {showAddress ? (
         <BrowserTileToolbarAddress controller={controller} />
       ) : null}
+      <BrowserTileComputerName name={controller.computerName} />
       {showTrailing ? (
         <BrowserTileToolbarTrailing
           controller={controller}
@@ -131,6 +132,7 @@ export function BrowserTileToolbarCompact(props: {
           {url === "" ? "New tab" : url}
         </div>
       )}
+      <BrowserTileComputerName name={props.controller.computerName} />
       <BrowserResponsiveToggle controller={props.controller} />
       {props.openOnPhone}
       {props.loading && !props.controller.capabilities.reload ? (
@@ -144,6 +146,27 @@ export function BrowserTileToolbarCompact(props: {
         </span>
       ) : null}
     </div>
+  );
+}
+
+export function BrowserTileComputerName(props: {
+  readonly name: string | null;
+}) {
+  if (props.name === null) return null;
+  return (
+    <TooltipWrapper label={props.name} side="top" sideOffset={6} align="center">
+      {/* A real button, not `tabIndex` on a span
+          (jsx-a11y/no-noninteractive-tabindex), so a keyboard can reach the
+          full name of a truncated computer. No `onClick`: focus is its job. */}
+      <button
+        type="button"
+        data-testid="browser-tile-computer-name"
+        aria-label={props.name}
+        className="min-w-0 max-w-[30%] shrink cursor-default truncate rounded-sm bg-transparent text-left text-ui-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        {props.name}
+      </button>
+    </TooltipWrapper>
   );
 }
 
