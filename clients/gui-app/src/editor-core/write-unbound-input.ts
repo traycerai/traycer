@@ -54,7 +54,7 @@ function survivingRanges(
  * Places one typed step. A step that deleted text is mapped across anything
  * a peer inserted inside that text, so where the range now holds more than
  * the step deleted, only what is still the person's is deleted and the
- * step's content is inserted where the range began: the peer's words stay.
+ * step's content is inserted after what remains: the peer's words stay.
  */
 function placeStep(
   result: Transform,
@@ -81,11 +81,14 @@ function placeStep(
   let complete = true;
   for (const range of survivingRanges(step.from, step.to, mapping).reverse()) {
     const deletion = replaceStep(result.doc, range.from, range.to);
-    if (deletion !== null && result.maybeStep(deletion).failed !== null)
+    if (deletion === null || result.maybeStep(deletion).failed !== null)
       complete = false;
   }
   const maps = result.mapping.maps.slice(start);
-  const insertion = new ReplaceStep(mapped.from, mapped.from, step.slice);
+  // After the peer's content, so a later step at the word's end, which no
+  // mirror recovers, still lands next to the word rather than past the peer.
+  const at = result.mapping.slice(start).map(mapped.to, -1);
+  const insertion = new ReplaceStep(at, at, step.slice);
   if (result.maybeStep(insertion).failed !== null)
     return { maps, mirror: null, complete: false };
   return { maps, mirror: insertion.getMap(), complete };

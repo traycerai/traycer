@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/core";
 import { Plugin, type Transaction } from "@tiptap/pm/state";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { flushEditorDOM } from "@/editor-core/flush-editor-dom";
 import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 import { Awareness } from "y-protocols/awareness";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
@@ -661,25 +662,64 @@ describe("transactional editor handoff", () => {
       }
     });
 
-    it("(e) keeps a peer insertion inside a word a composition replaces", async () => {
-      const { editor, hook, outgoing, candidate } =
-        await failUnboundInstallWhileComposing("old word", (current) => {
+    /** One composition keystroke, read by the editor as a browser's observer reads it. */
+    function keystroke(editor: Editor, text: string): void {
+      act(() => {
+        composeText(editor, text);
+        flushEditorDOM(editor.view);
+      });
+    }
+
+    /** `old word` with `word` selected and under composition, and a peer's `X` inside it. */
+    async function composeOverSelectionWithPeerInsertion() {
+      const fixture = await failUnboundInstallWhileComposing(
+        "old word",
+        (current) => {
           current.commands.setTextSelection({ from: 5, to: 9 });
           startComposition(current);
-        });
+        },
+      );
+      expect(editorYjsBinding(fixture.editor)?.prosemirrorView).toBeFalsy();
+      successorText(fixture.candidate).insert(6, "X");
+      return fixture;
+    }
+
+    it("(e) keeps a peer insertion inside a word a composition replaces", async () => {
+      const { editor, hook, outgoing, candidate } =
+        await composeOverSelectionWithPeerInsertion();
       try {
-        expect(editorYjsBinding(editor)?.prosemirrorView).toBeFalsy();
-        successorText(candidate).insert(6, "X");
-        act(() => composeText(editor, "old か"));
-        act(() => composeText(editor, "old かん"));
-        act(() => composeText(editor, "old 漢"));
+        keystroke(editor, "old か");
+        keystroke(editor, "old かん");
+        keystroke(editor, "old 漢");
         act(() => endComposition(editor, "漢"));
         const rebuilt = await rebuiltEditor(hook, editor);
         await waitFor(() =>
-          expect(rebuilt.state.doc.textContent).toBe("old 漢X"),
+          expect(rebuilt.state.doc.textContent).toBe("old X漢"),
         );
         expect(candidate.fragment.toJSON()).toBe(
-          "<paragraph>old 漢X</paragraph>",
+          "<paragraph>old X漢</paragraph>",
+        );
+        expect(reportedLeftOut()).toBe(false);
+      } finally {
+        hook.unmount();
+        outgoing.doc.destroy();
+        candidate.doc.destroy();
+      }
+    });
+
+    it("(f) keeps a word composed over a selection contiguous when it is committed unconverted", async () => {
+      const { editor, hook, outgoing, candidate } =
+        await composeOverSelectionWithPeerInsertion();
+      try {
+        keystroke(editor, "old か");
+        keystroke(editor, "old かん");
+        act(() => endComposition(editor, "かん"));
+        const rebuilt = await rebuiltEditor(hook, editor);
+        await waitFor(() =>
+          expect(rebuilt.state.doc.textContent).toBe("old Xかん"),
+        );
+        expect(candidate.fragment.toJSON()).toBe(
+          "<paragraph>old Xかん</paragraph>",
         );
         expect(reportedLeftOut()).toBe(false);
       } finally {
