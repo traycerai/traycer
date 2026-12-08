@@ -1381,6 +1381,86 @@ describe("RemoteNetworks", () => {
     expect(remotePartitionsOfUser("user-a")).toEqual([persisted, inMemory]);
   });
 
+  it("ends a home network the saved-logins toggle left, releasing its hold on main's session and keeping its jar, and builds it again when saving comes back", async () => {
+    await setBrowserSavedLoginsEnabled(true);
+    const row = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Home A",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/a",
+      publicKey: "a2V5LWE=",
+    });
+    const opened: FakeTunnelSessionPort[] = [];
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => {
+        const next = new FakeTunnelSessionPort(true, "supported");
+        opened.push(next);
+        return next;
+      },
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+      onPartitionDelta: () => false,
+    });
+    activeNetworks.push(networks);
+    const persisted = remotePartitionFor("user-a", "host-a");
+    expect(await networks.ensure("host-a")).toMatchObject({
+      kind: "ready",
+      partition: persisted,
+    });
+    const persistedPort = proxyPortFromSession(persisted);
+    const [persistedView] = opened;
+    if (persistedView === undefined) throw new Error("no session opened");
+    // A private session's network follows no pref: no toggle ends it.
+    const isolated = await networks.ensureIsolated("host-a", "session-1");
+    if (isolated.kind !== "ready") throw new Error("expected isolated network");
+    const isolatedPort = proxyPortFromSession(isolated.partition);
+    const isolatedView = opened.at(-1);
+    const isolatedStaysLive = (): void => {
+      expect(isolatedView?.closeCalls).toBe(0);
+      const answer = networks.answerChallenge(makeProxyChallenge(isolatedPort));
+      expect(answer).not.toBe(null);
+      expect(answer).not.toBe("cancel");
+    };
+
+    // Off: the tabs moved to memory, and nothing of the persisted network
+    // stays live - its listener answers nothing, and main's session to the
+    // home is no longer held for it. Its jar is untouched.
+    await setBrowserSavedLoginsEnabled(false);
+    await networks.endNetworksOffCurrentPartition();
+    expect(persistedView.closeCalls).toBe(1);
+    expect(networks.answerChallenge(makeProxyChallenge(persistedPort))).toBe(
+      null,
+    );
+    expect(getOrCreateSession(persisted).clearStorageDataCalls).toBe(0);
+    expect(remotePartitionsOfUser("user-a")).toEqual([persisted]);
+    isolatedStaysLive();
+
+    const inMemory = remotePartitionFor("user-a", "host-a");
+    expect(await networks.ensure("host-a")).toMatchObject({
+      kind: "ready",
+      partition: inMemory,
+    });
+    const inMemoryView = opened.at(-1);
+
+    // On: the same for the in-memory network, and the persisted partition
+    // gets a network again.
+    await setBrowserSavedLoginsEnabled(true);
+    await networks.endNetworksOffCurrentPartition();
+    expect(inMemoryView?.closeCalls).toBe(1);
+    isolatedStaysLive();
+    expect(await networks.ensure("host-a")).toMatchObject({
+      kind: "ready",
+      partition: persisted,
+    });
+    expect(getOrCreateSession(persisted).clearStorageDataCalls).toBe(0);
+  });
+
   it("keeps the port a retired network's session still points at from the next listener, even when the OS hands it straight back", async () => {
     await setBrowserSavedLoginsEnabled(true);
     const row = makeRemoteEntry({

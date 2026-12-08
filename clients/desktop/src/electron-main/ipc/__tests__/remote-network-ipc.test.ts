@@ -42,6 +42,10 @@ const state = vi.hoisted(() => ({
     readonly BrowserViewNativeTabCapability[]
   >(),
   endNetworksExceptCalls: [] as Array<string | null>,
+  /** Each `endNetworksOffCurrentPartition`, with how many reports preceded it. */
+  endedOffCurrentPartition: [] as number[],
+  /** Makes the next `endNetworksOffCurrentPartition` throw. */
+  endOffCurrentPartitionThrows: false,
   clearSiteInTabCalls: [] as Array<{
     readonly domain: string;
     readonly guestSession: object;
@@ -383,6 +387,15 @@ vi.mock(
         super.endNetworksExcept(userId);
       }
 
+      override async endNetworksOffCurrentPartition(): Promise<void> {
+        state.endedOffCurrentPartition.push(state.reported.length);
+        if (state.endOffCurrentPartitionThrows) {
+          state.endOffCurrentPartitionThrows = false;
+          throw new Error("teardown failed");
+        }
+        await super.endNetworksOffCurrentPartition();
+      }
+
       override async clearSiteInTab(
         domain: string,
         guestSession: object,
@@ -541,6 +554,8 @@ describe("remote-network IPC wiring", () => {
     state.closeRealTabsCalls.length = 0;
     state.liveTabsByWindowEpic.clear();
     state.endNetworksExceptCalls.length = 0;
+    state.endedOffCurrentPartition.length = 0;
+    state.endOffCurrentPartitionThrows = false;
     state.clearSiteInTabCalls.length = 0;
     state.confirmationDetails.length = 0;
     state.managerOptions = null;
@@ -817,6 +832,8 @@ describe("remote-network IPC wiring", () => {
 
     expect(reportedGuests()).toEqual([local, real]);
     expect(getOrCreateSession(persisted).clearStorageDataCalls).toBe(0);
+    // The home networks the tabs left end once their homes are told.
+    expect(state.endedOffCurrentPartition).toEqual([1]);
 
     state.reported.length = 0;
     state.recreated.push(local, real);
@@ -938,6 +955,28 @@ describe("remote-network IPC wiring", () => {
       true,
       false,
     ]);
+  });
+
+  it("answers the saved-logins toggle by the pref alone when ending the home networks it left throws", async () => {
+    const bridge = makeBridge({
+      userId: "user-a",
+      token: "tok-a",
+      verified: true,
+    });
+    registerBrowserViewIpc(bridge as never);
+    disposers.push(...bridge.disposeFns);
+    const setSavedLogins = bridge.handlers.get(
+      RunnerHostInvoke.browserViewSaveLoginsSet,
+    );
+    if (setSavedLogins === undefined) throw new Error("missing toggle");
+    const real = guest("host-1", "real-tab");
+    state.recreated.push(real);
+    state.endOffCurrentPartitionThrows = true;
+
+    await expect(setSavedLogins({}, false)).resolves.toBe(false);
+    expect(isBrowserSavedLoginsEnabled()).toBe(false);
+    expect(reportedGuests()).toEqual([real]);
+    expect(state.endedOffCurrentPartition).toEqual([1]);
   });
 
   it("tells the homes of every guest Forget saved logins recreated", async () => {
