@@ -4,6 +4,7 @@ import { checkoutCommit } from "./scripts/checkout-commit";
 import { resolveMobileEnvironment } from "./scripts/mobile-environment";
 import { sentryDsnFromEnv } from "./scripts/sentry-dsn";
 import { mobileSentryReleaseFromEnv } from "./scripts/sentry-upload";
+import platformFloor from "./platform-floor.json";
 
 /**
  * Capacitor configuration for the Traycer mobile runner.
@@ -93,10 +94,18 @@ const config: CapacitorConfig = {
   // a build is debugged, so no build writes it.
   loggingBehavior: "none",
   ios: pageInspection,
-  android: pageInspection,
+  // Below this WebView the bundle cannot run (`platform-floor.json`), so
+  // Capacitor opens `server.errorPath` instead of the app.
+  android: {
+    ...pageInspection,
+    minWebViewVersion: platformFloor.androidWebView,
+  },
   server: {
     iosScheme: "http",
     androidScheme: "http",
+    // Also opened, on both platforms, when the app's page fails to load, so
+    // the page names the WebView only when the WebView is below the floor.
+    errorPath: "start-failure.html",
   },
   plugins: {
     CapacitorHttp: {

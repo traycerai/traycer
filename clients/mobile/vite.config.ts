@@ -33,6 +33,7 @@ import {
   sentryWorkerPluginOptions,
 } from "./scripts/sentry-upload";
 import { RELAY_BASE_URL, shippedConfig } from "./scripts/shipped-config";
+import platformFloor from "./platform-floor.json";
 
 // Dev-server endpoint that re-reads the host's pid.json on every request. The
 // baked define config only captures the host port as of Vite startup; the dev
@@ -456,7 +457,12 @@ export default defineConfig(async (): Promise<UserConfig> => {
       },
     },
     build: {
-      target: "es2022",
+      // The oldest WebViews the app runs on (`platform-floor.json`); syntax
+      // above them is lowered, and a WKWebView is the Safari of its iOS.
+      target: [
+        `safari${platformFloor.ios}`,
+        `chrome${platformFloor.androidWebView}`,
+      ],
       emptyOutDir: true,
       outDir: webOutDir,
       // The tunnel-friendly development bundle favors rebuild speed and
