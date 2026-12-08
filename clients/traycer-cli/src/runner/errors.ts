@@ -118,6 +118,7 @@ export const CLI_ERROR_CODES = {
   SANDBOX_FROZEN: "E_SANDBOX_FROZEN",
   SANDBOX_CREDIT_SHORT: "E_SANDBOX_CREDIT_SHORT",
   SANDBOX_WAKE_FAILED: "E_SANDBOX_WAKE_FAILED",
+  SANDBOX_AMOUNT_DUE: "E_SANDBOX_AMOUNT_DUE",
   // The host answered, but the call needed the cloud and the cloud gave the
   // host no verdict (mirrors the host's typed `E_CLOUD_UNREACHABLE`). Says
   // nothing about the target; running the command again once the network is
@@ -347,6 +348,7 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.SANDBOX_FROZEN,
     CLI_ERROR_CODES.SANDBOX_CREDIT_SHORT,
     CLI_ERROR_CODES.SANDBOX_WAKE_FAILED,
+    CLI_ERROR_CODES.SANDBOX_AMOUNT_DUE,
     CLI_ERROR_CODES.CLOUD_UNREACHABLE,
     CLI_ERROR_CODES.HOST_BUSY,
     CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,

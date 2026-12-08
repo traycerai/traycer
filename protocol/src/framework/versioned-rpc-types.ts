@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { WorktreeBusyHolder } from "./worktree-busy-holders";
 import type { EnvironmentStaleWrite } from "./environment-stale-write";
+import type { SandboxAmountDue } from "./sandbox-amount-due";
 
 declare const validatedMethodVersionRegistryBrand: unique symbol;
 declare const validatedVersionedRpcRegistryBrand: unique symbol;
@@ -282,6 +283,11 @@ export const RPC_ERROR_CODES = [
   // before the request could be sent.
   "SANDBOX_CREDIT_SHORT",
   "SANDBOX_WAKE_FAILED",
+  // The wake was refused because the sandbox's payer has unpaid sandbox
+  // usage. The envelope's `amountDue` names the payer and the amount (see
+  // `sandbox-amount-due.ts`); the message says the same for a client that
+  // predates the code. Not retryable until the amount is paid.
+  "SANDBOX_AMOUNT_DUE",
   // Current hosts raise this only when a team-delivered setting requires a
   // host bound to the same team.
   "SANDBOX_HOST_REFUSES_CREDENTIALS",
@@ -419,6 +425,8 @@ export type RpcErrorDetails = {
    * `ENVIRONMENT_WRITE_STALE` only. See `environment-stale-write.ts`.
    */
   staleWrite?: EnvironmentStaleWrite;
+  /** The payer and the amount, on `SANDBOX_AMOUNT_DUE` only. */
+  amountDue?: SandboxAmountDue;
 };
 
 export type RpcContract<

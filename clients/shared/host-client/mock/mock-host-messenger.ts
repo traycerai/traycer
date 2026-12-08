@@ -346,6 +346,7 @@ function restampHostRpcError(
     doorRefusal: cause.doorRefusal,
     holders: cause.holders,
     staleWrite: cause.staleWrite,
+    amountDue: cause.amountDue,
   };
   let error: HostRpcError;
   if (cause instanceof RetryableTransportError) {

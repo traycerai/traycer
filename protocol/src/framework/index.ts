@@ -75,6 +75,17 @@ export {
   staleWriteForCode,
   staleWriteWireFieldSchema,
 } from "./environment-stale-write";
+export type {
+  SandboxAmountDue,
+  SandboxDuePayerScope,
+} from "./sandbox-amount-due";
+export {
+  SANDBOX_AMOUNT_DUE_CODE,
+  amountDueForCode,
+  amountDueWireFieldSchema,
+  sandboxAmountDueSchema,
+  sandboxDuePayerScopeSchema,
+} from "./sandbox-amount-due";
 export {
   HOLDERS_REVISION_DIGEST_PATTERN,
   holdersRevisionWireFieldSchema,

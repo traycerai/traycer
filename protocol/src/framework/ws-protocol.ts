@@ -16,6 +16,10 @@ import {
   type EnvironmentStaleWrite,
 } from "./environment-stale-write";
 import { doorReasonWireFieldSchema } from "./door-reason";
+import {
+  amountDueWireFieldSchema,
+  type SandboxAmountDue,
+} from "./sandbox-amount-due";
 import { lazySchema } from "./lazy-schema";
 
 /**
@@ -439,6 +443,8 @@ export type HostResponseFrame = {
     readonly holders?: readonly WorktreeBusyHolder[];
     readonly holdersRevision?: string;
     readonly staleWrite?: EnvironmentStaleWrite;
+    /** `SANDBOX_AMOUNT_DUE`'s payer and amount. */
+    readonly amountDue?: SandboxAmountDue;
     /**
      * A persistent-session request whose bearer check failed transiently
      * (the validator's `NETWORK_ERROR`, the same class `fatalError.retryable`
@@ -669,6 +675,8 @@ export const hostResponseErrorSchema = z.object({
   holdersRevision: holdersRevisionWireFieldSchema,
   // `ENVIRONMENT_WRITE_STALE`'s detail; sanitized to absent like `holders`.
   staleWrite: staleWriteWireFieldSchema,
+  // `SANDBOX_AMOUNT_DUE`'s detail; sanitized to absent like `holders`.
+  amountDue: amountDueWireFieldSchema,
   // A persistent-session request whose bearer check failed transiently
   // (the validator's `NETWORK_ERROR`, the same class `fatalError.retryable`
   // carries on the open frame). Absent on every other envelope, including

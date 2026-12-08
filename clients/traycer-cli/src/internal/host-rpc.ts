@@ -1598,7 +1598,8 @@ function mapHostRpcError(err: HostRpcError): CliError {
   if (
     err.code === "SANDBOX_FROZEN" ||
     err.code === "SANDBOX_CREDIT_SHORT" ||
-    err.code === "SANDBOX_WAKE_FAILED"
+    err.code === "SANDBOX_WAKE_FAILED" ||
+    err.code === "SANDBOX_AMOUNT_DUE"
   ) {
     return cliError({
       code: CLI_ERROR_CODES[err.code],

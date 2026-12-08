@@ -27,7 +27,7 @@ import {
   type SandboxCost,
   type SandboxCreateAccepted,
   type SandboxCreateRequest,
-  type SandboxDuePayerScope,
+  type SandboxAmountDue,
   type SandboxLifecycleVerb,
   type SandboxListResponse,
   type SandboxPatchRequest,
@@ -115,7 +115,7 @@ export type SandboxControlFailure =
       /** A server-composed sentence for the person, shown verbatim. */
       readonly message: string | null;
       /** What the payer owes, on an `amount-due` refusal; `null` on every other. */
-      readonly amountDue: SandboxRefusalAmountDue | null;
+      readonly amountDue: SandboxAmountDue | null;
     }
   | { readonly kind: "network-error"; readonly detail: string }
   /**
@@ -124,15 +124,6 @@ export type SandboxControlFailure =
    * user-facing line.
    */
   | { readonly kind: "unavailable"; readonly reason: string };
-
-/**
- * An `insufficient_credit` refusal whose payer has unpaid sandbox usage
- * (`reason: "amount-due"`): who owes, and how much.
- */
-export interface SandboxRefusalAmountDue {
-  readonly payerScope: SandboxDuePayerScope;
-  readonly payerDueMillicredits: number;
-}
 
 export type SandboxListFetchResult =
   | { readonly kind: "ok"; readonly response: SandboxListResponse }
@@ -400,7 +391,7 @@ function failureOf(status: number, body: unknown): SandboxControlFailure {
 }
 
 /** An `amount-due` refusal's payer and amount; `null` unless it names both. */
-function amountDueOf(body: SandboxRefusalBody): SandboxRefusalAmountDue | null {
+function amountDueOf(body: SandboxRefusalBody): SandboxAmountDue | null {
   const { payerScope, payerDueMillicredits } = body;
   if (
     body.reason !== SANDBOX_CREDIT_REASON_AMOUNT_DUE ||
@@ -1135,7 +1126,7 @@ export type SandboxWakeOutcome =
       readonly shortfallMc: number | null;
       readonly creditSource?: SandboxCreditSource | null;
       readonly burnMcPerHour: number | null;
-      readonly amountDue: SandboxRefusalAmountDue | null;
+      readonly amountDue: SandboxAmountDue | null;
     }
   | { readonly kind: "wake-not-available" }
   | { readonly kind: "not-wakeable"; readonly state: HostSandboxState | null }

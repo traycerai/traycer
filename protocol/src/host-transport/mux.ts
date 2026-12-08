@@ -14,6 +14,7 @@ import {
 import type { SchemaVersion } from "../framework/versioned-rpc-types";
 import type { WorktreeBusyHolder } from "../framework/worktree-busy-holders";
 import type { EnvironmentStaleWrite } from "../framework/environment-stale-write";
+import type { SandboxAmountDue } from "../framework/sandbox-amount-due";
 import {
   clientHandshakeIdentitySchema,
   type ClientHandshakeIdentity,
@@ -382,6 +383,7 @@ export interface WireRpcErrorDetails {
   readonly holders?: readonly WorktreeBusyHolder[];
   readonly holdersRevision?: string;
   readonly staleWrite?: EnvironmentStaleWrite;
+  readonly amountDue?: SandboxAmountDue;
   /** A transient refusal: the call may be sent again unchanged. */
   readonly retryable?: boolean;
   readonly restartIntent?: HostRestartIntent;

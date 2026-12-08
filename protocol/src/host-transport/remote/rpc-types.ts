@@ -4,6 +4,11 @@ import {
   type EnvironmentStaleWrite,
 } from "../../framework/environment-stale-write";
 import {
+  SANDBOX_AMOUNT_DUE_CODE,
+  amountDueForCode,
+  type SandboxAmountDue,
+} from "../../framework/sandbox-amount-due";
+import {
   holdersRevisionWireFieldSchema,
   isRpcErrorCode,
   worktreeBusyHoldersSchema,
@@ -171,6 +176,12 @@ export class HostRpcError extends Error {
    * omitted it, or when it failed schema parse.
    */
   readonly staleWrite: EnvironmentStaleWrite | null;
+  /**
+   * The payer and the amount, on `SANDBOX_AMOUNT_DUE`. `null` on every other
+   * code, when the envelope omitted it (a host before the field), or when it
+   * failed schema parse.
+   */
+  readonly amountDue: SandboxAmountDue | null;
   /** In the shape a door refusal takes; `null` on every other answer: the socket stays up. */
   readonly doorRefusal: FatalErrorDetails | null;
 
@@ -183,6 +194,7 @@ export class HostRpcError extends Error {
     holders?: readonly WorktreeBusyHolder[] | null;
     holdersRevision?: string | null;
     staleWrite?: EnvironmentStaleWrite | null;
+    amountDue?: SandboxAmountDue | null;
     doorRefusal?: FatalErrorDetails | null;
   }) {
     super(details.message);
@@ -200,6 +212,10 @@ export class HostRpcError extends Error {
     this.staleWrite =
       details.code === ENVIRONMENT_WRITE_STALE_CODE
         ? (details.staleWrite ?? null)
+        : null;
+    this.amountDue =
+      details.code === SANDBOX_AMOUNT_DUE_CODE
+        ? (details.amountDue ?? null)
         : null;
     this.doorRefusal = details.doorRefusal ?? null;
   }
@@ -221,6 +237,7 @@ export class HostRpcError extends Error {
         error.holdersRevision,
       ),
       staleWrite: staleWriteForCode(error.code, error.staleWrite),
+      amountDue: amountDueForCode(error.code, error.amountDue),
     });
   }
 
@@ -231,6 +248,7 @@ export class HostRpcError extends Error {
       readonly holders?: unknown;
       readonly holdersRevision?: unknown;
       readonly staleWrite?: unknown;
+      readonly amountDue?: unknown;
       readonly retryable?: boolean;
       readonly doorReason?: string;
     },
@@ -250,6 +268,7 @@ export class HostRpcError extends Error {
         error.holdersRevision,
       ),
       staleWrite: staleWriteForCode(error.code, error.staleWrite),
+      amountDue: amountDueForCode(error.code, error.amountDue),
       doorRefusal:
         doorReason === undefined
           ? null

@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
+  sandboxDuePayerScopeSchema,
+  type SandboxDuePayerScope,
+} from "@traycer/protocol/framework/sandbox-amount-due";
+import {
   HOST_SANDBOX_STATES,
   hostUpdatePolicySchema,
   type HostSandboxState,
@@ -1110,21 +1114,11 @@ export const sandboxCreateAcceptedSchema: z.ZodType<SandboxCreateAccepted> =
 /** The balance a spend gate checked; absent on older servers. */
 export type SandboxCreditSource = "personal" | "team-allowance" | "team";
 
-/**
- * Who owes for sandbox usage on an `amount-due` refusal: the caller, or the
- * team whose environment the sandbox is in.
- */
-export type SandboxDuePayerScope =
-  | { readonly kind: "personal" }
-  | { readonly kind: "team"; readonly environmentId: string };
-
-export const sandboxDuePayerScopeSchema: z.ZodType<SandboxDuePayerScope> =
-  lazySchema(() =>
-    z.discriminatedUnion("kind", [
-      z.object({ kind: z.literal("personal") }),
-      z.object({ kind: z.literal("team"), environmentId: z.string().min(1) }),
-    ]),
-  );
+export {
+  sandboxDuePayerScopeSchema,
+  type SandboxAmountDue,
+  type SandboxDuePayerScope,
+} from "@traycer/protocol/framework/sandbox-amount-due";
 
 /**
  * The `insufficient_credit` reason for a payer with unpaid sandbox usage: the
