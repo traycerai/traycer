@@ -727,8 +727,9 @@ export interface CreatePoolTransportOptions<
  * pool-like manifest cannot obtain what a pool is given, and a pool cannot
  * obtain what a sandbox is given.
  *
- * Its evidence goes to {@link poolSessionPresence} and never to the selection
- * authority: the pool is not a host the app may choose.
+ * Its evidence, and its refusal of this app's version, go to
+ * {@link poolSessionPresence} and never to the selection authority or the host
+ * door store: the pool is not a host the app may choose.
  *
  * Returns `null` in the same build-time gaps `createRemoteHostTransport`
  * does: an entry with no URL, or no usable auth context.
@@ -779,6 +780,10 @@ export function createPoolHostTransport<
         webSocketFactory: options.webSocketFactory,
         requestId: options.requestId,
         evidence: poolSessionPresence,
+        door: poolSessionPresence.versionDoor(
+          options.entry.hostId,
+          options.userId,
+        ),
         clientIdentity: options.clientIdentity,
         windowLineageId: options.windowLineageId,
         // `host.status` is one of the two floor methods the pool serves

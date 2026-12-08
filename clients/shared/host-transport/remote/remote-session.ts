@@ -255,6 +255,8 @@ export interface PoolSessionOptions<
   readonly bearer: BearerSourceProvider;
   readonly auth: StreamAuthRevalidator | null;
   readonly evidence: RemoteSessionEvidence<"pool-direct">;
+  /** Hears the pool's answer to each `open`: its refusals, and its admission. */
+  readonly door: HostDoorObserver | null;
 }
 
 /**
@@ -910,9 +912,11 @@ function createReleasedSignOnSessionAuth(
 function createClientPoolSessionAuth(
   bearer: BearerSourceProvider,
   auth: StreamAuthRevalidator | null,
+  door: HostDoorObserver | null,
 ): PoolSessionAuth {
   const readBearer = bearerReader(bearer);
   return {
+    ...(door === null ? {} : { door }),
     missingOpenAuthCause: "missing-bearer",
     readOpenAuth: () => {
       const token = readBearer();
@@ -952,7 +956,7 @@ function toProtocolSessionOptions<
     unaryResponseMs: UNARY_RESPONSE_TIMEOUT_MS,
   };
   if ("poolUrl" in options) {
-    const { bearer, auth, ...coreOptions } = options;
+    const { bearer, auth, door, ...coreOptions } = options;
     return {
       ...coreOptions,
       ...clientWiring,
@@ -960,7 +964,7 @@ function toProtocolSessionOptions<
       minimumStreamVersions: new Map([
         [chatSubscribeV18.method, chatSubscribeV18.schemaVersion],
       ]),
-      auth: createClientPoolSessionAuth(bearer, auth),
+      auth: createClientPoolSessionAuth(bearer, auth, door),
     };
   }
   const {
