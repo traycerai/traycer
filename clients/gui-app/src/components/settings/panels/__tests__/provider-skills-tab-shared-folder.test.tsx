@@ -185,30 +185,14 @@ function openRow(name: string): HTMLElement {
 }
 
 describe("a shared folder's skill on a host that runs environments", () => {
-  it("keeps the Shared badge and promotes through the existing flow, at global scope", () => {
+  it("keeps the Shared badge without an add action", () => {
     render(<ProviderSkillsTab state={state()} />);
-
     expect(
       screen.getByRole("button", { name: "Open hand-placed (Shared)" }),
     ).toBeDefined();
-    fireEvent.click(screen.getByRole("button", { name: "Add to Personal" }));
-
-    expect(shared.promotions).toEqual([
-      { scope: "global", name: "hand-placed" },
-    ]);
-  });
-
-  it("names the team a team-bound host serves on the promote", () => {
-    shared.served = { environmentId: "env_acme", name: "Acme", team: true };
-
-    render(<ProviderSkillsTab state={state()} />);
-
-    expect(screen.getByRole("button", { name: "Add to Acme" })).toBeDefined();
     expect(
       screen.queryByRole("button", { name: "Add to Personal" }),
     ).toBeNull();
-    const dialog = within(openRow("Open hand-placed (Shared)"));
-    expect(dialog.getByText(/or add it to Acme\./)).toBeDefined();
   });
 
   it("offers no promote at project scope, which the host refuses", () => {

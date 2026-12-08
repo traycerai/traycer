@@ -18,15 +18,11 @@ import {
 } from "@/components/ui/select";
 import { providerDisplayName } from "@/lib/provider-ordering";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
-import {
-  useConfigurationSource,
-  useCanEditConfiguration,
-} from "./configuration-source";
+import { useConfigurationSource } from "./configuration-source";
 import { usePickedTeamLabel } from "./team-pick-label";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import { TeamViewingHostPicker } from "./team-viewing-host-picker";
 import { TeamContentNeedsHost } from "./team-content-needs-host";
-import { TeamSkillUpload } from "./team-skill-upload";
 import { ConfigurationReadFailed } from "./team-read-failed";
 import { SkillsIntroduction } from "./configuration-introduction";
 
@@ -49,7 +45,6 @@ export function TeamSkills(props: {
   readonly providerId: ProviderId | null;
 }): ReactNode {
   const source = useConfigurationSource();
-  const canEdit = useCanEditConfiguration();
   const scope = useTeamViewingHost();
   const name =
     usePickedTeamLabel(source.kind === "pool" ? source.environmentId : "") ??
@@ -128,12 +123,6 @@ export function TeamSkills(props: {
               state={state}
             />
           )}
-          {canEdit ? (
-            <TeamSkillUpload
-              onNotServed={() => setNotServed(true)}
-              importAction={null}
-            />
-          ) : null}
         </TeamViewingHostBinding>
       )}
     </section>

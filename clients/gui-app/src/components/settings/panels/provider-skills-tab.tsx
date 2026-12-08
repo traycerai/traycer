@@ -4,7 +4,6 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import {
-  AddToPersonalButton,
   PersonalEntryMark,
   type PersonalMarkTarget,
 } from "@/components/settings/personal/personal-entry-mark";
@@ -463,9 +462,8 @@ function ProviderSkillsTabBody({
             providerRoot={providerRoot}
             audiences={audiences}
             environment={environment.served}
-            pending={composerPending || environment.writing}
+            pending={composerPending}
             onMutate={onComposerMutate}
-            onEnvironmentWrite={environment.write}
             onEnvironmentImport={(from) => {
               setComposerOpen(false);
               setEnvironmentImport(from);
@@ -658,7 +656,6 @@ function ProviderSkillsTabBody({
       <SkillsListBody
         markTarget={{ entryKind: "skills", providerId, scope: effectiveScope }}
         hostRunsEnvironments={environment.hostRunsEnvironments}
-        environmentName={environment.served?.name ?? null}
         providerLabel={providerLabel}
         projectNeedsWorkspace={projectNeedsWorkspace}
         workspacesLoading={workspacesLoading}
@@ -935,7 +932,6 @@ function SkillUpdateConfirm({
 function SkillsListBody({
   markTarget,
   hostRunsEnvironments,
-  environmentName,
   providerLabel,
   projectNeedsWorkspace,
   workspacesLoading,
@@ -956,7 +952,6 @@ function SkillsListBody({
   readonly markTarget: PersonalMarkTarget;
   /** The host only reads a shared folder's skills: they offer the promote. */
   readonly hostRunsEnvironments: boolean | null;
-  readonly environmentName: string | null;
   readonly providerLabel: string;
   readonly projectNeedsWorkspace: boolean;
   readonly workspacesLoading: boolean;
@@ -1050,7 +1045,6 @@ function SkillsListBody({
           providerLabel={providerLabel}
           markTarget={markTarget}
           hostRunsEnvironments={hostRunsEnvironments}
-          environmentName={environmentName}
           onOpen={() => {
             onOpenSkill(skill);
           }}
@@ -1195,7 +1189,6 @@ function SkillRow({
   providerLabel,
   markTarget,
   hostRunsEnvironments,
-  environmentName,
   onOpen,
 }: {
   readonly skill: ProviderSkill;
@@ -1203,7 +1196,6 @@ function SkillRow({
   /** Where the row's Personal mark reads from (`PersonalEntryMark`). */
   readonly markTarget: PersonalMarkTarget;
   readonly hostRunsEnvironments: boolean | null;
-  readonly environmentName: string | null;
   readonly onOpen: () => void;
 }): ReactNode {
   return (
@@ -1273,7 +1265,6 @@ function SkillRow({
         skill={skill}
         markTarget={markTarget}
         hostRunsEnvironments={hostRunsEnvironments}
-        environmentName={environmentName}
       />
     </li>
   );
@@ -1288,38 +1279,17 @@ function SkillRowAction({
   skill,
   markTarget,
   hostRunsEnvironments,
-  environmentName,
 }: {
   readonly skill: ProviderSkill;
   readonly markTarget: PersonalMarkTarget;
   readonly hostRunsEnvironments: boolean | null;
-  readonly environmentName: string | null;
 }): ReactNode {
-  const personal = usePersonalEntryApplied(
-    "skills",
-    skill.name,
-    markTarget.scope,
-  );
   if (skill.source === "managed") return null;
-  if (
-    personal ||
-    hostRunsEnvironments === false ||
-    !isSharedFolderSkill(skill)
-  ) {
-    return <PersonalEntryMark target={markTarget} name={skill.name} />;
-  }
-  if (environmentName === null || markTarget.scope !== "global") return null;
-  return (
-    <AddToPersonalButton
-      entryKind="skills"
-      providerId={markTarget.providerId}
-      name={skill.name}
-      environmentName={environmentName}
-    />
-  );
+  if (hostRunsEnvironments !== false && isSharedFolderSkill(skill)) return null;
+  return <PersonalEntryMark target={markTarget} name={skill.name} />;
 }
 
-/** Native authoring stays host-local; a team adds room skills by upload. */
+/** Native authoring stays host-local. */
 function skillWrites(args: {
   readonly caps: ProviderSkillsCapabilities;
   readonly scope: ProviderNativeScope;

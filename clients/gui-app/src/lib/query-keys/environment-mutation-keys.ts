@@ -24,8 +24,6 @@ export const environmentMutationKeys = {
     ["environment.configuration.mcpServers.delete"] as const,
   configurationMcpServersSetEnabled: () =>
     ["environment.configuration.mcpServers.setEnabled"] as const,
-  configurationSkillsUpload: () =>
-    ["environment.configuration.skills.upload"] as const,
   configurationSkillsRemove: () =>
     ["environment.configuration.skills.remove"] as const,
   configurationSkillsSetProviders: () =>

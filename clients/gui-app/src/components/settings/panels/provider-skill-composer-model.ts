@@ -199,13 +199,9 @@ export const HOST_NOT_KNOWN_REASON = "This host is still connecting.";
 
 /** Why a shared folder's skill offers no edit, update or remove. */
 export function sharedFolderReadOnlyReason(
-  environmentName: string | null,
+  _environmentName: string | null,
 ): string {
-  const manage =
-    "Traycer reads this folder and doesn't change it. Manage this skill with whatever put it there";
-  return environmentName === null
-    ? `${manage}.`
-    : `${manage}, or add it to ${environmentName}.`;
+  return "Traycer reads this folder and doesn't change it. Manage this skill with whatever put it there.";
 }
 
 /**

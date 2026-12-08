@@ -2,7 +2,6 @@ import type {
   ProviderNativeMutateErrorCode,
   ProviderNativeMutateErrorCodeV15,
 } from "@traycer/protocol/host/provider-native-schemas";
-import { ENVIRONMENT_SKILL_READ_ONLY_REASON } from "@traycer/protocol/host/environment/configuration-contracts";
 import { formatCount } from "@/lib/format-count";
 import { teamCustodySentence } from "@/lib/sandboxes/secrets-page-copy";
 
@@ -135,36 +134,6 @@ export const READ_ONLY_EDIT_REFUSAL =
 /** An open draft whose skill another editor removed meanwhile. */
 export function skillRemovedLine(configuration: string): string {
   return `This skill was removed from ${configuration}.`;
-}
-
-/**
- * Why a skill upload was refused, by its outcome and reason; `skill` is the
- * name it was sent under, `configuration` "Personal" or the team's.
- */
-export function skillUploadRefusal(
-  answer: {
-    readonly outcome: "forbidden" | "refused";
-    readonly reason: string | null;
-  },
-  skill: string,
-  configuration: string,
-): string {
-  if (answer.outcome === "forbidden")
-    return `Only ${configuration}'s editors can add skills to it.`;
-  switch (answer.reason) {
-    case ENVIRONMENT_SKILL_READ_ONLY_REASON:
-      return `${skill} is set to Auto-update or Frozen, so it can't be replaced. Switch it to Evolve first.`;
-    case "not_ready":
-      return "This configuration isn't ready to change these settings yet.";
-    case "invalid_name":
-      return `${skill} has a name a skill can't have.`;
-    case "invalid_archive":
-      return "Couldn't read the skill archive.";
-    case "no_skill_md":
-      return "No SKILL.md found in that source.";
-    default:
-      return "Couldn't add this skill.";
-  }
 }
 
 /** Why a policy, update or restore write did not land, by its reason. */

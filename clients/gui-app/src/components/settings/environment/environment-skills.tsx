@@ -97,13 +97,9 @@ import { SkillsIntroduction } from "./configuration-introduction";
 import { OnHostOnlySkills } from "./on-host-only-entries";
 import { TeamContentNeedsHost } from "./team-content-needs-host";
 import { TeamReadFailed } from "./team-read-failed";
-import { TeamSkillUpload } from "./team-skill-upload";
 import { TeamSkills } from "./team-skills";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
-import {
-  TeamViewingHostPicker,
-  TeamViewingHostSwitch,
-} from "./team-viewing-host-picker";
+import { TeamViewingHostPicker } from "./team-viewing-host-picker";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import { EnvironmentSkillImportDialog } from "./environment-skill-import-dialog";
 import {
@@ -156,10 +152,6 @@ function useServedSkills() {
     method: "environment.configuration.skills.remove",
     environmentId,
   });
-  const uploadable = useHostSupportsMethod(servingHostId, {
-    method: "environment.configuration.skills.upload",
-    environmentId,
-  });
   const policiesSettable = useHostSupportsMethod(servingHostId, {
     method: "environment.configuration.skills.setPolicy",
     environmentId,
@@ -205,7 +197,6 @@ function useServedSkills() {
     searchable,
     switchesAvailable: switchesVersion !== null && switchesVersion !== false,
     removable,
-    uploadable,
     policiesSettable,
     updatable,
     restorable,
@@ -304,10 +295,9 @@ function EnvironmentSkills(props: {
   const list =
     props.providerId === null ? (
       <SkillsPageList
-        upload={
+        addControl={
           canEdit ? (
-            <AddSkillWithHost
-              uploadable={served.uploadable}
+            <AddSkill
               importable={importable}
               searchable={served.searchable}
               hostClient={served.scope.client}
@@ -353,43 +343,6 @@ function EnvironmentSkills(props: {
   );
 }
 
-/**
- * The add control, and the host switch an upload the host refused as
- * not-served asks for: it mounts from that refusal on, and not before, so the
- * room-read list above it carries no host line. The switch alone, because
- * `as reported by <host>` was never true of a list the room served, and with
- * its own open state, so it and a card's picker can never be two controls
- * opening as one.
- */
-function AddSkillWithHost(props: {
-  readonly uploadable: boolean;
-  readonly importable: boolean;
-  readonly searchable: boolean;
-  readonly hostClient: HostClient<HostRpcRegistry> | null;
-}): ReactNode {
-  const [needsHost, setNeedsHost] = useState(false);
-  const [picking, setPicking] = useState(false);
-  // Nothing to add, and no refusal asking for a host: the list stands alone.
-  if (!props.uploadable && !props.importable && !needsHost) return null;
-  return (
-    <div className="flex min-w-0 max-w-full flex-col gap-3">
-      <AddSkill
-        uploadable={props.uploadable}
-        importable={props.importable}
-        searchable={props.searchable}
-        hostClient={props.hostClient}
-        onNotServed={() => {
-          setNeedsHost(true);
-          setPicking(true);
-        }}
-      />
-      {needsHost ? (
-        <TeamViewingHostSwitch open={picking} onOpenChange={setPicking} />
-      ) : null}
-    </div>
-  );
-}
-
 /** The page's own words while the configuration's skills are being read. */
 function SkillsReading(props: { readonly name: string }): ReactNode {
   return (
@@ -404,17 +357,13 @@ function SkillsReading(props: { readonly name: string }): ReactNode {
 }
 
 /**
- * The page's ways to add a skill, drawn under the list: an archive upload
- * through the serving tier and, beside it, an import from a source on the
- * viewing host. The import opens the source sheet.
+ * The import control under the list opens the source sheet.
  */
 function AddSkill(props: {
-  readonly uploadable: boolean;
   readonly importable: boolean;
   /** The import offers a search of the public skills directory. */
   readonly searchable: boolean;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
-  readonly onNotServed: () => void;
 }): ReactNode {
   const [importing, setImporting] = useState(false);
   const importAction = props.importable ? (
@@ -429,16 +378,9 @@ function AddSkill(props: {
   ) : null;
   return (
     <>
-      {props.uploadable ? (
-        <TeamSkillUpload
-          onNotServed={props.onNotServed}
-          importAction={importAction}
-        />
-      ) : (
-        <div className="flex max-w-full flex-wrap items-center gap-2">
-          {importAction}
-        </div>
-      )}
+      <div className="flex max-w-full flex-wrap items-center gap-2">
+        {importAction}
+      </div>
       {importing ? (
         <EnvironmentSkillImportDialog
           hostClient={props.hostClient}
@@ -534,8 +476,8 @@ function policyNeedsConfirm(
 }
 
 function SkillsPageList(props: {
-  /** Archive upload and source import, under the list. `null` when adding is closed. */
-  readonly upload: ReactNode;
+  /** Source import, under the list. `null` when adding is closed. */
+  readonly addControl: ReactNode;
   readonly listed: ListedSkills;
   /** The viewing host checks each skill's source again on asking. */
   readonly checkable: boolean;
@@ -889,7 +831,7 @@ function SkillsPageList(props: {
           </CollapsibleContent>
         </Collapsible>
       )}
-      {props.upload}
+      {props.addControl}
       {removing === null ? null : (
         <RemoveSkillDialog
           skill={removing}

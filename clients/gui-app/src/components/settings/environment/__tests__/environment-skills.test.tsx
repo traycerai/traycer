@@ -254,105 +254,6 @@ async function expectIntroduction(
 }
 
 describe("The Skills page", () => {
-  it("shows an uploaded skill without a remount", async () => {
-    negotiateMethods({
-      ...BASE_METHODS,
-      "environment.configuration.skills.upload": LIST,
-    });
-    let uploaded = false;
-    const base = handlers({
-      list: listed([BUILT_IN], "pol-1"),
-      hostSkills: [],
-    });
-    const harness = mountTeamPage(poolSource("editor"), {
-      ...base,
-      "environment.configuration.skills.list": () =>
-        listed(uploaded ? [REVIEW, BUILT_IN] : [BUILT_IN], "pol-1"),
-      "environment.configuration.skills.upload": () => {
-        uploaded = true;
-        return { outcome: "saved" as const, reason: null };
-      },
-    });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-
-    const row = await screen.findByText("find-skills");
-    const skillName = screen.getByLabelText("Skill name");
-    const archive = screen.getByLabelText("Skill folder archive");
-    const body = row.closest("[data-settings-panel-body]");
-    expect(body).not.toBeNull();
-    expect(body?.contains(skillName)).toBe(true);
-    expect(body?.contains(archive)).toBe(true);
-    expect(skillName.closest("header")).toBeNull();
-    expect(skillName.closest("[role='dialog']")).toBeNull();
-    expect(
-      row.compareDocumentPosition(skillName) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(
-      screen.getByText("Choose a .tar.gz skill folder, up to 32 MB."),
-    ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Add a skill" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Add skill" })).toBeNull();
-    expect(
-      screen.queryByRole("heading", { level: 3, name: "Skills" }),
-    ).toBeNull();
-    await userEvent.type(skillName, "review");
-    await userEvent.upload(
-      screen.getByLabelText("Skill folder archive"),
-      new File([new Uint8Array([1, 2, 3, 4])], "review.tar.gz", {
-        type: "application/gzip",
-      }),
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Add a skill" }));
-
-    expect(await screen.findByText("Review a change.")).toBeTruthy();
-  });
-
-  it("mounts a host switch beside the upload only once the host refuses it as not-served, and never names a host for the room's list", async () => {
-    negotiateMethods({
-      ...BASE_METHODS,
-      "environment.configuration.skills.upload": LIST,
-    });
-    const harness = mountTeamPage(poolSource("editor"), {
-      ...handlers({ list: listed([BUILT_IN], null), hostSkills: [] }),
-      // Two eligible hosts, so a picker drawn here would have a switch in it.
-      "environment.host.list": () => ({
-        hosts: [
-          reachableHost,
-          { ...reachableHost, hostId: "host-b", hostLabel: "Studio" },
-        ],
-      }),
-      "environment.configuration.skills.upload": () => ({
-        outcome: "not_served" as const,
-        reason: null,
-      }),
-    });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-
-    // The list comes from the room, so the page names no host for it.
-    const skillName = await screen.findByLabelText("Skill name");
-    expect(skillName.closest("[role='dialog']")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Add skill" })).toBeNull();
-    await userEvent.type(skillName, "review");
-    expect(screen.queryByText(/as reported by/)).toBeNull();
-    expect(screen.queryAllByRole("combobox")).toHaveLength(0);
-
-    await userEvent.upload(
-      screen.getByLabelText("Skill folder archive"),
-      new File([new Uint8Array([1, 2, 3, 4])], "review.tar.gz", {
-        type: "application/gzip",
-      }),
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Add a skill" }));
-
-    // The refusal is the one moment this page needs a host of its own: a
-    // switch mounts and opens on the hosts it can switch to. (Its trigger is
-    // aria-hidden while the list is open, so the options are what to read.)
-    expect(await screen.findByRole("option", { name: "Studio" })).toBeTruthy();
-    // Still the switch alone: the skills on screen came from the room, and
-    // `as reported by <host>` was never true of them.
-    expect(screen.queryByText(/as reported by/)).toBeNull();
-  });
-
   describe("a skill's files that cannot be read", () => {
     async function openReview(
       nativeSkills: () => readonly ProviderSkill[],
@@ -2995,7 +2896,7 @@ describe("The Skills page's skills from a source", () => {
       expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
     });
 
-    it("shows the upload form and import together, and import opens its sheet", async () => {
+    it("opens the import sheet from the skills list", async () => {
       negotiateMethods({
         ...BASE_METHODS,
         "environment.configuration.skills.upload": LIST,
@@ -3011,21 +2912,12 @@ describe("The Skills page's skills from a source", () => {
       render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
 
       const row = await screen.findByText("review");
-      const skillName = screen.getByLabelText("Skill name");
       const importSkill = screen.getByRole("button", {
         name: "Import from source",
       });
-      expect(screen.getByLabelText("Skill folder archive")).toBeTruthy();
-      expect(
-        screen.getByText("Choose a .tar.gz skill folder, up to 32 MB."),
-      ).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Add a skill" })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Add skill" })).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
-      expect(skillName.closest("[role='dialog']")).toBeNull();
-      expect(importSkill.closest("[role='dialog']")).toBeNull();
       expect(
-        row.compareDocumentPosition(skillName) &
+        row.compareDocumentPosition(importSkill) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
       await userEvent.click(importSkill);

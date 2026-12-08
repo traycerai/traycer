@@ -3977,15 +3977,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       create or import, `unsupported_action` for an edit, update or remove),
       so the composer offers "<provider> only" and the served environment, and a
       row directly in a `.agents/skills` folder (`isSharedFolderSkill`) keeps its
-      Shared badge with "Add to <name>" (global scope, the one
-      `promoteToPersonal` takes) in place of Edit and Remove. A folder under the
-      served root the room has not captured also lists as `shared` and is not
-      that row: it stays editable. The environment option is the
-      environment this host serves, named by its name ("Personal", or the
-      team's), since its views are what reach this host's harnesses: a written
-      skill goes up as the archive
-      `environment.configuration.skills.upload` takes (`provider-skill-archive.ts`),
-      an import hands its source to `EnvironmentSkillImportDialog`.
+      Shared badge without Edit or Remove. A folder under the served root the
+      room has not captured remains editable. The environment option is offered
+      for import and hands its source to `EnvironmentSkillImportDialog`.
   - **Model Providers is the visual layer of `opencode auth login`**
     (`provider-model-providers-tab.tsx` +
     `provider-model-provider-connect-dialog.tsx`): the UPSTREAM LLM credentials

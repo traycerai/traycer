@@ -100,14 +100,6 @@ function renderDialog(
     >();
   onMutate.mockResolvedValue({ kind: "skills", skills: [] });
   const onClose = vi.fn<() => void>();
-  const onEnvironmentWrite =
-    vi.fn<
-      (skill: {
-        readonly name: string;
-        readonly markdown: string;
-      }) => Promise<string | null>
-    >();
-  onEnvironmentWrite.mockResolvedValue(null);
   const onEnvironmentImport = vi.fn<(source: string) => void>();
   render(
     <ProviderSkillComposerDialog
@@ -119,14 +111,13 @@ function renderDialog(
       }
       audiences={overrides.audiences ?? ["shared", "provider"]}
       environment={overrides.environment ?? PERSONAL}
-      onEnvironmentWrite={onEnvironmentWrite}
       onEnvironmentImport={onEnvironmentImport}
       pending={overrides.pending ?? false}
       onMutate={onMutate}
       onClose={onClose}
     />,
   );
-  return { onMutate, onClose, onEnvironmentWrite, onEnvironmentImport };
+  return { onMutate, onClose, onEnvironmentImport };
 }
 
 function fillSource(value: string): void {
@@ -609,61 +600,6 @@ describe("<ProviderSkillComposerDialog />", () => {
       expect(screen.queryByLabelText(/Every provider/)).toBeNull();
     });
 
-    it("sends a written skill to the environment, not the provider's mutate, and closes", async () => {
-      const user = userEvent.setup();
-      const { onMutate, onClose, onEnvironmentWrite } = renderDialog({
-        authoring: BOTH,
-        audiences: ENVIRONMENT_HOST,
-      });
-
-      await user.click(
-        screen.getByRole("button", { name: "or write one from scratch" }),
-      );
-      await user.click(screen.getByLabelText(/^Personal/));
-      fireEvent.change(screen.getByLabelText("Name"), {
-        target: { value: "review-pr" },
-      });
-      fireEvent.change(screen.getByRole("textbox", { name: "Description" }), {
-        target: { value: "Reviews a pull request." },
-      });
-      await user.click(screen.getByRole("button", { name: "Create skill" }));
-
-      await waitFor(() => {
-        expect(onClose).toHaveBeenCalledTimes(1);
-      });
-      expect(onMutate).not.toHaveBeenCalled();
-      const [sent] = onEnvironmentWrite.mock.calls[0];
-      expect(sent.name).toBe("review-pr");
-      expect(sent.markdown).toContain("name: review-pr");
-      expect(sent.markdown).toContain("Reviews a pull request.");
-    });
-
-    it("keeps the draft and shows the refusal when the environment takes no write", async () => {
-      const user = userEvent.setup();
-      const { onClose, onEnvironmentWrite } = renderDialog({
-        authoring: BOTH,
-        audiences: ENVIRONMENT_HOST,
-      });
-      onEnvironmentWrite.mockResolvedValue("This host isn't running it yet.");
-
-      await user.click(
-        screen.getByRole("button", { name: "or write one from scratch" }),
-      );
-      await user.click(screen.getByLabelText(/^Personal/));
-      fireEvent.change(screen.getByLabelText("Name"), {
-        target: { value: "review-pr" },
-      });
-      fireEvent.change(screen.getByRole("textbox", { name: "Description" }), {
-        target: { value: "Reviews a pull request." },
-      });
-      await user.click(screen.getByRole("button", { name: "Create skill" }));
-
-      expect(
-        await screen.findByText("This host isn't running it yet."),
-      ).toBeDefined();
-      expect(onClose).not.toHaveBeenCalled();
-    });
-
     it("hands an import's source to the environment's import, without reading it here", async () => {
       const user = userEvent.setup();
       const { onMutate, onEnvironmentImport } = renderDialog({
@@ -691,34 +627,6 @@ describe("<ProviderSkillComposerDialog />", () => {
         "every member's hosts",
       );
       expect(screen.queryByLabelText(/^Personal/)).toBeNull();
-    });
-
-    it("sends a provider-only write as provider-scoped", async () => {
-      const user = userEvent.setup();
-      const { onMutate, onEnvironmentWrite } = renderDialog({
-        authoring: BOTH,
-        audiences: ENVIRONMENT_HOST,
-      });
-
-      await user.click(
-        screen.getByRole("button", { name: "or write one from scratch" }),
-      );
-      fireEvent.change(screen.getByLabelText("Name"), {
-        target: { value: "review-pr" },
-      });
-      fireEvent.change(screen.getByRole("textbox", { name: "Description" }), {
-        target: { value: "Reviews a pull request." },
-      });
-      await user.click(screen.getByRole("button", { name: "Create skill" }));
-
-      await waitFor(() => {
-        expect(onMutate).toHaveBeenCalledTimes(1);
-      });
-      expect(onMutate.mock.calls[0]?.[0]).toMatchObject({
-        action: "create",
-        providerScoped: true,
-      });
-      expect(onEnvironmentWrite).not.toHaveBeenCalled();
     });
   });
 
