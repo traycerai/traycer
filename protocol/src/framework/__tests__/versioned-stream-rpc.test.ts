@@ -164,15 +164,15 @@ describe("validateVersionedStreamRpcRegistry", () => {
       hostStreamRpcRegistry["notifications.subscribe"][1].latestMinor,
     ).toBe(1);
     // The host feed's @1.9 carries copy deltas and @1.10 per-severity
-    // summaries; cloudFeed @1.8 adds read-only retirement notices while @1.7
-    // keeps its released feedback-only widening.
+    // summaries; cloudFeed @1.9 adds collaboration notices while @1.8 keeps
+    // its read-only retirement widening and @1.7 its feedback-only widening.
     expect(
       hostStreamRpcRegistry["host.notifications.feed.subscribe"][1].latestMinor,
     ).toBe(10);
     expect(
       hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"][1]
         .latestMinor,
-    ).toBe(8);
+    ).toBe(9);
     // @1.1 carries the in-flight `opening` list and the session identity;
     // `simulator.stream` is still on the @1.0 it opened with.
     expect(hostStreamRpcRegistry["simulator.sessions"][1].latestMinor).toBe(1);
