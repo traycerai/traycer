@@ -243,7 +243,10 @@ import { AgentReferenceChip } from "@/components/chat/agent-reference-chip";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { useTabsStore } from "@/stores/tabs/store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import {
   answerListWith,
   AGENT_ID,
@@ -265,7 +268,11 @@ import {
   __resetChatOpenExpectationsForTests,
   readChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
-import { readChatTileSurfaceOwner } from "@/lib/chats/chat-tile-surface-owner";
+import {
+  readChatTileSurfaceOwner,
+  readMountedChatTileBinding,
+} from "@/lib/chats/chat-tile-surface-owner";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { fireEvent } from "@testing-library/react";
 import { toast } from "sonner";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -848,6 +855,79 @@ describe("what a chip's selection of a pending tile leaves to the tile", () => {
     if (stream === undefined) throw new Error("the new tile has no stream");
     await baselineArrives(stream, OTHER_OWNER);
 
+    expect(screen.queryByText(MISMATCH)).toBeNull();
+  });
+});
+
+describe("a chip's check after the task's session handle is replaced", () => {
+  /** A loaded session of the task that lists the chat as the outgoing one does. */
+  function successorSession(): OpenEpicStoreHandle {
+    const successor = openStoreForTest({
+      epicId: TASK,
+      userId: OWNER,
+      factories: {
+        streamClientFactory: (epicId, callbacks) => {
+          queueMicrotask(() => {
+            callbacks.onConnectionStatus("open", null, true, null);
+            callbacks.onSnapshot(
+              snapshotMeta(epicId),
+              Y.encodeStateAsUpdate(new Y.Doc()),
+            );
+          });
+          return {
+            applyUpdate() {},
+            awareness() {},
+            applyArtifactRoomUpdate() {},
+            artifactRoomAwareness() {},
+            retryMigration() {},
+            close() {},
+          };
+        },
+        laneSelection: null,
+      },
+      writeCommand: null,
+    });
+    handleHostIds.set(successor, HOST);
+    return successor;
+  }
+
+  it("says nothing when a mismatching baseline arrives after the task's handle was replaced under the same tile", async () => {
+    const { chip, handle, stream } = await mountHiddenTile({
+      state: "loading",
+      behind: "pane",
+    });
+    await clickToPendingTile(chip);
+    const binding = readMountedChatTileBinding(INSTANCE);
+    expect(binding).not.toBeNull();
+    const successor = successorSession();
+    await waitFor(() =>
+      expect(successor.store.getState().snapshotLoaded).toBe(true),
+    );
+    act(() => {
+      successor.store.setState({ chats: handle.store.getState().chats });
+    });
+    listAs(successor, AGENT_ID);
+
+    act(() => {
+      expect(
+        __getOpenEpicRegistryForTests().replaceMounted(
+          TASK,
+          handle,
+          successor,
+          {
+            hostStamp: null,
+            ownerIdentityKey: null,
+            editsTransferredToReplacement: false,
+          },
+        ),
+      ).toBe(true);
+    });
+    expect(__getOpenEpicRegistryForTests().peek(TASK)).toBe(successor);
+    expect(readMountedChatTileBinding(INSTANCE)).toBe(binding);
+    await baselineArrives(stream, OTHER_OWNER);
+
+    expect(readMountedChatTileBinding(INSTANCE)).toBe(binding);
+    expect(selectedTargetInstance()).toBe(INSTANCE);
     expect(screen.queryByText(MISMATCH)).toBeNull();
   });
 });

@@ -13,7 +13,10 @@ import {
   type MountedChatTileBinding,
 } from "@/lib/chats/chat-tile-surface-owner";
 import type { TileOpenModifiers } from "@/lib/canvas/tile-open/intent";
-import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
+import {
+  getEpicSessionHandleHostId,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import {
   chatTileSessionStillServes,
@@ -199,6 +202,7 @@ function observeSelection(
 ): void {
   activeCheck?.stop();
   const { agent, task, taskHostId } = input;
+  const taskRegistry = getOpenEpicRegistry();
   const { occurrence } = target.binding;
   const { ownerTag, instanceId } = occurrence;
   const stop = (): void => {
@@ -209,6 +213,7 @@ function observeSelection(
   };
   const evaluate = (): void => {
     if (
+      taskRegistry.peek(task.epicId) !== task ||
       !stillSelected(target) ||
       target.binding.handle.store.getState().fatalClose !== null
     ) {
@@ -246,6 +251,7 @@ function observeSelection(
     subscribeChatTileSurface(evaluate),
     subscribeMountedChatTileBindings(evaluate),
     target.binding.handle.store.subscribe(evaluate),
+    taskRegistry.subscribe(evaluate),
     task.store.subscribe(evaluate),
   ];
   activeCheck = { target, agent, stop };
