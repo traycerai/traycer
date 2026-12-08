@@ -49,6 +49,7 @@ import { stopBotBoxDraftWrites } from "@/lib/bots/bot-box-draft-storage";
 import { drainDesktopTabsPersistence } from "@/stores/tabs/desktop-tabs-persistence";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { FILE_EDIT_RECOVERY_DB_SUFFIX } from "@/lib/workspace/file-edit-recovery-store";
+import { HELD_BODY_JOURNAL_DB_NAME } from "@/lib/persist/held-body-journal";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import { STASH_DB_NAME } from "@/lib/drafts/stash-migration";
 import {
@@ -188,6 +189,7 @@ async function deleteRendererDatabases(): Promise<void> {
   names.add(transcriptImageMetaDbName(accountId));
   names.add(SKELETON_RESUME_DB_NAME);
   names.add(VIEW_REPLICA_DB_NAME);
+  names.add(HELD_BODY_JOURNAL_DB_NAME);
   // The retired browser catalog store has no reader left, so only this wipe
   // reclaims the URLs and titles an earlier build saved there.
   names.add(persistKey("browser-catalog-v1"));

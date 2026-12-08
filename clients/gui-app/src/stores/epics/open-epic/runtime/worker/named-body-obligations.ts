@@ -48,6 +48,13 @@ export interface OwedRendererEdit {
   readonly update: Uint8Array;
 }
 
+/** A renderer edit an earlier run of the app owed and kept on the device. */
+export interface RestoredRendererEdit {
+  readonly source: BodyProof;
+  readonly basis: RendererBodyBasis;
+  readonly update: Uint8Array;
+}
+
 export interface StagedBodySettlement {
   readonly update: Uint8Array;
   readonly completion: ReplayCompletion;
@@ -687,6 +694,10 @@ export function createNamedBodyObligations(options: Options) {
               held === undefined
                 ? null
                 : reader.capture(docGuid, sequence, held.basis, held.update),
+            readHeld: () =>
+              held === undefined
+                ? null
+                : { docGuid, basis: held.basis, update: held.update },
             isOwed: () => held !== undefined,
             state: (): RendererBodyCutState => {
               if (held === undefined) return "retired";
@@ -1326,6 +1337,66 @@ export function createNamedBodyObligations(options: Options) {
     };
   }
 
+  function roomFor(key: string): Room {
+    const existing = rooms.get(key);
+    if (existing !== undefined) return existing;
+    const room: Room = {
+      key,
+      holders: new Set(),
+      edits: new Map(),
+      submissions: new Map(),
+      acquires: new Set(),
+      desired: options.readProof(key),
+      displayed: null,
+      hold: null,
+      adoptedHold: null,
+      ending: null,
+      attempt: null,
+      pending: null,
+      installing: null,
+      transferRevision: null,
+      cursor: 0,
+      attempted: -1,
+      rank: ++rank,
+      linger: null,
+      retained: false,
+      unreadable: null,
+      reportedUnreadable: null,
+    };
+    rooms.set(key, room);
+    return room;
+  }
+
+  /**
+   * Owes `edits` again in this binding, kept from an earlier run of the app:
+   * each is an unsent renderer edit with its own basis, so the room's next
+   * install stages it onto the seed like any edit typed before that install.
+   * Answers each edit's cut, or null for one this binding cannot owe.
+   */
+  function restore(
+    key: string,
+    edits: readonly RestoredRendererEdit[],
+  ): readonly (RendererBodyCutRef | null)[] {
+    if (!active || !attached || !workerAlive) return edits.map(() => null);
+    const room = roomFor(key);
+    const cuts = edits.map(
+      (edit) =>
+        rememberEdit(
+          room,
+          {
+            source: edit.source,
+            sequence: options.nextSequence(),
+            update: edit.update,
+          },
+          edit.basis,
+          false,
+        ) ?? null,
+    );
+    workChanged();
+    drive(room);
+    return cuts;
+  }
+
   async function acquire(
     key: string,
     retention: ArtifactBodyRetention,
@@ -1333,34 +1404,7 @@ export function createNamedBodyObligations(options: Options) {
   ): Promise<ArtifactBodyGrant> {
     if (!active || !attached)
       return { kind: "unavailable", reason: "body binding ended" };
-    let room = rooms.get(key);
-    if (room === undefined) {
-      room = {
-        key,
-        holders: new Set(),
-        edits: new Map(),
-        submissions: new Map(),
-        acquires: new Set(),
-        desired: options.readProof(key),
-        displayed: null,
-        hold: null,
-        adoptedHold: null,
-        ending: null,
-        attempt: null,
-        pending: null,
-        installing: null,
-        transferRevision: null,
-        cursor: 0,
-        attempted: -1,
-        rank: ++rank,
-        linger: null,
-        retained: false,
-        unreadable: null,
-        reportedUnreadable: null,
-      };
-      rooms.set(key, room);
-    }
-    const held = room;
+    const held = roomFor(key);
     let resolveGrant:
       | ((grant: "granted" | "awaiting-seed" | "unavailable") => void)
       | null = null;
@@ -1477,6 +1521,7 @@ export function createNamedBodyObligations(options: Options) {
 
   return {
     acquire,
+    restore,
     retainMountedBody(
       key: string,
     ): { target: BodyTarget; release: () => void } | null {

@@ -195,6 +195,7 @@ import {
   type AcknowledgedBodyCarry,
   type BodyDelivery,
   type GrantEndAnswer,
+  type RestoredRendererEdit,
   type StagedBodySettlement,
 } from "./runtime/worker/named-body-obligations";
 import type { RuntimeProjectionHandlers } from "@traycer-clients/shared/replica-runtime/worker/runtime-projection-subscription";
@@ -1600,6 +1601,20 @@ export interface OpenEpicStoreHandle {
   readonly readOwedBodyCuts?: (
     artifactId: string | undefined,
   ) => readonly RendererBodyCutRef[];
+  /**
+   * No document body is materialized until `restored` settles, so the first
+   * install of each body already holds the edits restored before it.
+   */
+  readonly holdBodyInstallsUntil?: (restored: Promise<void>) => void;
+  /**
+   * Owes edits kept on the device by an earlier run of the app, as unsent
+   * renderer edits of this binding. Answers each edit's cut, or null for one
+   * this session cannot owe.
+   */
+  readonly restoreHeldBodyEdits?: (
+    artifactId: string,
+    edits: readonly RestoredRendererEdit[],
+  ) => readonly (RendererBodyCutRef | null)[];
   // eslint-disable-next-line max-params -- Revalidation uses the exact captured refs without recapturing bytes.
   readonly readRendererBodyTail?: (
     artifactId: string,
@@ -5440,6 +5455,8 @@ export function createOpenEpicStore(
 
   const bodyBudget = createHotBodyBudgetAdapter(options.accounting);
   const bodyScheduler = createRendererRuntimeEnvironment().scheduler;
+  /** Set while edits kept on the device are being restored; see `holdBodyInstallsUntil`. */
+  let bodyRestoreGate: Promise<void> | null = null;
 
   const namedBodies = createNamedBodyObligations({
     readCarryWork: (key) => ({
@@ -5490,7 +5507,7 @@ export function createOpenEpicStore(
         )
       );
     },
-    materialize: ({
+    materialize: async ({
       key: artifactId,
       binding,
       previousHold,
@@ -5506,6 +5523,8 @@ export function createOpenEpicStore(
           ? {}
           : { pendingCompletionIds: completionIds }),
       };
+      const restoring = bodyRestoreGate;
+      if (restoring !== null) await restoring;
       return runtime.port.call("body/materialize", request, NO_TRANSFER);
     },
     endGrant: async (docKey, binding, hold, displayed) => {
@@ -6783,6 +6802,18 @@ export function createOpenEpicStore(
     },
     observeBodyCuts: (observer) => namedBodies.observeBodyCuts(observer),
     readOwedBodyCuts: (artifactId) => namedBodies.readOwedBodyCuts(artifactId),
+    holdBodyInstallsUntil: (restored) => {
+      const gate = restored.then(
+        () => undefined,
+        () => undefined,
+      );
+      bodyRestoreGate = gate;
+      void gate.then(() => {
+        if (bodyRestoreGate === gate) bodyRestoreGate = null;
+      });
+    },
+    restoreHeldBodyEdits: (artifactId, edits) =>
+      namedBodies.restore(artifactId, edits),
     // eslint-disable-next-line max-params -- Revalidate the same held binding and accounted cuts at install.
     readRendererBodyTail: (
       artifactId,

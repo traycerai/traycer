@@ -18,6 +18,7 @@ import {
   type UnsyncedEditsEntry,
 } from "@/stores/epics/open-epic/session-registry";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
+import { heldBodyJournal } from "@/lib/persist/held-body-journal";
 // RE-EXPORTED, not re-declared. The liveness cell moved to the module that owns
 // `acquireMounted`, because that seam is what has to consult it - and this
 // module imports THAT one, so a map declared here could not be read there
@@ -211,6 +212,7 @@ export const registry = new OpenEpicSessionRegistry({
   // bootstrap selected it.
   maxLive: () => getRetentionProfile().maxLiveEpics,
   onPoolReplacementWrites: adoptPoolReplacementWrites,
+  heldBodyJournal,
 });
 const ownershipReleasedListeners = new Set<(epicId: string) => void>();
 

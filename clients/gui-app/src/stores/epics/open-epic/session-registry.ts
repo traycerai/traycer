@@ -23,6 +23,10 @@ import {
   type RendererBodyCutRef,
 } from "./runtime/worker/renderer-body-cut";
 import { isUncoveredBodyCarry } from "./runtime/worker/body-carry-coverage";
+import type {
+  HeldBodyJournal,
+  HeldBodyRestore,
+} from "@/lib/persist/held-body-journal";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
   AdoptedCommand,
@@ -42,7 +46,7 @@ import {
   createRendererRuntimeEnvironment,
   type RendererRuntimeEnvironment,
 } from "@/stores/epics/open-epic/runtime/runtime-environment";
-import { appLogger } from "@/lib/logger";
+import { appLogger, describeLogError } from "@/lib/logger";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 import { epicHoldsUnsavedDraft } from "@/lib/epics/epic-draft-guard";
@@ -337,7 +341,24 @@ export interface OpenEpicSessionRegistryOptions {
    */
   readonly maxLive: number | (() => number);
   readonly onPoolReplacementWrites?: PoolReplacementWriteDisposition;
+  /** The device copy of the owed document edits; none keeps them in memory only. */
+  readonly heldBodyJournal?: HeldBodyJournal;
 }
+
+/** One account's restore of its kept edits into an epic's sessions. */
+interface HeldBodyRestoreState {
+  readonly userId: string;
+  /** Settles when the restore is placed, or at the hold's bound. */
+  readonly installsHeld: Promise<void>;
+  settled: boolean;
+}
+
+/**
+ * The longest a restore holds the epic's body installs. A device read takes
+ * milliseconds; a storage engine that stops answering must not keep the
+ * document from opening, and words read later are still placed.
+ */
+const HELD_BODY_RESTORE_HOLD_MS = 5_000;
 
 /**
  * What the registry holds per epic: the handle, the subscriptions that make a
@@ -1007,6 +1028,14 @@ export class OpenEpicSessionRegistry {
     Set<(artifactId: string, owned: boolean) => void>
   >();
   private disposingBodyProgress = false;
+  private readonly heldBodyJournal: HeldBodyJournal | null;
+  /**
+   * Set while cuts are retired for a reason other than a server covering them
+   * or the person discarding them (a binding fence, an identity change): their
+   * device copy stays.
+   */
+  private keepsHeldBodiesOnRetire = false;
+  private readonly heldBodyRestores = new Map<string, HeldBodyRestoreState>();
   private readonly retained = new Map<string, RetainedUnsyncedBuffer[]>();
   private retainedCount: number = 0;
   private retainedSoftCapLogged: boolean = false;
@@ -1036,6 +1065,7 @@ export class OpenEpicSessionRegistry {
   private readonly epicDisposalGeneration = new Map<string, number>();
 
   constructor(options: OpenEpicSessionRegistryOptions) {
+    this.heldBodyJournal = options.heldBodyJournal ?? null;
     this.sessions = createSessionRegistry<EpicRegistrySession>({
       environment: this.environment,
       policy: {
@@ -1327,6 +1357,8 @@ export class OpenEpicSessionRegistry {
       },
       retireCut: (covered) => {
         this.bodyCutOrigins.delete(covered);
+        if (!this.disposingBodyProgress && !this.keepsHeldBodiesOnRetire)
+          this.heldBodyJournal?.release(covered);
         covered.retire();
         this.updateBodyProgress(epicId, artifactId, created);
       },
@@ -1421,6 +1453,7 @@ export class OpenEpicSessionRegistry {
     );
     this.bodyCutOrigins.set(cut, handle);
     room.driver.add(cut);
+    this.heldBodyJournal?.hold(userId, epicId, cut);
     this.updateBodyProgress(epicId, artifactId, room);
     room.driver.repoint(
       this.bodyProgressDestination(epicId, artifactId, room, live),
@@ -1481,15 +1514,23 @@ export class OpenEpicSessionRegistry {
     this.discardBodyCoverage(epicId, binding);
     for (const [artifactId, room] of this.bodyProgress.get(epicId) ?? []) {
       const { driver } = room;
-      driver.retire(
-        driver
-          .cuts()
-          .filter(
-            (cut) =>
-              cut.binding === binding &&
-              this.bodyCutOrigins.get(cut) === handle,
-          ),
-      );
+      // A fence is no server's answer: an identity change or a lost access
+      // ends the binding, and the access arm deletes the device copy itself.
+      const keeping = this.keepsHeldBodiesOnRetire;
+      this.keepsHeldBodiesOnRetire = true;
+      try {
+        driver.retire(
+          driver
+            .cuts()
+            .filter(
+              (cut) =>
+                cut.binding === binding &&
+                this.bodyCutOrigins.get(cut) === handle,
+            ),
+        );
+      } finally {
+        this.keepsHeldBodiesOnRetire = keeping;
+      }
       this.endRefusedInstall(epicId, artifactId, room, handle);
       const held = room.heldBody;
       if (held?.source === handle && held.binding === binding) {
@@ -1642,6 +1683,98 @@ export class OpenEpicSessionRegistry {
     if (this.peek(handle.epicId) === handle) {
       this.repointBodyProgress(handle.epicId, handle);
     }
+    this.restoreHeldBodies(handle);
+  }
+
+  /**
+   * Places the edits this account left owed on the device the first time a
+   * session of the epic is acquired. Every session of the epic holds its body
+   * installs until they are restored, so the first install of each body
+   * already shows them and typing starts on top of them.
+   */
+  private restoreHeldBodies(handle: OpenEpicStoreHandle): void {
+    const journal = this.heldBodyJournal;
+    const { epicId, userId } = handle;
+    if (
+      journal === null ||
+      userId === null ||
+      handle.restoreHeldBodyEdits === undefined
+    )
+      return;
+    const current = this.heldBodyRestores.get(epicId);
+    if (current?.userId === userId) {
+      if (!current.settled)
+        handle.holdBodyInstallsUntil?.(current.installsHeld);
+      return;
+    }
+    let releaseInstalls = (): void => {};
+    const state: HeldBodyRestoreState = {
+      userId,
+      settled: false,
+      installsHeld: new Promise<void>((resolve) => {
+        const bound = this.environment.scheduler.schedule(
+          HELD_BODY_RESTORE_HOLD_MS,
+          resolve,
+        );
+        releaseInstalls = () => {
+          bound.cancel();
+          resolve();
+        };
+      }),
+    };
+    this.heldBodyRestores.set(epicId, state);
+    handle.holdBodyInstallsUntil?.(state.installsHeld);
+    void journal.take(userId, epicId).then(
+      (restore) => {
+        state.settled = true;
+        if (restore !== null)
+          this.sessions.transact(() =>
+            this.placeHeldBodyRestore(state, restore),
+          );
+        releaseInstalls();
+      },
+      (cause: unknown) => {
+        state.settled = true;
+        appLogger.warn(
+          "[open-epic-session-registry] kept edits could not be read",
+          { epicId, error: describeLogError(cause) },
+        );
+        releaseInstalls();
+      },
+    );
+  }
+
+  private placeHeldBodyRestore(
+    state: HeldBodyRestoreState,
+    restore: HeldBodyRestore,
+  ): void {
+    const journal = this.heldBodyJournal;
+    if (journal === null) return;
+    const { epicId } = restore;
+    const live = this.peek(epicId);
+    if (
+      this.heldBodyRestores.get(epicId) !== state ||
+      live?.userId !== state.userId ||
+      live.restoreHeldBodyEdits === undefined ||
+      !this.bodyCutObservers.has(live) ||
+      this.isBodyProgressFenced(epicId)
+    ) {
+      journal.abandon(restore);
+      return;
+    }
+    for (const { artifactId, edits } of restore.bodies) {
+      journal.settle(edits, live.restoreHeldBodyEdits(artifactId, edits));
+    }
+  }
+
+  /** Every account whose owed edits this epic's records name. */
+  private heldBodyAccounts(epicId: string): Set<string> {
+    const accounts = new Set<string>();
+    for (const room of this.bodyProgress.get(epicId)?.values() ?? [])
+      accounts.add(room.userId);
+    const live = this.peek(epicId)?.userId;
+    if (live !== undefined && live !== null) accounts.add(live);
+    return accounts;
   }
 
   private discardBodyProgress(epicId: string): void {
@@ -1657,19 +1790,33 @@ export class OpenEpicSessionRegistry {
     }
   }
 
+  /**
+   * `forgetsHeldBodies` is the person's discard, which deletes the device
+   * copy too. An identity change discards only what is in memory: the copy
+   * stays for that account's next open.
+   */
   private discardEpicBodyProgress(
     epicId: string,
     fenceHandles: () => void,
+    forgetsHeldBodies: boolean,
   ): void {
     if (this.isBodyProgressFenced(epicId)) return;
+    const accounts = forgetsHeldBodies
+      ? this.heldBodyAccounts(epicId)
+      : new Set<string>();
     this.bodyProgressFences.add(epicId);
+    const keeping = this.keepsHeldBodiesOnRetire;
+    this.keepsHeldBodiesOnRetire = !forgetsHeldBodies;
     try {
       this.repointBodyProgress(epicId, null);
       fenceHandles();
       this.discardBodyProgress(epicId);
     } finally {
+      this.keepsHeldBodiesOnRetire = keeping;
       this.bodyProgressFences.delete(epicId);
     }
+    for (const userId of accounts)
+      this.heldBodyJournal?.releaseEpic(userId, epicId);
   }
 
   private disposeHandle(handle: OpenEpicStoreHandle): void {
@@ -2794,7 +2941,17 @@ export class OpenEpicSessionRegistry {
       poolRecoverySuccessor: null,
       pendingPark: false,
     };
+    let heldBodiesUnplaceable = false;
     const handleEligibilityChange = (): void => {
+      if (!heldBodiesUnplaceable && handle.userId !== null) {
+        const { accessLost, epicDeleted } = handle.store.getState();
+        // Words kept for a task that is gone, or no longer this account's,
+        // can never be placed.
+        if (accessLost || epicDeleted !== null) {
+          heldBodiesUnplaceable = true;
+          this.heldBodyJournal?.releaseEpic(handle.userId, epicId);
+        }
+      }
       const previousUnknownSinceMs = session.unknownActivitySinceMs;
       const unknownReason = epicCapUnknownReason(epicId, handle.hostId);
       if (unknownReason === null) {
@@ -2964,8 +3121,14 @@ export class OpenEpicSessionRegistry {
       this.sessions.discard(epicId, "released");
     };
     this.sessions.transact(() => {
+      // The next open of this epic restores what is kept on the device again.
+      this.heldBodyRestores.delete(epicId);
       if (retainedBuffers === "discard") {
-        this.discardEpicBodyProgress(epicId, releaseSession);
+        this.discardEpicBodyProgress(
+          epicId,
+          releaseSession,
+          trigger === "tab-close",
+        );
       } else {
         releaseSession();
       }
@@ -2988,13 +3151,17 @@ export class OpenEpicSessionRegistry {
    */
   drainUnsyncedEdits(epicId: string): void {
     this.sessions.transact(() => {
-      this.discardEpicBodyProgress(epicId, () => {
-        this.sessions
-          .peek(epicId)
-          ?.handle.store.getState()
-          .discardUnsyncedEdits();
-        this.disposeRetainedForEpic(epicId);
-      });
+      this.discardEpicBodyProgress(
+        epicId,
+        () => {
+          this.sessions
+            .peek(epicId)
+            ?.handle.store.getState()
+            .discardUnsyncedEdits();
+          this.disposeRetainedForEpic(epicId);
+        },
+        true,
+      );
       this.sessions.notify();
     });
   }
@@ -3021,6 +3188,9 @@ export class OpenEpicSessionRegistry {
       } finally {
         this.disposingBodyProgress = false;
       }
+      // The device copy outlives the identity; its next open restores it.
+      this.heldBodyRestores.clear();
+      this.heldBodyJournal?.forgetHeld();
     });
   }
 
@@ -3033,9 +3203,9 @@ export class OpenEpicSessionRegistry {
     // user-switch, token expiry - and its whole contract is that no prior
     // identity's Y.Doc survives into the next session. A retention that
     // outlived it would be that leak with an unsynced buffer attached, and
-    // disposing the live entries alone would not touch it. The edits are
-    // lost, which is the same policy already applied to a dirty live session
-    // here.
+    // disposing the live entries alone would not touch it. The owed document
+    // edits leave memory here, as a dirty live session's do, and stay on the
+    // device for the same account's next open (`heldBodyJournal`).
     for (const bucket of this.retained.values()) {
       for (const buffer of bucket) {
         this.disposeHandle(buffer.handle);
