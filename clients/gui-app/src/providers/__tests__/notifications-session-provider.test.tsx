@@ -5309,6 +5309,7 @@ describe("<NotificationsSessionProvider />", () => {
       cloudSyncStatus: null,
       byEpic: new Map(),
       stateFrameSeenThisEpoch: false,
+      settled: false,
     });
     const reopenedLocalActivitySession = streamClient.sessionFor(
       "agent.activity.subscribe",
