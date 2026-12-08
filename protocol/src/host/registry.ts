@@ -1172,11 +1172,7 @@ import {
   gitStreamFileAssetV12,
 } from "@traycer/protocol/host/git-asset-stream";
 import { hostTunnelOpenV10 } from "@traycer/protocol/host/tunnel-stream";
-import {
-  loopbackGrantCreateV10,
-  loopbackGrantReleaseV10,
-  loopbackTunnelOpenV10,
-} from "@traycer/protocol/host/loopback-tunnel";
+import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback-tunnel";
 import {
   nativeCaptureOpenV10,
   nativeCaptureOpenV11,
@@ -1218,10 +1214,14 @@ import {
   browserScreencastV22,
   browserScreencastV23,
   browserScreencastV24,
+  browserScreencastV25,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
   browserSessionsV23,
+  browserSessionsV24,
+  browserSessionsV25,
+  browserSessionsV26,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -12197,35 +12197,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // "Open on this phone": user-principal grant verbs, brand-new and unknown to
-  // every older host, so each degrades as `unsupported` and the phone hides
-  // the action. Rationale in `loopback-tunnel.ts`'s file-level doc.
-  "loopbackGrant.create": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: loopbackGrantCreateV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "loopbackGrant.release": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: loopbackGrantReleaseV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "portForward.cutLease": {
     degrade: { kind: "unsupported" },
     1: {
@@ -16527,7 +16498,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 3,
+      latestMinor: 6,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -16544,6 +16515,25 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         3: {
           contract: browserSessionsV23,
         },
+        // Jar-free remote desktop lifecycle readiness, acceptance, and explicit
+        // `openTabOnWindow` placement. Emitted only at a negotiated 2.4; a
+        // sender projects for a 2.3 peer with `projectBrowserSessions*FrameToV23`.
+        4: {
+          contract: browserSessionsV24,
+        },
+        // Explicit "Continue here" / "Continue on phone" (`reopenTabHere`),
+        // `nativePlacement` on tab info and `openedBy` on session info.
+        // Emitted only at a negotiated 2.5; projected down via
+        // `projectBrowserSessions*FrameToV24`.
+        5: {
+          contract: browserSessionsV25,
+        },
+        // Per-account remote-partition cookie write-back. Emitted only at a
+        // negotiated 2.6; a sender projects for a 2.5 or older peer with
+        // `projectBrowserSessionsClientFrameToV25`.
+        6: {
+          contract: browserSessionsV26,
+        },
       },
     },
   },
@@ -16557,7 +16547,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -16573,6 +16563,11 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         4: {
           contract: browserScreencastV24,
+        },
+        // Distinguishes viewers able to offer `reopenTabHere` (>= 2.5) from
+        // older viewers (< 2.5) that auto-reopen remote desktop tabs headless.
+        5: {
+          contract: browserScreencastV25,
         },
       },
     },
@@ -16693,16 +16688,17 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
   },
-  // The phone's byte stream under a loopback grant: `host.tunnel.open`'s
-  // frames and window for the user principal. A new name, so absent from
-  // every older host, and the phone hides its action there; rationale in
-  // `loopback-tunnel.ts`'s file-level doc.
-  "loopbackTunnel.open": {
+  // The byte stream to a computer's loopback, for the phone's "Open on this
+  // phone" and a desktop's real tabs: `host.tunnel.open`'s frames and window
+  // for the user principal, admitted by the session it rides. A new name, so
+  // absent from every older host, where the client hides the action or
+  // answers "unsupported"; rationale in `loopback-tunnel.ts`'s file-level doc.
+  "loopbackTunnel.openForSession": {
     1: {
       latestMinor: 0,
       versions: {
         0: {
-          contract: loopbackTunnelOpenV10,
+          contract: loopbackTunnelOpenForSessionV10,
         },
       },
     },

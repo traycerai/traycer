@@ -376,7 +376,13 @@ describe("renderTile browser sessions host boundary", () => {
   function makeLive(): void {
     act(() => {
       for (const callbacks of sessionsHarness.callbacks) {
-        callbacks.onStatus("live", null, null);
+        callbacks.onStatus({
+          lifecycle: "live",
+          errorMessage: null,
+          continuity: null,
+          remoteDesktopPlacementPending: false,
+          supportsReopenTabHere: false,
+        });
       }
     });
   }
@@ -536,7 +542,7 @@ describe("renderTile browser sessions host boundary", () => {
           sentFrame.kind === "openTab" &&
           sentFrame.url === "http://localhost:5173/ready",
       )?.hostId,
-    ).toBe(CANVAS_HOST_ID);
+    ).toBe(TILE_HOST_ID);
   });
 
   it("opens a real browser-tile popup on its origin host and session", async () => {

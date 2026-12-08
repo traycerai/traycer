@@ -668,6 +668,9 @@ export function acquireRemoteSession<
       session.subscribeAvailabilityRecovered(listener),
     subscribeReadinessLost: (listener) =>
       session.subscribeReadinessLost(listener),
+    isHostAttached: () => session.isHostAttached(),
+    subscribeHostAttached: (listener) =>
+      session.subscribeHostAttached(listener),
     getMethodSupport: (method) => session.getMethodSupport(method),
     getMethodSchemaVersion: (method) => session.getMethodSchemaVersion(method),
     getReadyPoolStreamHandshake: () =>
@@ -845,24 +848,54 @@ function closeSupersededIdentities(
  */
 export function retireAllRemoteSessions(): void {
   for (const [key, entry] of [...entriesByKey]) {
-    // Marked as well as closed. The per-consumer view captured THIS entry
-    // object, and its `wake()` guard reads `entry.superseded` - so the mark is
-    // what refuses an accelerated redial from a holder that has not noticed
-    // the close yet.
-    entry.superseded = true;
-    if (entry.lingerTimer !== null) {
-      clearTimeout(entry.lingerTimer);
-      entry.lingerTimer = null;
-    }
-    // Delete BEFORE closing, exactly as `closeSupersededIdentities` does:
-    // `close()` fires `onClosed` listeners synchronously, and a listener that
-    // re-enters `acquireRemoteSession` for this key must take a clean miss
-    // rather than adopt the corpse this loop is in the middle of retiring.
-    entriesByKey.delete(key);
-    entry.disposeReadinessWiring();
-    entry.session.close();
-    notifyReadinessChanged();
+    retireEntry(key, entry);
   }
+}
+
+/**
+ * {@link retireAllRemoteSessions} for one authorization boundary in a process
+ * that holds sessions for one account at a time: every entry NOT opened for
+ * `userId` is retired - held or lingering in its keep-warm - and `userId`'s
+ * own are left alone. `null` retires them all.
+ *
+ * The keep-warm linger is the reason a process needs this at sign-out even
+ * when every consumer has already let go: a released entry stays connected
+ * for {@link REMOTE_SESSION_LINGER_MS}, so a departed account's relay socket
+ * would outlive the sign-out by that window.
+ *
+ * Returns the host ids retired, one per entry, for a log line that names no
+ * account.
+ */
+export function retireRemoteSessionsExcept(
+  userId: string | null,
+): readonly string[] {
+  const retiredHostIds: string[] = [];
+  for (const [key, entry] of [...entriesByKey]) {
+    if (userId !== null && entry.identity.userId === userId) continue;
+    retiredHostIds.push(entry.identity.hostId);
+    retireEntry(key, entry);
+  }
+  return retiredHostIds;
+}
+
+function retireEntry(key: string, entry: CacheEntry): void {
+  // Marked as well as closed. The per-consumer view captured THIS entry
+  // object, and its `wake()` guard reads `entry.superseded` - so the mark is
+  // what refuses an accelerated redial from a holder that has not noticed
+  // the close yet.
+  entry.superseded = true;
+  if (entry.lingerTimer !== null) {
+    clearTimeout(entry.lingerTimer);
+    entry.lingerTimer = null;
+  }
+  // Delete BEFORE closing, exactly as `closeSupersededIdentities` does:
+  // `close()` fires `onClosed` listeners synchronously, and a listener that
+  // re-enters `acquireRemoteSession` for this key must take a clean miss
+  // rather than adopt the corpse this loop is in the middle of retiring.
+  entriesByKey.delete(key);
+  entry.disposeReadinessWiring();
+  entry.session.close();
+  notifyReadinessChanged();
 }
 
 /**

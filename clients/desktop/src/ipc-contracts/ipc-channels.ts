@@ -535,6 +535,10 @@ export const RunnerHostInvoke = {
   // the ledger, which is what reaches the hosts that were not connected
   // (universal-sign-in decision 6).
   browserViewForgetLogins: "runnerHost:browserView:forgetLogins",
+  // A task stopped being editable in this window: main closes that task's
+  // real tabs in the sending window, and acts on nothing else in the message.
+  browserViewCloseRealTabsOfTask:
+    "runnerHost:browserView:realTabs:closeForTask",
   // "Clear" on one row of Settings > Browser. Main confirms it and main sends
   // the `clearSite` frames: it is forget-all one domain at a time as far as a
   // host's slice is concerned, so a renderer may ask for it and may not

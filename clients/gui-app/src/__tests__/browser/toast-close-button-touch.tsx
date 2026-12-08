@@ -20,9 +20,9 @@ import "@/index.css";
  */
 export function ToastCloseButtonTouchFixture(): React.ReactElement {
   useEffect(() => {
-    toast("Worktree deleted", {
+    toast.error("Couldn't delete task.", {
       id: "probe-toast",
-      description: "Swipe, wait, or tap the close button.",
+      description: "The task still has a running agent.",
       duration: Infinity,
     });
     // Stacks two more behind it, for the collapsed-stack check. Driven from

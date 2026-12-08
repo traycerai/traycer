@@ -65,6 +65,13 @@ function coordinatorState(args: {
     lifecycle: "live",
     inventoryReady: args.inventoryReady,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 1,
     items: args.items,
     // Viewport control is a tile concern; Home never draws a browser surface,

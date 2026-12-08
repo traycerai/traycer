@@ -109,6 +109,13 @@ function sessionsValue(
     lifecycle: "live",
     inventoryReady: true,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 0,
     items: [],
     viewports: {},
@@ -518,5 +525,87 @@ describe("useAddBrowserAction", () => {
       ]);
       expect(onOpened).toHaveBeenCalledOnce();
     });
+  });
+});
+
+describe("useAddBrowserAction remote desktop openTabOnWindow vs streamed fallback", () => {
+  beforeEach(() => {
+    seedCanvasTab();
+    pipStore.setState(pipStore.getInitialState(), true);
+    settingsState.browserPlacement = "split";
+    vi.mocked(toast.error).mockClear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    pipStore.setState(pipStore.getInitialState(), true);
+  });
+
+  it("uses prepareOpenTabOnWindow when remoteDesktopAcceptance is accepted and falls back to prepareOpenTab when refused or null", async () => {
+    const basePrepare = fakePrepareOpenTab({
+      hostId: () => HOST_ID,
+      scope: independentScope(),
+      openTab: () =>
+        Promise.resolve({
+          sessionId: "sess-stream",
+          tabId: "tab-stream",
+          handoffToken: null,
+        }),
+    });
+    const prepareOpenTab = vi.fn(basePrepare);
+    const prepareOpenTabOnWindow = vi.fn<
+      BrowserSessionsState["prepareOpenTabOnWindow"]
+    >((_tabId, url, _desktopWindowId, presentation) =>
+      basePrepare(url, presentation),
+    );
+
+    const acceptedSessions: BrowserSessionsState = {
+      ...sessionsValue(() =>
+        Promise.resolve({
+          sessionId: "s",
+          tabId: "t",
+          handoffToken: null,
+        }),
+      ),
+      canMaterializeElectron: true,
+      remoteDesktopAcceptance: {
+        desktopWindowId: "win-1",
+        accepted: true,
+        refusalReason: null,
+      },
+      prepareOpenTab,
+      prepareOpenTabOnWindow,
+    };
+
+    const acceptedHook = renderAddAction(acceptedSessions, null);
+    act(() => {
+      acceptedHook.result.current.add();
+    });
+    await waitFor(() =>
+      expect(prepareOpenTabOnWindow).toHaveBeenCalledTimes(1),
+    );
+    expect(prepareOpenTabOnWindow).toHaveBeenCalledTimes(1);
+    expect(prepareOpenTab).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+
+    seedCanvasTab();
+    const refusedSessions: BrowserSessionsState = {
+      ...acceptedSessions,
+      canMaterializeElectron: false,
+      remoteDesktopAcceptance: {
+        desktopWindowId: "win-1",
+        accepted: false,
+        refusalReason: "host_disallows_remote_runtime",
+      },
+    };
+    const refusedHook = renderAddAction(refusedSessions, null);
+    act(() => {
+      refusedHook.result.current.add();
+    });
+    await waitFor(() => expect(prepareOpenTab).toHaveBeenCalledTimes(1));
+    expect(prepareOpenTab).toHaveBeenCalledTimes(1);
+    expect(prepareOpenTabOnWindow).toHaveBeenCalledTimes(1);
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });
