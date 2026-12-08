@@ -17,7 +17,15 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -54,6 +62,7 @@ import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-quer
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { sandboxVerbFailureLine } from "@/lib/sandboxes/sandbox-strings";
 import { teamSubscription } from "@/lib/sandboxes/__tests__/auth-user-fixture";
+import { serveEnvironmentList } from "@/hooks/sandboxes/__tests__/sandbox-environment-list-fixture";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
@@ -76,8 +85,6 @@ const SURFACE = composerSurfaceKey("window-test");
 
 const boundary = vi.hoisted(() => ({
   binding: { current: null as FakeSandboxBinding | null },
-  /** Whether the person is a team's Admin; `null` reads it as the app does. */
-  billingAdmin: null as boolean | null,
 }));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -85,19 +92,6 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () => boundary.binding.current,
   useAuthService: () => boundary.binding.current?.auth,
 }));
-vi.mock("@/hooks/sandboxes/use-team-billing-admin", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/hooks/sandboxes/use-team-billing-admin")
-    >();
-  return {
-    ...actual,
-    useTeamBillingAdmin: (teamId: string | null) =>
-      boundary.billingAdmin === null
-        ? actual.useTeamBillingAdmin(teamId)
-        : teamId !== null && boundary.billingAdmin,
-  };
-});
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-composer",
 }));
@@ -148,7 +142,6 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
   const binding = createFakeSandboxBinding();
   boundary.binding.current = binding;
-  boundary.billingAdmin = null;
   auth = binding.auth;
   savedItems = [];
   itemReads.mockReset();
@@ -731,6 +724,54 @@ describe("the sandbox card of a create call", () => {
     expect(auth.runSandboxVerb).not.toHaveBeenCalled();
   });
 
+  // The moving state's pill carries the progress, as Settings' row does: a
+  // wake leaves the card exactly as a Suspend does once the list moves.
+  it.each([
+    {
+      verb: "suspend",
+      from: "awake",
+      moving: "suspending",
+      pill: "Suspending",
+      left: ["Open", "Destroy"],
+    },
+    {
+      verb: "resume",
+      from: "suspended",
+      moving: "resuming",
+      pill: "Resuming",
+      left: ["Open"],
+    },
+    {
+      verb: "start",
+      from: "stopped",
+      moving: "starting",
+      pill: "Starting",
+      left: ["Open"],
+    },
+  ] as const)(
+    "takes $verb off the card once the list reports $moving, its request still in flight",
+    async ({ verb, from, moving, pill, left }) => {
+      const sandboxId = "sbx-moving";
+      serveList([row(sandboxId, { state: from })]);
+      auth.runSandboxVerb.mockImplementation(
+        () => new Promise(() => undefined),
+      );
+      mount(<CreateCallRegion sandboxId={sandboxId} />);
+      await confirmOnCard(verb, sandboxId);
+
+      serveList([row(sandboxId, { state: moving })]);
+      await act(() => queryClient.refetchQueries());
+
+      await waitFor(() => expect(statesOf(sandboxId)).toEqual([pill]));
+      expect(buttonsOf(sandboxId)).toEqual(
+        left.map((label) => `${label} ${sandboxId}`),
+      );
+      expect(auth.runSandboxVerb.mock.calls.map(([, sent]) => sent)).toEqual([
+        verb,
+      ]);
+    },
+  );
+
   it("shows the stamped name and size and claims no state while the list has not answered", async () => {
     auth.listSandboxes.mockImplementation(() => new Promise(() => undefined));
 
@@ -1097,12 +1138,19 @@ describe("the sandbox card of a create call", () => {
 
   it.each([
     { role: "admin", offered: ["Open", "Destroy"] },
-    { role: "member", offered: ["Open", "Resume", "Destroy"] },
+    { role: "editor", offered: ["Open", "Resume", "Destroy"] },
   ] as const)(
     "offers Resume on a team's out-of-credits sandbox as Settings does to its $role",
     async ({ role, offered }) => {
       const sandboxId = "sbx-team-frozen";
-      boundary.billingAdmin = role === "admin";
+      // The person's role in the team's environment, as the list answers it.
+      serveEnvironmentList(auth, {
+        answer: { kind: "ready", role },
+        environmentId: TEAM_ENV,
+        team: { id: "team-1", slug: "acme" },
+        onRead: null,
+      });
+      onTestFinished(() => useAuthStore.setState({ shareableTeams: [] }));
       Object.assign(auth, {
         fetchAuthenticatedUser: () =>
           Promise.resolve(
