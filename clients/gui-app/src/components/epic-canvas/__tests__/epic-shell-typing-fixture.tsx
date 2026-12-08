@@ -1,3 +1,6 @@
+import * as Y from "yjs";
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { SessionSurface } from "./epic-shell-typing-surface";
 import {
   act,
@@ -8,10 +11,10 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { Editor } from "@tiptap/core";
+import { Editor } from "@tiptap/core";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
-import { expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
@@ -26,16 +29,32 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import {
+  deliverPositionedDoc,
+  deliverPositionedDocAck,
   documentParagraphs,
+  openTaskLanes,
   type WaitRig,
   WAIT_RIG_BASE_TEXT,
 } from "@/lib/registries/test-support/epic-session-wait-rig";
 import { openAllOnPool } from "@/lib/registries/test-support/epic-session-wait-rig-more";
 import {
   assertPoolTaskLanes,
+  assertTestFixture,
+  COMPLETE_TEST_LANE_MANIFEST,
+  installPoolTaskTransportSpy,
   poolStatusLaneSnapshot,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { seedLanes } from "@/lib/registries/test-support/pool-task-tab-fixture";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { openTestEpicTab } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import { tapRuntimeWorkerFatals } from "@/lib/registries/test-support/runtime-worker-fatal-tap";
+import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -45,6 +64,20 @@ import {
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 
 const noop = (): void => undefined;
+
+function installShellFakeTimers(): void {
+  // Testing Library detects a Jest clock to advance its polling loop.
+  vi.useFakeTimers({
+    toFake: [
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+      "Date",
+    ],
+  });
+  vi.stubGlobal("jest", { advanceTimersByTime: vi.advanceTimersByTime });
+}
 const SLOW_POOL_DELAYS: Readonly<Record<string, number>> = {
   "slow-pool-worker-fatal": 5_000,
   "slow-pool-14s": 14_000,
@@ -74,6 +107,66 @@ const router: KeybindingRouter = {
   canGoBack: () => false,
   canGoForward: () => false,
 };
+
+/** The real document editor's element: it carries its Tiptap editor. */
+function isEditorElement(
+  element: HTMLElement,
+): element is HTMLElement & { readonly editor: Editor } {
+  return "editor" in element && element.editor instanceof Editor;
+}
+
+/** The Tiptap editor behind the real document editor's element. */
+function editorOf(element: HTMLElement): Editor {
+  if (!isEditorElement(element))
+    throw new Error("Expected the real document editor's element");
+  return element.editor;
+}
+
+/** What the surface needs of a task: its tab and the controller that serves it. */
+type SessionTarget = Pick<WaitRig, "epicId" | "tabId" | "controller">;
+
+/** The real shell over the real providers, following the tab's session. */
+function renderSessionSurface(
+  target: SessionTarget,
+  remoteHosts: readonly RemoteHostDirectoryEntry[],
+): RenderResult {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  const runnerHost = new MockRunnerHost({
+    signInUrl: "https://example.com",
+    authnBaseUrl: "https://example.com",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: undefined,
+    traycerCli: undefined,
+  });
+  return render(
+    <TestRouterProvider>
+      <QueryClientProvider client={client}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <HostRuntimeProvider
+            registry={hostRpcRegistry}
+            messengerFactory={messengerFactory}
+            invalidator={null}
+            requestId={null}
+            remoteFetcher={() =>
+              Promise.resolve({ kind: "hosts", entries: [...remoteHosts] })
+            }
+            fallback={null}
+          >
+            <TooltipProvider>
+              <CommandPaletteRouterContext.Provider value={router}>
+                <SessionSurface rig={target} />
+              </CommandPaletteRouterContext.Provider>
+            </TooltipProvider>
+          </HostRuntimeProvider>
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    </TestRouterProvider>,
+  );
+}
 
 async function mountMovingDocument(loss: string) {
   const name = `structural-move-${loss}`;
@@ -131,42 +224,7 @@ async function mountMovingDocument(loss: string) {
     openTabOrder: [rig.tabId],
     activeTabId: rig.tabId,
   });
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
-  });
-  const runnerHost = new MockRunnerHost({
-    signInUrl: "https://example.com",
-    authnBaseUrl: "https://example.com",
-    localHost: null,
-    hosts: [],
-    workspaceFolderPickerPaths: undefined,
-    hasLocalHost: undefined,
-    traycerCli: undefined,
-  });
-  const result = render(
-    <TestRouterProvider>
-      <QueryClientProvider client={client}>
-        <RunnerHostProvider runnerHost={runnerHost}>
-          <HostRuntimeProvider
-            registry={hostRpcRegistry}
-            messengerFactory={messengerFactory}
-            invalidator={null}
-            requestId={null}
-            remoteFetcher={() =>
-              Promise.resolve({ kind: "hosts", entries: [] })
-            }
-            fallback={null}
-          >
-            <TooltipProvider>
-              <CommandPaletteRouterContext.Provider value={router}>
-                <SessionSurface rig={rig} />
-              </CommandPaletteRouterContext.Provider>
-            </TooltipProvider>
-          </HostRuntimeProvider>
-        </RunnerHostProvider>
-      </QueryClientProvider>
-    </TestRouterProvider>,
-  );
+  const result = renderSessionSurface(rig, []);
   const editor = () => {
     const element = result.container.querySelector<HTMLElement>(
       "[data-artifact-editor]",
@@ -199,7 +257,7 @@ async function mountMovingDocument(loss: string) {
   };
   expectFence(false);
   const selectAndComment = () => {
-    const instance = (editor() as HTMLElement & { editor: Editor }).editor;
+    const instance = editorOf(editor());
     act(() => {
       instance.commands.focus();
       instance.commands.setTextSelection({ from: 1, to: 5 });
@@ -287,7 +345,7 @@ async function exerciseConcurrentFailure({
   // The shared setup opens a comment composer, which takes focus on its next frame.
   act(() => useCommentThreadsStore.getState().clearDraft(rig.epicId));
   const held = editor();
-  const instance = (held as HTMLElement & { editor: Editor }).editor;
+  const instance = editorOf(held);
   act(() => {
     instance.view.focus();
     instance.commands.setTextSelection(instance.state.doc.content.size - 1);
@@ -367,7 +425,7 @@ async function exerciseSlowPoolFallback(
 ): Promise<void> {
   const { rig, result, editor, expectFence, docId, loss } = options;
   const held = editor();
-  const instance = (held as HTMLElement & { editor: Editor }).editor;
+  const instance = editorOf(held);
   act(() => {
     held.focus();
     instance.commands.focus("end");
@@ -470,17 +528,7 @@ async function exerciseSlowPoolFallback(
 }
 
 export async function exerciseMountedMove(loss: string): Promise<void> {
-  // Testing Library detects a Jest clock to advance its polling loop.
-  vi.useFakeTimers({
-    toFake: [
-      "setTimeout",
-      "clearTimeout",
-      "setInterval",
-      "clearInterval",
-      "Date",
-    ],
-  });
-  vi.stubGlobal("jest", { advanceTimersByTime: vi.advanceTimersByTime });
+  installShellFakeTimers();
   const {
     name,
     rig,
@@ -521,7 +569,7 @@ export async function exerciseMountedMove(loss: string): Promise<void> {
     expect(liveEditor.isConnected).toBe(true);
     expectFence(true);
     expect(liveEditor.getAttribute("contenteditable")).toBe("true");
-    const boundEditor = (liveEditor as HTMLElement & { editor: Editor }).editor;
+    const boundEditor = editorOf(liveEditor);
     act(() => {
       boundEditor.commands.insertContent("synthetic key");
     });
@@ -599,7 +647,7 @@ export async function exerciseMountedMove(loss: string): Promise<void> {
   expect(pastedText).toContain("synthetic paste");
   expect(pastedText.split("synthetic paste")).toHaveLength(2);
   expect(editor().querySelector("img")).toBeNull();
-  const editorInstance = (editor() as HTMLElement & { editor: Editor }).editor;
+  const editorInstance = editorOf(editor());
   expect(editorInstance.state.selection.$from.parent.textContent).toContain(
     "synthetic paste",
   );
@@ -665,4 +713,258 @@ export async function exerciseMountedMove(loss: string): Promise<void> {
         previousEditor.getAttribute("contenteditable") === "false",
     ).toBe(true),
   );
+}
+
+const OPEN_EPIC_ID = "epic-slow-open";
+const OPEN_TAB_ID = "tab-slow-open";
+
+/**
+ * A tab that shows the real shell over the real controller, with the pool's
+ * transport scripted. The wait rig always opens on a computer and moves to the
+ * pool, so a first open and a move between two computers are built here.
+ */
+function mountScriptedTab(options: {
+  readonly hosts: readonly string[];
+  readonly savedPick: string | null;
+}) {
+  installShellFakeTimers();
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: "synthetic-user",
+      userName: "synthetic-user",
+      email: "synthetic-user",
+    },
+    contextMetadata: { userId: "synthetic-user", username: "synthetic-user" },
+  });
+  const controller = getEpicSessionController();
+  const registry = __getOpenEpicRegistryForTests();
+  const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+  const fatals = tapRuntimeWorkerFatals();
+  const authority = mountTestSelectionAuthority({
+    hosts: options.hosts.map((hostId) => ({
+      hostId,
+      kind: "remote",
+      teamOwned: false,
+      route: "relay",
+    })),
+    savedPick: options.savedPick,
+    readyComputers: options.hosts,
+    pool: options.hosts.length === 0 ? "ready" : "disabled",
+  });
+  openTestEpicTab(OPEN_TAB_ID, OPEN_EPIC_ID, "Slow task");
+  controller.attachSurface(OPEN_EPIC_ID, OPEN_TAB_ID);
+  setEpicSurfaceVisibility(OPEN_EPIC_ID, OPEN_TAB_ID, true);
+  const target = {
+    epicId: OPEN_EPIC_ID,
+    tabId: OPEN_TAB_ID,
+    controller,
+  };
+  const advance = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  return {
+    controller,
+    registry,
+    spy,
+    fatals,
+    authority,
+    render: () =>
+      renderSessionSurface(
+        target,
+        options.hosts.map((hostId) => remoteEntry(hostId, null)),
+      ),
+    advance,
+  };
+}
+
+/** A first open on Traycer cloud that answers after the 15 s deadline. */
+export async function exerciseFirstOpenAnswersLate(): Promise<void> {
+  const { controller, registry, spy, render, advance } = mountScriptedTab({
+    hosts: [],
+    savedPick: null,
+  });
+  const result = render();
+  await waitFor(() => expect(spy.sessions).toHaveLength(1));
+  await advance(ESTABLISHING_DEADLINE_MS);
+  const line = result.getByText("Still connecting to Traycer cloud…");
+  expect(
+    within(line.parentElement ?? line).getByRole("button", { name: "Retry" }),
+  ).toBeTruthy();
+  expect(result.queryByTestId("epic-repoint-failure")).toBeNull();
+  const sessionsAtDeadline = spy.sessions.length;
+
+  await advance(1_000);
+  seedLanes(spy.sessions.at(0), "late-open-epoch", "Slow task");
+  await waitFor(() =>
+    expect(
+      controller.readTabSnapshot(OPEN_EPIC_ID, OPEN_TAB_ID).presentation,
+    ).toMatchObject({ kind: "ready" }),
+  );
+  expect(registry.peek(OPEN_EPIC_ID)?.hostId).toBe(POOL_HOST_ID);
+  expect(spy.sessions).toHaveLength(sessionsAtDeadline);
+  expect(result.queryByText("Still connecting to Traycer cloud…")).toBeNull();
+  expect(result.queryByTestId("epic-repoint-failure")).toBeNull();
+}
+
+/** A document of the task, as one computer holds it. */
+function computerCopyOf(artifactId: string, clientId: number): Y.Doc {
+  const doc = new Y.Doc();
+  doc.clientID = clientId;
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText(WAIT_RIG_BASE_TEXT)]);
+  doc
+    .getXmlFragment(artifactBodyFragmentName(artifactId))
+    .insert(0, [paragraph]);
+  onTestFinished(() => doc.destroy());
+  return doc;
+}
+
+/**
+ * The window shows computer A with one document open, A's runtime dies and
+ * the selection moves to computer B, which answers at 20 s. The person types
+ * at 16 s, while A is dead and B has not answered. The wait rig only models
+ * one computer, so the two computers are scripted here: each has its own copy
+ * of the document and its own body lane.
+ */
+export async function exerciseMoveToSlowComputer(): Promise<void> {
+  const { controller, registry, spy, fatals, authority, render, advance } =
+    mountScriptedTab({ hosts: ["host-a", "host-b"], savedPick: "host-a" });
+  const artifactId = "spec-slow-move";
+  const documentTile = {
+    type: "spec" as const,
+    id: artifactId,
+    instanceId: "document-instance",
+    name: "Document",
+    hostId: "host-a",
+  };
+  useEpicCanvasStore.setState({
+    tabsById: {
+      [OPEN_TAB_ID]: { tabId: OPEN_TAB_ID, epicId: OPEN_EPIC_ID, name: "Slow" },
+    },
+    canvasByTabId: {
+      [OPEN_TAB_ID]: {
+        root: group("root", "horizontal", [
+          pane("document-pane", [documentTile.instanceId]),
+        ]),
+        activePaneId: "document-pane",
+        tilesByInstanceId: { [documentTile.instanceId]: documentTile },
+        sizesByGroupId: {},
+      },
+    },
+    openTabOrder: [OPEN_TAB_ID],
+    activeTabId: OPEN_TAB_ID,
+  });
+  const result = render();
+  await waitFor(() => expect(spy.sessions).toHaveLength(1));
+  const sessionA = spy.sessions.at(0);
+  assertTestFixture(sessionA, "expected computer A's session");
+  const copyA = computerCopyOf(artifactId, 7001);
+  openTaskLanes(sessionA, "computer-a-epoch", [artifactId], []);
+  await waitFor(() => expect(sessionA.bodyLanes).toHaveLength(1));
+  const laneA = sessionA.bodyLanes.at(0);
+  assertTestFixture(laneA, "expected computer A's body lane");
+  act(() => {
+    deliverPositionedDoc(laneA, "computer-a-epoch", {
+      docGuid: "computer-a-guid",
+      doc: copyA,
+      publishedSeq: undefined,
+      readOnly: undefined,
+    });
+  });
+  const editor = () => {
+    const element = result.container.querySelector<HTMLElement>(
+      "[data-artifact-editor]",
+    );
+    if (element === null) throw new Error("Expected the real document editor");
+    return element;
+  };
+  await waitFor(() => expect(editor().textContent).toBe(WAIT_RIG_BASE_TEXT));
+  const outgoing = registry.peek(OPEN_EPIC_ID);
+  expect(outgoing?.hostId).toBe("host-a");
+  // The provider's own selection bridge writes the store once it has mounted;
+  // the scripted authority publishes again after it.
+  await advance(1);
+  act(() => {
+    authority.advance(0);
+  });
+
+  await act(async () => {
+    await authority.activate("host-b");
+  });
+  await waitFor(() => expect(spy.sessions).toHaveLength(2));
+  const sessionB = spy.sessions.at(1);
+  assertTestFixture(sessionB, "expected computer B's session");
+  act(() => fatals.at(0)?.());
+  // A's runtime ended under the move: the move keeps its display and names B,
+  // and before the deadline nothing says it is slow.
+  await advance(1_000);
+  expect(
+    controller.readTabSnapshot(OPEN_EPIC_ID, OPEN_TAB_ID).presentation,
+  ).toMatchObject({ kind: "establishing", targetHostId: "host-b" });
+  expect(result.queryByText(/Still connecting to/)).toBeNull();
+  await advance(15_000);
+
+  expect(result.queryByTestId("epic-repoint-failure")).toBeNull();
+  expect(result.getByText("Still connecting to label-host-b…")).toBeTruthy();
+  // The displayed canvas stays and nothing around it is made inert.
+  const canvas = result.container.querySelector(
+    "[data-epic-repoint-read-only]",
+  );
+  expect(canvas).not.toBeNull();
+  expect(canvas?.closest("[inert]")).toBeNull();
+  expect(registry.peek(OPEN_EPIC_ID)).toBe(outgoing);
+  const held = editor();
+  const instance = editorOf(held);
+  expect(held.getAttribute("contenteditable")).toBe("true");
+  await act(async () => {
+    instance.commands.focus("end");
+    instance.commands.insertContent(" w16");
+    await Promise.resolve();
+  });
+  expect(held.textContent).toBe(`${WAIT_RIG_BASE_TEXT} w16`);
+
+  await advance(4_000);
+  const copyB = computerCopyOf(artifactId, 9001);
+  openTaskLanes(sessionB, "computer-b-epoch", [artifactId], []);
+  await waitFor(() =>
+    expect(
+      controller.readTabSnapshot(OPEN_EPIC_ID, OPEN_TAB_ID).presentation,
+    ).toMatchObject({ kind: "ready" }),
+  );
+  await waitFor(() => expect(sessionB.bodyLanes.length).toBeGreaterThan(0));
+  const laneB = sessionB.bodyLanes.at(-1);
+  assertTestFixture(laneB, "expected computer B's body lane");
+  act(() => {
+    deliverPositionedDoc(laneB, "computer-b-epoch", {
+      docGuid: "computer-b-guid",
+      doc: copyB,
+      publishedSeq: undefined,
+      readOnly: undefined,
+    });
+  });
+  // B takes in every write its lane is sent, and answers it.
+  for (let pass = 0; pass < 10; pass += 1) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    const taken = laneB.updates.splice(0);
+    if (taken.length === 0 && pass > 2) break;
+    for (const { update } of taken) Y.applyUpdate(copyB, update);
+    if (taken.length > 0)
+      act(() => {
+        deliverPositionedDocAck(laneB, "computer-b-epoch", {
+          docGuid: "computer-b-guid",
+          coverageStateVectorBase64: encodeDocStateVectorBase64(copyB),
+          publishedSeq: undefined,
+        });
+      });
+  }
+  expect(registry.peek(OPEN_EPIC_ID)?.hostId).toBe("host-b");
+  expect(result.queryByTestId("epic-repoint-failure")).toBeNull();
+  expect(documentParagraphs(artifactId, copyB)).toEqual([
+    `${WAIT_RIG_BASE_TEXT} w16`,
+  ]);
+  expect(editor().textContent).toBe(`${WAIT_RIG_BASE_TEXT} w16`);
 }

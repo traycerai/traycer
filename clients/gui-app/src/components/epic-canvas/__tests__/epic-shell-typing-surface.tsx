@@ -8,7 +8,11 @@ import {
 import type { WaitRig } from "@/lib/registries/test-support/epic-session-wait-rig";
 const noop = (): void => undefined;
 
-export function SessionSurface({ rig }: { readonly rig: WaitRig }) {
+export function SessionSurface({
+  rig,
+}: {
+  readonly rig: Pick<WaitRig, "epicId" | "tabId" | "controller">;
+}) {
   const snapshot = useSyncExternalStore(
     (listener) => rig.controller.subscribe(listener),
     () => rig.controller.readTabSnapshot(rig.epicId, rig.tabId),
