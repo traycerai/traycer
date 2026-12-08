@@ -420,6 +420,9 @@ function liftSessionInfoFromV24(
   return {
     ...session,
     tabs: session.tabs.map(liftTabInfoFromV24),
+    // A host below 2.5 records no opener; read as an agent's, so nothing
+    // offered only on a person's own session appears for it.
+    openedBy: "agent",
   };
 }
 

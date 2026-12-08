@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
   BrowserSessionInfo,
+  BrowserSessionOpener,
   BrowserTabInfo,
 } from "@traycer/protocol/host/browser/contracts";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
@@ -729,17 +730,25 @@ const ACCEPTED_DESKTOP: TileClient = {
 };
 
 /** The streamed tile of a one-tab session, on `client` in window `windowId`. */
-function mountStreamedOn(
-  windowId: string | null,
-  client: TileClient,
-  runtime: BrowserSessionInfo["runtime"],
-  reopenTabHere: BrowserReopenTabHere | null,
-) {
+function mountStreamedOn({
+  windowId,
+  client,
+  runtime,
+  openedBy,
+  reopenTabHere,
+}: {
+  readonly windowId: string | null;
+  readonly client: TileClient;
+  readonly runtime: BrowserSessionInfo["runtime"];
+  readonly openedBy: BrowserSessionOpener;
+  readonly reopenTabHere: BrowserReopenTabHere | null;
+}) {
   desk.windowId = windowId;
   hooks.client = new ScreencastLineStreamClient(true, CURRENT_SCREENCAST_LINE);
   const session = sessionInfo({
     hostId: "host-test",
     runtime,
+    openedBy,
     tabs: [
       tabInfo({
         url: PAGE,
@@ -752,12 +761,13 @@ function mountStreamedOn(
 
 it("offers Continue here on a tab streamed from home to a desktop the host accepted, and brings the page back as a real tab here", async () => {
   const { calls, settle, reopenTabHere } = pendingReopen();
-  const view = mountStreamedOn(
-    ACCEPTED_WINDOW,
-    ACCEPTED_DESKTOP,
-    AWAKE,
+  const view = mountStreamedOn({
+    windowId: ACCEPTED_WINDOW,
+    client: ACCEPTED_DESKTOP,
+    runtime: AWAKE,
+    openedBy: "user",
     reopenTabHere,
-  );
+  });
   expect(overlay()).toBeTruthy();
 
   pressContinue("Continue here");
@@ -799,6 +809,7 @@ it("offers Continue here on a tab streamed from home to a desktop the host accep
       sessionInfo({
         hostId: "host-test",
         runtime: { kind: "electron", revision: 3 },
+        openedBy: "user",
         tabs: [
           tabInfo({
             url: PAGE,
@@ -820,17 +831,19 @@ it("offers Continue here on a tab streamed from home to a desktop the host accep
   expect(screen.queryByRole("button", { name: "Continue here" })).toBeNull();
 });
 
-it("never offers it below 2.5, on a desktop the host has not accepted, on the home computer's own desktop, or for a session not running headless", async () => {
+it("never offers it on a session an agent opened, below 2.5, on a desktop the host has not accepted, on the home computer's own desktop, or for a session not running headless", async () => {
   const offered = pendingReopen().reopenTabHere;
   const cases: ReadonlyArray<
     readonly [
       string | null,
       TileClient,
       BrowserSessionInfo["runtime"],
+      BrowserSessionOpener,
       BrowserReopenTabHere | null,
     ]
   > = [
-    [ACCEPTED_WINDOW, ACCEPTED_DESKTOP, AWAKE, null],
+    [ACCEPTED_WINDOW, ACCEPTED_DESKTOP, AWAKE, "user", null],
+    [ACCEPTED_WINDOW, ACCEPTED_DESKTOP, AWAKE, "agent", offered],
     [
       ACCEPTED_WINDOW,
       {
@@ -842,18 +855,21 @@ it("never offers it below 2.5, on a desktop the host has not accepted, on the ho
         },
       },
       AWAKE,
+      "user",
       offered,
     ],
     [
       ACCEPTED_WINDOW,
       { ...ACCEPTED_DESKTOP, canMaterializeElectron: false },
       AWAKE,
+      "user",
       offered,
     ],
     [
       "window-a",
       { canMaterializeElectron: true, remoteDesktopAcceptance: null },
       AWAKE,
+      "user",
       offered,
     ],
     [
@@ -867,13 +883,14 @@ it("never offers it below 2.5, on a desktop the host has not accepted, on the ho
         },
       },
       AWAKE,
+      "user",
       offered,
     ],
-    [ACCEPTED_WINDOW, ACCEPTED_DESKTOP, DORMANT, offered],
+    [ACCEPTED_WINDOW, ACCEPTED_DESKTOP, DORMANT, "user", offered],
   ];
-  for (const [windowId, client, runtime, reopenTabHere] of cases) {
+  for (const [windowId, client, runtime, openedBy, reopenTabHere] of cases) {
     cleanup();
-    mountStreamedOn(windowId, client, runtime, reopenTabHere);
+    mountStreamedOn({ windowId, client, runtime, openedBy, reopenTabHere });
     await act(() => Promise.resolve());
 
     expect(overlay()).toBeTruthy();
@@ -884,7 +901,13 @@ it("never offers it below 2.5, on a desktop the host has not accepted, on the ho
 it("toasts a refused Continue here from the streamed tile and stops spinning", async () => {
   const toastError = vi.spyOn(toast, "error");
   const { settle, reopenTabHere } = pendingReopen();
-  mountStreamedOn(ACCEPTED_WINDOW, ACCEPTED_DESKTOP, AWAKE, reopenTabHere);
+  mountStreamedOn({
+    windowId: ACCEPTED_WINDOW,
+    client: ACCEPTED_DESKTOP,
+    runtime: AWAKE,
+    openedBy: "user",
+    reopenTabHere,
+  });
   pressContinue("Continue here");
   await confirmReload();
 

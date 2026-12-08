@@ -56,6 +56,7 @@ describe("browser-contracts-v1-bridge", () => {
     });
     expect(lifted.sessions[0].tabs[0].boundWindowId).toBeNull();
     expect(lifted.sessions[0].tabs[0].nativePlacement).toBeNull();
+    expect(lifted.sessions[0].openedBy).toBe("agent");
   });
 
   it("lifts sessionCreated and sessionUpdated the same way", () => {

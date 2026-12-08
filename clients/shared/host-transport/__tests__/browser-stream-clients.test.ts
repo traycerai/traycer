@@ -1072,6 +1072,7 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
     });
 
     const liveSession = {
+      openedBy: "user" as const,
       sessionId: "browser-session-1",
       scope: { kind: "epic" as const, epicId: "epic-1" },
       hostId: "host-1",
@@ -1446,6 +1447,7 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
       const snap = received[1];
       if (snap.kind !== "snapshot") throw new Error("expected snapshot");
       expect(snap.sessions[0]?.tabs[0]?.nativePlacement).toBeNull();
+      expect(snap.sessions[0]?.openedBy).toBe("agent");
 
       stream.close();
     },
@@ -1494,6 +1496,7 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
       kind: "sessionUpdated",
       hasBinaryPayload: false,
       session: {
+        openedBy: "agent",
         sessionId: "sess-1",
         scope: { kind: "epic", epicId: "epic-1" },
         hostId: "host-1",

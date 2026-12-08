@@ -16438,9 +16438,10 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         4: {
           contract: browserSessionsV24,
         },
-        // Explicit "Continue here" / "Continue on phone" (`reopenTabHere`) and
-        // `nativePlacement` on tab info. Emitted only at a negotiated 2.5;
-        // projected down via `projectBrowserSessions*FrameToV24`.
+        // Explicit "Continue here" / "Continue on phone" (`reopenTabHere`),
+        // `nativePlacement` on tab info and `openedBy` on session info.
+        // Emitted only at a negotiated 2.5; projected down via
+        // `projectBrowserSessions*FrameToV24`.
         5: {
           contract: browserSessionsV25,
         },

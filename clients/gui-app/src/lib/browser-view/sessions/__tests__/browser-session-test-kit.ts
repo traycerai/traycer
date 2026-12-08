@@ -34,6 +34,7 @@ export function sessionInfo(
   overrides: Partial<BrowserSessionInfo>,
 ): BrowserSessionInfo {
   return {
+    openedBy: "agent",
     sessionId: "session-1",
     scope: epicScope(FIXTURE_EPIC_ID),
     hostId: "host-1",

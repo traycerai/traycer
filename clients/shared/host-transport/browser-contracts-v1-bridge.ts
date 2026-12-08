@@ -180,6 +180,8 @@ function liftSessionInfoFromV10(
     ...rest,
     scope: { kind: "epic", epicId },
     tabs: tabs.map(liftTabInfoFromV10),
+    // `@1` records no opener; read as an agent's, as the live line's default.
+    openedBy: "agent",
   };
 }
 
