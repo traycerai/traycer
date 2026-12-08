@@ -13,7 +13,9 @@ import {
   type EditorHandoff,
 } from "../use-collab-tile-editor";
 
-const captureReportIssueError = vi.hoisted(() => vi.fn());
+const captureReportIssueError = vi.hoisted(() =>
+  vi.fn<(input: { readonly error: Error }) => void>(),
+);
 vi.mock("@/lib/report-issue-error-capture", () => ({
   captureReportIssueError,
 }));
@@ -133,16 +135,16 @@ function insertPeerText(binding: CollaborationBinding): void {
   text.insert(0, "Peer ");
 }
 
-/** Compose `olde`, drain, and copy the outgoing document as it now is. */
+/** Compose `composed`, drain, and copy the outgoing document as it now is. */
 function composeAndCopy(
-  editor: Editor,
-  handoff: EditorHandoff,
+  { editor, handoff }: { editor: Editor; handoff: EditorHandoff },
   outgoing: CollaborationBinding,
+  composed: string,
   peerEdit: boolean,
 ): CollaborationBinding {
   act(() => {
     startComposition(editor);
-    composeText(editor, "olde");
+    composeText(editor, composed);
   });
   act(() => {
     expect(handoff.drain()).toBe(true);
@@ -153,16 +155,24 @@ function composeAndCopy(
 }
 
 /**
- * Compose `olde`, drain, and run an install that throws after the outgoing
+ * Compose `composed` over `initial`, drain, and run an install that throws after the outgoing
  * binding is gone and before the new one mounts: a foreign write when the
  * editor's presence moves to the successor. The editor is left composing, with
  * the failed install's fallback already reported to it.
  */
-async function failUnboundInstallWhileComposing() {
-  const outgoing = body("old");
+async function failUnboundInstallWhileComposing(
+  initial: string,
+  composed: string,
+) {
+  const outgoing = body(initial);
   const opened = await openEditor(outgoing, "none");
   const { editor, handoff } = opened;
-  const candidate = composeAndCopy(editor, handoff, outgoing, false);
+  const candidate = composeAndCopy(
+    { editor, handoff },
+    outgoing,
+    composed,
+    false,
+  );
   const sibling = candidate.doc.getText("sibling");
   const proposal = handoff.prepareInstall(candidate);
   if (proposal === null) throw new Error("Expected preparation");
@@ -343,7 +353,12 @@ describe("transactional editor handoff", () => {
     const outgoing = body("old");
     const { editor, handoff, hook } = await openEditor(outgoing, "none");
     const destroyUndo = vi.spyOn(Y.UndoManager.prototype, "destroy");
-    const candidate = composeAndCopy(editor, handoff, outgoing, false);
+    const candidate = composeAndCopy(
+      { editor, handoff },
+      outgoing,
+      "olde",
+      false,
+    );
     const sibling = candidate.doc.getText("sibling");
     try {
       const proposal = handoff.prepareInstall(candidate);
@@ -398,7 +413,7 @@ describe("transactional editor handoff", () => {
   });
 
   it("writes keys typed after an unbound failed install into the rebuilt document once", async () => {
-    const fixture = await failUnboundInstallWhileComposing();
+    const fixture = await failUnboundInstallWhileComposing("old", "olde");
     const { editor, hook, outgoing, candidate } = fixture;
     try {
       expect(editor.isDestroyed).toBe(false);
@@ -422,7 +437,7 @@ describe("transactional editor handoff", () => {
 
   it("keeps keys typed after an unbound failed install when the editor unmounts mid-composition", async () => {
     const { editor, hook, outgoing, candidate } =
-      await failUnboundInstallWhileComposing();
+      await failUnboundInstallWhileComposing("old", "olde");
     try {
       expect(editorYjsBinding(editor)?.prosemirrorView).toBeFalsy();
       act(() => composeText(editor, "olden"));
@@ -439,7 +454,12 @@ describe("transactional editor handoff", () => {
   it("holds a document-changing swap until the word ends, then installs it once", async () => {
     const outgoing = body("old");
     const { editor, handoff, hook } = await openEditor(outgoing, "none");
-    const candidate = composeAndCopy(editor, handoff, outgoing, true);
+    const candidate = composeAndCopy(
+      { editor, handoff },
+      outgoing,
+      "olde",
+      true,
+    );
     try {
       expect(handoff.prepareInstall(candidate)).toBeNull();
       const settled = new Promise<void>((resolve) => {
@@ -468,7 +488,12 @@ describe("transactional editor handoff", () => {
   it("does not install a refresh that changes the document during a composition", async () => {
     const outgoing = body("old");
     const { editor, handoff, hook } = await openEditor(outgoing, "none");
-    const candidate = composeAndCopy(editor, handoff, outgoing, false);
+    const candidate = composeAndCopy(
+      { editor, handoff },
+      outgoing,
+      "olde",
+      false,
+    );
     try {
       const proposal = handoff.prepareInstall(candidate);
       if (proposal === null) throw new Error("Expected preparation");
@@ -497,6 +522,135 @@ describe("transactional editor handoff", () => {
       outgoing.doc.destroy();
       candidate.doc.destroy();
     }
+  });
+
+  describe("a peer edit on the successor while the rebuild is held", () => {
+    function successorText(binding: CollaborationBinding): Y.XmlText {
+      const paragraph = binding.fragment.get(0);
+      const text =
+        paragraph instanceof Y.XmlElement ? paragraph.get(0) : undefined;
+      if (!(text instanceof Y.XmlText)) throw new Error("Expected text");
+      return text;
+    }
+
+    function reportedLeftOut(): boolean {
+      return captureReportIssueError.mock.calls.some(
+        ([input]) =>
+          input.error.message ===
+          "Typed words were left out after a failed install",
+      );
+    }
+
+    async function rebuiltEditor(
+      hook: { readonly result: { readonly current: Editor | null } },
+      previous: Editor,
+    ): Promise<Editor> {
+      await waitFor(() => expect(hook.result.current).not.toBe(previous));
+      const rebuilt = hook.result.current;
+      if (rebuilt === null) throw new Error("Expected the rebuilt editor");
+      return rebuilt;
+    }
+
+    it("(a) carries typed words once around a peer edit elsewhere in the paragraph", async () => {
+      const { editor, hook, outgoing, candidate } =
+        await failUnboundInstallWhileComposing("old", "olde");
+      try {
+        expect(editorYjsBinding(editor)?.prosemirrorView).toBeFalsy();
+        insertPeerText(candidate);
+        act(() => composeText(editor, "olden"));
+        act(() => composeText(editor, "oldens"));
+        act(() => endComposition(editor, "oldens"));
+        const rebuilt = await rebuiltEditor(hook, editor);
+        await waitFor(() =>
+          expect(rebuilt.state.doc.textContent).toBe("Peer oldens"),
+        );
+        expect(candidate.fragment.toJSON()).toBe(
+          "<paragraph>Peer oldens</paragraph>",
+        );
+        expect(reportedLeftOut()).toBe(false);
+      } finally {
+        hook.unmount();
+        outgoing.doc.destroy();
+        candidate.doc.destroy();
+      }
+    });
+
+    it("(b) keeps a peer insertion inside the letter run of a converting composition", async () => {
+      const { editor, hook, outgoing, candidate } =
+        await failUnboundInstallWhileComposing(
+          "今日は会議があります",
+          "今日は会議がありますにほ",
+        );
+      try {
+        expect(editorYjsBinding(editor)?.prosemirrorView).toBeFalsy();
+        successorText(candidate).insert(3, "明日");
+        act(() => composeText(editor, "今日は会議があります日本"));
+        act(() => endComposition(editor, "日本"));
+        const rebuilt = await rebuiltEditor(hook, editor);
+        await waitFor(() =>
+          expect(rebuilt.state.doc.textContent).toBe(
+            "今日は明日会議があります日本",
+          ),
+        );
+        expect(candidate.fragment.toJSON()).toBe(
+          "<paragraph>今日は明日会議があります日本</paragraph>",
+        );
+        expect(reportedLeftOut()).toBe(false);
+      } finally {
+        hook.unmount();
+        outgoing.doc.destroy();
+        candidate.doc.destroy();
+      }
+    });
+
+    it("(c) carries typed words once when the peer splits the paragraph at the caret", async () => {
+      const { editor, hook, outgoing, candidate } =
+        await failUnboundInstallWhileComposing("old word", "olde word");
+      try {
+        expect(editorYjsBinding(editor)?.prosemirrorView).toBeFalsy();
+        candidate.doc.transact(() => {
+          const text = successorText(candidate);
+          text.delete("olde".length, " word".length);
+          const moved = new Y.XmlText();
+          moved.insert(0, " word");
+          const next = new Y.XmlElement("paragraph");
+          next.insert(0, [moved]);
+          candidate.fragment.insert(1, [next]);
+        });
+        act(() => composeText(editor, "olden word"));
+        act(() => endComposition(editor, "olden"));
+        const rebuilt = await rebuiltEditor(hook, editor);
+        await waitFor(() => expect(rebuilt.state.doc.childCount).toBe(2));
+        expect(candidate.fragment.toJSON()).toBe(
+          "<paragraph>olde</paragraph><paragraph>n word</paragraph>",
+        );
+        expect(rebuilt.state.doc.textContent).toBe("olden word");
+        expect(reportedLeftOut()).toBe(false);
+      } finally {
+        hook.unmount();
+        outgoing.doc.destroy();
+        candidate.doc.destroy();
+      }
+    });
+
+    it("(d) reports typed words that a peer deletion leaves nowhere to land", async () => {
+      const { editor, hook, outgoing, candidate } =
+        await failUnboundInstallWhileComposing("会議です", "会議にほです");
+      try {
+        expect(editorYjsBinding(editor)?.prosemirrorView).toBeFalsy();
+        successorText(candidate).delete(1, 4);
+        act(() => composeText(editor, "会議日本です"));
+        act(() => endComposition(editor, "日本"));
+        const rebuilt = await rebuiltEditor(hook, editor);
+        await waitFor(() => expect(reportedLeftOut()).toBe(true));
+        await waitFor(() => expect(rebuilt.state.doc.textContent).toBe("会す"));
+        expect(candidate.fragment.toJSON()).toBe("<paragraph>会す</paragraph>");
+      } finally {
+        hook.unmount();
+        outgoing.doc.destroy();
+        candidate.doc.destroy();
+      }
+    });
   });
 
   it.each([

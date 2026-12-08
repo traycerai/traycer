@@ -1,7 +1,7 @@
 // Positions follow ProseMirror Changeset's simplified diff, which expands
 // mixed changes within a word to whole-word replacements where possible.
 // Reconcile marks and attributes separately on the content the diff keeps.
-import { ChangeSet, simplifyChanges } from "@tiptap/pm/changeset";
+import { ChangeSet, simplifyChanges, type Change } from "@tiptap/pm/changeset";
 import {
   Mark,
   type Fragment,
@@ -273,6 +273,38 @@ function expandToBlocks(
   ];
 }
 
+/** The changeset diff of the blocks that differ, before any widening. */
+function diffDocuments(
+  before: ProseMirrorNode,
+  after: ProseMirrorNode,
+): { readonly range: ChangeRange; readonly changes: readonly Change[] } {
+  const range = changedBlocks(before, after);
+  const map = new StepMap([
+    range.fromA,
+    range.toA - range.fromA,
+    range.toB - range.fromB,
+  ]);
+  const diff = ChangeSet.create<null>(before).addSteps(after, [map], null);
+  return { range, changes: diff.changes };
+}
+
+/**
+ * Maps positions in `before` to `after` through the changeset diff as it
+ * finds it, not widened to whole words, so a position next to a change keeps
+ * its place instead of joining the change.
+ */
+export function documentChangeMap(
+  before: ProseMirrorNode,
+  after: ProseMirrorNode,
+): StepMap {
+  if (before.eq(after)) return StepMap.empty;
+  return new StepMap(
+    diffDocuments(before, after).changes.flatMap(
+      ({ fromA, toA, fromB, toB }) => [fromA, toA - fromA, toB - fromB],
+    ),
+  );
+}
+
 /** Build the swap against the drained state and an already projected successor. */
 export function buildDocumentSwapTransaction(
   state: EditorState,
@@ -285,17 +317,8 @@ export function buildDocumentSwapTransaction(
   candidate.check();
   if (previous.eq(candidate)) return state.tr.setMeta("addToHistory", false);
 
-  const range = changedBlocks(previous, candidate);
-  const map = new StepMap([
-    range.fromA,
-    range.toA - range.fromA,
-    range.toB - range.fromB,
-  ]);
-  const diff = ChangeSet.create<null>(previous).addSteps(
-    candidate,
-    [map],
-    null,
-  );
+  const diff = diffDocuments(previous, candidate);
+  const range = diff.range;
   let changes: readonly ChangeRange[] = simplifyChanges(
     diff.changes,
     candidate,

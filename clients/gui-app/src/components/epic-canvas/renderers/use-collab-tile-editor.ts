@@ -1,8 +1,9 @@
 import { useEditor, type Editor } from "@tiptap/react";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Extension } from "@tiptap/core";
-import { Plugin } from "@tiptap/pm/state";
+import { Plugin, type Transaction } from "@tiptap/pm/state";
 import type { Slice } from "@tiptap/pm/model";
+import type { Step } from "@tiptap/pm/transform";
 import * as Y from "yjs";
 import { absolutePositionToRelativePosition } from "@tiptap/y-tiptap";
 import type { Awareness } from "y-protocols/awareness";
@@ -165,9 +166,9 @@ interface HeldRebuild {
 /**
  * Holds `rebuild` until the composition ends, because rebuilding replaces the
  * view and would end the word. A failed install can leave the editor with no
- * live collaboration binding; what is typed until then reaches no document,
- * so it is written to the successor before the rebuild, or when the hold is
- * discarded.
+ * live collaboration binding; what is typed until then reaches no document.
+ * Its steps are kept, as typed, and written to the successor before the
+ * rebuild, or when the hold is discarded.
  */
 function holdRebuild(
   editor: Editor,
@@ -179,17 +180,28 @@ function holdRebuild(
     editorYjsBinding(editor)?.prosemirrorView === editor.view
       ? null
       : editor.state.doc;
-  // A destroyed editor still holds its last state, so its words are carried.
+  const typed: Step[] = [];
+  const record = ({
+    transaction,
+    appendedTransactions,
+  }: {
+    readonly transaction: Transaction;
+    readonly appendedTransactions: readonly Transaction[];
+  }) => {
+    for (const applied of [transaction, ...appendedTransactions])
+      typed.push(...applied.steps);
+  };
+  if (unboundSince !== null) editor.on("transaction", record);
   const carryTyped = () => {
     try {
+      // The flush's own step is typed too, so it is recorded before stopping.
       if (!editor.isDestroyed) flushEditorDOM(editor.view);
-      if (unboundSince !== null)
-        writeUnboundInput(
-          successor,
-          unboundSince.type.schema,
-          unboundSince,
-          editor.state.doc,
-        );
+      editor.off("transaction", record);
+      if (
+        unboundSince !== null &&
+        !writeUnboundInput(successor, unboundSince, typed)
+      )
+        reportEditorFault("Typed words were left out after a failed install");
     } catch {
       reportEditorFault(
         "Typed words could not be carried after a failed install",
