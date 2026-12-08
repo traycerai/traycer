@@ -606,7 +606,7 @@ interface LocalHostStartupState {
  * no `getLocalHost()` accessor. The runner contract requires the handler to
  * fire synchronously on subscribe, so the first render already knows the
  * snapshot ({@link readLocalHostState}); on a runner that never emits (a
- * future custom host that breaks the contract) this stays in `loading` rather
+ * future custom host that breaks the contract) the state stays unknown rather
  * than invent a snapshot.
  */
 function useLocalHostStartupState(

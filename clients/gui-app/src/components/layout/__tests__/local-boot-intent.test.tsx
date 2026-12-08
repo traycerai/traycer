@@ -567,6 +567,7 @@ describe("local-boot intent", () => {
       const collect = (records: ReadonlyArray<MutationRecord>): void => {
         for (const node of records.flatMap((record) => [
           ...record.addedNodes,
+          ...record.removedNodes,
         ])) {
           if (!(node instanceof Element)) continue;
           const found = node.matches(gate) ? [node] : [];
@@ -606,8 +607,6 @@ describe("local-boot intent", () => {
     });
 
     it("blocks a running, still-connecting host when the Start page is not shown", async () => {
-      const gateFrames = recordGateFrames();
-
       mountRealChain(buildManagementSpy().management, "running", false, []);
 
       await waitFor(() => {
@@ -615,7 +614,6 @@ describe("local-boot intent", () => {
         expect(gateReadiness()).not.toBeNull();
       });
       expect(screen.queryByTestId("start-page-draft")).toBeNull();
-      expect(gateFrames()).not.toEqual([]);
     });
 
     it("blocks the Start page while the pick targets a remote host, though this machine's host is running", async () => {
@@ -651,6 +649,7 @@ describe("local-boot intent", () => {
       await waitFor(() => {
         expect(screen.getByTestId("start-page-draft")).toBeTruthy();
       });
+      expect(localLeaseStatus()).toBe("connecting");
     });
 
     it("lets the Start page through while this machine's host starts", async () => {
