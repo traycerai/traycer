@@ -4931,6 +4931,79 @@ describe("BrowserViewManager native tab lifecycle", () => {
       expect(harness.replacedGuests).toEqual([crashed]);
     });
 
+    it("is not brought back by the first attach of a tile it crashed before", async () => {
+      const harness = createHarness();
+      const crashed = await harness.manager.ensureTab("window-1", {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: BASE_KEY.pageSessionId,
+        requestedUrl: PAGE,
+        profile: "primary",
+        remoteRoute: false,
+        seedStorageState: null,
+        connectionId: null,
+      });
+      await harness.manager.acceptTab(crashed);
+      const guest = harness.guests.at(-1);
+      if (guest === undefined) throw new Error("expected native guest");
+      guest.emit("render-process-gone", {}, { reason: "crashed" });
+
+      expect(
+        harness.manager.attachSurface("window-1", {
+          ...crashed,
+          bindingId: "binding-first",
+          surface: BASE_KEY,
+        }),
+      ).toBe(false);
+      expect(harness.replacedGuests).toEqual([]);
+
+      // A person's Reload still brings it back.
+      await expect(
+        harness.manager.controlElectronTab("window-1", {
+          ...crashed,
+          action: { kind: "reload" },
+          origin: "tileChrome",
+        }),
+      ).resolves.toBe(true);
+      expect(harness.replacedGuests).toEqual([crashed]);
+    });
+
+    it("forgets a crashed tab its home closes", async () => {
+      const harness = createHarness();
+      const crashed = await crashedTab(harness);
+
+      await expect(harness.manager.releaseTab(crashed)).resolves.toBe(false);
+
+      await expect(
+        harness.manager.controlElectronTab("window-1", {
+          ...crashed,
+          action: { kind: "reload" },
+          origin: "tileChrome",
+        }),
+      ).resolves.toBe(false);
+      expect(harness.replacedGuests).toEqual([]);
+    });
+
+    it("drops an address saved for a crashed tab its home closes", async () => {
+      const harness = createHarness();
+      const crashed = await crashedTab(harness);
+      await harness.manager.controlElectronTab("window-1", {
+        ...crashed,
+        action: { kind: "navigate", url: "https://typed.example/" },
+        origin: "tileChrome",
+      });
+
+      await harness.manager.releaseTab(crashed);
+      const placed = await placeAgain(harness, crashed);
+      await harness.manager.acceptTab(placed);
+      const guest = harness.guests.at(-1);
+      if (guest === undefined) throw new Error("expected the new guest");
+      const opened = (): string[] =>
+        guest.loadUrls.filter((url) => url !== "about:blank");
+      await harness.until(() => opened().length > 0);
+      expect(opened()).toEqual([PAGE]);
+    });
+
     it("forgets the crash once its home places a new guest", async () => {
       const harness = createHarness();
       const crashed = await crashedTab(harness);
