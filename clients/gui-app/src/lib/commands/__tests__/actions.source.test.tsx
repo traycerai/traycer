@@ -1,4 +1,5 @@
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import type { ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -21,6 +22,10 @@ import {
   type PaletteRootListProps,
 } from "@/components/command-palette/command-palette-shell";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  HostReadinessControllerContext,
+  useHostReadinessController,
+} from "@/components/layout/host-readiness-controller-context";
 import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
 import { actionsSource } from "@/lib/commands/sources/actions.source";
 import { useLandingNewTabAvailability } from "@/components/home/terminal-panel/landing-new-tab-availability";
@@ -191,6 +196,71 @@ describe("actionsSource", () => {
     });
 
     expect(terminalAction()?.disabled).toBe(true);
+  });
+
+  it("disables app.terminal.new and app.browser.new (including readDisabled) while startPageAwaitingHost is true, and enables both once ready", () => {
+    mountTestSelectionAuthority({
+      hosts: [
+        { hostId: "h1", kind: "local", teamOwned: false, route: "relay" },
+      ],
+      savedPick: "h1",
+      readyComputers: ["h1"],
+    });
+    useLandingNewTabAvailability.setState({
+      terminalDisabled: false,
+      browserDisabled: false,
+    });
+    let captured: ReadonlyArray<CommandItem> = [];
+
+    function ActionsHostLatches(props: {
+      readonly startPageAwaitingHost: boolean;
+      readonly children: ReactNode;
+    }): ReactNode {
+      const base = useHostReadinessController();
+      return (
+        <HostReadinessControllerContext.Provider
+          value={{
+            ...base,
+            startPageAwaitingHost: props.startPageAwaitingHost,
+            hasBeenDefaultHostReady: !props.startPageAwaitingHost,
+          }}
+        >
+          {props.children}
+        </HostReadinessControllerContext.Provider>
+      );
+    }
+
+    function PaletteItems(): ReactNode {
+      captured = actionsSource.useItems(ctx());
+      return null;
+    }
+
+    const view = render(
+      <ActionsHostLatches startPageAwaitingHost>
+        <PaletteItems />
+      </ActionsHostLatches>,
+    );
+
+    const terminalItem = () =>
+      captured.find((item) => item.id === "action:app.terminal.new");
+    const browserItem = () =>
+      captured.find((item) => item.id === "action:app.browser.new");
+
+    expect(terminalItem()?.disabled).toBe(true);
+    expect(terminalItem()?.readDisabled?.()).toBe(true);
+    expect(browserItem()?.disabled).toBe(true);
+    expect(browserItem()?.readDisabled?.()).toBe(true);
+
+    view.rerender(
+      <ActionsHostLatches startPageAwaitingHost={false}>
+        <PaletteItems />
+      </ActionsHostLatches>,
+    );
+
+    expect(terminalItem()?.disabled).toBeUndefined();
+    expect(terminalItem()?.readDisabled?.()).toBe(false);
+    expect(browserItem()?.disabled).toBeUndefined();
+    expect(browserItem()?.readDisabled?.()).toBe(false);
   });
 
   it("emits one item per chord-kind action and skips digit-kind ones", () => {

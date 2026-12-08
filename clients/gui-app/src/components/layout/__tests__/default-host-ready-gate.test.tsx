@@ -178,7 +178,7 @@ function controllerFor(
     readinessFor: () => readiness,
     defaultHostPresentation: presentation,
     hasBeenDefaultHostReady,
-    openedBeforeHost: false,
+    startPageAwaitingHost: false,
   };
 }
 
@@ -688,7 +688,7 @@ describe("<HostReadyGate />", () => {
             <HostReadinessControllerContext.Provider
               value={{
                 ...controllerFor(next, presentation, hasBeenReady),
-                openedBeforeHost: true,
+                startPageAwaitingHost: true,
               }}
             >
               <HostReadyGate>

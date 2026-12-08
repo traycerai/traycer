@@ -87,7 +87,7 @@ function WindowHostLatches(props: {
     <HostReadinessControllerContext.Provider
       value={{
         ...base,
-        openedBeforeHost: true,
+        startPageAwaitingHost: !props.hasBeenDefaultHostReady,
         hasBeenDefaultHostReady: props.hasBeenDefaultHostReady,
       }}
     >

@@ -315,7 +315,7 @@ function readinessController(
     readinessFor: () => readiness,
     defaultHostPresentation: READINESS_STUB_PRESENTATION,
     hasBeenDefaultHostReady: false,
-    openedBeforeHost: false,
+    startPageAwaitingHost: false,
   };
 }
 
@@ -1241,7 +1241,7 @@ describe("desktop app update UI", () => {
       LOADING_HOST_READINESS,
       (readiness) => ({
         ...readinessController(readiness),
-        openedBeforeHost: true,
+        startPageAwaitingHost: true,
       }),
     );
     await waitFor(() => {
@@ -1267,7 +1267,7 @@ describe("desktop app update UI", () => {
       LOADING_HOST_READINESS,
       (readiness) => ({
         ...readinessController(readiness),
-        openedBeforeHost: true,
+        startPageAwaitingHost: false,
         hasBeenDefaultHostReady: true,
       }),
     );

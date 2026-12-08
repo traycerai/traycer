@@ -220,47 +220,46 @@ export interface HostReadinessController {
   readonly hasBeenDefaultHostReady: boolean;
   /**
    * Whether this window let its Start page through before the default host had
-   * ever been ready (see {@link admitsStartPageBeforeHost}). The person types
-   * into the real composer while this machine's host starts; Send waits for
-   * the host.
+   * ever been ready (see {@link admitsStartPageBeforeHost}), and is still
+   * waiting for this machine's host to serve it. The person types into the
+   * real composer meanwhile; every control on the page that needs the host is
+   * disabled with the hint "Starting Traycer…" (`HOST_PROGRESS_IDLE_HEADING`).
    *
-   * Monotonic and render-adjusted by its owner, like
-   * {@link hasBeenDefaultHostReady}, and for the same reason: the gate's
-   * output is a function of it. Once set, the window is past its cold-start
-   * block as if the host had been ready once, so navigating off the Start page
-   * before the host answers does not throw the app away again; a local
-   * terminal reached afterwards is drawn over the page (see
-   * {@link gateCoverReadiness}). Read it through {@link gateLatch}.
+   * Render-adjusted by its owner, like {@link hasBeenDefaultHostReady}, and for
+   * the same reason: the gate's output is a function of it. Set once; cleared
+   * once, when the wait ends (`startPageWaitEnded`): this machine's host serves
+   * the window, or - with the server pool serving it meanwhile - that host's
+   * start has failed or gone slow, and the page falls back to the pool's
+   * composer. The pool serving the window does not end it by itself: the page
+   * keeps its composer until the computer it is waiting for answers.
+   *
+   * While set the window is past its cold-start block, so navigating off the
+   * Start page before the host answers does not throw the app away again; a
+   * local terminal reached meanwhile is drawn over the page
+   * ({@link gateCoverReadiness}). Once it clears, the default host has been
+   * ready, which latches the gate for good. Read it through {@link gateLatch}.
    */
-  readonly openedBeforeHost: boolean;
+  readonly startPageAwaitingHost: boolean;
 }
 
 type GateLatchController = Pick<
   HostReadinessController,
-  "hasBeenDefaultHostReady" | "openedBeforeHost"
+  "hasBeenDefaultHostReady" | "startPageAwaitingHost"
 >;
 
 /**
  * The gate's two latches, as every {@link gateBlocksApp} reader passes them:
- * the default host has been ready once, or the Start page opened before it.
+ * the default host has been ready once, or the Start page opened before it
+ * and is waiting for it.
  */
 export function gateLatch(controller: GateLatchController): {
   readonly hasBeenReady: boolean;
-  readonly openedBeforeHost: boolean;
+  readonly startPageAwaitingHost: boolean;
 } {
   return {
     hasBeenReady: controller.hasBeenDefaultHostReady,
-    openedBeforeHost: controller.openedBeforeHost,
+    startPageAwaitingHost: controller.startPageAwaitingHost,
   };
-}
-
-/**
- * Whether the window is showing a Start page that opened before this
- * machine's host, and that host has still not been ready: Send waits, and a
- * healthy start draws nothing over the page.
- */
-export function startPageBeforeHost(controller: GateLatchController): boolean {
-  return controller.openedBeforeHost && !controller.hasBeenDefaultHostReady;
 }
 
 /**
@@ -315,7 +314,7 @@ export function admitsStartPageBeforeHost(args: {
 export function gateBlocksApp(args: {
   readonly readiness: SurfaceReadiness;
   readonly hasBeenReady: boolean;
-  readonly openedBeforeHost: boolean;
+  readonly startPageAwaitingHost: boolean;
   readonly signedIn: boolean;
   readonly bypassed: boolean;
 }): boolean {
@@ -335,7 +334,10 @@ export function gateBlocksApp(args: {
   // A Start page that opened before its host is past the block as well: the
   // local terminals it may still reach are drawn over it
   // (`gateCoverReadiness`), never in place of it.
-  if (args.openedBeforeHost && !keepsSplashAfterLatch(args.readiness.kind)) {
+  if (
+    args.startPageAwaitingHost &&
+    !keepsSplashAfterLatch(args.readiness.kind)
+  ) {
     return false;
   }
   return true;
@@ -362,12 +364,12 @@ export type GateCoverReadiness = Extract<
 export function gateCoverReadiness(args: {
   readonly readiness: SurfaceReadiness;
   readonly hasBeenReady: boolean;
-  readonly openedBeforeHost: boolean;
+  readonly startPageAwaitingHost: boolean;
   readonly signedIn: boolean;
   readonly bypassed: boolean;
 }): GateCoverReadiness | null {
   if (!args.signedIn || args.bypassed) return null;
-  if (args.hasBeenReady || !args.openedBeforeHost) return null;
+  if (!args.startPageAwaitingHost) return null;
   return args.readiness.kind === "removed-host" ||
     args.readiness.kind === "provisioning-error"
     ? args.readiness
@@ -393,7 +395,7 @@ export function gateCoverReadiness(args: {
 export function gateCardReadiness(args: {
   readonly readiness: SurfaceReadiness;
   readonly hasBeenReady: boolean;
-  readonly openedBeforeHost: boolean;
+  readonly startPageAwaitingHost: boolean;
   readonly signedIn: boolean;
   readonly bypassed: boolean;
 }): GateDrawnReadiness | null {
@@ -425,7 +427,7 @@ export function gateCardReadiness(args: {
 export function gateDrawsOwnCard(args: {
   readonly readiness: SurfaceReadiness;
   readonly hasBeenReady: boolean;
-  readonly openedBeforeHost: boolean;
+  readonly startPageAwaitingHost: boolean;
   readonly signedIn: boolean;
   readonly bypassed: boolean;
 }): boolean {
@@ -466,7 +468,7 @@ export const HostReadinessControllerContext =
     readinessFor: () => READY,
     defaultHostPresentation: EMPTY_DEFAULT_HOST_PRESENTATION,
     hasBeenDefaultHostReady: false,
-    openedBeforeHost: false,
+    startPageAwaitingHost: false,
   });
 
 export function useHostReadinessController(): HostReadinessController {
@@ -840,7 +842,7 @@ export function narratorDialogOverApp(args: {
 }): boolean {
   return (
     windowNarratorOwns(args.readiness) &&
-    !startPageBeforeHost(args.controller) &&
+    !args.controller.startPageAwaitingHost &&
     !gateBlocksApp({
       readiness: args.readiness,
       ...gateLatch(args.controller),

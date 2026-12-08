@@ -9,10 +9,7 @@ import {
   preferenceStorage,
 } from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  startPageBeforeHost,
-  useHostReadinessController,
-} from "@/components/layout/host-readiness-controller-context";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
@@ -441,7 +438,11 @@ export function LandingComposer(props: LandingComposerProps) {
   const unavailable = usePoolComputerUnavailable(
     placement.target.resolvedHostId,
   );
-  if (unavailable && namedHostId === null) {
+  // A Start page waiting for this machine's host keeps its composer whatever
+  // serves the window meanwhile: the person is typing in it, and its Send
+  // waits for that host.
+  const awaitingHost = useHostReadinessController().startPageAwaitingHost;
+  if (unavailable && namedHostId === null && !awaitingHost) {
     return (
       <PoolComposerActions
         epicId={null}
@@ -998,7 +999,7 @@ function ComputerLandingComposer(
     sandboxAgentGate.notice,
   );
   const { submitBlocked, submitBlockedHint } = resolveLandingSubmitBlock({
-    hostStarting: startPageBeforeHost(readinessController),
+    hostStarting: readinessController.startPageAwaitingHost,
     workspaceDisabledHint: workspaceGate.disabledHint,
     signedOut: reauthGate.signedOut,
     packPreparingHint: packGate.hint,
@@ -1693,7 +1694,7 @@ function LandingReauthBanner(props: {
  * its own.
  *
  * Ahead of all of them, a Start page that opened before this machine's host
- * was ever ready (`HostReadinessController.openedBeforeHost`): nothing can be
+ * was ever ready (`HostReadinessController.startPageAwaitingHost`): nothing can be
  * sent until the host answers, and the reason is that it is starting, whatever
  * the reads the host has not answered yet would say.
  */

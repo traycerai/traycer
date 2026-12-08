@@ -12,10 +12,7 @@ import { SurfaceActivityProvider } from "@/components/home/composer/surface-acti
 import { HostUpdateBanner } from "@/components/home/host-update-banner";
 import { AccessCheckNotice } from "@/components/home/access-check-notice";
 import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector/host-workspace-selector";
-import {
-  startPageBeforeHost,
-  useHostReadinessController,
-} from "@/components/layout/host-readiness-controller-context";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { CurrentTasksSection } from "@/components/home/current-tasks-section";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
 import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
@@ -85,7 +82,7 @@ export function LandingDraftSurface() {
     () => ({ kind: "home" as const, draftId }),
     [draftId],
   );
-  const hostStarting = startPageBeforeHost(useHostReadinessController());
+  const hostStarting = useHostReadinessController().startPageAwaitingHost;
   const workspaceControls = useMemo(
     () =>
       renderLandingWorkspaceControls.bind(null, workspaceSurface, hostStarting),
@@ -242,7 +239,10 @@ export function LandingDraftSurface() {
           </div>
 
           <FirstTaskLandingGuide
-            enabled={surfaceEffectivelyFocused}
+            enabled={firstTaskGuideEnabled(
+              surfaceEffectivelyFocused,
+              hostStarting,
+            )}
             rootRef={surfaceRef}
             workspaceFolders={workspaceFolders}
           />
@@ -441,9 +441,16 @@ function CustomizeStartPageButton() {
 
 /**
  * The workspace row browses and prepares folders on its host, so it waits for
- * a host that is still starting (`startPageBeforeHost`) as it waits for a Send
+ * a host that is still starting (`startPageAwaitingHost`) as it waits for a Send
  * in flight (`disabled`).
  */
+function firstTaskGuideEnabled(
+  surfaceEffectivelyFocused: boolean,
+  hostStarting: boolean,
+): boolean {
+  return surfaceEffectivelyFocused && !hostStarting;
+}
+
 function renderLandingWorkspaceControls(
   surface: { readonly kind: "home"; readonly draftId: string | null },
   hostStarting: boolean,

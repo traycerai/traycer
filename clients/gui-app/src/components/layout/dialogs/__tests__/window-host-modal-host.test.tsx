@@ -415,7 +415,7 @@ function controllerFor(
     readinessFor: () => readiness,
     defaultHostPresentation: presentation,
     hasBeenDefaultHostReady: false,
-    openedBeforeHost: false,
+    startPageAwaitingHost: false,
   };
 }
 
@@ -4754,7 +4754,7 @@ describe("<WindowHostModalHost />", () => {
       return renderHostWithController(
         {
           ...controllerFor(presentation, readiness),
-          openedBeforeHost: true,
+          startPageAwaitingHost: !hasBeenDefaultHostReady,
           hasBeenDefaultHostReady,
         },
         false,
@@ -4984,7 +4984,7 @@ describe("<WindowHostModalHost />", () => {
             },
             GATE_BLOCKING,
           ),
-          openedBeforeHost: true,
+          startPageAwaitingHost: true,
         },
         false,
       );

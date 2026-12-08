@@ -1195,7 +1195,7 @@ function onlyPendingStage() {
 }
 
 function WindowHostLatches(props: {
-  readonly openedBeforeHost: boolean;
+  readonly startPageAwaitingHost: boolean;
   readonly hasBeenDefaultHostReady: boolean;
   readonly children: ReactNode;
 }): ReactNode {
@@ -1204,7 +1204,7 @@ function WindowHostLatches(props: {
     <HostReadinessControllerContext.Provider
       value={{
         ...base,
-        openedBeforeHost: props.openedBeforeHost,
+        startPageAwaitingHost: props.startPageAwaitingHost,
         hasBeenDefaultHostReady: props.hasBeenDefaultHostReady,
       }}
     >
@@ -1219,7 +1219,7 @@ describe("LandingComposer direct submit gate", () => {
       testState.useRealSendControl = true;
       render(
         <WindowHostLatches
-          openedBeforeHost
+          startPageAwaitingHost={!hasBeenDefaultHostReady}
           hasBeenDefaultHostReady={hasBeenDefaultHostReady}
         >
           {landingComposerForDraft(null)}

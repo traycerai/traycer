@@ -56,7 +56,11 @@ import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostDiscoveryConcluded } from "@/hooks/host/use-host-discovery-concluded";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
-import { windowNarrationAwaitsDiscovery } from "@/lib/host/window-narration";
+import {
+  findLease,
+  isServingLease,
+  windowNarrationAwaitsDiscovery,
+} from "@/lib/host/window-narration";
 import {
   useHostCompatibility,
   type HostCompatibility,
@@ -177,10 +181,12 @@ export function HostReadinessControllerProvider(props: {
     targetEntry,
     selectionIntent,
   });
+  const localHostId =
+    selectionIntent === null ? null : selectionIntent.localHostId;
   const targetsThisMachine = authorityAimsAtThisMachine({
     attached: authorityAttached,
     targetHostId: authorityTargetHostId,
-    localHostId: selectionIntent === null ? null : selectionIntent.localHostId,
+    localHostId,
   });
   // Keyed on INTENT, not on "not remote". Keying it on the latter armed the
   // real local lifecycle for an unresolved remote selection:
@@ -248,6 +254,7 @@ export function HostReadinessControllerProvider(props: {
           startPageShown={props.startPageShown}
           shellAdmitted={shellAdmission.admitted}
           targetsThisMachine={targetsThisMachine}
+          localHostId={localHostId}
           onConfigureShell={props.onConfigureShell}
           onRefreshDirectory={refreshDirectory}
           onOpenSettings={props.onOpenSettings}
@@ -285,6 +292,8 @@ function HostReadinessControllerContents(props: {
   readonly shellAdmitted: boolean;
   /** `authorityAimsAtThisMachine`. */
   readonly targetsThisMachine: boolean;
+  /** This machine's own local host id, as the directory knows it. */
+  readonly localHostId: string | null;
   readonly onConfigureShell: () => void;
   readonly onRefreshDirectory: () => void;
   readonly onOpenSettings: () => void;
@@ -362,6 +371,40 @@ function HostReadinessControllerContents(props: {
     ],
   );
 
+  const resolveComputerReadiness = useCallback((): SurfaceReadiness => {
+    const readiness = resolveSurfaceReadiness({
+      scope: "default-host",
+      tabHostId: null,
+      authStatus: props.authStatus,
+      activeHostId: props.activeHostId,
+      requestContextUserId: props.requestContextUserId,
+      directoryEntries: props.directoryEntries,
+      hasReadySessionFor: props.hasReadySessionFor,
+      hasLocalHost: props.hasLocalHost,
+      hasMobileNoHost: props.hasMobileNoHost,
+      poolBuild: props.poolBuild,
+      servedByPool: false,
+      leases: props.leases,
+      authorityAttached: props.authorityAttached,
+    });
+    return projectDefaultHostReadiness({
+      readiness,
+      presentation: defaultHostPresentation,
+    });
+  }, [
+    defaultHostPresentation,
+    props.activeHostId,
+    props.authStatus,
+    props.directoryEntries,
+    props.hasReadySessionFor,
+    props.hasLocalHost,
+    props.hasMobileNoHost,
+    props.poolBuild,
+    props.leases,
+    props.authorityAttached,
+    props.requestContextUserId,
+  ]);
+
   // THE GATE'S LATCH, lifted from `DefaultHostReadyGate` because the window
   // modal now needs it too - see `HostReadinessController.hasBeenDefaultHostReady`
   // for why, and for why it stays render-adjusted rather than moving to an
@@ -379,23 +422,44 @@ function HostReadinessControllerContents(props: {
   if (defaultHostReadiness.kind === "ready" && !hasBeenDefaultHostReady) {
     setHasBeenDefaultHostReady(true);
   }
-  // The latch's other half, adjusted the same way and for the same reason:
-  // the Start page opening while this machine's host starts. See
-  // `HostReadinessController.openedBeforeHost`.
-  const [openedBeforeHost, setOpenedBeforeHost] = useState<boolean>(false);
-  if (
-    !openedBeforeHost &&
-    !hasBeenDefaultHostReady &&
-    admitsStartPageBeforeHost({
-      startPageShown: props.startPageShown,
-      shellAdmitted: props.shellAdmitted,
-      requestContextRestored: props.requestContextUserId !== null,
-      targetsThisMachine: props.targetsThisMachine,
-      removalChecked: props.lifecycle.provisioning.removalChecked,
-      readiness: defaultHostReadiness,
-    })
-  ) {
-    setOpenedBeforeHost(true);
+  // Evaluated against this machine's own computer readiness (not `servedByPool`'s
+  // immediate `ready`), with its own monotonic settle latch: in a pool build the
+  // pool can connect before `startPageShown` or `removalChecked` settles, which
+  // latches `hasBeenDefaultHostReady` before this machine's host has answered.
+  // Once the computer has been ready (or its start wait has ended on the pool),
+  // `startPageWaitSettled` latches so a later host restart or switch never
+  // re-enters the cold-start Start page wait.
+  const [startPageWaitSettled, setStartPageWaitSettled] =
+    useState<boolean>(false);
+  const [startPageAwaitingHost, setStartPageAwaitingHost] =
+    useState<boolean>(false);
+  const computerReadiness = resolveComputerReadiness();
+  const waitEnded = startPageWaitEnded({
+    computerReadiness,
+    servedByPool: props.servedByPool,
+    localHostServing: isServingLease(
+      findLease(props.leases, props.localHostId),
+    ),
+    presentation: defaultHostPresentation,
+  });
+  const nextStartPageWaitSettled =
+    startPageWaitSettled || computerReadiness.kind === "ready" || waitEnded;
+  if (nextStartPageWaitSettled !== startPageWaitSettled) {
+    setStartPageWaitSettled(true);
+  }
+  const nextStartPageAwaitingHost = startPageAwaitingHost
+    ? !waitEnded
+    : !nextStartPageWaitSettled &&
+      admitsStartPageBeforeHost({
+        startPageShown: props.startPageShown,
+        shellAdmitted: props.shellAdmitted,
+        requestContextRestored: props.requestContextUserId !== null,
+        targetsThisMachine: props.targetsThisMachine,
+        removalChecked: props.lifecycle.provisioning.removalChecked,
+        readiness: computerReadiness,
+      });
+  if (nextStartPageAwaitingHost !== startPageAwaitingHost) {
+    setStartPageAwaitingHost(nextStartPageAwaitingHost);
   }
 
   const controller = useMemo<HostReadinessController>(
@@ -403,13 +467,13 @@ function HostReadinessControllerContents(props: {
       readinessFor: resolveFor,
       defaultHostPresentation,
       hasBeenDefaultHostReady,
-      openedBeforeHost,
+      startPageAwaitingHost,
     }),
     [
       resolveFor,
       defaultHostPresentation,
       hasBeenDefaultHostReady,
-      openedBeforeHost,
+      startPageAwaitingHost,
     ],
   );
 
@@ -497,6 +561,34 @@ function authorityAimsAtThisMachine(args: {
 }): boolean {
   if (!args.attached || args.localHostId === null) return false;
   return args.targetHostId === null || args.targetHostId === args.localHostId;
+}
+
+/**
+ * Whether a Start page's wait for this machine's host is over
+ * (`HostReadinessController.startPageAwaitingHost`): that host serves the
+ * window - the default host is ready and not the server pool, or the pool
+ * serves the window and this host's lease serves too - or, with the pool
+ * serving, this host's start has failed, been removed or gone slow. The page
+ * then falls back to the pool's composer rather than wait on a start nothing
+ * narrates while the pool serves.
+ */
+function startPageWaitEnded(args: {
+  readonly computerReadiness: SurfaceReadiness;
+  readonly servedByPool: boolean;
+  readonly localHostServing: boolean;
+  readonly presentation: DefaultHostReadinessPresentation;
+}): boolean {
+  if (!args.servedByPool) return args.computerReadiness.kind === "ready";
+  if (args.localHostServing && args.computerReadiness.kind === "ready") {
+    return true;
+  }
+  const { presentation } = args;
+  return (
+    presentation.provisioningError !== null ||
+    presentation.ensureFailure !== null ||
+    presentation.removed ||
+    presentation.stage === "slow"
+  );
 }
 
 function presentationFromLifecycle(args: {
@@ -618,7 +710,7 @@ export function SurfaceReadinessFallback(props: {
  * After the first `ready` render the gate LATCHES and never replaces the app
  * again (one exception below). A window showing its Start page while this
  * machine's host starts latches without waiting for it
- * (`HostReadinessController.openedBeforeHost`): its composer takes typing
+ * (`HostReadinessController.startPageAwaitingHost`): its composer takes typing
  * while the host comes up, and a local terminal it then reaches (a removed
  * host, a failed provision) draws the card OVER the page rather than in place
  * of it. Blocking a second time is what made every host

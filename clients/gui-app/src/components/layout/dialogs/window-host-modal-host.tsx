@@ -12,10 +12,8 @@ import {
   gateCardReadiness,
   gateLatch,
   presentsLocalHostLifecycle,
-  startPageBeforeHost,
   useHostReadinessController,
   type DefaultHostReadinessPresentation,
-  type HostReadinessController,
 } from "@/components/layout/host-readiness-controller-context";
 import { HostEnsureFailureMessage } from "@/components/host/host-ensure-failure-message";
 import { LocalBootstrapAttempts } from "@/components/host/local-bootstrap-attempts";
@@ -174,7 +172,7 @@ function NarratingWindowHostModal(props: {
   const settled = hasSettledFailure(
     narration,
     presentation,
-    startPageBeforeHost(controller),
+    controller.startPageAwaitingHost,
   );
   const retry = resolveRetry({
     variant: narration.variant,
@@ -233,7 +231,7 @@ function NarratingWindowHostModal(props: {
   // mounted app, without a pointer trap.
   const showStartupCard = showsStartupCard({
     gateBlocks: gateBlocksApp(predicateInput),
-    controller,
+    startPageAwaitingHost: controller.startPageAwaitingHost,
     narration,
     settled,
   });
@@ -365,8 +363,9 @@ function NarratingWindowHostModal(props: {
 }
 
 /**
- * Whether a Start page that opened before this machine's host was ever ready
- * draws nothing over this narration.
+ * Whether a Start page still waiting for this machine's host
+ * (`HostReadinessController.startPageAwaitingHost`) draws nothing over this
+ * narration.
  *
  * Only a healthy wait is quiet: a start still running (`cold-start`), or the
  * authority still connecting (`keepConnectingCard`, which narrates as one),
@@ -377,15 +376,12 @@ function NarratingWindowHostModal(props: {
  * shown, never the dialog, which would take focus from the composer.
  */
 function quietUnderStartPage(
-  controller: Pick<
-    HostReadinessController,
-    "hasBeenDefaultHostReady" | "openedBeforeHost"
-  >,
+  startPageAwaitingHost: boolean,
   narration: Extract<WindowNarrationState, { readonly kind: "narrating" }>,
   settled: SettledFailure,
 ): boolean {
   return (
-    startPageBeforeHost(controller) &&
+    startPageAwaitingHost &&
     narration.cause === "cold-start" &&
     narration.variant.kind === "offline" &&
     !settled.failed &&
@@ -395,26 +391,29 @@ function quietUnderStartPage(
 
 /**
  * Whether the narration is drawn as the startup card rather than the dialog.
- * A Start page that opened before its host draws nothing over a healthy wait
- * and the card - never the dialog - over anything else.
+ * A Start page waiting for its host draws nothing over a healthy wait and the
+ * card - never the dialog - over anything else.
  */
 function showsStartupCard(args: {
   readonly gateBlocks: boolean;
-  readonly controller: Pick<
-    HostReadinessController,
-    "hasBeenDefaultHostReady" | "openedBeforeHost"
-  >;
+  readonly startPageAwaitingHost: boolean;
   readonly narration: Extract<
     WindowNarrationState,
     { readonly kind: "narrating" }
   >;
   readonly settled: SettledFailure;
 }): boolean {
-  if (quietUnderStartPage(args.controller, args.narration, args.settled)) {
+  if (
+    quietUnderStartPage(
+      args.startPageAwaitingHost,
+      args.narration,
+      args.settled,
+    )
+  ) {
     return false;
   }
   return usesStartupCard(
-    args.gateBlocks || startPageBeforeHost(args.controller),
+    args.gateBlocks || args.startPageAwaitingHost,
     args.narration,
   );
 }

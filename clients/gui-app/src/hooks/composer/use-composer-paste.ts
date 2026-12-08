@@ -70,6 +70,7 @@ import {
   showEditAttachRefusedToast,
   showFileTooLargeToast,
   showHostOutdatedForFilesToast,
+  showHostStartingForFilesToast,
   showNoHostForFilesToast,
   showRemoteAttachRefusedToast,
   showTooManyFilesToast,
@@ -93,6 +94,7 @@ import {
   draftMirrorWriteIsCurrent,
   draftMirrorWriteSignal,
 } from "@/lib/drafts/draft-mirror-write-lifetime";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 
 export const IMAGE_MIME_PREFIX = "image/";
 /**
@@ -848,11 +850,17 @@ function attachedOverlayVariant(
 async function resolveAndInsertNativeClipboardFilePaths(input: {
   readonly filePaths: ComposerFilePathIngestArgs;
   readonly commit: PathInsertionCommit;
+  readonly isHostStarting: () => boolean;
   readonly stillReaches: () => boolean;
   readonly refuse: (names: ReadonlyArray<string>) => void;
 }): Promise<void> {
   const { filePaths, commit } = input;
   const resolvedPaths = await readNativeClipboardFilePaths(filePaths.fileDrops);
+  if (resolvedPaths.length > 0 && input.isHostStarting()) {
+    if (!commit([])) return;
+    showHostStartingForFilesToast();
+    return;
+  }
   const reaches = input.stillReaches();
   const displayPaths = resolvedPaths.map((path) =>
     displayPathForInsertion(path, filePaths.mentionRoots),
@@ -998,6 +1006,10 @@ export function useComposerPasteEvents<Attrs>(args: {
   } = args;
   const drag = useComposerDragAffordance();
   const { endDrag } = drag;
+  // A Start page waiting for this machine's host has no host to upload a file
+  // to or to read a path on: such gestures wait with the page; images, which
+  // need no host, still attach.
+  const hostStarting = useHostReadinessController().startPageAwaitingHost;
   const [pendingImageCount, setPendingImageCount] = useState(0);
   const [pendingPathCount, setPendingPathCount] = useState(0);
   const [pendingFileCount, setPendingFileCount] = useState(0);
@@ -1009,10 +1021,12 @@ export function useComposerPasteEvents<Attrs>(args: {
   // commit, so no answer lands between a render and the write.
   const pathsReachRef = useRef(filePaths.pathsReachTarget);
   const fileAttachRef = useRef(fileAttach);
+  const hostStartingRef = useRef(hostStarting);
   useLayoutEffect(() => {
     pathsReachRef.current = filePaths.pathsReachTarget;
     fileAttachRef.current = fileAttach;
-  }, [fileAttach, filePaths.pathsReachTarget]);
+    hostStartingRef.current = hostStarting;
+  }, [fileAttach, filePaths.pathsReachTarget, hostStarting]);
 
   useEffect(() => {
     activeRef.current = true;
@@ -1172,6 +1186,10 @@ export function useComposerPasteEvents<Attrs>(args: {
   const attachFiles = useCallback(
     (files: ReadonlyArray<File>) => {
       if (fileAttach === null) return;
+      if (hostStarting) {
+        showHostStartingForFilesToast();
+        return;
+      }
       // Fenced NOW, before any byte is read: the pick belongs to the draft the
       // editor holds at this moment, and a file hashed after a send or a
       // switch must not land in whatever draft holds the editor then.
@@ -1179,7 +1197,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       if (insert === null) return;
       attachFencedFiles(files, insert, fileAttach, draftMirrorWriteSignal());
     },
-    [attachFencedFiles, fileAttach],
+    [attachFencedFiles, fileAttach, hostStarting],
   );
 
   // What a surface whose paths would name nothing cannot take. An inline edit
@@ -1281,6 +1299,7 @@ export function useComposerPasteEvents<Attrs>(args: {
     void resolveAndInsertNativeClipboardFilePaths({
       filePaths,
       commit,
+      isHostStarting: () => hostStartingRef.current,
       stillReaches: () => pathsReachRef.current,
       refuse: refuseUntypedEntries,
     }).finally(() => {
@@ -1295,6 +1314,17 @@ export function useComposerPasteEvents<Attrs>(args: {
       fileUrlPaths: ReadonlyArray<string>,
       folders: ReadonlySet<File>,
     ) => {
+      if (
+        nonImageFiles.length === 0 &&
+        fileUrlPaths.length === 0 &&
+        folders.size === 0
+      ) {
+        return;
+      }
+      if (hostStarting) {
+        showHostStartingForFilesToast();
+        return;
+      }
       if (filePaths.pathsReachTarget) {
         attachFilePaths(nonImageFiles, fileUrlPaths, folders);
       } else {
@@ -1310,6 +1340,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       attachWithoutPaths,
       fileAttach,
       filePaths.pathsReachTarget,
+      hostStarting,
     ],
   );
 

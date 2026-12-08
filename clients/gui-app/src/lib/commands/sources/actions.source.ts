@@ -24,7 +24,8 @@ import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
  *   - `app.home.open` while the Home tab setting is off;
  *   - `app.tabs.vertical.collapse` while this window's tabs are at the top.
  */
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import {
   ACTION_IDS,
   ACTION_META,
@@ -50,9 +51,16 @@ export const actionsSource: ReactCommandSource = {
     const placement = useTabStripPlacement();
     const collapseOffered = useSideStripCollapseOffered();
     const onPool = useServingPeerHostId() === POOL_HOST_ID;
+    const hostStarting = useHostReadinessController().startPageAwaitingHost;
+    const hostStartingRef = useRef(hostStarting);
+    useLayoutEffect(() => {
+      hostStartingRef.current = hostStarting;
+    }, [hostStarting]);
     const availability = useLandingNewTabAvailability();
-    const terminalDisabled = onPool && (availability?.terminalDisabled ?? true);
-    const browserDisabled = onPool && (availability?.browserDisabled ?? true);
+    const terminalDisabled =
+      hostStarting || (onPool && (availability?.terminalDisabled ?? true));
+    const browserDisabled =
+      hostStarting || (onPool && (availability?.browserDisabled ?? true));
     const stripCollapsible = placement !== "top" && collapseOffered;
     return useMemo<ReadonlyArray<CommandItem>>(() => {
       const items: Array<CommandItem> = [];
@@ -73,8 +81,9 @@ export const actionsSource: ReactCommandSource = {
             ...item,
             ...(disabled ? { disabled: true } : {}),
             readDisabled: () =>
-              readServingPeerSnapshot()?.kind === "pool" &&
-              (useLandingNewTabAvailability.getState()?.[kind] ?? true),
+              hostStartingRef.current ||
+              (readServingPeerSnapshot()?.kind === "pool" &&
+                (useLandingNewTabAvailability.getState()?.[kind] ?? true)),
           });
         } else {
           items.push(item);

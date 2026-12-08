@@ -6,10 +6,7 @@ import { useProviderTerminalLogin } from "@/hooks/providers/use-provider-termina
 import { useLandingProviderStartTerminalLogin } from "@/hooks/providers/use-landing-provider-terminal-login";
 import type { ProviderSetupGuidance } from "@/lib/providers/provider-setup-guidance";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
-import {
-  startPageBeforeHost,
-  useHostReadinessController,
-} from "@/components/layout/host-readiness-controller-context";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 
 interface ProviderSetupTerminalActionProps {
@@ -97,7 +94,7 @@ function LandingSetupTerminalButton(props: {
     launchedFromSessionId: null,
   });
   // A Start page open before its host: the terminal is minted on that host.
-  const hostStarting = startPageBeforeHost(useHostReadinessController());
+  const hostStarting = useHostReadinessController().startPageAwaitingHost;
   return (
     <SetupTerminalButton
       guidance={props.guidance}

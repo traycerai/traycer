@@ -49,6 +49,7 @@ import {
   type DraftInventoryRow,
   type DraftInventoryScope,
 } from "@/lib/drafts/draft-inventory";
+import { canDeleteLandingDraft } from "@/lib/drafts/draft-inventory-actions";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { useBareKeyClaimer } from "@/lib/keybindings/use-bare-key-claimer";
 
@@ -171,6 +172,13 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
     },
     [openRow],
   );
+  const canDeleteRow = useCallback(
+    (row: DraftInventoryRow): boolean =>
+      row.kind !== "landing" ||
+      canDeleteLandingDraft(row.ownerHostId !== null || row.foreign, hostId),
+    [hostId],
+  );
+
   // Delete keeps the list open on the NEXT row (the deleted one is about to
   // leave the projection), so a run of deletions needs one keystroke each.
   const handleDeleteRow = useCallback(
@@ -190,7 +198,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
   const claimDeleteKey = useBareKeyClaimer("d", (event) => {
     event.preventDefault();
     event.stopPropagation();
-    if (selectedRow === undefined) return;
+    if (selectedRow === undefined || !canDeleteRow(selectedRow)) return;
     handleDeleteRow(selectedRow, "keyboard");
   });
   const rowHighlighted = selectedRow !== undefined;
@@ -309,7 +317,11 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
                 onHighlight={() => setHighlightedId(row.id)}
                 onOpen={(input) => handleOpenRow(row, input)}
                 onCopy={(input) => copyRow(row, input)}
-                onDelete={(input) => handleDeleteRow(row, input)}
+                onDelete={
+                  canDeleteRow(row)
+                    ? (input) => handleDeleteRow(row, input)
+                    : null
+                }
               />
             ))}
           </CommandGroup>
