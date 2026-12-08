@@ -1173,8 +1173,8 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
               state={provider}
               accountContext={{
                 state: provider,
-                selectedProfileId: null,
                 removedProfiles: [],
+                selectedProfileId: null,
                 onSelectedProfileIdChange: () => undefined,
                 onAddProfile: null,
                 canAddProfile: false,
@@ -1231,6 +1231,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
               state={provider}
               accountContext={{
                 state: provider,
+                removedProfiles: [],
                 selectedProfileId: null,
                 onSelectedProfileIdChange: () => undefined,
                 onAddProfile: null,
@@ -1341,8 +1342,8 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
               cliBinaryResolved
               accountContext={{
                 state: provider,
-                selectedProfileId: null,
                 removedProfiles: [],
+                selectedProfileId: null,
                 onSelectedProfileIdChange: () => undefined,
                 onAddProfile: null,
                 canAddProfile: false,
@@ -1427,6 +1428,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
               accountContext={{
                 ...ctx,
                 state: provider,
+                removedProfiles: [],
                 selectedProfileId: "removed-id",
               }}
             />
@@ -1605,8 +1607,8 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
 
     const accountContext = {
       state: provider,
-      selectedProfileId: "ag-cli",
       removedProfiles: [],
+      selectedProfileId: "ag-cli",
       onSelectedProfileIdChange: () => undefined,
       onAddProfile: null,
       canAddProfile: false,
@@ -2185,8 +2187,8 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     };
     const accountContext = {
       state: provider,
-      selectedProfileId: "ag-cli",
       removedProfiles: [],
+      selectedProfileId: "ag-cli",
       onSelectedProfileIdChange: () => undefined,
       onAddProfile: null,
       canAddProfile: false,

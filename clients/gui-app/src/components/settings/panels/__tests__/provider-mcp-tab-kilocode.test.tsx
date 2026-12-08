@@ -121,12 +121,6 @@ const folderActionMocks = vi.hoisted(() => ({
 // because the real helper reaches a sonner instance this suite does not mount.
 const toastMocks = vi.hoisted(() => ({ errors: [] as string[] }));
 
-// The Antigravity account bar reads `providers.list`; these cases render a
-// tab outside a host runtime and a query client, and no Antigravity account.
-vi.mock("@/hooks/providers/use-providers-list-query", () => ({
-  useProvidersList: () => ({ data: undefined }),
-}));
-
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: (message: string) => {
     toastMocks.errors.push(message);

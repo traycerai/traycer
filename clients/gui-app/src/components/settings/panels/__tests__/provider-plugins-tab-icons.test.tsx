@@ -22,12 +22,6 @@ const pluginMocks = vi.hoisted(() => ({
 // infrastructure for workspace resolution is not pulled in (the real
 // scope hook is wired into this tab). Factory uses a dynamic import because `vi.mock`
 // is hoisted above static imports.
-// The Antigravity account bar reads `providers.list`; these cases render a
-// tab outside a host runtime and a query client, and no Antigravity account.
-vi.mock("@/hooks/providers/use-providers-list-query", () => ({
-  useProvidersList: () => ({ data: undefined }),
-}));
-
 vi.mock("@/components/settings/panels/use-provider-native-scope", async () => {
   const { GLOBAL_ONLY_NATIVE_SCOPE } =
     await import("@/components/settings/panels/__tests__/provider-native-scope-test-mocks");

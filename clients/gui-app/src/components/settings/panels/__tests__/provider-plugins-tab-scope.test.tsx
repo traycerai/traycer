@@ -47,12 +47,6 @@ const pluginMocks = vi.hoisted(() => ({
   mutateIsPending: false,
 }));
 
-// The Antigravity account bar reads `providers.list`; these cases render a
-// tab outside a host runtime and a query client, and no Antigravity account.
-vi.mock("@/hooks/providers/use-providers-list-query", () => ({
-  useProvidersList: () => ({ data: undefined }),
-}));
-
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-1",
 }));
