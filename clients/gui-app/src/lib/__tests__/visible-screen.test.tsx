@@ -17,6 +17,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import type { EpicCanvasState } from "@/stores/epics/canvas/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
+import { useCanvasPageOpenStore } from "@/stores/canvas-page-open-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import {
   resetTabsStoreForTest,
@@ -100,6 +101,7 @@ function resetStores(): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useNotificationsPopoverStore.getState().setOpen(false);
   useVisibleCanvasCountsStore.setState({ byArtifactId: new Map() });
+  useCanvasPageOpenStore.setState({ open: false });
   useEngagedMobileTileStore.setState({ byTabId: new Map() });
 }
 
@@ -141,7 +143,9 @@ function seedCanvas(boards: number, liveBoards: number): void {
     canvasByTabId: { [EPIC_TAB_ID]: canvasWithTile() },
   });
   useVisibleCanvasCountsStore.setState({
-    byArtifactId: new Map([[ARTIFACT_ID, { boards, liveBoards }]]),
+    byArtifactId: new Map([
+      [ARTIFACT_ID, { boards, liveBoards, inCanvasPage: false }],
+    ]),
   });
 }
 
@@ -265,7 +269,7 @@ describe("VisibleScreenPublisher", () => {
     expect(reportVisibleScreen).toHaveBeenCalledTimes(1);
     expect(reportVisibleScreen).toHaveBeenCalledWith({
       kind: "canvas",
-      counts: { boards: 200, liveBoards: 8 },
+      counts: { boards: 200, liveBoards: 8, inCanvasPage: false },
     });
   });
 
@@ -287,12 +291,31 @@ describe("VisibleScreenPublisher", () => {
     renderPublisher(reportVisibleScreen);
     act(() => {
       useVisibleCanvasCountsStore.setState({
-        byArtifactId: new Map([[ARTIFACT_ID, { boards: 201, liveBoards: 9 }]]),
+        byArtifactId: new Map([
+          [ARTIFACT_ID, { boards: 201, liveBoards: 9, inCanvasPage: false }],
+        ]),
       });
     });
     expect(reportVisibleScreen).toHaveBeenLastCalledWith({
       kind: "canvas",
-      counts: { boards: 201, liveBoards: 9 },
+      counts: { boards: 201, liveBoards: 9, inCanvasPage: false },
+    });
+  });
+
+  it("reports again when the canvas moves into the canvas page", () => {
+    seedCanvas(200, 8);
+    const reportVisibleScreen = vi.fn();
+    renderPublisher(reportVisibleScreen);
+    act(() => {
+      useVisibleCanvasCountsStore.setState({
+        byArtifactId: new Map([
+          [ARTIFACT_ID, { boards: 200, liveBoards: 8, inCanvasPage: true }],
+        ]),
+      });
+    });
+    expect(reportVisibleScreen).toHaveBeenLastCalledWith({
+      kind: "canvas",
+      counts: { boards: 200, liveBoards: 8, inCanvasPage: true },
     });
   });
 
@@ -305,7 +328,9 @@ describe("VisibleScreenPublisher", () => {
       canvasByTabId: { [EPIC_TAB_ID]: canvas },
     });
     useVisibleCanvasCountsStore.setState({
-      byArtifactId: new Map([[ARTIFACT_ID, { boards: 200, liveBoards: 8 }]]),
+      byArtifactId: new Map([
+        [ARTIFACT_ID, { boards: 200, liveBoards: 8, inCanvasPage: false }],
+      ]),
     });
     useEngagedMobileTileStore.setState({
       byTabId: new Map([[EPIC_TAB_ID, engaged]]),
@@ -314,7 +339,7 @@ describe("VisibleScreenPublisher", () => {
     renderPublisher(reportVisibleScreen);
     expect(reportVisibleScreen).toHaveBeenCalledWith({
       kind: "canvas",
-      counts: { boards: 200, liveBoards: 8 },
+      counts: { boards: 200, liveBoards: 8, inCanvasPage: false },
     });
   });
 
@@ -335,7 +360,9 @@ describe("VisibleScreenPublisher", () => {
     const calls = reportVisibleScreen.mock.calls.length;
     act(() => {
       useVisibleCanvasCountsStore.setState({
-        byArtifactId: new Map([[ARTIFACT_ID, { boards: 200, liveBoards: 8 }]]),
+        byArtifactId: new Map([
+          [ARTIFACT_ID, { boards: 200, liveBoards: 8, inCanvasPage: false }],
+        ]),
       });
     });
     expect(reportVisibleScreen.mock.calls.length).toBe(calls);
@@ -355,7 +382,36 @@ describe("usePublishVisibleCanvasCounts", () => {
     );
     expect(
       useVisibleCanvasCountsStore.getState().byArtifactId.get(ARTIFACT_ID),
-    ).toEqual({ boards: 200, liveBoards: 8 });
+    ).toEqual({ boards: 200, liveBoards: 8, inCanvasPage: false });
+  });
+
+  it("publishes whether the canvas page is open, and again when that changes", () => {
+    useCanvasPageOpenStore.setState({ open: true });
+    render(
+      <CountsProbe
+        artifactId={ARTIFACT_ID}
+        boards={200}
+        liveBoards={8}
+        paneVisible
+        tabSelected
+      />,
+    );
+    const published = () =>
+      useVisibleCanvasCountsStore.getState().byArtifactId.get(ARTIFACT_ID);
+    expect(published()).toEqual({
+      boards: 200,
+      liveBoards: 8,
+      inCanvasPage: true,
+    });
+
+    act(() => {
+      useCanvasPageOpenStore.setState({ open: false });
+    });
+    expect(published()).toEqual({
+      boards: 200,
+      liveBoards: 8,
+      inCanvasPage: false,
+    });
   });
 
   it("removes the entry when the pane is hidden or the tab is not selected", () => {
