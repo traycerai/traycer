@@ -187,6 +187,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason: "Latest authored edit sequence per desktop editor and draft slot",
     },
+  "desktop/src/electron-main/desktop-state/desktop-state-service.ts::releasedDraftIds":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Per desktop draft slot, the draft id a window's delete released, kept until that window's cleared row lands so no edit resolves onto it; cleared with the store, not a host or mint answer",
+    },
   "desktop/src/electron-main/desktop-state/desktop-state-service.ts::records": {
     class: "NOT-AN-ANSWER",
     reason: "Main-owned desktop preference records keyed by their file stem",
