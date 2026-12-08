@@ -86,7 +86,6 @@ const BACKGROUND_METHODS: ReadonlySet<string> = new Set([
   "worktree.changed",
   "providers.changed",
   "host.chatRecords.subscribe",
-  "notifications.collab.subscribe",
   "notifications.subscribe",
   "agent.activity.subscribe",
   "terminal.list",
