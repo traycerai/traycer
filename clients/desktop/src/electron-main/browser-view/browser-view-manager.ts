@@ -330,14 +330,13 @@ export class BrowserViewManager {
     capability: BrowserViewNativeTabCapability,
   ) => void;
   /**
-   * Accepted guests whose page crashed, by guest key. Nothing brings one back
-   * on its own, so a page that keeps crashing cannot loop; see
-   * `reviveCrashedGuest`.
+   * Accepted guests whose page crashed, by guest key, and whether a tile had
+   * shown each before it crashed. Nothing brings one back on its own, so a
+   * page that keeps crashing cannot loop; see `reviveCrashedGuest`.
    */
-  private readonly crashedGuests = new Map<
-    string,
-    BrowserViewNativeTabCapability
-  >();
+  private readonly crashedGuests = new Map<string, CrashedGuest>();
+  /** Guests a tile has shown: a surface was bound to them at least once. */
+  private readonly shownGuests = new WeakSet<BrowserViewEntry>();
   /** The address a revived tab's next guest opens instead of its home's. */
   private readonly revivalUrls = new Map<string, string>();
   private readonly offWindowChange: () => void;
@@ -557,7 +556,10 @@ export class BrowserViewManager {
       },
       noteCrashedGuest: (entry) => {
         if (!entry.identity.lifecycle.accepted) return;
-        this.crashedGuests.set(entry.guestKey, nativeCapabilityOf(entry));
+        this.crashedGuests.set(entry.guestKey, {
+          capability: nativeCapabilityOf(entry),
+          shown: this.shownGuests.has(entry),
+        });
       },
       observeDesktopInput: (entry, trigger) => {
         this.nativeCapture.observeDesktopInput(entry, trigger);
@@ -656,19 +658,38 @@ export class BrowserViewManager {
    * submitted on the crashed tab) and the tab's own page otherwise. False
    * when `input` names no crashed guest; throws, leaving the crash in place,
    * for an address this tab may not open.
+   *
+   * A tile attaching (`by: "attach"`) brings back only a guest a tile had
+   * shown before it crashed - a task reopened on it. A page that crashes
+   * before its tile's first attach is not brought back by that attach, which
+   * no person asked for: its new guest could crash the same way, for good.
    */
   private reviveCrashedGuest(
     input: BrowserViewNativeTabCapability,
     url: string | null,
+    by: "control" | "attach",
   ): boolean {
     const key = nativeGuestKey(input);
     const crashed = this.crashedGuests.get(key);
-    if (crashed?.registrationId !== input.registrationId) return false;
-    if (url !== null) this.assertNavigableFor(crashed.hostId, url);
+    if (crashed?.capability.registrationId !== input.registrationId) {
+      return false;
+    }
+    if (by === "attach" && !crashed.shown) return false;
+    if (url !== null) this.assertNavigableFor(crashed.capability.hostId, url);
     this.crashedGuests.delete(key);
     if (url !== null) this.revivalUrls.set(key, url);
-    this.onCrashedGuestReplaced(crashed);
+    this.onCrashedGuestReplaced(crashed.capability);
     return true;
+  }
+
+  /** A tab closed or deleted is not coming back: its crash and saved address go. */
+  private forgetCrashedTab(input: BrowserViewNativeTabCapability): void {
+    const key = nativeGuestKey(input);
+    const crashed = this.crashedGuests.get(key);
+    if (crashed?.capability.registrationId === input.registrationId) {
+      this.crashedGuests.delete(key);
+    }
+    this.revivalUrls.delete(key);
   }
 
   /**
@@ -711,7 +732,7 @@ export class BrowserViewManager {
     const entry = this.findExactNativeEntry(input);
     if (entry === null) {
       // A tile showing a crashed tab again (its task reopened) brings it back.
-      this.reviveCrashedGuest(input, null);
+      this.reviveCrashedGuest(input, null, "attach");
       return false;
     }
     const surface = { ...input.surface, windowId };
@@ -739,6 +760,7 @@ export class BrowserViewManager {
       return false;
     }
     entry.surfaceBindingId = input.bindingId;
+    this.shownGuests.add(entry);
     if (
       entry.surface === null ||
       entryKeyId(entry.surface) !== entryKeyId(surface)
@@ -767,6 +789,7 @@ export class BrowserViewManager {
   }
 
   async releaseTab(input: BrowserViewNativeTabCapability): Promise<boolean> {
+    this.forgetCrashedTab(input);
     const entry = this.entries.getGuest(nativeGuestKey(input));
     if (
       entry === undefined ||
@@ -838,10 +861,10 @@ export class BrowserViewManager {
     const entry = this.findExactNativeEntry(input);
     if (entry === null) {
       if (input.action.kind === "reload") {
-        return this.reviveCrashedGuest(input, null);
+        return this.reviveCrashedGuest(input, null, "control");
       }
       if (input.action.kind === "navigate") {
-        return this.reviveCrashedGuest(input, input.action.url);
+        return this.reviveCrashedGuest(input, input.action.url, "control");
       }
       return false;
     }
@@ -2021,6 +2044,12 @@ function isSettledDownloadChange(
 }
 
 /** The capability a host quotes for `entry`'s guest. */
+/** A guest whose page crashed, and whether a tile had shown it before. */
+interface CrashedGuest {
+  readonly capability: BrowserViewNativeTabCapability;
+  readonly shown: boolean;
+}
+
 function nativeCapabilityOf(
   entry: BrowserViewEntry,
 ): BrowserViewNativeTabCapability {
