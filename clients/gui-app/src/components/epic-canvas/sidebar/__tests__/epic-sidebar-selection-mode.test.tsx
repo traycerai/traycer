@@ -1359,6 +1359,7 @@ function fakeEpicStoreState() {
     // this task's chat hosts.
     chatRecordHeads: {},
     chatRecordStarters: {},
+    chatRecordPublicIds: {},
     recordStandIns: EMPTY_RECORD_STAND_INS,
     chats: {
       allIds: chatRecords.map((record) => record.id),

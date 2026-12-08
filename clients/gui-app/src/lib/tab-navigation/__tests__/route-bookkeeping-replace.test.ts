@@ -511,6 +511,7 @@ describe("route bookkeeping: a marked replace cannot swallow user intent", () =>
         focus: {
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           migrationSource: undefined,
         },

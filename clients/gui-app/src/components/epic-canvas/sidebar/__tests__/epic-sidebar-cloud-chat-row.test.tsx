@@ -753,6 +753,7 @@ describe("EpicSidebarCloudChatRow for an owner sandbox at rest", () => {
     retain: () => () => undefined,
     reopen: () => undefined,
     servingFor: () => null,
+    endedUnservedFor: () => false,
   };
 
   function renderAndClick(witness: RetainingChatServingWitness | null): void {

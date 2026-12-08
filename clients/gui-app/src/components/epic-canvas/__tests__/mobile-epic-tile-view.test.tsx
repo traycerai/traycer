@@ -85,7 +85,10 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicTitle: () => "Epic 1",
   useEpicChatRecordListAuthoritative: () => true,
   useEpicChatRetraction: () => null,
-  useEpicTabDisplayTitle: (node: { readonly name: string }) => node.name,
+  useEpicTabDisplayTitle: (node: { readonly name: string }) => ({
+    display: node.name,
+    saveable: node.name,
+  }),
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => epicSession.value.snapshotLoaded,
@@ -228,6 +231,14 @@ vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useHostReachability: () => ({ status: "reachable", hostLabel: "host-A" }),
   resolvedHostLabel: (r: { status: string; hostLabel: string | null }) =>
     r.status === "checking" ? null : r.hostLabel,
+}));
+
+// The owner of a tab opened by address is a host query, off for every tab here.
+vi.mock("@/hooks/agent/use-agent-reference-query", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/agent/use-agent-reference-query")
+  >()),
+  useReconfirmedAddressOwner: () => null,
 }));
 
 // The canvas reads the chat host's directory row (the serving witness), which

@@ -1386,6 +1386,7 @@ export function mountPublishedChatCanvas() {
     retain: () => () => undefined,
     reopen: () => undefined,
     servingFor: () => null,
+    endedUnservedFor: () => false,
   };
 
   type PoolDirectoryListener = Parameters<
@@ -1626,6 +1627,9 @@ export function mountPublishedChatCanvas() {
       wsStreamClient: transport.streamClient,
       epicId,
       chatId,
+      expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks,
     });
   }

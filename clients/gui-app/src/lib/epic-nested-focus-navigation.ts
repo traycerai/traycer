@@ -141,6 +141,7 @@ function navigateNestedFocusWithDomRestore(
       ...prev,
       focusedAt: prev.focusedAt,
       focusArtifactId: prev.focusArtifactId,
+      focusAgentPublicId: prev.focusAgentPublicId,
       focusThreadId: prev.focusThreadId,
       migrationSource: prev.migrationSource,
       ...buildNestedFocusSearchPatch(target),

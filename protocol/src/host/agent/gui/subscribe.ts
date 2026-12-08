@@ -291,9 +291,9 @@ export type ChatSubscribeOpenRequestV119 = z.infer<
 
 /**
  * What an open states it expects the chat to be (`chat.subscribe@1.49`): the
- * owner key and the public id an `agent.resolveReference` answer named.
- * `publicId` is null only on the open of a not-cloud-confirmed answer, which
- * the client guarantees; the serving host cannot tell why it is missing.
+ * owner key and, when known, the public id. A not-cloud-confirmed answer,
+ * a reference drawn from a pool row without a public id, or a saved tile
+ * with only an owner tag can send an owner-only expectation.
  *
  * `ownerUserId` is an account identifier: the host never logs it above DEBUG.
  */
