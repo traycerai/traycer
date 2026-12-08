@@ -61,19 +61,21 @@ export class CollabNotificationsStreamClient {
     this.session.sendClientFrame(frame, null);
   }
 
-  markAllAsRead(): void {
-    if (this.closed) return;
+  markAllAsRead(notificationIds: ReadonlyArray<string>): void {
+    if (this.closed || notificationIds.length === 0) return;
     const frame: NotificationsCollabSubscribeClientFrame = {
       kind: "markAllAsRead",
+      notificationIds: [...notificationIds],
       hasBinaryPayload: false,
     };
     this.session.sendClientFrame(frame, null);
   }
 
-  clearAll(): void {
-    if (this.closed) return;
+  clearAll(notificationIds: ReadonlyArray<string>): void {
+    if (this.closed || notificationIds.length === 0) return;
     const frame: NotificationsCollabSubscribeClientFrame = {
       kind: "clearAll",
+      notificationIds: [...notificationIds],
       hasBinaryPayload: false,
     };
     this.session.sendClientFrame(frame, null);

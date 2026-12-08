@@ -160,16 +160,26 @@ describe("notifications.collab.subscribe@1.0 contract", () => {
     expect(
       notificationsCollabSubscribeClientFrameSchemaV10.parse({
         kind: "markAllAsRead",
+        notificationIds: ["n-1", "n-2"],
         hasBinaryPayload: false,
       }),
-    ).toEqual({ kind: "markAllAsRead", hasBinaryPayload: false });
+    ).toEqual({
+      kind: "markAllAsRead",
+      notificationIds: ["n-1", "n-2"],
+      hasBinaryPayload: false,
+    });
 
     expect(
       notificationsCollabSubscribeClientFrameSchemaV10.parse({
         kind: "clearAll",
+        notificationIds: ["n-1", "n-2"],
         hasBinaryPayload: false,
       }),
-    ).toEqual({ kind: "clearAll", hasBinaryPayload: false });
+    ).toEqual({
+      kind: "clearAll",
+      notificationIds: ["n-1", "n-2"],
+      hasBinaryPayload: false,
+    });
 
     expect(
       notificationsCollabSubscribeClientFrameSchemaV10.parse({
@@ -188,7 +198,16 @@ describe("notifications.collab.subscribe@1.0 contract", () => {
 
     expect(() =>
       notificationsCollabSubscribeClientFrameSchemaV10.parse({
+        kind: "markAllAsRead",
+        notificationIds: [],
+        hasBinaryPayload: false,
+      }),
+    ).toThrow();
+
+    expect(() =>
+      notificationsCollabSubscribeClientFrameSchemaV10.parse({
         kind: "clearAll",
+        notificationIds: ["n-1"],
         hasBinaryPayload: true,
       }),
     ).toThrow();

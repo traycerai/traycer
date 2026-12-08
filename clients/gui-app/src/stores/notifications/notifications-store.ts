@@ -49,8 +49,11 @@ export type CollabNotificationsStreamClientFactory = (
 
 interface CollabNotificationsMutator {
   readonly markAsRead: (notificationId: string, readAt: number) => void;
-  readonly markAllAsRead: (readAt: number) => void;
-  readonly clearAll: () => void;
+  readonly markAllAsRead: (
+    notificationIds: ReadonlyArray<string>,
+    readAt: number,
+  ) => void;
+  readonly clearAll: (notificationIds: ReadonlyArray<string>) => void;
 }
 
 interface NotificationsState {
@@ -285,7 +288,10 @@ function createNotificationsStore(
         const collabMutator = replica.getCollabMutator();
         if (collabMutator !== null) {
           const current = get().entries;
-          if (!current.some((entry) => entry.readAt === null)) {
+          const unreadIds = current
+            .filter((entry) => entry.readAt === null)
+            .map((entry) => entry.id);
+          if (unreadIds.length === 0) {
             return;
           }
           const readAt = Date.now();
@@ -296,7 +302,7 @@ function createNotificationsStore(
               ),
             ),
           );
-          collabMutator.markAllAsRead(readAt);
+          collabMutator.markAllAsRead(unreadIds, readAt);
           return;
         }
         const doc = replica.getDoc();
@@ -314,9 +320,10 @@ function createNotificationsStore(
       clearAll: () => {
         const collabMutator = replica.getCollabMutator();
         if (collabMutator !== null) {
-          if (get().entries.length === 0) return;
+          const visibleIds = get().entries.map((entry) => entry.id);
+          if (visibleIds.length === 0) return;
           applyProjection(replica.projectEntries([]));
-          collabMutator.clearAll();
+          collabMutator.clearAll(visibleIds);
           return;
         }
         const doc = replica.getDoc();
@@ -490,72 +497,65 @@ export function openCollabNotificationsStream(
   let streamStatus: StreamConnectionStatus = "connecting";
   let generation = 0;
 
-  // Offline / mid-reconnect mutations queued while the stream is not subscribed,
-  // overlaid onto the replacement snapshot and replayed on reconnect so user
-  // actions are neither silently dropped nor rolled back before host confirmation.
-  let pendingClearAll = false;
-  let pendingMarkAllAsReadAt: number | null = null;
+  // Offline / mid-reconnect mutations queued by click-time notification ID while
+  // the stream is not subscribed. Scoping every queued action to the exact IDs
+  // visible at click time ensures notifications that arrive later are never
+  // marked read or cleared on reconnect (matching legacy Yjs scope).
+  const pendingClearIds = new Set<string>();
   const pendingMarkAsRead = new Map<string, number>();
 
   function clearPendingMutations(): void {
-    pendingClearAll = false;
-    pendingMarkAllAsReadAt = null;
+    pendingClearIds.clear();
     pendingMarkAsRead.clear();
   }
 
   function applyPendingOverlay(
     entries: ReadonlyArray<NotificationEntry>,
   ): ReadonlyArray<NotificationEntry> {
-    if (pendingClearAll) {
-      return [];
+    if (pendingClearIds.size === 0 && pendingMarkAsRead.size === 0) {
+      return entries;
     }
-    if (pendingMarkAllAsReadAt !== null) {
-      const readAt = pendingMarkAllAsReadAt;
-      return entries.map((entry) =>
-        entry.readAt === null ? { ...entry, readAt } : entry,
-      );
-    }
-    if (pendingMarkAsRead.size > 0) {
-      return entries.map((entry) => {
-        if (entry.readAt !== null) return entry;
+    const result: NotificationEntry[] = [];
+    for (const entry of entries) {
+      if (pendingClearIds.has(entry.id)) continue;
+      if (entry.readAt === null) {
         const readAt = pendingMarkAsRead.get(entry.id);
-        return readAt === undefined ? entry : { ...entry, readAt };
-      });
+        if (readAt !== undefined) {
+          result.push({ ...entry, readAt });
+          continue;
+        }
+      }
+      result.push(entry);
     }
-    return entries;
+    return result;
   }
 
   function flushPendingMutations(
     client: CollabNotificationsStreamClientHandle,
     snapshotEntries: ReadonlyArray<NotificationEntry>,
   ): void {
-    if (pendingClearAll) {
-      clearPendingMutations();
-      if (snapshotEntries.length > 0) {
-        client.clearAll();
-      }
+    if (pendingClearIds.size === 0 && pendingMarkAsRead.size === 0) {
       return;
     }
-    if (pendingMarkAllAsReadAt !== null) {
-      clearPendingMutations();
-      if (snapshotEntries.some((entry) => entry.readAt === null)) {
-        client.markAllAsRead();
+    const clearIdsToReplay: string[] = [];
+    const readIdsToReplay: string[] = [];
+    for (const entry of snapshotEntries) {
+      if (pendingClearIds.has(entry.id)) {
+        clearIdsToReplay.push(entry.id);
+        continue;
       }
-      return;
+      if (entry.readAt === null && pendingMarkAsRead.has(entry.id)) {
+        readIdsToReplay.push(entry.id);
+      }
     }
-    if (pendingMarkAsRead.size > 0) {
-      const unreadIds = new Set(
-        snapshotEntries
-          .filter((entry) => entry.readAt === null)
-          .map((entry) => entry.id),
-      );
-      const idsToReplay = [...pendingMarkAsRead.keys()].filter((id) =>
-        unreadIds.has(id),
-      );
-      clearPendingMutations();
-      for (const id of idsToReplay) {
-        client.markAsRead(id);
-      }
+    clearPendingMutations();
+    if (clearIdsToReplay.length > 0) {
+      client.clearAll(clearIdsToReplay);
+    }
+    if (readIdsToReplay.length === 1) {
+      client.markAsRead(readIdsToReplay[0]);
+    } else if (readIdsToReplay.length > 1) {
+      client.markAllAsRead(readIdsToReplay);
     }
   }
 
@@ -565,28 +565,30 @@ export function openCollabNotificationsStream(
         currentClient.markAsRead(notificationId);
         return;
       }
-      if (!pendingClearAll && pendingMarkAllAsReadAt === null) {
+      if (!pendingClearIds.has(notificationId)) {
         pendingMarkAsRead.set(notificationId, readAt);
       }
     },
-    markAllAsRead: (readAt) => {
+    markAllAsRead: (notificationIds, readAt) => {
       if (currentClient !== null && streamStatus === "open") {
-        currentClient.markAllAsRead();
+        currentClient.markAllAsRead(notificationIds);
         return;
       }
-      if (!pendingClearAll) {
-        pendingMarkAllAsReadAt = readAt;
-        pendingMarkAsRead.clear();
+      for (const id of notificationIds) {
+        if (!pendingClearIds.has(id)) {
+          pendingMarkAsRead.set(id, readAt);
+        }
       }
     },
-    clearAll: () => {
+    clearAll: (notificationIds) => {
       if (currentClient !== null && streamStatus === "open") {
-        currentClient.clearAll();
+        currentClient.clearAll(notificationIds);
         return;
       }
-      pendingClearAll = true;
-      pendingMarkAllAsReadAt = null;
-      pendingMarkAsRead.clear();
+      for (const id of notificationIds) {
+        pendingClearIds.add(id);
+        pendingMarkAsRead.delete(id);
+      }
     },
   };
   replica.setCollabMutator(mutator);

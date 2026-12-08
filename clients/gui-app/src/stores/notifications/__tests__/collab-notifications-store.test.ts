@@ -126,19 +126,21 @@ describe("collab notifications store stream", () => {
     );
     expect(useNotificationsStore.getState().unreadCount).toBe(1);
 
-    // Mark all read.
+    // Mark all read (scoped to click-time unread ids).
     useNotificationsStore.getState().markAllAsRead();
     expect(useNotificationsStore.getState().unreadCount).toBe(0);
     expect(session.sentFrames[1]).toEqual({
       kind: "markAllAsRead",
+      notificationIds: ["n-new", "n-old"],
       hasBinaryPayload: false,
     });
 
-    // Clear all.
+    // Clear all (scoped to click-time visible ids).
     useNotificationsStore.getState().clearAll();
     expect(useNotificationsStore.getState().entries).toEqual([]);
     expect(session.sentFrames[2]).toEqual({
       kind: "clearAll",
+      notificationIds: ["n-new", "n-old"],
       hasBinaryPayload: false,
     });
 
@@ -262,7 +264,8 @@ describe("collab notifications store stream", () => {
         .entries.find((entry) => entry.id === "n-1")?.readAt,
     ).not.toBeNull();
 
-    // 2. markAllAsRead while closed is replayed onto the reopened session's initial snapshot.
+    // 2. markAllAsRead while closed is scoped to click-time unread ids (n-2, n-3)
+    //    and leaves a newly arrived notification (n-4) unread on reconnect.
     firstSession.emitFatalWithCode("INTERNAL", "transient");
     useNotificationsStore.getState().markAllAsRead();
     expect(useNotificationsStore.getState().unreadCount).toBe(0);
@@ -277,6 +280,7 @@ describe("collab notifications store stream", () => {
           commentEntry("n-1", 1000, 1500),
           commentEntry("n-2", 2000, null),
           commentEntry("n-3", 3000, null),
+          commentEntry("n-4", 4000, null),
         ],
         hasBinaryPayload: false,
       },
@@ -285,12 +289,20 @@ describe("collab notifications store stream", () => {
     expect(secondSession.sentFrames).toEqual([
       {
         kind: "markAllAsRead",
+        notificationIds: ["n-2", "n-3"],
         hasBinaryPayload: false,
       },
     ]);
-    expect(useNotificationsStore.getState().unreadCount).toBe(0);
+    // Only n-4 (created after click) remains unread.
+    expect(useNotificationsStore.getState().unreadCount).toBe(1);
+    expect(
+      useNotificationsStore
+        .getState()
+        .entries.find((entry) => entry.id === "n-4")?.readAt,
+    ).toBeNull();
 
-    // 3. clearAll while reconnecting supersedes earlier state and replays on reconnect.
+    // 3. clearAll while reconnecting only clears click-time visible ids (n-1..n-4)
+    //    and preserves a post-click notification (n-5) on reconnect.
     secondSession.emitStatus("reconnecting");
     useNotificationsStore.getState().clearAll();
     expect(useNotificationsStore.getState().entries).toEqual([]);
@@ -303,6 +315,7 @@ describe("collab notifications store stream", () => {
         entries: [
           commentEntry("n-1", 1000, 1500),
           commentEntry("n-2", 2000, 2500),
+          commentEntry("n-5", 5000, null),
         ],
         hasBinaryPayload: false,
       },
@@ -311,14 +324,17 @@ describe("collab notifications store stream", () => {
     expect(secondSession.sentFrames).toEqual([
       {
         kind: "markAllAsRead",
+        notificationIds: ["n-2", "n-3"],
         hasBinaryPayload: false,
       },
       {
         kind: "clearAll",
+        notificationIds: ["n-1", "n-2"],
         hasBinaryPayload: false,
       },
     ]);
-    expect(useNotificationsStore.getState().entries).toEqual([]);
+    expect(useNotificationsStore.getState().entryIds).toEqual(["n-5"]);
+    expect(useNotificationsStore.getState().unreadCount).toBe(1);
 
     dispose();
   });

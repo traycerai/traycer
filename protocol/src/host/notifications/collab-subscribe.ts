@@ -12,8 +12,8 @@
  *
  * Client frames (all text-only, `hasBinaryPayload: false`):
  * - `markAsRead`    - marks one notification read by id
- * - `markAllAsRead` - marks all unread notifications read
- * - `clearAll`      - soft-deletes all visible notifications
+ * - `markAllAsRead` - marks the named click-time notification ids read
+ * - `clearAll`      - soft-deletes the named click-time notification ids
  * - `ping`          - heartbeat
  */
 import { z } from "zod";
@@ -110,19 +110,26 @@ export type NotificationsCollabSubscribeServerFrameV10 = z.infer<
   typeof notificationsCollabSubscribeServerFrameSchemaV10
 >;
 
+const notificationIdSchema = lazySchema(() => z.string().min(1).max(64));
+const notificationIdListSchema = lazySchema(() =>
+  z.array(notificationIdSchema).min(1).max(200),
+);
+
 export const notificationsCollabSubscribeClientFrameSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({
       kind: z.literal("markAsRead"),
-      notificationId: z.string().min(1).max(64),
+      notificationId: notificationIdSchema,
       hasBinaryPayload: z.literal(false),
     }),
     z.object({
       kind: z.literal("markAllAsRead"),
+      notificationIds: notificationIdListSchema,
       hasBinaryPayload: z.literal(false),
     }),
     z.object({
       kind: z.literal("clearAll"),
+      notificationIds: notificationIdListSchema,
       hasBinaryPayload: z.literal(false),
     }),
     z.object({
