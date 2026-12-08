@@ -464,98 +464,112 @@ describe("appendQuoteToDraft + useChatComposerDraft integration", () => {
     }
   });
 
-  it("does not steal focus from the active split composer when an unfocused split composer syncs, clears, or resets its draft", () => {
-    vi.useFakeTimers();
-    const chatA = "split-chat-a";
-    const chatB = "split-chat-b";
-    const editorRefA: { current: ComposerPromptEditorHandle | null } = {
-      current: null,
-    };
-    const editorRefB: { current: ComposerPromptEditorHandle | null } = {
-      current: null,
-    };
-    const selectionRefA: {
-      current: { readonly from: number; readonly to: number } | null;
-    } = { current: null };
-    const selectionRefB: {
-      current: { readonly from: number; readonly to: number } | null;
-    } = { current: null };
-    const flushTimers = (): void => {
-      act(() => {
-        vi.advanceTimersByTime(100);
-      });
-    };
+  it.each([
+    {
+      label: "an inactive split partner in the same focused surface",
+      partnerIsActive: false,
+      partnerPaneFocused: true,
+    },
+    {
+      label: "a stale-active composer in an unfocused pane",
+      partnerIsActive: true,
+      partnerPaneFocused: false,
+    },
+  ])(
+    "does not steal focus from the active split composer when $label syncs, clears, or resets its draft",
+    ({ partnerIsActive, partnerPaneFocused }) => {
+      vi.useFakeTimers();
+      const chatA = "split-chat-a";
+      const chatB = "split-chat-b";
+      const editorRefA: { current: ComposerPromptEditorHandle | null } = {
+        current: null,
+      };
+      const editorRefB: { current: ComposerPromptEditorHandle | null } = {
+        current: null,
+      };
+      const selectionRefA: {
+        current: { readonly from: number; readonly to: number } | null;
+      } = { current: null };
+      const selectionRefB: {
+        current: { readonly from: number; readonly to: number } | null;
+      } = { current: null };
+      const flushTimers = (): void => {
+        act(() => {
+          vi.advanceTimersByTime(100);
+        });
+      };
 
-    try {
-      render(
-        <>
-          <PaneFocusProbeContext.Provider value={() => true}>
-            <QuoteFocusHarness
-              taskId={chatA}
-              isActive
-              editorRef={editorRefA}
-              selectionRef={selectionRefA}
-            />
-          </PaneFocusProbeContext.Provider>
-          <PaneFocusProbeContext.Provider value={() => false}>
-            <QuoteFocusHarness
-              taskId={chatB}
-              isActive={false}
-              editorRef={editorRefB}
-              selectionRef={selectionRefB}
-            />
-          </PaneFocusProbeContext.Provider>
-        </>,
-      );
-      flushTimers();
+      try {
+        render(
+          <>
+            <PaneFocusProbeContext.Provider value={() => true}>
+              <QuoteFocusHarness
+                taskId={chatA}
+                isActive
+                editorRef={editorRefA}
+                selectionRef={selectionRefA}
+              />
+            </PaneFocusProbeContext.Provider>
+            <PaneFocusProbeContext.Provider value={() => partnerPaneFocused}>
+              <QuoteFocusHarness
+                taskId={chatB}
+                isActive={partnerIsActive}
+                editorRef={editorRefB}
+                selectionRef={selectionRefB}
+              />
+            </PaneFocusProbeContext.Provider>
+          </>,
+        );
+        flushTimers();
 
-      const handleA = editorRefA.current;
-      const handleB = editorRefB.current;
-      expect(handleA).not.toBeNull();
-      expect(handleB).not.toBeNull();
-      if (handleA === null || handleB === null) {
-        throw new Error("editor handle missing");
+        const handleA = editorRefA.current;
+        const handleB = editorRefB.current;
+        expect(handleA).not.toBeNull();
+        expect(handleB).not.toBeNull();
+        if (handleA === null || handleB === null) {
+          throw new Error("editor handle missing");
+        }
+
+        act(() => {
+          handleA.focus();
+        });
+        flushTimers();
+
+        const editorDoms = screen.getAllByRole("textbox", { name: "test" });
+        expect(editorDoms).toHaveLength(2);
+        expect(document.activeElement).toBe(editorDoms[0]);
+
+        act(() => {
+          useComposerDraftStore
+            .getState()
+            .replaceDraft(epic1Chat(chatB), doc("background restore"), null);
+        });
+        flushTimers();
+
+        expect(handleB.getJSON()).toEqual(doc("background restore"));
+        expect(selectionRefB.current).toEqual({ from: 19, to: 19 });
+        expect(document.activeElement).toBe(editorDoms[0]);
+
+        act(() => {
+          handleB.clear();
+        });
+        flushTimers();
+
+        expect(handleB.getJSON()).toEqual(EMPTY_DOC);
+        expect(document.activeElement).toBe(editorDoms[0]);
+
+        act(() => {
+          handleB.resetContent(doc("rehydrated"), null);
+        });
+        flushTimers();
+
+        expect(handleB.getJSON()).toEqual(doc("rehydrated"));
+        expect(document.activeElement).toBe(editorDoms[0]);
+      } finally {
+        vi.useRealTimers();
       }
-
-      act(() => {
-        handleA.focus();
-      });
-      flushTimers();
-
-      const editorDoms = screen.getAllByRole("textbox", { name: "test" });
-      expect(editorDoms).toHaveLength(2);
-      expect(document.activeElement).toBe(editorDoms[0]);
-
-      act(() => {
-        useComposerDraftStore
-          .getState()
-          .replaceDraft(epic1Chat(chatB), doc("background restore"), null);
-      });
-      flushTimers();
-
-      expect(handleB.getJSON()).toEqual(doc("background restore"));
-      expect(selectionRefB.current).toEqual({ from: 19, to: 19 });
-      expect(document.activeElement).toBe(editorDoms[0]);
-
-      act(() => {
-        handleB.clear();
-      });
-      flushTimers();
-
-      expect(handleB.getJSON()).toEqual(EMPTY_DOC);
-      expect(document.activeElement).toBe(editorDoms[0]);
-
-      act(() => {
-        handleB.resetContent(doc("rehydrated"), null);
-      });
-      flushTimers();
-
-      expect(handleB.getJSON()).toEqual(doc("rehydrated"));
-      expect(document.activeElement).toBe(editorDoms[0]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+    },
+  );
 });
 
 function draftAnnotation(annotationId: string): BrowserAnnotationRecord {

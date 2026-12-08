@@ -21,7 +21,10 @@ import { Awareness } from "y-protocols/awareness";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { LINK_DOWN_ESCALATION_MS } from "@/lib/link-down-escalation";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import { CollabTileBody } from "../collab-tile-body";
 
 const { editorLife, queryHash } = vi.hoisted(() => ({
@@ -159,12 +162,16 @@ vi.mock("@/hooks/artifacts/use-artifact-image-paste", () => ({
   useArtifactImagePaste: () => ({ supported: false, paste: {} }),
 }));
 
-type StoreState = {
-  artifactRooms: {
-    stateByArtifactId: Record<string, "ready">;
-    bodySyncingByArtifactId: Record<string, true>;
-  };
-};
+type StoreState = Pick<
+  OpenEpicState,
+  | "accessLost"
+  | "epicDeleted"
+  | "permissionRole"
+  | "artifacts"
+  | "deletedArtifacts"
+  | "artifactRooms"
+  | "isArtifactBodyReconnecting"
+>;
 
 interface TestHandle {
   readonly store: StoreApi<StoreState>;
@@ -173,6 +180,12 @@ interface TestHandle {
 
 function makeHandle(): TestHandle {
   const store = createStore<StoreState>(() => ({
+    accessLost: false,
+    epicDeleted: null,
+    permissionRole: "owner",
+    artifacts: { byId: {}, allIds: [] },
+    deletedArtifacts: { byId: {}, allIds: [] },
+    isArtifactBodyReconnecting: () => false,
     artifactRooms: {
       stateByArtifactId: { [ARTIFACT_ID]: "ready" },
       bodySyncingByArtifactId: {},

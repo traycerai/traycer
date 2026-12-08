@@ -17,6 +17,7 @@ import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import {
   chatTileSessionStillServes,
@@ -197,7 +198,7 @@ function stillSelected(target: LoadingFocusTarget): boolean {
 }
 
 function observeSelection(
-  input: FocusLoadingAgentInput,
+  input: Pick<FocusLoadingAgentInput, "agent" | "task" | "taskHostId">,
   target: LoadingFocusTarget,
 ): void {
   activeCheck?.stop();
@@ -256,6 +257,41 @@ function observeSelection(
   ];
   activeCheck = { target, agent, stop };
   evaluate();
+}
+
+export function observeOpenedAgentTile(
+  task: OpenEpicStoreHandle,
+  agent: ReferencedAgent,
+  instanceId: string,
+): void {
+  const tabId = useEpicCanvasStore.getState().activeTabId;
+  if (tabId === null) return;
+  const taskHostId = getEpicSessionHandleHostId(task) ?? agent.ownerHostId;
+  const stop = () => {
+    offCanvas();
+    offBindings();
+  };
+  const read = () => {
+    const state = useEpicCanvasStore.getState();
+    const canvas = state.canvasByTabId[tabId];
+    const focused =
+      canvas === undefined ? null : getCurrentNestedFocusTarget(canvas);
+    if (state.activeTabId !== tabId || focused?.tileInstanceId !== instanceId) {
+      stop();
+      return;
+    }
+    const binding = readMountedChatTileBinding(instanceId);
+    if (binding === null) return;
+    stop();
+    const token = readChatOpenExpectation(binding.occurrence)?.token ?? null;
+    observeSelection(
+      { agent, task, taskHostId },
+      { tabId, paneId: focused.paneId, binding, token },
+    );
+  };
+  const offCanvas = useEpicCanvasStore.subscribe(read);
+  const offBindings = subscribeMountedChatTileBindings(read);
+  read();
 }
 
 function isRepeatedSelection(

@@ -98,6 +98,7 @@ export interface TileSurfacePlacement {
 }
 
 export interface TileSurfacePresentation {
+  readonly readOnly?: boolean;
   readonly topLevelVisible: boolean;
   readonly topLevelFocused: boolean;
 }

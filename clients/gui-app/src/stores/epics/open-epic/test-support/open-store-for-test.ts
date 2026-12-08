@@ -38,6 +38,7 @@ import {
   type InProcessEpicRuntimeWorker,
 } from "./in-process-epic-runtime-worker";
 import { createRecordingStreamClient } from "@traycer-clients/shared/replica-runtime/worker/test-support/recording-stream-client";
+import { OwedBodyWork } from "../runtime/worker/owed-body-work";
 
 import {
   createOpenEpicStore,
@@ -142,6 +143,19 @@ export function openStoreForTest(
     "sync",
     "test-host",
   );
+}
+
+/** Give tests that replay authored body edits the per-artifact owner used by
+ * the session registry in production. Opt in only where replay is exercised. */
+export function installTestOwedBodyWorkOwner(handle: OpenedStoreForTest): void {
+  const workByArtifact = new Map<string, OwedBodyWork>();
+  handle.bindOwedBodyWork?.((artifactId) => {
+    const existing = workByArtifact.get(artifactId);
+    if (existing !== undefined) return existing;
+    const work = new OwedBodyWork();
+    workByArtifact.set(artifactId, work);
+    return work;
+  });
 }
 
 /**

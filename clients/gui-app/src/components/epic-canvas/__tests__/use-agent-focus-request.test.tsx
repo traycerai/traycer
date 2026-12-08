@@ -762,7 +762,7 @@ describe("a route that names an agent by its public id", () => {
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "This agent could not be identified",
+        "No agent you can open matches this reference.",
         expect.anything(),
       );
     });
@@ -787,7 +787,7 @@ describe("a route that names an agent by its public id", () => {
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "This agent could not be identified",
+        "This reference now points to a different agent.",
         expect.anything(),
       );
     });
@@ -869,7 +869,7 @@ describe("a route that names an agent by its public id", () => {
 
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledWith(
-          "This agent could not be identified",
+          "This reference now points to a different agent.",
           expect.anything(),
         );
       });
@@ -899,7 +899,7 @@ describe("a route that names an agent by its public id", () => {
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "Couldn't check this agent",
+        "Can’t reach anything to look up this agent right now. Try again when you’re back online.",
         expect.anything(),
       );
     });
@@ -931,7 +931,7 @@ describe("a route that names an agent by its public id", () => {
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "Couldn't check this agent",
+        "Can’t reach anything to look up this agent right now. Try again when you’re back online.",
         expect.anything(),
       );
     });
@@ -1000,7 +1000,7 @@ describe("a route whose answer names an owner other than the one that tagged the
 
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledWith(
-          "Couldn't check this agent",
+          "A different agent with the same ID is already open in this task. Close it to open this one.",
           expect.anything(),
         );
       });
@@ -1039,7 +1039,7 @@ describe("a route whose answer names an owner other than the one that tagged the
 
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledWith(
-          "Couldn't check this agent",
+          "A different agent with the same ID is already open in this task. Close it to open this one.",
           expect.anything(),
         );
       });
@@ -1090,7 +1090,7 @@ describe("a route whose session peer's handshake may or may not state the resolv
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "Couldn't check this agent",
+        "This computer can’t look up this agent.",
         expect.anything(),
       );
     });
@@ -1139,7 +1139,7 @@ describe("a route whose session peer's handshake may or may not state the resolv
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "Couldn't check this agent",
+        "This computer can’t look up this agent.",
         expect.anything(),
       );
     });
@@ -1313,7 +1313,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "Couldn't check this agent",
+        "This agent isn’t in this task’s list yet.",
         expect.anything(),
       );
     });
@@ -1364,7 +1364,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
 
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledWith(
-          "Couldn't check this agent",
+          "This agent isn’t in this task’s list yet.",
           expect.anything(),
         );
       });
@@ -1415,7 +1415,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
 
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledWith(
-          "Couldn't check this agent",
+          "This agent isn’t in this task’s list yet.",
           expect.anything(),
         );
       });
@@ -1582,7 +1582,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "Couldn't check this agent",
+        "This agent isn’t in this task’s list yet.",
         expect.anything(),
       );
     });
@@ -1776,7 +1776,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
 
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledWith(
-          "Couldn't check this agent",
+          "This agent isn’t in this task’s list yet.",
           expect.anything(),
         );
       });
@@ -1792,7 +1792,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
 
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledWith(
-          "Couldn't check this agent",
+          "This agent isn’t in this task’s list yet.",
           expect.anything(),
         );
       });
@@ -1877,7 +1877,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
 
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledWith(
-          "This agent could not be identified",
+          "This reference now points to a different agent.",
           expect.anything(),
         );
       });
@@ -1947,9 +1947,10 @@ describe("a route that names an agent whose chat is served by another peer", () 
       expect(expectationOf()).toBeNull();
     });
 
-    it("runs the attempt for an answer whose tile is open only in another header tab, as for any new open", async () => {
+    it("opens a listed answer whose tile is open only in another header tab when the peer states no line", async () => {
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
       holdChatInAnotherHeaderTab();
+      mocks.settleAttempt.mockResolvedValue("settled");
 
       await mountSettledUnlined(agentAnswer({ taskId: TASK_ID }), (handle) => {
         listChat(handle, CHAT_ID);
@@ -1960,7 +1961,8 @@ describe("a route that names an agent whose chat is served by another peer", () 
       });
       expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
       expect(latestRequest().agentAnswer).toMatchObject({
-        expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
+        expected: null,
+        joinConnection: true,
       });
       expect(expectationOf()).toBeNull();
     });
@@ -1997,26 +1999,31 @@ describe("a route that names an agent whose chat is served by another peer", () 
     });
 
     it.each([
-      ["an answer for another task", agentAnswer({ taskId: OTHER_TASK_ID })],
+      [
+        "an answer for another task",
+        agentAnswer({ taskId: OTHER_TASK_ID }),
+        "This reference now points to a different agent.",
+      ],
       [
         "an answer that no longer states the public id",
         { ...agentAnswer({ taskId: TASK_ID }), publicId: null },
+        "No agent you can open matches this reference.",
       ],
-    ])("refuses %s at once, running no attempt", async (_title, answer) => {
-      serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
-      resetNegotiatedStreamVersions();
-      answerWith(answer);
+    ])(
+      "refuses %s at once, running no attempt",
+      async (_title, answer, notice) => {
+        serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+        resetNegotiatedStreamVersions();
+        answerWith(answer);
 
-      mount(route);
+        mount(route);
 
-      await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith(
-          "This agent could not be identified",
-          expect.anything(),
-        );
-      });
-      expect(mocks.settleAttempt).not.toHaveBeenCalled();
-    });
+        await waitFor(() => {
+          expect(toastError).toHaveBeenCalledWith(notice, expect.anything());
+        });
+        expect(mocks.settleAttempt).not.toHaveBeenCalled();
+      },
+    );
 
     it("counts an attempt for its own request only: a later request holds asking until its own attempt has ended", async () => {
       const second = Promise.withResolvers<void>();
@@ -2165,7 +2172,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "This agent could not be identified",
+        "This reference now points to a different agent.",
         expect.anything(),
       );
     });
@@ -2181,7 +2188,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "This agent could not be identified",
+        "No agent you can open matches this reference.",
         expect.anything(),
       );
     });
@@ -2353,7 +2360,7 @@ describe("a verdict that refuses is decided again on the facts as they stand whe
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
-        "Couldn't check this agent",
+        "A different agent with the same ID is already open in this task. Close it to open this one.",
         expect.anything(),
       );
     });
@@ -2530,7 +2537,7 @@ describe("a route that focuses the tile whose mounted body proves the answered o
     });
     // One notice, under the request's own id: a repeat of it is the same toast.
     expect(new Set(toastError.mock.calls.map(([notice]) => notice))).toEqual(
-      new Set(["Couldn't check this agent"]),
+      new Set(["No agent you can open matches this reference."]),
     );
     expect(
       new Set(toastError.mock.calls.map(([, options]) => options?.id)).size,

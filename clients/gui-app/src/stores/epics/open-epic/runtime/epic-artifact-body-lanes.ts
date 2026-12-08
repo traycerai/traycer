@@ -102,7 +102,7 @@ export interface EpicArtifactBodyLanes {
    * and {@link syncToAuthorityEpoch} opens it later.
    */
   ensureAttached(artifactId: string): void;
-  retry(artifactId: string): void;
+  retry(artifactId: string, refusal: string | undefined): void;
   /** Fence the stock ACK stream after discard abandoned its sent batch. */
   restartAfterDiscard(artifactId: string): void;
   retireAfterPermissionLoss(artifactId: string): void;
@@ -183,6 +183,7 @@ interface OpenBodyLane {
   readonly authorityEpoch: string;
   /** Report the next open as a reconnect: an editor may still hold this body. */
   notifyOnOpen: boolean;
+  offerHeldRetry: boolean;
   /**
    * The guid the outbound path stamps on updates, learned from the snapshot
    * that seeded this body.
@@ -254,7 +255,8 @@ export function createEpicArtifactBodyLanes(
    * re-dials it - not a projection push, not a control frame, not an
    * availability flap, because none of those is new information ABOUT THE
    * REFUSAL and re-asking on one turns a steady no into a dial per push. The
-   * set is cleared by the events that genuinely end the world it describes: a
+   * mounted held editor may consume its named refusal once. The map
+   * is cleared by the events that genuinely end the world it describes: a
    * transport reconnect, an authority-epoch change, and a detach. A NEW DEMAND
    * clears its own id, because a fresh mount is a person asking.
    *
@@ -264,7 +266,7 @@ export function createEpicArtifactBodyLanes(
    * `ensureAttached` a no-op at an unchanged epoch, so even a permitted
    * stimulus could not reattach.
    */
-  const refused = new Set<string>();
+  const refused = new Map<string, string | null>();
   /**
    * The epoch the last reconcile ran under, for change detection.
    *
@@ -302,18 +304,33 @@ export function createEpicArtifactBodyLanes(
     );
   }
 
-  function finishUnavailable(artifactId: string, moved: boolean): void {
-    if (!moved) refused.add(artifactId);
+  function finishUnavailable(
+    artifactId: string,
+    moved: boolean,
+    offerRetry: boolean,
+  ): void {
+    const refusal = !moved && offerRetry ? crypto.randomUUID() : null;
+    if (!moved) refused.set(artifactId, refusal);
     closeLane(artifactId, "superseded");
     if (!moved) {
-      reportAttachment(artifactId, "released");
+      if (refused.get(artifactId) === refusal) {
+        onRoomEvent(
+          {
+            kind: "room-body-attachment",
+            artifactRoomId: artifactId,
+            state: "released",
+            ...(refusal === null ? {} : { heldRetry: refusal }),
+          },
+          false,
+        );
+      }
       return;
     }
     // A move is a fresh attachment under this authority. Refusals wait for
     // new demand or a reconnect instead of immediately retrying.
     const authorityEpoch = readAuthorityEpoch();
     if (demand.has(artifactId) && authorityEpoch !== null) {
-      openLane(artifactId, authorityEpoch);
+      openLane(artifactId, authorityEpoch, true);
     }
   }
 
@@ -340,7 +357,11 @@ export function createEpicArtifactBodyLanes(
     }
   }
 
-  function openLane(artifactId: string, authorityEpoch: string): void {
+  function openLane(
+    artifactId: string,
+    authorityEpoch: string,
+    offerHeldRetry: boolean,
+  ): void {
     if (permissionBlocked.has(artifactId)) return;
     const adapter = createArtifactLaneAdapter({
       epicId,
@@ -353,6 +374,7 @@ export function createEpicArtifactBodyLanes(
     const lane: OpenBodyLane = {
       adapter,
       authorityEpoch,
+      offerHeldRetry,
       docGuid: null,
       readOnly: false,
       sentMinPublishedSeq: null,
@@ -412,7 +434,8 @@ export function createEpicArtifactBodyLanes(
           statePublishedSeqNeed(artifactId, lane);
         }
         if (event.kind === "doc-unavailable") {
-          if (event.terminal) finishUnavailable(artifactId, bodyMoved);
+          if (event.terminal)
+            finishUnavailable(artifactId, bodyMoved, lane.offerHeldRetry);
           else reportAttachment(artifactId, "pending");
         }
       },
@@ -472,15 +495,21 @@ export function createEpicArtifactBodyLanes(
    * reconciles, which is what makes "one re-drive per edge" a property of the
    * structure instead of a rule each caller has to remember.
    */
-  function reopenDemandedBodies(authorityEpoch: string): void {
+  function reopenDemandedBodies(
+    authorityEpoch: string,
+    reconnected: boolean,
+  ): void {
     for (const artifactId of demand.keys()) {
       if (refused.has(artifactId)) continue;
       const existing = open.get(artifactId);
       if (existing !== undefined) {
-        if (existing.authorityEpoch === authorityEpoch) continue;
+        if (existing.authorityEpoch === authorityEpoch) {
+          if (reconnected) existing.offerHeldRetry = true;
+          continue;
+        }
         closeLane(artifactId, "superseded");
       }
-      openLane(artifactId, authorityEpoch);
+      openLane(artifactId, authorityEpoch, true);
     }
   }
 
@@ -503,10 +532,11 @@ export function createEpicArtifactBodyLanes(
         if (existing.authorityEpoch === authorityEpoch) return;
         closeLane(artifactId, "superseded");
       }
-      openLane(artifactId, authorityEpoch);
+      openLane(artifactId, authorityEpoch, true);
     },
 
-    retry(artifactId): void {
+    retry(artifactId, refusal): void {
+      if (refusal !== undefined && refused.get(artifactId) !== refusal) return;
       if (isDisposed() || !demand.has(artifactId)) return;
       const authorityEpoch = readAuthorityEpoch();
       if (authorityEpoch === null) return;
@@ -519,7 +549,7 @@ export function createEpicArtifactBodyLanes(
         return;
       refused.delete(artifactId);
       closeLane(artifactId, "superseded");
-      openLane(artifactId, authorityEpoch);
+      openLane(artifactId, authorityEpoch, refusal === undefined);
     },
 
     restartAfterDiscard(artifactId): void {
@@ -529,7 +559,7 @@ export function createEpicArtifactBodyLanes(
       closeLane(artifactId, "superseded");
       const authorityEpoch = readAuthorityEpoch();
       if (!isDisposed() && authorityEpoch !== null && demand.has(artifactId)) {
-        openLane(artifactId, authorityEpoch);
+        openLane(artifactId, authorityEpoch, true);
       }
     },
 
@@ -550,7 +580,7 @@ export function createEpicArtifactBodyLanes(
           authorityEpoch !== null &&
           demand.has(artifactId)
         ) {
-          openLane(artifactId, authorityEpoch);
+          openLane(artifactId, authorityEpoch, true);
         }
       }
     },
@@ -567,6 +597,7 @@ export function createEpicArtifactBodyLanes(
         return;
       }
       demand.delete(artifactId);
+      refused.delete(artifactId);
       publishedSeqDemands.delete(artifactId);
       servedBodies.delete(artifactId);
       if (open.has(artifactId)) closeLane(artifactId, reason);
@@ -595,7 +626,7 @@ export function createEpicArtifactBodyLanes(
       refused.clear();
       for (const artifactId of demand.keys()) {
         if (open.has(artifactId)) closeLane(artifactId, "superseded");
-        openLane(artifactId, authorityEpoch);
+        openLane(artifactId, authorityEpoch, true);
       }
     },
 
@@ -616,7 +647,7 @@ export function createEpicArtifactBodyLanes(
         // refused set exists to prevent.
         refused.clear();
       }
-      reopenDemandedBodies(authorityEpoch);
+      reopenDemandedBodies(authorityEpoch, false);
     },
 
     noteTransportStatus(status): void {
@@ -636,7 +667,7 @@ export function createEpicArtifactBodyLanes(
       // No epoch to attach under yet. The refusals are already cleared, so the
       // status snapshot that names one reconciles them in.
       if (authorityEpoch === null) return;
-      reopenDemandedBodies(authorityEpoch);
+      reopenDemandedBodies(authorityEpoch, true);
     },
 
     attachedArtifactIds: () => Array.from(open.keys()),

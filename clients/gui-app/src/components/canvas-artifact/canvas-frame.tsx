@@ -1,5 +1,5 @@
 import type { CanvasCommentView } from "./canvas-frame-registry";
-import type { CanvasLayoutStore } from "./canvas-layout-store";
+import type { CanvasLayoutStorePort } from "./canvas-layout-store";
 import { CanvasNodeContext } from "./canvas-node-context";
 import {
   useCallback,
@@ -86,7 +86,7 @@ export interface CanvasFrameEvents {
   readonly renderOverlay?: (path: string, editing: boolean) => ReactNode;
   /** The inspector; the editor shows it only while the person has it open. */
   readonly renderPanel?: (
-    store: CanvasLayoutStore,
+    store: CanvasLayoutStorePort,
     panel: CanvasPanelControls,
   ) => ReactNode;
   readonly renderCommentDraft?: () => ReactNode;

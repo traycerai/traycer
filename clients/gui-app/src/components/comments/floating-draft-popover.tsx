@@ -1,3 +1,6 @@
+import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
+import { artifactCollaborationRebindKey } from "@/editor-core/artifact-collaboration-rebind";
+import { registerCollaborationAnchor } from "@/editor-core/translate-collaboration-anchor";
 import { useEditorOverlayAttachment } from "@/editor-core/editor-overlay-scope";
 import { EditorOverlayPortal } from "@/editor-core/editor-overlay-portal";
 import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
@@ -8,6 +11,7 @@ import {
   useEffectEvent,
   useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 import {
   autoUpdate,
@@ -41,6 +45,10 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { CommentComposer } from "./comment-composer";
+
+function permitsSubmit(allowed: boolean, canSubmit: () => boolean): boolean {
+  return allowed && canSubmit();
+}
 
 const EMPTY_DRAFT_COMPOSER = { content: null, dirty: false, pending: false };
 
@@ -78,6 +86,8 @@ export interface FloatingDraftPopoverProps {
   /** Triggered after the host ack so the parent can swap its sidebar to
    *  comments view + focus the freshly-created thread. */
   readonly onCreated: (threadId: string) => void;
+  readonly canUseServer: boolean;
+  readonly canSubmit: () => boolean;
 }
 
 /**
@@ -104,9 +114,12 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
     tileId,
     editor,
     onCreated,
+    canUseServer,
+    canSubmit,
   } = props;
 
   const draft = useDraftRange(epicId);
+  const [anchorKey] = useState(() => Symbol());
   const ownedDraft =
     draft !== null && draft.tileId === tileId && draft.artifactId === artifactId
       ? draft
@@ -144,6 +157,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   );
   const draftActive = ownedDraft !== null;
   const handleDocumentKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (!canUseServer || !canSubmit()) return;
     if (
       event.key === "Escape" &&
       attachment?.read(() => floatingRef.current?.open) === true
@@ -235,12 +249,30 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   // normal ProseMirror mapping and refresh those endpoints.
   useLayoutEffect(() => {
     if (!draftActive) return;
+    const unregisterAnchor = registerCollaborationAnchor(
+      editor,
+      anchorKey,
+      () => {
+        const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
+        if (
+          current === null ||
+          current.tileId !== tileId ||
+          current.artifactId !== artifactId
+        )
+          return null;
+        return { range: current, relative: current.bodyRelativeRange };
+      },
+    );
     const handleTransaction = ({
       transaction,
+      appendedTransactions,
     }: {
       transaction: Transaction;
+      appendedTransactions?: readonly Transaction[];
     }) => {
-      if (!transaction.docChanged) return;
+      const rebinding =
+        transaction.getMeta(artifactCollaborationRebindKey) !== undefined;
+      if (!transaction.docChanged && !rebinding) return;
       const current =
         useCommentThreadsStore.getState().draftByEpicId[epicId] ?? null;
       if (
@@ -250,7 +282,19 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         !draftBelongsToEditor(current, editor)
       )
         return;
-      const mapped = remapDraftAnchor(editor, current, transaction);
+      // The view can bind its successor before the draft is re-anchored to
+      // that document. Transactions from the successor cannot map old Yjs
+      // positions and must not retire the still-owned composer.
+      const binding = editorYjsBinding(editor);
+      if (!rebinding && binding !== null && binding.doc !== current.bodyDoc)
+        return;
+      const mapped = remapDraftAnchor(editor, current, transaction, {
+        anchorKey,
+        appendedTransactions: appendedTransactions ?? [],
+      });
+      // A deleted anchor cannot move to the new body, but its unsent text
+      // remains available for the ordinary restore path.
+      if (rebinding && mapped === null) return;
       if (mapped !== current) {
         setDraft(epicId, mapped === null ? null : { ...current, ...mapped });
       }
@@ -258,13 +302,15 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
     editor.on("transaction", handleTransaction);
     return () => {
       editor.off("transaction", handleTransaction);
+      unregisterAnchor();
     };
-  }, [draftActive, editor, epicId, setDraft, tileId, artifactId]);
+  }, [anchorKey, draftActive, editor, epicId, setDraft, tileId, artifactId]);
 
   const handleSubmit = useCallback(
     async (content: JsonContent) => {
       const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
       if (
+        !permitsSubmit(canUseServer, canSubmit) ||
         ownedDraft === null ||
         current?.draftId !== ownedDraft.draftId ||
         current.composer?.pending === true ||
@@ -277,18 +323,32 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         return;
       }
 
+      // An admitted create settles on its original host. Its ACK may attach a
+      // mark only to the binding that owned the submitted positions.
+      const binding = editorYjsBinding(editor);
       // Track the submitted anchor until acknowledgement, even after UI teardown.
-      const submitted: { anchor: DraftAnchor | null } = { anchor: current };
+      const submitted: { anchor: DraftAnchor | null; bindingChanged: boolean } =
+        {
+          anchor: current,
+          bindingChanged: false,
+        };
       const mapSubmittedRange = ({
         transaction,
       }: {
         transaction: Transaction;
       }) => {
+        if (
+          transaction.getMeta(artifactCollaborationRebindKey) !== undefined ||
+          editorYjsBinding(editor) !== binding
+        ) {
+          submitted.bindingChanged = true;
+        }
         if (submitted.anchor !== null) {
           submitted.anchor = remapDraftAnchor(
             editor,
             submitted.anchor,
             transaction,
+            { anchorKey: undefined, appendedTransactions: [] },
           );
         }
       };
@@ -316,6 +376,8 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       if (currentDraft?.draftId === current.draftId) setDraft(epicId, null);
       if (editor.isDestroyed) return;
       if (
+        !submitted.bindingChanged &&
+        editorYjsBinding(editor) === binding &&
         submitted.anchor !== null &&
         draftRangeTextMatches(editor.state.doc, submitted.anchor)
       ) {
@@ -330,6 +392,8 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
     },
     [
       ownedDraft,
+      canUseServer,
+      canSubmit,
       createThread,
       epicId,
       artifactType,
@@ -350,6 +414,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
     >
       <dialog
         ref={floatingRef}
+        inert={!canUseServer}
         aria-label="New comment"
         data-slot="floating-draft-popover"
         className={cn(
@@ -375,7 +440,11 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
           submitLabel="Comment"
           isPending={ownedDraft.composer?.pending === true}
           onSubmit={handleSubmit}
-          onCancel={() => dismiss(false)}
+          onCancel={() => {
+            if (canSubmit()) dismiss(false);
+          }}
+          interactionBlocked={!canUseServer}
+          canInteract={canSubmit}
           leadingActions={null}
           className={undefined}
         />
