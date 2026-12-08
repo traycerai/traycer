@@ -236,25 +236,14 @@ describe("worker error reports without a WebWorker integration", () => {
       spawnOptions({ createWorker: () => fatal.worker }),
     );
     handle.ready.catch(() => undefined);
-    const scheduled: Array<() => void> = [];
-    const original = globalThis.queueMicrotask.bind(globalThis);
-    globalThis.queueMicrotask = (callback: () => void) => {
-      scheduled.push(callback);
-    };
-    try {
-      reportRuntimeWorkerFatal("runtime blew up", null);
-      fatal.pair.worker.post(
-        {
-          frame: "event",
-          event: { kind: "fatal", message: "runtime blew up", stack: null },
-        },
-        [],
-      );
-      expect(scheduled).toHaveLength(0);
-    } finally {
-      globalThis.queueMicrotask = original;
-    }
-    await Promise.resolve();
+    reportRuntimeWorkerFatal("runtime blew up", null);
+    fatal.pair.worker.post(
+      {
+        frame: "event",
+        event: { kind: "fatal", message: "runtime blew up", stack: null },
+      },
+      [],
+    );
     await flushed();
     expect(eventsFrom(sent)).toEqual([]);
     handle.dispose();
@@ -337,8 +326,6 @@ describe("worker error reports with webWorkerIntegration", () => {
     const sent = startWebWorkerClient(undefined);
 
     reportRuntimeWorkerFatal("the worker failed to load", null);
-    expect(eventsFrom(sent)).toEqual([]);
-    await Promise.resolve();
     expect(eventsFrom(sent)).toHaveLength(1);
     await flushed();
 
@@ -500,19 +487,31 @@ describe("worker error reports with webWorkerIntegration", () => {
     );
   });
 
-  it("contains a scheduler that throws", () => {
+  it("contains a scheduler that throws", async () => {
     startWebWorkerClient(undefined);
+    const { page, worker } = openPorts();
+    const delivered = rejectionsDelivered(page, 1);
+    enrollWorkerForErrorReports(pageChannel(page, []));
+    // A rejection is still queued, from inside the worker's message
+    // listener. A scheduler that throws there must not escape that listener.
     const original = globalThis.queueMicrotask.bind(globalThis);
+    let scheduled = 0;
     globalThis.queueMicrotask = () => {
+      scheduled += 1;
       throw new Error("scheduler blew up");
     };
     try {
-      expect(() => {
-        reportRuntimeWorkerFatal("runtime blew up", null);
-      }).not.toThrow();
+      worker.postMessage({
+        __traycerWorkerRejection: {
+          message: "queued rejection",
+          stack: null,
+        },
+      });
+      await delivered;
     } finally {
       globalThis.queueMicrotask = original;
     }
+    expect(scheduled).toBe(1);
   });
 
   it("still posts debug ids when the rejection listener cannot attach", () => {
@@ -541,45 +540,6 @@ describe("worker error reports with webWorkerIntegration", () => {
     }).not.toThrow();
     expect(posted).toHaveLength(1);
     expect(fieldOf(posted[0], "_sentryMessage")).toBe(true);
-  });
-
-  it("sends on the client that passed the check, and nowhere after a swap", async () => {
-    await resetSentry();
-    const staying = startWebWorkerClient(undefined);
-    reportRuntimeWorkerFatal("stays reported", null);
-    await Promise.resolve();
-    expect(eventsFrom(staying)).toHaveLength(1);
-
-    await resetSentry();
-    const first = startWebWorkerClient(undefined);
-    const queued: Array<() => void> = [];
-    const original = globalThis.queueMicrotask.bind(globalThis);
-    globalThis.queueMicrotask = (callback: () => void) => {
-      queued.push(callback);
-    };
-    const second: unknown[] = [];
-    try {
-      reportRuntimeWorkerFatal("runtime blew up", null);
-      expect(queued).toHaveLength(1);
-      init({
-        dsn: "https://public@sentry.invalid/1",
-        defaultIntegrations: false,
-        integrations: [],
-        transport: () => ({
-          send: (envelope) => {
-            second.push(envelope);
-            return Promise.resolve({ statusCode: 200 });
-          },
-          flush: () => Promise.resolve(true),
-        }),
-      });
-      const report = queued[0];
-      report();
-      expect(second).toEqual([]);
-      expect(eventsFrom(first)).toEqual([]);
-    } finally {
-      globalThis.queueMicrotask = original;
-    }
   });
 
   it("drops a rejection once the enrolling client is no longer current", async () => {

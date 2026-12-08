@@ -65,6 +65,7 @@ import {
 } from "./canvas-selection-store";
 import { CanvasFullscreen } from "./canvas-fullscreen";
 import { useCanvasPresentation } from "./use-canvas-presentation";
+import { usePublishVisibleCanvasCounts } from "./use-publish-visible-canvas-counts";
 import { useCanvasWheelCamera } from "./use-canvas-wheel-camera";
 import {
   FrameFullscreenContext,
@@ -486,6 +487,11 @@ function CanvasEditorSurface({
     settledViewport,
     playingBoard,
   });
+  usePublishVisibleCanvasCounts(
+    artifactId,
+    snapshot.order.length,
+    liveBoards.size,
+  );
   useLayoutEffect(() => {
     const stage = stageRef.current;
     if (stage === null) return;

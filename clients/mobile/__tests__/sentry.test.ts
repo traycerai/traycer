@@ -34,7 +34,11 @@ import { scrubSentryEventInPlace } from "@traycer-clients/shared/platform/sentry
 import { appLogger } from "@traycer-clients/gui-app/src/lib/logger";
 import { reportRuntimeWorkerFatal } from "@/stores/epics/open-epic/runtime/worker/worker-error-reports";
 import { maskReportText } from "../src/report-text-mask";
-import { sentryInitOptions, type SentryBakedConfig } from "../src/sentry";
+import {
+  approveVisibleScreen,
+  sentryInitOptions,
+  type SentryBakedConfig,
+} from "../src/sentry";
 import {
   arrayOf,
   capturedEvent,
@@ -147,7 +151,7 @@ describe("sentryInitOptions", () => {
         sentryRelease: "",
         environment,
       };
-      expect(sentryInitOptions(config, NETWORK)).toBeNull();
+      expect(sentryInitOptions(config, NETWORK, true)).toBeNull();
     },
   );
 
@@ -158,7 +162,7 @@ describe("sentryInitOptions", () => {
       environment: "staging",
     };
 
-    const options = sentryInitOptions(config, NETWORK);
+    const options = sentryInitOptions(config, NETWORK, true);
 
     expect(options).not.toBeNull();
     expect(options).toMatchObject({
@@ -177,6 +181,7 @@ describe("sentryInitOptions", () => {
         environment: "production",
       },
       NETWORK,
+      true,
     );
     const named = sentryInitOptions(
       {
@@ -185,6 +190,7 @@ describe("sentryInitOptions", () => {
         environment: "production",
       },
       NETWORK,
+      true,
     );
 
     expect(unnamed?.release).toBeUndefined();
@@ -201,6 +207,7 @@ describe("sentryInitOptions", () => {
         environment: "production",
       },
       NETWORK,
+      true,
     );
     expect(options).not.toBeNull();
     const beforeSend = options?.beforeSend;
@@ -231,6 +238,7 @@ describe("sentryInitOptions", () => {
         environment: "staging",
       },
       NETWORK,
+      true,
     );
     expect(options).not.toBeNull();
     const beforeBreadcrumb = options?.beforeBreadcrumb;
@@ -267,6 +275,7 @@ describe("sentryInitOptions", () => {
         environment: "staging",
       },
       NETWORK,
+      true,
     );
     expect(options).not.toBeNull();
     const beforeBreadcrumb = options?.beforeBreadcrumb;
@@ -308,6 +317,7 @@ describe("sentryInitOptions", () => {
         environment: "dev",
       },
       NETWORK,
+      true,
     );
     expect(options?.beforeSendTransaction).toBeTypeOf("function");
     expect(options?.beforeSendSpan).toBeTypeOf("function");
@@ -320,7 +330,7 @@ describe("sentryInitOptions", () => {
       environment: "dev" as const,
     });
 
-    expect(() => sentryInitOptions(config, NETWORK)).not.toThrow();
+    expect(() => sentryInitOptions(config, NETWORK, true)).not.toThrow();
   });
 });
 
@@ -780,7 +790,7 @@ describe("what leaves the phone", () => {
     expect(kept).toContain("kept");
     expect(kept).toContain("info");
 
-    const options = sentryInitOptions(phoneConfig(""), NETWORK);
+    const options = sentryInitOptions(phoneConfig(""), NETWORK, true);
     const beforeBreadcrumb = options?.beforeBreadcrumb;
     const beforeSend = options?.beforeSend;
     if (beforeBreadcrumb === undefined || beforeSend === undefined) {
@@ -830,6 +840,7 @@ describe("what leaves the phone", () => {
         environment: "production",
       },
       NETWORK,
+      true,
     );
     const beforeSend = options?.beforeSend;
     const beforeBreadcrumb = options?.beforeBreadcrumb;
@@ -862,13 +873,17 @@ describe("what leaves the phone", () => {
     const app = Promise.resolve(appInfo());
     useNativeReads(device, app);
     const sent: unknown[] = [];
-    const options = sentry.sentryInitOptions(phoneConfig(RELEASE), () => ({
-      send: (envelope) => {
-        sent.push(envelope);
-        return Promise.resolve({ statusCode: 200 });
-      },
-      flush: () => Promise.resolve(true),
-    }));
+    const options = sentry.sentryInitOptions(
+      phoneConfig(RELEASE),
+      () => ({
+        send: (envelope) => {
+          sent.push(envelope);
+          return Promise.resolve({ statusCode: 200 });
+        },
+        flush: () => Promise.resolve(true),
+      }),
+      true,
+    );
     if (options === null) throw new Error("expected options");
     init({
       ...options,
@@ -1019,7 +1034,7 @@ describe("what leaves the phone", () => {
 
     const crumbs = breadcrumbsOf(ordinary);
     const click = crumbOf(crumbs, "ui.click");
-    expect(fieldOf(click, "message")).toBe("button.save");
+    expect(fieldOf(click, "message")).toBeUndefined();
     expect(fieldOf(click, "data")).toBeUndefined();
     const consoleCrumb = crumbOf(crumbs, "console");
     expect(fieldOf(consoleCrumb, "message")).toBe("console <email>");
@@ -1139,6 +1154,7 @@ describe("what leaves the phone", () => {
         },
         flush: () => Promise.resolve(true),
       }),
+      true,
     );
     if (options === null) throw new Error("expected options");
     init({
@@ -1922,7 +1938,7 @@ describe("what leaves the phone", () => {
 
   it("masks a console line the same way at record time and on the wire", async () => {
     const punctuation = Array.from({ length: 1_400 }, () => "a1").join(" ");
-    const options = sentryInitOptions(phoneConfig(""), NETWORK);
+    const options = sentryInitOptions(phoneConfig(""), NETWORK, true);
     const beforeBreadcrumb = options?.beforeBreadcrumb;
     if (beforeBreadcrumb === undefined) {
       throw new Error("expected the phone hooks");
@@ -1962,6 +1978,32 @@ describe("what leaves the phone", () => {
     expect(fieldOf(cookieCrumb, "message")).toBe(cookieAtRecord);
     expect(cookieAtRecord).toBe("Cookie: <redacted>");
     expect(cookieAtRecord).toBe(maskReportText(cookie));
+  });
+
+  it("keeps the canvas counts on a fatal captured before the queued render", async () => {
+    const sent = startClientWith([webWorkerIntegration({ worker: [] })]);
+    approveVisibleScreen({
+      kind: "canvas",
+      counts: { boards: 200, liveBoards: 3 },
+    });
+    // The teardown queues this render, which withdraws the counts, and then
+    // reports the fatal. Captured in place, the fatal still has both.
+    const message = "deliberate test of a runtime worker fatal";
+    queueMicrotask(() => {
+      approveVisibleScreen({ kind: "canvas", counts: null });
+    });
+    reportRuntimeWorkerFatal(message, null);
+    await flushed();
+
+    const fatal = eventsFrom(sent).find(
+      (event) => fieldOf(exceptionOf(event), "value") === message,
+    );
+    if (fatal === undefined) throw new Error("expected the fatal");
+    expect(fieldOf(fieldOf(fatal, "tags"), "screen")).toBe("canvas");
+    expect(fieldOf(fieldOf(fatal, "contexts"), "screen_details")).toEqual({
+      boards: 200,
+      live_boards: 3,
+    });
   });
 });
 
@@ -2149,13 +2191,17 @@ function envelopeFrom(value: unknown): Envelope {
 /** The phone's own transport option, with the memory transport as network. */
 function sendProjected(config: SentryBakedConfig, envelope: Envelope): unknown {
   const sent: unknown[] = [];
-  const options = sentryInitOptions(config, () => ({
-    send: (item) => {
-      sent.push(item);
-      return Promise.resolve({ statusCode: 200 });
-    },
-    flush: () => Promise.resolve(true),
-  }));
+  const options = sentryInitOptions(
+    config,
+    () => ({
+      send: (item) => {
+        sent.push(item);
+        return Promise.resolve({ statusCode: 200 });
+      },
+      flush: () => Promise.resolve(true),
+    }),
+    true,
+  );
   if (options === null || options.transport === undefined) {
     throw new Error("expected the phone transport");
   }
