@@ -109,14 +109,19 @@ interface ChatFindControllerArgs {
   readonly rowIndexByKeyRef: RefObject<ReadonlyMap<string, number>>;
   /**
    * Brings a chat row the list does not hold into it (the list holds a slice
-   * of the chat) and calls `then` once it does; `false` when there is nothing
-   * to bring in.
+   * of the chat) and calls `then` once it does.
+   *
+   * - `"revealing"`: slice re-seated; `then` runs after commit, or `onCancel`
+   *   runs if a reader gesture or newer re-seat supersedes it first.
+   * - `"blocked"`: a pinned row in this list prevents moving the slice.
+   * - `"unchanged"`: nothing to re-seat for (already in slice, uncapped list,
+   *   or chat has no such row yet).
    */
   readonly revealRowInSlice: (
     rowKey: string,
     then: () => void,
     onCancel: () => void,
-  ) => boolean;
+  ) => "revealing" | "blocked" | "unchanged";
   readonly getScroller: () => HTMLElement | null;
   /** Calls afterSettle only once row navigation can no longer correct the scroll. */
   readonly scrollToLocation: (
@@ -361,7 +366,7 @@ export function useChatFindController(
       }
       // A row of the chat outside the list's slice: land once the slice
       // around it is in place.
-      const revealing = revealRowInSlice(
+      const revealOutcome = revealRowInSlice(
         rowKey,
         () => {
           if (findRevealGenerationRef.current !== generation) return;
@@ -371,7 +376,15 @@ export function useChatFindController(
         },
         onLandingCancelled,
       );
-      if (!revealing) afterSettle();
+      if (revealOutcome === "blocked") {
+        // A pinned row holds the current slice. Retire the scrolling reveal so
+        // a later data change after the pin closes cannot jump over wherever
+        // the reader moved, while retaining the active match for passive
+        // highlight on future mount.
+        onLandingCancelled();
+        return;
+      }
+      if (revealOutcome === "unchanged") afterSettle();
     },
     [
       cancelFindRevealFrame,

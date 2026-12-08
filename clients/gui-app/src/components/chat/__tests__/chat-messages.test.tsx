@@ -12261,5 +12261,68 @@ describe("ChatMessages scroll policy", () => {
       });
       expect(currentSliceKeys()).toContain("message-39");
     });
+
+    it("cancels a pin-blocked external message scroll request when the reader wheels, so releasing the pin later does not jump the transcript", async () => {
+      const messages = makeSlicedTranscript(40);
+      const instanceId = "row-slice-pin-scroll-request-wheel-cancel";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "message-0",
+        anchorIndex: 0,
+        offset: 0,
+      });
+
+      const onScrollRequestSettled = vi.fn();
+      const { rerenderWith } = renderChatMessages({
+        instanceId,
+        messages,
+        heightCap: 2000,
+        onScrollRequestSettled,
+      });
+      await settleLegendList();
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+
+      let releasePin: (() => void) | null = null;
+      act(() => {
+        releasePin = holdTranscriptRow("message-0");
+      });
+      onTestFinished(() => {
+        releasePin?.();
+      });
+
+      rerenderWith({
+        scrollRequest: {
+          kind: "message",
+          messageId: "message-39",
+          blockId: null,
+          requestId: 78,
+        },
+      });
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+      expect(onScrollRequestSettled).not.toHaveBeenCalled();
+
+      // A wheel gesture cancels the unissued request immediately.
+      act(() => {
+        fireEvent.wheel(getScrollNode(), { deltaY: 120 });
+      });
+
+      expect(onScrollRequestSettled).toHaveBeenCalledWith(78, "cancelled");
+
+      // Releasing the pin afterward must not resurrect the cancelled request.
+      act(() => {
+        releasePin?.();
+      });
+      await settleLegendList();
+
+      expect(currentSliceKeys()).toContain("message-0");
+      expect(currentSliceKeys()).not.toContain("message-39");
+      expect(onScrollRequestSettled).toHaveBeenCalledTimes(1);
+    });
   });
 });

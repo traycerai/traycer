@@ -2904,11 +2904,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     },
     [readRowSliceBudget, readRowSliceHeights, reseatRowSlice],
   );
-  const revealRowInSliceForFind = useCallback(
-    (rowKey: string, then: () => void, onCancel: () => void): boolean =>
-      revealRowInSlice(rowKey, then, onCancel) === "revealing",
-    [revealRowInSlice],
-  );
   /**
    * Re-seats the slice at the chat's first or latest row, and runs `then` once
    * the list holds it.
@@ -3159,6 +3154,40 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     setTimelineMode("following-end", true);
   }, [resolveSuppressedEndLanding, setTimelineMode]);
 
+  // Find's hand-off after it navigated to an older index hit: the landed row
+  // is hydrated, so the client scan can take the exact highlight from there.
+  // Assigned from the find controller, which is created further down.
+  const findLandingSettledRef = useRef<
+    (rowMessageId: string, outcome: ChatScrollRequestOutcome) => void
+  >(() => undefined);
+  const settleScrollRequest = useCallback(
+    (requestId: number, outcome: ChatScrollRequestOutcome): void => {
+      const pending = pendingScrollRequestLandingRef.current;
+      if (pending === null || pending.requestId !== requestId) return;
+      pendingScrollRequestLandingRef.current = null;
+      if (pending.kind === "message")
+        findLandingSettledRef.current(pending.messageId, outcome);
+      onScrollRequestSettledRef.current?.(requestId, outcome);
+    },
+    [],
+  );
+  // An unissued cross-tile scroll request (held back by a pinned row or still
+  // waiting for its row to enter the slice) has no settle loop of its own yet,
+  // so generation bumps cannot abort it. Callers where the reader takes over
+  // or starts a newer explicit navigation cancel it directly. Suspended
+  // landings stay parked across a collapsed hide: the browser zeroing scrollTop
+  // on display:none can emit an unannounced departure while concealed.
+  const cancelUnissuedScrollRequest = useCallback((): void => {
+    const pending = pendingScrollRequestLandingRef.current;
+    if (
+      pending !== null &&
+      pending.state !== "suspended" &&
+      scrollRequestLandingIssuedRef.current !== pending.requestId
+    ) {
+      settleScrollRequest(pending.requestId, "cancelled");
+    }
+  }, [settleScrollRequest]);
+
   // Reader input freezes an in-flight native smooth-scroll
   // and re-syncs ownership against the actual physical position. Transcript
   // pointerdown is a preflight because a disclosure click can resize content
@@ -3188,6 +3217,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // atomically. Explicit navigation retires that target when its own loop
       // replaces the restore's.
       if (publishesReaderPosition) {
+        cancelUnissuedScrollRequest();
         // Only a gesture the viewport could answer moved the reader. One it
         // could not - a wheel up while a fresh mount still sits at offset 0 -
         // left them exactly where they already were, which is nowhere they
@@ -3236,7 +3266,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         }
       }
     },
-    [cancelPendingRowSliceCommit, clearNavigationHighlight, identity],
+    [
+      cancelPendingRowSliceCommit,
+      cancelUnissuedScrollRequest,
+      clearNavigationHighlight,
+      identity,
+    ],
   );
   const cancelTimelineLiveFollowForUserNavigation = useCallback(
     (intent: ChatTimelineReaderGestureIntent): void => {
@@ -3392,6 +3427,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // the list scrolled through are gone, so there is nothing to scroll past.
   const scrollToEnd = useCallback(
     (animated: boolean, cause: ChatEndNavigationCause): void => {
+      cancelUnissuedScrollRequest();
       if (
         revealChatEnd("tail", () => scrollListToEnd(false, cause)) !==
         "in-slice"
@@ -3400,7 +3436,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       }
       scrollListToEnd(animated, cause);
     },
-    [revealChatEnd, scrollListToEnd],
+    [cancelUnissuedScrollRequest, revealChatEnd, scrollListToEnd],
   );
 
   // Render/persistence mirror of the latch's ONE live follow authority.
@@ -4407,24 +4443,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       restorePersistedTimelineLocation;
   }, [restorePersistedTimelineLocation]);
 
-  // Find's hand-off after it navigated to an older index hit: the landed row
-  // is hydrated, so the client scan can take the exact highlight from there.
-  // Assigned from the find controller, which is created further down.
-  const findLandingSettledRef = useRef<
-    (rowMessageId: string, outcome: ChatScrollRequestOutcome) => void
-  >(() => undefined);
-  const settleScrollRequest = useCallback(
-    (requestId: number, outcome: ChatScrollRequestOutcome): void => {
-      const pending = pendingScrollRequestLandingRef.current;
-      if (pending === null || pending.requestId !== requestId) return;
-      pendingScrollRequestLandingRef.current = null;
-      if (pending.kind === "message")
-        findLandingSettledRef.current(pending.messageId, outcome);
-      onScrollRequestSettledRef.current?.(requestId, outcome);
-    },
-    [],
-  );
-
   /**
    * Lands a cross-tile / panel scroll request's row. Same semantic-key,
    * promise-settled, NON-animated mechanics as the reading-position restore
@@ -5063,6 +5081,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // issueFreeTimelineNavigation) takes over immediately regardless.
   const releaseForExplicitNavigation = useCallback((): void => {
     cancelBoundaryNavigation?.();
+    cancelUnissuedScrollRequest();
     forgetPendingHydrationRestore(identity);
     pendingHydrationRestoreAnchorIdRef.current = null;
     cancelTimelineLiveFollowForUserNavigation({
@@ -5073,6 +5092,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [
     cancelBoundaryNavigation,
     cancelTimelineLiveFollowForUserNavigation,
+    cancelUnissuedScrollRequest,
     identity,
   ]);
 
@@ -5461,7 +5481,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     requestIndexJump: requestFindIndexJump,
     requestIndexRead: setFindIndexRead,
     rowIndexByKeyRef,
-    revealRowInSlice: revealRowInSliceForFind,
+    revealRowInSlice,
     getScroller,
     scrollToLocation: issueFreeTimelineNavigation,
     cancelManualNavigation: releaseForExplicitNavigation,
@@ -5587,12 +5607,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // hidden has none, and keeps the behaviour it has without this.
       state: concealedWithCollapsedBoxRef.current ? "suspended" : "pending",
     };
-    pendingScrollRequestLandingRef.current = landing;
     // Same prelude as `navigateToMessage`: a cross-tile jump is an explicit
     // navigation, so it releases any pending hydration restore and the live
-    // follow, and the ring paints at issue so an already-in-view target rings
-    // immediately (it is re-armed from the real landing).
+    // follow before registering this landing, and the ring paints at issue so
+    // an already-in-view target rings immediately (re-armed on real landing).
     releaseForExplicitNavigation();
+    pendingScrollRequestLandingRef.current = landing;
     setScrolledActiveUserMessageIdIfChanged(messageId);
     if (request.kind === "message")
       showNavigationHighlight(landing.messageId, landing.blockId);

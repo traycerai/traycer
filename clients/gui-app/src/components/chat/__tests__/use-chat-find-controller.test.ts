@@ -39,7 +39,7 @@ const EMPTY_BACKGROUND_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set<string>();
 const NO_COVERAGE_MESSAGE = (): string | null => null;
 // The list holds every row here, so nothing is ever outside it. One stable
 // identity, as ChatMessages passes: a new one would re-create the adapter.
-const NOTHING_OUTSIDE_THE_LIST = (): boolean => false;
+const NOTHING_OUTSIDE_THE_LIST = (): "unchanged" => "unchanged";
 const SUBAGENT_ID = "subagent-find-ctrl";
 const UNIQUE_NEEDLE = "find-ctrl-unique-needle-xyz";
 
@@ -521,7 +521,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
         rowKey: string,
         then: () => void,
         onCancel: () => void,
-      ) => boolean;
+      ) => "revealing" | "blocked" | "unchanged";
     } | null,
   ): {
     readonly getAdapter: () => ChatFindAdapter;
@@ -917,10 +917,14 @@ describe("useChatFindController - deferred settle gates reveal", () => {
     const capturedThens: Array<() => void> = [];
     const capturedCancels: Array<() => void> = [];
     const revealRowInSlice = vi.fn(
-      (_rowKey: string, then: () => void, onCancel: () => void): boolean => {
+      (
+        _rowKey: string,
+        then: () => void,
+        onCancel: () => void,
+      ): "revealing" | "blocked" | "unchanged" => {
         capturedThens.push(then);
         capturedCancels.push(onCancel);
-        return true;
+        return "revealing";
       },
     );
     const { getAdapter, getController } = renderController(messages, {
@@ -967,6 +971,80 @@ describe("useChatFindController - deferred settle gates reveal", () => {
 
     expect(scrollToLocation).not.toHaveBeenCalled();
     expect(adapter.getSnapshot().exactHighlight).toBe("painted");
+  });
+
+  it("retires a blocked out-of-slice find reveal so later rendered-data changes do not restart navigation, while retaining passive highlight and allowing a later hop once unblocked", () => {
+    const messages = transcriptWithOffscreenText(
+      "msg-slice-blocked",
+      "slice-blocked-needle and again slice-blocked-needle",
+    );
+    const rowIndexByKey = new Map<string, number>();
+    let blocked = true;
+    const capturedThens: Array<() => void> = [];
+    const revealRowInSlice = vi.fn(
+      (
+        rowKey: string,
+        then: () => void,
+        _onCancel: () => void,
+      ): "revealing" | "blocked" | "unchanged" => {
+        if (blocked) return "blocked";
+        rowIndexByKey.set(rowKey, 0);
+        capturedThens.push(then);
+        return "revealing";
+      },
+    );
+    const { getAdapter, getController } = renderController(messages, {
+      rowIndexByKey,
+      revealRowInSlice,
+    });
+    const adapter = getAdapter();
+
+    act(() => {
+      void adapter.search({
+        requestId: 1,
+        query: "slice-blocked-needle",
+        matchCase: false,
+      });
+    });
+    flushFrames();
+
+    expect(revealRowInSlice).toHaveBeenCalledTimes(1);
+    expect(scrollToLocation).not.toHaveBeenCalled();
+    expect(adapter.getSnapshot().exactHighlight).toBe("pending");
+
+    // Once the pin is released and a new message streams, the retired reveal
+    // must not restart and hijack the viewport.
+    blocked = false;
+    act(() => getController().onRenderedDataChange());
+    flushFrames();
+
+    expect(revealRowInSlice).toHaveBeenCalledTimes(1);
+    expect(scrollToLocation).not.toHaveBeenCalled();
+
+    // If the reader later brings the row into view, passive highlight paints.
+    const row = mountRow("msg-slice-blocked");
+    mountUnit(
+      row,
+      chatFindSegmentUnitId("msg-slice-blocked-seg"),
+      "slice-blocked-needle and again slice-blocked-needle",
+    );
+    act(() => getController().scheduleMountedHighlightSync());
+    flushFrames();
+
+    expect(scrollToLocation).not.toHaveBeenCalled();
+    expect(adapter.getSnapshot().exactHighlight).toBe("painted");
+
+    // A subsequent explicit Find hop once unblocked still reveals and lands.
+    row.remove();
+    act(() => {
+      void adapter.next();
+    });
+    flushOneFrame();
+
+    expect(revealRowInSlice).toHaveBeenCalledTimes(2);
+    expect(capturedThens).toHaveLength(1);
+    act(() => capturedThens[0]());
+    expect(scrollToLocation).toHaveBeenCalledTimes(1);
   });
 });
 
