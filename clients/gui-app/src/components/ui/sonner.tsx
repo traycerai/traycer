@@ -73,6 +73,8 @@ const TOAST_CANCEL_BUTTON_CLASS_NAME = cn(
 const INTERACTIVE_ELEMENT_SELECTOR =
   "button, a, input, textarea, select, [role='button']";
 const NOTIFICATION_TOAST_ACTION_SELECTOR = "[data-notification-toast-action]";
+const ERROR_TOAST_TEXT_SELECTOR =
+  "[data-sonner-toast]:is([data-type='error'], [data-type='warning']) :is([data-title], [data-description])";
 // The outer `<section>` sonner renders is a static, zero-height wrapper -
 // the fixed, painted surface is one `<ol data-sonner-toaster>` per toast
 // position, and sonner (2.0.8) mounts each only once a toast exists for
@@ -151,6 +153,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
     <DismissableLayer.Branch
       data-slot="toaster-branch"
       onClick={activateNotificationToastSurface}
+      onPointerDownCapture={allowErrorToastTextSelection}
     >
       <Sonner
         ref={sectionRef}
@@ -194,6 +197,19 @@ const Toaster = ({ ...props }: ToasterProps) => {
     </DismissableLayer.Branch>
   );
 };
+
+function allowErrorToastTextSelection(
+  event: React.PointerEvent<HTMLDivElement>,
+): void {
+  if (event.pointerType !== "mouse" || event.button !== 0) return;
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  if (target.closest(INTERACTIVE_ELEMENT_SELECTOR) !== null) return;
+  if (target.closest(ERROR_TOAST_TEXT_SELECTOR) === null) return;
+
+  // Sonner can start a swipe and disable selection before any text is highlighted.
+  event.stopPropagation();
+}
 
 function activateNotificationToastSurface(
   event: React.MouseEvent<HTMLDivElement>,
