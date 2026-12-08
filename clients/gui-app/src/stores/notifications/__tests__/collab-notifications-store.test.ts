@@ -7,6 +7,10 @@ import {
 import { CollabNotificationsStreamClient } from "@traycer-clients/shared/host-transport/collab-notifications-stream-client";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import {
+  COLLAB_NOTIFICATIONS_BULK_FRAME_MAX_IDS,
+  notificationsCollabSubscribeClientFrameSchema,
+} from "@traycer/protocol/host/notifications/collab-subscribe";
+import {
   NOTIFICATION_EVENT_TYPES,
   type NotificationEntry,
 } from "@traycer/protocol/notifications/notification-entry";
@@ -335,6 +339,92 @@ describe("collab notifications store stream", () => {
     ]);
     expect(useNotificationsStore.getState().entryIds).toEqual(["n-5"]);
     expect(useNotificationsStore.getState().unreadCount).toBe(1);
+
+    dispose();
+  });
+
+  it("chunks bulk markAllAsRead, clearAll, and reconnect replay frames to the protocol max batch size", () => {
+    const streamClient = new FakeStreamClient(true);
+    const reconnectEngine = createHostReconnectEngine();
+    const dispose = openCollabNotificationsStream(
+      reconnectEngine,
+      (callbacks) =>
+        new CollabNotificationsStreamClient({
+          wsStreamClient: streamClient,
+          callbacks,
+        }),
+      null,
+    );
+
+    const session = streamClient.sessions[0];
+    const total = COLLAB_NOTIFICATIONS_BULK_FRAME_MAX_IDS + 1;
+    const entries = Array.from({ length: total }, (_, index) =>
+      commentEntry(`n-${String(index)}`, 1000 + index, null),
+    );
+    const expectedIdsDesc = [...entries].reverse().map((entry) => entry.id);
+
+    session.emit({ kind: "snapshot", entries, hasBinaryPayload: false }, null);
+
+    // 1. Immediate markAllAsRead splits 201 IDs into [200, 1] valid frames.
+    useNotificationsStore.getState().markAllAsRead();
+    expect(session.sentFrames).toHaveLength(2);
+    const readIdsSent: string[] = [];
+    for (const rawFrame of session.sentFrames) {
+      const parsed =
+        notificationsCollabSubscribeClientFrameSchema.parse(rawFrame);
+      expect(parsed.kind).toBe("markAllAsRead");
+      if (parsed.kind === "markAllAsRead") {
+        expect(parsed.notificationIds.length).toBeLessThanOrEqual(
+          COLLAB_NOTIFICATIONS_BULK_FRAME_MAX_IDS,
+        );
+        readIdsSent.push(...parsed.notificationIds);
+      }
+    }
+    expect(readIdsSent).toEqual(expectedIdsDesc);
+
+    // 2. Immediate clearAll splits 201 IDs into [200, 1] valid frames.
+    const clearStart = session.sentFrames.length;
+    useNotificationsStore.getState().clearAll();
+    const clearFrames = session.sentFrames.slice(clearStart);
+    expect(clearFrames).toHaveLength(2);
+    const clearIdsSent: string[] = [];
+    for (const rawFrame of clearFrames) {
+      const parsed =
+        notificationsCollabSubscribeClientFrameSchema.parse(rawFrame);
+      expect(parsed.kind).toBe("clearAll");
+      if (parsed.kind === "clearAll") {
+        expect(parsed.notificationIds.length).toBeLessThanOrEqual(
+          COLLAB_NOTIFICATIONS_BULK_FRAME_MAX_IDS,
+        );
+        clearIdsSent.push(...parsed.notificationIds);
+      }
+    }
+    expect(clearIdsSent).toEqual(expectedIdsDesc);
+
+    // 3. Reconnect replay of 201 queued single reads also chunks into [200, 1] valid frames.
+    session.emit({ kind: "snapshot", entries, hasBinaryPayload: false }, null);
+    session.emitStatus("reconnecting");
+    for (const entry of entries) {
+      useNotificationsStore.getState().markAsRead(entry.id);
+    }
+    const replayStart = session.sentFrames.length;
+    session.emitStatus("open");
+    session.emit({ kind: "snapshot", entries, hasBinaryPayload: false }, null);
+    const replayFrames = session.sentFrames.slice(replayStart);
+    expect(replayFrames).toHaveLength(2);
+    const replayReadIds: string[] = [];
+    for (const rawFrame of replayFrames) {
+      const parsed =
+        notificationsCollabSubscribeClientFrameSchema.parse(rawFrame);
+      expect(parsed.kind).toBe("markAllAsRead");
+      if (parsed.kind === "markAllAsRead") {
+        expect(parsed.notificationIds.length).toBeLessThanOrEqual(
+          COLLAB_NOTIFICATIONS_BULK_FRAME_MAX_IDS,
+        );
+        replayReadIds.push(...parsed.notificationIds);
+      }
+    }
+    expect(replayReadIds).toEqual(entries.map((entry) => entry.id));
 
     dispose();
   });

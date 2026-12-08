@@ -1,4 +1,5 @@
 import {
+  COLLAB_NOTIFICATIONS_BULK_FRAME_MAX_IDS,
   NOTIFICATIONS_COLLAB_SUBSCRIBE_METHOD,
   notificationsCollabSubscribeServerFrameSchema,
   type NotificationsCollabSubscribeClientFrame,
@@ -62,23 +63,34 @@ export class CollabNotificationsStreamClient {
   }
 
   markAllAsRead(notificationIds: ReadonlyArray<string>): void {
-    if (this.closed || notificationIds.length === 0) return;
-    const frame: NotificationsCollabSubscribeClientFrame = {
-      kind: "markAllAsRead",
-      notificationIds: [...notificationIds],
-      hasBinaryPayload: false,
-    };
-    this.session.sendClientFrame(frame, null);
+    this.sendBulkFrames("markAllAsRead", notificationIds);
   }
 
   clearAll(notificationIds: ReadonlyArray<string>): void {
+    this.sendBulkFrames("clearAll", notificationIds);
+  }
+
+  private sendBulkFrames(
+    kind: "markAllAsRead" | "clearAll",
+    notificationIds: ReadonlyArray<string>,
+  ): void {
     if (this.closed || notificationIds.length === 0) return;
-    const frame: NotificationsCollabSubscribeClientFrame = {
-      kind: "clearAll",
-      notificationIds: [...notificationIds],
-      hasBinaryPayload: false,
-    };
-    this.session.sendClientFrame(frame, null);
+    for (
+      let offset = 0;
+      offset < notificationIds.length;
+      offset += COLLAB_NOTIFICATIONS_BULK_FRAME_MAX_IDS
+    ) {
+      const chunk = notificationIds.slice(
+        offset,
+        offset + COLLAB_NOTIFICATIONS_BULK_FRAME_MAX_IDS,
+      );
+      const frame: NotificationsCollabSubscribeClientFrame = {
+        kind,
+        notificationIds: chunk,
+        hasBinaryPayload: false,
+      };
+      this.session.sendClientFrame(frame, null);
+    }
   }
 
   close(): void {

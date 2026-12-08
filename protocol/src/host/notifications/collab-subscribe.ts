@@ -110,9 +110,14 @@ export type NotificationsCollabSubscribeServerFrameV10 = z.infer<
   typeof notificationsCollabSubscribeServerFrameSchemaV10
 >;
 
+export const COLLAB_NOTIFICATIONS_BULK_FRAME_MAX_IDS = 200;
+
 const notificationIdSchema = lazySchema(() => z.string().min(1).max(64));
 const notificationIdListSchema = lazySchema(() =>
-  z.array(notificationIdSchema).min(1).max(200),
+  z
+    .array(notificationIdSchema)
+    .min(1)
+    .max(COLLAB_NOTIFICATIONS_BULK_FRAME_MAX_IDS),
 );
 
 export const notificationsCollabSubscribeClientFrameSchemaV10 = lazySchema(() =>
