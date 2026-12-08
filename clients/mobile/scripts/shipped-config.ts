@@ -18,9 +18,8 @@ const SHIPPED_ENVIRONMENTS = {
   staging: {
     authnBaseUrl: "https://authn.dev.traycer.ai",
     // The host's staging `traycerServerBaseUrl`. Fronted by IAP, so a call
-    // carrying only the user bearer is refused there: a staging build turns
-    // its sandbox surfaces off (`SANDBOXES_UNAVAILABLE_IN_STAGING`, set in
-    // `src/web/main.tsx`) rather than sending calls that cannot pass.
+    // carrying only the user bearer is refused there: every call carries the
+    // IAP proxy token a staging release build mints (`iapAudience` below).
     serverBaseUrl: "https://server.dev.traycer.ai",
     cloudUiBaseUrl: "https://dev.traycer.ai",
     relayBaseUrl: "wss://relay.dev.traycer.ai/attach",
@@ -52,19 +51,25 @@ const SHIPPED_RETURN_SCHEMES = {
 
 export type ShippedMobileEnvironment = keyof typeof SHIPPED_ENVIRONMENTS;
 
-/** The baked config of a shipped (staging or production) bundle. */
+/**
+ * The baked config of a shipped (staging or production) bundle. `iapAudience`
+ * is `shippedIapFromEnv`'s (`iap-key-asset.ts`): set only for a staging build
+ * that packages the IAP key, `""` otherwise.
+ */
 export function shippedConfig(
   environment: ShippedMobileEnvironment,
   crashReporting: Pick<
     TraycerMobileBakedConfig,
     "sentryDsn" | "sentryRelease" | "buildCommit"
   >,
+  iapAudience: string,
 ): TraycerMobileBakedConfig {
   const backends = SHIPPED_ENVIRONMENTS[environment];
   return {
     environment,
     authnBaseUrl: backends.authnBaseUrl,
     serverBaseUrl: backends.serverBaseUrl,
+    iapAudience,
     signInUrl: new URL("/sign-in", backends.cloudUiBaseUrl).toString(),
     relayBaseUrl: backends.relayBaseUrl,
     poolBaseUrl: backends.poolBaseUrl,

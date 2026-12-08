@@ -197,7 +197,6 @@ const poolComposerActionsTestState = vi.hoisted(() => {
       readonly teamId: string;
     }>,
     auth: {
-      sandboxControlUnavailableReason: () => null,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
       fetchAuthenticatedUser: () => Promise.resolve(account.user),
       getTeamEnvironment:
@@ -12251,6 +12250,69 @@ describe("<ChatTile />", () => {
     expect(ownerlessChatHandle.store.getState().pendingUserMessages).toEqual(
       pendingBeforeLoss,
     );
+  });
+
+  it("shows the pool actions at once when the cloud starts serving and no word is being composed", async () => {
+    poolChatRoutingTestState.enabled = true;
+    poolChatRoutingTestState.directoryEnabled = true;
+    poolChatRoutingTestState.directoryConcluded = true;
+    poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
+    const authority = startChatTileLossAuthority(HOST_ID);
+    harness.install(seedDocWithChat, "editor");
+    chatHarness.install("owner", []);
+    cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    expect(screen.getByTestId("composer-editor")).not.toBeNull();
+
+    loseComputerAndMoveTaskToPool(authority);
+
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+  });
+
+  it("keeps the message box until a composing word reaches the draft, then shows the pool actions", async () => {
+    poolChatRoutingTestState.enabled = true;
+    poolChatRoutingTestState.directoryEnabled = true;
+    poolChatRoutingTestState.directoryConcluded = true;
+    poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
+    const authority = startChatTileLossAuthority(HOST_ID);
+    harness.install(seedDocWithChat, "editor");
+    chatHarness.install("owner", []);
+    cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+    useComposerDraftStore.setState({ drafts: {} });
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const editor = screen.getByTestId("composer-editor");
+    const paragraph = editor.querySelector("p");
+    if (paragraph === null) throw new Error("expected the editor paragraph");
+
+    fireEvent.compositionStart(editor);
+    paragraph.appendChild(document.createTextNode("composedword"));
+    loseComputerAndMoveTaskToPool(authority);
+
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
+    expect(
+      screen.queryByRole("button", { name: "Connect a computer" }),
+    ).toBeNull();
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(
+      send instanceof HTMLButtonElement &&
+        (send.disabled || send.getAttribute("aria-disabled") === "true"),
+    ).toBe(true);
+
+    fireEvent.compositionEnd(editor);
+    expect(
+      await screen.findByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+    expect(
+      JSON.stringify(
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
+      ),
+    ).toContain("composedword");
   });
 
   it("keeps a real disabled Send inert after the chat stream closes without a pool address", async () => {

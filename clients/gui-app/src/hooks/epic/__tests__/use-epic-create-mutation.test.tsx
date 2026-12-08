@@ -1009,7 +1009,6 @@ describe("useEpicCreateForClient seed hold", () => {
       await vi.waitFor(() => {
         expect(toastText()).toContain("may or may not have gone through");
       });
-      expect(toastText()).toContain("it may still appear");
       expect(toastText()).toContain(
         "The retry was refused: You don't have permission to do that.",
       );

@@ -5,6 +5,7 @@ const boot = vi.hoisted(() => ({
   platform: "web",
   request: vi.fn(),
   onRender: null as (() => void) | null,
+  hostOptions: [] as unknown[],
 }));
 const sentrySdk = vi.hoisted(() => {
   const workerIntegration = { name: "WebWorker" };
@@ -120,11 +121,11 @@ vi.mock("../src/auth-sheet", () => ({
   AuthSession: {},
   MobileAuthSheet: class {},
 }));
-vi.mock("@traycer-clients/shared/host-client/sandbox-control", () => ({
-  SANDBOXES_UNAVAILABLE_IN_STAGING: "unavailable",
-}));
 vi.mock("../src/mobile-runner-host", () => ({
   MobileRunnerHost: class {
+    constructor(options: unknown) {
+      boot.hostOptions.push(options);
+    }
     readonly tokenStore = { get: async () => null };
     readonly relayBaseUrl = "relay";
     readonly listRegisteredHosts = vi.fn();
@@ -180,6 +181,7 @@ afterEach(() => {
   boot.platform = "web";
   boot.onRender = null;
   boot.request.mockReset();
+  boot.hostOptions = [];
   window.sessionStorage.removeItem(WINDOW_LINEAGE_KEY);
   window.name = "";
   document.head.replaceChildren();
@@ -300,5 +302,43 @@ describe("mobile entry fetch installation", () => {
       globalThis.fetch = originalFetch;
       window.fetch = originalFetch;
     }
+  });
+});
+
+describe("a staging entry's runner host", () => {
+  it("is built with the baked IAP audience and the packaged key reader, and no sandbox gate", async () => {
+    const stagingConfig = {
+      ...__TRAYCER_MOBILE_CONFIG__,
+      environment: "staging",
+      serverBaseUrl: "https://server.staging.example.invalid",
+      iapAudience: "fixture-audience.apps.example.invalid",
+    };
+    vi.stubGlobal("__TRAYCER_MOBILE_CONFIG__", stagingConfig);
+    const keyFetch = vi.fn<typeof fetch>(
+      async () => new Response("fixture-key-json"),
+    );
+    vi.stubGlobal("fetch", keyFetch);
+    const root = document.createElement("div");
+    root.id = "root";
+    document.body.append(root);
+    const rendered = renderSignal();
+
+    await mockGuiAppWithRealWindowLineage();
+    await import("../src/web/main");
+    await rendered.rendered;
+
+    expect(boot.hostOptions).toHaveLength(1);
+    const options = boot.hostOptions[0];
+    if (typeof options !== "object" || options === null) {
+      throw new Error("the host was not built with options");
+    }
+    expect(options).toMatchObject({
+      iapAudience: "fixture-audience.apps.example.invalid",
+    });
+    if (!("iapKey" in options) || typeof options.iapKey !== "function") {
+      throw new Error("the host was not given an IAP key reader");
+    }
+    expect(await options.iapKey()).toBe("fixture-key-json");
+    expect(keyFetch).toHaveBeenCalledWith("/keys/iap-service-account.json");
   });
 });
