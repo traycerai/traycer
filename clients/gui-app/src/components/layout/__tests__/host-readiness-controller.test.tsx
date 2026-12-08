@@ -1,5 +1,7 @@
 import "fake-indexeddb/auto";
+import { useLayoutEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import {
   act,
   cleanup,
@@ -76,8 +78,12 @@ import {
 } from "@/lib/host/host-lifecycle-copy";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
+import { LandingComposer } from "@/components/home/composer/landing-composer";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
@@ -86,7 +92,12 @@ import { installAuthValidationFetch } from "../../../../__tests__/test-browser-a
 vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@tanstack/react-router")>();
-  return { ...actual, useRouterState: () => "/" };
+  return {
+    ...actual,
+    useNavigate: () => () => undefined,
+    useRouter: () => ({ state: { location: { pathname: "/" } } }),
+    useRouterState: () => "/",
+  };
 });
 
 const DEFAULT_PRESENTATION: DefaultHostReadinessPresentation = {
@@ -938,8 +949,18 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     }
   }
 
-  function ControllerProbe() {
+  function ControllerProbe(props: {
+    readonly onCommit:
+      | ((awaitingHost: boolean, hasBeenReady: boolean) => void)
+      | null;
+  }) {
     const controller = useHostReadinessController();
+    useLayoutEffect(() => {
+      props.onCommit?.(
+        controller.startPageAwaitingHost,
+        controller.hasBeenDefaultHostReady,
+      );
+    });
     return (
       <div
         data-testid="pool-controller-probe"
@@ -1061,6 +1082,8 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     cleanups = [];
     vi.useRealTimers();
     vi.restoreAllMocks();
+    draftRuntimeRegistry.resetForTesting();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
     useAuthStore.getState().setSignedOut();
     useSelectionAuthorityStore.getState().reset();
     window.localStorage.clear();
@@ -1069,6 +1092,10 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
   async function mountPoolScenario(options: {
     readonly initialStartPageShown: boolean;
     readonly deferRemoval: boolean;
+    readonly withLandingComposer: boolean;
+    readonly onCommit:
+      | ((awaitingHost: boolean, hasBeenReady: boolean) => void)
+      | null;
   }) {
     const poolEntry = poolHostDirectoryEntry(POOL_URL);
     if (poolEntry === null) {
@@ -1131,36 +1158,49 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     });
     const sessionId = `pool-race-session-${String(Math.random())}`;
 
+    const stableMessengerFactory: MessengerFactory<HostRpcRegistry> = (args) =>
+      new MockHostMessenger<HostRpcRegistry>({
+        registry: args.registry,
+        requestId: () => "req-pool-race",
+        handlers: {},
+      });
+    const stableRemoteFetcher = () =>
+      Promise.resolve({ kind: "hosts" as const, entries: [] });
+
     function renderTree(startPageShown: boolean) {
       return (
         <RunnerHostContext.Provider value={runnerHost}>
           <QueryClientProvider client={queryClient}>
-            <HostRuntimeProvider
-              registry={hostRpcRegistry}
-              fallback={<div data-testid="provider-fallback" />}
-              messengerFactory={(args) =>
-                new MockHostMessenger<HostRpcRegistry>({
-                  registry: args.registry,
-                  requestId: () => "req-pool-race",
-                  handlers: {},
-                })
-              }
-              invalidator={null}
-              requestId={null}
-              remoteFetcher={() =>
-                Promise.resolve({ kind: "hosts", entries: [] })
-              }
-            >
-              <HostCompatibilityProvider>
-                <HostReadinessControllerProvider
-                  onConfigureShell={() => undefined}
-                  onOpenSettings={() => undefined}
-                  startPageShown={startPageShown}
-                >
-                  <ControllerProbe />
-                </HostReadinessControllerProvider>
-              </HostCompatibilityProvider>
-            </HostRuntimeProvider>
+            <TooltipProvider delayDuration={0}>
+              <HostRuntimeProvider
+                registry={hostRpcRegistry}
+                fallback={<div data-testid="provider-fallback" />}
+                messengerFactory={stableMessengerFactory}
+                invalidator={null}
+                requestId={null}
+                remoteFetcher={stableRemoteFetcher}
+              >
+                <HostCompatibilityProvider>
+                  <HostReadinessControllerProvider
+                    onConfigureShell={() => undefined}
+                    onOpenSettings={() => undefined}
+                    startPageShown={startPageShown}
+                  >
+                    <ControllerProbe onCommit={options.onCommit} />
+                    {options.withLandingComposer ? (
+                      <DefaultHostReadyGate>
+                        <LandingComposer
+                          draftId={null}
+                          pendingCreateId="pool-timing-b-draft"
+                          initialSettings={null}
+                          workspaceControls={() => null}
+                        />
+                      </DefaultHostReadyGate>
+                    ) : null}
+                  </HostReadinessControllerProvider>
+                </HostCompatibilityProvider>
+              </HostRuntimeProvider>
+            </TooltipProvider>
           </QueryClientProvider>
         </RunnerHostContext.Provider>
       );
@@ -1271,8 +1311,19 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     };
   }
 
+  function mountPoolProbe(options: {
+    readonly initialStartPageShown: boolean;
+    readonly deferRemoval: boolean;
+  }) {
+    return mountPoolScenario({
+      ...options,
+      withLandingComposer: false,
+      onCommit: null,
+    });
+  }
+
   it("Timing A: keeps startPageAwaitingHost armed when pool connects during local boot, clears when local host serves, and never re-arms on disconnect", async () => {
-    const scenario = await mountPoolScenario({
+    const scenario = await mountPoolProbe({
       initialStartPageShown: true,
       deferRemoval: false,
     });
@@ -1320,10 +1371,20 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
   });
 
-  it("Timing B (pool before removalChecked): arms startPageAwaitingHost once removalChecked settles while pool serves, then settles on local serve", async () => {
+  it("Timing B (pool before removalChecked): arms startPageAwaitingHost on the first pool-served frame before removalChecked settles, stays armed on removal=false, then clears on local serve and never re-arms", async () => {
+    const commits: Array<{
+      readonly awaitingHost: boolean;
+      readonly hasBeenReady: boolean;
+    }> = [];
     const scenario = await mountPoolScenario({
       initialStartPageShown: true,
       deferRemoval: true,
+      withLandingComposer: false,
+      onCommit: (awaitingHost, hasBeenReady) => {
+        if (hasBeenReady) {
+          commits.push({ awaitingHost, hasBeenReady });
+        }
+      },
     });
 
     await waitFor(() => {
@@ -1338,7 +1399,11 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       });
       expect(scenario.probe().getAttribute("data-has-been-ready")).toBe("true");
     });
-    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+    // Every pool-served commit before removalChecked settles must already have
+    // startPageAwaitingHost === true (zero un-armed frame that could flash PoolComposerActions).
+    expect(commits.length).toBeGreaterThan(0);
+    expect(commits.every((entry) => entry.awaitingHost)).toBe(true);
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
 
     act(() => {
       scenario.controllable.resolveRemoval(false);
@@ -1365,10 +1430,62 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
   });
 
-  it("Timing B (pool before startPageShown): arms startPageAwaitingHost once startPageShown flips true while pool serves, then settles on local serve", async () => {
+  it("Timing B (pool before removalChecked, removedByUser=true): arms on the first pool-served frame, then settles to false once removal=true answers", async () => {
+    const commits: Array<boolean> = [];
+    const scenario = await mountPoolScenario({
+      initialStartPageShown: true,
+      deferRemoval: true,
+      withLandingComposer: false,
+      onCommit: (awaitingHost, hasBeenReady) => {
+        if (hasBeenReady) {
+          commits.push(awaitingHost);
+        }
+      },
+    });
+
+    await waitFor(() => {
+      expect(scenario.controllable.removalCalls()).toBeGreaterThan(0);
+    });
+    act(() => {
+      scenario.connectPool();
+    });
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-has-been-ready")).toBe("true");
+    });
+    expect(commits.length).toBeGreaterThan(0);
+    expect(commits.every(Boolean)).toBe(true);
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
+
+    act(() => {
+      scenario.controllable.resolveRemoval(true);
+    });
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+    });
+
+    act(() => {
+      scenario.serveLocalHost();
+      scenario.loseLocalHost();
+    });
+    await waitFor(() => {
+      expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+        kind: "pool",
+      });
+    });
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+  });
+
+  it("Timing B (pool before startPageShown): arms startPageAwaitingHost on the first pool-served frame before startPageShown flips true, stays armed on startPageShown=true, then settles on local serve", async () => {
+    const commits: Array<boolean> = [];
     const scenario = await mountPoolScenario({
       initialStartPageShown: false,
       deferRemoval: false,
+      withLandingComposer: false,
+      onCommit: (awaitingHost, hasBeenReady) => {
+        if (hasBeenReady) {
+          commits.push(awaitingHost);
+        }
+      },
     });
 
     act(() => {
@@ -1381,7 +1498,9 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       expect(scenario.probe().getAttribute("data-has-been-ready")).toBe("true");
       expect(scenario.controllable.removalCalls()).toBeGreaterThan(0);
     });
-    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+    expect(commits.length).toBeGreaterThan(0);
+    expect(commits.every(Boolean)).toBe(true);
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
 
     scenario.setStartPageShown(true);
     await waitFor(() => {
@@ -1406,8 +1525,110 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
   });
 
-  it("clears and latches startPageAwaitingHost when the local host fails while the pool serves, and never re-arms", async () => {
+  it("real LandingComposer under Timing B mounts the editor on frame 1 with zero PoolComposerActions flash and keeps typing until local serve", async () => {
+    let sawConnectComputerWhileAwaiting = false;
     const scenario = await mountPoolScenario({
+      initialStartPageShown: false,
+      deferRemoval: true,
+      withLandingComposer: true,
+      onCommit: () => {
+        if (
+          screen.queryByRole("button", { name: "Connect a computer" }) !== null
+        ) {
+          sawConnectComputerWhileAwaiting = true;
+        }
+      },
+    });
+
+    await waitFor(() => {
+      expect(scenario.controllable.removalCalls()).toBeGreaterThan(0);
+    });
+    act(() => {
+      scenario.connectPool();
+    });
+
+    const editor = await screen.findByRole("textbox", {
+      name: "Ask Traycer anything. @ mention for context",
+    });
+    await waitFor(() => {
+      expect(editor.getAttribute("contenteditable")).toBe("true");
+    });
+    expect(sawConnectComputerWhileAwaiting).toBe(false);
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
+
+    await userEvent.type(editor, "typed before removal");
+
+    act(() => {
+      scenario.controllable.resolveRemoval(false);
+    });
+    scenario.setStartPageShown(true);
+    expect(sawConnectComputerWhileAwaiting).toBe(false);
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
+
+    await userEvent.type(editor, " and after");
+
+    act(() => {
+      scenario.serveLocalHost();
+    });
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+    });
+    expect(
+      screen.getByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      }),
+    ).toBe(editor);
+    expect(editor.textContent).toContain("typed before removal and after");
+    expect(sawConnectComputerWhileAwaiting).toBe(false);
+  });
+
+  it("real LandingComposer under Timing B settles onto PoolComposerActions if removal answers true while on pool", async () => {
+    let sawConnectComputerBeforeRemovalTrue = false;
+    let removalSettled = false;
+    const scenario = await mountPoolScenario({
+      initialStartPageShown: false,
+      deferRemoval: true,
+      withLandingComposer: true,
+      onCommit: () => {
+        if (
+          !removalSettled &&
+          screen.queryByRole("button", { name: "Connect a computer" }) !== null
+        ) {
+          sawConnectComputerBeforeRemovalTrue = true;
+        }
+      },
+    });
+
+    await waitFor(() => {
+      expect(scenario.controllable.removalCalls()).toBeGreaterThan(0);
+    });
+    act(() => {
+      scenario.connectPool();
+    });
+
+    await screen.findByRole("textbox", {
+      name: "Ask Traycer anything. @ mention for context",
+    });
+    expect(sawConnectComputerBeforeRemovalTrue).toBe(false);
+
+    removalSettled = true;
+    act(() => {
+      scenario.controllable.resolveRemoval(true);
+    });
+
+    expect(
+      await screen.findByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      }),
+    ).toBeNull();
+    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+  });
+
+  it("clears and latches startPageAwaitingHost when the local host fails while the pool serves, and never re-arms", async () => {
+    const scenario = await mountPoolProbe({
       initialStartPageShown: true,
       deferRemoval: false,
     });
@@ -1447,7 +1668,7 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
   });
 
   it("clears and latches startPageAwaitingHost when the local host is removed while the pool serves, and never re-arms", async () => {
-    const scenario = await mountPoolScenario({
+    const scenario = await mountPoolProbe({
       initialStartPageShown: true,
       deferRemoval: false,
     });
@@ -1484,7 +1705,7 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
 
   it("clears and latches startPageAwaitingHost when local host startup goes slow while the pool serves", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const scenario = await mountPoolScenario({
+    const scenario = await mountPoolProbe({
       initialStartPageShown: true,
       deferRemoval: false,
     });

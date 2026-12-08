@@ -84,9 +84,8 @@ export function LandingDraftSurface() {
   );
   const hostStarting = useHostReadinessController().startPageAwaitingHost;
   const workspaceControls = useMemo(
-    () =>
-      renderLandingWorkspaceControls.bind(null, workspaceSurface, hostStarting),
-    [workspaceSurface, hostStarting],
+    () => renderLandingWorkspaceControls.bind(null, workspaceSurface),
+    [workspaceSurface],
   );
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const appearanceSurfaceRef = useRef<HTMLDivElement | null>(null);
@@ -439,11 +438,6 @@ function CustomizeStartPageButton() {
   );
 }
 
-/**
- * The workspace row browses and prepares folders on its host, so it waits for
- * a host that is still starting (`startPageAwaitingHost`) as it waits for a Send
- * in flight (`disabled`).
- */
 function firstTaskGuideEnabled(
   surfaceEffectivelyFocused: boolean,
   hostStarting: boolean,
@@ -453,13 +447,7 @@ function firstTaskGuideEnabled(
 
 function renderLandingWorkspaceControls(
   surface: { readonly kind: "home"; readonly draftId: string | null },
-  hostStarting: boolean,
   disabled: boolean,
 ) {
-  return (
-    <HostWorkspaceSelector
-      surface={surface}
-      disabled={disabled || hostStarting}
-    />
-  );
+  return <HostWorkspaceSelector surface={surface} disabled={disabled} />;
 }

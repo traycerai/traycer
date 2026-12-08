@@ -688,7 +688,7 @@ describe("<HostReadyGate />", () => {
             <HostReadinessControllerContext.Provider
               value={{
                 ...controllerFor(next, presentation, hasBeenReady),
-                startPageAwaitingHost: true,
+                startPageAwaitingHost: !hasBeenReady,
               }}
             >
               <HostReadyGate>

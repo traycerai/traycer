@@ -37,6 +37,7 @@ import {
   resolveSurfaceReadiness,
   useHostReadinessController,
   useSurfaceReadiness,
+  windowNarratorOwns,
   type DefaultHostReadinessPresentation,
   type HostReadinessController,
   type HostReadinessScope,
@@ -423,12 +424,17 @@ function HostReadinessControllerContents(props: {
     setHasBeenDefaultHostReady(true);
   }
   // Evaluated against this machine's own computer readiness (not `servedByPool`'s
-  // immediate `ready`), with its own monotonic settle latch: in a pool build the
-  // pool can connect before `startPageShown` or `removalChecked` settles, which
-  // latches `hasBeenDefaultHostReady` before this machine's host has answered.
-  // Once the computer has been ready (or its start wait has ended on the pool),
+  // immediate `ready`), with its own monotonic settle latch: once the computer
+  // has been ready (or its start wait has ended on the pool),
   // `startPageWaitSettled` latches so a later host restart or switch never
   // re-enters the cold-start Start page wait.
+  //
+  // The pool serving the window opens the gate at once, before `startPageShown`
+  // or `removalChecked` settles, so the Start page can mount under it while
+  // this machine's host is still starting. The wait arms on that first
+  // pool-served frame too (`poolAwaitingLocalHost`), or the composer would draw
+  // the pool's actions until those settle. A removal answered meanwhile ends
+  // the wait through `presentation.removed`.
   const [startPageWaitSettled, setStartPageWaitSettled] =
     useState<boolean>(false);
   const [startPageAwaitingHost, setStartPageAwaitingHost] =
@@ -447,17 +453,25 @@ function HostReadinessControllerContents(props: {
   if (nextStartPageWaitSettled !== startPageWaitSettled) {
     setStartPageWaitSettled(true);
   }
+  const requestContextRestored = props.requestContextUserId !== null;
+  const poolAwaitingLocalHost =
+    props.servedByPool &&
+    props.shellAdmitted &&
+    requestContextRestored &&
+    props.targetsThisMachine &&
+    windowNarratorOwns(computerReadiness);
   const nextStartPageAwaitingHost = startPageAwaitingHost
     ? !waitEnded
     : !nextStartPageWaitSettled &&
-      admitsStartPageBeforeHost({
-        startPageShown: props.startPageShown,
-        shellAdmitted: props.shellAdmitted,
-        requestContextRestored: props.requestContextUserId !== null,
-        targetsThisMachine: props.targetsThisMachine,
-        removalChecked: props.lifecycle.provisioning.removalChecked,
-        readiness: computerReadiness,
-      });
+      (poolAwaitingLocalHost ||
+        admitsStartPageBeforeHost({
+          startPageShown: props.startPageShown,
+          shellAdmitted: props.shellAdmitted,
+          requestContextRestored,
+          targetsThisMachine: props.targetsThisMachine,
+          removalChecked: props.lifecycle.provisioning.removalChecked,
+          readiness: computerReadiness,
+        }));
   if (nextStartPageAwaitingHost !== startPageAwaitingHost) {
     setStartPageAwaitingHost(nextStartPageAwaitingHost);
   }
@@ -950,13 +964,11 @@ function StartPageTerminalCover(props: {
       )}
       data-testid={`host-ready-gate-cover-${props.readiness.kind}`}
     >
-      <div className="pointer-events-auto flex max-h-full">
-        <FallbackCard
-          fallback={fallbackContent(props.readiness, defaultHostPresentation)}
-          messageTestId={null}
-          viewportCapped
-        />
-      </div>
+      <FallbackCard
+        fallback={fallbackContent(props.readiness, defaultHostPresentation)}
+        messageTestId={null}
+        viewportCapped
+      />
     </div>
   );
 }

@@ -2391,7 +2391,7 @@ function usePublishLandingNewTabAvailability(args: {
     noPoolComputer,
   } = args;
   useLayoutEffect(() => {
-    if (!surfaceActive || (!onPool && !hostStarting)) return;
+    if (!surfaceActive || !onPool) return;
     useLandingNewTabAvailability.setState({
       terminalDisabled: hostStarting || terminalDisabledOnPool,
       browserDisabled: hostStarting || noPoolComputer,

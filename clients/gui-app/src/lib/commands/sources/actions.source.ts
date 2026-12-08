@@ -39,6 +39,11 @@ import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import type { CommandItem, ReactCommandSource } from "@/lib/commands/types";
 import { readServingPeerSnapshot } from "@/stores/host/selection-authority-store";
+import { useTabsStore } from "@/stores/tabs/store";
+import {
+  selectLandingTerminalSurfaceActive,
+  useLandingTerminalSurfaceActive,
+} from "@/components/home/terminal-panel/landing-terminal-surface-binding";
 
 export const actionsSource: ReactCommandSource = {
   id: "actions",
@@ -51,11 +56,15 @@ export const actionsSource: ReactCommandSource = {
     const placement = useTabStripPlacement();
     const collapseOffered = useSideStripCollapseOffered();
     const onPool = useServingPeerHostId() === POOL_HOST_ID;
-    const hostStarting = useHostReadinessController().startPageAwaitingHost;
-    const hostStartingRef = useRef(hostStarting);
+    // Only the Start page waits on its host: a restored tab on another host
+    // reached meanwhile keeps its new terminal and browser.
+    const awaitingHost = useHostReadinessController().startPageAwaitingHost;
+    const startPageActive = useLandingTerminalSurfaceActive();
+    const hostStarting = awaitingHost && startPageActive;
+    const awaitingHostRef = useRef(awaitingHost);
     useLayoutEffect(() => {
-      hostStartingRef.current = hostStarting;
-    }, [hostStarting]);
+      awaitingHostRef.current = awaitingHost;
+    }, [awaitingHost]);
     const availability = useLandingNewTabAvailability();
     const terminalDisabled =
       hostStarting || (onPool && (availability?.terminalDisabled ?? true));
@@ -81,7 +90,8 @@ export const actionsSource: ReactCommandSource = {
             ...item,
             ...(disabled ? { disabled: true } : {}),
             readDisabled: () =>
-              hostStartingRef.current ||
+              (awaitingHostRef.current &&
+                selectLandingTerminalSurfaceActive(useTabsStore.getState())) ||
               (readServingPeerSnapshot()?.kind === "pool" &&
                 (useLandingNewTabAvailability.getState()?.[kind] ?? true)),
           });

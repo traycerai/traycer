@@ -40,6 +40,7 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useTabsStore } from "@/stores/tabs/store";
 
 function ctx(): CommandContext {
   return {
@@ -111,6 +112,7 @@ describe("actionsSource", () => {
     useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
     useSelectionAuthorityStore.getState().reset();
     useLandingNewTabAvailability.setState(null);
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
   });
 
   afterEach(() => {
@@ -128,6 +130,7 @@ describe("actionsSource", () => {
     useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
     useSelectionAuthorityStore.getState().reset();
     useLandingNewTabAvailability.setState(null);
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
   });
 
   it.each([
@@ -198,7 +201,7 @@ describe("actionsSource", () => {
     expect(terminalAction()?.disabled).toBe(true);
   });
 
-  it("disables app.terminal.new and app.browser.new (including readDisabled) while startPageAwaitingHost is true, and enables both once ready", () => {
+  it("disables app.terminal.new and app.browser.new (including readDisabled) only on the Start page while startPageAwaitingHost is true", () => {
     mountTestSelectionAuthority({
       hosts: [
         { hostId: "h1", kind: "local", teamOwned: false, route: "relay" },
@@ -245,11 +248,31 @@ describe("actionsSource", () => {
       captured.find((item) => item.id === "action:app.terminal.new");
     const browserItem = () =>
       captured.find((item) => item.id === "action:app.browser.new");
+    const newTabStates = () =>
+      [terminalItem(), browserItem()].map((item) => ({
+        disabled: item?.disabled,
+        read: item?.readDisabled?.(),
+      }));
+    const blocked = { disabled: true, read: true };
+    const offered = { disabled: undefined, read: false };
 
-    expect(terminalItem()?.disabled).toBe(true);
-    expect(terminalItem()?.readDisabled?.()).toBe(true);
-    expect(browserItem()?.disabled).toBe(true);
-    expect(browserItem()?.readDisabled?.()).toBe(true);
+    expect(newTabStates()).toStrictEqual([blocked, blocked]);
+
+    const epicTab = { kind: "epic", id: "epic-tab-1" } as const;
+    act(() => {
+      useTabsStore.getState().ensurePresent(epicTab);
+      useTabsStore.getState().focusRef(epicTab);
+    });
+
+    expect(newTabStates()).toStrictEqual([offered, offered]);
+
+    const draftTab = { kind: "draft", id: "draft-tab-1" } as const;
+    act(() => {
+      useTabsStore.getState().ensurePresent(draftTab);
+      useTabsStore.getState().focusRef(draftTab);
+    });
+
+    expect(newTabStates()).toStrictEqual([blocked, blocked]);
 
     view.rerender(
       <ActionsHostLatches startPageAwaitingHost={false}>
@@ -257,10 +280,7 @@ describe("actionsSource", () => {
       </ActionsHostLatches>,
     );
 
-    expect(terminalItem()?.disabled).toBeUndefined();
-    expect(terminalItem()?.readDisabled?.()).toBe(false);
-    expect(browserItem()?.disabled).toBeUndefined();
-    expect(browserItem()?.readDisabled?.()).toBe(false);
+    expect(newTabStates()).toStrictEqual([offered, offered]);
   });
 
   it("emits one item per chord-kind action and skips digit-kind ones", () => {

@@ -220,18 +220,19 @@ export interface HostReadinessController {
   readonly hasBeenDefaultHostReady: boolean;
   /**
    * Whether this window let its Start page through before the default host had
-   * ever been ready (see {@link admitsStartPageBeforeHost}), and is still
-   * waiting for this machine's host to serve it. The person types into the
-   * real composer meanwhile; every control on the page that needs the host is
-   * disabled with the hint "Starting Traycer…" (`HOST_PROGRESS_IDLE_HEADING`).
+   * ever been ready (see {@link admitsStartPageBeforeHost}), or the server pool
+   * opened the window while this machine's host was still starting, and is
+   * still waiting for this machine's host to serve it. The person types into
+   * the real composer meanwhile; every control on the page that needs the host
+   * is disabled with the hint "Starting Traycer…" (`HOST_PROGRESS_IDLE_HEADING`).
    *
    * Render-adjusted by its owner, like {@link hasBeenDefaultHostReady}, and for
    * the same reason: the gate's output is a function of it. Set once; cleared
    * once, when the wait ends (`startPageWaitEnded`): this machine's host serves
    * the window, or - with the server pool serving it meanwhile - that host's
-   * start has failed or gone slow, and the page falls back to the pool's
-   * composer. The pool serving the window does not end it by itself: the page
-   * keeps its composer until the computer it is waiting for answers.
+   * start has failed, been removed or gone slow, and the page falls back to the
+   * pool's composer. The pool serving the window does not end it by itself:
+   * the page keeps its composer until the computer it is waiting for answers.
    *
    * While set the window is past its cold-start block, so navigating off the
    * Start page before the host answers does not throw the app away again; a

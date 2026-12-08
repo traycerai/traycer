@@ -94,7 +94,6 @@ import {
   draftMirrorWriteIsCurrent,
   draftMirrorWriteSignal,
 } from "@/lib/drafts/draft-mirror-write-lifetime";
-import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 
 export const IMAGE_MIME_PREFIX = "image/";
 /**
@@ -996,6 +995,7 @@ export function useComposerPasteEvents<Attrs>(args: {
     | ComposerImageInsertionFactory<Attrs>
     | undefined;
   readonly fileAttach: ComposerFileAttachArgs | null;
+  readonly hostStarting: boolean;
 }): UseComposerPasteResult & ComposerHeldTransferIngest<Attrs> {
   const {
     imageIngest,
@@ -1003,13 +1003,10 @@ export function useComposerPasteEvents<Attrs>(args: {
     filePaths,
     captureImageInsertion,
     fileAttach,
+    hostStarting,
   } = args;
   const drag = useComposerDragAffordance();
   const { endDrag } = drag;
-  // A Start page waiting for this machine's host has no host to upload a file
-  // to or to read a path on: such gestures wait with the page; images, which
-  // need no host, still attach.
-  const hostStarting = useHostReadinessController().startPageAwaitingHost;
   const [pendingImageCount, setPendingImageCount] = useState(0);
   const [pendingPathCount, setPendingPathCount] = useState(0);
   const [pendingFileCount, setPendingFileCount] = useState(0);
@@ -1513,6 +1510,7 @@ export function useComposerPasteAdapter(
     filePaths,
     captureImageInsertion: undefined,
     fileAttach: null,
+    hostStarting: false,
   });
 }
 
@@ -1813,6 +1811,7 @@ export function useComposerHashPasteAdapter(
     filePaths,
     captureImageInsertion: undefined,
     fileAttach,
+    hostStarting: false,
   });
 }
 

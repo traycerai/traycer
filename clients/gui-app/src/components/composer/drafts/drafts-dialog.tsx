@@ -253,6 +253,7 @@ export function DraftsDialog(props: {
                             actions.deleteRow(row, input);
                           }
                     }
+                    deleteDisabledReason={null}
                   />
                 ))}
               </CommandGroup>
