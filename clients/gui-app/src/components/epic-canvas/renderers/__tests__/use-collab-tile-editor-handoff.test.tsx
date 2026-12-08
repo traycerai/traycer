@@ -402,7 +402,7 @@ describe("collaborative tile editor handoff", () => {
     legacySecond.doc.destroy();
   });
 
-  it("refuses while composing and admits a no-op input", async () => {
+  it("drains while composing and admits a no-op input", async () => {
     const first = body("Alpha");
     const second = body("Alpha remote");
     const user = { name: "Synthetic", color: "#112233" };
@@ -455,7 +455,7 @@ describe("collaborative tile editor handoff", () => {
         }),
       );
       editor.view.dispatch(editor.view.state.tr.insertText("x", 2));
-      expect(active.drain()).toBe(false);
+      expect(active.drain()).toBe(true);
       editor.view.dom.dispatchEvent(
         new CompositionEvent("compositionend", { bubbles: true, data: "x" }),
       );
@@ -531,7 +531,7 @@ describe("collaborative tile editor handoff", () => {
       editor.view.dom.dispatchEvent(
         new CompositionEvent("compositionstart", { bubbles: true }),
       );
-      expect(activeHandoff.drain()).toBe(false);
+      expect(activeHandoff.drain()).toBe(true);
       editor.view.dom.dispatchEvent(
         new CompositionEvent("compositionend", { bubbles: true, data: "x" }),
       );

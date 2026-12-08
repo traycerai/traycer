@@ -66,9 +66,12 @@ export function registerEditorInputDrain(
   };
 }
 
-/** Flush child input before taking the final authoring cut. */
+/**
+ * Flush child input before taking the final authoring cut. A composition in
+ * the editor itself does not refuse: the cut carries what it has composed.
+ */
 export function drainEditorInput(editor: Editor): boolean {
-  if (editor.isDestroyed || editor.view.composing) return false;
+  if (editor.isDestroyed) return false;
   for (const drain of drains.get(editor) ?? []) {
     if (!drain()) return false;
   }
