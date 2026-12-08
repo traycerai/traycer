@@ -1,6 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
 import type { SyntheticEvent } from "react";
 import {
+  act,
   cleanup,
   createEvent,
   fireEvent,
@@ -580,7 +581,11 @@ describe("BrowserTileComputerName", () => {
     const badge = screen.getByTestId("browser-tile-computer-name");
     expect(badge.textContent).toBe("Build VM");
     expect(badge.getAttribute("aria-label")).toBe("Build VM");
-    fireEvent.focus(badge);
+    // Real keyboard focus, which a span without a tab stop never takes.
+    act(() => {
+      badge.focus();
+    });
+    expect(document.activeElement).toBe(badge);
     expect((await screen.findByRole("tooltip")).textContent).toBe("Build VM");
 
     rerender(
