@@ -855,7 +855,8 @@ function peekHostLabel(
  * comes back as a real tab in this window. Never below browser.sessions@2.5,
  * and never on a desktop the host has not accepted. Every session listed here
  * is the reader's own: the host lists no other, and refuses one with
- * `not_owner`.
+ * `not_owner`. Only on a session the person opened: an agent's pages stay on
+ * the computer (owner, 8 Dec).
  */
 function HeadlessContinueHere(props: {
   readonly sessionId: string;
@@ -869,6 +870,7 @@ function HeadlessContinueHere(props: {
   );
   if (
     session?.runtime.kind !== "headless" ||
+    session.openedBy !== "user" ||
     reopenTabHere === null ||
     !browserSessions.canMaterializeElectron ||
     remoteDesktopAcceptance === null ||

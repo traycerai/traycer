@@ -186,6 +186,17 @@ export const browserSessionInfoV24Schema = lazySchema(() =>
 export type BrowserSessionInfoV24 = z.infer<typeof browserSessionInfoV24Schema>;
 
 /**
+ * Who opened a browser session: a person, through `browser.sessions` (`user`),
+ * or an agent, through its browser REPL (`agent`). Recorded once, when the
+ * session is created: a tab an agent later opens in a person's session, or a
+ * wake, leaves it as it was.
+ */
+export const browserSessionOpenerSchema = lazySchema(() =>
+  z.enum(["user", "agent"]),
+);
+export type BrowserSessionOpener = z.infer<typeof browserSessionOpenerSchema>;
+
+/**
  * A group of tabs sharing one browser profile, addressed under the owner's
  * scope: one epic's tabs, or the epic-less `independent` inventory a device's
  * Start Page owns.
@@ -205,6 +216,12 @@ const browserSessionInfoSchema = lazySchema(() =>
         })
         .strict(),
       tabs: z.array(browserTabInfoSchema),
+      /**
+       * `.default("agent")`: a session nothing recorded an opener for is
+       * treated as an agent's, so nothing offered only on a person's own
+       * session appears for it.
+       */
+      openedBy: browserSessionOpenerSchema.default("agent"),
     })
     .strict(),
 );
@@ -2070,8 +2087,9 @@ export function projectBrowserSessionInfoToV24(
 }
 
 /**
- * A live server frame as a 2.4 peer may receive it, stripping the 2.5 tab field
- * (`nativePlacement`) and dropping 2.5 frame kinds.
+ * A live server frame as a 2.4 peer may receive it, stripping the 2.5 fields
+ * (`nativePlacement` on tabs, `openedBy` on sessions) and dropping 2.5 frame
+ * kinds.
  */
 export function projectBrowserSessionsServerFrameToV24(
   frame: BrowserSessionsServerFrame,
@@ -2413,8 +2431,8 @@ export const browserSessionsV24 = defineStreamRpcContract({
 });
 
 /**
- * Explicit "Continue here" / "Continue on phone" (`reopenTabHere`) and tab
- * native placement (`nativePlacement`).
+ * Explicit "Continue here" / "Continue on phone" (`reopenTabHere`), tab
+ * native placement (`nativePlacement`) and who opened a session (`openedBy`).
  */
 export const browserSessionsV25 = defineStreamRpcContract({
   method: "browser.sessions",
