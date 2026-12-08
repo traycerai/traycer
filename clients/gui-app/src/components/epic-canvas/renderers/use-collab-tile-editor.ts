@@ -3,7 +3,6 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Extension } from "@tiptap/core";
 import { Plugin, type Transaction } from "@tiptap/pm/state";
 import type { Slice } from "@tiptap/pm/model";
-import type { Step } from "@tiptap/pm/transform";
 import * as Y from "yjs";
 import { absolutePositionToRelativePosition } from "@tiptap/y-tiptap";
 import type { Awareness } from "y-protocols/awareness";
@@ -31,7 +30,10 @@ import {
 } from "@/editor-core/editor-input-drain";
 import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
 import { flushEditorDOM } from "@/editor-core/flush-editor-dom";
-import { writeUnboundInput } from "@/editor-core/write-unbound-input";
+import {
+  writeUnboundInput,
+  type TypedStep,
+} from "@/editor-core/write-unbound-input";
 import { holdEditorPresence } from "@/editor-core/awareness/editor-presence";
 import { readEditorSelection } from "@/editor-core/read-editor-selection";
 import { readArtifactDocument } from "@/editor-core/read-artifact-document";
@@ -180,7 +182,7 @@ function holdRebuild(
     editorYjsBinding(editor)?.prosemirrorView === editor.view
       ? null
       : editor.state.doc;
-  const typed: Step[] = [];
+  const typed: TypedStep[] = [];
   const record = ({
     transaction,
     appendedTransactions,
@@ -189,7 +191,9 @@ function holdRebuild(
     readonly appendedTransactions: readonly Transaction[];
   }) => {
     for (const applied of [transaction, ...appendedTransactions])
-      typed.push(...applied.steps);
+      applied.steps.forEach((step, index) => {
+        typed.push({ step, before: applied.docs[index] });
+      });
   };
   if (unboundSince !== null) editor.on("transaction", record);
   const carryTyped = () => {
