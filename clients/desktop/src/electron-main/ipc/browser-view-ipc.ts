@@ -204,6 +204,14 @@ export function registerBrowserViewIpc(
   // read is still in flight, since the tile that read is from is live there.
   const rememberedClearSiteOrigins = (): readonly string[] =>
     primaryProfileSnapshots.clearableOrigins();
+  /** Empties this computer's throwaway `primary` jar: see the saved-logins toggle. */
+  const clearThrowawayPrimaryJar = async (): Promise<void> => {
+    const throwawayJar = ensureBrowserViewSessionForPartition(
+      BROWSER_VIEW_EPHEMERAL_PARTITION,
+    );
+    await throwawayJar.clearStorageData();
+    await throwawayJar.clearCache();
+  };
   /**
    * Every jar a `primary` login can be sitting in right now, durable one first.
    *
@@ -219,13 +227,6 @@ export function registerBrowserViewIpc(
    * object whenever the pref leaves `primary` guests on the durable jar, and
    * identity is what collapses the list back to one.
    */
-  const clearThrowawayPrimaryJar = async (): Promise<void> => {
-    const throwawayJar = ensureBrowserViewSessionForPartition(
-      BROWSER_VIEW_EPHEMERAL_PARTITION,
-    );
-    await throwawayJar.clearStorageData();
-    await throwawayJar.clearCache();
-  };
   const primaryProfileJars = (): readonly Session[] => {
     const durableSession = ensureBrowserViewSessionForPartition(
       BROWSER_VIEW_PARTITION,
@@ -1485,9 +1486,10 @@ export function registerBrowserViewIpc(
         await manager.recreateNativeTabsOnCurrentPartition(),
         "replaced",
       );
-      // The home networks the tabs left end, their jars kept. The pref has
-      // flipped, which is all the person asked for, so a teardown that fails
-      // is logged rather than answered as a failed toggle.
+      // The home networks the tabs left end: a persisted jar is kept, an
+      // in-memory one is cleared. The pref has flipped, which is all the
+      // person asked for, so a teardown that fails is logged rather than
+      // answered as a failed toggle.
       await remoteNetworks
         ?.endNetworksOffCurrentPartition()
         .catch((error: unknown) => {
