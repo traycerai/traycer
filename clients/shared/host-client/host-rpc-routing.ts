@@ -42,7 +42,8 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   History (`epic.listTasks`), the title a reference to a chat is drawn with
  *   (`epic.getChatTitle`), the notification cloud feed
  *   (`host.notifications.cloudFeed.subscribe`), `environment.list` and
- *   `environment.binding.read`, `organization.*` and `autoPolicy.*`, a
+ *   `environment.binding.read`, `organization.*`, `autoPolicy.*` and
+ *   `chatAutoArchive.*` (the account's auto-archive policy), a
  *   configuration's own cloud state (its records, secrets, members, host
  *   list, history and plans, and the skills and guide its room holds: what
  *   its Settings pages read and edit, so they work with no host running it; a
@@ -64,7 +65,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor methods `host.status` and
  *   `host.getRuntimeCapabilities`. Cloud-feed mutations use this route to
- *   follow the peer selected for their stream.
+ *   follow the peer selected for their stream. `host.usage.summary` too: the
+ *   account's usage, which Settings asks of whoever serves the app, while a
+ *   chat's usage and a session with no cloud verdict ask one computer's.
  * - `target-host-live-pool-at-rest` - a chat's transcript: its host serves
  *   it while it is live, the pool at rest (a team sandbox that is not awake,
  *   or a machine that dropped the chat's records). Which one is the caller's
@@ -678,8 +681,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "chat.mcpApp.updateModelContext": "target-host",
   "chat.readAccumulatedFileChange": "target-host",
   "chat.search": "target-host",
-  "chatAutoArchive.get": "target-host",
-  "chatAutoArchive.set": "target-host",
+  "chatAutoArchive.get": "account-wide",
+  "chatAutoArchive.set": "account-wide",
   "comments.listThreads": "target-host",
   "comments.setThreadStatus": "target-host",
   "config.browser.get": "target-host",
@@ -964,7 +967,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.update.check": "target-host",
   "host.update.continue": "target-host",
   "host.update.install": "target-host",
-  "host.usage.summary": "target-host",
+  "host.usage.summary": "addressed-peer",
   "lifecycle.claimShutdown": "target-host",
   "lifecycle.commitShutdown": "target-host",
   "lifecycle.releaseShutdown": "target-host",
