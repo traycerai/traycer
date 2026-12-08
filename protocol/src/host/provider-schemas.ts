@@ -5373,6 +5373,23 @@ export type ProvidersEnsurePackRequest = z.infer<
 >;
 
 /**
+ * `providers.ensurePack@1.1` adds an optional `pack` filter so a multi-pack
+ * provider picker (such as Antigravity's `agy` CLI table, which manages only
+ * `antigravity-cli`) can retry that specific pack without touching the legacy
+ * `antigravity` server pack. Omitting `pack` preserves `@1.0`'s meaning
+ * ("ensure every eligible pack owned by `providerId`").
+ */
+export const providersEnsurePackRequestSchemaV11 = lazySchema(() =>
+  z.object({
+    providerId: providerIdSchema,
+    pack: z.string().min(1).optional(),
+  }),
+);
+export type ProvidersEnsurePackRequestV11 = z.infer<
+  typeof providersEnsurePackRequestSchemaV11
+>;
+
+/**
  * The pack's state as of the kick, in the same vocabulary `providers.list`
  * carries. `null` where that field is null there: the provider has no managed
  * pack on this host (store not managed, or a provider the staged rollout has

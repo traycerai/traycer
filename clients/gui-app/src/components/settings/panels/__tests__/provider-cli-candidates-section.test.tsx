@@ -15,6 +15,7 @@ import {
   type Mock,
 } from "vitest";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import { ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS } from "@traycer/protocol/host/registry";
 import type {
   ProviderAdvisory,
   ProviderCliCandidate,
@@ -68,6 +69,8 @@ type SectionMocks = {
   hostSupportsMethod: boolean | null;
   // The host's negotiated `providers.setSelection`; null reads as no handshake.
   setSelectionVersion: SchemaVersion | null;
+  // Optional per-method version overrides for capability-gated pickers.
+  methodSchemaVersions: Readonly<Record<string, SchemaVersion>> | null;
   useVersionManagerSupport: Mock<(hostId: string | null) => boolean | null>;
   // Concretely typed, not bare `Mock`: a bare one is `Mock<Procedure>`, whose
   // return is `any`, and the two call sites below then trip
@@ -88,6 +91,7 @@ const mocks = vi.hoisted((): SectionMocks => ({
   ensurePackMutate: vi.fn(),
   hostSupportsMethod: false,
   setSelectionVersion: null,
+  methodSchemaVersions: null,
   useHostSupportsMethod: vi.fn(
     (hostId: string | null, _method: string): boolean | null => {
       // Mirrors the real boolean form: no host ⇒ not yet/never supported.
@@ -148,8 +152,14 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSchemaVersion: (
     _hostId: string | null,
     method: string,
-  ): SchemaVersion | null =>
-    method === "providers.setSelection" ? mocks.setSelectionVersion : null,
+  ): SchemaVersion | null => {
+    if (mocks.methodSchemaVersions !== null) {
+      return mocks.methodSchemaVersions[method] ?? null;
+    }
+    return method === "providers.setSelection"
+      ? mocks.setSelectionVersion
+      : null;
+  },
   useHostSupportsMethod: (
     hostId: string | null,
     method: string,
@@ -325,6 +335,7 @@ function renderSectionWith(
 afterEach(() => {
   cleanup();
   mocks.hostSupportsMethod = false;
+  mocks.methodSchemaVersions = null;
   mocks.lastVersionManagerProps = null;
   vi.clearAllMocks();
 });
@@ -2058,5 +2069,113 @@ describe("ProviderCliCandidatesSection: chats follow the Managed line", () => {
       renderOpencode({ kind: "bundled", line: 1 }, undefined);
       expect(checked()).toEqual([false, true]);
     });
+  });
+});
+
+describe("ProviderCliCandidatesSection: Antigravity CLI picker (negotiated floors)", () => {
+  const CLI_PICKER_HOST_VERSIONS: Readonly<Record<string, SchemaVersion>> =
+    Object.fromEntries(
+      ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS.map((req) => [
+        req.method,
+        req.version,
+      ]),
+    );
+
+  beforeEach(() => {
+    mocks.methodSchemaVersions = CLI_PICKER_HOST_VERSIONS;
+  });
+
+  afterEach(() => {
+    mocks.methodSchemaVersions = null;
+  });
+
+  it("enables Add custom path and opens the path input on a personal CLI host (packId='antigravity-cli')", () => {
+    renderSection(
+      providerState({
+        providerId: "antigravity",
+        packId: "antigravity-cli",
+        selected: { kind: "bundled" },
+        candidates: [bundledCandidate({ available: true, version: "1.5.23" })],
+      }),
+    );
+
+    const button = screen.getByRole("button", { name: "Add custom path" });
+    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(button.hasAttribute("aria-disabled")).toBe(false);
+    expect(tooltipTextNear(button)).toBeNull();
+
+    fireEvent.click(button);
+    expect(
+      screen.getByPlaceholderText("/absolute/path/to/binary"),
+    ).toBeDefined();
+  });
+
+  it("holds Add custom path with the team-computer reason when packId is 'antigravity'", () => {
+    renderSection(
+      providerState({
+        providerId: "antigravity",
+        packId: "antigravity",
+        selected: { kind: "bundled" },
+        candidates: [bundledCandidate({ available: true, version: "1.1.1" })],
+      }),
+    );
+
+    const button = screen.getByRole("button", { name: "Add custom path" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(tooltipTextNear(button)).toBe(
+      "Custom CLI paths aren't available on a team computer.",
+    );
+
+    fireEvent.click(button);
+    expect(
+      screen.queryByPlaceholderText("/absolute/path/to/binary"),
+    ).toBeNull();
+  });
+
+  it("routes Retry on a failed antigravity-cli install through ensurePack with pack='antigravity-cli'", () => {
+    renderSection(
+      providerState({
+        providerId: "antigravity",
+        packId: "antigravity-cli",
+        selected: { kind: "bundled" },
+        candidates: [bundledCandidate({ available: false })],
+        managedInstallState: {
+          status: "error",
+          reason: "network",
+          message: "offline",
+          retryAtMs: null,
+        },
+      }),
+    );
+
+    screen.getByRole("button", { name: "Retry" }).click();
+    expect(mocks.ensurePackMutate).toHaveBeenCalledWith({
+      providerId: "antigravity",
+      pack: "antigravity-cli",
+    });
+  });
+
+  it("exposes the minimum-version tooltip for an unavailable 1.5.22 Antigravity candidate", () => {
+    renderSection(
+      providerState({
+        providerId: "antigravity",
+        packId: "antigravity-cli",
+        selected: { kind: "bundled" },
+        candidates: [
+          bundledCandidate({ available: true, version: "1.5.23" }),
+          pathCandidate({
+            path: "/usr/local/bin/agy",
+            version: "1.5.22",
+            available: false,
+          }),
+        ],
+      }),
+    );
+
+    const versionNode = screen.getByText("v1.5.22");
+    expect(tooltipTextNear(versionNode)).toBe(
+      "Needs agy 1.5.23 or later. Run `agy update`.",
+    );
   });
 });

@@ -45,8 +45,10 @@ import {
 } from "@/lib/disabled-presentation";
 import { ProviderPackVersionManagerPanel } from "./provider-pack-version-manager-panel";
 import {
+  ANTIGRAVITY_CLI_MIN_VERSION,
+  antigravityCliCustomPathHeldReason,
   providerCustomCliPathHeldReason,
-  providerSupportsCustomCliPath,
+  useAntigravityCliPickerSupport,
 } from "./provider-cli-path-support";
 import { useProviderPackVersionManagerSupport } from "./provider-pack-version-manager-capability";
 import {
@@ -125,8 +127,9 @@ const SHARED_CLI_CANDIDATE_SOURCE: Record<ProviderId, ProviderId | null> = {
   // Reasonix ships its own self-contained binary (six prebuilt targets), so it
   // borrows nobody's.
   reasonix: null,
-  // Antigravity ships its own server binary (`agy_acp_server`) plus a
-  // companion, so it borrows nobody's either.
+  // Antigravity runs its own `agy` CLI (`antigravity-cli` pack, PATH `agy`, or
+  // custom `agy` binary; legacy `agy_acp_server` on older or team hosts), so it
+  // borrows nobody's either.
   antigravity: null,
   // Command Code runs its own `cmd` binary (`cmdc` on Windows).
   commandcode: null,
@@ -467,9 +470,11 @@ function candidateAreaFor(args: {
 function CandidateEmptyArea({
   area,
   providerId,
+  customPathSupported,
 }: {
   readonly area: Exclude<CandidateArea, "table">;
   readonly providerId: ProviderId;
+  readonly customPathSupported: boolean;
 }): ReactNode {
   if (area === "probing") {
     return (
@@ -482,7 +487,7 @@ function CandidateEmptyArea({
     <CliBinaryMissingNotice
       providerLabel={PROVIDER_DISPLAY_NAMES[providerId]}
       installGuideUrl={PROVIDER_INSTALL_GUIDE_URL[providerId]}
-      customPathSupported={providerSupportsCustomCliPath(providerId)}
+      customPathSupported={customPathSupported}
     />
   );
 }
@@ -547,6 +552,40 @@ function CliBinaryMissingNotice({
   );
 }
 
+function resolveCliPickerCapabilities(
+  state: ProviderCliState,
+  hostSupportsCliPicker: boolean,
+): {
+  readonly antigravityCliActive: boolean;
+  readonly customPathHeldReason: string | null;
+  readonly customPathSupported: boolean;
+  readonly retryPackRequest: {
+    readonly providerId: ProviderId;
+    readonly pack?: string;
+  };
+} {
+  const providerId = state.providerId;
+  const isServerPackTable =
+    providerId === "antigravity" && state.packId === "antigravity";
+  const antigravityCliActive =
+    providerId === "antigravity" && hostSupportsCliPicker && !isServerPackTable;
+  const customPathHeldReason =
+    providerId === "antigravity"
+      ? antigravityCliCustomPathHeldReason({
+          hostSupportsCliPicker,
+          isServerPackTable,
+        })
+      : providerCustomCliPathHeldReason(providerId);
+  return {
+    antigravityCliActive,
+    customPathHeldReason,
+    customPathSupported: customPathHeldReason === null,
+    retryPackRequest: antigravityCliActive
+      ? { providerId, pack: "antigravity-cli" }
+      : { providerId },
+  };
+}
+
 /**
  * The CLI-path-management subsection of `ProviderDetail` (binary
  * selection table + "Add custom path" flow), extracted so the panel stays
@@ -580,6 +619,13 @@ export function ProviderCliCandidatesSection({
   // perfectly capable host it is too old for the moments before its handshake
   // lands.
   const supportsVersionManager = useProviderPackVersionManagerSupport(hostId);
+  const {
+    antigravityCliActive,
+    customPathHeldReason,
+    customPathSupported,
+    retryPackRequest,
+  } = resolveCliPickerCapabilities(state, useAntigravityCliPickerSupport(hostId));
+  const effectiveAdding = adding && customPathSupported;
   const setSelectionMovesChats = providersSetSelectionMovesChats(
     useHostMethodSchemaVersion(hostId, "providers.setSelection"),
   );
@@ -595,15 +641,17 @@ export function ProviderCliCandidatesSection({
   const debouncedPath = useDebouncedValue(draftPath.trim(), 250);
   const probe = useProvidersDetectVersion({
     candidatePath: debouncedPath,
-    enabled: adding && debouncedPath.length > 0,
+    enabled: effectiveAdding && debouncedPath.length > 0,
   });
 
   const onSelect = (selection: ProviderSelection): void => {
     if (setSelection.isPending) return;
+    if (selection.kind === "custom" && !customPathSupported) return;
     setSelection.mutate({ providerId, selection });
   };
 
   const onSaveCustom = (): void => {
+    if (!customPathSupported) return;
     const trimmed = draftPath.trim();
     if (trimmed.length === 0 || addCustom.isPending) return;
     addCustom.mutate(
@@ -658,7 +706,7 @@ export function ProviderCliCandidatesSection({
     chatsFollow: state.chatsFollow === true,
   };
   const candidateArea = candidateAreaFor({
-    adding,
+    adding: effectiveAdding,
     probePending: state.availabilityPending,
     candidateCount: cliConfig.candidates.length,
   });
@@ -668,9 +716,11 @@ export function ProviderCliCandidatesSection({
       <CandidateAreaContent
         area={candidateArea}
         providerId={providerId}
+        customPathSupported={customPathSupported}
         macosRequirement={state.macosRequirement}
         table={{
           candidates: cliConfig.candidates,
+          antigravityCliActive,
           managedLines,
           managedInstallState,
           packPreparing,
@@ -683,14 +733,14 @@ export function ProviderCliCandidatesSection({
           managedPick,
           busy: setSelection.isPending || removeCustom.isPending,
           onSelect,
-          onRetryPack: () => ensurePack.mutate({ providerId }),
+          onRetryPack: () => ensurePack.mutate(retryPackRequest),
           retryingPack: ensurePack.isPending,
           onRemove: (path) => removeCustom.mutate({ providerId, path }),
           // The Version cell IS the control. It carries the reason too, so an
           // unavailable pack still has somewhere to say why.
           versionMenu: versionManagerData,
           versionMenuHostId: hostId,
-          adding,
+          adding: effectiveAdding,
           draftPath,
           onDraftPathChange: setDraftPath,
           focusDraftInput,
@@ -711,8 +761,8 @@ export function ProviderCliCandidatesSection({
         </p>
       )}
       <AddCustomPathButton
-        hidden={adding}
-        heldReason={providerCustomCliPathHeldReason(providerId)}
+        hidden={effectiveAdding}
+        heldReason={customPathHeldReason}
         onClick={() => setAdding(true)}
       />
     </>
@@ -721,6 +771,7 @@ export function ProviderCliCandidatesSection({
 
 type CandidateTableProps = {
   readonly candidates: readonly ProviderCliCandidate[];
+  readonly antigravityCliActive: boolean;
   /** Replaces the `bundled` candidate's single row when non-empty. */
   readonly managedLines: readonly ManagedLineRow[];
   readonly managedInstallState: ProviderManagedInstallState | null;
@@ -753,11 +804,13 @@ type CandidateTableProps = {
 function CandidateAreaContent({
   area,
   providerId,
+  customPathSupported,
   macosRequirement,
   table,
 }: {
   readonly area: CandidateArea;
   readonly providerId: ProviderId;
+  readonly customPathSupported: boolean;
   readonly macosRequirement: ProviderCliState["macosRequirement"];
   readonly table: CandidateTableProps;
 }): ReactNode {
@@ -765,7 +818,11 @@ function CandidateAreaContent({
     area === "table" ? (
       <CandidateTable {...table} />
     ) : (
-      <CandidateEmptyArea area={area} providerId={providerId} />
+      <CandidateEmptyArea
+        area={area}
+        providerId={providerId}
+        customPathSupported={customPathSupported}
+      />
     );
   const launchBlocked = (macosRequirement?.launch ?? null) !== null;
   return (
@@ -813,6 +870,7 @@ function MacosRequirementNotice({
 
 function CandidateTable({
   candidates,
+  antigravityCliActive,
   managedLines,
   managedInstallState,
   packPreparing,
@@ -864,6 +922,7 @@ function CandidateTable({
         <CandidateRow
           key={`bundled:${String(row.line)}`}
           candidate={row.candidate}
+          antigravityCliActive={false}
           managedLine={row.line}
           rowSelection={{ kind: "bundled", line: row.line }}
           managedInstallState={row.managedInstallState}
@@ -902,6 +961,7 @@ function CandidateTable({
           <CandidateRow
             key={candidateKey(candidate)}
             candidate={candidate}
+            antigravityCliActive={antigravityCliActive}
             managedLine={null}
             rowSelection={selectionFor(candidate)}
             managedInstallState={managedInstallState}
@@ -1054,6 +1114,7 @@ function AddCustomPathButton({
 
 function CandidateRow({
   candidate,
+  antigravityCliActive,
   managedLine,
   rowSelection,
   managedInstallState,
@@ -1074,6 +1135,7 @@ function CandidateRow({
   versionMenuHostId,
 }: {
   readonly candidate: ProviderCliCandidate;
+  readonly antigravityCliActive: boolean;
   /** The Managed line this row stands for, or null for every other row. */
   readonly managedLine: OpencodeLine | null;
   /** What picking this row's radio stores. */
@@ -1140,6 +1202,13 @@ function CandidateRow({
       <CandidateVersionCell
         candidate={candidate}
         unavailable={presentation.unavailable}
+        unavailableReason={
+          antigravityCliActive &&
+          presentation.unavailable &&
+          candidate.version !== null
+            ? `Needs agy ${ANTIGRAVITY_CLI_MIN_VERSION} or later. Run \`agy update\`.`
+            : null
+        }
       />
       <CandidateRowActions
         candidate={candidate}
@@ -1352,20 +1421,30 @@ function ExternalCandidatePathCell({
 function CandidateVersionCell({
   candidate,
   unavailable,
+  unavailableReason,
 }: {
   readonly candidate: ProviderCliCandidate;
   readonly unavailable: boolean;
+  readonly unavailableReason: string | null;
 }): ReactNode {
   return (
-    <span
-      className={cn(
-        "min-w-0 truncate text-right text-ui-sm tabular-nums",
-        TABLE_CELL_X,
-        unavailable ? "text-destructive" : "text-muted-foreground",
-      )}
+    <TooltipWrapper
+      label={unavailableReason}
+      side="top"
+      sideOffset={6}
+      align="end"
     >
-      {versionLabel(candidate)}
-    </span>
+      <span
+        tabIndex={unavailableReason === null ? undefined : 0}
+        className={cn(
+          "min-w-0 truncate text-right text-ui-sm tabular-nums",
+          TABLE_CELL_X,
+          unavailable ? "text-destructive" : "text-muted-foreground",
+        )}
+      >
+        {versionLabel(candidate)}
+      </span>
+    </TooltipWrapper>
   );
 }
 
