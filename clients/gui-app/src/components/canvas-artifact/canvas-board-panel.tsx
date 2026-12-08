@@ -1,10 +1,6 @@
 import { useState } from "react";
-import {
-  readCanvasLayout,
-  setBoardFrame,
-} from "@traycer/protocol/persistence/epic/canvas-layout";
 import { Button } from "@/components/ui/button";
-import type { CanvasLayoutStore } from "./canvas-layout-store";
+import type { CanvasLayoutStorePort } from "./canvas-layout-store";
 import { boardFrame } from "./canvas-model";
 import { CanvasStyleInput } from "./canvas-style-input";
 import { useCanvasLayoutState } from "./use-canvas-layout";
@@ -14,7 +10,7 @@ export function CanvasBoardPanel({
   boardPath,
   contentHeight,
 }: {
-  readonly store: CanvasLayoutStore;
+  readonly store: CanvasLayoutStorePort;
   readonly boardPath: string;
   readonly contentHeight: number | null;
 }) {
@@ -30,18 +26,16 @@ export function CanvasBoardPanel({
       return false;
     }
     setMessage(null);
-    let saved = false;
-    store.transact((handle) => {
-      const current = readCanvasLayout(handle).boards;
-      if (Object.hasOwn(current, boardPath)) {
-        setBoardFrame(handle, boardPath, {
-          ...boardFrame(current[boardPath]),
-          [property]: number,
-        });
-        saved = true;
-      }
-    });
-    return saved;
+    const current = store.getLatestLayout().boards;
+    if (!Object.hasOwn(current, boardPath)) return false;
+    return store.resizeBoard(
+      boardPath,
+      {
+        ...boardFrame(current[boardPath]),
+        [property]: number,
+      },
+      false,
+    );
   };
   return (
     <section

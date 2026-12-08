@@ -26,4 +26,5 @@ export * from "./lane-cursor";
 export * from "./state-subscribe";
 export * from "./status-subscribe";
 export * from "./artifact-subscribe";
+export * from "./canvas-subscribe";
 export * from "./lane-unaries";

@@ -438,7 +438,7 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
           const next = Math.ceil(height + (type === "title" ? 8 : 26));
           // Grow around new text without undoing a manually enlarged note.
           if (height > 0 && next > (note.h ?? (type === "title" ? 64 : 160)))
-            actions.updateNote(data.path, { h: next });
+            actions.growNoteHeight(data.path, next);
         }}
       />
     </div>
