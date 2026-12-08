@@ -11671,6 +11671,9 @@ export function createChatSessionStoreWithNotificationDependencies(
           poolCopyRefusal: prior.poolCopyRefusal,
           poolStreamHandshake: prior.poolStreamHandshake,
           snapshotLoaded: prior.snapshotLoaded,
+          // The retained snapshot was read under this answer: without it an
+          // ended shell the open-only stream omits reads as deleted.
+          managedCommandsOpenOnly: prior.managedCommandsOpenOnly,
           poolChatIdentityMismatch: prior.poolChatIdentityMismatch,
           // No attempt began, so no later wait did either.
           preSnapshotReloadStartedAt: prior.preSnapshotReloadStartedAt,
