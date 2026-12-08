@@ -48,8 +48,8 @@ export type CollabNotificationsStreamClientFactory = (
 ) => CollabNotificationsStreamClientHandle;
 
 interface CollabNotificationsMutator {
-  readonly markAsRead: (notificationId: string) => void;
-  readonly markAllAsRead: () => void;
+  readonly markAsRead: (notificationId: string, readAt: number) => void;
+  readonly markAllAsRead: (readAt: number) => void;
   readonly clearAll: () => void;
 }
 
@@ -261,7 +261,7 @@ function createNotificationsStore(
               ),
             ),
           );
-          collabMutator.markAsRead(notificationId);
+          collabMutator.markAsRead(notificationId, readAt);
           return;
         }
         const doc = replica.getDoc();
@@ -296,7 +296,7 @@ function createNotificationsStore(
               ),
             ),
           );
-          collabMutator.markAllAsRead();
+          collabMutator.markAllAsRead(readAt);
           return;
         }
         const doc = replica.getDoc();
@@ -487,17 +487,106 @@ export function openCollabNotificationsStream(
 ): () => void {
   let disposed = false;
   let currentClient: CollabNotificationsStreamClientHandle | null = null;
+  let streamStatus: StreamConnectionStatus = "connecting";
   let generation = 0;
 
+  // Offline / mid-reconnect mutations queued while the stream is not subscribed,
+  // overlaid onto the replacement snapshot and replayed on reconnect so user
+  // actions are neither silently dropped nor rolled back before host confirmation.
+  let pendingClearAll = false;
+  let pendingMarkAllAsReadAt: number | null = null;
+  const pendingMarkAsRead = new Map<string, number>();
+
+  function clearPendingMutations(): void {
+    pendingClearAll = false;
+    pendingMarkAllAsReadAt = null;
+    pendingMarkAsRead.clear();
+  }
+
+  function applyPendingOverlay(
+    entries: ReadonlyArray<NotificationEntry>,
+  ): ReadonlyArray<NotificationEntry> {
+    if (pendingClearAll) {
+      return [];
+    }
+    if (pendingMarkAllAsReadAt !== null) {
+      const readAt = pendingMarkAllAsReadAt;
+      return entries.map((entry) =>
+        entry.readAt === null ? { ...entry, readAt } : entry,
+      );
+    }
+    if (pendingMarkAsRead.size > 0) {
+      return entries.map((entry) => {
+        if (entry.readAt !== null) return entry;
+        const readAt = pendingMarkAsRead.get(entry.id);
+        return readAt === undefined ? entry : { ...entry, readAt };
+      });
+    }
+    return entries;
+  }
+
+  function flushPendingMutations(
+    client: CollabNotificationsStreamClientHandle,
+    snapshotEntries: ReadonlyArray<NotificationEntry>,
+  ): void {
+    if (pendingClearAll) {
+      clearPendingMutations();
+      if (snapshotEntries.length > 0) {
+        client.clearAll();
+      }
+      return;
+    }
+    if (pendingMarkAllAsReadAt !== null) {
+      clearPendingMutations();
+      if (snapshotEntries.some((entry) => entry.readAt === null)) {
+        client.markAllAsRead();
+      }
+      return;
+    }
+    if (pendingMarkAsRead.size > 0) {
+      const unreadIds = new Set(
+        snapshotEntries
+          .filter((entry) => entry.readAt === null)
+          .map((entry) => entry.id),
+      );
+      const idsToReplay = [...pendingMarkAsRead.keys()].filter((id) =>
+        unreadIds.has(id),
+      );
+      clearPendingMutations();
+      for (const id of idsToReplay) {
+        client.markAsRead(id);
+      }
+    }
+  }
+
   const mutator: CollabNotificationsMutator = {
-    markAsRead: (notificationId) => {
-      currentClient?.markAsRead(notificationId);
+    markAsRead: (notificationId, readAt) => {
+      if (currentClient !== null && streamStatus === "open") {
+        currentClient.markAsRead(notificationId);
+        return;
+      }
+      if (!pendingClearAll && pendingMarkAllAsReadAt === null) {
+        pendingMarkAsRead.set(notificationId, readAt);
+      }
     },
-    markAllAsRead: () => {
-      currentClient?.markAllAsRead();
+    markAllAsRead: (readAt) => {
+      if (currentClient !== null && streamStatus === "open") {
+        currentClient.markAllAsRead();
+        return;
+      }
+      if (!pendingClearAll) {
+        pendingMarkAllAsReadAt = readAt;
+        pendingMarkAsRead.clear();
+      }
     },
     clearAll: () => {
-      currentClient?.clearAll();
+      if (currentClient !== null && streamStatus === "open") {
+        currentClient.clearAll();
+        return;
+      }
+      pendingClearAll = true;
+      pendingMarkAllAsReadAt = null;
+      pendingMarkAsRead.clear();
     },
   };
   replica.setCollabMutator(mutator);
@@ -512,12 +601,19 @@ export function openCollabNotificationsStream(
     if (disposed) return;
     generation += 1;
     const clientGeneration = generation;
+    streamStatus = "connecting";
     const isCurrent = (): boolean =>
       !disposed && clientGeneration === generation;
-    currentClient = factory({
+    let client: CollabNotificationsStreamClientHandle | null = null;
+    client = factory({
       onSnapshot: (entries) => {
         if (!isCurrent()) return;
-        const projected = replica.projectEntries(entries);
+        streamStatus = "open";
+        const effectiveEntries = applyPendingOverlay(entries);
+        if (client !== null) {
+          flushPendingMutations(client, entries);
+        }
+        const projected = replica.projectEntries(effectiveEntries);
         if (projected.changed) {
           useNotificationsStore.setState({
             entries: projected.entries,
@@ -530,6 +626,7 @@ export function openCollabNotificationsStream(
       },
       onConnectionStatus: (status, reason) => {
         if (!isCurrent()) return;
+        streamStatus = status;
         useNotificationsStore.setState({ connectionStatus: status });
         if (status !== "closed") return;
         reopenScheduler.scheduleAfterClose(reason);
@@ -543,12 +640,14 @@ export function openCollabNotificationsStream(
         }
       },
     });
+    currentClient = client;
   }
 
   openClient();
 
   return () => {
     disposed = true;
+    clearPendingMutations();
     reopenScheduler.dispose();
     replica.clearCollabMutatorIf(mutator);
     currentClient?.close();

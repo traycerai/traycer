@@ -198,4 +198,128 @@ describe("collab notifications store stream", () => {
 
     dispose();
   });
+
+  it("queues read and clear mutations across reconnecting and reopen and replays them on the replacement snapshot", () => {
+    vi.useFakeTimers();
+    const streamClient = new FakeStreamClient(true);
+    const reconnectEngine = createHostReconnectEngine();
+    const dispose = openCollabNotificationsStream(
+      reconnectEngine,
+      (callbacks) =>
+        new CollabNotificationsStreamClient({
+          wsStreamClient: streamClient,
+          callbacks,
+        }),
+      null,
+    );
+
+    const firstSession = streamClient.sessions[0];
+    expect(streamClient.sessions).toHaveLength(1);
+    firstSession.emit(
+      {
+        kind: "snapshot",
+        entries: [
+          commentEntry("n-1", 1000, null),
+          commentEntry("n-2", 2000, null),
+        ],
+        hasBinaryPayload: false,
+      },
+      null,
+    );
+    expect(useNotificationsStore.getState().unreadCount).toBe(2);
+
+    // 1. Mid-reconnect markAsRead is queued (not dropped) and replayed on next snapshot without flicker.
+    firstSession.emitStatus("reconnecting");
+    useNotificationsStore.getState().markAsRead("n-1");
+    expect(useNotificationsStore.getState().unreadCount).toBe(1);
+    expect(firstSession.sentFrames).toEqual([]);
+
+    firstSession.emitStatus("open");
+    firstSession.emit(
+      {
+        kind: "snapshot",
+        entries: [
+          commentEntry("n-1", 1000, null),
+          commentEntry("n-2", 2000, null),
+          commentEntry("n-3", 3000, null),
+        ],
+        hasBinaryPayload: false,
+      },
+      null,
+    );
+    expect(firstSession.sentFrames).toEqual([
+      {
+        kind: "markAsRead",
+        notificationId: "n-1",
+        hasBinaryPayload: false,
+      },
+    ]);
+    // n-1 stays optimistically read while newly arrived n-3 is unread.
+    expect(useNotificationsStore.getState().unreadCount).toBe(2);
+    expect(
+      useNotificationsStore
+        .getState()
+        .entries.find((entry) => entry.id === "n-1")?.readAt,
+    ).not.toBeNull();
+
+    // 2. markAllAsRead while closed is replayed onto the reopened session's initial snapshot.
+    firstSession.emitFatalWithCode("INTERNAL", "transient");
+    useNotificationsStore.getState().markAllAsRead();
+    expect(useNotificationsStore.getState().unreadCount).toBe(0);
+
+    vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS);
+    expect(streamClient.sessions).toHaveLength(2);
+    const secondSession = streamClient.sessions[1];
+    secondSession.emit(
+      {
+        kind: "snapshot",
+        entries: [
+          commentEntry("n-1", 1000, 1500),
+          commentEntry("n-2", 2000, null),
+          commentEntry("n-3", 3000, null),
+        ],
+        hasBinaryPayload: false,
+      },
+      null,
+    );
+    expect(secondSession.sentFrames).toEqual([
+      {
+        kind: "markAllAsRead",
+        hasBinaryPayload: false,
+      },
+    ]);
+    expect(useNotificationsStore.getState().unreadCount).toBe(0);
+
+    // 3. clearAll while reconnecting supersedes earlier state and replays on reconnect.
+    secondSession.emitStatus("reconnecting");
+    useNotificationsStore.getState().clearAll();
+    expect(useNotificationsStore.getState().entries).toEqual([]);
+    expect(secondSession.sentFrames).toHaveLength(1);
+
+    secondSession.emitStatus("open");
+    secondSession.emit(
+      {
+        kind: "snapshot",
+        entries: [
+          commentEntry("n-1", 1000, 1500),
+          commentEntry("n-2", 2000, 2500),
+        ],
+        hasBinaryPayload: false,
+      },
+      null,
+    );
+    expect(secondSession.sentFrames).toEqual([
+      {
+        kind: "markAllAsRead",
+        hasBinaryPayload: false,
+      },
+      {
+        kind: "clearAll",
+        hasBinaryPayload: false,
+      },
+    ]);
+    expect(useNotificationsStore.getState().entries).toEqual([]);
+
+    dispose();
+  });
 });
