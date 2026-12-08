@@ -13,6 +13,10 @@ export interface FakeWebLocks {
   readonly holdQueries: () => () => void;
   /** A request is granted no lock until the returned function is called. */
   readonly holdGrants: () => () => void;
+  /** Every request is refused (its promise rejects) until the returned function is called. */
+  readonly refuseRequests: () => () => void;
+  /** `navigator.locks` is gone, as in a browser without Web Locks. */
+  readonly remove: () => void;
   readonly restore: () => void;
 }
 
@@ -27,6 +31,7 @@ export function installFakeWebLocks(): FakeWebLocks {
   const waiting = new Map<string, Array<() => void>>();
   let queryGate: Promise<void> | null = null;
   let grantGate: Promise<void> | null = null;
+  let refusing = false;
 
   function hold(set: (gate: Promise<void> | null) => void): () => void {
     const gate = Promise.withResolvers<void>();
@@ -96,6 +101,7 @@ export function installFakeWebLocks(): FakeWebLocks {
       second: unknown,
       third: unknown,
     ): Promise<unknown> => {
+      if (refusing) return Promise.reject(new Error("the lock was refused"));
       const callback = typeof second === "function" ? second : third;
       if (typeof callback !== "function") {
         throw new TypeError("a lock request needs a callback");
@@ -143,6 +149,18 @@ export function installFakeWebLocks(): FakeWebLocks {
       hold((gate) => {
         grantGate = gate;
       }),
+    refuseRequests: () => {
+      refusing = true;
+      return () => {
+        refusing = false;
+      };
+    },
+    remove: () => {
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: undefined,
+      });
+    },
     releaseAll: () => {
       for (const entry of Array.from(granted)) entry.end();
     },
