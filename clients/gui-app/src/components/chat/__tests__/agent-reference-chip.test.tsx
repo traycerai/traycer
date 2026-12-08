@@ -2673,6 +2673,119 @@ describe("a click when the serving host's chat.subscribe is below the open expec
   });
 });
 
+describe("a click on a chip drawn by a prefix, with another chat listed since the draw", () => {
+  const COMPETING = {
+    listed: "whose public id shares the prefix",
+    publicId: `${PREFIX}-9999-4888-8777-666655554444`,
+  };
+  const UNRELATED = {
+    listed: "whose public id does not share the prefix",
+    publicId: CHAT_C_ID,
+  };
+
+  /** Lists chat B under an owner; chat A stays the projection's row. */
+  function listChatB(handle: OpenEpicStoreHandle, publicId: string): void {
+    answerListWith(handle, [
+      listedRefRow({
+        chatId: CHAT_B_ID,
+        ownerUserId: OWNER_KEY,
+        publicId,
+        title: "Review it",
+      }),
+    ]);
+  }
+
+  /**
+   * Draws chat A's chip by its prefix with the host not connected, then lists
+   * chat B and clicks in one commit, so the click meets the chip as drawn.
+   */
+  async function clickOfflineAsChatBLists(
+    ownerUserId: string | null,
+    publicId: string,
+  ): Promise<void> {
+    const handle = openEpicListing({
+      chats: [{ ...CHAT_A, userId: ownerUserId }],
+    });
+    renderMarkdown(handle, `Ask ${PREFIX} now.`);
+    const chip = await chipOfChatA();
+    act(() => setHostReady(false));
+    act(() => {
+      listChatB(handle, publicId);
+      fireEvent.click(chip);
+    });
+  }
+
+  /**
+   * Chat B enters the store with no subscriber told, so the chip stays drawn
+   * and its pending click is decided against a list it has not been redrawn
+   * from. A notified change would redraw it as a tie and drop the click.
+   */
+  async function clickBelowLineAsChatBLists(publicId: string) {
+    const handle = openEpicListing({ chats: [CHAT_A] });
+    const held = await clickAndHold(handle, PREFIX, BELOW_EXPECTATION);
+    const withChatB = openEpicListing({ chats: [CHAT_A] });
+    listChatB(withChatB, publicId);
+    const state = {
+      ...handle.store.getState(),
+      chatRecordRefs: withChatB.store.getState().chatRecordRefs,
+    };
+    vi.spyOn(handle.store, "getState").mockReturnValue(state);
+    await held.releaseAndSettle();
+    return held.view;
+  }
+
+  it("opens nothing offline for an owned chip when the chat listed since shares the public-id prefix", async () => {
+    await clickOfflineAsChatBLists(CHAT_A.userId, COMPETING.publicId);
+
+    expect(toastError.mock.calls).toEqual([["Couldn't check this agent"]]);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it("opens an owned chip offline when the chat listed since does not share the prefix", async () => {
+    await clickOfflineAsChatBLists(CHAT_A.userId, UNRELATED.publicId);
+
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    expect(toastError).not.toHaveBeenCalled();
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing below the open expectation when a chat sharing the public-id prefix is listed before the re-check answers", async () => {
+    const view = await clickBelowLineAsChatBLists(COMPETING.publicId);
+
+    expect(view.container.querySelector("button")).not.toBeNull();
+    expect(toastError.mock.calls).toEqual([["Couldn't check this agent"]]);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+
+  it("opens unpinned below the open expectation when the chat listed before the re-check answers does not share the prefix", async () => {
+    await clickBelowLineAsChatBLists(UNRELATED.publicId);
+
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    expect(toastError).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+
+  it.each([
+    {
+      ...COMPETING,
+      opens: 0,
+      notices: [["This agent could not be identified"]],
+    },
+    { ...UNRELATED, opens: 1, notices: [] },
+  ])(
+    "opens an ownerless chip $opens time(s) offline when the chat listed since is one $listed",
+    async ({ publicId, opens, notices }) => {
+      await clickOfflineAsChatBLists(null, publicId);
+
+      expect(mocks.openTile).toHaveBeenCalledTimes(opens);
+      expect(toastError.mock.calls).toEqual(notices);
+      expect(mocks.request).not.toHaveBeenCalled();
+    },
+  );
+});
+
 /** Stands where the chip was, and reports as the commit that put it there lands. */
 function InTheChipsPlace(props: { readonly onCommitted: () => void }) {
   const { onCommitted } = props;

@@ -48,7 +48,7 @@ import { useAgentRolesEnabled } from "@/hooks/runner/use-runner-feature-settings
 import {
   legacyWinnerAt,
   listedChatAtClick,
-  ownerlessChipStillNamedAt,
+  listedChipStillNamedAt,
   useListedChatRows,
 } from "@/components/chat/use-listed-chat-rows";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -449,14 +449,20 @@ function ListedChatReferenceButton(props: {
   const onOpen = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
       const roleChangesAtClick = roleSetting.current.changes;
-      const readLegacyWinner = (): boolean =>
-        roleSetting.current.changes === roleChangesAtClick &&
-        legacyWinnerAt({
-          state: handle.store.getState(),
+      const readLegacyWinner = (ownerUserId: string): boolean => {
+        if (roleSetting.current.changes !== roleChangesAtClick) return false;
+        const state = handle.store.getState();
+        const input = {
+          state,
           text: askedText,
           chatId: record.id,
           roleClaimsEnabled,
-        });
+        };
+        return (
+          legacyWinnerAt(input) &&
+          listedChipStillNamedAt({ ...input, ownerUserId })
+        );
+      };
       const readRow = () =>
         listedChatAtClick({
           state: handle.store.getState(),
@@ -473,16 +479,19 @@ function ListedChatReferenceButton(props: {
           openDirectly(event, "listed-ownerless", () => {
             const current = readRow();
             if (current.kind === "owned") {
-              openByAddress(event, current.shown, readLegacyWinner);
+              openByAddress(event, current.shown, () =>
+                readLegacyWinner(current.shown.identity.ownerUserId),
+              );
               return false;
             }
             if (
               current.kind === "ownerless" &&
               roleSetting.current.changes === roleChangesAtClick &&
-              ownerlessChipStillNamedAt({
+              listedChipStillNamedAt({
                 state: handle.store.getState(),
                 text: askedText,
                 chatId: record.id,
+                ownerUserId: null,
                 roleClaimsEnabled,
               })
             )
@@ -492,7 +501,9 @@ function ListedChatReferenceButton(props: {
           });
           return;
         case "owned":
-          openByAddress(event, row.shown, readLegacyWinner);
+          openByAddress(event, row.shown, () =>
+            readLegacyWinner(row.shown.identity.ownerUserId),
+          );
           return;
       }
     },
