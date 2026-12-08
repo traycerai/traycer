@@ -810,7 +810,7 @@ describe("a fresh filing over a proven occupant in another header tab", () => {
     expect(announced).toHaveBeenCalledTimes(1);
   });
 
-  it("still prunes and announces a ruling-triggered forfeit exactly once when persistence throws", () => {
+  it("still prunes and publishes a ruling-triggered forfeit exactly once, saying nothing, when persistence throws", () => {
     const prepared = prepareDeferred();
     const { placement } = openTileReportingPlacement(
       openByReference(deferredAuthority(prepared), CREATED),
@@ -833,7 +833,7 @@ describe("a fresh filing over a proven occupant in another header tab", () => {
     expect(readChatOpenExpectation(ADDRESS)).toBeNull();
     expect(openChatInstances()).toEqual([FOREIGN]);
     expect(announced).toHaveBeenCalledTimes(1);
-    expect(notice).toHaveBeenCalledTimes(1);
+    expect(notice).not.toHaveBeenCalled();
     expect(isTileInstanceUnrestorable(placement.instanceId)).toBe(false);
   });
 
