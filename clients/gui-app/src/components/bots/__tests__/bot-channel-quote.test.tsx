@@ -65,10 +65,10 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { Selection } from "@tiptap/pm/state";
 import {
   editableIn,
-  editorOf,
   textOf,
   typeInto,
 } from "@/components/bots/__tests__/bot-box-test-support";
+import { editorOf } from "@/__tests__/tiptap-editor-of";
 
 const mocks = vi.hoisted(() => ({
   client: null as HostRequester<HostRpcRegistry> | null,
