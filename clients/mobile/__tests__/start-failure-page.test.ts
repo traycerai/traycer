@@ -12,7 +12,7 @@ const { androidWebView }: { androidWebView: number } = JSON.parse(
 );
 
 const UPDATE_LINE =
-  "Update Android System WebView from Google Play, then open Traycer again.";
+  "Update Chrome and Android System WebView from Google Play, then open Traycer again.";
 const COULD_NOT_START_LINE =
   "Traycer couldn't start. Close it and open it again.";
 

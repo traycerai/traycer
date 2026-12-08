@@ -11,7 +11,13 @@ import compat from "eslint-plugin-compat";
 import platformFloor from "../clients/mobile/platform-floor.json" with { type: "json" };
 import platformFloorPlugin from "./platform-floor-plugin.mjs";
 
-/** Uses above the floor that are guarded where they run. */
+/**
+ * Uses above the floor that are guarded where they run, in a form the lint
+ * cannot see. The list trusts each guard it names, for every use of the
+ * name. A use `eslint-plugin-compat` can see guarded (an `if` testing
+ * `typeof` or `in`, as for `requestIdleCallback`) needs no entry: unguarded,
+ * it is reported.
+ */
 const GUARDED = [
   // `shared/host-client/timeout-signal.ts` falls back to a timer without it.
   "AbortSignal.timeout",
@@ -24,8 +30,18 @@ const GUARDED = [
   "AudioData",
 ];
 
+// The four browserslist names the floor's two values stand for: Safari and
+// iOS Safari at the iOS floor, Chrome and Android Chrome (the WebView) at the
+// Android one.
+const FLOOR_BROWSERS = [
+  `safari ${platformFloor.ios}`,
+  `ios_saf ${platformFloor.ios}`,
+  `chrome ${platformFloor.androidWebView}`,
+  `and_chr ${platformFloor.androidWebView}`,
+];
+
 const settings = {
-  browsers: platformFloor.browsers,
+  browsers: FLOOR_BROWSERS,
   lintAllEsApis: true,
   polyfills: GUARDED,
 };

@@ -37,8 +37,8 @@
         var version = /Chrome\/(\d+)/.exec(navigator.userAgent);
         if (version === null || Number(version[1]) >= minimum) return;
         var update =
-          "Update Android System WebView from Google Play, " +
-          "then open Traycer again.";
+          "Update Chrome and Android System WebView " +
+          "from Google Play, then open Traycer again.";
         document.getElementById("message").textContent = update;
       })();
     </script>
