@@ -286,7 +286,9 @@ describe("The Skills page", () => {
       render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
       const row = (await screen.findByText("review")).closest("li");
       if (row === null) throw new Error("no row for review");
-      await userEvent.click(within(row).getByRole("button", { name: "Edit" }));
+      await userEvent.click(
+        within(row).getByRole("button", { name: "Preview" }),
+      );
     }
 
     it("says the files could not be read when the read fails, and Retry opens the skill once it answers", async () => {
@@ -346,56 +348,6 @@ describe("The Skills page", () => {
       );
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-  });
-
-  it("shows an edited description in the list once the edit dialog closes", async () => {
-    negotiateMethods(BASE_METHODS);
-    let description = REVIEW.description;
-    const managed = hostSkill("review", "managed");
-    const base = handlers({
-      list: listed([REVIEW], "pol-1"),
-      hostSkills: [managed],
-    });
-    const harness = mountTeamPage(poolSource("editor"), {
-      ...base,
-      "environment.configuration.skills.list": () =>
-        listed([{ ...REVIEW, description }], "pol-1"),
-      "providers.nativeMutate": () => {
-        description = "Review every change.";
-        return { result: { ok: true, kind: "skills", skills: [managed] } };
-      },
-    });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-
-    const row = (await screen.findByText("review")).closest("li");
-    expect(row).not.toBeNull();
-    if (row === null) return;
-    await userEvent.click(within(row).getByRole("button", { name: "Edit" }));
-    const dialog = await screen.findByRole("dialog");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Edit" }));
-    fireEvent.change(
-      within(dialog).getByRole("textbox", { name: "When to use" }),
-      {
-        target: { value: "Review every change." },
-      },
-    );
-    await userEvent.click(
-      await within(dialog).findByRole("button", { name: "Save changes" }),
-    );
-    await waitFor(() => {
-      expect(harness.paramsOf("providers.nativeMutate")).toHaveLength(1);
-    });
-    await waitFor(() => {
-      expect(
-        within(dialog).queryByRole("button", { name: "Save changes" }),
-      ).toBeNull();
-    });
-    await userEvent.keyboard("{Escape}");
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-
-    expect(await screen.findByText("Review every change.")).toBeTruthy();
   });
 
   it("reads each skill's name, description, source and providers as the serving host lists them", async () => {
@@ -463,31 +415,6 @@ describe("The Skills page", () => {
     render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
 
     expect(await screen.findByText("Codex only")).toBeTruthy();
-  });
-
-  it("offers Edit on a written skill and Preview, with Remove, on a built-in one", async () => {
-    negotiateMethods(BASE_METHODS);
-    const harness = mountTeamPage(
-      poolSource("editor"),
-      handlers({ list: listed([REVIEW, BUILT_IN], "pol-1"), hostSkills: [] }),
-    );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-
-    const written = (await screen.findByText("review")).closest("li");
-    const builtIn = screen.getByText("find-skills").closest("li");
-    expect(written).not.toBeNull();
-    expect(builtIn).not.toBeNull();
-    if (written === null || builtIn === null) return;
-    expect(within(written).getByRole("button", { name: "Edit" })).toBeTruthy();
-    expect(
-      within(written).getByRole("button", { name: "Remove" }),
-    ).toBeTruthy();
-    expect(
-      within(builtIn).getByRole("button", { name: "Preview" }),
-    ).toBeTruthy();
-    expect(
-      within(builtIn).getByRole("button", { name: "Remove" }),
-    ).toBeTruthy();
   });
 
   it.each([
@@ -559,40 +486,23 @@ describe("The Skills page", () => {
     });
   });
 
-  it("opens a written skill's dialog editable and a built-in one's read-only, from the viewing host's managed rows", async () => {
+  it("lets an editor preview an existing Evolve skill without editing it", async () => {
     negotiateMethods(BASE_METHODS);
     const harness = mountTeamPage(
       poolSource("editor"),
       handlers({
-        list: listed([REVIEW, BUILT_IN], "pol-1"),
-        hostSkills: [
-          hostSkill("review", "managed"),
-          hostSkill("find-skills", "managed"),
-        ],
+        list: listed([REVIEW], "pol-1"),
+        hostSkills: [hostSkill("review", "managed")],
       }),
     );
     render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
 
-    const written = (await screen.findByText("review")).closest("li");
-    const builtIn = screen.getByText("find-skills").closest("li");
-    expect(written).not.toBeNull();
-    expect(builtIn).not.toBeNull();
-    if (written === null || builtIn === null) return;
     await userEvent.click(
-      within(written).getByRole("button", { name: "Edit" }),
+      await screen.findByRole("button", { name: "Preview" }),
     );
-    const editable = await screen.findByRole("dialog");
-    expect(within(editable).getByRole("button", { name: "Edit" })).toBeTruthy();
-    await userEvent.keyboard("{Escape}");
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-
-    await userEvent.click(
-      within(builtIn).getByRole("button", { name: "Preview" }),
-    );
-    const readOnly = await screen.findByRole("dialog");
-    expect(within(readOnly).queryByRole("button", { name: "Edit" })).toBeNull();
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Evolve" })).toBeNull();
   });
 
   it("gives a viewer Preview alone, with no Remove", async () => {
@@ -1455,11 +1365,6 @@ describe("The Skills page's update policies", () => {
     ...BASE_METHODS,
     "environment.configuration.skills.setPolicy": LIST,
   } as const;
-  const FROZEN: EnvironmentSkillV11 = {
-    ...REVIEW,
-    name: "locked",
-    policy: "frozen",
-  };
   const saved = {
     outcome: "saved" as const,
     revision: "pol-2",
@@ -1476,25 +1381,6 @@ describe("The Skills page's update policies", () => {
     if (row === null) throw new Error(`no row for ${name}`);
     return row;
   }
-
-  it("offers Preview and not Edit on a frozen skill, and Edit on an evolve one", async () => {
-    negotiateMethods(POLICIES);
-    const harness = mountTeamPage(
-      poolSource("editor"),
-      handlers({ list: listed([REVIEW, FROZEN], "pol-1"), hostSkills: [] }),
-    );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-
-    await screen.findByText("review");
-    const frozen = rowOf("locked");
-    expect(
-      within(frozen).getByRole("button", { name: "Preview" }),
-    ).toBeTruthy();
-    expect(within(frozen).queryByRole("button", { name: "Edit" })).toBeNull();
-    expect(
-      within(rowOf("review")).getByRole("button", { name: "Edit" }),
-    ).toBeTruthy();
-  });
 
   it("sends the chosen policy with the list's policy revision", async () => {
     negotiateMethods(POLICIES);
@@ -1580,134 +1466,7 @@ describe("The Skills page's update policies", () => {
     ).toHaveLength(2);
   });
 
-  it("asks before letting an auto-update skill evolve, and sends only once confirmed", async () => {
-    negotiateMethods(POLICIES);
-    const harness = mountTeamPage(poolSource("editor"), {
-      ...handlers({ list: listed([BUILT_IN], "pol-1"), hostSkills: [] }),
-      "environment.configuration.skills.setPolicy": () => saved,
-    });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-
-    await screen.findByText("find-skills");
-    await userEvent.click(
-      within(rowOf("find-skills")).getByRole("button", { name: "Evolve" }),
-    );
-    const dialog = await screen.findByRole("dialog");
-    expect(
-      harness.paramsOf("environment.configuration.skills.setPolicy"),
-    ).toEqual([]);
-
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Stop updates" }),
-    );
-
-    await waitFor(() => {
-      expect(
-        harness.paramsOf("environment.configuration.skills.setPolicy"),
-      ).toEqual([
-        {
-          environmentId: "env-a",
-          name: "find-skills",
-          policy: "evolve",
-          revision: "pol-1",
-        },
-      ]);
-    });
-  });
-
   describe("the open detail's own Updates control", () => {
-    it("shows the same choices as the row's control, enabled for an editor", async () => {
-      negotiateMethods(POLICIES);
-      const harness = mountTeamPage(
-        poolSource("editor"),
-        handlers({
-          list: listed([REVIEW], "pol-1"),
-          hostSkills: [hostSkill("review", "managed")],
-        }),
-      );
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-
-      await userEvent.click(
-        await screen.findByRole("button", { name: "Edit" }),
-      );
-      const dialog = await screen.findByRole("dialog");
-      const group = within(dialog).getByRole("group", {
-        name: "Updates for review",
-      });
-      expect(
-        within(group)
-          .getAllByRole("button")
-          .map((b) => b.textContent),
-      ).toEqual(["Evolve", "Frozen"]);
-      expect(group.getAttribute("aria-disabled")).toBeNull();
-    });
-
-    it("changes a skill's policy from the open detail through the same confirm and revision path as the row, and updates the pressed segment once saved", async () => {
-      negotiateMethods(POLICIES);
-      let moved = false;
-      const harness = mountTeamPage(poolSource("editor"), {
-        ...handlers({
-          list: listed([BUILT_IN], "pol-1"),
-          hostSkills: [hostSkill("find-skills", "managed")],
-        }),
-        "environment.configuration.skills.list": () =>
-          listed(
-            [{ ...BUILT_IN, policy: moved ? "evolve" : "auto-update" }],
-            "pol-1",
-          ),
-        "environment.configuration.skills.setPolicy": () => {
-          moved = true;
-          return saved;
-        },
-      });
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-
-      await userEvent.click(
-        await screen.findByRole("button", { name: "Preview" }),
-      );
-      const dialog = await screen.findByRole("dialog");
-      const group = within(dialog).getByRole("group", {
-        name: "Updates for find-skills",
-      });
-      await userEvent.click(
-        within(group).getByRole("button", { name: "Evolve" }),
-      );
-
-      const confirm = await screen.findByRole("dialog", {
-        name: "Stop updates for find-skills?",
-      });
-      expect(
-        harness.paramsOf("environment.configuration.skills.setPolicy"),
-      ).toEqual([]);
-      await userEvent.click(
-        within(confirm).getByRole("button", { name: "Stop updates" }),
-      );
-
-      await waitFor(() => {
-        expect(
-          harness.paramsOf("environment.configuration.skills.setPolicy"),
-        ).toEqual([
-          {
-            environmentId: "env-a",
-            name: "find-skills",
-            policy: "evolve",
-            revision: "pol-1",
-          },
-        ]);
-      });
-      await waitFor(() => {
-        expect(
-          within(
-            within(dialog).getByRole("group", {
-              name: "Updates for find-skills",
-            }),
-          )
-            .getByRole("button", { name: "Evolve" })
-            .getAttribute("aria-pressed"),
-        ).toBe("true");
-      });
-    });
-
     it("leaves the detail's control disabled for a viewer, who gets Preview with no way to change it", async () => {
       negotiateMethods(POLICIES);
       const harness = mountTeamPage(
@@ -1729,95 +1488,6 @@ describe("The Skills page's update policies", () => {
       expect(group.getAttribute("aria-disabled")).toBe("true");
       for (const button of within(group).getAllByRole("button"))
         expect(button).toHaveProperty("disabled", true);
-    });
-
-    it("holds the detail's control disabled while its own write is in flight, and frees it once the answer lands", async () => {
-      negotiateMethods(POLICIES);
-      let release: () => void = () => undefined;
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const harness = mountTeamPage(poolSource("editor"), {
-        ...handlers({
-          list: listed([FROZEN], "pol-1"),
-          hostSkills: [hostSkill("locked", "managed")],
-        }),
-        "environment.configuration.skills.setPolicy": async () => {
-          await held;
-          return saved;
-        },
-      });
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-
-      await userEvent.click(
-        await screen.findByRole("button", { name: "Preview" }),
-      );
-      const dialog = await screen.findByRole("dialog");
-      const group = within(dialog).getByRole("group", {
-        name: "Updates for locked",
-      });
-      await userEvent.click(
-        within(group).getByRole("button", { name: "Evolve" }),
-      );
-
-      await waitFor(() => {
-        expect(group.getAttribute("aria-disabled")).toBe("true");
-      });
-      // The row's own control takes the same write: both hold disabled
-      // together. The row sits under the dialog's `aria-hidden` background,
-      // so it is found as plain DOM rather than through an accessible query.
-      const groups = document.querySelectorAll<HTMLElement>(
-        '[role="group"][aria-label="Updates for locked"]',
-      );
-      const rowGroup = Array.from(groups).find((element) => element !== group);
-      expect(rowGroup?.getAttribute("aria-disabled")).toBe("true");
-
-      release();
-
-      await waitFor(() => {
-        expect(group.getAttribute("aria-disabled")).toBeNull();
-      });
-    });
-
-    it("resends a policy change from the open detail against the revision a stale answer's reread returns, as the row does", async () => {
-      negotiateMethods(POLICIES);
-      let moved = false;
-      const harness = mountTeamPage(poolSource("editor"), {
-        ...handlers({
-          list: listed([REVIEW], "pol-1"),
-          hostSkills: [hostSkill("review", "managed")],
-        }),
-        "environment.configuration.skills.list": () =>
-          listed([REVIEW], moved ? "pol-2" : "pol-1"),
-        "environment.configuration.skills.setPolicy": () => {
-          const first = !moved;
-          moved = true;
-          return first ? stale : saved;
-        },
-      });
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-
-      await userEvent.click(
-        await screen.findByRole("button", { name: "Edit" }),
-      );
-      const dialog = await screen.findByRole("dialog");
-      const group = within(dialog).getByRole("group", {
-        name: "Updates for review",
-      });
-      await userEvent.click(
-        within(group).getByRole("button", { name: "Frozen" }),
-      );
-
-      await waitFor(() => {
-        expect(
-          harness.paramsOf("environment.configuration.skills.setPolicy"),
-        ).toMatchObject([{ revision: "pol-1" }, { revision: "pol-2" }]);
-      });
-      // The retry's answer is handled once the control is free again.
-      await waitFor(() => {
-        expect(group.getAttribute("aria-disabled")).toBeNull();
-      });
-      expect(within(dialog).queryByText(/Changed by/)).toBeNull();
     });
   });
 
@@ -1951,152 +1621,6 @@ describe("The Skills page's update policies", () => {
       expect(screen.getByRole("dialog")).toBe(dialog);
     });
 
-    it.each<readonly [string, Partial<EnvironmentSkillV11>]>([
-      ["another editor's update changes its version", { version: "2b3d80e" }],
-      [
-        "a switch back to auto-update replaces its edit while its version stays",
-        { policy: "auto-update", edited: false },
-      ],
-    ])(
-      "reads SKILL.md again, and shows the new instructions, when %s under the open skill",
-      async (_label, moved) => {
-        negotiateHosted();
-        let reads = 0;
-        Object.defineProperty(skillFile, "text", {
-          configurable: true,
-          get: () => {
-            reads += 1;
-            return reads === 1
-              ? "---\nname: review\n---\n\n# Instructions at version one\n"
-              : "---\nname: review\n---\n\n# Instructions at version two\n";
-          },
-          set: (value: string) => {
-            Object.defineProperty(skillFile, "text", {
-              configurable: true,
-              writable: true,
-              value,
-            });
-          },
-        });
-        let change: Partial<EnvironmentSkillV11> = {};
-        const row = (): EnvironmentSkillV11 => ({
-          ...REVIEW,
-          policy: "evolve",
-          edited: true,
-          upstream: {
-            source: "https://github.com/acme/skills.git",
-            ref: "dev",
-          },
-          version: "1a2c79d",
-          ...change,
-        });
-        const harness = mountTeamPage(poolSource("editor"), {
-          ...handlers({
-            list: listed([row()], "pol-1"),
-            hostSkills: [hostSkill("review", "managed")],
-          }),
-          "environment.configuration.skills.list": () =>
-            listed([row()], "pol-1"),
-        });
-        render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-
-        await screen.findByText("review");
-        await userEvent.click(
-          within(rowOf("review")).getByRole("button", { name: "Edit" }),
-        );
-        const dialog = await screen.findByRole("dialog");
-        expect(
-          (await within(dialog).findAllByText(/Instructions at version one/))
-            .length,
-        ).toBeGreaterThan(0);
-        expect(reads).toBe(1);
-
-        change = moved;
-        await act(async () => {
-          await harness.queryClient.invalidateQueries();
-        });
-
-        expect(
-          (await within(dialog).findAllByText(/Instructions at version two/))
-            .length,
-        ).toBeGreaterThan(0);
-        expect(within(dialog).queryAllByText(/version one/)).toHaveLength(0);
-        expect(reads).toBe(2);
-      },
-    );
-
-    it("disables Edit and Update from source in an open dialog while the update is pending, and frees both once it lands", async () => {
-      negotiateHosted();
-      let release: () => void = () => {};
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      let reread = false;
-      const row = (): EnvironmentSkillV11 => ({
-        ...REVIEW,
-        origin: "bundled",
-        policy: "evolve",
-        // A further update stays available, so the button is still drawn.
-        version: reread ? "2.0.0" : "1.0.0",
-        updateAvailable: true,
-      });
-      const harness = mountTeamPage(poolSource("editor"), {
-        ...handlers({
-          list: listed([row()], "pol-1"),
-          hostSkills: [hostSkill("review", "managed")],
-        }),
-        "environment.configuration.skills.list": () => listed([row()], "pol-1"),
-        [UPDATE]: async () => {
-          await held;
-          reread = true;
-          return applied;
-        },
-      });
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-
-      await screen.findByText("review");
-      await userEvent.click(
-        within(rowOf("review")).getByRole("button", { name: "Edit" }),
-      );
-      const dialog = await screen.findByRole("dialog");
-      const update = await within(dialog).findByRole("button", {
-        name: "Update from source",
-      });
-      const edit = within(dialog).getByRole("button", { name: "Edit" });
-      expect(update.hasAttribute("disabled")).toBe(false);
-      expect(edit.hasAttribute("disabled")).toBe(false);
-
-      await userEvent.click(update);
-
-      await waitFor(() => {
-        expect(harness.paramsOf(UPDATE)).toHaveLength(1);
-      });
-      const pending = within(dialog).getByRole("button", {
-        name: "Update from source",
-      });
-      expect(pending.hasAttribute("disabled")).toBe(true);
-      expect(
-        within(dialog)
-          .getByRole("button", { name: "Edit" })
-          .hasAttribute("disabled"),
-      ).toBe(true);
-
-      release();
-
-      await waitFor(() => {
-        expect(
-          within(dialog)
-            .getByRole("button", { name: "Update from source" })
-            .hasAttribute("disabled"),
-        ).toBe(false);
-        expect(
-          within(dialog)
-            .getByRole("button", { name: "Edit" })
-            .hasAttribute("disabled"),
-        ).toBe(false);
-      });
-    });
-
     describe("while the page rereads the list", () => {
       const LIST_METHOD = "environment.configuration.skills.list";
 
@@ -2150,72 +1674,6 @@ describe("The Skills page's update policies", () => {
         expect(
           harness.paramsOf("environment.configuration.skills.setPolicy"),
         ).toHaveLength(1);
-      });
-
-      it("keeps Edit and Update from source disabled in an open dialog through the reread after an applied update", async () => {
-        negotiateHosted();
-        let gate: Promise<void> | null = null;
-        let release: () => void = () => undefined;
-        let waiting = 0;
-        const row: EnvironmentSkillV11 = {
-          ...REVIEW,
-          origin: "bundled",
-          policy: "evolve",
-          updateAvailable: true,
-        };
-        const harness = mountTeamPage(poolSource("editor"), {
-          ...handlers({
-            list: listed([row], "pol-1"),
-            hostSkills: [hostSkill("review", "managed")],
-          }),
-          [LIST_METHOD]: async () => {
-            if (gate !== null) {
-              waiting += 1;
-              await gate;
-            }
-            return listed([row], "pol-1");
-          },
-          [UPDATE]: () => {
-            gate = new Promise<void>((resolve) => {
-              release = resolve;
-            });
-            return applied;
-          },
-        });
-        render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-
-        await screen.findByText("review");
-        await userEvent.click(
-          within(rowOf("review")).getByRole("button", { name: "Edit" }),
-        );
-        const dialog = await screen.findByRole("dialog");
-        await userEvent.click(
-          await within(dialog).findByRole("button", {
-            name: "Update from source",
-          }),
-        );
-
-        // The update has been answered; its reread is the one held.
-        await waitFor(() => {
-          expect(waiting).toBeGreaterThan(0);
-        });
-        for (const name of ["Edit", "Update from source"])
-          expect(
-            within(dialog)
-              .getByRole("button", { name })
-              .hasAttribute("disabled"),
-          ).toBe(true);
-
-        release();
-
-        await waitFor(() => {
-          for (const name of ["Edit", "Update from source"])
-            expect(
-              within(dialog)
-                .getByRole("button", { name })
-                .hasAttribute("disabled"),
-            ).toBe(false);
-        });
       });
     });
 
@@ -2329,228 +1787,6 @@ describe("The Skills page's update policies", () => {
     });
   });
 
-  describe("when the skill is removed under an open editor", () => {
-    /** Opens `review`'s detail and presses Edit; `remove` then drops it from both lists. */
-    async function editingThenRemoved() {
-      negotiateMethods(POLICIES);
-      let present = true;
-      const managed = [hostSkill("review", "managed")];
-      const harness = mountTeamPage(poolSource("editor"), {
-        ...handlers({ list: listed([REVIEW], "pol-1"), hostSkills: managed }),
-        "environment.configuration.skills.list": () =>
-          listed(present ? [REVIEW] : [], "pol-1"),
-      });
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-      await screen.findByText("review");
-      await userEvent.click(
-        within(rowOf("review")).getByRole("button", { name: "Edit" }),
-      );
-      const dialog = await screen.findByRole("dialog");
-      await userEvent.click(
-        await within(dialog).findByRole("button", { name: "Edit" }),
-      );
-      const remove = async (): Promise<void> => {
-        present = false;
-        managed.splice(0);
-        await act(async () => {
-          await harness.queryClient.invalidateQueries();
-        });
-      };
-      return { dialog, remove };
-    }
-
-    it("keeps a dirty draft open, locked, with the removed line, and still asks before it is discarded", async () => {
-      const { dialog, remove } = await editingThenRemoved();
-      fireEvent.change(
-        within(dialog).getByRole("textbox", { name: "When to use" }),
-        { target: { value: "Review every change." } },
-      );
-
-      await remove();
-
-      await waitFor(() => {
-        expect(
-          within(dialog).getByText("This skill was removed from Acme."),
-        ).toBeTruthy();
-      });
-      expect(
-        within(dialog).getByRole("textbox", { name: "When to use" }),
-      ).toHaveProperty("value", "Review every change.");
-      expect(
-        within(dialog)
-          .getByRole("button", { name: "Save changes" })
-          .hasAttribute("disabled"),
-      ).toBe(true);
-
-      await userEvent.keyboard("{Escape}");
-
-      const confirm = await screen.findByTestId("skill-unsaved-changes-dialog");
-      await userEvent.click(
-        within(confirm).getByRole("button", { name: "Discard changes" }),
-      );
-      await waitFor(() => {
-        expect(screen.queryByRole("dialog")).toBeNull();
-      });
-    });
-
-    it("closes a clean editor at once, with no confirm", async () => {
-      const { remove } = await editingThenRemoved();
-
-      await remove();
-
-      await waitFor(() => {
-        expect(screen.queryByRole("dialog")).toBeNull();
-      });
-      expect(screen.queryByTestId("skill-unsaved-changes-dialog")).toBeNull();
-    });
-  });
-
-  describe("when the skill turns frozen under an open editor", () => {
-    const READ_ONLY_LINE =
-      "This skill can't be edited while it's set to Auto-update or Frozen. Switch it to Evolve to edit it.";
-
-    /** Opens `review`'s detail and presses Edit; the next list then reads it frozen. */
-    async function editingThenFrozen() {
-      negotiateMethods(POLICIES);
-      let policy: "evolve" | "frozen" = "evolve";
-      const harness = mountTeamPage(poolSource("editor"), {
-        ...handlers({
-          list: listed([REVIEW], "pol-1"),
-          hostSkills: [hostSkill("review", "managed")],
-        }),
-        "environment.configuration.skills.list": () =>
-          listed([{ ...REVIEW, policy }], "pol-1"),
-      });
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-      await screen.findByText("review");
-      await userEvent.click(
-        within(rowOf("review")).getByRole("button", { name: "Edit" }),
-      );
-      const dialog = await screen.findByRole("dialog");
-      await userEvent.click(
-        await within(dialog).findByRole("button", { name: "Edit" }),
-      );
-      const freeze = async (): Promise<void> => {
-        policy = "frozen";
-        await act(async () => {
-          await harness.queryClient.invalidateQueries();
-        });
-      };
-      return { dialog, freeze };
-    }
-
-    it("keeps a dirty draft, locked, with the refusal line, and still asks before it is discarded", async () => {
-      const { dialog, freeze } = await editingThenFrozen();
-      fireEvent.change(
-        within(dialog).getByRole("textbox", { name: "When to use" }),
-        { target: { value: "Review every change." } },
-      );
-
-      await freeze();
-
-      await waitFor(() => {
-        expect(within(dialog).getByText(READ_ONLY_LINE)).toBeTruthy();
-      });
-      expect(
-        within(dialog).getByRole("textbox", { name: "When to use" }),
-      ).toHaveProperty("value", "Review every change.");
-      expect(
-        within(dialog)
-          .getByRole("button", { name: "Save changes" })
-          .hasAttribute("disabled"),
-      ).toBe(true);
-
-      await userEvent.keyboard("{Escape}");
-
-      const confirm = await screen.findByTestId("skill-unsaved-changes-dialog");
-      await userEvent.click(
-        within(confirm).getByRole("button", { name: "Discard changes" }),
-      );
-      await waitFor(() => {
-        expect(screen.queryByRole("dialog")).toBeNull();
-      });
-    });
-
-    it("shows the read-only view at once for a clean editor, with no Save and no confirm", async () => {
-      const { dialog, freeze } = await editingThenFrozen();
-      expect(
-        within(dialog).getByRole("button", { name: "Save changes" }),
-      ).toBeTruthy();
-
-      await freeze();
-
-      await waitFor(() => {
-        expect(
-          within(dialog).queryByRole("button", { name: "Save changes" }),
-        ).toBeNull();
-      });
-      expect(within(dialog).queryByRole("textbox")).toBeNull();
-      expect(within(dialog).queryByText(READ_ONLY_LINE)).toBeNull();
-      expect(screen.queryByTestId("skill-unsaved-changes-dialog")).toBeNull();
-    });
-  });
-
-  describe("when the viewing host's own native list briefly drops the open skill", () => {
-    // Distinct from "removed under an open editor" above: there, the ROOM's
-    // configuration list drops the skill (`detailSkill`'s own retention).
-    // Here the room's list still names it, but the viewing host's native
-    // `providers.list` answer momentarily does not - the detail's INNER
-    // `row = useLastRow(found, props.draftHeld)` is what has to hold the
-    // last-read row then, independently of the outer one.
-    it("keeps a dirty draft on the last host row it read, not the read-failed view, while the room's own list still names the skill", async () => {
-      negotiateMethods(POLICIES);
-      let onHost = true;
-      const harness = mountTeamPage(poolSource("editor"), {
-        ...handlers({
-          list: listed([REVIEW], "pol-1"),
-          hostSkills: [hostSkill("review", "managed")],
-        }),
-        "providers.list": (request) =>
-          request.native === null
-            ? {
-                providers: CAPABLE.map((id) =>
-                  providerState(id, { mcp: false, skills: true }),
-                ),
-                native: null,
-              }
-            : {
-                providers: [],
-                native: {
-                  ok: true as const,
-                  kind: "skills" as const,
-                  skills: onHost ? [hostSkill("review", "managed")] : [],
-                },
-              },
-      });
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-
-      await userEvent.click(
-        await screen.findByRole("button", { name: "Edit" }),
-      );
-      const dialog = await screen.findByRole("dialog");
-      await userEvent.click(
-        await within(dialog).findByRole("button", { name: "Edit" }),
-      );
-      fireEvent.change(
-        within(dialog).getByRole("textbox", { name: "When to use" }),
-        { target: { value: "A draft in progress." } },
-      );
-
-      onHost = false;
-      await act(async () => {
-        await harness.queryClient.invalidateQueries();
-      });
-
-      expect(screen.getByRole("dialog")).toBe(dialog);
-      expect(
-        within(dialog).getByRole("textbox", { name: "When to use" }),
-      ).toHaveProperty("value", "A draft in progress.");
-      expect(
-        within(dialog).queryByText("Couldn't find this skill's files."),
-      ).toBeNull();
-    });
-  });
-
   it("offers Auto-update on a built-in and not on a skill with nothing to follow", async () => {
     negotiateMethods(POLICIES);
     const harness = mountTeamPage(
@@ -2573,56 +1809,8 @@ describe("The Skills page's update policies", () => {
       )
         .getAllByRole("button")
         .map((button) => button.textContent);
-    expect(options("review")).toEqual(["Evolve", "Frozen"]);
-    expect(options("find-skills")).toEqual(["Auto-update", "Evolve", "Frozen"]);
-  });
-
-  it("freezes a room skill with no upstream without a confirm, and offers Preview and no Edit once it reads frozen", async () => {
-    negotiateMethods(POLICIES);
-    let frozen = false;
-    const harness = mountTeamPage(poolSource("editor"), {
-      ...handlers({ list: listed([REVIEW], "pol-1"), hostSkills: [] }),
-      "environment.configuration.skills.list": () =>
-        listed([{ ...REVIEW, policy: frozen ? "frozen" : "evolve" }], "pol-1"),
-      "environment.configuration.skills.setPolicy": () => {
-        frozen = true;
-        return saved;
-      },
-    });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
-
-    await screen.findByText("review");
-    expect(
-      within(rowOf("review")).getByRole("button", { name: "Edit" }),
-    ).toBeTruthy();
-    await userEvent.click(
-      within(rowOf("review")).getByRole("button", { name: "Frozen" }),
-    );
-
-    await waitFor(() => {
-      expect(
-        within(rowOf("review"))
-          .getByRole("button", { name: "Frozen" })
-          .getAttribute("aria-pressed"),
-      ).toBe("true");
-    });
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(
-      harness.paramsOf("environment.configuration.skills.setPolicy"),
-    ).toEqual([
-      {
-        environmentId: "env-a",
-        name: "review",
-        policy: "frozen",
-        revision: "pol-1",
-      },
-    ]);
-    expect(
-      within(rowOf("review")).getByRole("button", { name: "Preview" }),
-    ).toBeTruthy();
-    expect(
-      within(rowOf("review")).queryByRole("button", { name: "Edit" }),
-    ).toBeNull();
+    expect(options("review")).toEqual(["Frozen"]);
+    expect(options("find-skills")).toEqual(["Auto-update", "Frozen"]);
   });
 });
 

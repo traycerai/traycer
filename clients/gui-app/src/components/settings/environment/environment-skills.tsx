@@ -4,7 +4,6 @@ import { useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import {
-  ENVIRONMENT_SKILL_READ_ONLY_REASON,
   type EnvironmentConfigurationSkillsListResponseV11,
   type EnvironmentConfigurationSkillsStateResponse,
   type EnvironmentConfigurationSkillSetPolicyResponse,
@@ -30,7 +29,6 @@ import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useProvidersSkillsList } from "@/hooks/providers/use-providers-skills-list-query";
-import { useProvidersSkillsMutate } from "@/hooks/providers/use-providers-skills-mutate-mutation";
 import { useConfigurationReadClient } from "@/hooks/environment/team/use-configuration-read-client";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import {
@@ -39,8 +37,6 @@ import {
   useEnvironmentSkillsQuery,
   useEnvironmentSkillsStateQuery,
 } from "@/hooks/environment/team/use-environment-skills";
-import { isProviderNativeRpcError } from "@/hooks/providers/native-response-map";
-import { fileContentRevision } from "@/lib/workspace/file-content-revision";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
@@ -61,9 +57,6 @@ import {
   AUTO_UPDATE_LABEL,
   BUILT_IN_SKILL_LINE,
   DELETED_BUILT_INS_HEADING,
-  EVOLVE_LABEL,
-  READ_ONLY_EDIT_REFUSAL,
-  skillRemovedLine,
   REMOVE_SKILL_LABEL,
   REMOVING_SKILL_LINE,
   RESTORE_SKILL_LABEL,
@@ -74,8 +67,6 @@ import {
   SKILL_UPDATE_NOW_LABEL,
   autoUpdateDescription,
   autoUpdateTitle,
-  evolveDescription,
-  evolveTitle,
   noSkillsLine,
   providersPhrase,
   removeSkillReach,
@@ -207,7 +198,7 @@ function SkillsPage(props: { readonly children: ReactNode }): ReactNode {
 
 /**
  * The configuration's skills, once each: on the page (`providerId` null) with
- * the providers that use each, Preview or Edit and Remove; on a provider's
+ * the providers that use each, Preview and Remove; on a provider's
  * tab with that provider's switch.
  */
 function EnvironmentSkills(props: {
@@ -233,7 +224,7 @@ function EnvironmentSkills(props: {
       {picker}
     </>
   );
-  // Listing and the writes go through the room; Preview and Edit read the
+  // Listing and the writes go through the room; Preview reads the
   // skill's files where a picked host projects them. The page names no host
   // for a list that came from the room, so the picker is drawn only where a
   // host is what the page is missing.
@@ -273,8 +264,6 @@ function EnvironmentSkills(props: {
   if (query.data.outcome === "not_served")
     return wrap(<section className="flex flex-col gap-3">{noHost}</section>);
   const { skills, revision } = query.data;
-  // An editor checks sources and imports on the viewing host, which only a
-  // picked host offers.
   const list =
     props.providerId === null ? (
       <SkillsPageList
@@ -405,21 +394,17 @@ function policyNeedsConfirm(
   skill: EnvironmentSkillV11,
   policy: EnvironmentSkillPolicy,
 ): boolean {
-  return (
-    (policy === "evolve" && skill.policy === "auto-update") ||
-    (policy === "auto-update" && skill.edited)
-  );
+  return policy === "auto-update" && skill.edited;
 }
 
 function SkillsPageList(props: {
   readonly listed: ListedSkills;
-  /** The viewing host checks each skill's source again on asking. */
   /** May change the configuration's skills: their policies included. */
   readonly canEdit: boolean;
   /** May remove one: `canEdit` on a serving tier that removes skills. */
   readonly canRemove: boolean;
   readonly switchesAvailable: boolean;
-  /** Whether a viewing host serves Preview and Edit; the list needs none. */
+  /** Whether a viewing host serves Preview; the list needs none. */
   readonly hosted: boolean;
   /** The serving tier sets policies; an older one shows none. */
   readonly policiesSettable: boolean;
@@ -453,11 +438,7 @@ function SkillsPageList(props: {
   const { skills, deletedBundled } = props.listed;
   const leaving = useLeavingRows(skills);
   const open = rowNamed(skills, openName);
-  // A detail holding unsaved changes stays open on the last row it showed
-  // when its skill leaves the list (another editor removed it); a clean one
-  // closes with it.
-  const [draftHeld, setDraftHeld] = useState(false);
-  const detailSkill = useLastRow(open, draftHeld);
+  const detailSkill = open;
   const removeIssue =
     remove.data === undefined
       ? null
@@ -675,9 +656,7 @@ function SkillsPageList(props: {
                             size="sm"
                             onClick={() => setOpenName(skill.name)}
                           >
-                            {editable(props.canEdit, skill)
-                              ? "Edit"
-                              : "Preview"}
+                            Preview
                           </Button>
                         ) : null}
                         {/* A removed built-in comes back from Deleted built-ins. */}
@@ -791,21 +770,15 @@ function SkillsPageList(props: {
               available={props.policiesSettable}
               canEdit={props.canEdit}
               writing={writing}
-              removed={open === null}
-              draftHeld={draftHeld}
               onChoose={choosePolicy}
             />
           }
-          removed={open === null}
           configuration={name}
           providerId={providers.at(0) ?? "claude-code"}
-          canEdit={editable(props.canEdit, detailSkill)}
           canUpdate={canUpdate(detailSkill)}
           updatePending={update.isPending}
           actionsDisabled={writing}
           contentEpoch={contentEpoch}
-          draftHeld={draftHeld}
-          onDraftHeldChange={setDraftHeld}
           onRequestUpdate={() => requestUpdate(detailSkill)}
           onClose={() => setOpenName(null)}
         />
@@ -828,8 +801,6 @@ function DetailPolicyControl(props: {
   readonly available: boolean;
   readonly canEdit: boolean;
   readonly writing: boolean;
-  readonly removed: boolean;
-  readonly draftHeld: boolean;
   readonly onChoose: (
     skill: EnvironmentSkillV11,
     policy: EnvironmentSkillPolicy,
@@ -846,24 +817,12 @@ function DetailPolicyControl(props: {
           value={props.skill.policy}
           options={policyOptions(props.skill)}
           ariaLabel={`Updates for ${props.skill.name}`}
-          disabled={
-            !props.canEdit || props.writing || props.removed || props.draftHeld
-          }
+          disabled={!props.canEdit || props.writing}
           onChange={(policy) => props.onChoose(props.skill, policy)}
         />
       </div>
     </>
   );
-}
-
-/**
- * `row` while there is one; once it is gone, the last one seen while `keep`
- * holds, so a detail with unsaved changes outlives its row.
- */
-function useLastRow<Row>(row: Row | null, keep: boolean): Row | null {
-  const [last, setLast] = useState<Row | null>(row);
-  if (row !== null && row !== last) setLast(row);
-  return row ?? (keep ? last : null);
 }
 
 /** The rows a removal was sent for, as the list sees them. */
@@ -911,7 +870,7 @@ function policyOptions(skill: EnvironmentSkillV11): ReadonlyArray<{
   readonly label: string;
 }> {
   const follows = skill.origin === "bundled";
-  return (["auto-update", "evolve", "frozen"] as const)
+  return (["auto-update", "frozen"] as const)
     .filter((policy) => follows || policy !== "auto-update")
     .map((policy) => ({ value: policy, label: SKILL_POLICY_LABELS[policy] }));
 }
@@ -928,12 +887,6 @@ function choiceWords(choice: PendingSkillChoice): {
       title: updateTitle(skill),
       description: updateDescription(skill),
       action: SKILL_UPDATE_NOW_LABEL,
-    };
-  if (choice.policy === "evolve")
-    return {
-      title: evolveTitle(skill),
-      description: evolveDescription(skill),
-      action: EVOLVE_LABEL,
     };
   return {
     title: autoUpdateTitle(skill),
@@ -992,14 +945,6 @@ function RemoveSkillDialog(props: {
   );
 }
 
-/**
- * Only an `evolve` skill is edited in place, a built-in included; any other
- * is previewed, and its policy control is the way to make it editable.
- */
-function editable(canEdit: boolean, skill: EnvironmentSkillV11): boolean {
-  return canEdit && skill.policy === "evolve";
-}
-
 /** Where a skill's version comes from, as the detail's Source row says it. */
 function skillOriginLine(skill: EnvironmentSkillV11): string | null {
   if (skill.origin !== "bundled") return null;
@@ -1007,36 +952,27 @@ function skillOriginLine(skill: EnvironmentSkillV11): string | null {
 }
 
 /**
- * One skill's files, read and edited where the viewing host projects the
- * configuration's skills: the row a provider lists for it there. An edit
- * there reaches the configuration like any change in its skills.
+ * One skill's files, read where the viewing host projects the configuration's
+ * skills: the row a provider lists for it there.
  */
 function EnvironmentSkillDetail(props: {
   readonly skill: EnvironmentSkillV11;
   readonly policyIssue: ConfigurationWriteIssue;
   readonly policyControl: ReactNode;
-  /** Another editor removed it while this detail held unsaved changes. */
-  readonly removed: boolean;
   readonly configuration: string;
   readonly providerId: ProviderId;
-  readonly canEdit: boolean;
   readonly canUpdate: boolean;
   readonly updatePending: boolean;
   /**
    * The page is writing or rereading what a write changed (an update or a
-   * restore replacing files included): no edit or second update starts
-   * meanwhile, so no draft is lost and no answer lands over a newer one.
+   * restore replacing files included): no second update starts meanwhile.
    */
   readonly actionsDisabled: boolean;
   /** Moves when an update or a restore replaced the skill's files. */
   readonly contentEpoch: number;
-  /** The dialog holds unsaved changes: it stays through its files leaving. */
-  readonly draftHeld: boolean;
-  readonly onDraftHeldChange: (held: boolean) => void;
   readonly onRequestUpdate: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const source = useConfigurationSource();
   const name = props.configuration;
   const hostId = useAddressableHostId();
   const list = useProvidersSkillsList({
@@ -1045,16 +981,11 @@ function EnvironmentSkillDetail(props: {
     workspaceRoot: null,
     enabled: true,
   });
-  const mutate = useProvidersSkillsMutate();
-  const [error, setError] = useState<string | null>(null);
-  const [epoch, setEpoch] = useState(0);
-  const row = useLastRow(
+  const row =
     list.data?.skills.find(
       (skill) => skill.source === "managed" && skill.name === props.skill.name,
-    ) ?? null,
-    props.draftHeld,
-  );
-  // Edit or Preview opens on this second read, so it says where that read
+    ) ?? null;
+  // Preview opens on this second read, so it says where that read
   // is rather than opening nothing.
   if (list.isError && !list.isFetching && row === null)
     return (
@@ -1086,66 +1017,24 @@ function EnvironmentSkillDetail(props: {
       sourceLabel={skillSourcePhrase(props.skill.origin, name)}
       removal={{ kind: "hidden" }}
       removePending={false}
-      // The flag disables Edit and Update too; Remove is not offered here.
+      // The flag disables Update; Remove is not offered here.
       removeDisabled={props.actionsDisabled}
-      actionError={error}
+      actionError={null}
       lockedNote={null}
-      // A removed skill takes no edit or update: its draft can be discarded.
-      canEdit={props.canEdit ? !props.removed : false}
-      // A draft open when the skill turns read-only, or leaves, stays, Save off.
-      editRevokedNote={
-        props.removed ? skillRemovedLine(name) : READ_ONLY_EDIT_REFUSAL
-      }
-      onDraftHeldChange={props.onDraftHeldChange}
-      canUpdate={props.canUpdate ? !props.removed : false}
+      canEdit={false}
+      editRevokedNote={null}
+      onDraftHeldChange={null}
+      canUpdate={props.canUpdate}
       origin={skillOriginLine(props.skill)}
       updatePending={props.updatePending}
-      editPending={mutate.isPending}
-      onStartEdit={() => setError(null)}
-      onSave={(target) =>
-        fileContentRevision(target.baseline)
-          .then((expectedHash) =>
-            mutate.mutateAsync({
-              providerId: props.providerId,
-              environmentId:
-                source.kind === "pool" ? source.environmentId : null,
-              scope: "global",
-              workspaceRoot: null,
-              mutation: {
-                action: "edit",
-                path: target.path,
-                expectedHash,
-                name: target.name,
-                description: target.description,
-                body: target.body,
-              },
-              suppressToast: true,
-            }),
-          )
-          .then(() => {
-            setEpoch((value) => value + 1);
-            return true;
-          })
-          .catch((error: unknown) => {
-            // The host refuses an edit its policy takes none of.
-            setError(
-              isProviderNativeRpcError(error) &&
-                error.nativeDetail === ENVIRONMENT_SKILL_READ_ONLY_REASON
-                ? READ_ONLY_EDIT_REFUSAL
-                : "Couldn't edit this skill.",
-            );
-            return false;
-          })
-      }
+      editPending={false}
+      onStartEdit={() => undefined}
+      onSave={null}
       onRequestUpdate={props.onRequestUpdate}
       onRequestRemove={() => undefined}
       onClose={props.onClose}
-      // Either move reads the files again: this dialog's edit, or a write
-      // that replaced them; so does the listed row's content moving under
-      // the open detail: another editor's update or restore (the version),
-      // or a switch back to auto-update that replaced an edit while the
-      // version stayed (the policy and the edited flag).
-      fileEpoch={epoch + props.contentEpoch}
+      // Reread when an update, restore or policy change replaces the files.
+      fileEpoch={props.contentEpoch}
       contentKey={`${props.skill.version ?? ""}:${props.skill.policy}:${String(props.skill.edited)}`}
     />
   );

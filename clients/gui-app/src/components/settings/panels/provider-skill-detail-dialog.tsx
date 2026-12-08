@@ -109,7 +109,7 @@ function useSkillEditor(args: {
   readonly skill: ProviderSkill;
   readonly raw: string | null;
   readonly locked: boolean;
-  readonly onSave: (target: SkillEditTarget) => Promise<boolean>;
+  readonly onSave: ((target: SkillEditTarget) => Promise<boolean>) | null;
 }): SkillEditor {
   // The real values land through the content's reset once the file is read;
   // these are the form's first defaults, before any content mounted.
@@ -121,7 +121,7 @@ function useSkillEditor(args: {
   const form = useForm({
     defaultValues: editValues(initial),
     onSubmit: async ({ value }) => {
-      if (args.locked) return;
+      if (args.locked || args.onSave === null) return;
       const normalized = normalizeEditValues(value);
       const saved = await args.onSave({
         path: args.skill.path,
@@ -146,6 +146,18 @@ function useSkillEditor(args: {
     setExitIntent,
     baselineRef,
     surfaceRef,
+  };
+}
+
+function withOptimisticContent(
+  save: ((target: SkillEditTarget) => Promise<boolean>) | null,
+  setContent: (content: string) => void,
+): ((target: SkillEditTarget) => Promise<boolean>) | null {
+  if (save === null) return null;
+  return async (target) => {
+    const saved = await save(target);
+    if (saved) setContent(previewSkillMd(target));
+    return saved;
   };
 }
 
@@ -181,7 +193,7 @@ export function ProviderSkillDetailDialog(props: {
   readonly updatePending: boolean;
   readonly editPending: boolean;
   readonly onStartEdit: () => void;
-  readonly onSave: (target: SkillEditTarget) => Promise<boolean>;
+  readonly onSave: ((target: SkillEditTarget) => Promise<boolean>) | null;
   readonly onRequestUpdate: () => void;
   readonly onRequestRemove: () => void;
   readonly onClose: () => void;
@@ -230,11 +242,7 @@ export function ProviderSkillDetailDialog(props: {
     skill: props.skill,
     raw: editorRaw,
     locked: !props.canEdit,
-    onSave: async (target) => {
-      const saved = await props.onSave(target);
-      if (saved) setOptimisticContent(previewSkillMd(target));
-      return saved;
-    },
+    onSave: withOptimisticContent(props.onSave, setOptimisticContent),
   });
 
   return (

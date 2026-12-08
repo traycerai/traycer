@@ -90,20 +90,10 @@ export const SKILL_POLICY_LABELS = {
 
 /** What each policy does, under the page's list. */
 export const SKILL_POLICIES_LINE =
-  "Auto-update: follows the built-in version. Evolve: you and your agents can change it. Frozen: nothing changes it.";
+  "Auto-update: follows the built-in version. Frozen: keeps the current version.";
 
 export const SKILL_UPDATE_AVAILABLE = "Update available";
 export const SKILL_UPDATE_NOW_LABEL = "Update now";
-
-export function evolveTitle(skill: string): string {
-  return `Stop updates for ${skill}?`;
-}
-
-export function evolveDescription(skill: string): string {
-  return `You and your agents can change ${skill}. New versions stop landing on their own; Update now brings one in when you choose.`;
-}
-
-export const EVOLVE_LABEL = "Stop updates";
 
 export function autoUpdateTitle(skill: string): string {
   return `Replace your changes to ${skill}?`;
@@ -125,15 +115,6 @@ export function updateDescription(skill: string): string {
 
 export const DELETED_BUILT_INS_HEADING = "Deleted built-ins";
 export const RESTORE_SKILL_LABEL = "Restore";
-
-/** An edit the host refused because the skill's policy takes none. */
-export const READ_ONLY_EDIT_REFUSAL =
-  "This skill can't be edited while it's set to Auto-update or Frozen. Switch it to Evolve to edit it.";
-
-/** An open draft whose skill another editor removed meanwhile. */
-export function skillRemovedLine(configuration: string): string {
-  return `This skill was removed from ${configuration}.`;
-}
 
 /** Why a policy, update or restore write did not land, by its reason. */
 export function skillWriteRefusal(
