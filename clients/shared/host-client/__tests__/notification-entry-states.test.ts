@@ -149,6 +149,36 @@ describe("fetchNotificationEntryStatesViaHttp", () => {
     });
   });
 
+  it("sends the IAP proxy token on every chunk, and none without one", async () => {
+    const ids = Array.from({ length: 150 }, (_value, index) =>
+      entryId(index + 1),
+    );
+    const fetchMock = stubFetch(async (_url, init) =>
+      jsonResponse(200, { entries: answersFor(postedIds(init)) }),
+    );
+
+    await fetchNotificationEntryStatesViaHttp(BASE, BEARER, "iap-token", ids);
+    await fetchNotificationEntryStatesViaHttp(BASE, BEARER, null, ids);
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    for (const index of [0, 1]) {
+      const headers = callInit(fetchMock, index).headers;
+      expect(headers).toMatchObject({
+        "Proxy-Authorization": "Bearer iap-token",
+        Authorization: `Bearer ${BEARER}`,
+      });
+      expect(Object.keys(headers ?? {}).slice(0, 2)).toEqual([
+        "Proxy-Authorization",
+        "Authorization",
+      ]);
+    }
+    for (const index of [2, 3]) {
+      expect(callInit(fetchMock, index).headers).not.toHaveProperty(
+        "Proxy-Authorization",
+      );
+    }
+  });
+
   it("maps a 404 to unavailable", async () => {
     const fetchMock = stubFetch(async () =>
       jsonResponse(404, {
