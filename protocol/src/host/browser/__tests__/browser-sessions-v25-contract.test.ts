@@ -43,6 +43,7 @@ const SAMPLE_TAB = {
 };
 
 const SAMPLE_SESSION: BrowserSessionInfo = {
+  openedBy: "user",
   sessionId: "browser-session-1",
   scope: { kind: "epic", epicId: "epic-1" },
   hostId: "host-1",
@@ -253,5 +254,28 @@ describe("browser.sessions@2.5 and browser.screencast@2.5 contract", () => {
         }
       }
     }
+  });
+
+  it("reads a 2.5 session nothing recorded an opener for as an agent's, and keeps openedBy off the 2.4 projection", () => {
+    const { openedBy: _openedBy, ...unrecorded } = SAMPLE_SESSION;
+    const parsed = browserSessionsV25.serverFrameSchema.parse({
+      kind: "sessionUpdated",
+      hasBinaryPayload: false,
+      session: unrecorded,
+    });
+    if (parsed.kind !== "sessionUpdated") {
+      throw new Error("expected sessionUpdated");
+    }
+    expect(parsed.session.openedBy).toBe("agent");
+
+    const v24 = projectBrowserSessionsServerFrameToV24({
+      kind: "sessionUpdated",
+      hasBinaryPayload: false,
+      session: SAMPLE_SESSION,
+    });
+    if (v24 === null || v24.kind !== "sessionUpdated") {
+      throw new Error("expected sessionUpdated");
+    }
+    expect(v24.session).not.toHaveProperty("openedBy");
   });
 });

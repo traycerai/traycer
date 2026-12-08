@@ -132,6 +132,7 @@ function tab(overrides: Partial<BrowserTabInfo>): BrowserTabInfo {
 
 function session(tabs: readonly BrowserTabInfo[]): BrowserSessionInfo {
   return {
+    openedBy: "agent",
     sessionId: "session-1",
     scope: epicScope(EPIC_ID),
     hostId: HOST_ID,

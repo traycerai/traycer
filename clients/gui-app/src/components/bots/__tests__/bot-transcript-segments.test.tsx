@@ -80,6 +80,7 @@ function tab(tabId: string, title: string): BrowserTabInfo {
 
 function sessionInfo(): BrowserSessionInfo {
   return {
+    openedBy: "agent",
     sessionId: "sess-a",
     scope: { kind: "epic", epicId: BOT_ID },
     hostId: HOST_ID,

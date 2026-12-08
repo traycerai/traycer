@@ -68,6 +68,7 @@ function sessionInfo(
   },
 ): BrowserSessionInfo {
   return {
+    openedBy: "agent",
     scope: { kind: "epic", epicId: EPIC_ID },
     hostId: HOST_ID,
     profile: "primary",
