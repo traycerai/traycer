@@ -56,6 +56,7 @@ import type {
   BrowserViewNativeTabStatusChange,
   BrowserViewTileKey,
 } from "@traycer-clients/shared/platform/browser-view";
+import { BROWSER_VIEW_CERTIFICATE_ERROR_REASON } from "@traycer-clients/shared/platform/browser-view";
 import type { PipCaptureIpcPayload } from "../../../ipc-contracts/pip-capture-types";
 import type {
   BrowserAnnotationAttachedIpcEvent,
@@ -4945,6 +4946,47 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ).resolves.toBe(false);
       expect(harness.replacedGuests).toEqual([]);
     });
+  });
+
+  it("keeps a typed address's certificate error up when its load then fails", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const load = Promise.withResolvers<void>();
+    view.nextLoadURLDeferred = load;
+    await harness.manager.controlElectronTab("window-1", {
+      ...capability,
+      action: { kind: "navigate", url: "https://self-signed.example/" },
+      origin: "tileChrome",
+    });
+
+    // Electron reports the certificate first, then rejects `loadURL` for it.
+    harness.emitCertificateError({
+      webContentsId: view.id,
+      certificateErrorId: "certificate-1",
+      url: "https://self-signed.example/",
+      hostname: "self-signed.example",
+      error: "net::ERR_CERT_AUTHORITY_INVALID",
+      fingerprint: "fingerprint",
+      subject: "subject",
+      issuer: "issuer",
+    });
+    load.reject(new Error("ERR_CERT_AUTHORITY_INVALID"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const last = harness.nativeTabStatuses.at(-1);
+    expect(last?.status).toBe("dead");
+    expect(last?.reason).toBe(BROWSER_VIEW_CERTIFICATE_ERROR_REASON);
+    expect(
+      harness.manager.canTrustCertificateError("window-1", {
+        ...BASE_TILE_KEY,
+        certificateErrorId: "certificate-1",
+      }),
+    ).toBe(true);
   });
 
   it("starts PiP on an unbound guest without a compositor window", async () => {

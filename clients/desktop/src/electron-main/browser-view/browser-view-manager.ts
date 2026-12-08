@@ -1431,10 +1431,15 @@ export class BrowserViewManager {
       // Settle only the attempt that failed. `loadURL` rejects for the OLDER
       // of two overlapping navigations (ERR_ABORTED) after the newer one has
       // already set `loading`; an entry-identity check alone would report
-      // `ready` for a page still in flight.
+      // `ready` for a page still in flight. And settle it only while it is
+      // still loading: a status this attempt already ended on - a certificate
+      // error's `dead`, which its card is shown for, an error page's reason,
+      // a crash - says more than "Navigation failed", which took the card
+      // down, as `handleFailedLoad` already holds for a page's own loads.
       if (
         this.entries.isCurrent(entry) &&
-        entry.navigationAttempt === attempt
+        entry.navigationAttempt === attempt &&
+        entry.status === "loading"
       ) {
         this.setStatus(entry, "ready", "Navigation failed");
       }
