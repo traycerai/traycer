@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -66,12 +67,27 @@ function firstAboveLatin1(text: string): number {
 }
 
 describe("CLI SEA bundle", () => {
-  it("writes the real CLI entry as one-byte source behind the version shim", async () => {
+  it("writes the real CLI entry as one-byte source and reports the baked version", async () => {
     const outfile = await bundle(join(__dirname, "..", "index.ts"), "cli");
 
     const source = readFileSync(outfile, "utf8");
     expect(source.startsWith(SHIM)).toBe(true);
     expect(firstAboveLatin1(source)).toBe(-1);
+
+    const version = execFileSync(
+      process.execPath,
+      [
+        "-e",
+        "process.stdout.write(require(process.argv[1]).buildProgram().version())",
+        outfile,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, TRAYCER_CLI_VERSION: "0.0.0-local" },
+        timeout: 10_000,
+      },
+    );
+    expect(version).toBe(CLI_VERSION);
   }, 180_000);
 
   it("drops the hashbang and a non-ASCII comment, escapes the strings, and Node loads the same values", async () => {
