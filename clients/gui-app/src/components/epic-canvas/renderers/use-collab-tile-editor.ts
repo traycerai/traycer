@@ -2,6 +2,7 @@ import { useEditor, type Editor } from "@tiptap/react";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Extension } from "@tiptap/core";
 import { Plugin } from "@tiptap/pm/state";
+import type { Slice } from "@tiptap/pm/model";
 import * as Y from "yjs";
 import { absolutePositionToRelativePosition } from "@tiptap/y-tiptap";
 import type { Awareness } from "y-protocols/awareness";
@@ -216,6 +217,30 @@ interface UseCollabTileEditorParams {
  * so Tiptap never boots a placeholder editor and then swaps it under the same
  * React mount.
  */
+/** Pastes made by {@link pasteHtmlKeepingSelection}. */
+const keepSelectionOnEmptyPaste = new WeakSet<ClipboardEvent>();
+
+/** Whether a slice brings in any text or leaf node, such as a rule or a mention. */
+function sliceHasContent(slice: Slice): boolean {
+  let leaves = 0;
+  slice.content.descendants((node) => {
+    if (node.isLeaf) leaves += 1;
+    return leaves === 0;
+  });
+  return leaves > 0;
+}
+
+/**
+ * Pastes `html` through the editor's own clipboard parser. One that brings in
+ * no text and no leaf node, only empty blocks, leaves the selection alone
+ * instead of replacing it.
+ */
+export function pasteHtmlKeepingSelection(editor: Editor, html: string): void {
+  const event = new ClipboardEvent("paste");
+  keepSelectionOnEmptyPaste.add(event);
+  editor.view.pasteHTML(html, event);
+}
+
 export function useCollabTileEditor(
   params: UseCollabTileEditorParams,
 ): Editor | null {
@@ -291,6 +316,8 @@ export function useCollabTileEditor(
           class: ARTIFACT_EDITOR_CONTENT_CLASS,
           "data-artifact-editor": "",
         },
+        handlePaste: (_view, event, slice) =>
+          keepSelectionOnEmptyPaste.has(event) && !sliceHasContent(slice),
       },
     },
     // `user.name` / `user.color` intentionally not in deps - caret identity

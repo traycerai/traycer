@@ -20518,6 +20518,57 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     expect(spy.sessions).toHaveLength(2);
   });
 
+  it("starts one new attempt when the candidate closes during a chat read that spans the deadline", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const held = await prepareRestartWithHeldChatRead(
+      "epic-restart-candidate-closes-past-deadline",
+      ESTABLISHING_DEADLINE_MS - 500,
+    );
+    const {
+      artifactId,
+      candidate,
+      epicId,
+      original,
+      registry,
+      releaseRead,
+      restartTriggeredAt,
+      spy,
+      writerSamples,
+    } = held;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(Date.now()).toBeGreaterThanOrEqual(
+      restartTriggeredAt + ESTABLISHING_DEADLINE_MS,
+    );
+    act(() => {
+      candidate.status.onConnectionStatus("closed", null, null, null);
+      candidate.state.onConnectionStatus("closed", null, null, null);
+    });
+    await act(async () => {
+      releaseRead();
+      await held.outgoingWorker.flush();
+      await Promise.resolve();
+    });
+    expect(candidate.statusClosed).toBe(true);
+    expect(registry.peek(epicId)).toBe(original);
+    expect(spy.sessions).toHaveLength(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    await waitFor(() => expect(spy.sessions).toHaveLength(3));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(spy.sessions).toHaveLength(3);
+    expect(registry.peek(epicId)).toBe(original);
+    expect(
+      original.store.getState().displayedWriterByArtifactId[artifactId],
+    ).toBe("writable");
+    expect(writerSamples.every((sample) => sample === "writable")).toBe(true);
+  });
+
   it("installs normally when the restart candidate reconnects before the deadline", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const held = await prepareRestartWithHeldChatRead(

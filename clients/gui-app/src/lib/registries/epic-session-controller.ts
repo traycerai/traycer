@@ -2307,6 +2307,7 @@ function createEpicSessionController(): EpicSessionController {
       present(entry, "establishing", targetHostId);
     }
     let settled = false;
+    let deadlineMissed = false;
     let installPhase: "reading" | "installing" | null = null;
     let lostReturn = false;
     run.hasPendingSuccessor = () =>
@@ -2949,35 +2950,39 @@ function createEpicSessionController(): EpicSessionController {
       return true;
     }
 
-    const deadlineTime = deadlineAt ?? Date.now() + ESTABLISHING_DEADLINE_MS;
-    let deadlineTimer: number | null = null;
-    const scheduleDeadline = (): void => {
-      if (deadlineTimer !== null) window.clearTimeout(deadlineTimer);
-      deadlineTimer = window.setTimeout(
-        () => {
-          deadlineTimer = null;
-          if (restartingComputer) {
-            if (!settled && !run.cancelled) beginReturnAgain();
-            return;
-          }
-          if ((automaticPoolReturn || staysOnPool()) && holdPoolReturn())
-            return;
-          failPending(false);
-        },
-        Math.max(0, deadlineTime - Date.now()),
-      );
-    };
-    // A read that spanned the deadline leaves a restart with no timer: the
-    // timer skipped while the move was settled. Start the next attempt once
-    // the deadline has passed; otherwise wait out what remains of it.
-    function resumeDeadlineAfterRead(): void {
-      if (!restartingComputer || lostComputer()) return;
-      if (Date.now() >= deadlineTime) beginReturnAgain();
-      else scheduleDeadline();
+    /**
+     * Fired while the move is settled, a read or handoff wait in flight owns
+     * it: the deadline then runs once that returns without an install.
+     */
+    function onDeadline(): void {
+      if (run.cancelled) return;
+      if (settled) {
+        deadlineMissed = true;
+        return;
+      }
+      if (restartingComputer) {
+        beginReturnAgain();
+        return;
+      }
+      if ((automaticPoolReturn || staysOnPool()) && holdPoolReturn()) return;
+      failPending(false);
     }
-    if (poolWinner === undefined) scheduleDeadline();
+    function resumeDeadlineAfterRead(): void {
+      if (!deadlineMissed || settled || run.cancelled) return;
+      deadlineMissed = false;
+      onDeadline();
+    }
+    const deadline =
+      poolWinner !== undefined
+        ? undefined
+        : window.setTimeout(
+            onDeadline,
+            deadlineAt === null
+              ? ESTABLISHING_DEADLINE_MS
+              : Math.max(0, deadlineAt - Date.now()),
+          );
     run.cleanup = () => {
-      if (deadlineTimer !== null) window.clearTimeout(deadlineTimer);
+      window.clearTimeout(deadline);
       if (lostReturnTimer !== null) window.clearTimeout(lostReturnTimer);
       stopReadinessWatch?.();
       unsubscribe();

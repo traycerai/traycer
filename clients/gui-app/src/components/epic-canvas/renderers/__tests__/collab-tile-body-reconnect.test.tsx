@@ -2419,6 +2419,14 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           label: "an image in its own paragraph",
           html: `<p><img src="${IMAGE_URL}"></p>`,
         },
+        {
+          label: "an image with a trailing line break",
+          html: `<p><img src="${IMAGE_URL}"><br></p>`,
+        },
+        {
+          label: "an image copied from a table cell",
+          html: `<table data-pm-slice="1 1 -3 [&quot;table&quot;,null,&quot;tableRow&quot;,null]"><tbody><tr><td><p><img src="${IMAGE_URL}"></p></td></tr></tbody></table>`,
+        },
       ])(
         "leaves the text and the selected word alone for $label",
         async ({ html }) => {
@@ -2446,6 +2454,17 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
         expect(editor.state.doc.textContent).toBe("keep new text");
         expect(editor.state.doc.childCount).toBe(1);
+        expect(nodeNames(editor)).not.toContain("image");
+        expect(imageOperations.prepareBytes).not.toHaveBeenCalled();
+      });
+
+      it("keeps a non-text node that comes with the image", async () => {
+        const { editor } = await mountHeldSentence();
+        editor.commands.setTextSelection({ from: 6, to: 10 });
+
+        expect(paste(`<hr><img src="${IMAGE_URL}">`)).toBe(false);
+
+        expect(nodeNames(editor)).toContain("horizontalRule");
         expect(nodeNames(editor)).not.toContain("image");
         expect(imageOperations.prepareBytes).not.toHaveBeenCalled();
       });
