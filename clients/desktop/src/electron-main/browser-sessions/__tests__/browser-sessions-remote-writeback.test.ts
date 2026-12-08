@@ -1697,6 +1697,77 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     expect(other.framesOfKind("remotePartitionReleaseFlushed")).toEqual([]);
   });
 
+  it("keeps a stream its renderer let go of until the release of its last primary tab is answered, then lets it go", async () => {
+    const harness = createRegistryHarness();
+    const home = makeRemoteDirectoryEntry({
+      hostId: "remote-demand",
+      kind: "personal",
+      ownerId: "user-1",
+      ownerKind: "user",
+    });
+    harness.publishDirectoryEntry("remote-demand", home);
+    harness.resolveHost = async () => home;
+    const flushed: string[] = [];
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: async () => [makeCookie("attach_sid", "app.test")],
+        flushPartition: async (_userId, hostId) => {
+          flushed.push(hostId);
+        },
+      },
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    registries.push(registry);
+
+    const session = await openRemoteStream(harness, registry, {
+      windowId: "win-demand",
+      hostId: "remote-demand",
+      minor: 6,
+      scope: OPEN_BASE.scope,
+    });
+    // The snapshot is what lets this stream live on its tabs' demand alone.
+    session.emit(snapshotFrame(), null);
+    await acceptRemoteDesktop(session, "win-demand", true);
+    const capability = await provisionRemoteTab(session, {
+      hostId: "remote-demand",
+      requestId: "req-demand",
+      sessionId: "sess-demand",
+      tabId: "tab-demand",
+      requestedUrl: "https://app.test/",
+      profile: "primary",
+      accept: true,
+    });
+    await vi.waitFor(() =>
+      expect(
+        session.framesOfKind("remotePartitionCookiesSnapshot"),
+      ).toHaveLength(1),
+    );
+    registry.close("win-demand", {
+      scope: OPEN_BASE.scope,
+      hostId: "remote-demand",
+      identityKey: OPEN_BASE.identityKey,
+    });
+    await Promise.resolve();
+    expect(harness.closedTransports).toEqual([]);
+
+    flushed.length = 0;
+    session.emit(releaseFrame(capability), null);
+    await vi.waitFor(() => expect(harness.closedTransports).toEqual([0]));
+
+    expect(flushed).toEqual(["remote-demand"]);
+    expect(session.framesOfKind("remotePartitionReleaseFlushed")).toEqual([
+      {
+        kind: "remotePartitionReleaseFlushed",
+        hasBinaryPayload: false,
+        sessionId: capability.sessionId,
+        tabId: capability.tabId,
+        registrationId: capability.registrationId,
+      },
+    ]);
+  });
+
   it("answers a release of an isolated tab without a flush, and sends no answer below @2.6", async () => {
     const harness = createRegistryHarness();
     const home26 = makeRemoteDirectoryEntry({
