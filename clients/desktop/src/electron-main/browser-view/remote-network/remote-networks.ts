@@ -100,13 +100,15 @@ export interface RemoteNetworksDeps {
   ) => TunnelSessionPort | null;
   /**
    * Closes every guest drawn in `partitionSession`, in every window.
-   * `accountSignedIn` is whether the partition's account is still the one
-   * signed in here: only then does the person still want those tabs, so only
-   * then are their homes told, once the partition is wiped.
+   * `stillWanted` is whether the person still wants those tabs where they
+   * were, so their homes are told once the partition is wiped: true only for
+   * the store's removal of a partition whose account is still the one signed
+   * in here. Never for an account no longer signed in, nor for an isolated
+   * partition released after its last tab closed.
    */
   readonly closeGuests: (
     partitionSession: Session,
-    accountSignedIn: boolean,
+    stillWanted: boolean,
   ) => Promise<void>;
   readonly lookup: (host: string) => Promise<readonly ResolvedAddress[]>;
   /**
@@ -899,7 +901,9 @@ export class RemoteNetworks {
     }
     const clearing = (async (): Promise<void> => {
       try {
-        await this.removePartition(partition);
+        // Its last tab has closed: nothing here is still wanted, and no
+        // wiped hook follows this clear to report it.
+        await this.endPartition(partition, false);
         const partitionSession =
           ensureBrowserViewSessionForPartition(partition);
         await partitionSession.clearStorageData();
@@ -920,10 +924,22 @@ export class RemoteNetworks {
   }
 
   /**
-   * Before a partition's data is removed: its network ends, its guests close,
-   * its listener closes, and its credential is never accepted again.
+   * Before the store removes a partition's data: its network ends, its guests
+   * close, its listener closes, and its credential is never accepted again.
    */
   async removePartition(partition: string): Promise<void> {
+    await this.endPartition(partition, true);
+  }
+
+  /**
+   * {@link removePartition}'s work. `byStoreRemoval` is whether the store's
+   * removal asked for it: only that removal reports the guests it closed, from
+   * its wiped hook, so any other caller passes false.
+   */
+  private async endPartition(
+    partition: string,
+    byStoreRemoval: boolean,
+  ): Promise<void> {
     this.disposeObserver(partition);
     const network = this.networks.get(partition);
     if (network === undefined) return;
@@ -936,7 +952,7 @@ export class RemoteNetworks {
     try {
       await this.deps.closeGuests(
         ensureBrowserViewSessionForPartition(partition),
-        network.userId === this.deps.userId(),
+        byStoreRemoval && network.userId === this.deps.userId(),
       );
     } finally {
       const remaining = (this.removingPartitions.get(partition) ?? 1) - 1;

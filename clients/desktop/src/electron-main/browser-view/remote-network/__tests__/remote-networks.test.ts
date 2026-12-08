@@ -1127,6 +1127,7 @@ describe("RemoteNetworks", () => {
   });
 
   it("tears down an isolated partition and listener on release and holds re-ensure behind the release barrier", async () => {
+    const closeGuests = vi.fn(async () => undefined);
     const row = makeRemoteEntry({
       hostId: "host-a",
       label: "Personal A",
@@ -1146,7 +1147,7 @@ describe("RemoteNetworks", () => {
         sessionsOpened += 1;
         return new FakeTunnelSessionPort(true, "supported");
       },
-      closeGuests: async () => undefined,
+      closeGuests,
       lookup: async () => [],
       onPartitionDelta: () => false,
     });
@@ -1173,6 +1174,12 @@ describe("RemoteNetworks", () => {
 
     const releasing = networks.releaseIsolatedPartition(iso1.partition);
     await clearStarted.promise;
+    // Released after its last tab closed: whatever it closes is nobody's to
+    // place again, and no wiped hook follows to report it.
+    expect(closeGuests).toHaveBeenCalledWith(
+      ensureBrowserViewSessionForPartition(iso1.partition),
+      false,
+    );
     expect(networks.answerChallenge(makeProxyChallenge(isoPort1))).toBeNull();
 
     const realConnect = state.realConnect;

@@ -1038,9 +1038,9 @@ export function registerBrowserViewIpc(
     directory: browserSessionsDirectory,
     openSession: (target, userId) =>
       openRemoteTunnelSession(target, userId, transportDepsFor(target.hostId)),
-    closeGuests: async (partitionSession, accountSignedIn) => {
+    closeGuests: async (partitionSession, stillWanted) => {
       const closed = await manager.closeGuestsInSession(partitionSession);
-      if (accountSignedIn) guestsClosedForWipe.push(...closed);
+      if (stillWanted) guestsClosedForWipe.push(...closed);
     },
     lookup: (host) => lookupHost(host, { all: true, verbatim: true }),
     onPartitionDelta: ({ userId, hostId, delta }) =>
