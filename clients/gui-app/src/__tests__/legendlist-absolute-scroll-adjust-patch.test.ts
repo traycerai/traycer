@@ -213,44 +213,56 @@ function loadPrepareEdgePass(source: string): {
   };
 }
 
-/** Drives the installed re-take scheduler, observing its record operation. */
+/** Drives the installed re-take scheduler, using real guards and edge capture. */
 function loadRetakeScheduler(source: string): {
   request: (ctx: unknown, anchor: unknown) => void;
   reset: (ctx: unknown) => void;
-  calls: unknown[];
+  record: (ctx: unknown) => void;
 } {
   const body = [
+    "deferredSizePassWaits",
+    "commandPlacedAtItsTarget",
+    "commandHoldingScroller",
+    "peek$",
+    "findEdgeContainer",
+    "findEdgeElement",
+    "findEdgeChild",
+    "edgeAnchorHead",
+    "getEdgeAnchorRowRect",
+    "isEdgeAnchorAtEdge",
+    "recordEdgeAnchor",
     "clearEdgeAnchorRetake",
     "scheduleEdgeAnchorRetake",
     "requestEdgeAnchorRetake",
     "invalidateEdgeAnchorRetake",
     "checkResetContainers",
   ]
-    .filter((name) => source.includes(`function ${name}(`))
     .map((name) => sliceFunction(source, name))
     .join("\n");
-  const factory: unknown = runInNewContext(`(function (calls) {
-    const deferredSizePassWaits = (state) => state.sizePending;
-    const commandHoldingScroller = (ctx) => ctx.state.command;
-    const peek$ = (ctx) => ctx.state.publishedTop;
-    const recordEdgeAnchor = (ctx, anchor) => calls.push(anchor);
+  const factory: unknown = runInNewContext(`(function () {
     const invalidateContainerFixedItemSizes = () => {};
     const calculateItemsInView = () => {};
     const checkThresholds = () => {};
     ${body}
-    return [requestEdgeAnchorRetake, checkResetContainers];
+    return [requestEdgeAnchorRetake, checkResetContainers, recordEdgeAnchor];
   })`);
   if (typeof factory !== "function") throw new Error("no factory");
-  const calls: unknown[] = [];
-  const handlers: unknown = Reflect.apply(factory, undefined, [calls]);
+  const handlers: unknown = Reflect.apply(factory, undefined, []);
   if (!Array.isArray(handlers)) throw new Error("no edge anchor handlers");
   const request: unknown = handlers[0];
   const reset: unknown = handlers[1];
-  if (typeof request !== "function" || typeof reset !== "function") {
+  const record: unknown = handlers[2];
+  if (
+    typeof request !== "function" ||
+    typeof reset !== "function" ||
+    typeof record !== "function"
+  ) {
     throw new Error("missing edge anchor handler");
   }
   return {
-    calls,
+    record: (ctx) => {
+      Reflect.apply(record, undefined, [ctx]);
+    },
     request: (ctx, anchor) => {
       Reflect.apply(request, undefined, [ctx, anchor]);
     },
@@ -909,9 +921,10 @@ describe("@legendapp/list web patch", () => {
 
     it(`${file} retries a re-take only after its layout and scroll gates clear`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { request, reset, calls } = loadRetakeScheduler(source);
+      const { request, reset } = loadRetakeScheduler(source);
       const anchor = { key: "edge", cross: 300, retakeInvalidated: false };
       const row = document.createElement("div");
+      row.getBoundingClientRect = () => new DOMRect(0, -10, 300, 200);
       row.style.top = "100px";
       const scroller = document.createElement("div");
       scroller.scrollTop = 200;
@@ -919,6 +932,7 @@ describe("@legendapp/list web patch", () => {
       scroller.getBoundingClientRect = () =>
         new DOMRect(0, 0, renderedWidth, 400);
       const frames: Array<() => void> = [];
+      let pendingSizeFrame = false;
       const state = {
         edgeAnchor: anchor,
         edgeAnchorRetake: undefined as
@@ -935,36 +949,48 @@ describe("@legendapp/list web patch", () => {
         containerItemKeys: new Map([["edge", 1]]),
         refScroller: { current: { getScrollableNode: () => scroller } },
         mvcpAnchorLock: undefined as object | undefined,
-        sizePending: false,
-        command: undefined as object | undefined,
+        mvcpDeferredSizePassRunning: false,
+        scrollingTo: undefined as
+          | { animated: boolean; targetOffset: number }
+          | undefined,
+        scrollReportIsListMove: false,
+        scrollReportIsClamp: false,
         scroll: 200,
-        publishedTop: 100,
         scheduledWork: {
-          has: () => false,
+          has: (key: string) => key === "mvcpRecalculate" && pendingSizeFrame,
           frame: (callback: () => void) => {
             frames.push(callback);
           },
           cancel: () => {},
         },
       };
-      const ctx = { state, viewRefs: new Map([[1, { current: row }]]) };
+      const values = new Map([
+        ["containerPosition1", 100],
+        ["containerPosition2", 100],
+      ]);
+      const ctx = { state, values, viewRefs: new Map([[1, { current: row }]]) };
       for (const blocked of [
         "lock",
         "size",
+        "running",
         "command",
         "top",
         "scroll",
       ] as const) {
         state.mvcpAnchorLock = blocked === "lock" ? {} : undefined;
-        state.sizePending = blocked === "size";
-        state.command = blocked === "command" ? {} : undefined;
-        state.publishedTop = blocked === "top" ? 101 : 100;
+        pendingSizeFrame = blocked === "size";
+        state.mvcpDeferredSizePassRunning = blocked === "running";
+        state.scrollingTo =
+          blocked === "command"
+            ? { animated: false, targetOffset: 200 }
+            : undefined;
+        values.set("containerPosition1", blocked === "top" ? 101 : 100);
         state.scroll = blocked === "scroll" ? 202 : 200;
         request(ctx, anchor);
         const attempt = frames.shift();
         expect(attempt).toBeDefined();
         attempt?.();
-        expect(calls).toEqual([]);
+        expect(state.edgeAnchor).toBe(anchor);
         expect(state.edgeAnchorRetake).toBeDefined();
         expect(frames).toEqual([]);
       }
@@ -973,7 +999,8 @@ describe("@legendapp/list web patch", () => {
       const attempt = frames.shift();
       expect(attempt).toBeDefined();
       attempt?.();
-      expect(calls).toEqual([anchor]);
+      expect(state.edgeAnchor).toMatchObject({ key: "edge", node: row });
+      expect(state.edgeAnchor).not.toBe(anchor);
 
       const beforeResize = { ...anchor };
       state.edgeAnchor = beforeResize;
@@ -983,7 +1010,7 @@ describe("@legendapp/list web patch", () => {
       frames.shift()?.();
       expect(state.otherAxisSize).toBe(300);
       const resizeResult = {
-        recorded: calls.length - 1,
+        recorded: state.edgeAnchor !== beforeResize,
         invalidated: beforeResize.retakeInvalidated,
         pending: state.edgeAnchorRetake,
       };
@@ -992,22 +1019,60 @@ describe("@legendapp/list web patch", () => {
       state.edgeAnchor = beforeReset;
       renderedWidth = 300;
       state.edgeAnchorRetake = undefined;
-      const recordsBeforeReset = calls.length;
       request(ctx, beforeReset);
       expect(state.edgeAnchorRetake).toBeDefined();
       reset(ctx);
       frames.shift()?.();
       const resetResult = {
-        recorded: calls.length - recordsBeforeReset,
+        recorded: state.edgeAnchor !== beforeReset,
         invalidated: beforeReset.retakeInvalidated,
         pending: state.edgeAnchorRetake,
       };
       expect({ resizeResult, resetResult }).toEqual({
-        resizeResult: { recorded: 0, invalidated: true, pending: undefined },
-        resetResult: { recorded: 0, invalidated: true, pending: undefined },
+        resizeResult: {
+          recorded: false,
+          invalidated: true,
+          pending: undefined,
+        },
+        resetResult: { recorded: false, invalidated: true, pending: undefined },
       });
       request(ctx, beforeReset);
       expect(frames).toEqual([]);
+    });
+
+    it(`${file} replaces an invalidated edge record on a clamp report`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { record } = loadRetakeScheduler(source);
+      const oldRecord = { key: "old", retakeInvalidated: true };
+      const row = document.createElement("div");
+      let rowTop = -10;
+      row.getBoundingClientRect = () => new DOMRect(0, rowTop, 300, 100);
+      const scroller = document.createElement("div");
+      const state = {
+        edgeAnchor: oldRecord,
+        scrollReportIsListMove: true,
+        scrollReportIsClamp: false,
+        props: {},
+        otherAxisSize: 300,
+        containerItemKeys: new Map([["new", 1]]),
+        refScroller: { current: { getScrollableNode: () => scroller } },
+      };
+      const ctx = { state, viewRefs: new Map([[1, { current: row }]]) };
+      record(ctx);
+      expect(state.edgeAnchor).toBe(oldRecord);
+
+      state.scrollReportIsClamp = true;
+      record(ctx);
+      expect(state.edgeAnchor).toMatchObject({
+        key: "new",
+        node: row,
+        cross: 300,
+      });
+
+      state.edgeAnchor = oldRecord;
+      rowTop = 10;
+      record(ctx);
+      expect(state.edgeAnchor).toBeUndefined();
     });
 
     it(`${file} writes the scroll adjustment as an absolute offset`, () => {

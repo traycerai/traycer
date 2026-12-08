@@ -1124,6 +1124,27 @@ test.describe("reports the lock's release reads", () => {
     await expectRowTopAt(page, "row-56", resting - 50);
   });
 
+  test("an end-pad clamp after a width change records the newly exposed block", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 900, height: 700 });
+    await open(page);
+    await endRow(page, 100, 100, 350);
+    await expectRowTopAt(page, "row-56", -250);
+    await page.setViewportSize({ width: 600, height: 700 });
+    await viewSettled(page);
+    await expectRowTopAt(page, "row-56", -250);
+
+    const resting = await clampAtEnd(page);
+    expect(resting).toBeCloseTo(-200, 0);
+    const before = await blockTop(page, "row-56", "2");
+    if (before === null) throw new Error("no second block");
+    await reflowEndRow(page, 150, 400);
+    const after = await blockTop(page, "row-56", "2");
+    if (after === null) throw new Error("no second block");
+    expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
+  });
+
   test("a clamp that moves the view from one block to the one above it in a row is not undone by the row's next reflow", async ({
     page,
   }) => {
