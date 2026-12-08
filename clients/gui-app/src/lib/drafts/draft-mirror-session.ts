@@ -17,6 +17,7 @@ import type { OrdinaryComposerDraftWrite } from "./draft-write-codec";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 import {
+  DRAFTS_LIST_NAMED_IDS_MAX,
   draftsSubscribeServerFrameSchemaV11,
   draftsUpsertRequestSchemaV30,
   type DraftBase,
@@ -519,6 +520,7 @@ export interface DraftListing {
 }
 
 export interface DraftMirrorSink {
+  heldDraftIds(): ReadonlySet<string>;
   isDirty(draftId: string): boolean;
   isDeletePending(draftId: string): boolean;
   pendingDeletesForHost(hostId: string): readonly PendingHostDelete[];
@@ -585,7 +587,7 @@ export interface DraftMirrorSink {
 }
 
 export interface DraftsHostRpc {
-  list(): Promise<DraftsListResponse>;
+  list(draftIds: ReadonlySet<string> | null): Promise<DraftsListResponse>;
   upsert(write: DraftWrite, signal: AbortSignal): Promise<DraftsUpsertResponse>;
   delete(draftId: string, signal: AbortSignal): Promise<DraftsDeleteResponse>;
   retract(draftId: string, signal: AbortSignal): Promise<DraftsRetractResponse>;
@@ -915,12 +917,20 @@ export class DraftMirrorSession {
     if (pending !== undefined) pending.next = null;
     const outstanding = this.deleteChain.get(draftId);
     if (outstanding !== undefined) return outstanding;
-    const removing = run().finally(() => {
+    const removing = run();
+    const release = (): void => {
       if (this.deleteChain.get(draftId) === removing) {
         this.deleteChain.delete(draftId);
       }
-    });
+    };
     this.deleteChain.set(draftId, removing);
+    void removing.then((outcome) => {
+      if (outcome === "failed") {
+        release();
+      } else {
+        queueMicrotask(release);
+      }
+    }, release);
     return removing;
   }
 
@@ -1033,7 +1043,10 @@ export class DraftMirrorSession {
     // moved is neither.
     const bootOwner = this.sessionOwner;
     try {
-      const listed = await this.rpc.list();
+      const heldAtStart = this.sink.heldDraftIds();
+      const named =
+        heldAtStart.size > DRAFTS_LIST_NAMED_IDS_MAX ? null : heldAtStart;
+      const listed = await this.rpc.list(named);
       if (this.isSupersededBoot(generation, bootOwner)) return;
       this.snapshotSeq = listed.snapshotSeq;
       this.listedScopeId = listed.scopeId ?? null;
@@ -1056,13 +1069,31 @@ export class DraftMirrorSession {
       // are all dirty, still yields here, and a close landing in that window
       // reached the tombstones and the absence sweep below.
       if (this.isSupersededBoot(generation, bootOwner)) return;
+      const holding = this.sink.heldDraftIds();
       this.applyListedTombstones(
         listed.tombstones,
         listed.snapshotSeq,
         listedIds,
+        holding,
       );
+      if (
+        !(await this.applyGainedTombstones({
+          named,
+          listedTombstones: listed.tombstones,
+          holding,
+          listedIds,
+          generation,
+          bootOwner,
+        }))
+      ) {
+        return;
+      }
       // Absence from live rows is a mirror drop, not a content delete.
-      // Tombstone ids are in `listedIds` so they are not also dropped.
+      // Tombstone ids and live subscribe frames received during bootstrap are
+      // in `listedIds` so they are not also dropped.
+      for (const draftId of this.held.keys()) {
+        listedIds.add(draftId);
+      }
       this.sink.dropAbsentFromList(this.hostId, listedIds);
       if (this.streamSession === null) this.openSubscribe();
       const signal = draftMirrorWriteSignal();
@@ -1558,16 +1589,86 @@ export class DraftMirrorSession {
   }
 
   /**
-   * Apply the listing's tombstones as held deletes. Synchronous throughout, so
-   * the caller's guard before it still holds at the end of it.
+   * List tombstones once for clean ids `holding` gained while `drafts.list` or
+   * `applyListedRows` was in flight (`false` when this bootstrap was superseded).
+   * Skipped when the first listing already returned unfiltered tombstones.
+   */
+  private async applyGainedTombstones(input: {
+    readonly named: ReadonlySet<string> | null;
+    readonly listedTombstones: ReadonlyArray<DraftListTombstone>;
+    readonly holding: ReadonlySet<string>;
+    readonly listedIds: Set<string>;
+    readonly generation: number;
+    readonly bootOwner: string | null;
+  }): Promise<boolean> {
+    const { named, listedTombstones, holding, listedIds } = input;
+    if (
+      named === null ||
+      !listedTombstones.every((tombstone) => named.has(tombstone.draftId))
+    ) {
+      return true;
+    }
+    const gained = this.collectGainedCleanIds(holding, named, listedIds);
+    if (gained.size === 0) return true;
+    const extra = await this.rpc.list(
+      gained.size > DRAFTS_LIST_NAMED_IDS_MAX ? null : gained,
+    );
+    if (this.isSupersededBoot(input.generation, input.bootOwner)) return false;
+    for (const draft of extra.drafts) {
+      listedIds.add(draft.draftId);
+    }
+    this.applyListedTombstones(
+      extra.tombstones,
+      extra.snapshotSeq,
+      listedIds,
+      this.sink.heldDraftIds(),
+    );
+    return true;
+  }
+
+  private collectGainedCleanIds(
+    holding: ReadonlySet<string>,
+    named: ReadonlySet<string>,
+    listedIds: ReadonlySet<string>,
+  ): Set<string> {
+    const gained = new Set<string>();
+    for (const draftId of holding) {
+      if (
+        named.has(draftId) ||
+        listedIds.has(draftId) ||
+        this.sink.isDirty(draftId) ||
+        this.retiredDraftIds.has(draftId)
+      ) {
+        continue;
+      }
+      gained.add(draftId);
+    }
+    return gained;
+  }
+
+  /**
+   * Apply the listing's tombstones for ids `holding` holds as held deletes.
+   * Synchronous throughout, so the caller's guard before it still holds at the
+   * end of it. A frame applied while live rows were installing can already hold
+   * a newer revision in `this.held`; an older tombstone does not overwrite it.
    */
   private applyListedTombstones(
     tombstones: ReadonlyArray<DraftListTombstone>,
     snapshotSeq: number,
     listedIds: Set<string>,
+    holding: ReadonlySet<string>,
   ): void {
     for (const tombstone of tombstones) {
+      if (!holding.has(tombstone.draftId)) continue;
       listedIds.add(tombstone.draftId);
+      const current = this.held.get(tombstone.draftId);
+      if (
+        current !== undefined &&
+        current.kind !== "absent" &&
+        tombstone.revision <= current.revision
+      ) {
+        continue;
+      }
       this.held.set(tombstone.draftId, {
         kind: "tombstone",
         revision: tombstone.revision,

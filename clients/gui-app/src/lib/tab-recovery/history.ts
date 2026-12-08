@@ -224,11 +224,7 @@ function persistHistory(): void {
     });
 }
 function replaceEntries(entries: readonly TabRecoveryEntry[]): void {
-  storeEntries(bounded(entries));
-}
-/** Publish and save `entries` as they are; the caller has bounded them. */
-function storeEntries(entries: readonly TabRecoveryEntry[]): void {
-  useTabRecoveryHistory.setState({ entries });
+  useTabRecoveryHistory.setState({ entries: bounded(entries) });
   persistHistory();
 }
 const HISTORY_READ_RETRY_DELAYS = [100, 300] as const;
@@ -434,60 +430,27 @@ export function pruneRecoveryTiles(
     }),
   );
 }
-/**
- * The draft ids an `entries` array holds, built once for it: a write replaces
- * the array, so a set can never describe another one. A drafts listing asks
- * once per tombstone, so asking costs no pass over the history; a prune hands
- * the set on to the array it made (`pruneRecoveryDraft`), so asking after one
- * costs none either.
- */
-const draftIdsOfEntries = new WeakMap<
-  readonly TabRecoveryEntry[],
-  Set<string>
->();
-
-function heldDraftIds(
-  entries: readonly TabRecoveryEntry[],
-): ReadonlySet<string> {
-  const indexed = draftIdsOfEntries.get(entries);
-  if (indexed !== undefined) return indexed;
-  const draftIds = new Set<string>();
-  for (const entry of entries) {
-    for (const item of entry.items) {
-      if (item.kind === "draft") draftIds.add(item.draftId);
-    }
-  }
-  draftIdsOfEntries.set(entries, draftIds);
-  return draftIds;
-}
-
 /** Permanent deletion must not be undone by a later reopen command. */
 export function pruneRecoveryDraft(draftId: string): void {
   const { ready, entries } = useTabRecoveryHistory.getState();
   if (!ready) pendingDraftPrunes.add(draftId);
   // A replace writes the whole history to IndexedDB, and a drafts listing
   // calls this once per tombstone: an id no entry holds writes nothing.
-  if (!heldDraftIds(entries).has(draftId)) return;
-  const pruned = entries.flatMap<TabRecoveryEntry>((entry) => {
-    const items = entry.items.filter(
-      (item) => item.kind !== "draft" || item.draftId !== draftId,
-    );
-    if (items.length === entry.items.length) return [entry];
-    return items.length === 0 ? [] : [{ ...entry, items }];
-  });
-  const stored = bounded(pruned);
-  // Handed on before publishing, to the exact array published: a listener
-  // can write the history again inside `setState`, and its array then builds
-  // its own set. `bounded` only ever removes entries, so an equal count means
-  // it kept every entry the prune left, and the held ids are the old ones
-  // without this one.
-  const draftIds = draftIdsOfEntries.get(entries);
-  if (draftIds !== undefined && stored.length === pruned.length) {
-    draftIdsOfEntries.delete(entries);
-    draftIds.delete(draftId);
-    draftIdsOfEntries.set(stored, draftIds);
-  }
-  storeEntries(stored);
+  const held = entries.some((entry) =>
+    entry.items.some(
+      (item) => item.kind === "draft" && item.draftId === draftId,
+    ),
+  );
+  if (!held) return;
+  replaceEntries(
+    entries.flatMap<TabRecoveryEntry>((entry) => {
+      const items = entry.items.filter(
+        (item) => item.kind !== "draft" || item.draftId !== draftId,
+      );
+      if (items.length === entry.items.length) return [entry];
+      return items.length === 0 ? [] : [{ ...entry, items }];
+    }),
+  );
 }
 
 export function recoveryEpicIds(
@@ -505,7 +468,15 @@ export function recoveryEpicIds(
 }
 /** Keep referenced saved rows locally available while their close action exists. */
 export function recoveryDraftIds(): ReadonlySet<string> {
-  return heldDraftIds(useTabRecoveryHistory.getState().entries);
+  return new Set(
+    useTabRecoveryHistory
+      .getState()
+      .entries.flatMap((entry) =>
+        entry.items.flatMap((item) =>
+          item.kind === "draft" ? [item.draftId] : [],
+        ),
+      ),
+  );
 }
 export function discardRecoveryTab(tabId: string): void {
   replaceEntries(

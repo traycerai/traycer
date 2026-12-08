@@ -32,7 +32,6 @@ import {
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
-import { DraftIdIndex } from "@/lib/drafts/draft-id-index";
 import type { LandingDraftDeleteTarget } from "@traycer-clients/shared/landing-send-operations";
 import {
   desktopLandingDraftAdmission,
@@ -438,23 +437,15 @@ export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
       const otherChatEntries = Object.entries(state.draftsByAddress).filter(
         ([candidateKey]) => candidateKey !== addressKey,
       );
-      const draftsByAddress: StoredInterviewDraftsByAddress =
-        nextChatEntries.length === 0
-          ? Object.fromEntries(otherChatEntries)
-          : Object.fromEntries([
-              ...otherChatEntries,
-              [addressKey, Object.fromEntries(nextChatEntries)],
-            ]);
-      const removed = ownValue(chatDrafts, blockId)?.draftId;
-      interviewIndex.carry(state.draftsByAddress, draftsByAddress, {
-        left: removed === undefined ? [] : [removed],
-        arrived: null,
-        // A chat left with other interviews moves to the end of the record.
-        moved: nextChatEntries.flatMap(([, draft]) =>
-          draft === undefined ? [] : [draft.draftId],
-        ),
-      });
-      return { draftsByAddress };
+      if (nextChatEntries.length === 0) {
+        return { draftsByAddress: Object.fromEntries(otherChatEntries) };
+      }
+      return {
+        draftsByAddress: Object.fromEntries([
+          ...otherChatEntries,
+          [addressKey, Object.fromEntries(nextChatEntries)],
+        ]),
+      };
     });
   },
   pruneChatDrafts: (address, keepBlockIds, target) => {
@@ -572,37 +563,13 @@ function withStoredDraft(
   draft: StoredInterviewDraft,
 ): StoredInterviewDraftsByAddress {
   const addressKey = chatDraftKey(address);
-  const chatDrafts = ownValue(draftsByAddress, addressKey);
-  const next = {
+  return {
     ...draftsByAddress,
-    [addressKey]: { ...chatDrafts, [blockId]: draft },
+    [addressKey]: {
+      ...ownValue(draftsByAddress, addressKey),
+      [blockId]: draft,
+    },
   };
-  const left =
-    chatDrafts === undefined
-      ? null
-      : (ownValue(chatDrafts, blockId)?.draftId ?? null);
-  if (left === draft.draftId) {
-    interviewIndex.carry(draftsByAddress, next, {
-      left: [],
-      arrived: null,
-      moved: [],
-    });
-    return next;
-  }
-  // The index holds only rows whose key reads back as an address.
-  const indexed = chatDraftAddressFromKey(addressKey);
-  interviewIndex.carry(draftsByAddress, next, {
-    left: left === null ? [] : [left],
-    arrived:
-      indexed === null
-        ? null
-        : {
-            draftId: draft.draftId,
-            location: { addressKey, address: indexed, blockId },
-          },
-    moved: [],
-  });
-  return next;
 }
 
 export function interviewDraftRememberSynced(
@@ -776,39 +743,17 @@ function dropInterviewLocalMirror(draftId: string): void {
   }));
 }
 
-interface InterviewDraftLocation {
-  readonly addressKey: string;
-  readonly address: ChatDraftAddress;
-  readonly blockId: string;
-}
-
-/** Where each draft id's interview is in the current `draftsByAddress`. */
-const interviewIndex = new DraftIdIndex<
-  StoredInterviewDraftsByAddress,
-  InterviewDraftLocation
->((draftsByAddress, add) => {
-  for (const [addressKey, chatDrafts] of Object.entries(draftsByAddress)) {
-    if (chatDrafts === undefined) continue;
-    const address = chatDraftAddressFromKey(addressKey);
-    if (address === null) continue;
-    for (const [blockId, draft] of Object.entries(chatDrafts)) {
-      if (draft !== undefined)
-        add(draft.draftId, { addressKey, address, blockId });
-    }
-  }
-});
-useInterviewDraftStore.subscribe((state) => {
-  interviewIndex.release(state.draftsByAddress);
-});
-
 export function findInterviewByDraftId(
   draftId: string,
 ): FoundInterviewDraft | null {
   const draftsByAddress = useInterviewDraftStore.getState().draftsByAddress;
-  const at = interviewIndex.find(draftsByAddress, draftId);
-  if (at === undefined) return null;
-  const draft = draftsByAddress[at.addressKey]?.[at.blockId];
-  return draft === undefined
-    ? null
-    : { address: at.address, blockId: at.blockId, draft };
+  for (const [addressKey, chatDrafts] of Object.entries(draftsByAddress)) {
+    if (chatDrafts === undefined) continue;
+    for (const [blockId, draft] of Object.entries(chatDrafts)) {
+      if (draft === undefined || draft.draftId !== draftId) continue;
+      const address = chatDraftAddressFromKey(addressKey);
+      if (address !== null) return { address, blockId, draft };
+    }
+  }
+  return null;
 }
