@@ -4,6 +4,7 @@ import type {
   ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
 import type {
+  ProviderNativeAccountSelector,
   ProviderNativeScope,
   ProviderPlugin,
   ProviderPluginsCapabilities,
@@ -38,6 +39,12 @@ import {
 import { useProviderNativeScope } from "./use-provider-native-scope";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { isProviderNativeRpcError } from "@/hooks/providers/native-response-map";
+import { AntigravityAccountScopeBar } from "./antigravity-account-scope-bar";
+import {
+  useAntigravityAccountSelection,
+  type AntigravityAccountTabContext,
+} from "./antigravity-account-selection";
 
 const EMPTY_PLUGINS: readonly ProviderPlugin[] = [];
 
@@ -59,8 +66,10 @@ const SESSION_TOOLS_NOTICE =
 
 export function ProviderPluginsTab({
   state,
+  accountContext = null,
 }: {
   readonly state: ProviderCliState;
+  readonly accountContext?: AntigravityAccountTabContext | null;
 }): ReactNode {
   const caps = state.nativeCapabilities.plugins;
   if (caps === null) {
@@ -74,7 +83,13 @@ export function ProviderPluginsTab({
     );
   }
 
-  return <ProviderPluginsTabBody providerId={state.providerId} caps={caps} />;
+  return (
+    <ProviderPluginsTabBody
+      providerId={state.providerId}
+      caps={caps}
+      accountContext={accountContext}
+    />
+  );
 }
 
 function pluginCapabilityFlags(
@@ -192,13 +207,20 @@ function PluginsScopeToolbar(props: {
   );
 }
 
+// eslint-disable-next-line complexity
 function ProviderPluginsTabBody({
   providerId,
   caps,
+  accountContext,
 }: {
   readonly providerId: ProviderId;
   readonly caps: ProviderPluginsCapabilities;
+  readonly accountContext: AntigravityAccountTabContext | null;
 }): ReactNode {
+  const accountSelection = useAntigravityAccountSelection(accountContext);
+  const requiresAccount = providerId === "antigravity";
+  const activeAccount = accountSelection?.account ?? null;
+  const accountReady = !requiresAccount || activeAccount !== null;
   const scopeState = useProviderNativeScope(caps.actionScopes.list);
   const {
     targets,
@@ -222,7 +244,8 @@ function ProviderPluginsTabBody({
     providerId,
     scope: effectiveScope,
     workspaceRoot: listWorkspaceRoot,
-    enabled: listEnabled,
+    account: activeAccount,
+    enabled: listEnabled && accountReady,
   });
   const mutate = useProvidersPluginsMutate();
 
@@ -247,7 +270,12 @@ function ProviderPluginsTabBody({
     removeTarget !== null && pendingIds.has(removeTarget.id);
 
   const sessionNotice = sessionNoticeFor(caps);
-  const showAdd = canAdd && !projectNeedsWorkspace;
+  const accountUnsupported =
+    listQuery.isError &&
+    isProviderNativeRpcError(listQuery.error) &&
+    listQuery.error.nativeCode === "unsupported_action";
+  const canAddHere = canAdd && accountReady && !accountUnsupported;
+  const showAdd = canAddHere && !projectNeedsWorkspace;
 
   const handleBrowse = useCallback(() => {
     void browseForWorkspace()
@@ -294,6 +322,7 @@ function ProviderPluginsTabBody({
           providerId,
           scope: effectiveScope,
           workspaceRoot: listWorkspaceRoot,
+          account: activeAccount,
           mutation,
           // This surface renders the failure inline via `setLocalError` below,
           // so the hook's global toast would double-report the same error.
@@ -315,6 +344,7 @@ function ProviderPluginsTabBody({
       );
     },
     [
+      activeAccount,
       credentialRefusal,
       effectiveScope,
       listWorkspaceRoot,
@@ -324,8 +354,18 @@ function ProviderPluginsTabBody({
     ],
   );
 
+  const listLoading =
+    accountReady && (listQuery.isLoading || listQuery.isPending);
+
   return (
     <div className="flex flex-col gap-3">
+      {accountContext !== null && accountSelection !== null ? (
+        <AntigravityAccountScopeBar
+          context={accountContext}
+          selection={accountSelection}
+          surfaceLabel="plugins"
+        />
+      ) : null}
       {/*
        * `sessionNotice` is now the whole gate: `sessionNoticeFor` returns null
        * unless the contract sets `traycerSessionToolsNotice`, so the separate
@@ -346,7 +386,7 @@ function ProviderPluginsTabBody({
         workspaceRoot={workspaceRoot}
         workspacesLoading={workspacesLoading}
         browsePending={browsePending}
-        canAdd={canAdd}
+        canAdd={canAddHere}
         projectNeedsWorkspace={projectNeedsWorkspace}
         isMutating={isMutating}
         onBrowse={handleBrowse}
@@ -379,9 +419,10 @@ function ProviderPluginsTabBody({
         providerId={providerId}
         scope={effectiveScope}
         workspaceRoot={listWorkspaceRoot}
+        account={activeAccount}
         projectNeedsWorkspace={projectNeedsWorkspace}
         workspacesLoading={workspacesLoading}
-        listLoading={listQuery.isLoading || listQuery.isPending}
+        listLoading={listLoading}
         listError={listQuery.isError}
         listFailure={listQuery.error}
         errorMessage={listQuery.isError ? listQuery.error.message : null}
@@ -488,6 +529,7 @@ function PluginsListBody({
   providerId,
   scope,
   workspaceRoot,
+  account,
   projectNeedsWorkspace,
   workspacesLoading,
   listLoading,
@@ -508,6 +550,7 @@ function PluginsListBody({
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
+  readonly account: ProviderNativeAccountSelector | null;
   readonly projectNeedsWorkspace: boolean;
   readonly workspacesLoading: boolean;
   readonly listLoading: boolean;
@@ -601,6 +644,7 @@ function PluginsListBody({
           providerId={providerId}
           scope={scope}
           workspaceRoot={workspaceRoot}
+          account={account}
           plugin={plugin}
           caps={caps}
           effectiveScope={effectiveScope}
@@ -626,6 +670,7 @@ function PluginRow({
   providerId,
   scope,
   workspaceRoot,
+  account,
   plugin,
   caps,
   effectiveScope,
@@ -638,6 +683,7 @@ function PluginRow({
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
+  readonly account: ProviderNativeAccountSelector | null;
   readonly plugin: ProviderPlugin;
   readonly caps: ProviderPluginsCapabilities;
   readonly effectiveScope: ProviderNativeScope;
@@ -659,6 +705,7 @@ function PluginRow({
     providerId,
     scope,
     workspaceRoot,
+    account,
     pluginId: plugin.id,
     // Cache identity, not a request field: an upgrade installed outside the
     // app arrives on this list, and without it here the icon query - which is
