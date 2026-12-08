@@ -26,6 +26,7 @@ import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import { useTracyTranscriptOrigin } from "@/components/bots/tracy-transcript-origin-context";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useAgentReferenceReask } from "@/hooks/agent/use-agent-reference-query";
+import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
@@ -86,6 +87,8 @@ import {
   type AgentOpenVerdict,
   type OpenTaskView,
 } from "./located-agent-open";
+
+import { focusLoadingAgentTile } from "./focus-loading-agent-tile";
 
 const METHOD = "agent.resolveReference";
 
@@ -252,6 +255,7 @@ export function useAgentAddressOpen(args: {
   const canvasHostId = useCanvasHostId();
   const { openTileReportingPlacement } = useEpicTileNavigation();
   const navigate = useNavigate();
+  const navigateNested = useEpicNestedFocusNavigation();
   const tracyOrigin = useTracyTranscriptOrigin();
   const readiness = useReactiveHostReadiness(hostClient);
   const servingWitness = use(ChatServingWitnessContext);
@@ -311,6 +315,16 @@ export function useAgentAddressOpen(args: {
       event.stopPropagation();
       if (asking.current) return;
       const modifiers = modifiersFromMouseEvent(event);
+      if (
+        focusLoadingAgentTile({
+          agent: shown,
+          task: handle,
+          canvasHostId,
+          modifiers,
+          navigate: navigateNested,
+        })
+      )
+        return;
       const click = new AbortController();
       // The tile instance this click placed: the serving state the open was
       // decided on is parked for it until it reads.
@@ -720,6 +734,7 @@ export function useAgentAddressOpen(args: {
       directory,
       openTileReportingPlacement,
       navigate,
+      navigateNested,
       tracyOrigin,
     ],
   );
