@@ -69,7 +69,8 @@ let releaseStopGate: (() => void) | null = null;
 const stoppedCommandIds: string[] = [];
 /** The stops left with the chat's host, as it received them. */
 const owedStops: { chatId: string; commandId: string }[] = [];
-let chatHostTakesOwedStops = true;
+/** How the chat's host answers a stop left with it; `refuses` rejects. */
+let chatHostAnswer: "pending" | "not-found" | "refuses" = "pending";
 
 let hostClient: HostClient<HostRpcRegistry>;
 let queryClient: QueryClient;
@@ -103,7 +104,7 @@ beforeEach(() => {
   directoryState.available = true;
   directoryState.undialableHostIds.clear();
   owedStops.length = 0;
-  chatHostTakesOwedStops = true;
+  chatHostAnswer = "pending";
   stopGate = null;
   releaseStopGate = null;
   refusedCommandIds.clear();
@@ -124,8 +125,11 @@ beforeEach(() => {
         return { command: stoppedCommand(request.commandId) };
       },
       "managedCommand.stopRemote": (request) => {
-        if (!chatHostTakesOwedStops) {
+        if (chatHostAnswer === "refuses") {
           return Promise.reject(new Error("no reference"));
+        }
+        if (chatHostAnswer === "not-found") {
+          return Promise.resolve({ status: "not-found" });
         }
         owedStops.push({
           chatId: request.chatId,
@@ -355,26 +359,30 @@ describe("useManagedCommandStopAll", () => {
     expect(toastError).toHaveBeenCalledWith("Couldn't stop 1 of 2 shells.");
   });
 
-  it("reports the unreachable host when the chat's host cannot hold the stop", async () => {
-    directoryState.undialableHostIds.add(mockRemoteHostEntry.hostId);
-    chatHostTakesOwedStops = false;
-    const { result } = renderHook(() => useManagedCommandStopAll("chat-1"), {
-      wrapper,
-    });
-
-    act(() => {
-      result.current.mutate({
-        epicId: EPIC_ID,
-        chatHostId: mockLocalHostEntry.hostId,
-        targets: [
-          { hostId: mockRemoteHostEntry.hostId, commandId: "cmd-remote" },
-        ],
+  it.each(["refuses", "not-found"] as const)(
+    "reports the unreachable host when the chat's host %s the stop",
+    async (answer) => {
+      directoryState.undialableHostIds.add(mockRemoteHostEntry.hostId);
+      chatHostAnswer = answer;
+      const { result } = renderHook(() => useManagedCommandStopAll("chat-1"), {
+        wrapper,
       });
-    });
-    await waitFor(() => {
-      expect(result.current.isError).toBe(true);
-    });
 
-    expect(toastError).toHaveBeenCalledWith("Couldn't stop them.");
-  });
+      act(() => {
+        result.current.mutate({
+          epicId: EPIC_ID,
+          chatHostId: mockLocalHostEntry.hostId,
+          targets: [
+            { hostId: mockRemoteHostEntry.hostId, commandId: "cmd-remote" },
+          ],
+        });
+      });
+      await waitFor(() => {
+        expect(result.current.isError).toBe(true);
+      });
+
+      expect(toastError).toHaveBeenCalledWith("Couldn't stop them.");
+      expect(owedStops).toEqual([]);
+    },
+  );
 });

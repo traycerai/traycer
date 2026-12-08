@@ -147,7 +147,7 @@ export interface ManagedCommandStopVariables extends ManagedCommandLifecycleVari
  * reached and the shell belongs to a chat on another host, the stop is left
  * with the chat's host instead, which sends it once the shell's host is back;
  * the chat stream then marks the row as pending. A chat host that cannot take
- * it leaves the original failure standing.
+ * it, or holds no reference to the shell, leaves the original failure standing.
  */
 async function stopManagedCommandOnItsHost(args: {
   readonly defaultClient: HostClient<HostRpcRegistry>;
@@ -168,15 +168,14 @@ async function stopManagedCommandOnItsHost(args: {
     args.directory.findById(chat.hostId),
   );
   if (chatClient === null) throw failure.error;
-  try {
-    await chatClient.request("managedCommand.stopRemote", {
+  const held = await chatClient
+    .request("managedCommand.stopRemote", {
       epicId: args.epicId,
       chatId: chat.chatId,
       commandId: args.commandId,
-    });
-  } catch {
-    throw failure.error;
-  }
+    })
+    .catch(() => null);
+  if (held === null || held.status === "not-found") throw failure.error;
 }
 
 /** `null` when the shell's host took the stop. */

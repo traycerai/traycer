@@ -211,11 +211,7 @@ function readStartCard(
   const gone = card.deleted === true || presence.kind === "absent";
   const stamped = card.lastStatus ?? null;
   const stampedStatus =
-    !gone &&
-    stamped !== null &&
-    (stamped.state === "exited" || stamped.state === "stopped")
-      ? stamped
-      : null;
+    !gone && stamped !== null && stamped.state !== "running" ? stamped : null;
   if (presence.kind !== "present" && presence.kind !== "stale") {
     return {
       live: null,

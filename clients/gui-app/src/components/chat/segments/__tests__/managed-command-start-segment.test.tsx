@@ -616,6 +616,15 @@ describe("the start card on a stream that carries open shells only", () => {
     ).toBeNull();
   });
 
+  it("reads an interrupted shell's outcome off the card", () => {
+    renderStamped({
+      hostId: "host-1",
+      lastStatus: { state: "interrupted", interruptedAtMs: 20 },
+    });
+
+    expect(screen.getByText("Interrupted")).toBeTruthy();
+  });
+
   it("draws no status for a card whose last stamp is still running", () => {
     // What a fork's copied card, or one whose final stamp never landed, holds.
     renderStamped({
