@@ -693,7 +693,7 @@ it("keeps a queued invitation after the pool returns an unknown RPC_ERROR", asyn
     });
     const { toast } = await import("sonner");
     expect(toast).toHaveBeenCalledWith(
-      "No reply came back from the Traycer host, so this may or may not have gone through.",
+      "No reply came back, so this may or may not have gone through.",
       expect.any(Object),
     );
     expect(toast.error).not.toHaveBeenCalledWith(
@@ -840,7 +840,7 @@ it("presents a marked TASK_READ_UNAVAILABLE as unknown and reconciles only pool 
 
     const { toast } = await import("sonner");
     expect(toast).toHaveBeenCalledWith(
-      "No reply came back from the Traycer host, so this may or may not have gone through.",
+      "No reply came back, so this may or may not have gone through.",
       expect.any(Object),
     );
     expect(toast.error).not.toHaveBeenCalled();

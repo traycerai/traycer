@@ -179,7 +179,7 @@ function setup() {
   readings.length = 0;
   const client = new StatusDrivableClient(true);
   const witness = new PoolChatServingWitness();
-  witness.setStreamClient(client);
+  witness.setStreamClient(client, null);
   const view = render(<Tree witness={witness} />);
   return { client, witness, view };
 }
@@ -316,7 +316,7 @@ describe("a chat's serving witness across the chat reaching the environment arm"
     state.entry = remoteEntry(CHAT.hostId, sandboxFacts("team-1"));
     const client = new StatusDrivableClient(true);
     const witness = new PoolChatServingWitness();
-    witness.setStreamClient(client);
+    witness.setStreamClient(client, null);
     const peers: string[] = [];
     function PeerProbe(): ReactNode {
       peers.push(useChatServingHostId(CHAT));
@@ -404,7 +404,7 @@ describe("a machine's chat routed by its own eviction fact", () => {
     handleHostIds.set(epic, input.listHostId);
     const client = new StatusDrivableClient(true);
     const witness = new PoolChatServingWitness();
-    witness.setStreamClient(client);
+    witness.setStreamClient(client, null);
     render(
       <EpicSessionContext.Provider value={epic}>
         <ChatServingWitnessContext.Provider value={witness}>
@@ -607,7 +607,7 @@ describe("the peer a click's open decision reads", () => {
   function setup() {
     const client = new StatusDrivableClient(true);
     const witness = new PoolChatServingWitness();
-    witness.setStreamClient(client);
+    witness.setStreamClient(client, null);
     return { client, witness };
   }
 

@@ -1072,7 +1072,7 @@ describe("transport-class causes never reach a reportable toast", () => {
   const NEVER_RECEIVED =
     "That didn't go through — the Traycer host never received it.";
   const NO_REPLY =
-    "No reply came back from the Traycer host, so this may or may not have gone through.";
+    "No reply came back, so this may or may not have gone through.";
 
   function closedBeforeSend(): HostTransportFailureError {
     const error = new HostTransportFailureError({
@@ -1724,7 +1724,7 @@ describe("reasoned door refusal dispatch", () => {
     );
 
     expect(toast).toHaveBeenCalledWith(
-      "No reply came back from the Traycer host, so this may or may not have gone through, and it may still appear.",
+      "No reply came back, so this may or may not have gone through.",
       expect.objectContaining({
         description: "The retry was refused: Please sign in again.",
       }),

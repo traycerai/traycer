@@ -153,10 +153,7 @@ export function PoolComposerActions(
   const binding = useHostBinding();
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {binding !== null &&
-      binding.auth.sandboxControlUnavailableReason() === null ? (
-        <StartSandbox {...props} binding={binding} />
-      ) : null}
+      {binding !== null ? <StartSandbox {...props} binding={binding} /> : null}
       <ConnectComputerAction
         beforeOpen={props.releaseNamedHost ?? null}
         size="default"

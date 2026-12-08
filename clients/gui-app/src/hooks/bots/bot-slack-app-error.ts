@@ -25,13 +25,11 @@ export class BotSlackAppError extends Error {
 
 /**
  * The line that replaces the group when no bot can be connected to Slack
- * from here: this server has no Slack, or this build cannot reach the server
- * at all. `null` for any other failure.
+ * from here: this server has no Slack. `null` for any other failure.
  */
 export function slackUnavailableLine(error: Error | null): string | null {
   if (!(error instanceof BotSlackAppError)) return null;
   const failure = error.failure;
-  if (failure.kind === "unavailable") return failure.reason;
   return failure.kind === "refused" &&
     failure.code === SLACK_APP_REFUSAL_NOT_CONFIGURED
     ? SLACK_NOT_AVAILABLE_LINE
@@ -60,7 +58,6 @@ function slackAppFailureLine(
   if (failure.kind === "unauthorized") {
     return "Sign in to change this bot's Slack app.";
   }
-  if (failure.kind === "unavailable") return failure.reason;
   if (failure.kind === "network-error") return fallback;
   switch (failure.code) {
     case SLACK_APP_REFUSAL_NOT_CONFIGURED:

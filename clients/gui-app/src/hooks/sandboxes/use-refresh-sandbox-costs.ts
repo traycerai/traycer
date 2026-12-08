@@ -8,7 +8,6 @@ import {
   sandboxCostsRefetchInterval,
   useSandboxCosts,
 } from "@/hooks/sandboxes/use-sandbox-costs-query";
-import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAuthService, useHostBinding } from "@/lib/host";
@@ -157,12 +156,11 @@ export function useSandboxBalancePoll(): void {
   const signedIn = useAuthStore((s) => s.status === "signed-in");
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const costsQuery = useSandboxCosts();
-  const costsUnavailable = useSandboxControlUnavailableReason() !== null;
   useQuery({
     ...authUserQueryOptions(auth, signedIn && isOwner, userId),
     refetchInterval: sandboxCostsRefetchInterval(
       costsQuery.data ?? null,
-      costsQuery.isError && !costsUnavailable,
+      costsQuery.isError,
     ),
     refetchIntervalInBackground: false,
   });

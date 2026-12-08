@@ -11,7 +11,6 @@ import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
-import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 import { recordListedDestroys } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
 const listReadStarts = new WeakMap<SandboxListResponse, number>();
@@ -61,17 +60,6 @@ export function sandboxListQueryOptions(
 }
 
 /**
- * Whether this window may read the sandbox control plane: signed in, on a
- * build that can reach it. A build that cannot reach it reads nothing, so
- * its answers stay "not known" and no picker or banner reports a failed read.
- */
-export function useSandboxReadsEnabled(): boolean {
-  const signedIn = useAuthStore((s) => s.status === "signed-in");
-  const unavailable = useSandboxControlUnavailableReason() !== null;
-  return signedIn && !unavailable;
-}
-
-/**
  * `GET /api/sandboxes`: the signed-in user's sandboxes, which carry what the
  * host list does not - `burst`, shape, region and rate. Refreshed by the
  * directory's liveness tick (see `sandboxQueryKeys.list`).
@@ -90,8 +78,8 @@ function useSignedInSandboxList() {
   const binding = useHostBinding();
   const auth = binding === null ? null : binding.auth;
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const enabled = useSandboxReadsEnabled();
-  return sandboxListQueryOptions(auth, userId, enabled);
+  const signedIn = useAuthStore((s) => s.status === "signed-in");
+  return sandboxListQueryOptions(auth, userId, signedIn);
 }
 
 /**

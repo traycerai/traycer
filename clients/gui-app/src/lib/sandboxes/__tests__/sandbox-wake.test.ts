@@ -595,29 +595,6 @@ describe("wakeSandboxOnPick", () => {
     expect(vi.getTimerCount()).toBe(0);
     expect(mocks.toastError).not.toHaveBeenCalled();
   });
-
-  it("toasts why and sends nothing when the build cannot reach the sandbox control plane", async () => {
-    const binding = createFakeSandboxBinding();
-    mocks.binding = binding;
-    binding.auth.sandboxControlUnavailableReason.mockReturnValue(
-      "Sandboxes aren't available in the staging build.",
-    );
-
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
-    // Synchronous: no mutation was ever created.
-    expect(wakeMutations()).toBe(0);
-    await settleWake();
-
-    expect(mocks.toastWarning).toHaveBeenCalledTimes(1);
-    expect(mocks.toastWarning).toHaveBeenCalledWith(
-      "Couldn't wake this sandbox",
-      { description: "Sandboxes aren't available in the staging build." },
-    );
-    expect(mocks.toastError).not.toHaveBeenCalled();
-    expect(binding.auth.listSandboxes).not.toHaveBeenCalled();
-    expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
-    expect(binding.directory.refresh).not.toHaveBeenCalled();
-  });
 });
 
 describe("wakeSandboxOnPick when the lifecycle request hangs", () => {

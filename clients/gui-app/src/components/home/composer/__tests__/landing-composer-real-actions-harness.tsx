@@ -615,7 +615,6 @@ vi.mock("@/lib/host", () => {
     },
   };
   const auth = {
-    sandboxControlUnavailableReason: () => null,
     environmentCloud: () => ({ onOriginSignIn: () => true }),
     createSandbox: host.poolCreateSandbox,
     getTeamEnvironment: host.poolGetTeamEnvironment,

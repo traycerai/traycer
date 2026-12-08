@@ -1,9 +1,6 @@
 import { useMemo } from "react";
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
-import {
-  sandboxListQueryOptions,
-  useSandboxReadsEnabled,
-} from "@/hooks/sandboxes/use-sandbox-list-query";
+import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useHostBinding } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -121,9 +118,8 @@ function switchStanding<
 }
 
 /**
- * Setup is a sandbox surface, so its reads run under the sandbox reads' gate
- * (`useSandboxReadsEnabled`): signed out, or on a build that cannot reach the
- * control plane, nothing is read and no setup surface appears.
+ * Setup is a sandbox surface, so its reads run only while signed in: signed
+ * out, nothing is read and no setup surface appears.
  *
  * With reads off the identity has no user, as when signed out, so every setup
  * key names a query with no answer: a disabled query keeps its cached data,
@@ -135,7 +131,7 @@ export function useSandboxSetupIdentity() {
   const accountUserId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? null,
   );
-  const reads = useSandboxReadsEnabled();
+  const reads = useAuthStore((state) => state.status === "signed-in");
   return { auth, userId: reads ? accountUserId : null, reads };
 }
 
