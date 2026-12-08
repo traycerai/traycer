@@ -183,6 +183,7 @@ import type {
   SelectionAuthorityClient,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
+import { scopedPersistKey } from "@traycer-clients/gui-app/src/lib/persist/keys";
 import {
   disconnectSlackAppViaHttp,
   fetchSlackAppManifestViaHttp,
@@ -738,6 +739,10 @@ export class MobileRunnerHost implements IRunnerHost {
       localHostEnsure: unavailableLocalHostEnsurePort,
       localOutage: inertLocalHostOutageSignal,
       preferredStore: this.selectionPreferredStore,
+      // An account change here is a sign-out and then a sign-in, and each
+      // account's pick is its own (`MobilePreferredHostStore`), so it outlives
+      // the sign-out. Clear local app state deletes it.
+      preferenceRetiredByCredentials: true,
       clock: systemAuthorityClock,
       newIncarnationId: createIncrementingIncarnationIds(),
       log: silentAuthorityLog,
@@ -3507,9 +3512,11 @@ class MobileNoopTrayState implements ITrayState {
 
 /**
  * Identity-bucketed preferred-host persistence for the in-window authority,
- * durable across launches via `localStorage` (the WebView's storage survives
- * app restarts; only an uninstall clears it). Bucketing by identity keeps the
- * "another account inherits nothing" property the desktop store has.
+ * durable across launches and sign-outs via `localStorage`, under the app's
+ * persisted prefix so Clear local app state removes it. Bucketing by identity
+ * keeps the "another account inherits nothing" property the desktop store has.
+ * A pick an older build stored under its own key is moved here the first time
+ * it is read.
  *
  * A failed READ is genuinely "no preference" (first-run answer); a failed
  * WRITE is reported so the engine can treat the preference as unsaved.
@@ -3518,7 +3525,14 @@ class MobilePreferredHostStore implements PreferredHostStore {
   load(identityKey: string | null): string | null {
     if (identityKey === null) return null;
     try {
-      return window.localStorage.getItem(preferredHostKey(identityKey));
+      const stored = window.localStorage.getItem(preferredHostKey(identityKey));
+      if (stored !== null) return stored;
+      const retiredKey = retiredPreferredHostKey(identityKey);
+      const retired = window.localStorage.getItem(retiredKey);
+      if (retired === null) return null;
+      window.localStorage.setItem(preferredHostKey(identityKey), retired);
+      window.localStorage.removeItem(retiredKey);
+      return retired;
     } catch {
       return null;
     }
@@ -3543,5 +3557,10 @@ class MobilePreferredHostStore implements PreferredHostStore {
 }
 
 function preferredHostKey(identityKey: string): string {
+  return scopedPersistKey("preferred-host", identityKey);
+}
+
+/** Where builds before the move kept the pick, outside what Clear sweeps. */
+function retiredPreferredHostKey(identityKey: string): string {
   return `traycer.mobile.preferred-host.${identityKey}`;
 }
