@@ -321,11 +321,25 @@ function ProviderSkillsTabBody({
     setComposerOpen(true);
   }
 
+  /**
+   * An open dialog outlives the gate that opened it: the account can turn
+   * read-only while it is open, and then its send is refused here, with the
+   * reason, rather than by the host.
+   */
+  function accountWriteRefusal(fallback: string): string | null {
+    if (accountWritable) return null;
+    return accountReadOnly
+      ? ANTIGRAVITY_SERVER_SKILLS_READ_ONLY_NOTICE
+      : fallback;
+  }
+
   function onEdit(
     skill: ProviderSkill,
     target: SkillEditTarget,
   ): Promise<boolean> {
-    setDetailError(null);
+    const refusal = accountWriteRefusal("Couldn't edit this skill.");
+    setDetailError(refusal);
+    if (refusal !== null) return Promise.resolve(false);
     setPendingKey(`edit:${skill.path}`);
     return fileContentRevision(target.baseline)
       .then((expectedHash) =>
@@ -400,7 +414,12 @@ function ProviderSkillsTabBody({
     skill: ProviderSkill,
     confirm: boolean,
   ): Promise<void> {
-    setDetailError(null);
+    const refusal = accountWriteRefusal("Couldn't update this skill.");
+    setDetailError(refusal);
+    if (refusal !== null) {
+      setUpdateConfirm(null);
+      return;
+    }
     setPendingKey(`update:${skill.path}`);
     try {
       const data = await mutate.mutateAsync({
@@ -446,7 +465,12 @@ function ProviderSkillsTabBody({
   }
 
   function onRemove(skill: ProviderSkill): void {
-    setDetailError(null);
+    const refusal = accountWriteRefusal("Couldn't remove this skill.");
+    setDetailError(refusal);
+    if (refusal !== null) {
+      setRemoveTarget(null);
+      return;
+    }
     setPendingKey(`remove:${skill.path}`);
     mutate.mutate(
       {

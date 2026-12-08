@@ -26,6 +26,7 @@ import type {
   ProviderMcpCapabilities,
   ProviderNativeCapabilities,
   ProviderPluginsCapabilities,
+  ProviderSkill,
   ProviderSkillsCapabilities,
 } from "@traycer/protocol/host/provider-native-schemas";
 import {
@@ -1202,8 +1203,11 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     ).toBeNull();
   });
 
-  /** Renders the Terminal account's Skills tab over a host whose skills list `answer` gives. */
-  function renderSkillsTabAnswering(answer: () => Promise<boolean> | boolean) {
+  /** Renders the Terminal account's Skills tab over a host listing `skills`, read-only as `answer` says. */
+  function renderSkillsTabAnswering(
+    answer: () => Promise<boolean> | boolean,
+    skills: readonly ProviderSkill[],
+  ) {
     const provider = antigravityProviderState([ambientProfile]);
     const host = setupLivePanelHost({
       listVersion: { major: 10, minor: 16 },
@@ -1216,7 +1220,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
               ? {
                   ok: true,
                   kind: "skills",
-                  skills: [],
+                  skills: [...skills],
                   readOnly: await answer(),
                 }
               : null,
@@ -1251,7 +1255,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
 
   it("offers no skill writes while the account's list is pending, and none once it answers read-only", async () => {
     const answer = Promise.withResolvers<boolean>();
-    const { messenger } = renderSkillsTabAnswering(() => answer.promise);
+    const { messenger } = renderSkillsTabAnswering(() => answer.promise, []);
 
     await waitFor(() =>
       expect(
@@ -1273,7 +1277,10 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
 
   it("an open composer sends nothing once the account turns read-only", async () => {
     let readOnly = false;
-    const { messenger, queryClient } = renderSkillsTabAnswering(() => readOnly);
+    const { messenger, queryClient } = renderSkillsTabAnswering(
+      () => readOnly,
+      [],
+    );
     fireEvent.click(await screen.findByRole("button", { name: /^Add skill/ }));
     fireEvent.click(
       screen.getByRole("button", { name: "or write one from scratch" }),
@@ -1290,6 +1297,49 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     await screen.findByTestId("antigravity-server-skills-read-only-notice");
     fireEvent.click(screen.getByRole("button", { name: "Create skill" }));
 
+    expect(
+      await within(screen.getByRole("dialog")).findByText(
+        /its skills are read-only here/u,
+      ),
+    ).toBeTruthy();
+    expect(
+      messenger.calls.filter(
+        (call) => call.method === "providers.nativeMutate",
+      ),
+    ).toEqual([]);
+  });
+
+  it("an open Remove confirmation removes nothing once the account turns read-only", async () => {
+    let readOnly = false;
+    const { messenger, queryClient } = renderSkillsTabAnswering(
+      () => readOnly,
+      [
+        {
+          name: "late-skill",
+          description: "Listed while the account could be written.",
+          path: "/tmp/ag/config/skills/late-skill",
+          source: "provider",
+        },
+      ],
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Open late-skill/ }),
+    );
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Remove",
+      }),
+    );
+    const confirm = await screen.findByRole("dialog", { name: "Remove skill" });
+
+    readOnly = true;
+    await queryClient.refetchQueries();
+    await screen.findByTestId("antigravity-server-skills-read-only-notice");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Remove skill" })).toBeNull();
+    });
     expect(
       await within(screen.getByRole("dialog")).findByText(
         /its skills are read-only here/u,
