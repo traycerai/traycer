@@ -1591,7 +1591,6 @@ describe("a tie between a listed chat and a role claim", () => {
     expect(askedTexts(mocks.request)).toEqual([NOTHING_ID]);
     expect(askedTaskIds(mocks.request)).not.toContain(claimedId);
   });
-
 });
 
 describe("a role claim on a storage id the list holds under one owner", () => {

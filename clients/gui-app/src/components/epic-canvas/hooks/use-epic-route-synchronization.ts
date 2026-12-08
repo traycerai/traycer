@@ -515,9 +515,11 @@ export function useEpicRouteSynchronization(
     chatRecordsAnswered: chatRecordListAuthoritative,
     records,
   });
-  const artifactRequestOpen =
-    requestKeyId !== undefined &&
-    (focusAgentPublicId !== undefined || requestedArtifactId !== undefined);
+  const artifactRequestOpen = routeRequestsFocus(
+    requestKeyId,
+    focusAgentPublicId,
+    requestedArtifactId,
+  );
 
   // Dropped when this surface goes, so the per-tab stamps stay bounded by the
   // tabs actually mounted. Unconditional, and safe to run while this surface
@@ -897,24 +899,16 @@ export function useEpicRouteSynchronization(
           : listedRouteAgent(handle.store.getState(), epicId, answer, hostId);
       },
     };
-    // A landing that chose a settled bot seeds the task's bots pane instead of
-    // opening a tile (`targetOpenedWithoutTile`), which counts as placed.
-    const alreadyActive =
-      routeTargetActive({
-        target,
-        agentTarget,
-        activeArtifactId,
-        activeSatisfiesRequest,
-      }) ||
-      (agentTarget === null &&
-        targetOpenedWithoutTile({
-          activeArtifactId,
-          hasExplicitFocus,
-          landingAwaitsFirstRecords,
-          tabId,
-          target,
-          epicState: handle.store.getState(),
-        }));
+    const alreadyActive = routeTargetPlaced({
+      target,
+      agentTarget,
+      activeArtifactId,
+      activeSatisfiesRequest,
+      hasExplicitFocus,
+      landingAwaitsFirstRecords,
+      tabId,
+      epicState: handle.store.getState(),
+    });
     placeRouteAutoOpen({
       decision,
       tabId,
@@ -2195,6 +2189,45 @@ function answerExpectationAddress(
  * Whether the active tab already shows the target: by id for a bare id or a
  * landing, at its address for a public-id request.
  */
+/**
+ * Whether the route's target needs no open: it is already active, or a landing
+ * chose a settled bot and seeding the task's bots pane with it placed it
+ * (`targetOpenedWithoutTile`).
+ */
+function routeTargetPlaced(
+  args: Parameters<typeof routeTargetActive>[0] & {
+    readonly hasExplicitFocus: boolean;
+    readonly landingAwaitsFirstRecords: boolean;
+    readonly tabId: string;
+    readonly epicState: OpenEpicState;
+  },
+): boolean {
+  if (routeTargetActive(args)) return true;
+  return (
+    args.agentTarget === null &&
+    targetOpenedWithoutTile({
+      activeArtifactId: args.activeArtifactId,
+      hasExplicitFocus: args.hasExplicitFocus,
+      landingAwaitsFirstRecords: args.landingAwaitsFirstRecords,
+      tabId: args.tabId,
+      target: args.target,
+      epicState: args.epicState,
+    })
+  );
+}
+
+/** An artifact or agent request is open for this route. */
+function routeRequestsFocus(
+  requestKeyId: string | undefined,
+  focusAgentPublicId: string | undefined,
+  requestedArtifactId: string | undefined,
+): boolean {
+  return (
+    requestKeyId !== undefined &&
+    (focusAgentPublicId !== undefined || requestedArtifactId !== undefined)
+  );
+}
+
 function routeTargetActive(args: {
   readonly target: EpicCanvasTileRef;
   readonly agentTarget: AgentFocusTarget | null;

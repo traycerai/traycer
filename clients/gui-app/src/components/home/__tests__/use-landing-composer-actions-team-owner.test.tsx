@@ -1396,7 +1396,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     expect(settled).not.toHaveBeenCalled();
     queryClient.clear();
   });
-
 });
 
 function queryClientWrapper(

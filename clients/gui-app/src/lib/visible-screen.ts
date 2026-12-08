@@ -5,11 +5,7 @@ import type { TabRef } from "@/stores/tabs/types";
 /** The screens that are not a task's tile. */
 type TopLevelScreenKind = Extract<
   VisibleScreenKind,
-  | "home"
-  | "new_task"
-  | "task_history"
-  | "settings"
-  | "sample_workspace"
+  "home" | "new_task" | "task_history" | "settings" | "sample_workspace"
 >;
 
 /**

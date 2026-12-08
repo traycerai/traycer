@@ -11472,6 +11472,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         (options.openedByAddress === true &&
           reason.kind === "fatalError" &&
           ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code));
+      // The set-aside card says why too (`closeExplainsItself`).
+      const closeHasOwnSurface = (reason: StreamCloseReason): boolean =>
+        fatalCloseHasOwnSurface(reason) || closeExplainsItself(reason);
       const recordPoolExpectationClose = (event: ChatStreamStatus): void => {
         if (
           storeReady &&
@@ -11510,8 +11513,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             attempt.mayNotify &&
             !get().poolChatIdentityMismatch &&
             options.fatalCloseNotification !== "silent" &&
-            !fatalCloseHasOwnSurface(reason) &&
-            !closeExplainsItself(reason)
+            !closeHasOwnSurface(reason)
           ) {
             notificationDependencies.appLocalNotifications
               .getState()

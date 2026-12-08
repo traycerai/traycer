@@ -8728,6 +8728,9 @@ describe("<ChatTile />", () => {
   ] as const)(
     "keeps the resting tile sendable only for the owner, and its agent's sandboxes Open only for a viewer ($role, owns chat: $ownsChat, $rest)",
     async ({ role, ownsChat, rest }) => {
+      // The cards are rows of the transcript, which a task's top-level chat
+      // draws in Detailed view (the shared cleanup switches it off).
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
       if (!ownsChat) {
         useAuthStore.setState({
           profile: {
