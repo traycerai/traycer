@@ -4,10 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { EditorView } from "@uiw/react-codemirror";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import {
-  settleProcessHostRpcTierPlan,
-  type HostServingDecision,
-} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { accountWideManifestFixtures } from "@traycer-clients/shared/test-fixtures/account-wide-manifest";
@@ -36,20 +33,28 @@ import {
 } from "./team-configuration-test-support";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
-const servingFixture = vi.hoisted(() => ({
-  current: {
-    servingPeer: null,
-    servingPeerMethods: null,
-    servingPeerEnvironmentId: null,
-  } as HostServingDecision,
-}));
-
 vi.mock("@/lib/host/app-serving-decision", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/host/app-serving-decision")>();
+  const routing =
+    await import("@traycer-clients/shared/host-client/host-rpc-routing");
   return {
     ...actual,
-    useAppServingDecision: () => servingFixture.current,
+    useAppServingDecision: () => teamHostBoundary.servingDecision,
+    readServingTierHostId: (
+      method: string,
+      callerHostId: string | null,
+      selectedHostId: string | null,
+      params: unknown,
+    ) =>
+      routing.hostRpcServingTierHostId(
+        method,
+        callerHostId,
+        routing.readProcessHostRpcTierPlan(),
+        selectedHostId,
+        teamHostBoundary.servingDecision,
+        routing.callEnvironmentIdOf(params),
+      ),
   };
 });
 
@@ -85,11 +90,6 @@ afterEach(() => {
   appQueryClient.clear();
   useSelectionAuthorityStore.getState().reset();
   useSettingsEnvironmentPickStore.setState({ pick: null });
-  servingFixture.current = {
-    servingPeer: null,
-    servingPeerMethods: null,
-    servingPeerEnvironmentId: null,
-  };
 });
 
 const V10 = { major: 1, minor: 0 };
@@ -322,7 +322,7 @@ describe("TeamGuide on a build with a server pool and no host running the team",
       "environment.configuration.guide.reset",
     ] as const;
     recordNegotiatedHostMethods(mockLocalHostEntry.hostId, [...methods]);
-    servingFixture.current = {
+    teamHostBoundary.servingDecision = {
       servingPeer: mockLocalHostEntry,
       servingPeerMethods: new Set(methods),
       servingPeerEnvironmentId: null,
@@ -338,6 +338,10 @@ describe("TeamGuide on a build with a server pool and no host running the team",
         screen.getByTestId("team-guide-revert").hasAttribute("disabled"),
       ).toBe(false);
     });
+    expect(hostIdsOf(harness, "environment.configuration.guide.get")).toEqual([
+      POOL_HOST_ID,
+      mockLocalHostEntry.hostId,
+    ]);
     view.unmount();
   });
 
@@ -393,7 +397,7 @@ describe("TeamGuide when a team computer serves the configuration", () => {
     const teamMethods = accountWideManifestFixtures().current;
     expect(teamMethods.size).toBe(23);
     recordNegotiatedHostMethods(mockLocalHostEntry.hostId, [...teamMethods]);
-    servingFixture.current = {
+    teamHostBoundary.servingDecision = {
       servingPeer: {
         ...mockLocalHostEntry,
         owner: { kind: "team", id: "team-a", name: "Acme" },
@@ -436,5 +440,8 @@ describe("TeamGuide when a team computer serves the configuration", () => {
 
     await screen.findByRole("status");
     expect(screen.getByRole("button", { name: "Write one" })).toBeTruthy();
+    expect(hostIdsOf(harness, "environment.configuration.guide.get")).toEqual([
+      mockLocalHostEntry.hostId,
+    ]);
   });
 });

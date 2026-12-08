@@ -1,4 +1,7 @@
-import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  NO_SERVING_PEER_DECISION,
+  type HostServingDecision,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { vi } from "vitest";
@@ -401,7 +404,15 @@ export const teamHostBoundary: {
   runtime: HostRuntime<HostRpcRegistry> | null;
   directory: HostDirectoryService | null;
   binding: HostRuntimeBinding<HostRpcRegistry> | null;
-} = { client: null, auth: null, runtime: null, directory: null, binding: null };
+  servingDecision: HostServingDecision;
+} = {
+  client: null,
+  auth: null,
+  runtime: null,
+  directory: null,
+  binding: null,
+  servingDecision: NO_SERVING_PEER_DECISION,
+};
 
 /**
  * The client of a second host (`mockRemoteHostEntry`) over the same messenger:
@@ -1567,7 +1578,7 @@ function buildLegacyTeamPage(
     requestCoordinator: null,
     connectionRegistry: null,
     selectedHostId: () => null,
-    servingDecision: () => NO_SERVING_PEER_DECISION,
+    servingDecision: () => teamHostBoundary.servingDecision,
     onHostTokenRenewal: () => undefined,
   });
   const spine = runtime.hostClient;
@@ -1818,6 +1829,7 @@ export function resetTeamPageHarness(): void {
   teamHostBoundary.runtime = null;
   teamHostBoundary.directory = null;
   teamHostBoundary.binding = null;
+  teamHostBoundary.servingDecision = NO_SERVING_PEER_DECISION;
   for (const harness of activeTeamAuthRuntimes.splice(0)) {
     harness.runtime.dispose();
     harness.directory.dispose();
@@ -1906,6 +1918,8 @@ class TeamPageHostDirectory extends HostDirectoryService {
   }
 
   override findById(hostId: string): HostDirectoryEntry | null {
+    const peer = teamHostBoundary.servingDecision.servingPeer;
+    if (peer?.hostId === hostId) return peer;
     if (hostId === mockLocalHostEntry.hostId) return mockLocalHostEntry;
     if (hostId === mockRemoteHostEntry.hostId) return mockRemoteHostEntry;
     if (this.withPool && hostId === poolEntry.hostId) return poolEntry;
