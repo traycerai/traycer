@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import {
   DesktopStateTestAuthSession,
@@ -376,11 +377,15 @@ it("does not revive a remapped draft when submitting after an earlier own projec
   await main.flush();
   expect(projections.count()).toBeGreaterThan(turnACount);
 
+  const resetEpochBeforeDelivery =
+    sender.composer.readComposerDraftSnapshot(address).resetEpoch;
   // Deliver only Turn A (remapped to F1 with own edit sequence 1) before submit.
   projections.deliver(turnACount);
   const projected = sender.composer.readComposerDraftSnapshot(address);
   expect(projected.draftId).not.toBeNull();
   expect(projected.draftId).not.toBe(localDraftId);
+  expect(projected.content).toEqual(composerDoc("hi"));
+  expect(projected.resetEpoch).toBe(resetEpochBeforeDelivery);
 
   const secondMessageId = dispatchCaptured(sender);
   sender.composer.detachComposerDraftAfterDispatch(address);
@@ -422,8 +427,14 @@ it("does not revive a draft when submitting after an earlier own edit rehydrates
   sender.composer.recordComposerAuthoredEdit(address);
   await main.flush();
 
-  // Deliver only edit 1 so the store regresses behind latest.baseEditId (edit 2).
+  const resetEpochBeforeDelivery =
+    sender.composer.readComposerDraftSnapshot(address).resetEpoch;
+  // Deliver only edit 1; rehydration must keep "abc" without resetting the editor.
   projections.deliver(firstProjectionCount);
+  expect(sender.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    content: composerDoc("abc"),
+    resetEpoch: resetEpochBeforeDelivery,
+  });
 
   const messageId = dispatchCaptured(sender);
   sender.composer.detachComposerDraftAfterDispatch(address);
@@ -465,8 +476,14 @@ it("restores the latest authored edit instead of a rolled-back earlier projectio
   sender.composer.recordComposerAuthoredEdit(address);
   await main.flush();
 
-  // Deliver only edit 1 so the store rolls back to "a" while main holds "abc".
+  const resetEpochBeforeDelivery =
+    sender.composer.readComposerDraftSnapshot(address).resetEpoch;
+  // Deliver only edit 1 while main already holds "abc".
   projections.deliver(firstProjectionCount);
+  expect(sender.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    content: composerDoc("abc"),
+    resetEpoch: resetEpochBeforeDelivery,
+  });
 
   const messageId = dispatchCaptured(sender);
   const frame = sender.session.sent.find((action) => action.kind === "send");
@@ -493,6 +510,36 @@ it("restores the latest authored edit instead of a rolled-back earlier projectio
   const restored = await openRenderer(main, ledger, "w2");
   expect(restored.composer.readComposerDraftSnapshot(address).content).toEqual(
     composerDoc("abc"),
+  );
+});
+
+it("preserves a newer edit in main when submitting an older observed edit", async () => {
+  const { main, ledger, renderer: sender } = await harness.start();
+  const store = sender.composer.useComposerDraftStore.getState();
+
+  store.setSnapshot(address, composerDoc("a"), { from: 2, to: 2 });
+  sender.composer.recordComposerAuthoredEdit(address);
+  const firstSnapshot = sender.composer.readComposerDraftSnapshot(address);
+  expect(firstSnapshot.draftEditId).toBeDefined();
+
+  store.setSnapshot(address, composerDoc("ab"), { from: 3, to: 3 });
+  sender.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+
+  // Simulate submitting the older snapshot ("a") while main already holds "ab".
+  const key = chatDraftKey(address);
+  sender.composer.useComposerDraftStore.setState((state) => ({
+    drafts: { ...state.drafts, [key]: firstSnapshot },
+  }));
+
+  const messageId = dispatchCaptured(sender);
+  sender.composer.detachComposerDraftAfterDispatch(address);
+  confirmTaskMessage(sender, messageId);
+  await main.flush();
+
+  const reopened = await openRenderer(main, ledger, "w2");
+  expect(reopened.composer.readComposerDraftSnapshot(address).content).toEqual(
+    composerDoc("ab"),
   );
 });
 

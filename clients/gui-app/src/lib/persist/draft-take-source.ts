@@ -21,39 +21,66 @@ interface LatestEdit {
   readonly baseEditId: string | null;
 }
 
+export interface DraftProjectionIdentity {
+  readonly draftId: string | null;
+  readonly draftEditId?: string | undefined;
+}
+
+export interface StaleOwnDraftProjection {
+  readonly draftId: string;
+  readonly draftEditId: string | undefined;
+}
+
 const lastEdits = new Map<string, LatestEdit>();
 
-function isSupersededOwnEdit(
-  projectedEditId: string | null,
+function isEarlierOwnEdit(
+  projectedEditId: string,
   edit: AuthoredDraftEdit,
 ): boolean {
-  if (projectedEditId === null) return false;
   const prefix = `${edit.editorId}:`;
   if (!projectedEditId.startsWith(prefix)) return false;
   const rawSequence = projectedEditId.slice(prefix.length);
   if (!/^\d+$/.test(rawSequence)) return false;
   const sequence = Number(rawSequence);
-  return sequence > 0 && sequence <= edit.sequence;
+  return sequence > 0 && sequence < edit.sequence;
 }
 
-function matchesLatestEdit(
-  latest: LatestEdit,
-  draftId: string,
-  clearRevision: number,
-  projectedEditId: string | null,
-): boolean {
-  if (latest.edit.clearRevision !== clearRevision) return false;
-  if (latest.admittedId === null) {
-    return (
-      latest.edit.draftId === draftId && latest.baseEditId === projectedEditId
-    );
-  }
-  const matchesId =
-    latest.edit.draftId === draftId || latest.admittedId === draftId;
-  const matchesEdit =
-    latest.baseEditId === projectedEditId ||
-    isSupersededOwnEdit(projectedEditId, latest.edit);
-  return matchesId && matchesEdit;
+/**
+ * Recognizes a delayed projection of an earlier edit from this window while
+ * this window still holds its newer authored edit for the same slot, so
+ * rehydration keeps the newer content instead of rolling the editor back.
+ */
+export function staleOwnDraftProjection(
+  address: DraftTakeAddress,
+  current: DraftProjectionIdentity,
+  projected: DraftProjectionIdentity,
+): StaleOwnDraftProjection | null {
+  if (
+    current.draftId === null ||
+    projected.draftId === null ||
+    projected.draftEditId === undefined
+  )
+    return null;
+  const latest = lastEdits.get(JSON.stringify(address));
+  if (
+    latest === undefined ||
+    latest.edit.clearRevision !== preferenceStorage.editClearRevision()
+  )
+    return null;
+  const targetDraftId = latest.admittedId ?? latest.edit.draftId;
+  if (projected.draftId !== targetDraftId) return null;
+  const latestEditId = authoredDraftEditId(latest.edit);
+  const currentHoldsLatest =
+    (latest.admittedId !== null &&
+      current.draftId === latest.admittedId &&
+      current.draftEditId === latestEditId) ||
+    (current.draftId === latest.edit.draftId &&
+      (current.draftEditId ?? null) === latest.baseEditId);
+  if (!currentHoldsLatest) return null;
+  if (!isEarlierOwnEdit(projected.draftEditId, latest.edit)) return null;
+  return latest.admittedId === null
+    ? { draftId: current.draftId, draftEditId: current.draftEditId }
+    : { draftId: latest.admittedId, draftEditId: latestEditId };
 }
 
 export function occupyComposerDraft(address: DraftTakeAddress): void {
@@ -107,29 +134,21 @@ export function desktopDraftTakeSource(
     typeof row.draftEditId === "string" ? row.draftEditId : null;
   if (
     latest !== undefined &&
-    matchesLatestEdit(latest, draftId, clearRevision, projectedEditId)
+    latest.admittedId !== latest.edit.draftId &&
+    latest.edit.draftId === draftId &&
+    latest.edit.clearRevision === clearRevision &&
+    latest.baseEditId === projectedEditId
   ) {
-    if (latest.admittedId === null) {
-      return {
-        address,
-        draftId,
-        row: JSON.stringify(row),
-        clearRevision,
-        observedEditId: projectedEditId,
-        pendingEdit: latest.edit,
-      };
-    }
-    const latestEditId = authoredDraftEditId(latest.edit);
-    const supersededProjection =
-      projectedEditId !== latestEditId &&
-      (projectedEditId !== latest.baseEditId ||
-        latest.admittedId === latest.edit.draftId);
     return {
       address,
-      draftId: latest.admittedId,
-      row: supersededProjection ? latest.edit.row : JSON.stringify(row),
+      draftId: latest.admittedId ?? draftId,
+      row: JSON.stringify(row),
       clearRevision,
-      observedEditId: latestEditId,
+      observedEditId:
+        latest.admittedId === null
+          ? projectedEditId
+          : authoredDraftEditId(latest.edit),
+      pendingEdit: latest.admittedId === null ? latest.edit : undefined,
     };
   }
   return {

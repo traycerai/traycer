@@ -1,6 +1,7 @@
 import {
   authoredDesktopDraft,
   desktopDraftTakeSource,
+  staleOwnDraftProjection,
 } from "@/lib/persist/draft-take-source";
 import {
   desktopDraftDeliverySchema,
@@ -792,6 +793,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         Object.assign(
           drafts,
           rowsServedAsHeld(persistedState, currentState.drafts),
+          rowsPreservedOverStaleOwnProjection(drafts, currentState.drafts),
         );
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(persistedState);
@@ -869,6 +871,41 @@ function rowsServedAsHeld(
       serializeUnstampedMirroredDraft(JSON.stringify(persistedDraftRow(draft)))
     )
       kept[key] = draft;
+  }
+  return kept;
+}
+
+function rowsPreservedOverStaleOwnProjection(
+  persisted: Partial<Record<string, DraftState>>,
+  held: Partial<Record<string, DraftState>>,
+): Partial<Record<string, DraftState>> {
+  const kept: Partial<Record<string, DraftState>> = {};
+  if (draftHome.kind !== "desktop") return kept;
+  for (const [key, current] of Object.entries(held)) {
+    if (current === undefined) continue;
+    const incoming = persisted[key];
+    if (incoming === undefined) continue;
+    const stale = staleOwnDraftProjection(
+      { kind: "chat-composer", key },
+      current,
+      incoming,
+    );
+    if (stale === null) continue;
+    kept[key] =
+      current.draftId === stale.draftId
+        ? current
+        : {
+            ...current,
+            draftId: stale.draftId,
+            draftEditId: stale.draftEditId,
+            ownerHostId: null,
+            hostRevision: 0,
+            syncedGeneration: 0,
+            generation: Math.max(1, current.generation),
+            origin: null,
+            publication: null,
+            supersedes: null,
+          };
   }
   return kept;
 }

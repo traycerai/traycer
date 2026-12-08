@@ -1,6 +1,7 @@
 import {
   authoredDesktopDraft,
   desktopDraftTakeSource,
+  staleOwnDraftProjection,
 } from "@/lib/persist/draft-take-source";
 import {
   chatRunSettingsSchemaPreUltracode,
@@ -581,6 +582,10 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
               persistedState,
               currentState.draftPatchesByEpicId,
             ),
+            ...patchesPreservedOverStaleOwnProjection(
+              draftPatchesByEpicId,
+              currentState.draftPatchesByEpicId,
+            ),
           },
         };
       },
@@ -725,6 +730,37 @@ function patchesServedAsHeld(
     ) {
       kept[epicId] = patch;
     }
+  }
+  return kept;
+}
+
+function patchesPreservedOverStaleOwnProjection(
+  persisted: Partial<Record<string, NewConversationModalDraftPatch>>,
+  held: Partial<Record<string, NewConversationModalDraftPatch>>,
+): Partial<Record<string, NewConversationModalDraftPatch>> {
+  const kept: Partial<Record<string, NewConversationModalDraftPatch>> = {};
+  if (!draftsOnDesktop) return kept;
+  for (const [epicId, current] of Object.entries(held)) {
+    if (current === undefined) continue;
+    const incoming = persisted[epicId];
+    if (incoming === undefined) continue;
+    const stale = staleOwnDraftProjection(
+      { kind: "new-chat", key: epicId },
+      current,
+      incoming,
+    );
+    if (stale === null) continue;
+    kept[epicId] =
+      current.draftId === stale.draftId
+        ? current
+        : {
+            ...current,
+            draftId: stale.draftId,
+            draftEditId: stale.draftEditId,
+            hostRevision: 0,
+            syncedGeneration: 0,
+            generation: Math.max(1, current.generation),
+          };
   }
   return kept;
 }
