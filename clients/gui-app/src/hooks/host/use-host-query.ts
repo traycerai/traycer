@@ -214,11 +214,18 @@ export type HostQueryResult<TData> = UseQueryResult<TData, HostRpcError> & {
   readonly computerNeeded: boolean;
 };
 
-function withComputerNeeded<TData>(
+/**
+ * Adds `computerNeeded` as a getter, so `result.error` is read, and tracked
+ * by the query observer, only by a consumer that reads the flag.
+ */
+function attachComputerNeeded<TData>(
   result: UseQueryResult<TData, HostRpcError>,
-  computerNeeded: boolean,
-): HostQueryResult<TData> {
-  return Object.assign(result, { computerNeeded });
+): asserts result is HostQueryResult<TData> {
+  Object.defineProperty(result, "computerNeeded", {
+    configurable: true,
+    enumerable: true,
+    get: () => result.error?.code === "E_COMPUTER_NEEDED",
+  });
 }
 
 /**
@@ -565,7 +572,8 @@ export function useHostQueryWithResponseMap<
       },
     }),
   );
-  return withComputerNeeded(result, result.error?.code === "E_COMPUTER_NEEDED");
+  attachComputerNeeded(result);
+  return result;
 }
 
 function shareHostStatus(previous: unknown, next: unknown): unknown {
