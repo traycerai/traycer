@@ -123,6 +123,7 @@ export class FakeTunnelSessionPort implements TunnelSessionPort {
   readonly openedStreams: FakeTunnelStream[] = [];
   closeCalls = 0;
   private ready: boolean;
+  private hostAttached: boolean;
   private closed = false;
   private support: StreamMethodSupport;
   private readonly readyListeners = new Set<() => void>();
@@ -131,11 +132,16 @@ export class FakeTunnelSessionPort implements TunnelSessionPort {
 
   constructor(ready: boolean, support: StreamMethodSupport) {
     this.ready = ready;
+    this.hostAttached = ready;
     this.support = support;
   }
 
   isReady(): boolean {
     return this.ready;
+  }
+
+  isHostAttached(): boolean {
+    return this.ready && this.hostAttached;
   }
 
   isClosed(): boolean {
@@ -181,6 +187,7 @@ export class FakeTunnelSessionPort implements TunnelSessionPort {
   setReady(ready: boolean, support: StreamMethodSupport): void {
     const supportChanged = this.support !== support;
     this.ready = ready;
+    this.hostAttached = ready;
     this.support = support;
     if (supportChanged) {
       for (const listener of [...this.supportListeners]) listener();
@@ -190,9 +197,37 @@ export class FakeTunnelSessionPort implements TunnelSessionPort {
     }
   }
 
+  /**
+   * A relay `host_detached` on a session that can resume: the resume mask.
+   * Still ready, so `isReady()` holds; the host is away.
+   */
+  detachHost(): void {
+    this.hostAttached = false;
+  }
+
+  /**
+   * The mask ends before the host is back, as the real session does it:
+   * readiness drops, and every open stream that has nothing to keep turns
+   * `reconnecting`.
+   */
+  expireMask(): void {
+    this.ready = false;
+    for (const stream of this.openedStreams) {
+      if (!stream.closed) stream.emitReconnecting(null);
+    }
+  }
+
+  /** The host is back and the resume completed, inside the mask or after it. */
+  resumeHost(): void {
+    this.ready = true;
+    this.hostAttached = true;
+    for (const listener of [...this.readyListeners]) listener();
+  }
+
   emitClosed(terminal: boolean): void {
     this.closed = true;
     this.ready = false;
+    this.hostAttached = false;
     for (const listener of [...this.closedListeners]) listener(terminal);
   }
 }

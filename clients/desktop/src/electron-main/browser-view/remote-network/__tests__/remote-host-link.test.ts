@@ -267,4 +267,101 @@ describe("RemoteHostLink", () => {
     await vi.advanceTimersByTimeAsync(REMOTE_CONNECT_TIMEOUT_MS);
     expect(events.failed).toEqual(["unsupported"]);
   });
+
+  describe("a connection made while the host is away inside the resume mask", () => {
+    function maskedLink(): {
+      readonly session: FakeTunnelSessionPort;
+      readonly link: RemoteHostLink;
+      readonly onEndedForGood: () => void;
+    } {
+      const session = new FakeTunnelSessionPort(true, "supported");
+      const onEndedForGood = vi.fn();
+      const link = new RemoteHostLink({
+        openSession: () => session,
+        onEndedForGood,
+      });
+      // The relay dropped the host on a session that can resume: the session
+      // still answers ready, but the host is away.
+      session.detachHost();
+      expect(session.isReady()).toBe(true);
+      return { session, link, onEndedForGood };
+    }
+
+    it("is held through the mask's end and opens when the host resumes after it", async () => {
+      vi.useFakeTimers();
+      const { session, link, onEndedForGood } = maskedLink();
+
+      const { events, handlers } = makeHandlers();
+      link.connect({ address: "localhost", port: 5173 }, handlers);
+      await flushMicrotasks();
+      expect(session.openedStreams).toHaveLength(0);
+
+      // The mask ends with the host still away. Nothing was opened, so
+      // nothing resets.
+      await vi.advanceTimersByTimeAsync(5_000);
+      session.expireMask();
+      expect(events.failed).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      session.resumeHost();
+      expect(session.openedStreams).toHaveLength(1);
+      session.openedStreams[0]?.emitAccept();
+      await flushMicrotasks();
+      expect(events.opened).toBe(1);
+      expect(events.failed).toEqual([]);
+
+      // The connect timeout ended with the hold.
+      await vi.advanceTimersByTimeAsync(REMOTE_CONNECT_TIMEOUT_MS);
+      expect(events.failed).toEqual([]);
+      expect(onEndedForGood).not.toHaveBeenCalled();
+    });
+
+    it("is held and opens when the host resumes inside the mask", async () => {
+      const { session, link } = maskedLink();
+
+      const { events, handlers } = makeHandlers();
+      link.connect({ address: "localhost", port: 5173 }, handlers);
+      await flushMicrotasks();
+      expect(session.openedStreams).toHaveLength(0);
+
+      session.resumeHost();
+      expect(session.openedStreams).toHaveLength(1);
+      session.openedStreams[0]?.emitAccept();
+      await flushMicrotasks();
+      expect(events.opened).toBe(1);
+      expect(events.failed).toEqual([]);
+    });
+
+    it("fails with 'ended' at once when the session ends for good while it is held", async () => {
+      const { session, link, onEndedForGood } = maskedLink();
+
+      const { events, handlers } = makeHandlers();
+      link.connect({ address: "localhost", port: 5173 }, handlers);
+      await flushMicrotasks();
+      expect(session.openedStreams).toHaveLength(0);
+      expect(events.failed).toEqual([]);
+
+      session.emitClosed(true);
+      expect(events.failed).toEqual(["ended"]);
+      expect(onEndedForGood).toHaveBeenCalledTimes(1);
+      expect(session.openedStreams).toHaveLength(0);
+    });
+
+    it("fails with 'timeout' at the connect timeout while the session is still redialling", async () => {
+      vi.useFakeTimers();
+      const { session, link } = maskedLink();
+
+      const { events, handlers } = makeHandlers();
+      link.connect({ address: "localhost", port: 5173 }, handlers);
+      await vi.advanceTimersByTimeAsync(5_000);
+      session.expireMask();
+      expect(events.failed).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(REMOTE_CONNECT_TIMEOUT_MS - 5_001);
+      expect(events.failed).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(events.failed).toEqual(["timeout"]);
+      expect(session.openedStreams).toHaveLength(0);
+    });
+  });
 });
