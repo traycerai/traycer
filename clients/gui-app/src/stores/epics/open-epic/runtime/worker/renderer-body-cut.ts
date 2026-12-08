@@ -4,10 +4,10 @@ import type {
   AttachmentId,
   OwedSource,
   CutId,
+  CutUse,
   WriteBinding,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import * as Y from "yjs";
-import { snapshotContainsBodyUpdate } from "../body-update-coverage";
 
 /** One ordered chain of immutable Yjs frames, shared by successive cuts. */
 export interface RendererBodyBasis {
@@ -27,19 +27,74 @@ export type RendererBodyCutState =
   | "retired";
 
 export interface RendererBodyCutRef {
+  readonly archived?: true;
   readonly artifactId: string;
   readonly binding: WriteBinding;
   readonly cutId: CutId;
   readonly attachment: AttachmentId;
   readonly sequence: number;
   readonly capture: () => CapturedRendererBodyCut | null;
+  readonly captureWith?: (
+    reader: AcknowledgedBodyCutReader,
+  ) => CapturedRendererBodyCut | null;
   readonly isOwed: () => boolean;
   readonly state: () => RendererBodyCutState;
   readonly workerAttachment: () => AttachmentId | null;
   readonly retire: () => void;
 }
 
+/** Keep an archive that cannot be reconstructed from the renderer edits after worker loss. */
+export function archiveBodyCut(
+  source: OwedSource,
+  cuts: readonly RendererBodyCutRef[],
+  owner: { artifactId: string; binding: WriteBinding; target: AttachmentId },
+): RendererBodyCutRef | null {
+  const archiveId = source.archiveId ?? source.cutId;
+  if (
+    cuts.some(
+      (cut) =>
+        cut.archived &&
+        cut.cutId === archiveId &&
+        cut.sequence === source.includedLocalSequence,
+    )
+  )
+    return null;
+  const proof = sourceSnapshots(source);
+  if (!proof.complete) throw new Error("Incomplete archive body history");
+  if (Y.equalSnapshots(proof.base, proof.local)) return null;
+  let held: CapturedRendererBodyCut | null = {
+    ...source,
+    rawUpdate:
+      source.workerUpdate ??
+      Y.diffUpdate(
+        source.localUpdate,
+        Y.encodeStateVectorFromUpdate(source.baseUpdate),
+      ),
+  };
+  return {
+    archived: true,
+    artifactId: owner.artifactId,
+    binding: owner.binding,
+    cutId: archiveId,
+    attachment: source.sourceAttachment ?? source.cutId,
+    sequence: source.includedLocalSequence,
+    capture: () => held,
+    isOwed: () => held !== null,
+    state: () => (held === null ? "retired" : "worker-owned"),
+    workerAttachment: () => owner.target,
+    retire: () => {
+      held = null;
+    },
+  };
+}
+
 export type RendererBodyCutEvent =
+  | {
+      readonly kind: "archives-covered";
+      readonly artifactId: string;
+      readonly binding: WriteBinding;
+      readonly uses: readonly CutUse[];
+    }
   | {
       readonly kind: "owed" | "covered";
       readonly cut: RendererBodyCutRef;
@@ -48,6 +103,8 @@ export type RendererBodyCutEvent =
       readonly kind: "capture-ready";
       readonly artifactId: string;
       readonly binding: WriteBinding;
+      /** A source acknowledgement changed the evidence used by a proof. */
+      readonly proofChanged?: boolean;
     }
   | { readonly kind: "fenced"; readonly binding: WriteBinding }
   /**
@@ -110,44 +167,118 @@ export function captureRendererBodyCut(
   };
 }
 
+/** The immutable before/after pair and its exact delta, captured in one forward read. */
+export class SequentialRendererCut implements CapturedRendererBodyCut {
+  readonly baseUpdate: Uint8Array;
+  readonly localUpdate: Uint8Array;
+
+  constructor(
+    readonly sourceDocGuid: string,
+    readonly includedLocalSequence: number,
+    readonly rawUpdate: Uint8Array,
+    interval: Pick<ArtifactBodyReplaySource, "baseUpdate" | "localUpdate">,
+  ) {
+    this.baseUpdate = interval.baseUpdate;
+    this.localUpdate = interval.localUpdate;
+  }
+}
+
+/** Reuses the previous endpoint while reading one sequence of immutable editor frames. */
+export class AcknowledgedBodyCutReader {
+  private last: {
+    basis: RendererBodyBasis;
+    update: Uint8Array;
+    doc: Y.Doc;
+    endpoint: Uint8Array;
+  } | null = null;
+  private readonly captured = new WeakMap<
+    RendererBodyCutRef,
+    CapturedRendererBodyCut
+  >();
+
+  destroy(): void {
+    this.last?.doc.destroy();
+    this.last = null;
+  }
+
+  /** A cut's capture depends only on its immutable basis and update, so it is
+   * read once for as long as the cut is owed. */
+  captureCut(cut: RendererBodyCutRef): CapturedRendererBodyCut | null {
+    if (cut.captureWith === undefined) return cut.capture();
+    const known = this.captured.get(cut);
+    if (known !== undefined && cut.isOwed()) return known;
+    const source = cut.captureWith(this);
+    if (source !== null) this.captured.set(cut, source);
+    return source;
+  }
+
+  capture(
+    docGuid: string,
+    sequence: number,
+    basis: RendererBodyBasis,
+    update: Uint8Array,
+  ): CapturedRendererBodyCut {
+    const last = this.last;
+    const pending: Uint8Array[] = [];
+    let frame: RendererBodyBasis | null = basis;
+    while (
+      frame !== null &&
+      !(
+        last !== null &&
+        frame.previous === last.basis &&
+        frame.update === last.update
+      )
+    ) {
+      pending.push(frame.update);
+      frame = frame.previous;
+    }
+    // A compacted basis or a different displayed history starts its own document.
+    const doc =
+      frame !== null && last !== null ? last.doc : new Y.Doc({ gc: false });
+    if (last !== null && last.doc !== doc) last.doc.destroy();
+    for (let index = pending.length - 1; index >= 0; index--)
+      Y.applyUpdate(doc, pending[index]);
+    const baseUpdate =
+      doc === last?.doc && pending.length === 0
+        ? last.endpoint
+        : Y.encodeStateAsUpdate(doc);
+    Y.applyUpdate(doc, update);
+    const endpoint = Y.encodeStateAsUpdate(doc);
+    this.last = { basis, update, doc, endpoint };
+    return new SequentialRendererCut(docGuid, sequence, update, {
+      baseUpdate,
+      localUpdate: endpoint,
+    });
+  }
+}
+
 type WorkerCarryBody = ArtifactBodyCarryManifest["bodies"][number];
 type CapturedCarryBody = WorkerCarryBody & {
   readonly rendererCuts?: readonly RendererBodyCutRef[];
-  readonly equivalentRendererCut?: RendererBodyCutRef;
   readonly acknowledged?: true;
 };
 
-export interface AuthoredBodyCarry {
-  readonly origin: object;
-  readonly pin: object;
-  readonly position: number;
-  readonly cut: RendererBodyCutRef;
-}
-
 /** Identify an original renderer cut rather than an aggregate worker capture. */
-export function authoredBodyCarry(
+export function authoredBodyCut(
   capture: CapturedCarryBody,
-  origin: object,
-  pin: { readonly binding: WriteBinding },
-  position: number,
-): AuthoredBodyCarry | undefined {
+  binding: WriteBinding,
+): RendererBodyCutRef | undefined {
   const cut = capture.rendererCuts?.[0];
   if (
     capture.rendererCuts?.length !== 1 ||
     capture.cutId === undefined ||
     cut === undefined ||
-    cut.binding !== pin.binding ||
+    cut.binding !== binding ||
     cut.artifactId !== capture.artifactId ||
     cut.sequence !== capture.source.includedLocalSequence ||
-    (cut.cutId !== capture.cutId && capture.equivalentRendererCut !== cut)
+    cut.cutId !== capture.cutId
   )
     return undefined;
-  return { origin, pin, position, cut };
+  return cut;
 }
 
 export interface CapturedBodyCarryManifest extends ArtifactBodyCarryManifest {
   readonly bodies: readonly CapturedCarryBody[];
-  readonly blocked?: "unattributed-order";
 }
 
 interface SourceSnapshots {
@@ -176,224 +307,54 @@ function sourceSnapshots(source: ArtifactBodyReplaySource): SourceSnapshots {
   }
 }
 
-interface RendererUpdateForReplay {
-  readonly source: {
-    readonly docGuid: string;
-    readonly attachment: AttachmentId;
-  };
-  readonly sequence: number;
-  readonly update: Uint8Array;
-}
-
-export function readArchivedRendererSequences(
-  sources: readonly OwedSource[],
-  updates: readonly RendererUpdateForReplay[],
-): ReadonlySet<number> {
-  const sequences = new Set<number>();
-  for (const source of sources) {
-    const matching = updates.filter(
-      (edit) =>
-        edit.source.docGuid === source.sourceDocGuid &&
-        edit.sequence <= source.includedLocalSequence,
-    );
-    if (matching.length === 0) continue;
-    const proof = sourceSnapshots(source);
-    for (const edit of matching) {
-      if (
-        snapshotContainsBodyUpdate(proof.local, edit.update) &&
-        (edit.source.attachment === source.sourceAttachment ||
-          !snapshotContainsBodyUpdate(proof.base, edit.update))
-      ) {
-        sequences.add(edit.sequence);
-      }
-    }
-  }
-  return sequences;
-}
-
-interface RendererCapture {
-  readonly cut: RendererBodyCutRef;
-  readonly source: ArtifactBodyReplaySource;
-  readonly rawUpdate: Uint8Array;
-}
-
-function findWorkerCapture(
-  bodies: readonly WorkerCarryBody[],
-  captured: RendererCapture,
-  snapshots: Map<WorkerCarryBody, SourceSnapshots>,
-): WorkerCarryBody | undefined {
-  const { cut, source, rawUpdate } = captured;
-  return bodies.find((body) => {
-    if (
-      body.artifactId !== cut.artifactId ||
-      body.source.sourceDocGuid !== source.sourceDocGuid
-    )
-      return false;
-    const proof = snapshots.get(body) ?? sourceSnapshots(body.source);
-    snapshots.set(body, proof);
-    return (
-      snapshotContainsBodyUpdate(proof.local, rawUpdate) &&
-      !snapshotContainsBodyUpdate(proof.base, rawUpdate)
-    );
-  });
-}
-
-function equalRendererRepresentation(
-  worker: WorkerCarryBody,
-  snapshots: SourceSnapshots | undefined,
-  { cut, source }: RendererCapture,
-): boolean {
-  if (
-    worker.cutId === undefined ||
-    snapshots?.complete !== true ||
-    worker.artifactId !== cut.artifactId ||
-    worker.source.sourceDocGuid !== source.sourceDocGuid ||
-    worker.source.includedLocalSequence !== cut.sequence ||
-    source.includedLocalSequence !== cut.sequence
-  ) {
-    return false;
-  }
-
-  try {
-    const original = sourceSnapshots(source);
-    return (
-      original.complete &&
-      Y.equalSnapshots(snapshots.base, original.base) &&
-      Y.equalSnapshots(snapshots.local, original.local)
-    );
-  } catch {
-    return false;
-  }
-}
-
-function attributeWorkerCapture(
-  body: WorkerCarryBody,
-  contributors: readonly RendererCapture[],
-  snapshots: SourceSnapshots | undefined,
-): CapturedCarryBody {
-  const item = { ...body, rendererCuts: contributors.map(({ cut }) => cut) };
-  const original = contributors[0];
-  if (
-    contributors.length !== 1 ||
-    !equalRendererRepresentation(body, snapshots, original)
-  ) {
-    return item;
-  }
-
-  // This records which exact renderer edit the worker item represents. The
-  // worker's own cut identity and coverage still travel on the original item.
-  return { ...item, equivalentRendererCut: original.cut };
-}
-
-function allWorkerEditsAreRepresented(
-  worker: WorkerCarryBody,
-  contributors: readonly RendererCapture[],
-  expected: Y.Snapshot,
-): boolean {
-  const doc = new Y.Doc();
-  try {
-    Y.applyUpdate(doc, worker.source.baseUpdate);
-    for (const { rawUpdate } of contributors) Y.applyUpdate(doc, rawUpdate);
-    return (
-      doc.store.pendingStructs === null &&
-      doc.store.pendingDs === null &&
-      Y.equalSnapshots(Y.snapshot(doc), expected)
-    );
-  } finally {
-    doc.destroy();
-  }
-}
-
-function insertRendererCapture(
-  bodies: CapturedCarryBody[],
-  { cut, source }: RendererCapture,
-): void {
-  const next = bodies.findIndex(
-    (body) =>
-      body.artifactId === cut.artifactId &&
-      body.source.includedLocalSequence > cut.sequence,
-  );
-  bodies.splice(next < 0 ? bodies.length : next, 0, {
-    artifactId: cut.artifactId,
-    cutId: cut.cutId,
-    source,
-    rendererCuts: [cut],
-  });
-}
-
-/** Attach exact ownership to each worker cut, splitting interleaved edits. */
+/** Worker-only edits and renderer captures retain their separate ownership
+ * even if their bytes coincide on one copy of the document. */
 export function combineBodyCutCaptures(
   manifest: ArtifactBodyCarryManifest,
   rendererCuts: readonly RendererBodyCutRef[],
 ): CapturedBodyCarryManifest {
-  const bodies: CapturedCarryBody[] = [];
-  const rendererOnly: RendererCapture[] = [];
-  const matches = new Map<WorkerCarryBody, RendererCapture[]>();
-  const owner = new Map<RendererBodyCutRef, WorkerCarryBody>();
-  const snapshots = new Map<WorkerCarryBody, SourceSnapshots>();
-  const ordered = [...rendererCuts].sort((a, b) => a.sequence - b.sequence);
-  for (const cut of ordered) {
-    const captured = cut.capture();
-    if (captured === null) continue;
-    const { rawUpdate, ...source } = captured;
-    const renderer = { cut, source, rawUpdate };
-    const worker = findWorkerCapture(manifest.bodies, renderer, snapshots);
-    if (worker === undefined) {
-      rendererOnly.push(renderer);
-    } else {
-      const matching = matches.get(worker) ?? [];
-      matching.push(renderer);
-      owner.set(cut, worker);
-      matches.set(worker, matching);
-    }
+  const reader = new AcknowledgedBodyCutReader();
+  try {
+    return combineBodyCutCapturesWith(reader, manifest, rendererCuts);
+  } finally {
+    reader.destroy();
   }
+}
 
-  const orderedRenderer = [...rendererOnly];
-  for (const body of manifest.bodies) {
-    const contributors = matches.get(body);
-    const first = contributors?.at(0);
-    if (first === undefined || contributors === undefined) {
-      bodies.push(body);
-      continue;
-    }
-
-    const lastSequence = Math.max(
-      body.source.includedLocalSequence,
-      contributors.at(-1)?.cut.sequence ?? 0,
-    );
-    const interleaved = ordered.some(
+/** As `combineBodyCutCaptures`, reading each owed cut once across calls. */
+export function combineBodyCutCapturesWith(
+  reader: AcknowledgedBodyCutReader,
+  manifest: ArtifactBodyCarryManifest,
+  rendererCuts: readonly RendererBodyCutRef[],
+): CapturedBodyCarryManifest {
+  const bodies: CapturedCarryBody[] = manifest.bodies.map((body) => {
+    const backup = rendererCuts.find(
       (cut) =>
+        cut.archived === true &&
         cut.artifactId === body.artifactId &&
-        cut.isOwed() &&
-        owner.get(cut) !== body &&
-        cut.sequence > first.cut.sequence &&
-        cut.sequence < lastSequence,
+        cut.cutId === body.cutId &&
+        cut.sequence === body.source.includedLocalSequence,
     );
-    if (!interleaved) {
-      bodies.push(
-        attributeWorkerCapture(body, contributors, snapshots.get(body)),
-      );
-      continue;
-    }
-
-    const proof = snapshots.get(body);
-    // The aggregate would move an earlier renderer edit after the refused
-    // one. Split it only if the original cuts account for its whole delta.
+    return backup === undefined ? body : { ...body, rendererCuts: [backup] };
+  });
+  for (const cut of rendererCuts) {
     if (
-      proof === undefined ||
-      !allWorkerEditsAreRepresented(body, contributors, proof.local)
-    ) {
-      return {
-        ...manifest,
-        bodies: [],
-        complete: false,
-        bodyComplete: false,
-        blocked: "unattributed-order",
-      };
-    }
-    orderedRenderer.push(...contributors);
+      cut.archived === true &&
+      bodies.some((body) => body.rendererCuts?.includes(cut))
+    )
+      continue;
+    const source = reader.captureCut(cut);
+    if (source === null) continue;
+    bodies.push({
+      artifactId: cut.artifactId,
+      cutId: cut.cutId,
+      source,
+      rendererCuts: [cut],
+    });
   }
-  orderedRenderer.sort((a, b) => a.cut.sequence - b.cut.sequence);
-  for (const capture of orderedRenderer) insertRendererCapture(bodies, capture);
+  bodies.sort(
+    (left, right) =>
+      left.source.includedLocalSequence - right.source.includedLocalSequence,
+  );
   return { ...manifest, bodies };
 }

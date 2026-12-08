@@ -1,7 +1,11 @@
 import type { CanvasPageError } from "@/lib/sandbox/canvas-bridge";
 import { useCallback, useContext, useEffect, useMemo } from "react";
+import type { Awareness } from "y-protocols/awareness";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { deriveCollabUser } from "@/editor-core/awareness/derive-collab-user";
+import { useHostRecordsHub } from "@/hooks/host/use-host-records-hub";
+import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -17,6 +21,7 @@ import type {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { CanvasArtifactEditor } from "./canvas-artifact-editor";
+import type { CanvasLayoutStorePort } from "./canvas-layout-store";
 import {
   FixtureContext,
   CanvasFrameEventsContext,
@@ -24,7 +29,11 @@ import {
 } from "./canvas-surface-context";
 import { canvasDevice, liveBoardSlotBudget } from "./canvas-model";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
-import { useCanvasLayout, useCanvasLayoutDocument } from "./use-canvas-layout";
+import {
+  useCanvasLayout,
+  useCanvasLayoutDocument,
+  useRecordsCanvasLayout,
+} from "./use-canvas-layout";
 
 export interface CanvasErrorAttachment extends CanvasPageError {
   readonly artifact: ArtifactProjection;
@@ -90,15 +99,18 @@ function useCachedBoardReader(readSpan: ArtifactReadSpan): ArtifactReadSpan {
   useEffect(() => () => cache.clear(), [cache]);
   return cache.readSpan;
 }
-function LiveCanvasSurface({
+function LiveCanvasEditorBody({
   epicId,
   artifactId,
   artifact,
   viewOnly,
   onAddError,
-}: CanvasArtifactSurfaceProps) {
-  const store = useCanvasLayout(artifactId);
-  const awareness = useEpicArtifactBodyAwareness(artifactId, undefined);
+  store,
+  awareness,
+}: CanvasArtifactSurfaceProps & {
+  readonly store: CanvasLayoutStorePort | null;
+  readonly awareness: Awareness | null;
+}) {
   const artifacts = useEpicStore((state) => state.artifacts);
   const client = useTabHostClient();
   const profile = useAuthStore((state) => state.profile);
@@ -149,6 +161,38 @@ function LiveCanvasSurface({
       frameEvents={frameEvents}
       liveSlotBudget={liveSlotBudget}
     />
+  );
+}
+function YjsCanvasSurface(props: CanvasArtifactSurfaceProps) {
+  const store = useCanvasLayout(props.artifactId);
+  const awareness = useEpicArtifactBodyAwareness(props.artifactId, undefined);
+  return (
+    <LiveCanvasEditorBody {...props} store={store} awareness={awareness} />
+  );
+}
+function RecordsCanvasSurface({
+  hostId,
+  ...props
+}: CanvasArtifactSurfaceProps & { readonly hostId: string }) {
+  const streamBinding = useSurfaceHostStreamBinding(hostId);
+  const store = useRecordsCanvasLayout(
+    streamBinding?.wsStreamClient ?? null,
+    props.epicId,
+    props.artifactId,
+  );
+  return <LiveCanvasEditorBody {...props} store={store} awareness={null} />;
+}
+function LiveCanvasSurface(props: CanvasArtifactSurfaceProps) {
+  const hostId = useTabHostId();
+  const recordsHub = useHostRecordsHub(hostId);
+  return recordsHub ? (
+    <RecordsCanvasSurface
+      key={`records:${props.artifactId}:${hostId}`}
+      hostId={hostId}
+      {...props}
+    />
+  ) : (
+    <YjsCanvasSurface key={`yjs:${props.artifactId}`} {...props} />
   );
 }
 function FixtureCanvasSurface({

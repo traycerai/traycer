@@ -182,7 +182,7 @@ describe("several ordinary arrivals in one desktop snapshot while an entry is he
       }
       // Applying the desktop's snapshot writes nothing back to the desktop.
       expect(desktopWrites).toHaveLength(writesBefore);
-      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(toastError).not.toHaveBeenCalled();
     });
   });
 });
@@ -254,6 +254,51 @@ describe("a copy of a member tagged with the entry's owner", () => {
     );
     expect(copies).toHaveLength(1);
     expect(openChatInstances()).toEqual(copies);
+  });
+});
+
+describe("a copy placed to join the entry's connection", () => {
+  it("is a member beside the unproven original, and closing it leaves the original and the token", () => {
+    useEpicCanvasStore.getState().openTileInTab(TAB, chatTile(B, null));
+    mounted.add(B);
+    const token = fileB(false);
+    mounted.delete(B);
+
+    const { placement } = openTileReportingPlacement(
+      {
+        ...tileIntent(
+          chatTile("inst-copy", null),
+          { tabId: OTHER_TAB },
+          "explicit",
+          "direct_ui",
+        ),
+        addressAuthority: chatPlacementAuthority({
+          address: ADDRESS,
+          token,
+          ownerUserId: OWNER_B,
+          focusOnly: false,
+          joinConnection: true,
+          checkDestination: () => true,
+        }),
+      },
+      commitWithoutNavigation,
+      { ...MANUAL_TILE_OPEN, provenance: "user" },
+    );
+
+    if (placement.kind !== "created") throw new Error("no copy was created");
+    expect(readChatOpenExpectation(ADDRESS)?.token).toBe(token);
+    expect(openChatInstances()).toEqual([B, placement.instanceId].sort());
+
+    useEpicCanvasStore
+      .getState()
+      .closeCanvasTab(
+        OTHER_TAB,
+        paneOf(OTHER_TAB, placement.instanceId),
+        placement.instanceId,
+      );
+
+    expect(readChatOpenExpectation(ADDRESS)?.token).toBe(token);
+    expect(openChatInstances()).toEqual([B]);
   });
 });
 

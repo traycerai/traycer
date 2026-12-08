@@ -10,7 +10,6 @@ import type { MockInstance } from "vitest";
 import { toast } from "sonner";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
-import { AGENT_NOT_CHECKED_NOTICE } from "@/lib/chats/address-open-notices";
 import {
   __resetChatOpenExpectationsForTests,
   CHAT_OPEN_EXPECTATION_REFUSED,
@@ -242,14 +241,6 @@ function focusOf(canvas: EpicCanvasState | undefined) {
   return canvas === undefined ? null : getCurrentNestedFocusTarget(canvas);
 }
 
-function refusalNotices(token: string): unknown[][] {
-  return toastError.mock.calls.filter(
-    ([message, options]) =>
-      message === AGENT_NOT_CHECKED_NOTICE &&
-      options?.id === `address-open-refused:${token}`,
-  );
-}
-
 function useBridge(): void {
   setEpicCanvasDesktopProjectionBridge({
     update: (patch) => {
@@ -416,14 +407,14 @@ const PATHS = arrivals().map((arrival) => arrival.name);
 describe("a tile tagged with another owner arriving at the address of a held open expectation", () => {
   describe.each([false, true])("with the entry checked: %s", (checked) => {
     it.each(PATHS)(
-      "%s forfeits the entry and retires its tiles in the same published write, with one notice, A placed and focused as the write left them",
+      "%s forfeits the entry and retires its tiles in the same published write, saying nothing, A placed and focused as the write left them",
       async (name) => {
         const path = arrivals().find((arrival) => arrival.name === name);
         if (path === undefined) throw new Error(`no arrival ${name}`);
         // A fresh arrival object per test: its closures hold what it captured.
         if (path.bridge) useBridge();
         path.prepare();
-        const token = fileB(checked);
+        fileB(checked);
         expect(openChatInstances()).toContain(B);
         const bridgeCalls = bridgeUpdates.length;
         observer.active = true;
@@ -442,8 +433,7 @@ describe("a tile tagged with another owner arriving at the address of a held ope
         expect(openChatInstances()).toEqual([A]);
         expect(isTileInstanceUnrestorable(B)).toBe(false);
         expect(payloadOf(TAB, B)).toBeUndefined();
-        expect(refusalNotices(token)).toHaveLength(1);
-        expect(toastError).toHaveBeenCalledTimes(1);
+        expect(toastError).not.toHaveBeenCalled();
         expect(closedCount()).toBe(1);
         const state = useEpicCanvasStore.getState();
         expect(focusOf(state.canvasByTabId[path.aTab])?.tileInstanceId).toBe(A);
@@ -484,7 +474,7 @@ describe("the write that brings A", () => {
 
     expect(openChatInstances()).toEqual([A]);
     expect(readChatOpenExpectation(ADDRESS)).toBeNull();
-    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError).not.toHaveBeenCalled();
   });
 });
 
@@ -616,7 +606,7 @@ describe("an incoming desktop layout and the desktop write queue", () => {
     sealed.announce();
   }
 
-  it("applies the same dirty desktop snapshot twice with no reappearance at any notification, one refusal notice, the other incoming tiles kept, and no canvas write, until a later ordinary rename projects the displayed canvas", async () => {
+  it("applies the same dirty desktop snapshot twice with no reappearance at any notification, no notice, the other incoming tiles kept, and no canvas write, until a later ordinary rename projects the displayed canvas", async () => {
     vi.useFakeTimers();
     let dirty = echoSnapshot();
     withAElsewhere(() => {
@@ -625,7 +615,7 @@ describe("an incoming desktop layout and the desktop write queue", () => {
         .openTileInTab(TAB, chatTileOf("inst-x", null, "chat-x"));
       dirty = echoSnapshot();
     });
-    const token = fileB(false);
+    fileB(false);
     const desktop = desktopWith(echoSnapshot());
     const seen: string[][] = [];
     const stop = useEpicCanvasStore.subscribe((state) => {
@@ -643,8 +633,7 @@ describe("an incoming desktop layout and the desktop write queue", () => {
       expect(seen.length).toBeGreaterThan(0);
       for (const instances of seen) expect(instances).not.toContain(B);
       expect(openChatInstances()).toEqual([A, "inst-x"].sort());
-      expect(refusalNotices(token)).toHaveLength(1);
-      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(toastError).not.toHaveBeenCalled();
       expect(desktop.update).not.toHaveBeenCalled();
 
       useEpicCanvasStore.getState().renameTab(TAB, "Renamed");
@@ -718,6 +707,7 @@ describe("an incoming desktop layout and the desktop write queue", () => {
         await desktop.bridge.flush();
 
         expect(desktop.savedInstances(TAB)).toContain("inst-ordinary");
+        expect(desktop.savedInstances(TAB)).toContain("inst-bystander");
         expect(desktop.savedInstances(TAB)).not.toContain(B);
         expect(desktop.saved().landingDrafts).toEqual([]);
         expect(desktop.saved().activeLandingDraftId).toBeNull();
@@ -728,7 +718,7 @@ describe("an incoming desktop layout and the desktop write queue", () => {
     },
   );
 
-  it("retires B for an incoming layout that carries a foreign tile and lacks B: the entry is forfeited, A is shown, one notice, nothing is written back", async () => {
+  it("retires B for an incoming layout that carries a foreign tile and lacks B: the entry is forfeited, A is shown, no notice, nothing is written back", async () => {
     vi.useFakeTimers();
     useEpicCanvasStore
       .getState()
@@ -738,7 +728,7 @@ describe("an incoming desktop layout and the desktop write queue", () => {
     const desktop = desktopWith(before);
     try {
       openB();
-      const token = fileB(false);
+      fileB(false);
       await desktop.bridge.flush();
       const sent = desktop.update.mock.calls.length;
 
@@ -749,7 +739,7 @@ describe("an incoming desktop layout and the desktop write queue", () => {
 
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
       expect(openChatInstances()).toEqual([A]);
-      expect(refusalNotices(token)).toHaveLength(1);
+      expect(toastError).not.toHaveBeenCalled();
       expect(desktop.update).toHaveBeenCalledTimes(sent);
     } finally {
       desktop.bridge.dispose();
@@ -871,6 +861,34 @@ describe("filing an open beside a tile tagged with another owner", () => {
   });
 });
 
+describe("an incoming layout holding a retired tile that no pane lists", () => {
+  it("publishes no ref for it", () => {
+    openB();
+    fileB(false);
+    useEpicCanvasStore.getState().openTileInTab(TAB, chatTile(A, OWNER_A));
+    expect(openChatInstances()).toEqual([A]);
+
+    useEpicCanvasStore.setState((state) => {
+      const canvas = state.canvasByTabId[TAB];
+      if (canvas === undefined) throw new Error("no canvas");
+      return {
+        canvasByTabId: {
+          ...state.canvasByTabId,
+          [TAB]: {
+            ...canvas,
+            tilesByInstanceId: {
+              ...canvas.tilesByInstanceId,
+              [B]: chatTile(B, null),
+            },
+          },
+        },
+      };
+    });
+
+    expect(openChatInstances()).toEqual([A]);
+  });
+});
+
 describe("the instances an unchecked entry was held for, when A arrives", () => {
   it("includes one closed earlier: it is unrestorable and its closed payload is gone", () => {
     mountedSurfaceOwners.set("inst-held-2", EXPECTED.ownerUserId);
@@ -909,7 +927,7 @@ describe("the instances an unchecked entry was held for, when A arrives", () => 
     }
     // Filed before B is open, so nothing seeds it; an earlier subscriber
     // answers the write that opens B with the one that closes it and brings A.
-    const token = fileB(false);
+    fileB(false);
     observer.active = true;
     observer.onNotification = () => {
       useEpicCanvasStore.setState((state) => ({
@@ -934,7 +952,7 @@ describe("the instances an unchecked entry was held for, when A arrives", () => 
       bUnrestorable: true,
       tabClosed: 0,
     });
-    expect(refusalNotices(token)).toHaveLength(1);
+    expect(toastError).not.toHaveBeenCalled();
   });
 });
 
@@ -986,19 +1004,16 @@ describe("one write bringing tiles tagged with another owner to two addresses", 
     useEpicCanvasStore
       .getState()
       .openTileInTab(TAB, chatTileOf(second, null, SECOND_ADDRESS.chatId));
-    const first = fileB(false);
+    fileB(false);
     file(SECOND_ADDRESS);
-    const secondEntry = readChatOpenExpectation(SECOND_ADDRESS);
-    if (secondEntry === null) throw new Error("the second open was not filed");
+    expect(readChatOpenExpectation(SECOND_ADDRESS)).not.toBeNull();
 
     applyEpicCanvasDesktopProjection(snapshot);
 
     expect(readChatOpenExpectation(ADDRESS)).toBeNull();
     expect(readChatOpenExpectation(SECOND_ADDRESS)).toBeNull();
     expect(openChatInstances()).toEqual(["inst-foreign", "inst-foreign-2"]);
-    expect(refusalNotices(first)).toHaveLength(1);
-    expect(refusalNotices(secondEntry.token)).toHaveLength(1);
-    expect(toastError).toHaveBeenCalledTimes(2);
+    expect(toastError).not.toHaveBeenCalled();
     expect(closedCount()).toBe(2);
   });
 });
@@ -1062,20 +1077,19 @@ describe("the token a filing holds while its open places the tile", () => {
     expect(openChatInstances()).toEqual([A, "inst-later"].sort());
   });
 
-  it("survives a forfeit inside the placing call without a receipt: the tile placed after it is an ordinary arrival, kept, with no second notice", () => {
+  it("survives a forfeit inside the placing call without a receipt: the tile placed after it is an ordinary arrival, kept, with no notice", () => {
     const install = installChatOpenExpectation(
       ADDRESS,
       EXPECTED,
       "agt-public-1",
     );
-    const token = tokenOf();
 
     const placed = placeChatOpenTile(install, () => {
       useEpicCanvasStore
         .getState()
         .openTileInTab(OTHER_TAB, chatTile(A, OWNER_A));
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
-      expect(refusalNotices(token)).toHaveLength(1);
+      expect(toastError).not.toHaveBeenCalled();
       observer.active = true;
       openB();
       observer.active = false;
@@ -1085,7 +1099,7 @@ describe("the token a filing holds while its open places the tile", () => {
     expect(placed).toBe(PLACED);
     expect(observer.seen[0]?.chatInstances).toEqual([A, B].sort());
     expect(openChatInstances()).toEqual([A, B].sort());
-    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError).not.toHaveBeenCalled();
   });
 });
 

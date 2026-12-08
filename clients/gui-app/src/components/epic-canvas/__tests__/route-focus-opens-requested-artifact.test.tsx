@@ -1,6 +1,14 @@
 import { useSyncExternalStore } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   createMemoryHistory,
@@ -920,6 +928,10 @@ describe("route focus opens the requested artifact", () => {
     }
 
     it("retires the waiting artifact: the middle click's background create is the person acting, and the artifact never opens when its record arrives", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
       useEpicCanvasStore.getState().openTileInTab(
         TAB_ID,
         makeOpenableNodeRef({
@@ -947,7 +959,7 @@ describe("route focus opens the requested artifact", () => {
         ]);
       });
       await act(async () => {
-        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(1_000);
       });
 
       expect(openArtifactIds(TAB_ID)).not.toContain(PENDING_ID);

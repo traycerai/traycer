@@ -430,9 +430,9 @@ describe("a pool identity refusal", () => {
   it.each([
     [null, "This agent could not be identified"],
     [CHAT_EXPECTATION_MISMATCH_CODE, "This agent could not be identified"],
-    [CHAT_EXPECTATION_UNCONFIRMED_CODE, "Couldn't check this agent"],
+    [CHAT_EXPECTATION_UNCONFIRMED_CODE, null],
   ] as const)(
-    "retires only the fresh pool tile and keeps its pending sibling on %s",
+    "retires only the fresh pool tile and keeps its pending sibling on %s, saying %s",
     (code, notice) => {
       const fresh = openChatTileExpecting("tab-x", "inst-fresh", expected);
       const sibling = openChatTileExpecting("tab-y", "inst-sibling", expected);
@@ -453,9 +453,11 @@ describe("a pool identity refusal", () => {
 
       expect(chatInstances()).toEqual([["tab-y", sibling]]);
       expect(readChatOpenExpectation(ADDRESS)).toBe(held);
-      expect(toastError).toHaveBeenCalledExactlyOnceWith(notice, {
-        id: `address-open-refused:${held?.token}:${fresh}`,
-      });
+      expect(toastError.mock.calls).toEqual(
+        notice === null
+          ? []
+          : [[notice, { id: `address-open-refused:${held?.token}:${fresh}` }]],
+      );
     },
   );
 
@@ -537,11 +539,11 @@ describe("a pool identity refusal", () => {
 
 describe("a tile opened by address whose open the serving host refused", () => {
   it.each([
-    [CHAT_EXPECTATION_MISMATCH_CODE, "This agent could not be identified"],
-    [CHAT_EXPECTATION_UNCONFIRMED_CODE, "Couldn't check this agent"],
+    [CHAT_EXPECTATION_MISMATCH_CODE, ["This agent could not be identified"]],
+    [CHAT_EXPECTATION_UNCONFIRMED_CODE, []],
   ])(
-    "closes the tab, says why once, and the entry goes with the last tile at the address for %s",
-    (code, notice) => {
+    "closes the tab, and the entry goes with the last tile at the address, for %s, saying %j",
+    (code, notices) => {
       openChatTile("tab-1", "inst-1");
       fileExpectation();
       // The expectation is sealed in the step that retires its tiles: no tile
@@ -559,14 +561,16 @@ describe("a tile opened by address whose open the serving host refused", () => {
       expect(heldWhenRetired).toBeNull();
       expect(chatInstances()).toEqual([]);
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
-      expect(toastError).toHaveBeenCalledTimes(1);
-      expect(toastError.mock.calls[0]?.[0]).toBe(notice);
+      expect(toastError.mock.calls.map(([notice]) => notice)).toEqual(notices);
     },
   );
 
-  it.each([CHAT_EXPECTATION_MISMATCH_CODE, CHAT_EXPECTATION_UNCONFIRMED_CODE])(
-    "closes the tab for %s once the expectation is checked too",
-    (code) => {
+  it.each([
+    [CHAT_EXPECTATION_MISMATCH_CODE, 1],
+    [CHAT_EXPECTATION_UNCONFIRMED_CODE, 0],
+  ])(
+    "closes the tab for %s once the expectation is checked too, with %i notice(s)",
+    (code, notices) => {
       openChatTile("tab-1", "inst-1");
       fileExpectation();
       checkExpectation();
@@ -576,7 +580,7 @@ describe("a tile opened by address whose open the serving host refused", () => {
 
       expect(retire).toHaveBeenCalledTimes(1);
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
-      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(toastError).toHaveBeenCalledTimes(notices);
     },
   );
 
@@ -715,9 +719,12 @@ describe("a refusal of an address opened in more than one place", () => {
     useEpicCanvasStore.getState().setActiveTab("tab-x");
   }
 
-  it.each([CHAT_EXPECTATION_MISMATCH_CODE, CHAT_EXPECTATION_UNCONFIRMED_CODE])(
-    "leaves no tile at the address, in any pane or header tab, says why once, and drops the entry, for %s on the foreground session",
-    (code) => {
+  it.each([
+    [CHAT_EXPECTATION_MISMATCH_CODE, 1],
+    [CHAT_EXPECTATION_UNCONFIRMED_CODE, 0],
+  ])(
+    "leaves no tile at the address, in any pane or header tab, and drops the entry, for %s on the foreground session, with %i notice(s)",
+    (code, notices) => {
       openInThreePlaces();
       fileExpectation();
       // The pane open minted the background tile's own instance id.
@@ -739,7 +746,7 @@ describe("a refusal of an address opened in more than one place", () => {
       // expectation and open the chat the host refused.
       expect(chatInstances()).toEqual([]);
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
-      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(toastError).toHaveBeenCalledTimes(notices);
     },
   );
 
@@ -897,8 +904,10 @@ describe("an INCOMPATIBLE close of a tile opened by address", () => {
         true,
       );
 
-      if (isChecked) expect(tokenHeld()).not.toBe(token);
-      else expect(tokenHeld()).toBe(token);
+      if (isChecked) {
+        expect(tokenHeld()).not.toBeNull();
+        expect(tokenHeld()).not.toBe(token);
+      } else expect(tokenHeld()).toBe(token);
     });
   });
 
@@ -942,6 +951,7 @@ describe("an INCOMPATIBLE close of a tile opened by address", () => {
 
     mount(incompatibleAt({ major: 1, minor: 0 }), vi.fn(), true);
 
+    expect(tokenHeld()).not.toBeNull();
     expect(tokenHeld()).not.toBe(token);
   });
 

@@ -344,8 +344,8 @@ describe("named body custody in the app", () => {
     const manifest = await pin.manifest;
     expect(manifest.bodies).toHaveLength(1);
     expect(manifest.bodies[0]?.rendererCuts).toEqual([published]);
-    expect(manifest.bodies[0]?.source.baseUpdate).toEqual(
-      captureAtPublish.baseUpdate,
+    expect(Array.from(manifest.bodies[0]?.source.baseUpdate ?? [])).toEqual(
+      Array.from(captureAtPublish.baseUpdate),
     );
     expect(manifest.bodies[0]?.source.localUpdate).toEqual(
       captureAtPublish.localUpdate,
@@ -643,7 +643,7 @@ describe("named body custody in the app", () => {
     worker.queueMaterialize({
       docGuid: "guid-body-obligation",
       attachment: "attachment-2",
-      update: bodyUpdateWithText(ARTIFACT_ID, "base"),
+      update: baseUpdate,
       sources: [
         {
           cutId: "cut-refused-edit",
@@ -680,7 +680,7 @@ describe("named body custody in the app", () => {
     worker.queueMaterialize({
       docGuid: "guid-body-obligation",
       attachment: "attachment-2",
-      update: bodyUpdateWithText(ARTIFACT_ID, "base"),
+      update: baseUpdate,
       sources: [
         {
           cutId: "cut-refused-edit",
@@ -756,7 +756,7 @@ describe("named body custody in the app", () => {
     worker.queueMaterialize({
       docGuid: "guid-body-obligation",
       attachment: "attachment-2",
-      update: bodyUpdateWithText(ARTIFACT_ID, "base"),
+      update: baseUpdate,
       sources: [
         {
           cutId: "cut-nonready-refusal",
@@ -833,7 +833,7 @@ describe("named body custody in the app", () => {
     worker.queueMaterialize({
       docGuid: "guid-body-obligation",
       attachment: "attachment-2",
-      update: bodyUpdateWithText(ARTIFACT_ID, "base"),
+      update: baseUpdate,
       sources: [
         {
           cutId: "cut-later-sequence-refusal",
@@ -855,7 +855,24 @@ describe("named body custody in the app", () => {
       readonly sources: readonly { readonly cutId: string }[];
     };
     expect(retry.sources).toHaveLength(1);
+    const packet = updateRequest(worker, 2).request;
+    const completion = packet.completion as {
+      readonly rendererSequences: readonly number[];
+      readonly target: { readonly attachment: string };
+    };
+    expect(completion.target.attachment).toBe("attachment-2");
+    expect(completion.rendererSequences).toEqual([1, 2]);
+    const rebuilt = new Y.Doc();
+    Y.applyUpdate(rebuilt, baseUpdate);
+    Y.applyUpdate(rebuilt, packet.update as Uint8Array);
     worker.applyUpdateToTarget(2);
+    const target = worker.targetsByAttachment.get("attachment-2");
+    if (target === undefined) throw new Error("expected attachment-2 target");
+    const targetText = bodyTextInDoc(target, ARTIFACT_ID);
+    expect(targetText).toEqual(bodyTextInDoc(sourceDoc, ARTIFACT_ID));
+    expect(bodyTextInDoc(rebuilt, ARTIFACT_ID)).toEqual(targetText);
+    expect(targetText.match(/base first second/g)).toHaveLength(1);
+    rebuilt.destroy();
     worker.respondBodyUpdate(2, {
       outcome: { kind: "queued", reason: "exact cut now owned" },
       admission: { kind: "worker-owned", dirtyRevision: 8 },
@@ -872,16 +889,18 @@ describe("named body custody in the app", () => {
         .map((cut) => [cut.sequence, cut.state(), cut.workerAttachment()]),
     ).toEqual([
       [1, "worker-owned", "attachment-2"],
-      [2, "worker-owned", "attachment-1"],
+      [2, "worker-owned", "attachment-2"],
     ]);
-    publishExactWorkerCoverage(handle, "attachment-2");
+    const [cut1, cut2] = cuts.read(ARTIFACT_ID);
+    publishBodyCutCoverage(handle, cut1.binding, [1]);
     expect(
       cuts
         .read(ARTIFACT_ID)
         .map((cut) => [cut.sequence, cut.workerAttachment()]),
-    ).toEqual([[2, "attachment-1"]]);
+    ).toEqual([[2, "attachment-2"]]);
     expect(handle.store.getState().isDirty).toBe(true);
-    publishExactWorkerCoverage(handle, "attachment-1");
+    expect(handle.isClean()).toBe(false);
+    publishBodyCutCoverage(handle, cut2.binding, [2]);
     expect(requireBodyCutApi(handle).read(ARTIFACT_ID)).toHaveLength(0);
     expect(handle.store.getState().isDirty).toBe(false);
     expect(handle.isClean()).toBe(true);

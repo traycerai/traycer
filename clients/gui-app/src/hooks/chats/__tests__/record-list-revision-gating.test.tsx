@@ -2159,11 +2159,17 @@ describe("publication targets follow the real chat-record revision", () => {
       ).toBe(2);
       // The repair has not answered: nothing of the first answer is held.
       expect(heldRefChatIds()).toEqual([]);
+      expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
+        false,
+      );
 
       repair.resolve(snapshotOf("chat-new"));
       await waitFor(() => {
         expect(heldRefChatIds()).toEqual(["chat-new"]);
       });
+      expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
+        true,
+      );
     } finally {
       view.unmount();
       repair.resolve(snapshotOf("chat-new"));
@@ -2339,11 +2345,17 @@ describe("publication targets follow the real chat-record revision", () => {
       });
       expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
       expect(heldRefChatIds()).toEqual([]);
+      expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
+        false,
+      );
 
       second.resolve(snapshotOf("chat-new"));
       await waitFor(() => {
         expect(heldRefChatIds()).toEqual(["chat-new"]);
       });
+      expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
+        true,
+      );
     } finally {
       view.unmount();
       first.resolve(snapshotOf("chat-new"));

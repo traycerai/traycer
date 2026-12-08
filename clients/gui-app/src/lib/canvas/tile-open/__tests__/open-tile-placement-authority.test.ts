@@ -81,7 +81,6 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
     ...actual,
     ruleCanvasWritesWith: (
       rule: Parameters<typeof actual.ruleCanvasWritesWith>[0],
-      retired: Parameters<typeof actual.ruleCanvasWritesWith>[1],
     ) =>
       actual.ruleCanvasWritesWith((previous, candidate, receipt) => {
         if (receipt?.filing !== undefined && filingRuling.mode === "refuse") {
@@ -91,7 +90,7 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
           throw new Error("the ruling failed");
         }
         return rule(previous, candidate, receipt);
-      }, retired),
+      }),
   };
 });
 
@@ -166,19 +165,21 @@ function runWithFailingPersistence(run: () => void): number {
   const original = persist.getOptions().storage;
   if (original === undefined) throw new Error("the store has no storage");
   let attempts = 0;
+  const injected = new Error("storage quota exceeded");
   persist.setOptions({
     storage: {
       ...original,
       setItem: () => {
         attempts += 1;
-        throw new Error("storage quota exceeded");
+        throw injected;
       },
     },
   });
   try {
     run();
-  } catch {
+  } catch (error) {
     // The publication still has to settle its filing and its ruling.
+    if (error !== injected) throw error;
   } finally {
     persist.setOptions({ storage: original });
   }
@@ -277,6 +278,90 @@ describe("a creation under a token that no longer holds the address", () => {
     expect(openChatInstances()).toContain(ORDINARY);
     expect(readChatOpenExpectation(ADDRESS)).toBeNull();
   });
+});
+
+describe("a creation under the current token in a closed header tab", () => {
+  it("is refused with nothing placed", () => {
+    const authority = authorityOf(fileAt(ADDRESS));
+    useEpicCanvasStore.setState((state) => ({
+      openTabOrder: state.openTabOrder.filter((tabId) => tabId !== TAB),
+    }));
+
+    const { placement } = openTileReportingPlacement(
+      openByReference(authority, CREATED),
+      commitWithoutNavigation,
+      OPEN_OPTIONS,
+    );
+
+    expect(placement).toEqual({ kind: "authority-refused" });
+    expect(openChatInstances()).toEqual([]);
+  });
+});
+
+describe("the store openers' placement receipt", () => {
+  const OPENERS = [
+    {
+      opener: "the tab opener",
+      open: (_paneId: string, authority: ChatPlacementAuthority) =>
+        useEpicCanvasStore
+          .getState()
+          .placeTileInTabFromSource(TAB, chatTile(CREATED, null), "direct_ui", {
+            preview: false,
+            authority,
+          }),
+    },
+    {
+      opener: "the pane opener",
+      open: (paneId: string, authority: ChatPlacementAuthority) =>
+        useEpicCanvasStore
+          .getState()
+          .placeTileInPaneFromSource(TAB, paneId, chatTile(CREATED, null), {
+            mode: "permanent",
+            index: null,
+            source: "direct_ui",
+            authority,
+          }),
+    },
+    {
+      opener: "the split opener",
+      open: (paneId: string, authority: ChatPlacementAuthority) =>
+        useEpicCanvasStore
+          .getState()
+          .placeSplitPaneWithNode(TAB, paneId, "right", {
+            node: chatTile(CREATED, null),
+            authority,
+          }),
+    },
+  ];
+
+  it.each(OPENERS)(
+    "is returned by $opener for the instance it created",
+    ({ open }) => {
+      useEpicCanvasStore.getState().openTileInTab(
+        TAB,
+        makeOpenableNodeRef({
+          id: "spec-beside",
+          instanceId: "inst-beside",
+          type: "spec",
+          name: "Spec",
+          hostId: ADDRESS.hostId,
+        }),
+      );
+      const token = fileAt(ADDRESS);
+
+      const { placement, receipt } = open(
+        paneOf(TAB, "inst-beside"),
+        authorityOf(token),
+      );
+
+      if (placement.kind !== "created") throw new Error("nothing was created");
+      expect(receipt).toMatchObject({
+        address: ADDRESS,
+        token,
+        instanceId: placement.instanceId,
+      });
+    },
+  );
 });
 
 describe("a refused creation under a stale token", () => {
@@ -596,11 +681,13 @@ describe("a fresh filing over a proven occupant in another header tab", () => {
   ])("refuses with $name and leaves what stood as it was", ({ inject }) => {
     const prepared = prepareDeferred();
     let standing: string | null = null;
+    let instancesAfterInject: string[] | null = null;
 
     const { target, placement } = openTileReportingPlacement(
       openByReference(deferredAuthority(prepared), REFUSED),
       (epicId, tabId, prepare, provenance) => {
         standing = inject();
+        instancesAfterInject = openChatInstances();
         return commitWithoutNavigation(epicId, tabId, prepare, provenance);
       },
       OPEN_OPTIONS,
@@ -610,7 +697,7 @@ describe("a fresh filing over a proven occupant in another header tab", () => {
     expect(target).toBeNull();
     expect(prepared.filing.wasSeated()).toBe(false);
     expect(readChatOpenExpectation(ADDRESS)?.token ?? null).toBe(standing);
-    expect(openChatInstances()).not.toContain(REFUSED);
+    expect(openChatInstances()).toEqual(instancesAfterInject);
     expect(wasTileOpenRequested(REFUSED)).toBe(false);
   });
 
@@ -723,7 +810,7 @@ describe("a fresh filing over a proven occupant in another header tab", () => {
     expect(announced).toHaveBeenCalledTimes(1);
   });
 
-  it("still prunes and announces a ruling-triggered forfeit exactly once when persistence throws", () => {
+  it("still prunes and publishes a ruling-triggered forfeit exactly once, saying nothing, when persistence throws", () => {
     const prepared = prepareDeferred();
     const { placement } = openTileReportingPlacement(
       openByReference(deferredAuthority(prepared), CREATED),
@@ -746,7 +833,7 @@ describe("a fresh filing over a proven occupant in another header tab", () => {
     expect(readChatOpenExpectation(ADDRESS)).toBeNull();
     expect(openChatInstances()).toEqual([FOREIGN]);
     expect(announced).toHaveBeenCalledTimes(1);
-    expect(notice).toHaveBeenCalledTimes(1);
+    expect(notice).not.toHaveBeenCalled();
     expect(isTileInstanceUnrestorable(placement.instanceId)).toBe(false);
   });
 

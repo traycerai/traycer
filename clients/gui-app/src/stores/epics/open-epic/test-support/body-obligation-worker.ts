@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { OwedBodyWork } from "../runtime/worker/owed-body-work";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import type { FakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
 import { createMainBridgeEndpoint } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
@@ -79,6 +80,14 @@ export function openBodyObligationStore(
       epicId,
       environment: createRendererRuntimeEnvironment(),
     }),
+  });
+  const work = new Map<string, OwedBodyWork>();
+  handle.bindOwedBodyWork?.((artifactId) => {
+    const existing = work.get(artifactId);
+    if (existing !== undefined) return existing;
+    const created = new OwedBodyWork();
+    work.set(artifactId, created);
+    return created;
   });
   handle.store.setState({
     hostTransportStatus: "open",

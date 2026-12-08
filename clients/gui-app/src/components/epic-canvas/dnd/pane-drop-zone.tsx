@@ -10,7 +10,8 @@
  * measured rect, not DOM events, so the pane's content stays interactive
  * until a drop actually commits.
  */
-import { useMemo } from "react";
+import { use, useMemo } from "react";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useDroppable } from "@dnd-kit/core";
 import { cn } from "@/lib/utils";
 import {
@@ -31,7 +32,13 @@ interface PaneDropZoneProps {
 
 export function PaneDropZone(props: PaneDropZoneProps) {
   const dragActive = useEpicDndCanvasDragActive();
-  if (!dragActive) return null;
+  const presentation = use(EpicSessionPresentationContext);
+  if (
+    !dragActive ||
+    presentation?.kind === "establishing" ||
+    presentation?.kind === "failed"
+  )
+    return null;
   return (
     <PaneDropZoneActive
       paneId={props.paneId}

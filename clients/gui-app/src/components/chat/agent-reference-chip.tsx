@@ -5,6 +5,7 @@ import type {
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   chatOpenPlacementBinding,
+  conflictingChatOpenNotice,
   chatPlacementAuthority,
   deferOccupiedChatOpenExpectation,
   discardUnplacedChatOpenExpectation,
@@ -37,7 +38,6 @@ import {
   type ListedChatRow,
 } from "@/components/chat/agent-reference-resolution";
 import {
-  AGENT_NOT_CHECKED_NOTICE,
   AGENT_NOT_IDENTIFIED_NOTICE,
   listedAgentMatch,
 } from "@/components/chat/located-agent-open";
@@ -48,9 +48,18 @@ import { useAgentRolesEnabled } from "@/hooks/runner/use-runner-feature-settings
 import {
   legacyWinnerAt,
   listedChatAtClick,
-  ownerlessChipStillNamedAt,
+  listedChipStillNamedAt,
   useListedChatRows,
 } from "@/components/chat/use-listed-chat-rows";
+import {
+  AGENT_REFERENCE_OWNER_UNKNOWN_NOTICE,
+  AGENT_LOOKUP_UNAVAILABLE_NOTICE,
+  AGENT_MATCH_UNAVAILABLE_NOTICE,
+  AGENT_REFERENCE_TIE_NOTICE,
+  AGENT_ROLE_UNASSIGNED_NOTICE,
+  AGENT_TARGET_CHANGED_NOTICE,
+} from "@/lib/chats/address-open-notices";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
@@ -269,7 +278,12 @@ function useDirectAgentOpen(
           deferOccupiedChatOpenExpectation(chat, expected, chat.chatId) ??
           installChatOpenExpectation(chat, expected, chat.chatId);
         if (install.kind === "refused") {
-          toast.error(AGENT_NOT_CHECKED_NOTICE);
+          const notice = conflictingChatOpenNotice(
+            useEpicCanvasStore.getState(),
+            chat,
+            expected,
+          );
+          if (notice !== undefined) toast.error(notice);
           return;
         }
         const addressAuthority = chatPlacementAuthority({
@@ -296,8 +310,6 @@ function useDirectAgentOpen(
         // A legacy ref has no saved owner after its filing goes away.
         if (placement.kind === "created")
           markOwnerlessReferenceTile(placement.instanceId);
-        else if (placement.kind === "authority-refused")
-          toast.error(AGENT_NOT_CHECKED_NOTICE);
       };
       const place = (peer: ChatServingForOpen | null): void => {
         if (control.signal.aborted || !stillDirect()) return;
@@ -315,21 +327,25 @@ function useDirectAgentOpen(
           open(latest, false);
           return;
         }
-        if (
-          peer?.kind === "served" &&
-          peer.hostId !== POOL_HOST_ID &&
-          latest.type === "chat"
-        ) {
+        if (peer?.kind !== "served") {
+          toast.error(AGENT_LOOKUP_UNAVAILABLE_NOTICE);
+          return;
+        }
+        if (latest.type !== "chat") {
+          toast.error(AGENT_MATCH_UNAVAILABLE_NOTICE);
+          return;
+        }
+        if (peer.hostId !== POOL_HOST_ID) {
           open(latest, true);
           return;
         }
         const owner = roleOwner(latest);
-        if (
-          peer?.kind !== "served" ||
-          latest.type !== "chat" ||
-          owner === null
-        ) {
-          toast.error(AGENT_NOT_CHECKED_NOTICE);
+        if (owner === null) {
+          toast.error(
+            (readRoleProjection()?.userId ?? null) === null
+              ? AGENT_REFERENCE_OWNER_UNKNOWN_NOTICE
+              : AGENT_MATCH_UNAVAILABLE_NOTICE,
+          );
           return;
         }
         openQualifiedPoolRole(latest, owner);
@@ -390,7 +406,13 @@ function LegacyAgentReferenceButton(props: {
       if (matching.length === 1 && matching[0].agentId === props.agent.id) {
         return true;
       }
-      toast.error(AGENT_NOT_IDENTIFIED_NOTICE);
+      const notice =
+        matching.length > 1
+          ? AGENT_REFERENCE_TIE_NOTICE
+          : AGENT_TARGET_CHANGED_NOTICE;
+      toast.error(
+        matching.length === 0 ? AGENT_ROLE_UNASSIGNED_NOTICE : notice,
+      );
       return false;
     });
   }
@@ -449,14 +471,23 @@ function ListedChatReferenceButton(props: {
   const onOpen = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
       const roleChangesAtClick = roleSetting.current.changes;
-      const readLegacyWinner = (): boolean =>
-        roleSetting.current.changes === roleChangesAtClick &&
-        legacyWinnerAt({
-          state: handle.store.getState(),
+      const readListedWinner = (
+        ownerUserId: string,
+        allowPublicId: boolean,
+      ): boolean => {
+        if (roleSetting.current.changes !== roleChangesAtClick) return false;
+        const state = handle.store.getState();
+        const input = {
+          state,
           text: askedText,
           chatId: record.id,
           roleClaimsEnabled,
-        });
+        };
+        return (
+          (allowPublicId || legacyWinnerAt(input)) &&
+          listedChipStillNamedAt({ ...input, ownerUserId })
+        );
+      };
       const readRow = () =>
         listedChatAtClick({
           state: handle.store.getState(),
@@ -473,16 +504,22 @@ function ListedChatReferenceButton(props: {
           openDirectly(event, "listed-ownerless", () => {
             const current = readRow();
             if (current.kind === "owned") {
-              openByAddress(event, current.shown, readLegacyWinner);
+              openByAddress(event, current.shown, (allowPublicId) =>
+                readListedWinner(
+                  current.shown.identity.ownerUserId,
+                  allowPublicId,
+                ),
+              );
               return false;
             }
             if (
               current.kind === "ownerless" &&
               roleSetting.current.changes === roleChangesAtClick &&
-              ownerlessChipStillNamedAt({
+              listedChipStillNamedAt({
                 state: handle.store.getState(),
                 text: askedText,
                 chatId: record.id,
+                ownerUserId: null,
                 roleClaimsEnabled,
               })
             )
@@ -492,7 +529,9 @@ function ListedChatReferenceButton(props: {
           });
           return;
         case "owned":
-          openByAddress(event, row.shown, readLegacyWinner);
+          openByAddress(event, row.shown, (allowPublicId) =>
+            readListedWinner(row.shown.identity.ownerUserId, allowPublicId),
+          );
           return;
       }
     },

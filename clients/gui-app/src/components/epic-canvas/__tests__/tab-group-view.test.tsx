@@ -4394,10 +4394,17 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       await waitFor(() => {
         expect(readChatOpenExpectation(ADDRESS)?.token).not.toBe(token);
       });
+      expect(readChatOpenExpectation(ADDRESS)).toMatchObject({
+        expected: { ownerUserId: TAG_OWNER, publicId: PUBLIC_ID },
+        checked: true,
+      });
     });
 
     it("does not read the warm pool slot's old close once the binding moved to the owner's session: the owner's close is", async () => {
       const toastError = vi.spyOn(toast, "error");
+      onTestFinished(() => {
+        toastError.mockRestore();
+      });
       const token = holdExpectation(TAG_OWNER, true);
       testState.tileSessionAddresses.set(taggedChat.instanceId, CHAT.id);
       // The pool slot the tile held keeps an old refusal of this expectation.
@@ -4422,16 +4429,22 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       await waitFor(() => {
         expect(readChatOpenExpectation(ADDRESS)?.token).not.toBe(token);
       });
+      expect(readChatOpenExpectation(ADDRESS)).toMatchObject({
+        expected: { ownerUserId: TAG_OWNER, publicId: PUBLIC_ID },
+        checked: true,
+      });
       expect(toastError).not.toHaveBeenCalled();
       expect(
         useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
           ?.tilesByInstanceId[taggedChat.instanceId],
       ).toBeDefined();
-      toastError.mockRestore();
     });
 
     it("retires the tile on the owner session's refusal, saying it once, when the binding reported the owner's session", async () => {
       const toastError = vi.spyOn(toast, "error");
+      onTestFinished(() => {
+        toastError.mockRestore();
+      });
       const token = holdExpectation(TAG_OWNER, true);
       testState.tileSessionAddresses.set(taggedChat.instanceId, CHAT.id);
       const owner = createChatHandle({
@@ -4458,7 +4471,6 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
         useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
           ?.tilesByInstanceId[taggedChat.instanceId],
       ).toBeUndefined();
-      toastError.mockRestore();
     });
 
     it.each([

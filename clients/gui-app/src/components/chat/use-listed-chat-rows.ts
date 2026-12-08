@@ -190,14 +190,15 @@ export function legacyWinnerAt(input: {
 }
 
 /**
- * Whether the text still draws the chip of this chat with no owner, resolved
+ * Whether the text still draws the chip of this chat and owner, resolved
  * against the store as it stands now: a chat that came to share the text
  * since the draw makes it a tie, and a tie opens nothing.
  */
-export function ownerlessChipStillNamedAt(input: {
+export function listedChipStillNamedAt(input: {
   readonly state: OpenEpicState;
   readonly text: string;
   readonly chatId: string;
+  readonly ownerUserId: string | null;
   readonly roleClaimsEnabled: boolean;
 }): boolean {
   const { state } = input;
@@ -217,7 +218,7 @@ export function ownerlessChipStillNamedAt(input: {
   return (
     resolution.kind === "listed-chat" &&
     resolution.chat.record.id === input.chatId &&
-    resolution.chat.ownerUserId === null
+    resolution.chat.ownerUserId === input.ownerUserId
   );
 }
 

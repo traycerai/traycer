@@ -31,6 +31,7 @@ function authoredCuts() {
         updates.push(update);
         const sequence = cuts.length + 1;
         const before = basis;
+        const authoredBasis: RendererBodyBasis = { update, previous: before };
         cuts.push({
           artifactId: "artifact",
           binding: "binding",
@@ -45,7 +46,7 @@ function authoredCuts() {
           retire: () => {},
         });
         Y.applyUpdate(edit, update);
-        basis = { update, previous: basis };
+        basis = authoredBasis;
       } finally {
         author.destroy();
       }
@@ -57,43 +58,50 @@ function authoredCuts() {
   }
 }
 
-it("restores renderer authorship order when worker-owned edits straddle a refusal", () => {
+it("keeps interleaved worker owners and exact renderer cuts in authored order", () => {
   const { baseUpdate, cuts, updates } = authoredCuts();
-  const localUpdate = Y.mergeUpdates([baseUpdate, updates[0], updates[2]]);
+  const workerOwner = (
+    cutId: string,
+    update: Uint8Array,
+    sequence: number,
+  ) => ({
+    artifactId: "artifact",
+    cutId,
+    source: {
+      sourceDocGuid: "guid",
+      baseUpdate,
+      localUpdate: Y.mergeUpdates([baseUpdate, update]),
+      includedLocalSequence: sequence,
+    },
+  });
   const manifest = combineBodyCutCaptures(
     {
       complete: true,
       bodyComplete: true,
       bodies: [
-        {
-          artifactId: "artifact",
-          cutId: "worker-A-and-C",
-          source: {
-            sourceDocGuid: "guid",
-            baseUpdate,
-            localUpdate,
-            includedLocalSequence: 3,
-          },
-        },
+        workerOwner("worker-A", updates[0], 1),
+        workerOwner("worker-C", updates[2], 3),
       ],
     },
-    cuts.slice(0, 3),
+    [cuts[1]],
   );
-  expect(manifest.blocked).toBeUndefined();
-  expect(manifest.bodies.map((body) => body.cutId)).toEqual(["A", "B", "C"]);
-  expect(manifest.bodies.flatMap((body) => body.rendererCuts ?? [])).toEqual(
-    cuts.slice(0, 3),
-  );
+
+  expect(manifest.bodies.map((body) => body.cutId)).toEqual([
+    "worker-A",
+    "B",
+    "worker-C",
+  ]);
+  expect(manifest.bodies.map((body) => body.rendererCuts ?? [])).toEqual([
+    [],
+    [cuts[1]],
+    [],
+  ]);
 });
 
-it("blocks an interleaved worker aggregate whose extra edits have no order proof", () => {
-  const { baseUpdate, cuts, updates } = authoredCuts();
-  const localUpdate = Y.mergeUpdates([
-    baseUpdate,
-    updates[0],
-    updates[2],
-    updates[3],
-  ]);
+it("keeps equal worker bytes under their worker owner and renderer receipt", () => {
+  const { cuts } = authoredCuts();
+  const capture = cuts[1].capture();
+  if (capture === null) throw new Error("Expected renderer capture");
   const manifest = combineBodyCutCaptures(
     {
       complete: true,
@@ -101,21 +109,25 @@ it("blocks an interleaved worker aggregate whose extra edits have no order proof
       bodies: [
         {
           artifactId: "artifact",
-          cutId: "worker-A-C-and-D",
+          cutId: "worker-B",
           source: {
-            sourceDocGuid: "guid",
-            baseUpdate,
-            localUpdate,
-            includedLocalSequence: 4,
+            sourceDocGuid: capture.sourceDocGuid,
+            baseUpdate: capture.baseUpdate,
+            localUpdate: capture.localUpdate,
+            includedLocalSequence: capture.includedLocalSequence,
           },
         },
       ],
     },
-    cuts.slice(0, 3),
+    [cuts[1]],
   );
-  expect(manifest.blocked).toBe("unattributed-order");
-  expect(manifest.bodyComplete).toBe(false);
-  expect(manifest.bodies).toEqual([]);
+
+  expect(manifest.bodies.map((body) => body.cutId)).toEqual(["worker-B", "B"]);
+  expect(manifest.bodies[0]?.source.localUpdate).toEqual(
+    manifest.bodies[1]?.source.localUpdate,
+  );
+  expect(manifest.bodies[0]?.rendererCuts).toBeUndefined();
+  expect(manifest.bodies[1]?.rendererCuts).toEqual([cuts[1]]);
 });
 
 it("compacts later bases while older immutable cuts keep their authored view", () => {
@@ -153,32 +165,33 @@ it("does not move an intervening edit already represented by another worker arch
       bodies: [
         {
           artifactId: "artifact",
-          cutId: "worker-A-and-C",
+          cutId: "worker-A",
           source: {
             sourceDocGuid: "guid",
             baseUpdate,
-            localUpdate: Y.mergeUpdates([baseUpdate, updates[0], updates[2]]),
-            includedLocalSequence: 3,
+            localUpdate: Y.mergeUpdates([baseUpdate, updates[0]]),
+            includedLocalSequence: 1,
           },
         },
         {
           artifactId: "artifact",
-          cutId: "worker-B",
+          cutId: "worker-C",
           source: {
             sourceDocGuid: "guid",
             baseUpdate,
-            localUpdate: Y.mergeUpdates([baseUpdate, updates[1]]),
-            includedLocalSequence: 2,
+            localUpdate: Y.mergeUpdates([baseUpdate, updates[2]]),
+            includedLocalSequence: 3,
           },
         },
       ],
     },
     [cuts[2], cuts[0], cuts[1]],
   );
-  expect(manifest.blocked).toBeUndefined();
   expect(manifest.bodies.map((body) => body.cutId)).toEqual([
+    "worker-A",
     "A",
-    "worker-B",
+    "B",
+    "worker-C",
     "C",
   ]);
   expect(manifest.bodies.flatMap((body) => body.rendererCuts ?? [])).toEqual(

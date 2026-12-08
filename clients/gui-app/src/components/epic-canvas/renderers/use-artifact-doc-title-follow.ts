@@ -1,5 +1,6 @@
+import { isEditableRole } from "@/lib/epic-permissions";
 import type { Editor, EditorEvents } from "@tiptap/core";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useEpicRenameArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { writeFieldKey } from "@/stores/epics/open-epic/write-field-key";
@@ -114,6 +115,14 @@ interface CarriedTitleFollow {
   readonly pendingTitle: string | null;
   readonly deferredHeading: boolean;
   readonly lastRequestedTitle: string | null;
+  readonly lastFollowBasis: string | null;
+}
+
+function initialFollowBasis(
+  carried: CarriedTitleFollow | null,
+  title: string | null,
+): string | null {
+  return carried === null ? title : carried.lastFollowBasis;
 }
 
 /**
@@ -146,8 +155,30 @@ export function useArtifactDocTitleFollow(params: {
   readonly node: EpicNodeRef;
   readonly viewTabId: string;
   readonly editable: boolean;
+  readonly serverReady: boolean;
+  readonly isServerReady: () => boolean;
+  readonly subscribeReadiness: (listener: () => void) => () => void;
 }): void {
-  const { editor, epicId, node, viewTabId, editable } = params;
+  const {
+    editor,
+    epicId,
+    node,
+    viewTabId,
+    editable,
+    serverReady,
+    isServerReady,
+    subscribeReadiness,
+  } = params;
+  const isServerReadyRef = useRef(isServerReady);
+  const editableRef = useRef(editable);
+  const serverReadyRef = useRef(serverReady);
+  useLayoutEffect(() => {
+    isServerReadyRef.current = isServerReady;
+    editableRef.current = editable;
+    serverReadyRef.current = serverReady;
+  }, [isServerReady, editable, serverReady]);
+  const resumeFollow = useRef<() => void>(() => undefined);
+  const pauseFollow = useRef<() => void>(() => undefined);
   const artifactId = node.id;
   const nodeType = node.type;
   const handle = useOpenEpicHandle();
@@ -168,6 +199,7 @@ export function useArtifactDocTitleFollow(params: {
     const activeEditor = editor;
     const defaultTitle = DEFAULT_EPIC_NODE_NAMES[nodeType];
     let lastDocTitle = leadingDocTitle(editor);
+    let lastFollowBasis = initialFollowBasis(carried, lastDocTitle);
     let pendingPersistTitle: string | null = carried?.pendingTitle ?? null;
     let persistTimer: number | null = null;
     let deferredHeading = carried?.deferredHeading ?? false;
@@ -175,6 +207,8 @@ export function useArtifactDocTitleFollow(params: {
     let disposed = false;
     const key = writeFieldKey("rename", artifactId);
     const busy = () => readWriteFieldBusy(handle, "rename", artifactId);
+    const canFollow = () =>
+      serverReadyRef.current && isServerReadyRef.current();
 
     /**
      * The last title this hook actually asked the authority for.
@@ -189,6 +223,8 @@ export function useArtifactDocTitleFollow(params: {
      */
     let lastRequestedTitle: string | null = carried?.lastRequestedTitle ?? null;
 
+    // A rename already admitted settles on its original session. New heading
+    // changes stay deferred until the current session can accept them.
     function persist(title: string): void {
       const supersededTitle = lastRequestedTitle;
       lastRequestedTitle = title;
@@ -211,17 +247,19 @@ export function useArtifactDocTitleFollow(params: {
     }
 
     function checkDeferredHeading(): void {
-      if (disposed || settling || !deferredHeading || busy()) return;
+      if (disposed || settling || !deferredHeading || busy() || !canFollow())
+        return;
       const state = handle.store.getState();
       if (state.writeSessionEnded) return;
       deferredHeading = false;
       const artifact = readArtifact(state.artifacts, artifactId);
+      if (artifact === null || artifact.kind !== nodeType) return;
       const result = nextTitleFollow({
         nextDocTitle: leadingDocTitle(activeEditor),
-        lastDocTitle: lastRequestedTitle,
-        artifactTitle: artifact?.title ?? "",
+        lastDocTitle: lastRequestedTitle ?? lastFollowBasis,
+        artifactTitle: artifact.title,
         defaultTitle,
-        createdManually: artifact?.createdManually ?? false,
+        createdManually: artifact.createdManually,
       });
       lastDocTitle = result.lastDocTitle ?? lastDocTitle;
       if (result.renameTo !== null) persist(result.renameTo);
@@ -232,6 +270,11 @@ export function useArtifactDocTitleFollow(params: {
       // Kept for the cleanup to carry: the timer can fire after the session
       // ended its writes and before this run is cleaned up.
       if (handle.store.getState().writeSessionEnded) return;
+      if (!canFollow()) {
+        if (pendingPersistTitle !== null) deferredHeading = true;
+        pendingPersistTitle = null;
+        return;
+      }
       const title = pendingPersistTitle;
       pendingPersistTitle = null;
       if (title === null) return;
@@ -250,7 +293,13 @@ export function useArtifactDocTitleFollow(params: {
         handle.store.getState().artifacts,
         artifactId,
       );
-      const currentTitle = artifact?.title ?? "";
+      if (
+        artifact === null ||
+        artifact.kind !== nodeType ||
+        !artifact.createdManually
+      )
+        return;
+      const currentTitle = artifact.title;
       const stillFollowing =
         currentTitle.length === 0 ||
         currentTitle === defaultTitle ||
@@ -267,7 +316,7 @@ export function useArtifactDocTitleFollow(params: {
     const onUpdate = ({ transaction }: EditorEvents["update"]): void => {
       if (!transaction.docChanged) return;
       const nextDocTitle = leadingDocTitle(editor);
-      if (busy()) {
+      if (!canFollow() || busy()) {
         if (nextDocTitle !== lastDocTitle) deferredHeading = true;
         return;
       }
@@ -282,6 +331,8 @@ export function useArtifactDocTitleFollow(params: {
         defaultTitle,
         createdManually: artifact?.createdManually ?? false,
       });
+      if (result.renameTo !== null && pendingPersistTitle === null)
+        lastFollowBasis = lastDocTitle;
       lastDocTitle = result.lastDocTitle;
       if (result.renameTo === null) return;
       pendingPersistTitle = result.renameTo;
@@ -292,7 +343,18 @@ export function useArtifactDocTitleFollow(params: {
       );
     };
 
+    resumeFollow.current = checkDeferredHeading;
+    pauseFollow.current = () => {
+      if (persistTimer !== null) window.clearTimeout(persistTimer);
+      persistTimer = null;
+      if (pendingPersistTitle !== null) deferredHeading = true;
+      pendingPersistTitle = null;
+    };
     editor.on("update", onUpdate);
+    const unsubscribeReadiness = subscribeReadiness(() => {
+      if (canFollow()) checkDeferredHeading();
+      else pauseFollow.current();
+    });
     if (pendingPersistTitle !== null) {
       persistTimer = window.setTimeout(
         flushPersist,
@@ -314,13 +376,23 @@ export function useArtifactDocTitleFollow(params: {
     if (deferredHeading) checkDeferredHeading();
     return () => {
       disposed = true;
+      resumeFollow.current = () => undefined;
+      pauseFollow.current = () => undefined;
       unsubscribe();
+      unsubscribeReadiness();
       editor.off("update", onUpdate);
       if (persistTimer !== null) window.clearTimeout(persistTimer);
+      if (!editableRef.current && !handle.store.getState().writeSessionEnded) {
+        carriedFollow.current = null;
+        return;
+      }
       // A session replaced in place has ended its writes. A rename this run
       // still owes goes to the next run, which sends it through the
       // successor; when the task closed instead, no next run reads it.
-      if (handle.store.getState().writeSessionEnded) {
+      if (
+        handle.store.getState().writeSessionEnded ||
+        !serverReadyRef.current
+      ) {
         if (pendingPersistTitle !== null || deferredHeading) {
           carriedFollow.current = {
             epicId,
@@ -328,6 +400,7 @@ export function useArtifactDocTitleFollow(params: {
             pendingTitle: pendingPersistTitle,
             deferredHeading,
             lastRequestedTitle,
+            lastFollowBasis,
           };
         }
         return;
@@ -344,5 +417,25 @@ export function useArtifactDocTitleFollow(params: {
     handle,
     renameArtifactInTab,
     persistRename,
+    subscribeReadiness,
   ]);
+  useEffect(() => {
+    const state = handle.store.getState();
+    const artifact = readArtifact(state.artifacts, artifactId);
+    if (
+      state.accessLost ||
+      state.epicDeleted !== null ||
+      (state.permissionRole !== null &&
+        !isEditableRole(state.permissionRole)) ||
+      state.artifactRooms.readOnlyByArtifactId?.[artifactId] === true ||
+      (artifact !== null && artifact.kind !== nodeType)
+    ) {
+      carriedFollow.current = null;
+    }
+  }, [handle, editable, artifactId, nodeType]);
+
+  useEffect(() => {
+    if (serverReady) resumeFollow.current();
+    else pauseFollow.current();
+  }, [serverReady, editor, editable, handle]);
 }

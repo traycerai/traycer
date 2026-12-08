@@ -187,6 +187,7 @@ import {
   worktreeBindingIsFolderless,
 } from "@/hooks/composer/use-workspace-mention-roots";
 import { useChatTileSessionBinding } from "@/lib/registries/chat-session-registry";
+import { useAgentChipIdentityMismatch } from "@/components/chat/focus-loading-agent-tile";
 import { useChatTileLiveSurface } from "@/lib/chats/chat-tile-surface-owner";
 import { notifyChatTileSessionAcquired } from "@/components/epic-canvas/chat-prewarm-handoff";
 import { useEpicParked } from "@/lib/epics/epic-parking";
@@ -862,6 +863,9 @@ function useRecordlessOpenEvidence(args: {
 }
 
 function LiveChatTile(props: ChatTileProps) {
+  const chipIdentityMismatch = useAgentChipIdentityMismatch(
+    props.node.instanceId,
+  );
   const { node, viewTabId, isActive } = props;
   const epicId = useOpenEpicId();
   const titleOwner = useChatTitleOwner(
@@ -1144,6 +1148,11 @@ function LiveChatTile(props: ChatTileProps) {
       data-node-id={node.id}
     >
       {deadTileBanner}
+      {chipIdentityMismatch ? (
+        <p role="status" className="shrink-0 px-3 py-2 text-sm">
+          This is a different agent than the one you selected
+        </p>
+      ) : null}
       <ChatTileCatchingUpBanner
         chat={servingKey}
         sandboxSays={sandbox.line !== null}

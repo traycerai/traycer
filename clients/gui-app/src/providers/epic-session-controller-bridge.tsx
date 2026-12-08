@@ -13,6 +13,7 @@ import {
   uninstallEpicSessionControllerEnvironment,
   type EpicSessionControllerEnvironment,
 } from "@/lib/registries/epic-session-controller";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 // For its side effect: membership is live from the moment the controller has
 // an environment to acquire with, whether or not a tab host has rendered.
 import "@/lib/epics/epic-parking-open-tabs";
@@ -32,6 +33,7 @@ import "@/lib/epics/epic-parking-open-tabs";
  */
 export function EpicSessionControllerBridge(): ReactNode {
   const openTransport = useDurableStreamTransportFactory();
+  const runnerHost = useRunnerHostOrNull();
   const binding = useHostBinding();
   const authService = useAuthService();
   // App-lifetime, like everything else here: the History, task-context and
@@ -45,6 +47,7 @@ export function EpicSessionControllerBridge(): ReactNode {
     // the requesters legitimately rotate.
     const clients = new Map<string, HostClient<HostRpcRegistry> | null>();
     return {
+      runnerHost: runnerHost ?? undefined,
       openTransport,
       resolveHostClient: (hostId) => {
         if (clients.has(hostId)) return clients.get(hostId) ?? null;
@@ -57,7 +60,7 @@ export function EpicSessionControllerBridge(): ReactNode {
       },
       queryClient,
     };
-  }, [authService, binding, openTransport, queryClient]);
+  }, [authService, binding, openTransport, queryClient, runnerHost]);
 
   // Counts installs so a deferred cleanup can tell "this environment was
   // torn down" from "this environment was re-installed after my cleanup ran".

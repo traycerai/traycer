@@ -1122,6 +1122,7 @@ import {
   artifactSubscribeV15,
   artifactSubscribeV16,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import { canvasSubscribeV10 } from "@traycer/protocol/host/epic/canvas-subscribe";
 import {
   epicGetWorkspaceContextV10,
   epicRetryMigrationV10,
@@ -1360,6 +1361,7 @@ import {
   hostNotificationsCloudFeedClear,
   hostNotificationsCloudFeedClearAll,
   hostNotificationsSubscribeV10,
+  notificationsCollabSubscribeV10,
   notificationsSubscribeV10,
   notificationsSubscribeV11,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -16011,6 +16013,16 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION = {
 } as const;
 
 const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
+  "notifications.collab.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: notificationsCollabSubscribeV10,
+        },
+      },
+    },
+  },
   "notifications.subscribe": {
     1: {
       // @1.1 adds the additive, server-only `awareness` frame (agent-activity
@@ -16322,6 +16334,16 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         6: {
           contract: artifactSubscribeV16,
+        },
+      },
+    },
+  },
+  "canvas.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: canvasSubscribeV10,
         },
       },
     },
