@@ -57,6 +57,8 @@ import { catalogLineKnowsAutoMode } from "@/components/home/data/landing-options
 import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useRefreshProviders } from "@/hooks/providers/use-refresh-providers";
 import { useHostClient } from "@/lib/host";
+import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import {
@@ -65,7 +67,7 @@ import {
 } from "@/components/settings/host-scope/host-scope-gate";
 import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-status";
 import {
-  usePersonalHostScope,
+  usePersonalComputerScope,
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
@@ -468,7 +470,7 @@ export function ProvidersSettingsPanel() {
 }
 
 function HostProvidersSettingsPanel() {
-  const scope = usePersonalHostScope();
+  const scope = usePersonalComputerScope();
   // Scope the whole panel (list + refresh + every provider mutation) to the
   // host this page is showing by re-providing the runtime client for this
   // subtree; the provider hooks all read `useHostClient()`, so none need a
@@ -531,6 +533,14 @@ function ProvidersSettingsPanelInner({
   const isMobile = useIsMobileViewport();
   const view = useContext(ProvidersPanelViewContext);
   const copy = VIEW_COPY[view];
+  // On Traycer cloud with no computer listed, this view has nothing to read:
+  // one line, the way to a computer, and no sentence (the owner's ruling).
+  const noComputer =
+    useEffectiveHostId() === POOL_HOST_ID &&
+    scope.host === null &&
+    scope.status !== "vanished" &&
+    !scope.isLoading &&
+    !scope.listsFailed;
   const pick = useEnvironmentPick();
   const description =
     view === "providers" && pick.kind === "local"
@@ -598,15 +608,21 @@ function ProvidersSettingsPanelInner({
         </div>
       }
     >
-      <HostScopeGate
-        scope={scope}
-        skeleton={<HostScopeConnecting hostName={scope.hostLabel} />}
-      >
-        <ProvidersScopedContent
-          hostId={hostId}
-          isSelectedHostLocal={isSelectedHostLocal}
-        />
-      </HostScopeGate>
+      {noComputer ? (
+        <div className="px-5 py-6">
+          <ConnectComputerAction beforeOpen={null} size="sm" />
+        </div>
+      ) : (
+        <HostScopeGate
+          scope={scope}
+          skeleton={<HostScopeConnecting hostName={scope.hostLabel} />}
+        >
+          <ProvidersScopedContent
+            hostId={hostId}
+            isSelectedHostLocal={isSelectedHostLocal}
+          />
+        </HostScopeGate>
+      )}
     </SettingsPanelShell>
   );
 }
@@ -814,13 +830,6 @@ function ProvidersPanelBody({
         return (
           <div className="px-6 py-8 text-ui-sm text-destructive">
             {HOST_UNSUPPORTED_MESSAGE}
-          </div>
-        );
-      }
-      if (query.computerNeeded) {
-        return (
-          <div className="px-6 py-8">
-            <ConnectComputerAction beforeOpen={null} size="sm" />
           </div>
         );
       }

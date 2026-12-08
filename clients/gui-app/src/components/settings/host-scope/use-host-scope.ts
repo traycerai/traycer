@@ -70,6 +70,8 @@ import {
   hostOptionCanActivate,
   TEAM_HOST_ACTIVATE_REASON,
 } from "@/components/settings/host-scope/host-option-model";
+import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
 export interface HostScope {
   /** The surface's options, with the global host facts preserved. */
@@ -560,16 +562,29 @@ function noScopedHostWrite(): void {
 }
 
 export function usePersonalHostScope(): HostScope {
+  return usePersonalScope(false);
+}
+
+/**
+ * {@link usePersonalHostScope} for a computer's own page, which never reads
+ * Traycer cloud (the owner's ruling): on a window the cloud serves, with no
+ * Local pick, it reads the first computer listed rather than none.
+ */
+export function usePersonalComputerScope(): HostScope {
+  return usePersonalScope(useEffectiveHostId() === POOL_HOST_ID);
+}
+
+function usePersonalScope(defaultsToFirstHost: boolean): HostScope {
   const pick = useEnvironmentPick();
   const localHostId = pick.kind === "local" ? pick.hostId : null;
   const selection = useMemo(
     (): HostScopeSelection => ({
       scopedHostId: localHostId,
       setScopedHostId: noScopedHostWrite,
-      defaultsToFirstHost: false,
+      defaultsToFirstHost,
       offlineReadsAway: localHostId !== null,
     }),
-    [localHostId],
+    [localHostId, defaultsToFirstHost],
   );
   return useHostScopeFor(selection);
 }
