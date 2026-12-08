@@ -125,6 +125,7 @@ import { createArtifactEditorFindAdapter } from "../tile-find/artifact-editor-fi
 import { seedArtifactTitleHeading } from "./artifact-editor-seed";
 import { useArtifactDocTitleFollow } from "./use-artifact-doc-title-follow";
 import {
+  pasteHtmlKeepingSelection,
   useCollabTileEditor,
   type EditorHandoff,
 } from "./use-collab-tile-editor";
@@ -208,7 +209,7 @@ function artifactPasteHandlers(
           template.content
             .querySelectorAll("img, script, style")
             .forEach((node) => node.remove());
-          editor.view.pasteHTML(template.innerHTML);
+          pasteHtmlKeepingSelection(editor, template.innerHTML);
         }
       }
     },

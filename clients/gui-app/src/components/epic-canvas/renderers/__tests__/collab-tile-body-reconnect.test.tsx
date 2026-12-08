@@ -2366,7 +2366,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       return names;
     }
 
-    async function mountBody(): Promise<{
+    async function mountBody(text: string): Promise<{
       readonly rig: BodyRig;
       readonly editor: Editor;
     }> {
@@ -2374,7 +2374,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       imageOperations.prepareBytes.mockReset();
       imageOperations.prepareRemote.mockReset();
       const rig = rigUnderTestWithSeeds(
-        new Map([[NODE_A.id, makeBodySeed("real-hook-paste", "")]]),
+        new Map([[NODE_A.id, makeBodySeed("real-hook-paste", text)]]),
       );
       await rig.announceEpoch("editor");
       render(
@@ -2398,8 +2398,93 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       realImagePaste.enabled = false;
     });
 
+    describe("a held paste that carries no text of its own", () => {
+      const IMAGE_URL = "https://example.test/test.png";
+
+      async function mountHeldSentence() {
+        const mounted = await mountBody("keep this text");
+        setReconnecting(mounted.rig, true);
+        return mounted;
+      }
+
+      function paste(html: string): boolean {
+        return fireEvent.paste(screen.getByTestId("editor-content"), {
+          clipboardData: clipboard({ "text/html": html }, []),
+        });
+      }
+
+      it.each([
+        { label: "a bare image", html: `<img src="${IMAGE_URL}">` },
+        {
+          label: "an image in its own paragraph",
+          html: `<p><img src="${IMAGE_URL}"></p>`,
+        },
+        {
+          label: "an image with a trailing line break",
+          html: `<p><img src="${IMAGE_URL}"><br></p>`,
+        },
+        {
+          label: "an image copied from a table cell",
+          html: `<table data-pm-slice="1 1 -3 [&quot;table&quot;,null,&quot;tableRow&quot;,null]"><tbody><tr><td><p><img src="${IMAGE_URL}"></p></td></tr></tbody></table>`,
+        },
+      ])(
+        "leaves the text and the selected word alone for $label",
+        async ({ html }) => {
+          const { editor } = await mountHeldSentence();
+          editor.commands.setTextSelection({ from: 6, to: 10 });
+          expect(editor.state.doc.textBetween(6, 10)).toBe("this");
+
+          expect(paste(html)).toBe(false);
+
+          expect(editor.state.doc.textContent).toBe("keep this text");
+          expect(editor.state.doc.childCount).toBe(1);
+          expect(editor.state.selection.from).toBe(6);
+          expect(editor.state.selection.to).toBe(10);
+          expect(nodeNames(editor)).not.toContain("image");
+          expect(imageOperations.prepareBytes).not.toHaveBeenCalled();
+          expect(imageOperations.prepareRemote).not.toHaveBeenCalled();
+        },
+      );
+
+      it("inserts only the text of a mixed text and image paste over the selected word", async () => {
+        const { editor } = await mountHeldSentence();
+        editor.commands.setTextSelection({ from: 6, to: 10 });
+
+        expect(paste(`<p>new <img src="${IMAGE_URL}"></p>`)).toBe(false);
+
+        expect(editor.state.doc.textContent).toBe("keep new text");
+        expect(editor.state.doc.childCount).toBe(1);
+        expect(nodeNames(editor)).not.toContain("image");
+        expect(imageOperations.prepareBytes).not.toHaveBeenCalled();
+      });
+
+      it("keeps a non-text node that comes with the image", async () => {
+        const { editor } = await mountHeldSentence();
+        editor.commands.setTextSelection({ from: 6, to: 10 });
+
+        expect(paste(`<hr><img src="${IMAGE_URL}">`)).toBe(false);
+
+        expect(nodeNames(editor)).toContain("horizontalRule");
+        expect(nodeNames(editor)).not.toContain("image");
+        expect(imageOperations.prepareBytes).not.toHaveBeenCalled();
+      });
+
+      it("adds no paragraph when an image-only paste meets a collapsed cursor", async () => {
+        const { editor } = await mountHeldSentence();
+        editor.commands.setTextSelection(6);
+
+        expect(paste(`<img src="${IMAGE_URL}">`)).toBe(false);
+
+        expect(editor.state.doc.textContent).toBe("keep this text");
+        expect(editor.state.doc.childCount).toBe(1);
+        expect(editor.state.selection.from).toBe(6);
+        expect(editor.state.selection.to).toBe(6);
+        expect(imageOperations.prepareBytes).not.toHaveBeenCalled();
+      });
+    });
+
     it("keeps formatted list text and never reaches Prepare for a held HTML-only image paste", async () => {
-      const { rig, editor } = await mountBody();
+      const { rig, editor } = await mountBody("");
       setReconnecting(rig, true);
       const html =
         '<p>lead <strong>bold</strong></p><ul><li><p>one</p></li><li><p>two</p></li></ul><img src="https://example.test/x.png">';
@@ -2426,7 +2511,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     });
 
     it("reaches Prepare for an admitted image and keeps normal formatted paste once writable", async () => {
-      const { rig, editor } = await mountBody();
+      const { rig, editor } = await mountBody("");
       imageOperations.prepareBytes.mockReturnValue(
         new Promise(() => undefined),
       );
