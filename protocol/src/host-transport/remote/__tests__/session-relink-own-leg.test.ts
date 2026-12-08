@@ -1770,6 +1770,40 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(fixture.statuses).toEqual([HELD]);
     });
 
+    it("opens it on its first frame when the relink resumes after the budget turned it", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, grants } = fixture;
+      const unopened = subscribeUnopened(fixture);
+      await until(() => relay.subscribedStreams.length === 2);
+      grants.mockImplementation(() =>
+        Promise.resolve({
+          kind: "unavailable",
+          detail: "authn temporarily unavailable",
+          context: "",
+        }),
+      );
+
+      relay.dropLeg(1006, "net");
+      await step(RESUME_HOLD_MS + 1_000);
+      expect(unopened.events.at(-1)).toEqual(REBUILDING);
+      grants.mockImplementation(() => Promise.resolve(OK_GRANT));
+      await untilResumed(fixture, 1);
+
+      expect(fixture.statuses).toEqual([HELD, CONTINUED]);
+      const streamId = relay.subscribedStreams[1];
+      if (streamId === undefined) {
+        throw new Error("the unopened stream was never subscribed");
+      }
+      const frames: number[] = [];
+      unopened.stream.onServerFrame((envelope) => {
+        frames.push(typeof envelope.n === "number" ? envelope.n : -1);
+      });
+      await relay.tickStream(streamId, 7);
+      await until(() => frames.length === 1);
+      expect(frames).toEqual([7]);
+      expect(unopened.events.at(-1)).toEqual(OPENED);
+    });
+
     it("keeps it waiting through a short relink that resumes, past the budget too, until its first frame opens it", async () => {
       const fixture = await readyFixture(LIVE);
       const { relay, grants } = fixture;
