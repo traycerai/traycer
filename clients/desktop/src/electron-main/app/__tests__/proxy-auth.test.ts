@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { mkdtemp, rm } from "node:fs/promises";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
@@ -129,6 +130,44 @@ function remoteEntry(hostId: string): RemoteHostDirectoryEntry {
   return hostListItemToDirectoryEntry(item, `wss://relay.test/${hostId}`);
 }
 
+/**
+ * The status a remote partition's proxy listener answers one request with,
+ * presenting `credential`. The destination is another spelling of the Mac's
+ * own loopback, which the listener refuses by policy (403) only once the
+ * credential is its own; any other credential is refused first (407).
+ */
+function statusThrough(
+  port: number,
+  credential: readonly string[] | undefined,
+): Promise<number> {
+  const [user, secret] = credential ?? [];
+  const basic = Buffer.from(`${user}:${secret}`, "utf8").toString("base64");
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, "127.0.0.1");
+    let received = "";
+    socket.setEncoding("latin1");
+    socket.on("connect", () => {
+      socket.write(
+        [
+          "GET http://127.0.0.2:9/ HTTP/1.1",
+          "Host: 127.0.0.2:9",
+          `Proxy-Authorization: Basic ${basic}`,
+          "",
+          "",
+        ].join("\r\n"),
+      );
+    });
+    socket.on("data", (chunk: string) => {
+      received += chunk;
+      const match = /^HTTP\/1\.1 (\d{3}) /.exec(received);
+      if (match === null) return;
+      socket.destroy();
+      resolve(Number.parseInt(match[1], 10));
+    });
+    socket.on("error", reject);
+  });
+}
+
 function listenerPortFor(partition: string): number {
   const sess = getOrCreateSession(partition);
   const rules = sess.proxyConfigs[0]?.proxyRules ?? "";
@@ -229,7 +268,15 @@ describe("installProductionProxyAuthHandler with remote partition proxies", () =
       realm: "traycer",
     });
     expect(resB.prevented).toBe(true);
-    expect(resB.calls[0]).not.toEqual(credA);
+    expect(resB.calls).toHaveLength(1);
+    const credB = resB.calls[0];
+    expect(credB).toHaveLength(2);
+    // Each challenge is answered with its own listener's credential: the
+    // listener lets it through, and the other partition's is refused there.
+    expect(await statusThrough(challPortA, credA)).toBe(403);
+    expect(await statusThrough(challPortB, credB)).toBe(403);
+    expect(await statusThrough(challPortB, credA)).toBe(407);
+    expect(await statusThrough(challPortA, credB)).toBe(407);
 
     const foreign = fireLogin(
       { id: 99 },
