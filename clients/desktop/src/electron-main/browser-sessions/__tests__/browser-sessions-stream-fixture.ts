@@ -290,7 +290,7 @@ export function createTabRecorder(): TabRecorder {
       },
       acceptTab: (input) => {
         recorder.accepted.push(input);
-        return Promise.resolve();
+        return Promise.resolve("activated");
       },
       releaseTab: (input) => {
         recorder.released.push(input);

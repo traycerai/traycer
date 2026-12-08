@@ -276,6 +276,13 @@ interface BrowserViewManagerOptions {
    * live guest tab using `partition` closes.
    */
   readonly onPartitionLastTabClosed: (partition: string) => Promise<void>;
+  /**
+   * Whether a `primary` guest's partition is still the one the saved-logins
+   * pref names for it. A guest born just before saving was turned on or off
+   * is on the other jar, and is closed when its home accepts it rather than
+   * started there (see {@link BrowserViewManager.acceptTab}).
+   */
+  readonly isCurrentPrimaryPartition: (partition: string) => boolean;
   /** Platform used to resolve reserved chords (BT-301). */
   readonly hostPlatform: HostPlatform;
 }
@@ -302,6 +309,7 @@ export class BrowserViewManager {
   private readonly onPartitionLastTabClosed: (
     partition: string,
   ) => Promise<void>;
+  private readonly isCurrentPrimaryPartition: (partition: string) => boolean;
   /**
    * Isolated sessions whose partition has been released and that have had no
    * guest born since. Two paths can decide "the last guest is gone" for one
@@ -358,6 +366,7 @@ export class BrowserViewManager {
     this.releaseRendererGuest = options.releaseRendererGuest;
     this.releaseSessionStorage = options.releaseSessionStorage;
     this.onPartitionLastTabClosed = options.onPartitionLastTabClosed;
+    this.isCurrentPrimaryPartition = options.isCurrentPrimaryPartition;
     this.localHostId = options.localHostId;
     this.isWindowShown = options.isWindowShown;
     this.debugSessions = new BrowserViewDebugSessions({
@@ -602,18 +611,40 @@ export class BrowserViewManager {
     return this.provisioning.ensureTab(windowId, input);
   }
 
-  async acceptTab(input: BrowserViewNativeTabCapability): Promise<void> {
+  /**
+   * Starts a guest its home has accepted, and answers `activated`. A `primary`
+   * guest born on a jar the saved-logins pref no longer names - saving was
+   * turned on or off before its home accepted it - is closed instead and
+   * answered `replaced`: the caller tells its home, which places it again on
+   * the current jar, as for the tabs the toggle recreated.
+   */
+  async acceptTab(
+    input: BrowserViewNativeTabCapability,
+  ): Promise<"activated" | "replaced"> {
     const entry = this.findExactNativeEntry(input);
     if (entry === null) {
       throw new Error("Electron browser tab is not provisioned.");
     }
-    if (!entry.identity.lifecycle.accept()) return;
+    if (!entry.identity.lifecycle.accept()) return "activated";
+    if (
+      entry.profile === "primary" &&
+      !this.isCurrentPrimaryPartition(entry.partition)
+    ) {
+      await this.closeEntry(entry).catch((error: unknown) => {
+        log.warn("[browser-view] closing a tab accepted on an old jar failed", {
+          error: describeLogError(error),
+          guestKey: entry.guestKey,
+        });
+      });
+      return "replaced";
+    }
     void this.provisioning.navigateAccepted(entry).catch((error: unknown) => {
       log.warn("[browser-view] initial native navigation failed", {
         error: describeLogError(error),
         guestKey: entry.guestKey,
       });
     });
+    return "activated";
   }
 
   attachSurface(windowId: string, input: BrowserViewAttachSurface): boolean {
@@ -1178,9 +1209,9 @@ export class BrowserViewManager {
    * runs), and answers the guests it destroyed. The route stays up, so the
    * host learns of them only when the caller reports them
    * (`electronTabGuestClosed`), and it then places each tab again. Guests the
-   * host has not accepted yet are left alone - there is no durable route to
-   * revive them with, and the next tile they open picks the current partition
-   * anyway.
+   * host has not accepted yet are left alone here - there is no durable route
+   * to revive them with yet - and {@link acceptTab} closes each on the old jar
+   * once its home does accept it, so it is placed again on the current one.
    */
   async recreateNativeTabsOnCurrentPartition(): Promise<
     readonly BrowserViewNativeTabCapability[]

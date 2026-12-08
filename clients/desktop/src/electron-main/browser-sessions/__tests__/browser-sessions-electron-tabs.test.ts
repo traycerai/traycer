@@ -112,6 +112,8 @@ function createGuestStatePort(): {
   readonly port: BrowserSessionsTabPort;
   readonly accepted: BrowserViewNativeTabCapability[];
   readonly liveRegistrations: () => string[];
+  /** `replaced`: an accepted guest is on a jar saving no longer names, and closes. */
+  readonly answerAcceptsWith: (outcome: "activated" | "replaced") => void;
 } {
   interface Guest {
     readonly registrationId: string;
@@ -120,6 +122,7 @@ function createGuestStatePort(): {
   const recorder = createTabRecorder();
   const guests = new Map<string, Guest>();
   const accepted: BrowserViewNativeTabCapability[] = [];
+  let acceptOutcome: "activated" | "replaced" = "activated";
   let births = 0;
   const keyOf = (input: {
     readonly hostId: string;
@@ -161,6 +164,9 @@ function createGuestStatePort(): {
   };
   return {
     accepted,
+    answerAcceptsWith: (outcome) => {
+      acceptOutcome = outcome;
+    },
     liveRegistrations: () =>
       [...guests.values()]
         .filter((guest) => guest.closing === null)
@@ -168,9 +174,14 @@ function createGuestStatePort(): {
     port: {
       ...recorder.port,
       ensureTab: (_windowId, input) => ensure(input),
-      acceptTab: (input) => {
+      acceptTab: async (input) => {
         accepted.push(input);
-        return Promise.resolve();
+        const key = keyOf(input);
+        const guest = guests.get(key);
+        if (acceptOutcome === "replaced" && guest !== undefined) {
+          await startClose(key, guest);
+        }
+        return acceptOutcome;
       },
       releaseTab: async (input) => {
         const key = keyOf(input);
@@ -908,7 +919,7 @@ describe("createElectronTabs", () => {
           tabId: "tab-1",
           registrationId: "registration-1",
         }),
-      acceptTab: () => Promise.resolve(),
+      acceptTab: () => Promise.resolve("activated"),
       releaseTab: () => Promise.resolve(true),
       releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: () => Promise.reject(new Error("not used")),
@@ -1015,7 +1026,7 @@ describe("createElectronTabs", () => {
     const released: BrowserViewNativeTabCapability[] = [];
     const tabs: BrowserSessionsTabPort = {
       ensureTab: () => ready.promise,
-      acceptTab: () => Promise.resolve(),
+      acceptTab: () => Promise.resolve("activated"),
       releaseTab: (input) => {
         released.push(input);
         return Promise.resolve(true);
@@ -1057,7 +1068,7 @@ describe("createElectronTabs", () => {
           registrationId: "registration-2",
         });
       },
-      acceptTab: () => Promise.resolve(),
+      acceptTab: () => Promise.resolve("activated"),
       releaseTab: (input) => {
         released.push(input);
         return Promise.resolve(true);
@@ -1110,7 +1121,7 @@ describe("createElectronTabs", () => {
     const ready = deferred<BrowserViewNativeTabCapability>();
     const tabs: BrowserSessionsTabPort = {
       ensureTab: () => ready.promise,
-      acceptTab: () => Promise.resolve(),
+      acceptTab: () => Promise.resolve("activated"),
       releaseTab: () => Promise.resolve(true),
       releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: () => Promise.reject(new Error("not used")),
@@ -1174,7 +1185,7 @@ describe("createElectronTabs", () => {
           tabId: "tab-1",
           registrationId: "registration-1",
         }),
-      acceptTab: () => Promise.resolve(),
+      acceptTab: () => Promise.resolve("activated"),
       releaseTab: () => Promise.resolve(true),
       releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: (input) => {
@@ -1524,7 +1535,7 @@ describe("createElectronTabs", () => {
           tabId: "tab-1",
           registrationId: "registration-1",
         }),
-      acceptTab: () => Promise.resolve(),
+      acceptTab: () => Promise.resolve("activated"),
       releaseTab: () => Promise.resolve(true),
       releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: () => dispatch.promise,
@@ -2018,6 +2029,45 @@ describe("a guest this desktop closed for a jar it switched or wiped", () => {
     ]);
     expect(bound).toEqual([]);
     expect(guests.accepted).toEqual([]);
+  });
+
+  it("tells the home of a guest closed at its accept for a jar saving no longer names, and births its next create fresh", async () => {
+    const guests = createGuestStatePort();
+    guests.answerAcceptsWith("replaced");
+    const { sent, released, electronTabs } = setup(
+      guests.port,
+      () => "connection-1",
+    );
+    electronTabs.handleFrame(CREATE);
+    const first = await provisionedRegistration(sent, 0);
+
+    electronTabs.handleFrame(acceptedFrame(first));
+    await vi.waitFor(() => expect(guestClosedFrames(sent)).toHaveLength(1));
+    expect(guestClosedFrames(sent)).toEqual([
+      {
+        kind: "electronTabGuestClosed",
+        hasBinaryPayload: false,
+        sessionId: CREATE.sessionId,
+        tabId: CREATE.tabId,
+        registrationId: first,
+        reason: "replaced",
+      },
+    ]);
+    expect(released).toEqual([capabilityOf(first)]);
+
+    // The home places the tab again, on the current jar.
+    guests.answerAcceptsWith("activated");
+    electronTabs.handleFrame({
+      ...CREATE,
+      requestId: "request-2",
+      reason: "restore",
+    });
+    const second = await provisionedRegistration(sent, 1);
+    expect(second).not.toBe(first);
+    expect(guests.liveRegistrations()).toEqual([second]);
+    expect(
+      sent.filter((frame) => frame.kind === "electronTabCreateFailed"),
+    ).toEqual([]);
   });
 
   it("tells the home a guest was closed here, for good, accepted or not yet", async () => {

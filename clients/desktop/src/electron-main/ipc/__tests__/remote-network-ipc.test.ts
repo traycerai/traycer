@@ -57,6 +57,7 @@ const state = vi.hoisted(() => ({
       webContents: { readonly session: object },
       profile: "primary" | "isolated",
     ) => void;
+    readonly isCurrentPrimaryPartition: (partition: string) => boolean;
   } | null,
   remoteSessions: new Set<object>(),
   visitedOriginNotes: [] as Array<{
@@ -897,6 +898,46 @@ describe("remote-network IPC wiring", () => {
 
     await forget({}, {});
     expect(getOrCreateSession(persisted).clearStorageDataCalls).toBe(1);
+  });
+
+  it("names a primary jar current exactly when it keeps sign-ins as saving says, for this computer's own host and a home's", async () => {
+    const bridge = makeBridge({
+      userId: "user-a",
+      token: "tok-a",
+      verified: true,
+    });
+    registerBrowserViewIpc(bridge as never);
+    disposers.push(...bridge.disposeFns);
+    const isCurrent = state.managerOptions?.isCurrentPrimaryPartition;
+    const setSavedLogins = bridge.handlers.get(
+      RunnerHostInvoke.browserViewSaveLoginsSet,
+    );
+    if (isCurrent === undefined || setSavedLogins === undefined) {
+      throw new Error("missing browser-view wiring");
+    }
+    const persistedRemote = remotePartitionFor("user-a", "host-1");
+    await setSavedLogins({}, false);
+    const inMemoryRemote = remotePartitionFor("user-a", "host-1");
+    const jars = [
+      "persist:traycer-browser",
+      "traycer-browser-ephemeral",
+      persistedRemote,
+      inMemoryRemote,
+    ];
+
+    expect(jars.map((jar) => isCurrent(jar))).toEqual([
+      false,
+      true,
+      false,
+      true,
+    ]);
+    await setSavedLogins({}, true);
+    expect(jars.map((jar) => isCurrent(jar))).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ]);
   });
 
   it("tells the homes of every guest Forget saved logins recreated", async () => {
