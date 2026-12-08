@@ -451,6 +451,7 @@ describe("browser-contracts-v1-bridge", () => {
         sessionId: "browser-session-1",
         tabId: "browser-tab-1",
         registrationId: "registration-1",
+        reason: "closedHere",
       },
     ] as const;
 

@@ -8,6 +8,7 @@ import {
   type BrowserSessionsClientFrame,
   type BrowserSessionsServerFrame,
   type BrowserViewportGeometry,
+  type ElectronTabGuestClosedReason,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   browserViewNativeTabKeyId,
@@ -226,13 +227,17 @@ export interface ElectronTabs {
     capability: BrowserViewNativeTabCapability,
   ): void;
   /**
-   * This desktop destroyed `capability`'s guest itself for a jar it switched
-   * or wiped, and that jar is now in place. An accepted birth is retired and
-   * the home told with `electronTabGuestClosed`, which it answers by placing
-   * the tab again; a birth still waiting on its `electronTabAccepted` is told
-   * in answer to that accept. Anything else is not this stream's to report.
+   * This desktop destroyed `capability`'s guest itself, for `reason`: a jar
+   * it switched or wiped, now in place (`replaced`), or a task no longer
+   * editable in that window (`closedHere`). An accepted birth is retired and
+   * the home told with `electronTabGuestClosed`; a birth still waiting on its
+   * `electronTabAccepted` is told in answer to that accept. Anything else is
+   * not this stream's to report.
    */
-  reportGuestClosed(capability: BrowserViewNativeTabCapability): void;
+  reportGuestClosed(
+    capability: BrowserViewNativeTabCapability,
+    reason: ElectronTabGuestClosedReason,
+  ): void;
   hasDemand(): boolean;
   replayBindings(): void;
   connect(): void;
@@ -297,12 +302,15 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
   let primaryReleasesInFlight = 0;
   const closedPrimaryRegistrationIds = new Set<string>();
   /**
-   * Registrations provisioned here whose guest a jar reset destroyed before
-   * the host's `electronTabAccepted` landed. The host commits the binding
-   * before it sends that accept, so the accept is answered with
-   * `electronTabGuestClosed` rather than activated.
+   * Registrations provisioned here whose guest this desktop destroyed before
+   * the host's `electronTabAccepted` landed, with the reason it did. The host
+   * commits the binding before it sends that accept, so the accept is
+   * answered with `electronTabGuestClosed` rather than activated.
    */
-  const guestsClosedBeforeAccept = new Set<string>();
+  const guestsClosedBeforeAccept = new Map<
+    string,
+    ElectronTabGuestClosedReason
+  >();
   const holdingDemand = <T>(release: Promise<T>): Promise<T> => {
     releasesInFlight += 1;
     return release.finally(() => {
@@ -1037,11 +1045,13 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
 
   /**
    * Retires an accepted birth whose guest this desktop destroyed, and tells
-   * the home so it places the tab again. The frame goes first: the retire
-   * drops the birth's demand, and nothing the home sends can land between
-   * the two.
+   * the home why. The frame goes first: the retire drops the birth's demand,
+   * and nothing the home sends can land between the two.
    */
-  const reportClosedGuest = (birth: ElectronTabBirth): void => {
+  const reportClosedGuest = (
+    birth: ElectronTabBirth,
+    reason: ElectronTabGuestClosedReason,
+  ): void => {
     const provisioned = acceptedProvisioning(birth);
     if (provisioned === null) return;
     options.sendFrame({
@@ -1050,6 +1060,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       sessionId: birth.create.sessionId,
       tabId: birth.create.tabId,
       registrationId: provisioned.registrationId,
+      reason,
     });
     retireBirth(birth, true);
   };
@@ -1064,9 +1075,13 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       return;
     }
     birth.accepted = frame;
-    if (guestsClosedBeforeAccept.delete(frame.registrationId)) {
-      // The host bound a guest a jar reset already destroyed.
-      reportClosedGuest(birth);
+    const closedBeforeAccept = guestsClosedBeforeAccept.get(
+      frame.registrationId,
+    );
+    if (closedBeforeAccept !== undefined) {
+      // The host bound a guest this desktop already destroyed.
+      guestsClosedBeforeAccept.delete(frame.registrationId);
+      reportClosedGuest(birth, closedBeforeAccept);
       return;
     }
     activateAcceptedBirth(birth);
@@ -1197,7 +1212,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       }
       closedPrimaryRegistrationIds.add(capability.registrationId);
     },
-    reportGuestClosed: (capability) => {
+    reportGuestClosed: (capability, reason) => {
       if (disposed || !connected || capability.hostId !== options.hostId) {
         return;
       }
@@ -1212,9 +1227,9 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       }
       const status = birthStatus(birth);
       if (status === "accepted") {
-        reportClosedGuest(birth);
+        reportClosedGuest(birth, reason);
       } else if (status === "provisioned") {
-        guestsClosedBeforeAccept.add(capability.registrationId);
+        guestsClosedBeforeAccept.set(capability.registrationId, reason);
       }
     },
     isTabViewed: (tabId) => {

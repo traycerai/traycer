@@ -80,6 +80,7 @@ const v26ClientFrames = [
     sessionId: "browser-session-1",
     tabId: "browser-tab-1",
     registrationId: "registration-1",
+    reason: "replaced",
   },
 ] as const;
 
@@ -191,12 +192,34 @@ describe("browser.sessions@2.6 contract", () => {
         tabId: "browser-tab-1",
       }).success,
     ).toBe(false);
+    const guestClosed = {
+      kind: "electronTabGuestClosed",
+      hasBinaryPayload: false,
+      sessionId: "browser-session-1",
+      tabId: "browser-tab-1",
+      registrationId: "registration-1",
+    } as const;
     expect(
       browserSessionsClientFrameSchema.safeParse({
-        kind: "electronTabGuestClosed",
-        hasBinaryPayload: false,
-        sessionId: "browser-session-1",
-        tabId: "browser-tab-1",
+        ...guestClosed,
+        registrationId: undefined,
+        reason: "replaced",
+      }).success,
+    ).toBe(false);
+    expect(
+      browserSessionsClientFrameSchema.safeParse({
+        ...guestClosed,
+        reason: "closedHere",
+      }).success,
+    ).toBe(true);
+    // Required, with no default, and only the two reasons.
+    expect(
+      browserSessionsClientFrameSchema.safeParse(guestClosed).success,
+    ).toBe(false);
+    expect(
+      browserSessionsClientFrameSchema.safeParse({
+        ...guestClosed,
+        reason: "crashed",
       }).success,
     ).toBe(false);
 

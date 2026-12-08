@@ -991,12 +991,13 @@ export class BrowserViewManager {
   /**
    * Closes the real tabs among `tabs` that `windowId` owns: a task that is no
    * longer editable in that window. A tab of any other partition, any other
-   * window's tab and every socket are left alone.
+   * window's tab and every socket are left alone. Answers the tabs it closed;
+   * one already closing is that close's to report.
    */
   async closeRealTabs(
     windowId: string,
     tabs: readonly BrowserViewNativeTabCapability[],
-  ): Promise<void> {
+  ): Promise<readonly BrowserViewNativeTabCapability[]> {
     const closing = tabs.flatMap((capability) => {
       const entry = this.findExactNativeEntry(capability);
       return entry !== null &&
@@ -1006,6 +1007,7 @@ export class BrowserViewManager {
         : [];
     });
     await Promise.all(closing.map((entry) => this.closeEntry(entry)));
+    return closing.map(nativeCapabilityOf);
   }
 
   /**

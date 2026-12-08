@@ -1959,8 +1959,8 @@ describe("a guest this desktop closed for a jar it switched or wiped", () => {
     // The jar reset destroys the guest; its stream is told once that jar is
     // in place, and a repeat is not this stream's to report again.
     await guests.port.releaseTab(capabilityOf(first));
-    electronTabs.reportGuestClosed(capabilityOf(first));
-    electronTabs.reportGuestClosed(capabilityOf(first));
+    electronTabs.reportGuestClosed(capabilityOf(first), "replaced");
+    electronTabs.reportGuestClosed(capabilityOf(first), "replaced");
 
     expect(guestClosedFrames(sent)).toEqual([
       {
@@ -1969,6 +1969,7 @@ describe("a guest this desktop closed for a jar it switched or wiped", () => {
         sessionId: CREATE.sessionId,
         tabId: CREATE.tabId,
         registrationId: first,
+        reason: "replaced",
       },
     ]);
     expect(released).toEqual([capabilityOf(first)]);
@@ -1998,7 +1999,7 @@ describe("a guest this desktop closed for a jar it switched or wiped", () => {
     const first = await provisionedRegistration(sent, 0);
 
     await guests.port.releaseTab(capabilityOf(first));
-    electronTabs.reportGuestClosed(capabilityOf(first));
+    electronTabs.reportGuestClosed(capabilityOf(first), "replaced");
     // The host has not bound it yet, so there is nothing to tell it.
     expect(guestClosedFrames(sent)).toEqual([]);
 
@@ -2012,10 +2013,53 @@ describe("a guest this desktop closed for a jar it switched or wiped", () => {
         sessionId: CREATE.sessionId,
         tabId: CREATE.tabId,
         registrationId: first,
+        reason: "replaced",
       },
     ]);
     expect(bound).toEqual([]);
     expect(guests.accepted).toEqual([]);
+  });
+
+  it("tells the home a guest was closed here, for good, accepted or not yet", async () => {
+    const guests = createGuestStatePort();
+    const { sent, bound, electronTabs } = setup(
+      guests.port,
+      () => "connection-1",
+    );
+    electronTabs.handleFrame(CREATE);
+    const first = await provisionedRegistration(sent, 0);
+    electronTabs.handleFrame(acceptedFrame(first));
+    await vi.waitFor(() => expect(guests.accepted).toHaveLength(1));
+
+    await guests.port.releaseTab(capabilityOf(first));
+    electronTabs.reportGuestClosed(capabilityOf(first), "closedHere");
+
+    // A second birth on the same key, closed here before its accept: the
+    // accept is answered with the reason it was closed for.
+    electronTabs.handleFrame({
+      ...CREATE,
+      requestId: "request-2",
+      reason: "restore",
+    });
+    const second = await provisionedRegistration(sent, 1);
+    await guests.port.releaseTab(capabilityOf(second));
+    electronTabs.reportGuestClosed(capabilityOf(second), "closedHere");
+    electronTabs.handleFrame({
+      ...acceptedFrame(second),
+      requestId: "request-2",
+    });
+
+    expect(
+      guestClosedFrames(sent).map((frame) =>
+        frame.kind === "electronTabGuestClosed"
+          ? [frame.registrationId, frame.reason]
+          : null,
+      ),
+    ).toEqual([
+      [first, "closedHere"],
+      [second, "closedHere"],
+    ]);
+    expect(bound).toEqual([capabilityOf(first)]);
   });
 
   it("reports nothing for a registration it does not hold, another computer's guest, or once disconnected", async () => {
@@ -2029,13 +2073,16 @@ describe("a guest this desktop closed for a jar it switched or wiped", () => {
     electronTabs.handleFrame(acceptedFrame(first));
     await vi.waitFor(() => expect(guests.accepted).toHaveLength(1));
 
-    electronTabs.reportGuestClosed(capabilityOf("registration-stale"));
-    electronTabs.reportGuestClosed({
-      ...capabilityOf(first),
-      hostId: "host-2",
-    });
+    electronTabs.reportGuestClosed(
+      capabilityOf("registration-stale"),
+      "replaced",
+    );
+    electronTabs.reportGuestClosed(
+      { ...capabilityOf(first), hostId: "host-2" },
+      "closedHere",
+    );
     electronTabs.disconnect();
-    electronTabs.reportGuestClosed(capabilityOf(first));
+    electronTabs.reportGuestClosed(capabilityOf(first), "replaced");
 
     expect(guestClosedFrames(sent)).toEqual([]);
     expect(released).toEqual([]);

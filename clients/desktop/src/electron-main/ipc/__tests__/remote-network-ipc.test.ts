@@ -83,6 +83,7 @@ const state = vi.hoisted(() => ({
   /** Each `reportGuestsClosed`, with every partition's wipe count as it ran. */
   reported: [] as Array<{
     readonly capabilities: readonly BrowserViewNativeTabCapability[];
+    readonly reason: string;
     readonly wipes: ReadonlyMap<string, number>;
   }>,
 }));
@@ -194,8 +195,9 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
     async closeRealTabs(
       windowId: string,
       tabs: readonly BrowserViewNativeTabCapability[],
-    ): Promise<void> {
+    ): Promise<readonly BrowserViewNativeTabCapability[]> {
       state.closeRealTabsCalls.push({ windowId, tabs });
+      return tabs;
     }
 
     async closeGuestsInSession(
@@ -270,9 +272,11 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
     }
     reportGuestsClosed(
       capabilities: readonly BrowserViewNativeTabCapability[],
+      reason: string,
     ): void {
       state.reported.push({
         capabilities: [...capabilities],
+        reason,
         wipes: new Map(
           [...state.sessions].map(([partition, fake]) => [
             partition,
@@ -591,6 +595,13 @@ describe("remote-network IPC wiring", () => {
     expect(state.closeRealTabsCalls).toEqual([
       { windowId: "window-1", tabs: [taskATabInWindow1] },
     ]);
+    // Closed for good in this window: its home must not place it here again.
+    expect(
+      state.reported.map(({ capabilities, reason }) => ({
+        capabilities,
+        reason,
+      })),
+    ).toEqual([{ capabilities: [taskATabInWindow1], reason: "closedHere" }]);
     expect(state.endNetworksExceptCalls).toHaveLength(0);
   });
 
@@ -758,8 +769,14 @@ describe("remote-network IPC wiring", () => {
     };
   }
 
-  /** Every guest reported closed, in report order: each must appear once. */
+  /**
+   * Every guest reported closed, in report order: each must appear once, and
+   * every one of them replaced - its home places it again.
+   */
   function reportedGuests(): readonly BrowserViewNativeTabCapability[] {
+    expect(
+      state.reported.filter((report) => report.reason !== "replaced"),
+    ).toEqual([]);
     return state.reported.flatMap((report) => report.capabilities);
   }
 

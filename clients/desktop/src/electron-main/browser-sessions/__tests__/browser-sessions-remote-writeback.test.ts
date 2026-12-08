@@ -1582,8 +1582,12 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       tabId: "tab-c",
     });
 
-    registry.reportGuestsClosed([closedHere.capability, olderHome.capability]);
-    registry.reportGuestsClosed([closedHere.capability]);
+    registry.reportGuestsClosed(
+      [closedHere.capability, olderHome.capability],
+      "replaced",
+    );
+    // A repeat, whatever its reason, is not the stream's to send again.
+    registry.reportGuestsClosed([closedHere.capability], "closedHere");
 
     expect(closedHere.session.framesOfKind("electronTabGuestClosed")).toEqual([
       {
@@ -1592,6 +1596,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         sessionId: closedHere.capability.sessionId,
         tabId: closedHere.capability.tabId,
         registrationId: closedHere.capability.registrationId,
+        reason: "replaced",
       },
     ]);
     expect(sibling.session.framesOfKind("electronTabGuestClosed")).toEqual([]);

@@ -2099,6 +2099,19 @@ export type BrowserSessionsClientFrameV25 = z.infer<
 
 // --- browser.sessions@2.6: remote-partition sign-in write-back ------------
 
+/**
+ * Why the desktop closed a guest it reports with `electronTabGuestClosed`:
+ * `replaced` when the jar the guest lived in was switched or wiped and the
+ * person still wants the tab where it was, `closedHere` when it was closed for
+ * good on that route because the task is no longer editable in that window.
+ */
+export const electronTabGuestClosedReasonSchema = lazySchema(() =>
+  z.enum(["replaced", "closedHere"]),
+);
+export type ElectronTabGuestClosedReason = z.infer<
+  typeof electronTabGuestClosedReasonSchema
+>;
+
 const browserSessionsClientFrameV26Arms = [
   lazySchema(() =>
     z
@@ -2152,20 +2165,26 @@ const browserSessionsClientFrameV26Arms = [
     z
       .object({
         // The desktop destroyed this guest itself while the route holding its
-        // binding stays up, and the person still wants the tab where it was:
-        // the jar it lived in was switched or wiped (the saved-logins toggle,
-        // Forget saved logins, a desktop-state reset, or its remote partition
-        // removed for the account still signed in). Sent once that jar is in
-        // place, so a create the home sends next lands in it; for a guest
-        // destroyed before its `electronTabAccepted` landed, sent in answer to
-        // that accept. The desktop has retired the birth. Honoured only from
-        // the subscriber holding this exact binding: the home retires it,
-        // sends no release, and places the tab again.
+        // binding stays up. For a guest destroyed before its
+        // `electronTabAccepted` landed, sent in answer to that accept. The
+        // desktop has retired the birth. Honoured only from the subscriber
+        // holding this exact binding: the home retires it and sends no
+        // release. Then, by `reason`:
+        //  - `replaced`: the jar it lived in was switched or wiped (the
+        //    saved-logins toggle, Forget saved logins, a desktop-state reset,
+        //    or its remote partition removed for the account still signed
+        //    in), and the person still wants the tab where it was. Sent once
+        //    that jar is in place, so the create the home places the tab again
+        //    with lands in it.
+        //  - `closedHere`: the task is no longer editable in that window, so
+        //    the tab is closed for good on this route. Sent at once. The home
+        //    does not place it again here.
         kind: z.literal("electronTabGuestClosed"),
         ...textFrameFields,
         sessionId: z.string(),
         tabId: z.string(),
         registrationId: z.string(),
+        reason: electronTabGuestClosedReasonSchema,
       })
       .strict(),
   ),

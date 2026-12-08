@@ -361,6 +361,7 @@ export function registerBrowserViewIpc(
           primaryProfileSnapshots.reset();
           sessions.reportGuestsClosed(
             await manager.recreateNativeTabsOnCurrentPartition(),
+            "replaced",
           );
           // Surfaced only once the tiles are back, and surfaced at all so the
           // caller is not told the logins are gone when a jar still holds them.
@@ -1045,7 +1046,7 @@ export function registerBrowserViewIpc(
   );
   setRemotePartitionsWipedHook(() => {
     const closed = guestsClosedForWipe.splice(0);
-    if (closed.length > 0) sessions.reportGuestsClosed(closed);
+    if (closed.length > 0) sessions.reportGuestsClosed(closed, "replaced");
   });
   /**
    * A network belongs to main's verified account: any other state ends it.
@@ -1080,9 +1081,14 @@ export function registerBrowserViewIpc(
     async (event, payload) => {
       const windowId = readSenderWindowId(bridge, event);
       const { epicId } = browserViewIpcPayload.realTabsTask.parse(payload);
-      await manager.closeRealTabs(
-        windowId,
-        sessions.liveTabsOfEpic(windowId, epicId),
+      // Closed for good in this window, where the task is no longer editable:
+      // their homes must not place them here again.
+      sessions.reportGuestsClosed(
+        await manager.closeRealTabs(
+          windowId,
+          sessions.liveTabsOfEpic(windowId, epicId),
+        ),
+        "closedHere",
       );
     },
   );
@@ -1451,6 +1457,7 @@ export function registerBrowserViewIpc(
       ensureBrowserViewSession(PRIMARY_PROFILE_REQUEST);
       sessions.reportGuestsClosed(
         await manager.recreateNativeTabsOnCurrentPartition(),
+        "replaced",
       );
       // Off means nothing of a real tab on disk either, as for the primary
       // profile's new tabs: every persisted remote partition goes now.

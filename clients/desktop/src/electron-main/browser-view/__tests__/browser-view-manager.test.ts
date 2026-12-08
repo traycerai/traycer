@@ -9274,11 +9274,14 @@ describe("BrowserViewManager real tabs", () => {
       harness.manager.readRealTabClearSiteTarget("window-1", keyLocalWin1),
     ).toBeNull();
 
-    await harness.manager.closeRealTabs("window-1", [
-      realWin1.capability,
-      localWin1.capability,
-      realWin2.capability,
-    ]);
+    // It answers the tab it closed, which the caller reports as closed here.
+    expect(
+      await harness.manager.closeRealTabs("window-1", [
+        realWin1.capability,
+        localWin1.capability,
+        realWin2.capability,
+      ]),
+    ).toEqual([realWin1.capability]);
 
     expect(realWin1.view.closeCalls).toBe(1);
     expect(localWin1.view.closeCalls).toBe(0);

@@ -1583,6 +1583,7 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
       kind: "electronTabGuestClosed",
       hasBinaryPayload: false,
       ...releasePayload,
+      reason: "replaced",
     };
     const reopenFrame: BrowserSessionsClientFrame = {
       kind: "reopenTabHere",
