@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -49,6 +57,15 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 
 const LOCAL_HOST_ID = "desktop-pid-1";
 const REMOTE_HOST_ID = "remote-host-x";
+
+const REMOTE_ROW: HostDirectoryEntry = {
+  hostId: REMOTE_HOST_ID,
+  label: "remote",
+  kind: "remote",
+  websocketUrl: "wss://relay.test.invalid/remote",
+  version: "1.2.3",
+  transportDialability: "dialable",
+};
 
 const localSnapshot: LocalHostSnapshot = {
   hostId: LOCAL_HOST_ID,
@@ -370,16 +387,7 @@ describe("local-boot intent", () => {
     // an explicit Activate.
     const spy = buildManagementSpy();
     const runnerHost = buildRunnerHost(spy.management, "first-install");
-    runnerHost.setHosts([
-      {
-        hostId: REMOTE_HOST_ID,
-        label: "remote",
-        kind: "remote",
-        websocketUrl: "wss://relay.test.invalid/remote",
-        version: "1.2.3",
-        transportDialability: "dialable",
-      },
-    ]);
+    runnerHost.setHosts([REMOTE_ROW]);
     const queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false },
@@ -549,6 +557,101 @@ describe("local-boot intent", () => {
       };
     }
 
+    /**
+     * Every gate frame committed from here on, including one a later commit
+     * took down again. Started before the first render.
+     */
+    function recordGateFrames(): () => ReadonlyArray<string> {
+      const frames: string[] = [];
+      const gate = '[data-testid^="host-ready-gate"]';
+      const collect = (records: ReadonlyArray<MutationRecord>): void => {
+        for (const node of records.flatMap((record) => [
+          ...record.addedNodes,
+          ...record.removedNodes,
+        ])) {
+          if (!(node instanceof Element)) continue;
+          const found = node.matches(gate) ? [node] : [];
+          for (const frame of [...found, ...node.querySelectorAll(gate)]) {
+            frames.push(frame.getAttribute("data-testid") ?? "");
+          }
+        }
+      };
+      const observer = new MutationObserver(collect);
+      observer.observe(document.body, { childList: true, subtree: true });
+      onTestFinished(() => observer.disconnect());
+      return () => {
+        collect(observer.takeRecords());
+        return frames;
+      };
+    }
+
+    function localLeaseStatus(): string | undefined {
+      return useSelectionAuthorityStore
+        .getState()
+        .leases.find((lease) => lease.hostId === LOCAL_HOST_ID)?.status;
+    }
+
+    it("never draws the gate over the Start page when this machine's host is already running but still connecting", async () => {
+      const spy = buildManagementSpy();
+      const gateFrames = recordGateFrames();
+
+      mountRealChain(spy.management, "running", true, []);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("start-page-draft")).toBeTruthy();
+        expect(localLeaseStatus()).toBe("connecting");
+      });
+      expect(gateFrames()).toEqual([]);
+      // A removal answer is not what opened the page: none was ever asked for.
+      expect(spy.removalStateCalls()).toBe(0);
+    });
+
+    it("blocks a running, still-connecting host when the Start page is not shown", async () => {
+      mountRealChain(buildManagementSpy().management, "running", false, []);
+
+      await waitFor(() => {
+        expect(localLeaseStatus()).toBe("connecting");
+        expect(gateReadiness()).not.toBeNull();
+      });
+      expect(screen.queryByTestId("start-page-draft")).toBeNull();
+    });
+
+    it("blocks the Start page while the pick targets a remote host, though this machine's host is running", async () => {
+      // Held off the Start page until the pick lands, or the running host
+      // would have opened it first.
+      const chain = mountRealChain(
+        buildManagementSpy().management,
+        "running",
+        false,
+        [REMOTE_ROW],
+      );
+      await waitFor(() => {
+        expect(localLeaseStatus()).toBe("connecting");
+      });
+      await act(async () => {
+        await chain.runnerHost.selectionAuthority.activate(REMOTE_HOST_ID);
+      });
+      await waitFor(() => {
+        expect(useSelectionAuthorityStore.getState().targetHostId).toBe(
+          REMOTE_HOST_ID,
+        );
+      });
+
+      chain.setStartPageShown(true);
+
+      expect(gateReadiness()).not.toBeNull();
+      expect(screen.queryByTestId("start-page-draft")).toBeNull();
+
+      // The target alone was the block.
+      await act(async () => {
+        await chain.runnerHost.selectionAuthority.activate(LOCAL_HOST_ID);
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("start-page-draft")).toBeTruthy();
+      });
+      expect(localLeaseStatus()).toBe("connecting");
+    });
+
     it("lets the Start page through while this machine's host starts", async () => {
       mountRealChain(
         buildManagementSpy().management,
@@ -637,14 +740,7 @@ describe("local-boot intent", () => {
     it("keeps the block while the person's pick targets a remote host, and opens once it targets this machine", async () => {
       const hold = holdRemovalRead(buildManagementSpy());
       const chain = mountRealChain(hold.management, "known-but-down", true, [
-        {
-          hostId: REMOTE_HOST_ID,
-          label: "remote",
-          kind: "remote",
-          websocketUrl: "wss://relay.test.invalid/remote",
-          version: "1.2.3",
-          transportDialability: "dialable",
-        },
+        REMOTE_ROW,
       ]);
       await waitFor(() => {
         expect(hold.reads()).toBeGreaterThan(0);
