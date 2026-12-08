@@ -999,6 +999,7 @@ type HarnessOptions = {
     input: BrowserViewEnsureTab,
   ) => string | Promise<string>;
   readonly onPartitionLastTabClosed?: (partition: string) => Promise<void>;
+  readonly isCurrentPrimaryPartition?: (partition: string) => boolean;
 };
 
 /**
@@ -1380,6 +1381,8 @@ function createHarnessWithOptions(
     },
     onPartitionLastTabClosed:
       harnessOptions?.onPartitionLastTabClosed ?? (async () => undefined),
+    isCurrentPrimaryPartition:
+      harnessOptions?.isCurrentPrimaryPartition ?? (() => true),
     hostPlatform: harnessOptions?.hostPlatform ?? "darwin",
   };
   manager = new BrowserViewManager(options);
@@ -4644,6 +4647,57 @@ describe("BrowserViewManager native tab lifecycle", () => {
 
     expect(migrated).toEqual([accepted]);
     expect(harness.guests.map((view) => view.closeCalls)).toEqual([1, 0, 0]);
+    harness.manager.dispose();
+  });
+
+  it("closes a primary guest born on a jar saving no longer names when its home accepts it, instead of starting it there", async () => {
+    // Saving was turned on or off after the guest was born and before its
+    // home accepted it, so the toggle's recreate left it alone. Started, it
+    // would browse on the other jar - signed in with saving off. Closed and
+    // answered `replaced`, its home places it again on the current one.
+    let current = true;
+    const harness = createHarnessWithOptions({
+      isCurrentPrimaryPartition: () => current,
+    });
+    const ensure = (
+      tabId: string,
+      profile: "primary" | "isolated",
+    ): Promise<BrowserViewNativeTabCapability> =>
+      harness.manager.ensureTab("window-1", {
+        hostId: "host-1",
+        sessionId: `session-${profile}`,
+        tabId,
+        requestedUrl: `https://example.com/${tabId}`,
+        profile,
+        remoteRoute: false,
+        seedStorageState: null,
+        connectionId: null,
+      });
+    const stale = await ensure("stale-tab", "primary");
+    const isolated = await ensure("isolated-tab", "isolated");
+    current = false;
+
+    expect(await harness.manager.acceptTab(stale)).toBe("replaced");
+    expect(await harness.manager.acceptTab(isolated)).toBe("activated");
+    current = true;
+    const fresh = await ensure("fresh-tab", "primary");
+    expect(await harness.manager.acceptTab(fresh)).toBe("activated");
+
+    const [staleGuest, isolatedGuest, freshGuest] = harness.guests;
+    if (
+      staleGuest === undefined ||
+      isolatedGuest === undefined ||
+      freshGuest === undefined
+    ) {
+      throw new Error("expected three native guests");
+    }
+    await vi.waitFor(() => expect(freshGuest.loadUrls).toHaveLength(2));
+    expect(harness.guests.map((view) => view.closeCalls)).toEqual([1, 0, 0]);
+    expect(staleGuest.loadUrls).toEqual(["about:blank"]);
+    expect(freshGuest.loadUrls).toEqual([
+      "about:blank",
+      "https://example.com/fresh-tab",
+    ]);
     harness.manager.dispose();
   });
 

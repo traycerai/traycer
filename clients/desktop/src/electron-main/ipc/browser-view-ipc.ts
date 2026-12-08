@@ -134,6 +134,7 @@ import { followRemoteAccount } from "../browser-view/remote-network/remote-accou
 import {
   acknowledgeRemotePartitionForget,
   flushPendingRemotePartitionWriteBack,
+  isPersistedRemotePartition,
   isRemoteIsolatedPartition,
   recordPendingRemotePartitionRemovals,
   removeRemotePartitions,
@@ -690,6 +691,12 @@ export function registerBrowserViewIpc(
     onPartitionLastTabClosed: async (partition) => {
       await remoteNetworks?.flushPartition(partition);
     },
+    // A `primary` jar, of this computer's own host or of a home's, keeps
+    // sign-ins exactly while saving is on.
+    isCurrentPrimaryPartition: (partition) =>
+      (partition === BROWSER_VIEW_PARTITION ||
+        isPersistedRemotePartition(partition)) ===
+      isBrowserSavedLoginsEnabled(),
     hostPlatform: hostPlatformFromProcessPlatform(process.platform),
   });
   // A dangerous download is asked about only where a person is looking; the

@@ -195,8 +195,8 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
       });
     }
 
-    acceptTab(): Promise<void> {
-      return Promise.resolve();
+    acceptTab(): Promise<"activated"> {
+      return Promise.resolve("activated");
     }
 
     controlElectronTab(

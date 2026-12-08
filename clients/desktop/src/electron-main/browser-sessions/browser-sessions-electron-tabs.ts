@@ -76,7 +76,14 @@ export interface BrowserSessionsTabPort {
     windowId: string,
     input: BrowserViewEnsureTab,
   ): Promise<BrowserViewNativeTabCapability>;
-  acceptTab(input: BrowserViewNativeTabCapability): Promise<void>;
+  /**
+   * `replaced` when the guest was on a jar the saved-logins pref no longer
+   * names, and was closed rather than started: its home is told so, and
+   * places it again.
+   */
+  acceptTab(
+    input: BrowserViewNativeTabCapability,
+  ): Promise<"activated" | "replaced">;
   releaseTab(input: BrowserViewNativeTabCapability): Promise<boolean>;
   releaseOrphanTab(
     windowId: string,
@@ -628,8 +635,14 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     const provisioned = acceptedProvisioning(birth);
     if (birth.activated || provisioned === null) return;
     birth.activated = true;
+    const generation = connectionGeneration;
     void options.tabs
       .acceptTab(nativeKeyFor(birth, provisioned.registrationId))
+      .then((outcome) => {
+        if (outcome !== "replaced" || !isCurrentConnection(generation)) return;
+        if (birthByRequestId.get(birth.create.requestId) !== birth) return;
+        reportClosedGuest(birth, "replaced");
+      })
       .catch((cause: unknown) => {
         log.warn("[browser-sessions] electron tab activation failed", {
           error: describeLogError(cause),
