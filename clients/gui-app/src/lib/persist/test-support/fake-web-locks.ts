@@ -9,6 +9,10 @@ export interface FakeWebLocks {
   /** Lets go of `names`, as the instances that held them ending would. */
   readonly release: (names: readonly string[]) => void;
   readonly releaseAll: () => void;
+  /** `query()` answers nothing until the returned function is called. */
+  readonly holdQueries: () => () => void;
+  /** A request is granted no lock until the returned function is called. */
+  readonly holdGrants: () => () => void;
   readonly restore: () => void;
 }
 
@@ -21,6 +25,17 @@ export function installFakeWebLocks(): FakeWebLocks {
   const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
   const granted = new Set<Grant>();
   const waiting = new Map<string, Array<() => void>>();
+  let queryGate: Promise<void> | null = null;
+  let grantGate: Promise<void> | null = null;
+
+  function hold(set: (gate: Promise<void> | null) => void): () => void {
+    const gate = Promise.withResolvers<void>();
+    set(gate.promise);
+    return () => {
+      set(null);
+      gate.resolve();
+    };
+  }
 
   const holder = (name: string): Grant | undefined =>
     Array.from(granted).find((grant) => grant.name === name);
@@ -62,13 +77,17 @@ export function installFakeWebLocks(): FakeWebLocks {
             },
           );
       };
-      if (holder(name) === undefined) {
-        start();
-        return;
-      }
-      const queue = waiting.get(name) ?? [];
-      queue.push(start);
-      waiting.set(name, queue);
+      const launch = (): void => {
+        if (holder(name) === undefined) {
+          start();
+          return;
+        }
+        const queue = waiting.get(name) ?? [];
+        queue.push(start);
+        waiting.set(name, queue);
+      };
+      if (grantGate === null) launch();
+      else void grantGate.then(launch);
     });
 
   const manager = {
@@ -83,11 +102,12 @@ export function installFakeWebLocks(): FakeWebLocks {
       }
       return grant(name, (lock) => Reflect.apply(callback, undefined, [lock]));
     },
-    query: (): Promise<{
+    query: async (): Promise<{
       held: { name: string; mode: "exclusive"; clientId: string }[];
       pending: { name: string; mode: "exclusive"; clientId: string }[];
-    }> =>
-      Promise.resolve({
+    }> => {
+      await queryGate;
+      return {
         held: Array.from(granted, ({ name }) => ({
           name,
           mode: "exclusive" as const,
@@ -100,7 +120,8 @@ export function installFakeWebLocks(): FakeWebLocks {
             clientId: "test",
           })),
         ).flat(),
-      }),
+      };
+    },
   };
   Object.defineProperty(navigator, "locks", {
     configurable: true,
@@ -114,6 +135,14 @@ export function installFakeWebLocks(): FakeWebLocks {
         if (names.includes(entry.name)) entry.end();
       }
     },
+    holdQueries: () =>
+      hold((gate) => {
+        queryGate = gate;
+      }),
+    holdGrants: () =>
+      hold((gate) => {
+        grantGate = gate;
+      }),
     releaseAll: () => {
       for (const entry of Array.from(granted)) entry.end();
     },

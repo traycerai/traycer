@@ -737,6 +737,32 @@ export function drainEpicUnsyncedEdits(epicId: string): void {
 }
 
 /**
+ * The person discarded this task's unsaved words: Discard on the close of its
+ * last tab in this window, or Discard and move. The words kept on the device
+ * go with them. Any other way a tab leaves keeps them for the next open.
+ */
+export function discardEpicDeviceCopy(epicId: string): void {
+  registry.discardHeldBodies(epicId);
+}
+
+/**
+ * {@link discardEpicDeviceCopy} for a confirmed close of `tabId`, when it is
+ * the task's last open tab in this window. With another tab still open the
+ * session and its words stay, so the device copy does too.
+ */
+export function discardEpicDeviceCopyOnClose(
+  epicId: string,
+  tabId: string,
+): void {
+  const state = useEpicCanvasStore.getState();
+  const stillOpen = state.openTabOrder.some(
+    (openTabId) =>
+      openTabId !== tabId && state.tabsById[openTabId]?.epicId === epicId,
+  );
+  if (!stillOpen) discardEpicDeviceCopy(epicId);
+}
+
+/**
  * Release (forcibly dispose) the Epic session for `epicId`. Called when the
  * user closes a tab in the strip.
  */

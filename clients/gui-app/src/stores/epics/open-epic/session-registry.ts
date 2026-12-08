@@ -351,6 +351,8 @@ interface HeldBodyRestoreState {
   /** Settles when the restore is placed, or at the hold's bound. */
   readonly installsHeld: Promise<void>;
   settled: boolean;
+  /** Another instance handed records off while this take ran: take again. */
+  again: boolean;
 }
 
 /**
@@ -1066,6 +1068,13 @@ export class OpenEpicSessionRegistry {
 
   constructor(options: OpenEpicSessionRegistryOptions) {
     this.heldBodyJournal = options.heldBodyJournal ?? null;
+    // Another window let a task go with words still owed (a window transfer):
+    // the window that has it open now takes them.
+    this.heldBodyJournal?.observeHandOffs((accountSubject, epicId) => {
+      this.sessions.transact(() =>
+        this.retakeHeldBodies(accountSubject, epicId),
+      );
+    });
     this.sessions = createSessionRegistry<EpicRegistrySession>({
       environment: this.environment,
       policy: {
@@ -1711,6 +1720,7 @@ export class OpenEpicSessionRegistry {
     const state: HeldBodyRestoreState = {
       userId,
       settled: false,
+      again: false,
       installsHeld: new Promise<void>((resolve) => {
         const bound = this.environment.scheduler.schedule(
           HELD_BODY_RESTORE_HOLD_MS,
@@ -1727,10 +1737,10 @@ export class OpenEpicSessionRegistry {
     void journal.take(userId, epicId).then(
       (restore) => {
         state.settled = true;
-        if (restore !== null)
-          this.sessions.transact(() =>
-            this.placeHeldBodyRestore(state, restore),
-          );
+        this.sessions.transact(() => {
+          if (restore !== null) this.placeHeldBodyRestore(state, restore);
+          if (state.again) this.retakeHeldBodies(userId, epicId);
+        });
         releaseInstalls();
       },
       (cause: unknown) => {
@@ -1742,6 +1752,29 @@ export class OpenEpicSessionRegistry {
         releaseInstalls();
       },
     );
+  }
+
+  /** Takes this task's records again for its live session, if one is open for the account. */
+  private retakeHeldBodies(accountSubject: string, epicId: string): void {
+    const live = this.peek(epicId);
+    if (live?.userId !== accountSubject || !this.bodyCutObservers.has(live))
+      return;
+    const current = this.heldBodyRestores.get(epicId);
+    if (current?.userId === accountSubject && !current.settled) {
+      current.again = true;
+      return;
+    }
+    this.heldBodyRestores.delete(epicId);
+    this.restoreHeldBodies(live);
+  }
+
+  /**
+   * The person discarded this task's unsaved words (a confirmed tab close,
+   * the quit sheet, Discard and move): its device copy goes too.
+   */
+  discardHeldBodies(epicId: string): void {
+    for (const userId of this.heldBodyAccounts(epicId))
+      this.heldBodyJournal?.releaseEpic(userId, epicId);
   }
 
   private placeHeldBodyRestore(
@@ -3120,20 +3153,25 @@ export class OpenEpicSessionRegistry {
         : null;
       this.sessions.discard(epicId, "released");
     };
+    const accounts = this.heldBodyAccounts(epicId);
     this.sessions.transact(() => {
       // The next open of this epic restores what is kept on the device again.
       this.heldBodyRestores.delete(epicId);
       if (retainedBuffers === "discard") {
-        this.discardEpicBodyProgress(
-          epicId,
-          releaseSession,
-          trigger === "tab-close",
-        );
+        this.discardEpicBodyProgress(epicId, releaseSession, false);
       } else {
         releaseSession();
       }
       this.sessions.notify();
     });
+    // A release is not the person's discard (that deletes the device copy
+    // first): what this window owed stays on the device, for whichever window
+    // opens the task next, this one included. Work this window still holds in
+    // memory (a retained session) keeps its records here, or a later open
+    // would place those words twice.
+    if (this.bodyProgress.has(epicId) || this.retained.has(epicId)) return;
+    for (const userId of accounts)
+      this.heldBodyJournal?.handOff(userId, epicId);
   }
 
   /**

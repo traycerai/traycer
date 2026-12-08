@@ -1,11 +1,7 @@
 import * as Y from "yjs";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { persistKey } from "@/lib/persist/keys";
-import {
-  accountWriteLifetimeCurrent,
-  captureAccountWriteLifetime,
-  type AccountWriteLifetime,
-} from "@/lib/persist/preference-storage";
+import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
 import type { RestoredRendererEdit } from "@/stores/epics/open-epic/runtime/worker/named-body-obligations";
 import {
   encodeRendererBasis,
@@ -35,6 +31,18 @@ const RECORD_VERSION = 1;
 const WRITER_LOCK_PREFIX = "held-body-writer:";
 /** How far back a cut's history is followed to find the previous cut of its run. */
 const RUN_LINK_FRAME_LIMIT = 512;
+/** How many times a write that failed is made before it is given up. */
+const MAX_WRITE_ATTEMPTS = 5;
+/** The wait before a failed write is made again; it doubles with each failure. */
+const RETRY_DELAY_MS = 1_000;
+/**
+ * The writer of records an instance handed off when it let their task go
+ * without the person discarding it. No lock has this name, so any instance
+ * may take them, and the same account's next open does when none has.
+ */
+const UNOWNED_WRITER = "";
+/** Where an instance says it handed a task's records off. */
+const HAND_OFF_CHANNEL = persistKey("held-body-journal");
 
 type JournalKey = readonly [
   accountSubject: string,
@@ -73,7 +81,8 @@ interface HeldEntry {
   readonly key: JournalKey;
   readonly id: string;
   readonly epicScope: string;
-  readonly lifetime: AccountWriteLifetime;
+  /** Clear's revision when the cut became owed; a write racing Clear is dropped. */
+  readonly clearRevision: number;
   readonly run: HeldRun;
   /** The in-memory history this cut was typed on; the next cut of the run links to it. */
   readonly basis: RendererBodyBasis;
@@ -85,6 +94,10 @@ interface HeldEntry {
    */
   basisParts: readonly Uint8Array[] | null;
   frames: readonly Uint8Array[];
+  /** Writes of this record that failed. */
+  failures: number;
+  /** A server covered the cut or the person discarded it: nothing more is written. */
+  released: boolean;
 }
 
 /** A restored edit and the record it was taken from. */
@@ -106,8 +119,22 @@ export interface HeldBodyJournal {
   hold(accountSubject: string, epicId: string, cut: RendererBodyCutRef): void;
   /** A server covered `cut`, or the person discarded it. */
   release(cut: RendererBodyCutRef): void;
-  /** Delete every record of this task this instance holds: discarded, deleted or no longer accessible. */
+  /**
+   * The person discarded this task's unsaved words, or the task was deleted
+   * or is no longer accessible: delete every record of it this instance
+   * holds, and every handed-off one.
+   */
   releaseEpic(accountSubject: string, epicId: string): void;
+  /**
+   * This instance let the task go without the person discarding it (a window
+   * transfer, a draft swap, an identity change): its records stay, and any
+   * instance may take them. Instances with the task open are told.
+   */
+  handOff(accountSubject: string, epicId: string): void;
+  /** Called when another instance hands a task's records off. */
+  observeHandOffs(
+    listener: (accountSubject: string, epicId: string) => void,
+  ): () => void;
   /** The records of this account's task no live instance holds, taken over by this one. */
   take(accountSubject: string, epicId: string): Promise<HeldBodyRestore | null>;
   /**
@@ -129,19 +156,36 @@ export interface HeldBodyJournal {
 }
 
 type JournalOp =
+  /** The entry's record as it is when its transaction runs. */
+  | { readonly kind: "put"; readonly entry: HeldEntry }
   | {
-      readonly kind: "put";
+      readonly kind: "delete";
       readonly key: JournalKey;
-      readonly record: HeldCutRecord;
-      readonly lifetime: AccountWriteLifetime;
+      readonly attempts: number;
     }
-  | { readonly kind: "delete"; readonly key: JournalKey }
   | {
-      readonly kind: "delete-epic";
+      readonly kind: "delete-epic" | "hand-off";
       readonly accountSubject: string;
       readonly epicId: string;
+      /** Records a take is still settling; neither deleted nor handed off. */
       readonly kept: ReadonlySet<string>;
+      readonly attempts: number;
     };
+
+function currentClearRevision(): number {
+  return captureAccountWriteLifetime().clearRevision;
+}
+
+function isHandOffMessage(
+  value: unknown,
+): value is { readonly accountSubject: string; readonly epicId: string } {
+  if (typeof value !== "object" || value === null) return false;
+  const message: Record<string, unknown> = { ...value };
+  return (
+    typeof message.accountSubject === "string" &&
+    typeof message.epicId === "string"
+  );
+}
 
 function indexedDBFactory(): IDBFactory | undefined {
   return globalThis.indexedDB;
@@ -304,6 +348,21 @@ function restoreRun(
   return { artifactId: head.key[2], sequence: head.record.sequence, edits };
 }
 
+/** Visits every record in `range`, in the transaction that opened `store`. */
+function eachRecord(
+  store: IDBObjectStore,
+  range: IDBKeyRange,
+  visit: (at: IDBCursorWithValue) => void,
+): void {
+  const cursor = store.openCursor(range);
+  cursor.onsuccess = () => {
+    const at = cursor.result;
+    if (at === null) return;
+    visit(at);
+    at.continue();
+  };
+}
+
 export function createHeldBodyJournal(): HeldBodyJournal {
   let writer: { readonly id: string; readonly ready: Promise<void> } | null =
     null;
@@ -320,6 +379,23 @@ export function createHeldBodyJournal(): HeldBodyJournal {
   const openRuns = new Map<string, HeldRun>();
   const heldIds = new Set<string>();
   const takenIds = new Set<string>();
+  let retryTimer: number | null = null;
+  let retryRound = 0;
+  let handOffs: BroadcastChannel | null = null;
+  const handOffListeners = new Set<
+    (accountSubject: string, epicId: string) => void
+  >();
+
+  function openHandOffChannel(): void {
+    if (handOffs !== null || typeof BroadcastChannel !== "function") return;
+    handOffs = new BroadcastChannel(HAND_OFF_CHANNEL);
+    handOffs.onmessage = (event: MessageEvent<unknown>) => {
+      const message = event.data;
+      if (!isHandOffMessage(message)) return;
+      for (const listener of [...handOffListeners])
+        listener(message.accountSubject, message.epicId);
+    };
+  }
 
   function ensureWriter(): {
     readonly id: string;
@@ -348,6 +424,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
               });
           });
     writer = { id, ready };
+    openHandOffChannel();
     return writer;
   }
 
@@ -402,33 +479,71 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     };
   }
 
-  function writeDirty(): void {
-    for (const entry of dirty)
-      queue.push({
-        kind: "put",
-        key: entry.key,
-        record: recordOf(entry),
-        lifetime: entry.lifetime,
-      });
-    dirty.clear();
-  }
-
   function scheduleFlush(): void {
     if (flushQueued) return;
     flushQueued = true;
-    // One transaction for every write of this turn.
+    // One transaction for every write of this turn. The records go first, so
+    // a hand-off in the same turn hands off what was just typed.
     queueMicrotask(() => {
       flushQueued = false;
-      writeDirty();
-      const ops = queue;
+      const ops: JournalOp[] = [
+        ...Array.from(dirty, (entry): JournalOp => ({ kind: "put", entry })),
+        ...queue,
+      ];
+      dirty.clear();
       queue = [];
       if (ops.length === 0) return;
-      void serially(() => flush(ops)).catch((error: unknown) => {
-        appLogger.warn("[held-body-journal] write failed", {
-          error: describeLogError(error),
-        });
-      });
+      void serially(() => flush(ops)).then(
+        () => {
+          retryRound = 0;
+        },
+        (error: unknown) => {
+          appLogger.warn("[held-body-journal] write failed", {
+            error: describeLogError(error),
+          });
+          retry(ops);
+        },
+      );
     });
+  }
+
+  /**
+   * Makes a failed transaction's writes again, on the next write and after a
+   * wait that doubles each time, up to `MAX_WRITE_ATTEMPTS`. A run whose first
+   * record did not land takes no further cuts, so the next cut starts a run
+   * with its own history.
+   */
+  function retry(ops: readonly JournalOp[]): void {
+    let again = false;
+    for (const op of ops) {
+      if (op.kind === "put") {
+        const { entry } = op;
+        if (entry.released) continue;
+        entry.failures += 1;
+        if (entry.failures >= MAX_WRITE_ATTEMPTS) {
+          appLogger.warn("[held-body-journal] a write was given up", {});
+          dropEntry(entry);
+          continue;
+        }
+        if (
+          entry.basisParts !== null &&
+          openRuns.get(entry.run.scope) === entry.run
+        )
+          openRuns.delete(entry.run.scope);
+        dirty.add(entry);
+        again = true;
+      } else if (op.attempts + 1 < MAX_WRITE_ATTEMPTS) {
+        queue.push({ ...op, attempts: op.attempts + 1 });
+        again = true;
+      }
+    }
+    if (!again || retryTimer !== null) return;
+    const delay = RETRY_DELAY_MS * 2 ** retryRound;
+    retryRound += 1;
+    retryTimer = window.setTimeout(() => {
+      retryTimer = null;
+      scheduleFlush();
+    }, delay);
   }
 
   function enqueue(op: JournalOp): void {
@@ -451,32 +566,80 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     const transaction = db.transaction(CUTS_STORE, "readwrite");
     const done = transactionDone(transaction);
     const store = transaction.objectStore(CUTS_STORE);
+    const clearRevision = currentClearRevision();
+    const handedOff: {
+      accountSubject: string;
+      epicId: string;
+      count: number;
+    }[] = [];
     for (const op of ops) {
-      if (op.kind === "put") {
-        // A write racing Clear or an account switch is dropped.
-        if (accountWriteLifetimeCurrent(op.lifetime))
-          store.put(op.record, [...op.key]);
-      } else if (op.kind === "delete") {
-        store.delete([...op.key]);
-      } else {
-        const cursor = store.openCursor(
-          epicRange(op.accountSubject, op.epicId),
-        );
-        cursor.onsuccess = () => {
-          const at = cursor.result;
-          if (at === null) return;
-          const key = at.primaryKey;
-          if (
-            isJournalKey(key) &&
-            key[3] === own.id &&
-            !op.kept.has(keyId(key))
-          )
+      switch (op.kind) {
+        case "put":
+          // A write racing Clear is dropped. A sign-out or an account switch
+          // keeps it: the key names the account.
+          if (!op.entry.released && op.entry.clearRevision === clearRevision)
+            store.put(recordOf(op.entry), [...op.entry.key]);
+          break;
+        case "delete":
+          store.delete([...op.key]);
+          break;
+        case "delete-epic":
+          eachRecord(store, epicRange(op.accountSubject, op.epicId), (at) => {
+            const key = at.primaryKey;
+            if (
+              isJournalKey(key) &&
+              (key[3] === own.id || key[3] === UNOWNED_WRITER) &&
+              !op.kept.has(keyId(key))
+            )
+              at.delete();
+          });
+          break;
+        case "hand-off": {
+          const handed = {
+            accountSubject: op.accountSubject,
+            epicId: op.epicId,
+            count: 0,
+          };
+          handedOff.push(handed);
+          eachRecord(store, epicRange(op.accountSubject, op.epicId), (at) => {
+            const key = at.primaryKey;
+            if (
+              !isJournalKey(key) ||
+              key[3] !== own.id ||
+              op.kept.has(keyId(key))
+            )
+              return;
+            store.put(at.value, [
+              key[0],
+              key[1],
+              key[2],
+              UNOWNED_WRITER,
+              key[4],
+            ]);
             at.delete();
-          at.continue();
-        };
+            handed.count += 1;
+          });
+        }
       }
     }
     await done;
+    for (const { accountSubject, epicId, count } of handedOff)
+      if (count > 0) handOffs?.postMessage({ accountSubject, epicId });
+  }
+
+  /** Forgets this task's cuts in memory; `released` stops their writes too. */
+  function forgetEpic(scope: string, released: boolean): void {
+    for (const run of [...runs]) {
+      if (run.entries.at(0)?.epicScope !== scope) continue;
+      for (const entry of run.entries) {
+        heldIds.delete(entry.id);
+        if (!released) continue;
+        entry.released = true;
+        dirty.delete(entry);
+      }
+      run.entries.length = 0;
+      forgetRunIfEmpty(run);
+    }
   }
 
   function forgetRunIfEmpty(run: HeldRun): void {
@@ -486,7 +649,9 @@ export function createHeldBodyJournal(): HeldBodyJournal {
   }
 
   function dropEntry(entry: HeldEntry): void {
-    if (!heldIds.delete(entry.id)) return;
+    if (entry.released) return;
+    entry.released = true;
+    heldIds.delete(entry.id);
     dirty.delete(entry);
     const { run } = entry;
     const index = run.entries.indexOf(entry);
@@ -502,7 +667,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       }
       markDirty(next);
     }
-    enqueue({ kind: "delete", key: entry.key });
+    enqueue({ kind: "delete", key: entry.key, attempts: 0 });
     forgetRunIfEmpty(run);
   }
 
@@ -539,7 +704,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         key,
         id: keyId(key),
         epicScope: epicScope(accountSubject, epicId),
-        lifetime: captureAccountWriteLifetime(),
+        clearRevision: currentClearRevision(),
         run,
         basis: held.basis,
         fields: {
@@ -553,6 +718,8 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         },
         basisParts: first ? [encodeRendererBasis(held.basis)] : null,
         frames: first ? [] : (frames ?? []),
+        failures: 0,
+        released: false,
       };
       run.nextOrder += 1;
       run.entries.push(entry);
@@ -570,16 +737,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
 
     releaseEpic(accountSubject, epicId) {
       if (closed || indexedDBFactory() === undefined) return;
-      const scope = epicScope(accountSubject, epicId);
-      for (const run of [...runs]) {
-        if (run.entries.at(0)?.epicScope !== scope) continue;
-        for (const entry of run.entries) {
-          heldIds.delete(entry.id);
-          dirty.delete(entry);
-        }
-        run.entries.length = 0;
-        forgetRunIfEmpty(run);
-      }
+      forgetEpic(epicScope(accountSubject, epicId), true);
       ensureWriter();
       // A take still settling is not part of what was discarded.
       enqueue({
@@ -587,7 +745,28 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         accountSubject,
         epicId,
         kept: new Set(takenIds),
+        attempts: 0,
       });
+    },
+
+    handOff(accountSubject, epicId) {
+      if (closed || indexedDBFactory() === undefined) return;
+      forgetEpic(epicScope(accountSubject, epicId), false);
+      ensureWriter();
+      enqueue({
+        kind: "hand-off",
+        accountSubject,
+        epicId,
+        kept: new Set(takenIds),
+        attempts: 0,
+      });
+    },
+
+    observeHandOffs(listener) {
+      handOffListeners.add(listener);
+      return () => {
+        handOffListeners.delete(listener);
+      };
     },
 
     take(accountSubject, epicId) {
@@ -692,7 +871,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         takenIds.delete(id);
         const cut = cuts[index] ?? null;
         if (cut !== null && entries.has(cut))
-          enqueue({ kind: "delete", key: edit.key });
+          enqueue({ kind: "delete", key: edit.key, attempts: 0 });
       }
     },
 
@@ -702,11 +881,8 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     },
 
     forgetHeld() {
-      // This turn's words are written before memory lets them go.
-      if (dirty.size > 0) {
-        writeDirty();
-        scheduleFlush();
-      }
+      // Records still to be written are written: forgetting memory releases
+      // nothing.
       entries = new WeakMap();
       runs.clear();
       openRuns.clear();

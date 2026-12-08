@@ -251,6 +251,12 @@ interface Room {
    * record for that work until an install succeeds or the binding ends.
    */
   reportedUnreadable: string | null;
+  /**
+   * Resumes the body's writers, which edits restored into this already
+   * installed display hold while the room installs them. Typing waits that
+   * one install, so the person's next words come after the restored ones.
+   */
+  restoreHolds: (() => void)[];
 }
 
 type InstallSeed = NonNullable<Materialize["update"]>;
@@ -308,6 +314,8 @@ interface Options {
     };
     readonly completion: ReplayCompletion | undefined;
   }) => Promise<SendAdmission>;
+  /** Stops the body's editors taking input until the answer is called. */
+  readonly suspendWriters: (key: string) => () => void;
   readonly install: (input: {
     readonly key: string;
     readonly target: BodyTarget;
@@ -1182,6 +1190,16 @@ export function createNamedBodyObligations(options: Options) {
     }
   }
 
+  function releaseRestoreHolds(room: Room): void {
+    const holds = room.restoreHolds.splice(0);
+    for (const resume of holds) resume();
+  }
+
+  /** Restored edits hold typing only while an install that places them is in flight. */
+  function settleRestoreHolds(room: Room): void {
+    if (room.attempt === null) releaseRestoreHolds(room);
+  }
+
   function discardRoom(
     room: Room,
     { continuing, terminal }: { continuing: boolean; terminal: boolean },
@@ -1204,6 +1222,7 @@ export function createNamedBodyObligations(options: Options) {
     // The binding's fence ends the registry's record for this report.
     room.reportedUnreadable = null;
     room.cursor += 1;
+    releaseRestoreHolds(room);
     settleAcquires(room, terminal ? "unavailable" : "awaiting-seed");
     dropDisplay(room);
     if (terminal || (!continuing && room.holders.size === 0))
@@ -1227,6 +1246,7 @@ export function createNamedBodyObligations(options: Options) {
     }
     settleMaterializedGrant(room, attempt, seed);
     if (room.cursor > attempt.cursor) drive(room);
+    settleRestoreHolds(room);
     if (room.holders.size === 0) afterLastHolder(room, "immediate");
     publishRoomProgress(room.key);
   }
@@ -1362,6 +1382,7 @@ export function createNamedBodyObligations(options: Options) {
       retained: false,
       unreadable: null,
       reportedUnreadable: null,
+      restoreHolds: [],
     };
     rooms.set(key, room);
     return room;
@@ -1393,7 +1414,14 @@ export function createNamedBodyObligations(options: Options) {
         ) ?? null,
     );
     workChanged();
+    if (room.displayed !== null && cuts.some((cut) => cut !== null)) {
+      // The body is installed already: install it again now, with these edits
+      // staged onto it. Its editors take no input until that install settles.
+      room.restoreHolds.push(options.suspendWriters(key));
+      room.cursor += 1;
+    }
     drive(room);
+    settleRestoreHolds(room);
     return cuts;
   }
 
@@ -1738,6 +1766,7 @@ export function createNamedBodyObligations(options: Options) {
       for (const room of rooms.values()) {
         cancelLinger(room);
         room.attempt = null;
+        releaseRestoreHolds(room);
         settleAcquires(room, "unavailable");
       }
       publishBindingProgress();
@@ -1796,6 +1825,7 @@ export function createNamedBodyObligations(options: Options) {
       for (const room of rooms.values()) {
         cancelLinger(room);
         room.attempt = null;
+        releaseRestoreHolds(room);
         room.hold = null;
         room.ending = null;
         room.desired = null;

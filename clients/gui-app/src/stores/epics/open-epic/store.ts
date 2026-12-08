@@ -5591,6 +5591,13 @@ export function createOpenEpicStore(
         return answer.admission;
       });
     },
+    suspendWriters: (key) => {
+      const writers = [...(bodyWriters.get(key) ?? [])];
+      for (const setSuspended of writers) setSuspended(true);
+      return () => {
+        for (const setSuspended of writers) setSuspended(false);
+      };
+    },
     install: ({
       key,
       target,

@@ -17,7 +17,16 @@ import {
   installFakeWebLocks,
   type FakeWebLocks,
 } from "@/lib/persist/test-support/fake-web-locks";
+import {
+  installFaultyIndexedDb,
+  type FaultyIndexedDb,
+} from "@/lib/persist/test-support/faulty-indexed-db";
 import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
+import {
+  captureTimeouts,
+  type CapturedTimeouts,
+} from "@/lib/registries/test-support/captured-timeouts";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   BodyEdit,
   ReleaseRig,
@@ -30,7 +39,14 @@ const BASE = "published words";
 const FIRST_ACCOUNT = "account-first";
 const SECOND_ACCOUNT = "account-second";
 
+/** The bound on how long a body's install waits for the device copy. */
+const RESTORE_HOLD_MS = 5_000;
+/** The waits between a failed journal write and its next attempt. */
+const RETRY_WAITS_MS = [1_000, 2_000, 4_000, 8_000] as const;
+
 let locks: FakeWebLocks;
+let timeouts: CapturedTimeouts | null = null;
+let faulty: FaultyIndexedDb | null = null;
 let restoreWorld: (() => void) | null = null;
 let serial = 0;
 
@@ -45,6 +61,10 @@ afterEach(() => {
   restoreWorld = null;
   locks.releaseAll();
   locks.restore();
+  timeouts?.restore();
+  timeouts = null;
+  faulty?.restore();
+  faulty = null;
 });
 
 /** The one paragraph, with the words typed after "published words". */
@@ -81,6 +101,9 @@ interface World {
   readonly artifactId: string;
   readonly registry: RegistryModule;
   readonly peekSession: (epicId: string) => unknown;
+  /** The tab leaves the strip, as when a draft takes its place. */
+  readonly closeTab: () => void;
+  readonly bindAccount: (accountId: string | null) => void;
   readonly Bridge: BridgeModule["EpicSessionLifecycleBridge"];
   readonly authStore: AuthModule["useAuthStore"];
 }
@@ -93,6 +116,9 @@ async function startWorld(options: WorldOptions): Promise<World> {
   const registryModule = await import("@/lib/registries/epic-session-registry");
   const bridgeModule = await import("@/providers/auth-lifecycle-bridge");
   const authModule = await import("@/stores/auth/auth-store");
+  const tabsModule =
+    await import("@/lib/registries/test-support/epic-session-controller-test-support");
+  const preferencesModule = await import("@/lib/persist/preference-storage");
   restoreWorld = rigModule.prepareHeldBodyReleaseWorld();
   const open = () =>
     rigModule.openReleaseRig({
@@ -119,9 +145,31 @@ async function startWorld(options: WorldOptions): Promise<World> {
     registry: registryModule,
     peekSession: (epicId) =>
       registryModule.__getOpenEpicRegistryForTests().peek(epicId),
+    closeTab: () => tabsModule.closeTestEpicTab(`tab-${options.name}`),
+    bindAccount: (accountId) =>
+      preferencesModule.bindAccountPreferences(
+        accountId === null ? null : { accountId, legacyEmail: null },
+      ),
     Bridge: bridgeModule.EpicSessionLifecycleBridge,
     authStore: authModule.useAuthStore,
   };
+}
+
+/**
+ * A world whose journal is held from its start by `hold` (its answer lets the
+ * journal go). The bodies' install wait is ended at its bound, so the task
+ * opens without what the journal has not yet given.
+ */
+async function startWorldWhileJournalHeld(
+  options: WorldOptions,
+  hold: () => () => void,
+): Promise<{ readonly world: World; readonly release: () => void }> {
+  const release = hold();
+  const held = (timeouts ??= captureTimeouts([RESTORE_HOLD_MS], null));
+  const opening = startWorld(options);
+  await waitFor(() => expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0));
+  held.fire(RESTORE_HOLD_MS);
+  return { world: await opening, release };
 }
 
 function nextName(): string {
@@ -349,5 +397,228 @@ describe("words kept on the device", () => {
     await second.rig.poolAnswers(undefined, undefined);
     await second.rig.poolAnswers(undefined, undefined);
     expect(second.rig.snapshot().pool).toEqual(together);
+  }, 20_000);
+});
+
+describe("review of the device copy", () => {
+  it("a restore that arrives after its body is installed places the words once, before the words typed after it", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    endProcess();
+
+    const { world: second, release } = await startWorldWhileJournalHeld(
+      { name, userId: FIRST_ACCOUNT },
+      () => locks.holdQueries(),
+    );
+    // The body is installed without the words the journal has not given yet.
+    expect(second.rig.snapshot().shown).toEqual(line());
+    const suspendedBefore = second.rig.snapshot().suspensions;
+
+    release();
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await waitFor(() =>
+      expect(
+        second.rig.snapshot().suspensions.slice(suspendedBefore.length),
+      ).toEqual([`${POOL_HOST_ID}:true`, `${POOL_HOST_ID}:false`]),
+    );
+
+    await second.rig.type(second.edits.append(0, MORE));
+    await second.rig.poolAnswers(undefined, undefined);
+    await second.rig.poolAnswers(undefined, undefined);
+    const together = line(WORDS, MORE);
+    expect(second.rig.snapshot().shown).toEqual(together);
+    expect(second.rig.snapshot().pool).toEqual(together);
+  }, 20_000);
+
+  it("a failed write of a run's first record is retried, and the next open places every word", async () => {
+    const name = nextName();
+    faulty = installFaultyIndexedDb("cuts");
+    const held = (timeouts = captureTimeouts(
+      RETRY_WAITS_MS,
+      "persist/held-body-journal.ts",
+    ));
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+
+    faulty.arm((write) => write === 1);
+    await first.rig.type(first.edits.append(0, WORDS));
+    await waitFor(() => expect(held.pending(RETRY_WAITS_MS[0])).toBe(1));
+    expect(await journalKeys()).toEqual([]);
+
+    // The next write carries the record that failed.
+    await first.rig.type(first.edits.append(0, MORE));
+    await waitFor(async () => expect((await journalKeys()).length).toBe(2));
+    endProcess();
+
+    const second = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await waitFor(() => {
+      const shown = second.rig.snapshot().shown ?? [];
+      expect(second.occurrences(shown, WORDS)).toBe(1);
+      expect(second.occurrences(shown, MORE)).toBe(1);
+    });
+    await second.rig.poolAnswers(undefined, undefined);
+    const { pool } = second.rig.snapshot();
+    expect(second.occurrences(pool, WORDS)).toBe(1);
+    expect(second.occurrences(pool, MORE)).toBe(1);
+  }, 20_000);
+
+  it("a first record that never lands does not strand the records after it", async () => {
+    const name = nextName();
+    faulty = installFaultyIndexedDb("cuts");
+    const held = (timeouts = captureTimeouts(
+      RETRY_WAITS_MS,
+      "persist/held-body-journal.ts",
+    ));
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+
+    // Five attempts are made, with a longer wait after each.
+    faulty.arm((write) => write <= RETRY_WAITS_MS.length + 1);
+    await first.rig.type(first.edits.append(0, WORDS));
+    for (const wait of RETRY_WAITS_MS) {
+      await waitFor(() => expect(held.pending(wait)).toBe(1));
+      held.fire(wait);
+    }
+    await waitFor(() =>
+      expect(faulty?.writes()).toBeGreaterThanOrEqual(
+        RETRY_WAITS_MS.length + 1,
+      ),
+    );
+    expect(await journalKeys()).toEqual([]);
+
+    await first.rig.type(first.edits.append(0, MORE));
+    await waitFor(async () => expect((await journalKeys()).length).toBe(1));
+    endProcess();
+
+    const second = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await waitFor(() =>
+      expect(second.occurrences(second.rig.snapshot().shown ?? [], MORE)).toBe(
+        1,
+      ),
+    );
+    await second.rig.poolAnswers(undefined, undefined);
+    expect(second.occurrences(second.rig.snapshot().pool, MORE)).toBe(1);
+    await waitFor(async () => expect(await journalKeys()).toEqual([]));
+  }, 30_000);
+
+  it("a write pending at sign-out is kept for the same account, and another account never sees it", async () => {
+    const name = nextName();
+    const { world: first, release } = await startWorldWhileJournalHeld(
+      { name, userId: FIRST_ACCOUNT },
+      () => locks.holdGrants(),
+    );
+    first.bindAccount(FIRST_ACCOUNT);
+    await first.rig.type(first.edits.append(0, WORDS));
+    expect(await journalKeys()).toEqual([]);
+
+    render(createElement(first.Bridge, { children: null }));
+    act(() => {
+      first.authStore.getState().setSignedOut();
+      first.bindAccount(null);
+    });
+    await waitFor(() => expect(first.peekSession(first.epicId)).toBeNull());
+    release();
+    await waitFor(async () =>
+      expect((await journalKeys()).length).toBeGreaterThan(0),
+    );
+
+    // The same account signs in again and opens the task.
+    first.bindAccount(FIRST_ACCOUNT);
+    const reopened = await first.open();
+    await waitFor(() => expect(reopened.snapshot().shown).toEqual(line(WORDS)));
+    await reopened.poolAnswers(undefined, undefined);
+    expect(reopened.snapshot().pool).toEqual(line(WORDS));
+    endProcess();
+
+    const other = await startWorld({ name, userId: SECOND_ACCOUNT });
+    expect(other.rig.snapshot().shown).toEqual(line());
+    expect(writesToServers(other.rig)).toBe(0);
+  }, 20_000);
+
+  it("a window transfer hands the words to the window that has the task open, which places them once", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    const second = await startWorld({ name, userId: FIRST_ACCOUNT });
+    expect(second.rig.snapshot().shown).toEqual(line());
+
+    first.registry.releaseOpenEpicSession(first.epicId);
+
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await second.rig.poolAnswers(undefined, undefined);
+    const end = second.rig.snapshot();
+    expect(end.pool).toEqual(line(WORDS));
+    expect(second.occurrences(end.shown ?? [], WORDS)).toBe(1);
+  }, 20_000);
+
+  it("two windows with the task open never both place handed-off words", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    const second = await startWorld({ name, userId: FIRST_ACCOUNT });
+    const third = await startWorld({ name, userId: FIRST_ACCOUNT });
+    expect(second.rig.snapshot().shown).toEqual(line());
+    expect(third.rig.snapshot().shown).toEqual(line());
+
+    first.registry.releaseOpenEpicSession(first.epicId);
+
+    const placed = (world: World): boolean =>
+      world.rig.snapshot().shown?.join("") === line(WORDS).join("");
+    await waitFor(() => expect([second, third].filter(placed)).toHaveLength(1));
+    const taker = placed(second) ? second : third;
+    const other = taker === second ? third : second;
+    await taker.rig.poolAnswers(undefined, undefined);
+    await other.rig.drive();
+
+    expect(taker.rig.snapshot().pool).toEqual(line(WORDS));
+    expect(other.rig.snapshot().shown).toEqual(line());
+    expect(writesToServers(other.rig)).toBe(0);
+  }, 20_000);
+
+  it("a hand-off no window takes stays for the same account's next open", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+
+    first.registry.releaseOpenEpicSession(first.epicId);
+    await waitFor(async () => {
+      const keys = await journalKeys();
+      expect(keys.length).toBeGreaterThan(0);
+      expect(keys.every((key) => key[3] === "")).toBe(true);
+    });
+    endProcess();
+
+    const second = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await second.rig.poolAnswers(undefined, undefined);
+    const end = second.rig.snapshot();
+    expect(end.pool).toEqual(line(WORDS));
+    expect(second.occurrences(end.shown ?? [], WORDS)).toBe(1);
+  }, 20_000);
+
+  it("a draft swap keeps the words", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    const recordsBefore = (await journalKeys()).length;
+
+    first.closeTab();
+    await waitFor(() => expect(first.peekSession(first.epicId)).toBeNull());
+    expect((await journalKeys()).length).toBe(recordsBefore);
+    endProcess();
+
+    const second = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await second.rig.poolAnswers(undefined, undefined);
+    const end = second.rig.snapshot();
+    expect(end.pool).toEqual(line(WORDS));
+    expect(second.occurrences(end.shown ?? [], WORDS)).toBe(1);
   }, 20_000);
 });
