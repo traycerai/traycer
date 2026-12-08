@@ -38,6 +38,7 @@ import type {
 import { hostPlatformFromProcessPlatform } from "../browser-view/manager/browser-view-chords";
 import { pickGuestReset } from "../browser-view/manager/browser-view-guest-rest";
 import {
+  BROWSER_VIEW_EPHEMERAL_PARTITION,
   BROWSER_VIEW_PARTITION,
   createBrowserViewWebPreferences,
   cancelBrowserViewDownload,
@@ -218,6 +219,13 @@ export function registerBrowserViewIpc(
    * object whenever the pref leaves `primary` guests on the durable jar, and
    * identity is what collapses the list back to one.
    */
+  const clearThrowawayPrimaryJar = async (): Promise<void> => {
+    const throwawayJar = ensureBrowserViewSessionForPartition(
+      BROWSER_VIEW_EPHEMERAL_PARTITION,
+    );
+    await throwawayJar.clearStorageData();
+    await throwawayJar.clearCache();
+  };
   const primaryProfileJars = (): readonly Session[] => {
     const durableSession = ensureBrowserViewSessionForPartition(
       BROWSER_VIEW_PARTITION,
@@ -1490,6 +1498,17 @@ export function registerBrowserViewIpc(
             },
           );
         });
+      // This computer's own throwaway jar is one name for the whole run too,
+      // so once saving is on - its tabs gone from it - what a saving-off
+      // period signed in there is cleared: the next one starts signed out.
+      // No cookie observer watches this jar, so nothing reaches a host.
+      if (isBrowserSavedLoginsEnabled()) {
+        await clearThrowawayPrimaryJar().catch((error: unknown) => {
+          log.warn("[browser-view] clearing the throwaway browser jar failed", {
+            error: describeLogError(error),
+          });
+        });
+      }
       return settled;
     },
   );

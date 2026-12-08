@@ -979,6 +979,53 @@ describe("remote-network IPC wiring", () => {
     expect(state.endedOffCurrentPartition).toEqual([1]);
   });
 
+  it("starts every saving-off period signed out: what one signed in on a throwaway jar is cleared once saving is back on", async () => {
+    const bridge = makeBridge({
+      userId: "user-a",
+      token: "tok-a",
+      verified: true,
+    });
+    registerBrowserViewIpc(bridge as never);
+    disposers.push(...bridge.disposeFns);
+    const setSavedLogins = bridge.handlers.get(
+      RunnerHostInvoke.browserViewSaveLoginsSet,
+    );
+    if (setSavedLogins === undefined) throw new Error("missing toggle");
+    const throwaway = getOrCreateSession("traycer-browser-ephemeral");
+
+    // Off: a real tab on its home's in-memory partition, and a tab of this
+    // computer's own host on the throwaway jar. The person signs in on both.
+    await setSavedLogins({}, false);
+    const inMemory = remotePartitionFor("user-a", "host-1");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: inMemory,
+    });
+    expect(throwaway.clearStorageDataCalls).toBe(0);
+
+    // On: both tabs move to the saved jars, and both throwaway jars are
+    // cleared, the in-memory partition's record with it.
+    const local = guest("local-host", "local-tab");
+    const real = guest("host-1", "real-tab");
+    state.reported.length = 0;
+    state.recreated.push(local, real);
+    await setSavedLogins({}, true);
+    expect(reportedGuests()).toEqual([local, real]);
+    expect(getOrCreateSession(inMemory).clearStorageDataCalls).toBe(1);
+    expect(throwaway.clearStorageDataCalls).toBe(1);
+    expect(remotePartitionsOfUser("user-a")).toEqual([]);
+
+    // Off again: the tabs reload on the same names, emptied - signed out.
+    state.reported.length = 0;
+    state.recreated.push(local, real);
+    await setSavedLogins({}, false);
+    expect(reportedGuests()).toEqual([local, real]);
+    expect(remotePartitionFor("user-a", "host-1")).toBe(inMemory);
+    expect(getOrCreateSession(inMemory).clearStorageDataCalls).toBe(1);
+    expect(throwaway.clearStorageDataCalls).toBe(1);
+  });
+
   it("tells the homes of every guest Forget saved logins recreated", async () => {
     const bridge = makeBridge({
       userId: "user-a",
