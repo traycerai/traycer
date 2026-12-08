@@ -376,7 +376,13 @@ describe("renderTile browser sessions host boundary", () => {
   function makeLive(): void {
     act(() => {
       for (const callbacks of sessionsHarness.callbacks) {
-        callbacks.onStatus("live", null, null);
+        callbacks.onStatus({
+          lifecycle: "live",
+          errorMessage: null,
+          continuity: null,
+          remoteDesktopPlacementPending: false,
+          supportsReopenTabHere: false,
+        });
       }
     });
   }
