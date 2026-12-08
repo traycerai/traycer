@@ -18,6 +18,11 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import {
+  settleWriteRetryKeyFor,
+  writeKeyForVariables,
+  writeRetryKeyFor,
+} from "@/lib/host/write-retry-keys";
+import {
   commentThreadsBindingKey,
   commentThreadsQueryKey,
   type CommentThreadsRead,
@@ -81,6 +86,11 @@ function assertCommentWriteAuthorized(
  *
  * Each mutation captures the serving peer and viewer in `onMutate` so its
  * response updates the cache entry for that request.
+ *
+ * Each write carries a retry key (`lib/host/write-retry-keys.ts`), so a write
+ * whose answer was lost is applied once. A create, reply or delete keeps its
+ * key while unanswered, so the person's Retry is applied once too; an edit or
+ * a resolve sets a value, and each press of it is its own write.
  *
  * Every hook here takes its `client` from the caller and there is no app-wide
  * wrapper: both mount contexts are Epic-scoped (the collab tile's floating
@@ -194,6 +204,13 @@ function useCommentWriteLifecycle(
       }
       return false;
     },
+    onSettled: (
+      _data: unknown,
+      error: HostRpcError | null,
+      variables: CommentWriteVariables,
+    ): void => {
+      settleWriteRetryKeyFor(variables, error);
+    },
   };
 }
 
@@ -224,6 +241,8 @@ export function useCreateCommentThreadForClient(
   return useHostMutation({
     client,
     method: "epic.createCommentThread",
+    idempotencyKey: (variables) =>
+      writeRetryKeyFor(variables, "comment-thread-create", client, variables),
     requiredHostMethodVersion: (variables) =>
       variables.anchor === undefined
         ? null
@@ -271,6 +290,8 @@ export function useReplyToCommentThreadForClient(
   return useHostMutation({
     client,
     method: "epic.replyToCommentThread",
+    idempotencyKey: (variables) =>
+      writeRetryKeyFor(variables, "comment-reply", client, variables),
     mapVariables: (
       variables: ReplyToCommentThreadRequest & {
         artifactType: CommentArtifactKind;
@@ -299,6 +320,7 @@ export function useEditCommentForClient(
   return useHostMutation({
     client,
     method: "epic.editComment",
+    idempotencyKey: writeKeyForVariables,
     mapVariables: (
       variables: EditCommentRequest & { artifactType: CommentArtifactKind },
     ) => variables,
@@ -323,6 +345,8 @@ export function useDeleteCommentForClient(
   return useHostMutation({
     client,
     method: "epic.deleteComment",
+    idempotencyKey: (variables) =>
+      writeRetryKeyFor(variables, "comment-delete", client, variables),
     mapVariables: (
       variables: DeleteCommentRequest & { artifactType: CommentArtifactKind },
     ) => variables,
@@ -347,6 +371,7 @@ export function useSetCommentThreadResolvedForClient(
   return useHostMutation({
     client,
     method: "epic.setCommentThreadResolved",
+    idempotencyKey: writeKeyForVariables,
     mapVariables: (
       variables: SetCommentThreadResolvedRequest & {
         artifactType: CommentArtifactKind;
@@ -380,6 +405,8 @@ export function useDeleteCommentThreadForClient(
   return useHostMutation({
     client,
     method: "epic.deleteCommentThread",
+    idempotencyKey: (variables) =>
+      writeRetryKeyFor(variables, "comment-thread-delete", client, variables),
     mapVariables: (
       variables: DeleteCommentThreadRequest & {
         artifactType: CommentArtifactKind;
