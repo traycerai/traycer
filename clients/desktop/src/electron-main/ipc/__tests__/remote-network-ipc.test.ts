@@ -1116,8 +1116,15 @@ describe("remote-network IPC wiring", () => {
       verified: true,
     });
 
-    // The same account's refresh queues nothing: a clear would have run on
-    // the next turns of the event loop.
+    // The same account's refresh queues nothing, even through a moment that
+    // names no account yet: a clear would have run on the next turns of the
+    // event loop.
+    bridge.setAuth({
+      status: "signing-in",
+      token: null,
+      profile: null,
+      verified: false,
+    } as never);
     bridge.setAuth(signedIn("user-a", "tok-a2"));
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
