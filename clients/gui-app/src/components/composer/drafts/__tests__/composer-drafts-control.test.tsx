@@ -1,25 +1,25 @@
-import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import {
   act,
   cleanup,
   fireEvent,
   render,
   screen,
-  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactNode, RefObject } from "react";
-import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { RefObject } from "react";
 
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { ComposerDraftsControl } from "@/components/composer/drafts/composer-drafts-control";
 import {
-  HostReadinessControllerContext,
-  useHostReadinessController,
-} from "@/components/layout/host-readiness-controller-context";
-import { TooltipProvider } from "@/components/ui/tooltip";
+  deleteButtonOf,
+  HostStarting,
+  landingTab,
+  mountDraftSession,
+  storedDraftIds,
+  typed,
+} from "@/components/composer/drafts/__tests__/drafts-list-test-fixtures";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -31,20 +31,14 @@ import {
 } from "@/lib/analytics";
 import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
 import {
-  acquireDraftMirrorSession,
   releaseDraftMirrorSession,
   resetDraftMirrorCoordinatorForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
-import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import {
   openActiveDraftsControl,
   resetActiveDraftsControlForTests,
 } from "@/lib/commands/active-drafts-control-registry";
-import {
-  useLandingDraftStore,
-  type LandingDraftTab,
-  type LandingDraftWorkspaceSnapshot,
-} from "@/stores/home/landing-draft-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 /**
  * The row actions are exercised end to end by
@@ -96,71 +90,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 }));
 
 const HOST_ID = "host-drafts";
-
-const EMPTY_WORKSPACE: LandingDraftWorkspaceSnapshot = {
-  folders: [],
-  folderInfoByPath: {},
-  primaryPath: null,
-};
-
-function typed(text: string): JsonContent {
-  return {
-    type: "doc",
-    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
-  };
-}
-
-function landingTab(
-  overrides: Partial<LandingDraftTab> & { readonly id: string },
-): LandingDraftTab {
-  return {
-    content: typed(`landing ${overrides.id}`),
-    selection: null,
-    lastTouchedAt: 1_000,
-    settings: null,
-    workspace: EMPTY_WORKSPACE,
-    adoption: { state: "unadopted" },
-    hostRevision: 0,
-    generation: 1,
-    syncedGeneration: 0,
-    ownerHostId: null,
-    origin: null,
-    supersedes: null,
-    publication: null,
-    confirmedHostBlobHashes: [],
-    closed: true,
-    returnedSandbox: null,
-    accountFollowsDefault: false,
-    namedHostId: null,
-    ...overrides,
-  };
-}
-
 const hostDeletes: string[] = [];
-
-const fakeHostClient = withDraftTestRequestMethods({
-  request: (method: string, params: { readonly draftId: string }) => {
-    if (method === "drafts.delete") {
-      hostDeletes.push(params.draftId);
-      return Promise.resolve({ deleted: true });
-    }
-    return Promise.resolve({
-      drafts: [],
-      tombstones: [],
-      snapshotSeq: 0,
-      scopeId: null,
-    });
-  },
-});
-
-function mountSession(): void {
-  acquireDraftMirrorSession({
-    hostId: HOST_ID,
-    client: fakeHostClient as never,
-    streamClient: fakeDraftStreamClient(),
-    timing: { debounceMs: 0, maxWaitMs: 0 },
-  });
-}
 
 /**
  * No editor behind the control: every call it makes on the handle is optional
@@ -181,32 +111,6 @@ function landingControl(activeDraftId: string | null, active: boolean) {
       active={active}
     />
   );
-}
-
-function HostStarting(props: {
-  readonly starting: boolean;
-  readonly children: ReactNode;
-}) {
-  const base = useHostReadinessController();
-  return (
-    <HostReadinessControllerContext.Provider
-      value={{ ...base, startPageAwaitingHost: props.starting }}
-    >
-      <TooltipProvider>{props.children}</TooltipProvider>
-    </HostReadinessControllerContext.Provider>
-  );
-}
-
-function deleteButtonOf(draftId: string): HTMLElement {
-  const row = document.querySelector<HTMLElement>(
-    `[data-draft-row-id="${draftId}"]`,
-  );
-  if (row === null) throw new Error(`expected the ${draftId} row to render`);
-  return within(row).getByRole("button", { name: "Delete draft" });
-}
-
-function storedDraftIds(): ReadonlyArray<string> {
-  return useLandingDraftStore.getState().drafts.map((draft) => draft.id);
 }
 
 /** The ordinary case: this surface is the one the user is on. */
@@ -262,7 +166,7 @@ describe("ComposerDraftsControl", () => {
       ],
       activeDraftId: "landing-active",
     });
-    mountSession();
+    mountDraftSession(HOST_ID, hostDeletes);
   });
 
   afterEach(() => {
