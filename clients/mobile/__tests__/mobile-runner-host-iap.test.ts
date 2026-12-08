@@ -128,7 +128,11 @@ function headerMap(headers: unknown): ReadonlyMap<string, string> {
 /** Every request the host sent: through the native transport and through `fetch`. */
 class Wire {
   readonly fetched: SentRequest[] = [];
-  tokenAnswer: () => Response = () =>
+  readonly tokenSignals: AbortSignal[] = [];
+  /** Runs when the token request arrives; `signal` is the request's own. */
+  tokenAnswer: (
+    signal: AbortSignal | undefined,
+  ) => Response | Promise<Response> = () =>
     new Response(JSON.stringify({ id_token: IAP_TOKEN }), { status: 200 });
 
   install(): void {
@@ -141,9 +145,9 @@ class Wire {
           headers: headerMap(init?.headers),
           body: typeof init?.body === "string" ? init.body : null,
         });
-        return url === TOKEN_URL
-          ? this.tokenAnswer()
-          : new Response("{}", { status: 500 });
+        if (url !== TOKEN_URL) return new Response("{}", { status: 500 });
+        if (init?.signal) this.tokenSignals.push(init.signal);
+        return this.tokenAnswer(init?.signal ?? undefined);
       }),
     );
   }
@@ -535,6 +539,67 @@ describe("the token's life", () => {
       iss: CLIENT_EMAIL,
       target_audience: AUDIENCE,
     });
+  });
+});
+
+describe("on a WebView without AbortSignal.timeout (iOS 15)", () => {
+  const original = Object.getOwnPropertyDescriptor(AbortSignal, "timeout");
+
+  beforeEach(() => {
+    Reflect.deleteProperty(AbortSignal, "timeout");
+  });
+
+  afterEach(() => {
+    if (original !== undefined) {
+      Object.defineProperty(AbortSignal, "timeout", original);
+    }
+  });
+
+  it("still fetches the token and sends it", async () => {
+    expect("timeout" in AbortSignal).toBe(false);
+
+    await host({ staging: true }).listSandboxes(BEARER);
+
+    const sent = wire.serverRequests();
+    expect(sent.length).toBeGreaterThan(0);
+    for (const request of sent) {
+      expect(request.headers.get(PROXY_HEADER)).toBe(`Bearer ${IAP_TOKEN}`);
+    }
+  });
+
+  it("gives up on a token endpoint that never answers after 15 seconds, by class, and sends without the header", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    let requestArrived = (): void => undefined;
+    const arrived = new Promise<void>((resolve) => {
+      requestArrived = resolve;
+    });
+    wire.tokenAnswer = (signal) =>
+      new Promise<Response>((_resolve, reject) => {
+        requestArrived();
+        signal?.addEventListener("abort", () => {
+          reject(signal.reason);
+        });
+      });
+
+    const call = host({ staging: true }).listSandboxes(BEARER);
+    await arrived;
+    expect(wire.tokenSignals).toHaveLength(1);
+    expect(wire.tokenSignals[0]?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(wire.tokenSignals[0]?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await call;
+
+    const signal = wire.tokenSignals[0];
+    expect(signal?.aborted).toBe(true);
+    expect(signal?.reason).toMatchObject({ name: "TimeoutError" });
+    const sent = wire.serverRequests();
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.every((request) => !request.headers.has(PROXY_HEADER))).toBe(
+      true,
+    );
+    expect(loggedText()).toContain("IAP proxy token unavailable:");
+    expectNothingSecretLogged();
   });
 });
 

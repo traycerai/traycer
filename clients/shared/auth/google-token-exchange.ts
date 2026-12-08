@@ -1,4 +1,4 @@
-import { abortCauseOf } from "./request-abort";
+import { abortCauseOf, composeRequestAbort } from "./request-abort";
 
 /**
  * Google's documented JWT-bearer exchange for a service-account key, the one
@@ -101,7 +101,7 @@ export function createCachedGoogleTokenExchange(
 async function acquire(
   options: GoogleTokenExchangeOptions,
 ): Promise<string | null> {
-  const { label, tokenField } = options;
+  const { label } = options;
   let key: ServiceAccountKey | null;
   try {
     key = parseServiceAccountKey(await options.readKey());
@@ -124,6 +124,23 @@ async function acquire(
     options.warn(`${label} unavailable: the key could not sign`);
     return null;
   }
+  // Not `AbortSignal.timeout`, which the phone's iOS WebView floor lacks; see
+  // `request-abort.ts`. The deadline bounds the body read too.
+  const abort = composeRequestAbort(null, ACQUISITION_TIMEOUT_MS);
+  try {
+    return await exchangeAssertion(options, assertion, abort.signal);
+  } finally {
+    abort.clear();
+  }
+}
+
+/** The token Google's endpoint answers for `assertion`, read under `signal`. */
+async function exchangeAssertion(
+  options: GoogleTokenExchangeOptions,
+  assertion: string,
+  signal: AbortSignal,
+): Promise<string | null> {
+  const { label, tokenField } = options;
   let response: Response;
   try {
     response = await options.fetch(GOOGLE_TOKEN_URL, {
@@ -133,7 +150,7 @@ async function acquire(
         grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
         assertion,
       }).toString(),
-      signal: AbortSignal.timeout(ACQUISITION_TIMEOUT_MS),
+      signal,
     });
   } catch {
     options.warn(`${label} unavailable: the token request never completed`);
