@@ -26,7 +26,10 @@ import {
   type BrowserPictureInPictureControl,
 } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
 import { BrowserDialogOverlay } from "./browser-dialog-overlay";
-import { BrowserNativeElsewhereSurface } from "./browser-native-elsewhere-surface";
+import {
+  BrowserContinueHereButton,
+  BrowserNativeElsewhereSurface,
+} from "./browser-native-elsewhere-surface";
 import { BrowserStartPage } from "./browser-start-page";
 import { OpenOnThisPhoneButton } from "./open-on-this-phone-button";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
@@ -452,6 +455,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
         details: session.details,
         completeMeans: props.completeMeans,
         hostLabel,
+        canReopenTabHere: (browserSessions?.reopenTabHere ?? null) !== null,
       }),
     [
       session.details,
@@ -459,6 +463,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
       visible,
       props.completeMeans,
       hostLabel,
+      browserSessions,
     ],
   );
 
@@ -600,6 +605,12 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
           armed={armedEpoch !== null}
           status={status}
           onRelease={session.disarm}
+          continueHere={
+            <HeadlessContinueHere
+              sessionId={node.sessionId}
+              tabId={node.tabId}
+            />
+          }
         />
       )}
       <BrowserViewportToolbar controller={viewport.controller} />
@@ -674,14 +685,24 @@ function PeekNativeElsewhereGate(props: {
   ) {
     return props.children;
   }
-  const tab = browserSessions?.items
-    .find((item) => item.sessionId === props.sessionId)
-    ?.tabs.find((candidate) => candidate.tabId === props.tabId);
+  const session = browserSessions?.items.find(
+    (item) => item.sessionId === props.sessionId,
+  );
+  const tab = session?.tabs.find(
+    (candidate) => candidate.tabId === props.tabId,
+  );
+  // A dormant sibling shares the live Electron runtime of whatever tab holds
+  // another device's window, so fall back to that sibling's placement label.
+  const nativePlacement =
+    tab?.nativePlacement ??
+    session?.tabs.find((candidate) => candidate.nativePlacement !== null)
+      ?.nativePlacement ??
+    null;
   return (
     <BrowserNativeElsewhereSurface
       sessionId={props.sessionId}
       tabId={props.tabId}
-      nativePlacement={tab?.nativePlacement ?? null}
+      nativePlacement={nativePlacement}
       targetWindowId={null}
       reopenTabHere={reopenTabHere}
     />
@@ -762,6 +783,7 @@ function ScreencastPeekChromeBar(props: {
   readonly armed: boolean;
   readonly status: BrowserPeekStatus;
   readonly onRelease: () => void;
+  readonly continueHere: ReactNode;
 }) {
   return (
     <div className="flex min-h-0 flex-col border-b border-border">
@@ -774,6 +796,7 @@ function ScreencastPeekChromeBar(props: {
           />
         </div>
         <div className="flex shrink-0 items-center gap-2 pr-2">
+          {props.continueHere}
           {props.armed ? (
             <div className="flex shrink-0 items-center gap-1">
               <Badge variant="outline">Controlling</Badge>
@@ -826,14 +849,66 @@ function peekHostLabel(
   return hostNameFromLabel(hostEntry?.label ?? null, hostId);
 }
 
+/**
+ * Continue here for a streamed tab on a desktop the session's host accepted
+ * as a place for its tabs, while the session runs headless at home: the page
+ * comes back as a real tab in this window. Never below browser.sessions@2.5,
+ * and never on a desktop the host has not accepted. Every session listed here
+ * is the reader's own: the host lists no other, and refuses one with
+ * `not_owner`.
+ */
+function HeadlessContinueHere(props: {
+  readonly sessionId: string;
+  readonly tabId: string;
+}) {
+  const browserSessions = useMaybeBrowserSessionsContext();
+  if (browserSessions === null) return null;
+  const { remoteDesktopAcceptance, reopenTabHere } = browserSessions;
+  const session = browserSessions.items.find(
+    (item) => item.sessionId === props.sessionId,
+  );
+  if (
+    session?.runtime.kind !== "headless" ||
+    reopenTabHere === null ||
+    !browserSessions.canMaterializeElectron ||
+    remoteDesktopAcceptance === null ||
+    !remoteDesktopAcceptance.accepted
+  ) {
+    return null;
+  }
+  return (
+    <BrowserContinueHereButton
+      sessionId={props.sessionId}
+      tabId={props.tabId}
+      targetWindowId={remoteDesktopAcceptance.desktopWindowId}
+      reopenTabHere={reopenTabHere}
+      size="xs"
+      onFailure={toastContinueHereFailure}
+    />
+  );
+}
+
+/** The chrome bar has no room for a line of its own, so a refusal is toasted. */
+function toastContinueHereFailure(message: string | null): void {
+  if (message !== null) toast.error(message);
+}
+
 function browserPeekStatus(args: {
   readonly lifecycle: ScreencastLifecycle;
   readonly visible: boolean;
   readonly details: string | null;
   readonly completeMeans: BrowserPeekCompleteMeaning;
   readonly hostLabel: string;
+  readonly canReopenTabHere: boolean;
 }): BrowserPeekStatus {
-  const { lifecycle, visible, details, completeMeans, hostLabel } = args;
+  const {
+    lifecycle,
+    visible,
+    details,
+    completeMeans,
+    hostLabel,
+    canReopenTabHere,
+  } = args;
   if (!visible) {
     return {
       label: "Paused off-screen",
@@ -878,6 +953,14 @@ function browserPeekStatus(args: {
     // its chat's - "that host" points at something the reader has no way to
     // resolve from what is on screen.
     if (completeMeans === "native-elsewhere") {
+      if (canReopenTabHere) {
+        return {
+          label: "Open elsewhere",
+          overlay: null,
+          tone: "muted",
+          Icon: Monitor,
+        };
+      }
       return {
         label: "Open natively",
         overlay: `This tab is open in the Traycer desktop app on ${hostLabel}, so it can't be streamed here.`,

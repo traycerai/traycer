@@ -279,19 +279,40 @@ function tabOpenOnAnotherDevice(
   );
 }
 
+/**
+ * The live tab holding `session` on another device, or `null` when none of
+ * `session`'s tabs are currently drawn on another device.
+ */
+function holdingTabOnAnotherDevice(
+  session: BrowserSessionInfo,
+  desktopWindowId: string | null,
+  remoteDesktopAcceptance: RemoteDesktopAcceptance | null,
+): BrowserSessionInfo["tabs"][number] | null {
+  if (session.runtime.kind !== "electron") return null;
+  return (
+    session.tabs.find((tab) =>
+      tabOpenOnAnotherDevice(
+        session,
+        tab,
+        desktopWindowId,
+        remoteDesktopAcceptance,
+      ),
+    ) ?? null
+  );
+}
+
 /** A session is one runtime, so any of its tabs on another device holds all of them there. */
 function sessionHeldOnAnotherDevice(
   session: BrowserSessionInfo,
   desktopWindowId: string | null,
   remoteDesktopAcceptance: RemoteDesktopAcceptance | null,
 ): boolean {
-  return session.tabs.some((tab) =>
-    tabOpenOnAnotherDevice(
+  return (
+    holdingTabOnAnotherDevice(
       session,
-      tab,
       desktopWindowId,
       remoteDesktopAcceptance,
-    ),
+    ) !== null
   );
 }
 
@@ -359,6 +380,38 @@ function shouldRequestTabAttach(args: {
   );
 }
 
+/**
+ * Whether the tile shows this tab streamed rather than as a native tab.
+ *
+ * A client that cannot place a native tab on this host takes it
+ * unconditionally: every branch after it waits on a binding this client can
+ * never be handed, so the viewer is the only one that can ever resolve. A
+ * dormant sibling of a session live on another device is not this window's to
+ * wake: streaming it would attach it on that device's window and read as
+ * "Going native" here, so it takes the missing-binding branch, which offers
+ * Continue here.
+ */
+function streamsTab(
+  props: BrowserTabTileSurfaceProps,
+  session: BrowserSessionInfo,
+  tab: BrowserSessionInfo["tabs"][number],
+): boolean {
+  if (props.remoteWakeStatus === "placed") return false;
+  if (session.runtime.kind !== "electron" || !props.canMaterializeElectron) {
+    return true;
+  }
+  if (props.binding !== null) return false;
+  if (tab.status !== "dormant" && !props.wakeRequested) return false;
+  return !(
+    props.reopenTabHere !== null &&
+    sessionHeldOnAnotherDevice(
+      session,
+      props.desktopWindowId,
+      props.remoteDesktopAcceptance,
+    )
+  );
+}
+
 function BrowserTabTileSurface(props: BrowserTabTileSurfaceProps) {
   if (!props.inventoryReady) {
     return (
@@ -396,16 +449,7 @@ function BrowserTabTileSurface(props: BrowserTabTileSurfaceProps) {
       </div>
     );
   }
-  // A client that cannot place a native tab on this host takes it
-  // unconditionally: every branch below waits on a binding this client can
-  // never be handed, so the viewer is the only one that can ever resolve.
-  if (
-    props.remoteWakeStatus !== "placed" &&
-    (props.session.runtime.kind !== "electron" ||
-      !props.canMaterializeElectron ||
-      (props.binding === null &&
-        (props.tab.status === "dormant" || props.wakeRequested)))
-  ) {
+  if (streamsTab(props, props.session, props.tab)) {
     const peek: BrowserPeekNode = {
       instanceId: props.node.instanceId,
       hostId: props.node.hostId,
@@ -504,20 +548,19 @@ function BrowserTabMissingBindingSurface(props: {
       <BrowserTabAttachUnsupportedNote reason={props.attachUnsupportedReason} />
     );
   }
-  if (
-    props.reopenTabHere !== null &&
-    tabOpenOnAnotherDevice(
-      props.session,
-      props.tab,
-      props.desktopWindowId,
-      props.remoteDesktopAcceptance,
-    )
-  ) {
+  const holdingTab = holdingTabOnAnotherDevice(
+    props.session,
+    props.desktopWindowId,
+    props.remoteDesktopAcceptance,
+  );
+  if (props.reopenTabHere !== null && holdingTab !== null) {
     return (
       <BrowserNativeElsewhereSurface
         sessionId={props.session.sessionId}
         tabId={props.tab.tabId}
-        nativePlacement={props.tab.nativePlacement}
+        nativePlacement={
+          props.tab.nativePlacement ?? holdingTab.nativePlacement
+        }
         targetWindowId={
           props.remoteDesktopAcceptance?.accepted === true
             ? props.remoteDesktopAcceptance.desktopWindowId
@@ -805,6 +848,11 @@ function BrowserRuntimeDemotionNote(props: {
  * revision bumps and whether the reader has dismissed the note for the
  * revision that caused it.
  *
+ * Only the headless frame raises it. A move to headless can pass through a
+ * dormant frame first, so the last runtime that was not dormant is what says
+ * it came from Electron; a dormant frame on its own - a suspend, or a move
+ * that comes back up as Electron - is not a demotion.
+ *
  * Adjusted during render (React's documented "adjusting state when props
  * change") rather than in an effect: an effect would trip
  * `react-hooks/set-state-in-effect`, and would also paint one stale commit
@@ -820,6 +868,8 @@ function useRuntimeDemotionNote(
   const [prev, setPrev] = useState<{
     readonly kind: BrowserSessionInfo["runtime"]["kind"];
     readonly revision: number;
+    /** The last runtime that was not dormant, up to this one, was Electron. */
+    readonly fromElectron: boolean;
   } | null>(null);
   const [demotedRevision, setDemotedRevision] = useState<number | null>(null);
 
@@ -830,15 +880,22 @@ function useRuntimeDemotionNote(
       prev.kind !== runtimeKind ||
       prev.revision !== runtimeRevision)
   ) {
-    setPrev({ kind: runtimeKind, revision: runtimeRevision });
+    setPrev({
+      kind: runtimeKind,
+      revision: runtimeRevision,
+      fromElectron:
+        runtimeKind === "electron" ||
+        (runtimeKind === "dormant" && prev !== null && prev.fromElectron),
+    });
     // Re-promoted back to Electron: the note's premise (streamed instead of
     // native) no longer holds, so clear it rather than leaving it stuck on
     // until someone dismisses a note about a demotion that already reversed.
     if (runtimeKind === "electron") {
       setDemotedRevision(null);
     } else if (
+      runtimeKind === "headless" &&
       prev !== null &&
-      prev.kind === "electron" &&
+      prev.fromElectron &&
       prev.revision !== runtimeRevision
     ) {
       setDemotedRevision(runtimeRevision);
@@ -853,6 +910,22 @@ function useRuntimeDemotionNote(
   }, []);
 
   return { visible: demotedRevision !== null, dismiss };
+}
+
+/**
+ * This client is a desktop app on a machine other than the session's host,
+ * accepted as a place for its tabs or not. Off the desktop there is no window
+ * id; a desktop on the host's own machine places native tabs unaccepted.
+ */
+function onRemoteDesktop(
+  desktopWindowId: string | null,
+  canMaterializeElectron: boolean,
+  remoteDesktopAcceptance: RemoteDesktopAcceptance | null,
+): boolean {
+  return (
+    desktopWindowId !== null &&
+    (!canMaterializeElectron || remoteDesktopAcceptance?.accepted === true)
+  );
 }
 
 interface RemoteWakeState {
@@ -1405,9 +1478,14 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
 
   return (
     <div className="flex h-full w-full min-h-0 flex-col">
-      {/* Against a host that offers Continue here, a tab that left this
-          desktop shows where it went in the tile itself: no separate note. */}
-      {demotionNote.visible && sessions.reopenTabHere === null ? (
+      {/* A desktop on another machine shows where the tab went in the tile
+          itself (ruled 7 Dec), so the note is for every other client. */}
+      {demotionNote.visible &&
+      !onRemoteDesktop(
+        desktopWindowId,
+        sessions.canMaterializeElectron,
+        sessions.remoteDesktopAcceptance,
+      ) ? (
         <BrowserRuntimeDemotionNote
           hostLabel={reachability.hostLabel}
           onDismiss={demotionNote.dismiss}
