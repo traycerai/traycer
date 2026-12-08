@@ -574,6 +574,12 @@ export function registerBrowserViewIpc(
         BROWSER_VIEW_PARTITION,
       );
       const isPrimaryDurable = webContents.session === primaryDurableSession;
+      // Saving off puts a real tab on a throwaway jar - the ephemeral primary
+      // one, or an in-memory remote partition - and the person was told its
+      // tabs reload signed out. The home's seed would sign them back in, so
+      // none lands there. A sign-in on the page itself still does, for as
+      // long as the jar lives.
+      if (!isPrimaryDurable && !isBrowserSavedLoginsEnabled()) return null;
       const networks = remoteNetworks;
       const isObservedRemote =
         !isPrimaryDurable &&
