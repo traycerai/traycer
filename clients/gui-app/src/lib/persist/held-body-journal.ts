@@ -31,10 +31,13 @@ const RECORD_VERSION = 1;
 const WRITER_LOCK_PREFIX = "held-body-writer:";
 /** How far back a cut's history is followed to find the previous cut of its run. */
 const RUN_LINK_FRAME_LIMIT = 512;
-/** How many times a write that failed is made before it is given up. */
-const MAX_WRITE_ATTEMPTS = 5;
-/** The wait before a failed write is made again; it doubles with each failure. */
+/**
+ * The wait before failed writes are made again. It doubles with each failed
+ * round up to `MAX_RETRY_DELAY_MS`, and a write is made again for as long as
+ * its cut is owed.
+ */
 const RETRY_DELAY_MS = 1_000;
+const MAX_RETRY_DELAY_MS = 30_000;
 /**
  * The writer of records an instance handed off when it let their task go
  * without the person discarding it. No lock has this name, so any instance
@@ -94,8 +97,6 @@ interface HeldEntry {
    */
   basisParts: readonly Uint8Array[] | null;
   frames: readonly Uint8Array[];
-  /** Writes of this record that failed. */
-  failures: number;
   /** A server covered the cut or the person discarded it: nothing more is written. */
   released: boolean;
 }
@@ -158,18 +159,13 @@ export interface HeldBodyJournal {
 type JournalOp =
   /** The entry's record as it is when its transaction runs. */
   | { readonly kind: "put"; readonly entry: HeldEntry }
-  | {
-      readonly kind: "delete";
-      readonly key: JournalKey;
-      readonly attempts: number;
-    }
+  | { readonly kind: "delete"; readonly key: JournalKey }
   | {
       readonly kind: "delete-epic" | "hand-off";
       readonly accountSubject: string;
       readonly epicId: string;
       /** Records a take is still settling; neither deleted nor handed off. */
       readonly kept: ReadonlySet<string>;
-      readonly attempts: number;
     };
 
 function currentClearRevision(): number {
@@ -480,7 +476,8 @@ export function createHeldBodyJournal(): HeldBodyJournal {
   }
 
   function scheduleFlush(): void {
-    if (flushQueued) return;
+    // After a failed round, writes wait for the next round together.
+    if (flushQueued || retryTimer !== null) return;
     flushQueued = true;
     // One transaction for every write of this turn. The records go first, so
     // a hand-off in the same turn hands off what was just typed.
@@ -508,37 +505,22 @@ export function createHeldBodyJournal(): HeldBodyJournal {
   }
 
   /**
-   * Makes a failed transaction's writes again, on the next write and after a
-   * wait that doubles each time, up to `MAX_WRITE_ATTEMPTS`. A run whose first
-   * record did not land takes no further cuts, so the next cut starts a run
-   * with its own history.
+   * Makes a failed transaction's writes again in one round, with whatever was
+   * written meanwhile, after a wait that doubles each round up to
+   * `MAX_RETRY_DELAY_MS`. Nothing is given up while its cut is owed. A run
+   * whose first record has not landed keeps taking cuts: their records land in
+   * the same transaction as it, or after it.
    */
   function retry(ops: readonly JournalOp[]): void {
-    let again = false;
     for (const op of ops) {
-      if (op.kind === "put") {
-        const { entry } = op;
-        if (entry.released) continue;
-        entry.failures += 1;
-        if (entry.failures >= MAX_WRITE_ATTEMPTS) {
-          appLogger.warn("[held-body-journal] a write was given up", {});
-          dropEntry(entry);
-          continue;
-        }
-        if (
-          entry.basisParts !== null &&
-          openRuns.get(entry.run.scope) === entry.run
-        )
-          openRuns.delete(entry.run.scope);
-        dirty.add(entry);
-        again = true;
-      } else if (op.attempts + 1 < MAX_WRITE_ATTEMPTS) {
-        queue.push({ ...op, attempts: op.attempts + 1 });
-        again = true;
-      }
+      if (op.kind !== "put") queue.push(op);
+      else if (!op.entry.released) dirty.add(op.entry);
     }
-    if (!again || retryTimer !== null) return;
-    const delay = RETRY_DELAY_MS * 2 ** retryRound;
+    if (retryTimer !== null) return;
+    const delay = Math.min(
+      RETRY_DELAY_MS * 2 ** retryRound,
+      MAX_RETRY_DELAY_MS,
+    );
     retryRound += 1;
     retryTimer = window.setTimeout(() => {
       retryTimer = null;
@@ -667,7 +649,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       }
       markDirty(next);
     }
-    enqueue({ kind: "delete", key: entry.key, attempts: 0 });
+    enqueue({ kind: "delete", key: entry.key });
     forgetRunIfEmpty(run);
   }
 
@@ -675,7 +657,8 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     hold(accountSubject, epicId, cut) {
       if (closed || indexedDBFactory() === undefined || entries.has(cut))
         return;
-      // An archive repeats words its renderer cut already holds here.
+      // An archive carries words a previous server acknowledged: they are
+      // durable on that server and come back with it.
       const held = cut.readHeld?.() ?? null;
       if (held === null) return;
       const own = ensureWriter();
@@ -718,7 +701,6 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         },
         basisParts: first ? [encodeRendererBasis(held.basis)] : null,
         frames: first ? [] : (frames ?? []),
-        failures: 0,
         released: false,
       };
       run.nextOrder += 1;
@@ -745,7 +727,6 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         accountSubject,
         epicId,
         kept: new Set(takenIds),
-        attempts: 0,
       });
     },
 
@@ -758,7 +739,6 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         accountSubject,
         epicId,
         kept: new Set(takenIds),
-        attempts: 0,
       });
     },
 
@@ -871,7 +851,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         takenIds.delete(id);
         const cut = cuts[index] ?? null;
         if (cut !== null && entries.has(cut))
-          enqueue({ kind: "delete", key: edit.key, attempts: 0 });
+          enqueue({ kind: "delete", key: edit.key });
       }
     },
 

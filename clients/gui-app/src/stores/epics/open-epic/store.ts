@@ -5591,6 +5591,49 @@ export function createOpenEpicStore(
         return answer.admission;
       });
     },
+    // The drain a move takes before it installs a body: every editor of the
+    // body has its input in the document.
+    whenInputSettles: (key, settled) => {
+      let waiting = true;
+      let stops: (() => void)[] = [];
+      const stop = (): void => {
+        waiting = false;
+        for (const release of stops.splice(0)) release();
+      };
+      const attempt = (): void => {
+        if (!waiting) return;
+        for (const release of stops.splice(0)) release();
+        const blocked = registeredBodyEditors(key).filter(
+          (editor) => !editor.drain(),
+        );
+        if (blocked.length === 0) {
+          stop();
+          settled();
+          return;
+        }
+        const onMounted = (
+          changedEpic: string,
+          changedUser: string | null,
+          changedArtifact: string,
+        ): void => {
+          if (
+            changedEpic === epicId &&
+            changedUser === userId &&
+            changedArtifact === key
+          )
+            attempt();
+        };
+        mountedBodyEditorObservers.add(onMounted);
+        stops = [
+          ...blocked.map((editor) => editor.onInputSettled(attempt)),
+          () => {
+            mountedBodyEditorObservers.delete(onMounted);
+          },
+        ];
+      };
+      attempt();
+      return stop;
+    },
     suspendWriters: (key) => {
       const writers = [...(bodyWriters.get(key) ?? [])];
       for (const setSuspended of writers) setSuspended(true);
