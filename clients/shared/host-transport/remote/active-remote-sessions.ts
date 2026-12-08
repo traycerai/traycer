@@ -1002,18 +1002,21 @@ export function hasReadyRemoteSession(hostId: string): boolean {
 }
 
 /**
- * Whether a ready session to `hostId` serves every one of `methods`, read off
- * that session's current `openAck`. With no ready session the answer is no.
- * A session that ended terminally serves nothing, so a caller waiting on one
- * reads a later dial through this and {@link subscribeRemoteSessionReadiness}.
+ * Whether a ready session `userId` holds to `hostId` serves every one of
+ * `methods`, read off that session's current `openAck`. With no such session
+ * the answer is no. A session that ended terminally serves nothing, so a
+ * caller waiting on one reads a later dial through this and
+ * {@link subscribeRemoteSessionReadiness}.
  */
 export function readyRemoteSessionServes(
   hostId: string,
+  userId: string,
   methods: readonly string[],
 ): boolean {
   for (const entry of entriesByKey.values()) {
     if (
       entry.identity.hostId === hostId &&
+      entry.identity.userId === userId &&
       !entry.superseded &&
       entry.session.isReady() &&
       methods.every(

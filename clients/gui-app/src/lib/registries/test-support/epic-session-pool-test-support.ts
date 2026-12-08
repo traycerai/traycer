@@ -526,13 +526,7 @@ export class FakePoolEndpoint {
   readonly sockets: PoolEndpointSocket[] = [];
   readonly sendAttempts: PoolEndpointSocket[] = [];
   private readonly websocketFactory: IStreamWebSocketFactory = {
-    create: () => {
-      const backendId = this.backendForPhysicalDial(this.sockets.length);
-      const socket = new FakePoolEndpointSocket(this, backendId);
-      this.sockets.push(socket);
-      queueMicrotask(() => socket.openFromServer());
-      return socket;
-    },
+    create: () => this.dialSocket(),
   };
   private readonly rpcManifests = splitConnectionManifest(
     hostRpcRegistry,
@@ -596,6 +590,15 @@ export class FakePoolEndpoint {
     this.streamVersionOverrides = options.streamVersionOverrides ?? {};
     this.omittedRpcMethodsByBackend = options.omittedRpcMethodsByBackend ?? {};
     this.acknowledgeOpen = options.acknowledgeOpen;
+  }
+
+  /** The next physical dial: what the factory hands the transport, and what a stubbed native `WebSocket` adapts. */
+  dialSocket(): PoolEndpointSocket {
+    const backendId = this.backendForPhysicalDial(this.sockets.length);
+    const socket = new FakePoolEndpointSocket(this, backendId);
+    this.sockets.push(socket);
+    queueMicrotask(() => socket.openFromServer());
+    return socket;
   }
 
   setAcknowledgeOpen(acknowledge: boolean): void {

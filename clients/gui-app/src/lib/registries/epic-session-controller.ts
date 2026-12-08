@@ -244,12 +244,14 @@ export interface EpicSessionControllerEnvironment {
   /**
    * Brings the shared session to `hostId` to the end of one attach attempt
    * (`settleSharedSessionAttempt`, as `useSharedSessionAttempt` builds it).
-   * Absent, nothing here dials a host on its own.
+   * `null`: nothing here dials a host on its own.
    */
-  readonly attemptSharedSession?: (
-    hostId: string,
-    signal: AbortSignal,
-  ) => Promise<"settled" | "not-shared">;
+  readonly attemptSharedSession:
+    | ((
+        hostId: string,
+        signal: AbortSignal,
+      ) => Promise<"settled" | "not-shared">)
+    | null;
 }
 
 /**
@@ -526,6 +528,12 @@ interface ControllerEntry {
   /** The client for `session?.hostId ?? targetHostId`, stamped onto the handle. */
   sessionHostClient: HostClient<HostRpcRegistry> | null;
   unsubscribeSessionReplacement: (() => void) | null;
+  /**
+   * The stops of the lifts watching for this entry's unserved card to clear.
+   * Ended together whenever the card goes, the entry goes, or the account the
+   * card was shown for does.
+   */
+  readonly unservedLifts: Set<() => void>;
   tabSnapshots: Map<string, EpicSessionTabSnapshot>;
   /** The last snapshot handed out per tab, for by-value stability. */
   readonly lastTabSnapshots: Map<string, EpicSessionTabSnapshot>;
@@ -882,16 +890,49 @@ function createEpicSessionController(): EpicSessionController {
     return null;
   }
 
+  function showsUnserved(presentation: EpicSessionPresentationState): boolean {
+    return (
+      presentation.kind === "failed" && presentation.unserved !== undefined
+    );
+  }
+
+  /** Ends every lift this entry holds; see `ControllerEntry.unservedLifts`. */
+  function stopUnservedLifts(entry: ControllerEntry): void {
+    for (const stop of Array.from(entry.unservedLifts)) stop();
+  }
+
+  /**
+   * The lifts holding the controller's one paced pool dial, each with the
+   * entry it waits for. One dial for every waiting card, so N cards cost one
+   * dial per rung rather than N.
+   */
+  const poolDialHolders = new Map<() => void, ControllerEntry>();
+  let stopPoolDial: (() => void) | null = null;
+
+  /**
+   * Holds the pool dial for `lift` until the returned release: started by the
+   * first holder and stopped with the last.
+   */
+  function holdPoolDial(lift: () => void, entry: ControllerEntry): () => void {
+    poolDialHolders.set(lift, entry);
+    stopPoolDial ??= dialPoolUntilStopped();
+    return () => {
+      if (!poolDialHolders.delete(lift) || poolDialHolders.size > 0) return;
+      stopPoolDial?.();
+      stopPoolDial = null;
+    };
+  }
+
   /**
    * Dials the pool on a widening schedule until stopped: 1 s, doubling to
    * 30 s, on a process rebuild pacer. Each attempt brings the shared pool
    * session to the end of one attach, so `readyRemoteSessionServes` answers
    * off that session's `openAck`. A pool still refusing the session ends each
-   * attempt terminally and changes nothing on screen.
+   * attempt terminally and changes nothing on screen. Before each attempt a
+   * holder whose card or entry is gone is let go, so a dial never outlives
+   * every card it serves.
    */
   function dialPoolUntilStopped(): () => void {
-    const attempt = environment?.attemptSharedSession;
-    if (attempt === undefined) return () => undefined;
     const pacer = processReconnectEngine().createRebuildPacer();
     // The refusing session's own close is the streak's first quick close, so
     // the first attempt waits the first rung rather than none.
@@ -906,7 +947,19 @@ function createEpicSessionController(): EpicSessionController {
     };
     const run = (): void => {
       timer = null;
+      for (const [lift, owner] of Array.from(poolDialHolders)) {
+        if (
+          entries.get(owner.epicId) !== owner ||
+          !showsUnserved(owner.presentation)
+        )
+          lift();
+      }
       if (stopped) return;
+      const attempt = environment?.attemptSharedSession ?? null;
+      if (attempt === null) {
+        schedule();
+        return;
+      }
       const controller = new AbortController();
       inFlight = controller;
       pacer.markBuilt(Date.now(), POOL_HOST_ID);
@@ -932,7 +985,10 @@ function createEpicSessionController(): EpicSessionController {
    * for as long as the caller keeps the handle. A transport that ended on its
    * own fatal (a pool missing this app's RPC floor) reports nothing again and
    * nothing else on a window a computer serves dials the pool, so while it is
-   * closed the lift dials the pool itself and reads the next ready session.
+   * closed the lift holds the controller's pool dial and reads the next ready
+   * session of the handle's own account.
+   *
+   * Registered in `entry.unservedLifts`; the returned stop is idempotent.
    */
   function watchUnservedLift(
     entry: ControllerEntry,
@@ -940,39 +996,49 @@ function createEpicSessionController(): EpicSessionController {
   ): () => void {
     const client = handleStreamClients.get(handle);
     if (client === undefined) return () => undefined;
+    const userId = handle.userId;
     const lanesServed = (): boolean =>
       client.isClosed()
-        ? readyRemoteSessionServes(POOL_HOST_ID, EPIC_LANE_METHODS)
+        ? userId !== null &&
+          readyRemoteSessionServes(POOL_HOST_ID, userId, EPIC_LANE_METHODS)
         : EPIC_LANE_METHODS.every(
             (method) => client.getMethodSupport(method) === "supported",
           );
     // A transport that already ended served nothing this entry saw, so the
     // first ready session that serves the lanes is the change.
     let served = !client.isClosed() && lanesServed();
+    let stopped = false;
+    let releaseDial: (() => void) | null = null;
+    const unsubscribes: (() => void)[] = [];
+    const stop = (): void => {
+      if (stopped) return;
+      stopped = true;
+      entry.unservedLifts.delete(stop);
+      for (const unsubscribe of unsubscribes) unsubscribe();
+      releaseDial?.();
+    };
     const check = (): void => {
+      if (stopped) return;
+      if (entries.get(entry.epicId) !== entry) {
+        stop();
+        return;
+      }
       const wasServed = served;
       served = lanesServed();
-      if (wasServed || !served || entries.get(entry.epicId) !== entry) return;
-      const { presentation } = entry;
-      if (presentation.kind === "failed" && presentation.unserved !== undefined)
-        retry(entry.epicId);
+      if (wasServed || !served) return;
+      if (showsUnserved(entry.presentation)) retry(entry.epicId);
     };
-    const stopSupport = client.subscribeMethodSupport(check);
-    const stopReadiness = subscribeRemoteSessionReadiness(check);
-    let stopDialing: (() => void) | null = null;
     const dialWhileClosed = (): void => {
-      stopDialing ??= dialPoolUntilStopped();
+      if (!stopped) releaseDial ??= holdPoolDial(stop, entry);
     };
-    const stopClosedWatch = client.isClosed()
-      ? null
-      : client.onClosed(dialWhileClosed);
-    if (stopClosedWatch === null) dialWhileClosed();
-    return () => {
-      stopSupport();
-      stopReadiness();
-      stopClosedWatch?.();
-      stopDialing?.();
-    };
+    entry.unservedLifts.add(stop);
+    unsubscribes.push(
+      client.subscribeMethodSupport(check),
+      subscribeRemoteSessionReadiness(check),
+    );
+    if (client.isClosed()) dialWhileClosed();
+    else unsubscribes.push(client.onClosed(dialWhileClosed));
+    return stop;
   }
 
   function present(
@@ -997,6 +1063,7 @@ function createEpicSessionController(): EpicSessionController {
       entry.run?.hasPendingSuccessor() === true
     )
       next = { ...next, successorPending: true };
+    if (!showsUnserved(next)) stopUnservedLifts(entry);
     // Idempotent by value: a run re-presents on every pass, and a fresh object
     // per pass would wake every subscriber for nothing.
     if (presentationEquals(entry.presentation, next)) return;
@@ -1210,6 +1277,9 @@ function createEpicSessionController(): EpicSessionController {
     for (const entry of Array.from(entries.values())) {
       cancelRun(entry);
       cancelGapDeadline(entry);
+      // A card shown for the account that ended waits for nothing now, and
+      // must not dial the pool as the next one.
+      stopUnservedLifts(entry);
       // Nothing writes after the identity ends - the Query-cache subscription
       // above all, which would otherwise outlive the sign-out.
       detachWriteThroughs(entry);
@@ -1265,6 +1335,7 @@ function createEpicSessionController(): EpicSessionController {
       metadataHold: null,
       sessionHostClient: null,
       unsubscribeSessionReplacement: null,
+      unservedLifts: new Set(),
       tabSnapshots: new Map(),
       lastTabSnapshots: new Map(),
       suspendedInputKey: null,
@@ -1421,6 +1492,7 @@ function createEpicSessionController(): EpicSessionController {
   function leave(entry: ControllerEntry): void {
     entries.delete(entry.epicId);
     detachWriteThroughs(entry);
+    stopUnservedLifts(entry);
     // Decided from the tabs that are leaving NOW, not remembered on the entry:
     // a denial of one tab must not turn a later, confirmed close of another
     // into a "keep".
@@ -1884,7 +1956,8 @@ function createEpicSessionController(): EpicSessionController {
           return;
         }
         presentUnserved(entry, session.hostId, unserved);
-        stopUnservedLift ??= watchUnservedLift(entry, session.handle);
+        stopUnservedLift?.();
+        stopUnservedLift = watchUnservedLift(entry, session.handle);
       }
     });
     entry.unsubscribeSessionReplacement = () => {
@@ -3429,6 +3502,7 @@ function createEpicSessionController(): EpicSessionController {
       for (const entry of Array.from(entries.values())) {
         cancelRun(entry);
         entry.unsubscribeSessionReplacement?.();
+        stopUnservedLifts(entry);
         cancelGapDeadline(entry);
         cancelMetadataHold(entry);
         detachWriteThroughs(entry);

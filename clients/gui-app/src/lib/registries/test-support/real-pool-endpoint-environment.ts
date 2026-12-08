@@ -1,5 +1,12 @@
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { settleSharedSessionAttempt } from "@/hooks/host/use-host-stream-client-for";
+import { dialableHostEndpoint } from "@/lib/host/transport-key";
+import { stubGlobalWebSocketToPoolEndpoint } from "@/lib/registries/test-support/fake-native-pool-websocket";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  poolHostDirectoryEntry,
+  POOL_HOST_ID,
+} from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { __setEpicRuntimeWorkerFactoryForTests } from "@/lib/registries/epic-runtime-worker-factory-slot";
@@ -16,9 +23,14 @@ import type {
   PoolTransportForTest,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 
+/** The account every pool transport this environment opens is dialed as. */
+export const POOL_TEST_USER_ID = "pool-t8-test-user";
+
 export interface RealPoolEndpointRig {
   readonly transports: PoolTransportForTest[];
   readonly workers: InProcessEpicRuntimeWorker[];
+  /** How many times the controller asked for a dial to the pool. */
+  readonly attempts: { count: number };
   readonly openPoolTransport: (
     endpoint: FakePoolEndpoint,
   ) => PoolTransportForTest;
@@ -32,12 +44,13 @@ export function installRealPoolEndpointEnvironment(
 ): RealPoolEndpointRig {
   const transports: PoolTransportForTest[] = [];
   const workers: InProcessEpicRuntimeWorker[] = [];
+  const attempts = { count: 0 };
   const bearerSource = {
-    identity: { userId: "pool-t8-test-user" },
+    identity: { userId: POOL_TEST_USER_ID },
     getBearerToken: () => "pool-t8-test-bearer",
   };
   const openPoolTransport = (target: FakePoolEndpoint) =>
-    target.openTransport("pool-t8-test-user", () => bearerSource);
+    target.openTransport(POOL_TEST_USER_ID, () => bearerSource);
   const openCurrentPoolTransport = (): PoolTransportForTest => {
     const currentEndpoint =
       typeof endpoint === "function" ? endpoint() : endpoint;
@@ -45,6 +58,15 @@ export function installRealPoolEndpointEnvironment(
     transports.push(transport);
     return transport;
   };
+  const attemptRunnerHost = new MockRunnerHost({
+    signInUrl: "https://example.com",
+    authnBaseUrl: "https://example.com",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: undefined,
+    traycerCli: undefined,
+  });
   installTestEpicSessionEnvironment({
     ...defaultTestEpicSessionEnvironment(),
     resolveHostClient: resolveHostClient ?? (() => null),
@@ -54,46 +76,31 @@ export function installRealPoolEndpointEnvironment(
       }
       return openCurrentPoolTransport().durableTransport;
     },
-    // One real transport to the pool, up to the end of one attach and no further.
-    attemptSharedSession: async (hostId: string, signal: AbortSignal) => {
-      if (hostId !== POOL_HOST_ID) return "not-shared";
-      const { remoteTransport } = openCurrentPoolTransport();
-      const { session, streamClient } = remoteTransport;
-      try {
-        if (
-          signal.aborted ||
-          session.isClosed() ||
-          session.terminalFatal() !== null ||
-          session.isReady()
-        ) {
-          return "settled";
-        }
-        await new Promise<void>((resolve) => {
-          const stopWatchingReady = session.subscribeAvailabilityRecovered(() =>
-            resolve(),
-          );
-          signal.addEventListener("abort", () => {
-            stopWatchingReady();
-            resolve();
-          });
-          void session
-            .sendUnary(
-              "host.status",
-              {},
-              null,
-              signal,
-              null,
-              undefined,
-              false,
-              null,
-            )
-            .catch(() => undefined)
-            .finally(() => resolve());
-        });
-        return "settled";
-      } finally {
-        streamClient.close("pool-test-attempt-settled");
-      }
+    // The app's own attach attempt, dialing through the stubbed native socket.
+    attemptSharedSession: (hostId: string, signal: AbortSignal) => {
+      if (hostId !== POOL_HOST_ID) return Promise.resolve("not-shared");
+      attempts.count += 1;
+      const currentEndpoint =
+        typeof endpoint === "function" ? endpoint() : endpoint;
+      stubGlobalWebSocketToPoolEndpoint(currentEndpoint);
+      const target = poolHostDirectoryEntry(currentEndpoint.url);
+      if (target === null) throw new Error("expected a pool directory entry");
+      return settleSharedSessionAttempt(
+        {
+          target,
+          endpoint: () => dialableHostEndpoint(target),
+          bearer: () => bearerSource,
+          cloudAuthorized: () => true,
+          authnBaseUrl: "https://example.com",
+          auth: null,
+          hostTokens: attemptRunnerHost.hostTokens,
+          userId: POOL_TEST_USER_ID,
+          proactiveWakeEligible: true,
+          autoStart: true,
+          watchHostTokens: true,
+        },
+        signal,
+      );
     },
   });
   __setEpicRuntimeWorkerFactoryForTests(() => {
@@ -101,5 +108,5 @@ export function installRealPoolEndpointEnvironment(
     workers.push(worker);
     return worker.createWorker();
   });
-  return { transports, workers, openPoolTransport };
+  return { transports, workers, attempts, openPoolTransport };
 }

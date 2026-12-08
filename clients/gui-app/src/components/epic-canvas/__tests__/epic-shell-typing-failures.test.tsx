@@ -1,7 +1,5 @@
-import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import { act, fireEvent, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { __resetEpicSessionControllerForTests } from "@/lib/registries/epic-session-controller";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FakePoolEndpoint,
   sendPoolTaskSnapshots,
@@ -9,11 +7,17 @@ import {
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 import { useWaitRigHooks } from "@/lib/registries/test-support/epic-session-wait-rig";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { openPoolTaskOnShell } from "./epic-shell-cloud-refusal-fixture";
+import {
+  advance,
+  COMPUTER_COPY,
+  FIRST_TASK,
+  NO_COMPUTERS,
+  openPoolTaskOnShell,
+  servedTasksLoseTheirPoolFloor,
+  useCloudRefusalHooks,
+} from "./epic-shell-cloud-refusal-fixture";
 import { exerciseMountedMove } from "./epic-shell-typing-fixture";
 
-const COMPUTER_COPY = "Opens when its computer is back.";
 const TASK_LANES_ABSENT = ["epic.state.subscribe", "artifact.subscribe"];
 
 describe("canvas structure during a server move", () => {
@@ -28,25 +32,7 @@ describe("canvas structure during a server move", () => {
 });
 
 describe("the card when Traycer cloud cannot open a task", () => {
-  useWaitRigHooks();
-  beforeEach(() => {
-    // Reconnect backoff runs on this clock; waitFor advances it while it polls.
-    vi.useFakeTimers({
-      toFake: [
-        "setTimeout",
-        "clearTimeout",
-        "setInterval",
-        "clearInterval",
-        "Date",
-      ],
-    });
-    vi.stubGlobal("jest", { advanceTimersByTime: vi.advanceTimersByTime });
-  });
-  afterEach(() => {
-    __resetEpicSessionControllerForTests();
-    useSelectionAuthorityStore.getState().reset();
-    vi.unstubAllGlobals();
-  });
+  useCloudRefusalHooks();
 
   function refuseStatusLane(
     socket: PoolEndpointSocket,
@@ -74,8 +60,10 @@ describe("the card when Traycer cloud cannot open a task", () => {
       acknowledgeOpen: true,
       backendForPhysicalDial: (dial) => (dial === 0 ? "behind" : "complete"),
     });
-    const { result, presentationKind, socketAt } =
-      openPoolTaskOnShell(endpoint);
+    const { result, presentationKind, socketAt } = openPoolTaskOnShell(
+      endpoint,
+      NO_COMPUTERS,
+    );
     await waitFor(() => expect(result.getByText(COMPUTER_COPY)).toBeTruthy());
     expect(result.queryByRole("button", { name: "Retry" })).toBeNull();
 
@@ -100,7 +88,7 @@ describe("the card when Traycer cloud cannot open a task", () => {
       },
       acknowledgeOpen: true,
     });
-    const { result } = openPoolTaskOnShell(endpoint);
+    const { result } = openPoolTaskOnShell(endpoint, NO_COMPUTERS);
     await waitFor(() =>
       expect(result.getByText("Update to open this task.")).toBeTruthy(),
     );
@@ -123,41 +111,12 @@ describe("the card when Traycer cloud cannot open a task", () => {
     });
   });
 
-  async function servedTaskLosesItsPoolFloor(
-    backendForPhysicalDial: (dial: number) => string,
-  ) {
-    const endpoint = new FakePoolEndpoint("wss://pool.test/rpc-floor", {
-      omittedStreamMethods: [],
-      omittedRpcMethodsByBackend: { "no-floor": RELEASED_FLOOR_METHOD_NAMES },
-      acknowledgeOpen: true,
-      backendForPhysicalDial,
-    });
-    const shell = openPoolTaskOnShell(endpoint);
-    const { result, presentationKind, socketAt } = shell;
-    await waitFor(() =>
-      expect(socketAt(0).subscriptions.map(({ method }) => method)).toContain(
-        "epic.state.subscribe",
-      ),
-    );
-    sendPoolTaskSnapshots(socketAt(0), "before-floor-loss", "Task");
-    await waitFor(() => expect(presentationKind()).toBe("ready"));
-    act(() => socketAt(0).closeFromServer());
-    await waitFor(() => expect(result.getByText(COMPUTER_COPY)).toBeTruthy(), {
-      timeout: 10_000,
-    });
-    expect(result.queryByRole("button", { name: "Retry" })).toBeNull();
-    return { ...shell, endpoint };
-  }
-
-  const advance = (ms: number) =>
-    act(async () => {
-      await vi.advanceTimersByTimeAsync(ms);
-    });
-
   it("dials the pool by itself and reopens the task when a pool that ended on a missing RPC floor turns compatible", async () => {
     const { result, presentationKind, socketAt } =
-      await servedTaskLosesItsPoolFloor((dial) =>
-        dial === 1 ? "no-floor" : "complete",
+      await servedTasksLoseTheirPoolFloor(
+        (dial) => (dial === 1 ? "no-floor" : "complete"),
+        NO_COMPUTERS,
+        [FIRST_TASK],
       );
     await advance(1_500);
     await waitFor(() =>
@@ -171,8 +130,10 @@ describe("the card when Traycer cloud cannot open a task", () => {
   });
 
   it("keeps redialing a pool that keeps missing the RPC floor, on a doubling pace, with the card unchanged", async () => {
-    const { result, endpoint, kindsSeen } = await servedTaskLosesItsPoolFloor(
+    const { result, endpoint, kindsSeen } = await servedTasksLoseTheirPoolFloor(
       (dial) => (dial === 0 ? "complete" : "no-floor"),
+      NO_COMPUTERS,
+      [FIRST_TASK],
     );
     const seenBefore = kindsSeen.length;
     const dialsAfter = async (ms: number) => {
@@ -198,8 +159,10 @@ describe("the card when Traycer cloud cannot open a task", () => {
       omittedStreamMethods: [],
       acknowledgeOpen: true,
     });
-    const { result, presentationKind, socketAt } =
-      openPoolTaskOnShell(endpoint);
+    const { result, presentationKind, socketAt } = openPoolTaskOnShell(
+      endpoint,
+      NO_COMPUTERS,
+    );
     await waitFor(() =>
       expect(socketAt(0).subscriptions.length).toBeGreaterThan(0),
     );
@@ -235,7 +198,7 @@ describe("the card when Traycer cloud cannot open a task", () => {
       omittedStreamMethods: [],
       acknowledgeOpen: true,
     });
-    const { result, socketAt } = openPoolTaskOnShell(endpoint);
+    const { result, socketAt } = openPoolTaskOnShell(endpoint, NO_COMPUTERS);
     await waitFor(() =>
       expect(socketAt(0).subscriptions.length).toBeGreaterThan(0),
     );
