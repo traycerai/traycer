@@ -316,6 +316,8 @@ export const teamProfileRecordHttpBoundary: {
   replaceKey: TeamProfileRecordHttpAnswer;
   signInIntent: TeamProfileRecordHttpAnswer;
   itemWriteStatus: number;
+  /** The managed-profile write's answer body; authn's 200 always carries the item. */
+  itemWriteBody: object;
   deferredItemWrite: DeferredTeamProfileItemWrite | null;
   keyCanaryForwarded: boolean;
   calls: TeamProfileRecordHttpRequest[];
@@ -363,6 +365,7 @@ export const teamProfileRecordHttpBoundary: {
     body: { operationId: TEAM_SIGN_IN_OPERATION_ID, endsAt: 1 },
   },
   itemWriteStatus: 200,
+  itemWriteBody: { item: {} },
   deferredItemWrite: null,
   keyCanaryForwarded: false,
   calls: [],
@@ -927,11 +930,18 @@ function teamAuthnResponse(url: URL): Promise<Response> | null {
   return teamItemsResponse(url);
 }
 
+function teamItemWriteResponse(status: number): Response {
+  return new Response(
+    JSON.stringify(teamProfileRecordHttpBoundary.itemWriteBody),
+    { status },
+  );
+}
+
 function teamItemsResponse(url: URL): Promise<Response> | null {
   const deferred = teamProfileRecordHttpBoundary.deferredItemWrite;
   if (url.pathname.endsWith("/items/managed_profile") && deferred !== null) {
     teamProfileRecordHttpBoundary.deferredItemWrite = null;
-    return deferred.promise.then((status) => new Response(null, { status }));
+    return deferred.promise.then(teamItemWriteResponse);
   }
   if (
     url.pathname.endsWith("/items/managed_profile") &&
@@ -940,9 +950,7 @@ function teamItemsResponse(url: URL): Promise<Response> | null {
       teamProfileRecordHttpBoundary.itemWriteStatus !== 200)
   )
     return Promise.resolve(
-      new Response(null, {
-        status: teamProfileRecordHttpBoundary.itemWriteStatus,
-      }),
+      teamItemWriteResponse(teamProfileRecordHttpBoundary.itemWriteStatus),
     );
   if (
     url.pathname.endsWith("/items") &&
@@ -1877,6 +1885,7 @@ export function resetTeamPageHarness(): void {
     body: { operationId: TEAM_SIGN_IN_OPERATION_ID, endsAt: 1 },
   };
   teamProfileRecordHttpBoundary.itemWriteStatus = 200;
+  teamProfileRecordHttpBoundary.itemWriteBody = { item: {} };
   teamProfileRecordHttpBoundary.deferredItemWrite = null;
   teamProfileRecordHttpBoundary.nextActionAnswer = null;
   teamProfileRecordHttpBoundary.keyCanaryForwarded = false;

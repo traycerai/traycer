@@ -14,6 +14,7 @@ import {
   setProfileRecordColorViaHttp,
   type ProfileRecordColorClient,
   type ProfileRecordColorChange,
+  type ProfileRecordColorResult,
   type ProfileRecordEnablementClient,
   type ProfileRecordEnabledChange,
   type ProfileRecordEnablementResult,
@@ -4733,7 +4734,7 @@ export class AuthService
     harnessId: string,
     change: ProfileRecordColorChange,
     callerSignal: AbortSignal | null,
-  ): Promise<ProfileRecordEnablementResult> {
+  ): Promise<ProfileRecordColorResult> {
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "failed" };
     return setProfileRecordColorViaHttp(

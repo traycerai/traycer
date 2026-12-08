@@ -189,7 +189,7 @@ const mocks = vi.hoisted(() => ({
       request: { readonly profileId: string; readonly enabled: boolean },
       callerSignal: AbortSignal | null,
     ) => Promise<ProfileRecordEnablementResult>
-  >(() => Promise.resolve({ kind: "ok" })),
+  >(() => Promise.resolve({ kind: "ok", enabled: false })),
   authUser: {
     data: null as AuthenticatedUser | null,
     isPending: false,
@@ -438,7 +438,10 @@ describe("<RateLimitPopover /> Traycer provider enablement (integrated)", () => 
     providersFixture.resetListCalls();
     providersFixture.queryClient.clear();
     mocks.setProfileRecordEnabled.mockReset();
-    mocks.setProfileRecordEnabled.mockResolvedValue({ kind: "ok" });
+    mocks.setProfileRecordEnabled.mockResolvedValue({
+      kind: "ok",
+      enabled: false,
+    });
     mocks.authUser = {
       data: authUserFixture(),
       isPending: false,

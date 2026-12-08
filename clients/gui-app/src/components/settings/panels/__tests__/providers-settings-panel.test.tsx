@@ -30,7 +30,10 @@ import {
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { ProfileRecordEnablementResult } from "@traycer-clients/shared/host-client/provider-profile-enablement";
+import type {
+  ProfileRecordColorClient,
+  ProfileRecordEnablementResult,
+} from "@traycer-clients/shared/host-client/provider-profile-enablement";
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type {
   EnvironmentStatusResponseV13,
@@ -331,8 +334,11 @@ const providerMocks = vi.hoisted(() => {
     setEnabledMutate: vi.fn<SetEnabledMutate>(),
     setProfileEnabledMutate: vi.fn(),
     setProfileRecordEnabled: vi.fn<SetProfileRecordEnabled>(() =>
-      Promise.resolve({ kind: "ok" }),
+      Promise.resolve({ kind: "ok", enabled: false }),
     ),
+    setProfileRecordColor: vi.fn<
+      ProfileRecordColorClient["setProfileRecordColor"]
+    >(() => Promise.resolve({ kind: "ok" })),
     refreshProfileStatusMutate: vi.fn(() => Promise.resolve()),
     setApiKeyMutate: vi.fn(),
     clearApiKeyMutate: vi.fn(),
@@ -1061,6 +1067,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
     useAuthService: () => ({
       ...providerMocks.signInRecordingService,
       setProfileRecordEnabled: providerMocks.setProfileRecordEnabled,
+      setProfileRecordColor: providerMocks.setProfileRecordColor,
     }),
   };
 });
@@ -1219,6 +1226,7 @@ vi.mock("sonner", () => ({
   toast: {
     success: vi.fn(),
     error: vi.fn(),
+    warning: vi.fn(),
     info: vi.fn(),
     message: vi.fn(),
   },
@@ -2506,6 +2514,53 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(providerMocks.setProfileEnabledMutate).not.toHaveBeenCalled();
   });
 
+  it("has the computer read a record's new colour before listing it again", async () => {
+    const fixture = renderAccountEnablementPage({
+      hostId: "record-colour-host",
+      providerEnabled: true,
+      profile: accountProfile("record-profile", "Work", true, []),
+      additionalProfiles: [],
+      offersSignIns: true,
+      providersListMinor: 14,
+      statusVersion: { major: 1, minor: 1 },
+      status: () =>
+        Promise.resolve(
+          environmentStatusFixture({ principal: { kind: "personal" } }),
+        ),
+      binding: () =>
+        Promise.resolve(
+          accountEnablementBinding("record-colour-host", "record-environment"),
+        ),
+    });
+    await screen.findByRole("button", { name: "Manage profile" });
+    fireEvent.click(screen.getByRole("button", { name: "Manage profile" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit profile" });
+    const accentColor = PROVIDER_PROFILE_ACCENT_COLORS[4];
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: `Use color ${accentColor}` }),
+    );
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Save changes" }),
+    );
+
+    await waitFor(() => expect(fixture.listCalls()).toBe(2));
+    expect(
+      fixture.messenger.calls
+        .filter(
+          (call) =>
+            call.method === "providers.list" ||
+            call.method === "environment.readNow",
+        )
+        .map((call) => call.method),
+    ).toEqual(["providers.list", "environment.readNow", "providers.list"]);
+    expect(providerMocks.setProfileRecordColor).toHaveBeenCalledWith(
+      expect.objectContaining({ environmentId: "record-environment" }),
+      "claude",
+      { profileId: "record-profile", color: accentColor },
+      expect.any(AbortSignal),
+    );
+  });
+
   it("keeps a no-alias profile on the existing host profile write", async () => {
     providerMocks.useRealProfileEnablementMutation = true;
     const fixture = renderAccountEnablementPage({
@@ -2766,6 +2821,9 @@ describe("<ProvidersSettingsPanel />", () => {
       await waitFor(() => expect(fixture.listCalls()).toBe(2));
       await waitFor(() => expectProfileEnablementToast(message));
       expect(providerMocks.setProfileRecordEnabled).toHaveBeenCalledTimes(1);
+      expect(fixture.messenger.calls.map((call) => call.method)).not.toContain(
+        "environment.readNow",
+      );
       expect(providerMocks.setProfileEnabledMutate).not.toHaveBeenCalled();
     },
   );
@@ -3020,7 +3078,11 @@ describe("<ProvidersSettingsPanel />", () => {
     providerMocks.setEnabledMutate.mockClear();
     providerMocks.setProfileEnabledMutate.mockReset();
     providerMocks.setProfileRecordEnabled.mockReset();
-    providerMocks.setProfileRecordEnabled.mockResolvedValue({ kind: "ok" });
+    providerMocks.setProfileRecordEnabled.mockResolvedValue({
+      kind: "ok",
+      enabled: false,
+    });
+    providerMocks.setProfileRecordColor.mockClear();
     providerMocks.setEnvOverrideMutate.mockClear();
     providerMocks.setEnvOverrideVariables.mockClear();
     providerMocks.deleteEnvOverrideMutate.mockClear();

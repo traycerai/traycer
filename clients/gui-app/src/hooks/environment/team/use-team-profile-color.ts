@@ -10,29 +10,35 @@ import { useAuthService } from "@/lib/host";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useEnvironmentHandOver } from "@/hooks/environment/use-environment-cloud";
 
 export function useTeamProfileColor(
   onOutcome: (result: EnvironmentConfigurationItemWriteResponse) => void,
 ) {
   const auth = useAuthService();
+  const handOver = useEnvironmentHandOver();
   const queries = useQueryClient();
   const viewerId = useCloudChatViewerId();
   const write = useMutation({
     mutationKey: environmentMutationKeys.providersSetColor(),
     retry: false,
-    mutationFn: (request: {
+    mutationFn: async (request: {
       readonly environmentId: string;
       readonly providerId: ProviderId;
       readonly profileId: string;
       readonly color: ProviderProfileAccentColor;
-    }) =>
-      auth.setProfileRecordColor(
+    }) => {
+      const result = await auth.setProfileRecordColor(
         // A team page names its environment; no computer's placement chose it.
         { environmentId: request.environmentId, expectedHost: null },
         providerIdToGuiHarnessId(request.providerId),
         { profileId: request.profileId, color: request.color },
         null,
-      ),
+      );
+      // This page reads the cloud's list; a computer runs from its own copy.
+      if (result.kind === "ok") await handOver(request.environmentId);
+      return result;
+    },
     onSettled: (_data, _error, request) =>
       queries.invalidateQueries({
         queryKey: cloudProviderKeyKeys.records(

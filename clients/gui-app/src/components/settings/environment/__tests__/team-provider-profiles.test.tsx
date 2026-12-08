@@ -525,6 +525,88 @@ describe("TeamProviders profiles", () => {
     ).toBe(true);
   });
 
+  it("hands an admin switch press and colour change over to the computer", async () => {
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: teamProfileRecordsBody([
+        teamProfileRecord({
+          profileId: "team-color-profile",
+          harnessId: "claude",
+          name: "Team color profile",
+          readerLabel: "live",
+          kind: "oauth_code",
+        }),
+      ]),
+    };
+    teamProfileRecordHttpBoundary.items = {
+      status: 200,
+      body: {
+        items: [
+          {
+            kind: "managed_profile",
+            key: "claude:team-color-profile",
+            value: {
+              name: "Team color profile",
+              color: null,
+              harnessId: "claude",
+              accountIdentity: null,
+              needsLink: false,
+              enabled: true,
+            },
+            revision: 1,
+          },
+        ],
+      },
+    };
+    teamProfileRecordHttpBoundary.itemWriteBody = {
+      item: { value: { enabled: false } },
+    };
+    const harness = mountTeamPageThroughBoundary(
+      "admin",
+      {
+        ...handlers(() => []),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+      },
+      "providers",
+    );
+    await waitFor(() => {
+      expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+        "team-test-user",
+      );
+    });
+    admitCurrentUserToTeamWindow();
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    await screen.findByRole("button", {
+      name: "Claude Code profile: Team color profile",
+    });
+    await userEvent.click(
+      screen.getByRole("switch", {
+        name: "Allow agents to use Team color profile",
+      }),
+    );
+    await waitFor(() =>
+      expect(harness.paramsOf("environment.readNow")).toEqual([
+        { environmentId: "env-a" },
+      ]),
+    );
+
+    const editor = await openProfileEditor();
+    await userEvent.click(
+      within(editor).getByRole("button", { name: "Use color #3b82f6" }),
+    );
+    await userEvent.click(
+      within(editor).getByRole("button", { name: "Save changes" }),
+    );
+
+    await waitFor(() =>
+      expect(harness.paramsOf("environment.readNow")).toEqual([
+        { environmentId: "env-a" },
+        { environmentId: "env-a" },
+      ]),
+    );
+  });
+
   it.each([
     {
       label: "permission refusal",

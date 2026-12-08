@@ -31,7 +31,7 @@ const auth = vi.hoisted(() => ({
         harnessId: string,
         request: { readonly profileId: string; readonly enabled: boolean },
         callerSignal: AbortSignal | null,
-      ) => Promise<{ readonly kind: "ok" }>
+      ) => Promise<{ readonly kind: "ok"; readonly enabled: boolean }>
     >(),
 }));
 
@@ -165,7 +165,7 @@ function setup(
   );
   auth.setProfileRecordEnabled.mockImplementation(() => {
     enabledOnServer = true;
-    return Promise.resolve({ kind: "ok" });
+    return Promise.resolve({ kind: "ok", enabled: true });
   });
   const client = spine.createRequester(HOST);
   render(

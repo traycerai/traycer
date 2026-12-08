@@ -273,8 +273,7 @@ async function setRecordEnabled(
       null,
     ),
   );
-  if (result.kind === "ok" && result.enabled !== null)
-    return { enabled: result.enabled };
+  if (result.kind === "ok") return { enabled: result.enabled };
   const forbidden = result.kind === "forbidden";
   const conflict = result.kind === "conflict";
   throw cliError({

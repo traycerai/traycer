@@ -1,8 +1,15 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
+import { toast } from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { ProfileRecordEnablementResult } from "@traycer-clients/shared/host-client/provider-profile-enablement";
 import {
   HostRpcError,
   type RequestOfMethod,
+  type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   type ProviderProfile,
@@ -18,12 +25,21 @@ import {
 } from "@/lib/host-error-toast";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import { handOverToHost } from "@/hooks/environment/use-environment-cloud";
 import { useProvidersSetProfileEnabledForClient } from "./use-providers-set-profile-enabled-mutation";
 
 type SetEnabledRequest = RequestOfMethod<
   HostRpcRegistry,
   "providers.setProfileEnabled"
 >;
+
+type ProvidersListResponse = ResponseOfMethod<
+  HostRpcRegistry,
+  "providers.list"
+>;
+
+const COMPUTER_NOT_CAUGHT_UP =
+  "Saved. This computer hasn't picked up the change yet.";
 
 /**
  * Settings, usage and the composer's Enable profile share the record edit;
@@ -42,7 +58,7 @@ export function useAccountProfileSetEnabledForClient(
   const queryClient = useQueryClient();
   const hostId = useRequesterHostId(client);
   const record = useMutation<
-    void,
+    boolean,
     HostRpcError,
     SetEnabledRequest & { readonly environmentId: string | undefined }
   >({
@@ -59,6 +75,7 @@ export function useAccountProfileSetEnabledForClient(
       );
       const context = pinnedClient?.getRequestContext() ?? null;
       if (
+        pinnedClient === null ||
         context === null ||
         context.abortSignal.aborted ||
         !context.cloudAuthorized
@@ -77,19 +94,14 @@ export function useAccountProfileSetEnabledForClient(
         { profileId: variables.profileId, enabled: variables.enabled },
         context.abortSignal,
       );
-      if (["ok", "forbidden", "conflict"].includes(result.kind)) {
-        await queryClient.invalidateQueries({
-          queryKey: hostQueryKeys.method<HostRpcRegistry, "providers.list">(
-            hostId,
-            "providers.list",
-            { native: null },
-          ),
-          exact: true,
-        });
-      }
-      if (result.kind === "forbidden") throw enablementError("FORBIDDEN");
-      if (result.kind === "conflict") throw enablementError("binding-changed");
-      if (result.kind === "failed") throw enablementError("RPC_ERROR");
+      return settleOnComputer(queryClient, pinnedClient, hostId, {
+        ...variables,
+        environmentId: variables.environmentId,
+        result,
+      });
+    },
+    onSuccess: (computerAgrees) => {
+      if (!computerAgrees) toast.warning(COMPUTER_NOT_CAUGHT_UP);
     },
     onError: (error) =>
       toastFromHostError(error, "Couldn't update profile availability."),
@@ -104,6 +116,50 @@ export function useAccountProfileSetEnabledForClient(
       else local.mutate(variables);
     },
   };
+}
+
+/**
+ * The computer runs and refuses turns from its own copy of the list, and
+ * nothing else tells it of the write until the cloud's ring reaches it. It
+ * reads the list again before the switch redraws from it, so the switch
+ * settles on the cloud's answer instead of snapping back. Resolves whether the
+ * computer's row now agrees with the cloud.
+ */
+async function settleOnComputer(
+  queryClient: QueryClient,
+  pinnedClient: HostClient<HostRpcRegistry>,
+  hostId: string,
+  write: SetEnabledRequest & {
+    readonly environmentId: string;
+    readonly result: ProfileRecordEnablementResult;
+  },
+): Promise<boolean> {
+  const { result } = write;
+  if (result.kind === "ok")
+    await handOverToHost(pinnedClient, write.environmentId);
+  const listKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+    hostId,
+    "providers.list",
+    { native: null },
+  );
+  // Re-read even when nothing shows the list any more (a popover closed while
+  // the switch was pending), so the comparison below never reads the old one.
+  if (result.kind !== "failed")
+    await queryClient.invalidateQueries({
+      queryKey: listKey,
+      exact: true,
+      refetchType: "all",
+    });
+  if (result.kind === "forbidden") throw enablementError("FORBIDDEN");
+  if (result.kind === "conflict") throw enablementError("binding-changed");
+  if (result.kind === "failed") throw enablementError("RPC_ERROR");
+  const reread = queryClient.getQueryState<ProvidersListResponse>(listKey);
+  // A re-read that failed keeps the old list, which says nothing of the write.
+  if (reread?.status !== "success") return true;
+  const listed = reread.data?.providers
+    .find((provider) => provider.providerId === write.providerId)
+    ?.profiles.find((profile) => profile.profileId === write.profileId);
+  return listed === undefined || listed.enabled === result.enabled;
 }
 
 function enablementError(
