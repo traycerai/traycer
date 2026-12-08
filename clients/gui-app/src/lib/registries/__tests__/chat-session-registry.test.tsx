@@ -43,6 +43,10 @@ import {
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { NegotiatingChatClient, type WireOpen } from "./negotiating-chat-wire";
 import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import {
   CHAT_EXPECTATION_MISMATCH_CODE,
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -1846,6 +1850,40 @@ describe("a tile holding an open expectation follows the line of the peer servin
     expect(opened[0]?.session.closed).toBe(false);
   });
 
+  it("keeps the one session of a sandbox chat it would not keep warm when acceptance marks the expectation checked", async () => {
+    // The registry reads the directory to learn this host is a sandbox.
+    installHostDirectoryRows([ownableTeamSandbox()]);
+    onTestFinished(resetHostDirectoryRows);
+    const { opened, serve, unmount } = await openExpectingTile(undefined);
+    serve("live");
+    await waitFor(() => expect(opened).toHaveLength(1));
+
+    firstFrame(opened[0]);
+
+    expect(checked()).toBe(true);
+    expect(opened).toHaveLength(1);
+    expect(opened[0]?.session.closed).toBe(false);
+    // Released, the session goes at once: it was never held warm.
+    unmount();
+    await waitFor(() => expect(opened[0]?.session.closed).toBe(true));
+  });
+
+  it("sends no request to a computer below the line for an unchecked expectation: the pinned open is refused first", async () => {
+    const { opened, serve, peerMinors } = await openExpectingTile(undefined);
+    peerMinors.set(OWNER_HOST_ID, BELOW_THE_LINE);
+
+    serve("live");
+    await waitFor(() => expect(opened).toHaveLength(1));
+
+    expect(opened[0]).toMatchObject({
+      hostId: OWNER_HOST_ID,
+      pinned: true,
+      refused: true,
+      params: null,
+    });
+    expect(opened[0]?.session.hasSentOpenRequest()).toBe(false);
+  });
+
   it("goes unpinned, and without `expected`, to the pool once checked, and states it again when the chat is live again, keeping the expectation filed", async () => {
     const { opened, serve } = await openExpectingTile(undefined);
     serve("live");
@@ -2246,6 +2284,9 @@ describe("a tile holding an open expectation follows the line of the peer servin
 
     it("does not close the new open, say anything or forget its expectation on the previous open's refusal", async () => {
       const toastError = vi.spyOn(toast, "error");
+      onTestFinished(() => {
+        toastError.mockRestore();
+      });
       const { opened, serve } = await openExpectingTile(undefined);
       serve("live");
       await waitFor(() => expect(opened).toHaveLength(1));
@@ -2279,7 +2320,6 @@ describe("a tile holding an open expectation follows the line of the peer servin
       expect(toastError).toHaveBeenCalledTimes(1);
       expect(second).toBeDefined();
       expect(readChatOpenExpectation(ADDRESS)?.token).toBe(second);
-      toastError.mockRestore();
     });
 
     it("keeps a new open's expectation, tile and silence when it mounts in the commit that files it, over the session the previous open's refusal left warm", async () => {
@@ -2579,6 +2619,9 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
   describe("a pool-selected tile's refusal", () => {
     it("is read under the tile's own key, and retires the tile and its record", async () => {
       const toastError = vi.spyOn(toast, "error");
+      onTestFinished(() => {
+        toastError.mockRestore();
+      });
       const opened = servePoolAndOwner();
       openFiledChatTile({
         address: ADDRESS,
@@ -2636,7 +2679,6 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
         ),
       ).toEqual([]);
       expect(addressRead(INSTANCE)).toBeNull();
-      toastError.mockRestore();
     });
   });
 
@@ -2813,11 +2855,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
         closeTile(instanceId);
       }
 
-      const { result } = renderHook(
-        () => instances.map((id) => useTileSessionAddress(id)),
-        { wrapper },
-      );
-      expect(result.current).toEqual(instances.map(() => null));
+      expect(instances.map(addressRead)).toEqual(instances.map(() => null));
     });
 
     it("is not read for an instance id restored after it was closed, until its new binding records", async () => {

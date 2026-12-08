@@ -27,6 +27,7 @@ import {
 } from "@/stores/epics/canvas/store";
 import {
   agentFocusRefusalNoticeId,
+  canSpendAgentFocusAnswer,
   setAgentFocusRequestApplied,
   useRouteFocusRequest,
   type AgentFocusOpen,
@@ -693,10 +694,11 @@ export function useEpicRouteSynchronization(
       return;
     }
 
-    // Keyed by the request as the route states it (a bare id, or the id a
-    // public id answered), not by the awaited id, so a list that lands later
-    // does not mint a new key for the same request.
-    const key = `${epicId}|${routeRequestedArtifactId ?? ""}|${focusedAt ?? ""}`;
+    // Each public-id request spends its own key, even when two requests
+    // resolve to the same artifact.
+    const autoOpenRequestId =
+      agentAnswer === null ? routeRequestedArtifactId : requestKeyId;
+    const key = `${epicId}|${autoOpenRequestId ?? ""}|${focusedAt ?? ""}`;
     const hasExplicitFocus = requestedArtifactId !== undefined;
     // A retirement SPENT this key (below), which is what stops a late record
     // reviving a request the person left. Coming back to the request's own
@@ -862,6 +864,7 @@ export function useEpicRouteSynchronization(
     agentRequestAsking,
     agentRequestHoldsLanding,
     routeRequestedArtifactId,
+    requestKeyId,
     requestedArtifactId,
     agentTarget,
     agentAnswer,
@@ -1521,6 +1524,28 @@ function routeOpenIntent(
     : { ...intent, addressOwnerUserId: answer.ownerUserId };
 }
 
+function checkRouteFocusReuse(
+  address: ChatOpenAddress,
+  answer: AgentFocusOpen,
+  intent: TileOpenIntent,
+  readListed: RoutePlacementDecision["readListed"],
+): ChatOpenExpectationInstall | "retry" {
+  const held = readChatOpenExpectation(address);
+  if (
+    readListed(answer) !== "same" ||
+    (held?.token ?? null) !== (answer.heldToken ?? null) ||
+    !openAgreesWithHeldExpectation(held?.expected ?? null, {
+      ownerUserId: answer.ownerUserId,
+      publicId: answer.publicId,
+    })
+  )
+    return CHAT_OPEN_EXPECTATION_REFUSED;
+  return answer.existingInstanceId !== undefined &&
+    openTileExistingInstanceId(intent) === answer.existingInstanceId
+    ? CHAT_OPEN_EXPECTATION_UNCHANGED
+    : "retry";
+}
+
 /**
  * Whether the route may open `intent` under the answer it holds, read where it
  * opens. An answer decided as reusing a tile open in this tab files no
@@ -1534,6 +1559,9 @@ function installAnswerExpectation(
 ): ChatOpenExpectationInstall | "retry" {
   const { epicId, answer, intent, readListed } = args;
   if (answer === null) return CHAT_OPEN_EXPECTATION_UNCHANGED;
+  if (!canSpendAgentFocusAnswer(answer.viewerUserId)) {
+    return CHAT_OPEN_EXPECTATION_REFUSED;
+  }
   const address = {
     epicId,
     chatId: answer.target.id,
@@ -1549,20 +1577,7 @@ function installAnswerExpectation(
     return CHAT_OPEN_EXPECTATION_REFUSED;
   }
   if (answer.expected === null) {
-    const held = readChatOpenExpectation(address);
-    if (
-      readListed(answer) !== "same" ||
-      (held?.token ?? null) !== (answer.heldToken ?? null) ||
-      !openAgreesWithHeldExpectation(held?.expected ?? null, {
-        ownerUserId: answer.ownerUserId,
-        publicId: answer.publicId,
-      })
-    )
-      return CHAT_OPEN_EXPECTATION_REFUSED;
-    return answer.existingInstanceId !== undefined &&
-      openTileExistingInstanceId(intent) === answer.existingInstanceId
-      ? CHAT_OPEN_EXPECTATION_UNCHANGED
-      : "retry";
+    return checkRouteFocusReuse(address, answer, intent, readListed);
   }
   if (readListed(answer) === "collides") return CHAT_OPEN_EXPECTATION_REFUSED;
   return (
@@ -1682,6 +1697,7 @@ function withRoutePlacementAuthority(
       ownerUserId: answer.ownerUserId,
       focusOnly: answer.expected === null,
       checkDestination: (state, tabId, placement) => {
+        if (!canSpendAgentFocusAnswer(answer.viewerUserId)) return false;
         if (!("tabId" in intent.target) || intent.target.tabId !== tabId)
           return false;
         const listed = readListed(answer);

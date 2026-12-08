@@ -49,8 +49,10 @@ import {
   hasUnprovenChatOccupant,
   discardUnplacedChatOpenExpectation,
   installChatOpenExpectation,
+  openAgreesWithHeldExpectation,
   placeChatOpenTile,
   readChatOpenExpectation,
+  type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
 import {
   ChatServingWitnessContext,
@@ -152,6 +154,21 @@ function hasUnprovenAgentOccupant(agent: ReferencedAgent): boolean {
   );
 }
 
+function agreesWithHeldAgentExpectation(
+  address: ChatOpenAddress,
+  verdict: Extract<AgentOpenVerdict, { kind: "open-here" }>,
+): boolean {
+  const { agent } = verdict;
+  const held = readChatOpenExpectation(address);
+  return openAgreesWithHeldExpectation(
+    held?.expected ?? null,
+    verdict.expected ?? {
+      ownerUserId: agent.identity.ownerUserId,
+      publicId: agent.publicId,
+    },
+  );
+}
+
 /**
  * Releases the serving state a click decided on. When the click placed a
  * tile, the state is parked for that tile instance until it takes its own
@@ -182,6 +199,18 @@ function releaseServingAfterDecision(
   // A tile retired before it was parked for sends no later canvas change.
   const { canvasByTabId } = useEpicCanvasStore.getState();
   if (!isTileInstanceLive(canvasByTabId, placedInstanceId)) cancel();
+}
+
+async function withServingDecisionRetained(
+  placed: { readonly instanceId: string | null },
+  decide: (retainUntil: AbortSignal) => Promise<void>,
+): Promise<void> {
+  const retained = new AbortController();
+  try {
+    await decide(retained.signal);
+  } finally {
+    releaseServingAfterDecision(placed.instanceId, retained);
+  }
 }
 
 /**
@@ -312,6 +341,10 @@ export function useAgentAddressOpen(args: {
       ): void => {
         const { agent } = verdict;
         const address = addressOf(agent);
+        if (!agreesWithHeldAgentExpectation(address, verdict)) {
+          toast.error(AGENT_NOT_CHECKED_NOTICE);
+          return;
+        }
         const intent = revealAgentDestination(
           chatOpenIntent(agent),
           address.epicId,
@@ -572,12 +605,13 @@ export function useAgentAddressOpen(args: {
           peerNow?.kind === "served" && peerNow.hostId === peer.hostId
             ? getNegotiatedStreamMethodVersion(peerNow.hostId, "chat.subscribe")
             : null;
+        const verdict = decideAnswered(lookup.response, line, false);
         act(
-          line === null
-            ? { kind: "not-checked" }
-            : (decideAnswered(lookup.response, line, false) ?? {
-                kind: "not-checked",
-              }),
+          verdict !== null &&
+            (line !== null ||
+              (verdict.kind === "open-here" && verdict.focusOnly === true))
+            ? verdict
+            : { kind: "not-checked" },
         );
       };
       const decideAndAct = async (lookup: AddressLookup): Promise<void> => {
@@ -619,8 +653,7 @@ export function useAgentAddressOpen(args: {
           return;
         }
         // Keep the witness retained from the serving decision through placement.
-        const decided = new AbortController();
-        try {
+        await withServingDecisionRetained(placed, async (retainUntil) => {
           // The peer that matters is the one the tile will dial: the chat's
           // host while it is live, the pool at rest or while its owner is
           // away. Waiting only brings the click to a point where that peer is
@@ -639,13 +672,11 @@ export function useAgentAddressOpen(args: {
               };
             },
             signal: click.signal,
-            retainUntil: decided.signal,
+            retainUntil,
           });
           if (serving.kind === "aborted") return;
           await actOnServingPeer(lookup, servingNow);
-        } finally {
-          releaseServingAfterDecision(placed.instanceId, decided);
-        }
+        });
       };
       asking.current = true;
       pendingClicks.current.add(click);

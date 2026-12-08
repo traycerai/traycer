@@ -85,6 +85,7 @@ import {
   markChatOpenInstanceMatched,
   readUnconfirmedChatOpenMember,
   useAdmittedChatOpenMember,
+  readChatOpenExpectation,
   useChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import {
@@ -833,7 +834,8 @@ function useChatSessionBinding(
   // What an open by address expects this chat to be (memory only). Its token,
   // never the owner, is part of the session's scope, so a new expectation is
   // a fresh subscribe that states it, on whichever peer serves it.
-  const expectation = useChatOpenExpectation({ epicId, chatId, hostId });
+  const expectationToken =
+    useChatOpenExpectation({ epicId, chatId, hostId })?.token ?? null;
 
   // Dialability, for the gate below and never for the scope: null with no
   // request context, no websocket URL, or a CONFIRMED refusal. The test seam
@@ -894,7 +896,7 @@ function useChatSessionBinding(
           hostKind,
           ownerIdentityKey,
           poolOwnerUserId: expectedOwnerUserId,
-          expectationToken: expectation?.token ?? null,
+          expectationToken,
         });
 
   const [binding, setBinding] = useReducer(
@@ -915,6 +917,14 @@ function useChatSessionBinding(
       return;
     }
     if (!sessionAllowed || scopeKey === null) {
+      setBinding(null);
+      return;
+    }
+
+    // Admission can replace the entry while keeping its token. Only a new
+    // token changes the acquired session's identity.
+    const expectation = readChatOpenExpectation({ epicId, chatId, hostId });
+    if ((expectation?.token ?? null) !== expectationToken) {
       setBinding(null);
       return;
     }
@@ -967,6 +977,15 @@ function useChatSessionBinding(
                   tileInstanceId,
                 )
               : null;
+          const currentExpectation = readChatOpenExpectation({
+            epicId,
+            chatId,
+            hostId,
+          });
+          const checkedOnThisToken =
+            currentExpectation !== null &&
+            currentExpectation.token === expectationToken &&
+            currentExpectation.checked;
           return new ChatStreamClient({
             wsStreamClient: ws,
             epicId: factoryEpicId,
@@ -974,7 +993,8 @@ function useChatSessionBinding(
             expected: fromPool
               ? poolOpenExpectation(expectedOwnerUserId, fresh)
               : (expectation?.expected ?? null),
-            expectationChecked: fromPool || (expectation?.checked ?? false),
+            expectationChecked:
+              fromPool || checkedOnThisToken || expectation?.checked === true,
             onExpectationChecked: () => {
               const handle = activeHandle;
               if (
@@ -1192,7 +1212,7 @@ function useChatSessionBinding(
     recoveryHandshake,
     expectedOwnerUserId,
     tileInstanceId,
-    expectation,
+    expectationToken,
   ]);
 
   // The desired peer moves before the acquisition effect replaces the handle.
