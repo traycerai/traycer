@@ -7,8 +7,13 @@ import { Button } from "@/components/ui/button";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
 import { formatClockDuration } from "@/lib/format-duration";
 import { useSampledNow } from "@/lib/relative-time";
-import { formatSandboxDuration } from "@/lib/sandboxes/sandbox-row-lines";
+import type { SandboxRowVerb } from "@/hooks/sandboxes/use-sandbox-operation";
+import {
+  formatSandboxDuration,
+  sandboxRowActionLabel,
+} from "@/lib/sandboxes/sandbox-row-lines";
 import type {
+  SandboxCardOffer,
   SandboxStatusDot,
   SandboxStatusPill,
   SandboxStatusTimer,
@@ -91,7 +96,7 @@ export function SandboxStatusRow(props: SandboxStatusRowProps): ReactNode {
                 className="rounded-full"
                 data-testid="sandbox-status-row-state"
               >
-                <StatusDot dot={pill.dot} />
+                <SandboxStateDot dot={pill.dot} />
                 {pill.word}
               </Badge>
             ))}
@@ -121,7 +126,9 @@ const DOT_CLASS: Record<Exclude<SandboxStatusDot, "none">, string> = {
 };
 
 /** Decorative: the word beside it says the state. */
-function StatusDot(props: { readonly dot: SandboxStatusDot }): ReactNode {
+export function SandboxStateDot(props: {
+  readonly dot: SandboxStatusDot;
+}): ReactNode {
   if (props.dot === "none") return null;
   return (
     <span
@@ -197,31 +204,32 @@ function SandboxStatusDetails(props: {
 }
 
 /**
- * Open and Stop as the row's actions draw them, reading nothing: the listed
- * row wires them to a sandbox, and a surface with sample data draws the same
- * two buttons over handlers of its own.
+ * Open, Suspend (or Stop in its place) and Destroy as the row's actions draw
+ * them, reading nothing: the listed row wires them to a sandbox, and a
+ * surface with sample data draws the same buttons over handlers of its own.
  */
-export function SandboxOpenStopButtonsView(props: {
+export function SandboxStatusRowButtonsView(props: {
   readonly name: string;
-  readonly openOffered: boolean;
-  readonly stopOffered: boolean;
-  /** An action on this sandbox is in flight: both buttons hold. */
-  readonly pending: boolean;
-  /** That action is Stop, which shows it on its own button. */
-  readonly stopPending: boolean;
+  readonly offer: SandboxCardOffer;
+  /**
+   * The lifecycle operation in flight: its button shows it, and Suspend,
+   * Stop and Destroy wait for it.
+   */
+  readonly pendingVerb: SandboxRowVerb | null;
   readonly onOpen: () => void;
-  readonly onStop: () => void;
+  readonly onRest: () => void;
+  readonly onDestroy: () => void;
 }): ReactNode {
+  const { offer, pendingVerb } = props;
   return (
     <>
-      {props.openOffered ? (
+      {offer.open ? (
         <Button
           type="button"
-          // The one filled button on the row while there is a second action
-          // beside it; alone, Open is the quiet outline every resting row has.
-          variant={props.stopOffered ? "default" : "outline"}
+          // Filled while the sandbox is up and can be put to rest beside it;
+          // on a resting row Open is the quiet outline.
+          variant={offer.rest === null ? "outline" : "default"}
           size="sm"
-          disabled={props.pending}
           aria-label={`Open ${props.name}`}
           data-testid="sandbox-status-row-open"
           onClick={props.onOpen}
@@ -229,26 +237,52 @@ export function SandboxOpenStopButtonsView(props: {
           Open
         </Button>
       ) : null}
-      {props.stopOffered ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={props.pending}
-          aria-label={`Stop ${props.name}`}
-          data-testid="sandbox-status-row-stop"
-          onClick={props.onStop}
-        >
-          {props.stopPending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Stop
-        </Button>
+      {offer.rest === null ? null : (
+        <SandboxVerbButton
+          verb={offer.rest}
+          name={props.name}
+          pendingVerb={pendingVerb}
+          onClick={props.onRest}
+        />
+      )}
+      {offer.destroy ? (
+        <SandboxVerbButton
+          verb="destroy"
+          name={props.name}
+          pendingVerb={pendingVerb}
+          onClick={props.onDestroy}
+        />
       ) : null}
     </>
+  );
+}
+
+function SandboxVerbButton(props: {
+  readonly verb: "suspend" | "stop" | "destroy";
+  readonly name: string;
+  readonly pendingVerb: SandboxRowVerb | null;
+  readonly onClick: () => void;
+}): ReactNode {
+  const label = sandboxRowActionLabel(props.verb);
+  return (
+    <Button
+      type="button"
+      // Destroy recedes until pointed at, so the row's weight stays on Open.
+      variant={props.verb === "destroy" ? "muted-destructive" : "outline"}
+      size="sm"
+      disabled={props.pendingVerb !== null}
+      aria-label={`${label} ${props.name}`}
+      data-testid={`sandbox-status-row-${props.verb}`}
+      onClick={props.onClick}
+    >
+      {props.pendingVerb === props.verb ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      {label}
+    </Button>
   );
 }

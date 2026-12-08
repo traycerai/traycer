@@ -174,7 +174,7 @@ export function enrollWorkerForErrorReports(
     const rejection = fieldOf(event.data, REJECTION_KEY);
     if (!isWorkerFailure(rejection)) return;
     event.stopImmediatePropagation();
-    reportWorkerFailure(reporting.client, "rejection", rejection);
+    reportWorkerRejection(reporting.client, rejection);
   });
   worker.postMessage({ [OPT_IN_KEY]: true });
 }
@@ -185,8 +185,13 @@ export function enrollWorkerForErrorReports(
  *
  * Only the bridge's own `fatal` comes here: a worker that failed to load or
  * let a throw escape fires the Worker's `error` event instead, which already
- * reaches the page's `onerror` and so Sentry. The caller tears the runtime
- * down first.
+ * reaches the page's `onerror` and so Sentry.
+ *
+ * Captured in place, unlike a rejection: the caller has already torn the
+ * runtime down, so nothing waits on this report. That teardown has queued the
+ * render that withdraws what the dead runtime had on screen, a canvas's board
+ * counts among it; captured now, the report's `screen` and `screen_details`
+ * come from the same moment, the one the runtime died in.
  */
 export function reportRuntimeWorkerFatal(
   message: string,
@@ -195,20 +200,25 @@ export function reportRuntimeWorkerFatal(
   bestEffort(() => {
     const reporting = reportingClient();
     if (reporting === undefined) return;
-    reportWorkerFailure(reporting.client, "fatal", { message, stack });
+    const { client } = reporting;
+    client.captureEvent(
+      workerFailureEvent(
+        "fatal",
+        { message, stack },
+        client.getOptions().stackParser,
+      ),
+    );
   });
 }
 
 /**
- * Queued, never run in place, and contained: the caller is handling the
- * failure - for a fatal, tearing the runtime down - and a report is
- * best-effort, so nothing in it may delay that handling or throw back out as
- * a new page error.
+ * Queued, never run in place, and contained: a rejection arrives inside the
+ * worker's message dispatch, and a report is best-effort, so nothing in it may
+ * delay that dispatch or throw back out as a new page error.
  */
-function reportWorkerFailure(
+function reportWorkerRejection(
   client: BrowserClient,
-  kind: "fatal" | "rejection",
-  failure: WorkerFailure,
+  rejection: WorkerFailure,
 ): void {
   bestEffort(() => {
     queueMicrotask(() => {
@@ -221,7 +231,11 @@ function reportWorkerFailure(
         const scope = getCurrentScope();
         if (scope.getClient() !== client) return;
         client.captureEvent(
-          workerFailureEvent(kind, failure, client.getOptions().stackParser),
+          workerFailureEvent(
+            "rejection",
+            rejection,
+            client.getOptions().stackParser,
+          ),
           undefined,
           scope,
         );

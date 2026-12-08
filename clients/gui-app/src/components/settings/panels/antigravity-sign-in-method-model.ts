@@ -21,13 +21,11 @@ export function isAntigravityLoginMethod(
  * - never for an environment or team target (`target.kind === "environment"`,
  *   `recordEnvironmentId !== null`),
  * - only when the host reports a CLI `agy` (`state.antigravityCli !== null`),
- * - only on hosts that accept credentials (never cloud sandboxes), and
  * - only when the host negotiates `providers.startLogin@1.8` or newer.
  */
 export function supportsAntigravitySignInMethodChooser(input: {
   readonly providerId: ProviderId;
   readonly antigravityCli: ProviderCliState["antigravityCli"];
-  readonly credentialRefusal: string | null;
   readonly loginVersion: SchemaVersion | null;
   readonly isManagedProfile: boolean;
   readonly isEnvironmentTarget?: boolean;
@@ -41,7 +39,6 @@ export function supportsAntigravitySignInMethodChooser(input: {
     input.isManagedProfile &&
     !environmentTarget &&
     (input.antigravityCli ?? null) !== null &&
-    input.credentialRefusal === null &&
     input.loginVersion?.major === 1 &&
     input.loginVersion.minor >= PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR
   );

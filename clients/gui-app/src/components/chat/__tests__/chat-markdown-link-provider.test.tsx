@@ -21,6 +21,7 @@ import type { FetchResolveArtifactByPathArgs } from "@/lib/host/resolve-artifact
 import type { FetchWorkspaceFileExistsArgs } from "@/lib/host/probe-workspace-file-exists";
 import type { ProjectedSidebarNodeOpenArgs } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import type { ResolveArtifactByPathResult } from "@traycer/protocol/host/epic/unary-schemas";
+import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, type TilePane } from "@/stores/epics/canvas/tile-tree";
 import { useWorkspaceFileRevealStore } from "@/stores/epics/canvas/workspace-file-reveal-store";
@@ -244,9 +245,16 @@ function expectedWorkspaceFileContentId(linkPath: string): string {
 describe("ChatMarkdownLinkProvider", () => {
   it("routes rendered markdown file links through the shared tile navigation hook", async () => {
     const openTile = vi.fn<EpicTileNavigation["openTile"]>(() => null);
+    // Placement is not under test here: the open is recorded and places nothing.
+    const openTileReportingPlacement = vi.fn<
+      EpicTileNavigation["openTileReportingPlacement"]
+    >((intent, provenance) => {
+      openTile(intent, provenance);
+      return { target: null, placement: TILE_NOT_PLACED };
+    });
     const hookSpy = vi
       .spyOn(epicTileNavigationModule, "useEpicTileNavigation")
-      .mockReturnValue({ openTile });
+      .mockReturnValue({ openTile, openTileReportingPlacement });
     const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
 
     try {

@@ -56,11 +56,9 @@ import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-polic
 const mocks = vi.hoisted(
   (): {
     client: HostClient<HostRpcRegistry> | null;
-    credentialRefusal: string | null;
     authService: AuthService | null;
   } => ({
     client: null,
-    credentialRefusal: null,
     authService: null,
   }),
 );
@@ -101,10 +99,6 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
   };
 });
 
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => mocks.credentialRefusal,
-}));
-
 vi.mock("@/lib/links/open-link", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/links/open-link")>();
   return {
@@ -114,8 +108,6 @@ vi.mock("@/lib/links/open-link", async (importOriginal) => {
 });
 
 const HOST_ID = "antigravity-sign-in-method-host";
-const SANDBOX_REFUSAL =
-  "Credentials for Antigravity are managed in your Traycer account; add or change them on its Secrets page.";
 
 function makeProfile(input: {
   readonly profileId: string;
@@ -266,7 +258,6 @@ function renderReauthPanel(
 
 beforeEach(() => {
   mocks.authService = unavailableSignInRequestAuthService();
-  mocks.credentialRefusal = null;
 });
 
 afterEach(() => {
@@ -274,7 +265,6 @@ afterEach(() => {
   mocks.authService?.dispose();
   mocks.authService = null;
   mocks.client = null;
-  mocks.credentialRefusal = null;
   resetNegotiatedManifests();
   vi.clearAllMocks();
 });
@@ -317,7 +307,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
     expect(screen.getByRole("radio", { name: /Google Cloud/ })).toBeTruthy();
   });
 
-  it("hides chooser when providers.startLogin < 1.8, antigravityCli is null/omitted, on sandbox, for other providers, and for ambient Terminal rows", () => {
+  it("hides chooser when providers.startLogin < 1.8, antigravityCli is null/omitted, for other providers, and for ambient Terminal rows", () => {
     const v17Harness = createHarness(7);
     renderAddDialog(
       v17Harness,
@@ -353,20 +343,6 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
     ).toBeNull();
     cleanup();
     resetNegotiatedManifests();
-
-    mocks.credentialRefusal = SANDBOX_REFUSAL;
-    const sandboxHarness = createHarness(8);
-    renderAddDialog(
-      sandboxHarness,
-      makeProviderState("antigravity", [], DEFAULT_ANTIGRAVITY_CLI),
-      null,
-    );
-    expect(
-      screen.queryByRole("radio", { name: /Gemini Enterprise/ }),
-    ).toBeNull();
-    cleanup();
-    resetNegotiatedManifests();
-    mocks.credentialRefusal = null;
 
     const claudeHarness = createHarness(8);
     renderAddDialog(
@@ -410,7 +386,6 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       supportsAntigravitySignInMethodChooser({
         providerId: "antigravity",
         antigravityCli: DEFAULT_ANTIGRAVITY_CLI,
-        credentialRefusal: null,
         loginVersion: { major: 1, minor: 8 },
         isManagedProfile: true,
         loginTarget: {

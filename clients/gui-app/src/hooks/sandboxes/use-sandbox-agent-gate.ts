@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
@@ -11,14 +12,12 @@ import type {
 } from "@/components/home/composer/composer-host-notice";
 import { useConfigurationProvidersOpener } from "@/hooks/sandboxes/use-open-configuration-providers";
 import { useSandboxHostConfiguration } from "@/hooks/sandboxes/use-on-team-sandbox";
-import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import {
-  sandboxAgentNotOfferedNotice,
   sandboxAgentRefusedNotice,
-  sandboxAgentsUncheckedNotice,
   type SandboxAgentRemedies,
 } from "@/lib/sandboxes/sandbox-agent-refusal";
 import type { HostRpcRegistry } from "@/lib/host";
+import { computerNameFromLabel } from "@/lib/host/host-name";
 import { queryKeys } from "@/lib/query-keys";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import {
@@ -33,8 +32,7 @@ import {
 } from "@/lib/provider-ordering";
 import { stageConfigurationCopy } from "@/lib/sandboxes/sandbox-stage-model";
 import {
-  agentsCantRunOnSandboxLine,
-  CHECKING_SANDBOX_AGENTS,
+  sandboxAgentUnavailableLine,
   configurationLabel,
   openProvidersLabel,
   traycerOffOnSandboxLine,
@@ -57,20 +55,6 @@ const NOT_BLOCKED: SandboxAgentGate = {
   hint: null,
   notice: null,
 };
-
-/** An agent sandboxes don't run, refused with "Choose a model" on what they do. */
-function notOfferedGate(
-  harnessId: GuiHarnessId,
-  offeredAgents: ReadonlyArray<string> | undefined,
-  remedies: SandboxAgentRemedies,
-): SandboxAgentGate {
-  const notice = sandboxAgentNotOfferedNotice(
-    harnessId,
-    offeredAgents ?? null,
-    remedies,
-  );
-  return { blocked: true, hint: notice.message, notice };
-}
 
 /** The pending notice holds Send while the destination proves launch readiness. */
 function sandboxAgentPreparingGate(harnessId: GuiHarnessId): SandboxAgentGate {
@@ -108,22 +92,24 @@ export function useSandboxAgentGate(
   const activity = { enabled: watching, subscribed: watching };
   const harnesses = useGuiHarnessesQueryForClient(input.client, activity);
   const providers = useProvidersListForClient(input.client, activity);
-  const offeredAgents = useSandboxCatalogue(watching).data?.offeredAgents;
   const providersOpener = useConfigurationProvidersOpener(
     input.active && configuration !== null && configuration.kind === "team",
   );
   if (configuration === null || input.harnessId === null) return NOT_BLOCKED;
+  const host =
+    input.hostId === null ? null : readHostDirectoryEntry(input.hostId);
   const label = configurationLabel(stageConfigurationCopy(configuration));
   const openProviders = providersOpener(configuration);
   return sandboxAgentGateFor({
     harnessId: input.harnessId,
+    hostName:
+      host === null ? null : computerNameFromLabel(host.label, host.hostId),
     readiness: requestedAgentReadiness(
       input.harnessId,
       harnesses.data?.harnesses,
       providers.data?.providers,
       opencodeLine,
     ),
-    offeredAgents,
     setupFailedAction:
       openProviders === null
         ? null
@@ -135,44 +121,33 @@ export function useSandboxAgentGate(
 /** The sandbox host's own answer for the pick, in the order it is refused. */
 function sandboxAgentGateFor(args: {
   readonly harnessId: GuiHarnessId;
+  readonly hostName: string | null;
   readonly readiness: RequestedAgentReadiness;
-  readonly offeredAgents: ReadonlyArray<string> | undefined;
   /** The configuration's Providers, for an install that failed there. */
   readonly setupFailedAction: ComposerHostNoticeAction | null;
   readonly remedies: SandboxAgentRemedies;
 }): SandboxAgentGate {
-  const { harnessId, readiness, offeredAgents, remedies } = args;
-  const offered = offeredAgents ?? null;
-  // Before the catalogue: with the sandbox's own switch off no agent runs
-  // there, whatever the pick, so that is what the refusal says.
-  if (readiness.kind === "traycer-off")
-    return refusedOnSandboxGate(
-      traycerOffOnSandboxLine(null),
-      offered,
-      null,
-      remedies,
-    );
-  if (
-    readiness.kind === "not-offered" ||
-    (offeredAgents !== undefined && !offeredAgents.includes(harnessId))
-  )
-    return notOfferedGate(harnessId, offeredAgents, remedies);
+  const { harnessId, readiness, remedies } = args;
   switch (readiness.kind) {
+    case "traycer-off":
+      return refusedOnSandboxGate(
+        traycerOffOnSandboxLine(null),
+        null,
+        remedies,
+      );
     case "ready":
       return NOT_BLOCKED;
     case "waiting":
       return sandboxAgentPreparingGate(harnessId);
     case "unusable":
       return refusedOnSandboxGate(
-        agentsCantRunOnSandboxLine(null),
-        offered,
+        sandboxAgentUnavailableLine(harnessId, args.hostName),
         null,
         remedies,
       );
     case "setup-failed":
       return refusedOnSandboxGate(
         readiness.detail,
-        offered,
         args.setupFailedAction,
         remedies,
       );
@@ -182,27 +157,15 @@ function sandboxAgentGateFor(args: {
 /** A pick the sandbox cannot run, refused with every remedy beside it. */
 function refusedOnSandboxGate(
   message: string,
-  offeredAgents: ReadonlyArray<string> | null,
   extra: ComposerHostNoticeAction | null,
   remedies: SandboxAgentRemedies,
 ): SandboxAgentGate {
   return {
     blocked: true,
     hint: message,
-    notice: sandboxAgentRefusedNotice(message, offeredAgents, remedies, extra),
+    notice: sandboxAgentRefusedNotice(message, remedies, extra),
   };
 }
-
-const CHECKING_OFFERED_AGENTS: SandboxAgentGate = {
-  blocked: true,
-  hint: CHECKING_SANDBOX_AGENTS,
-  notice: {
-    kind: "mirror",
-    message: CHECKING_SANDBOX_AGENTS,
-    pending: true,
-    action: null,
-  },
-};
 
 function providersListKey(hostId: string) {
   return queryKeys.hostMethod<HostRpcRegistry, "providers.list">(
@@ -237,21 +200,7 @@ function useLastKnownTraycerInferenceOff(hostId: string | null): boolean {
   return useSyncExternalStore(subscribe, read, read);
 }
 
-/**
- * `useSandboxAgentGate` for a chat whose sandbox rests. Its chat is drawn by
- * the published copy, bound to the host SERVING that copy, so no host this
- * composer can read is the one the send runs on, and the sandbox itself
- * answers nothing until it is awake. Two things decide here, before any wake.
- * The sandbox's own Traycer Inference switch, as last read while it was awake:
- * off is refused, and unknown passes. Then the cloud catalogue: an agent
- * sandboxes don't offer is refused, and an offered one passes, leaving its
- * readiness to the woken sandbox. So does every agent when an older server's
- * catalogue names none. A read that ended with no catalogue holds Send with
- * Retry, since a pass would wake the sandbox unchecked.
- *
- * Read whenever the chat rests, focused or not, so a pane that never asked is
- * not mistaken for one whose read failed. Inert while `resting` is false.
- */
+/** A resting host keeps the last known setting for its selected Traycer provider. */
 export function useRestingSandboxAgentGate(
   input: {
     readonly resting: boolean;
@@ -260,27 +209,10 @@ export function useRestingSandboxAgentGate(
     readonly harnessId: GuiHarnessId | null;
   } & SandboxAgentRemedies,
 ): SandboxAgentGate {
-  const catalogue = useSandboxCatalogue(input.resting);
   const traycerOff = useLastKnownTraycerInferenceOff(
-    input.resting ? input.hostId : null,
+    input.resting && input.harnessId === "traycer" ? input.hostId : null,
   );
-  if (!input.resting || input.harnessId === null) return NOT_BLOCKED;
-  if (traycerOff)
-    return refusedOnSandboxGate(
-      traycerOffOnSandboxLine(null),
-      catalogue.data?.offeredAgents ?? null,
-      null,
-      input,
-    );
-  if (catalogue.data === undefined) {
-    if (catalogue.isFetching) return CHECKING_OFFERED_AGENTS;
-    const notice = sandboxAgentsUncheckedNotice(() => {
-      void catalogue.refetch();
-    });
-    return { blocked: true, hint: notice.message, notice };
-  }
-  const offeredAgents = catalogue.data.offeredAgents;
-  if (offeredAgents === undefined || offeredAgents.includes(input.harnessId))
-    return NOT_BLOCKED;
-  return notOfferedGate(input.harnessId, offeredAgents, input);
+  return traycerOff
+    ? refusedOnSandboxGate(traycerOffOnSandboxLine(null), null, input)
+    : NOT_BLOCKED;
 }

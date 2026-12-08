@@ -293,10 +293,6 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: () => null,
 }));
 
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => null,
-}));
-
 vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -1173,7 +1169,6 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
                 onSelectedProfileIdChange: () => undefined,
                 onAddProfile: null,
                 canAddProfile: false,
-                addProfileDisabledReason: null,
                 profileEnablementAvailable: false,
                 profileEnablementPending: () => false,
                 onSetProfileEnabled: () => undefined,
@@ -1241,7 +1236,6 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
                 onSelectedProfileIdChange: () => undefined,
                 onAddProfile: null,
                 canAddProfile: false,
-                addProfileDisabledReason: null,
                 profileEnablementAvailable: false,
                 profileEnablementPending: () => false,
                 onSetProfileEnabled: () => undefined,
@@ -1284,7 +1278,6 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       onSelectedProfileIdChange: () => undefined,
       onAddProfile: null,
       canAddProfile: false,
-      addProfileDisabledReason: null,
       profileEnablementAvailable: false,
       profileEnablementPending: () => false,
       onSetProfileEnabled: () => undefined,
@@ -1503,7 +1496,6 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       onSelectedProfileIdChange: () => undefined,
       onAddProfile: null,
       canAddProfile: false,
-      addProfileDisabledReason: null,
       profileEnablementAvailable: false,
       profileEnablementPending: () => false,
       onSetProfileEnabled: () => undefined,
@@ -1739,7 +1731,6 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       onSelectedProfileIdChange: () => undefined,
       onAddProfile: null,
       canAddProfile: false,
-      addProfileDisabledReason: null,
       profileEnablementAvailable: false,
       profileEnablementPending: () => false,
       onSetProfileEnabled: () => undefined,

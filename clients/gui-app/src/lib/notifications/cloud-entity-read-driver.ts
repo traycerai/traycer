@@ -132,9 +132,8 @@ export function requestCloudEntityRead(
             .recordEntityReadSuccess(entryId);
         } catch {
           if (generation !== passGeneration || !deps.isActive()) return;
-          // Availability state is owned by the mutation's own onError. Here we
-          // only decide when this entry may be tried again, and keep going so
-          // one bad entry does not strand the rest of the batch.
+          // Decide when this entry may be tried again and keep going so one
+          // failed entry does not strand the rest of the batch.
           const attempts =
             (useCloudNotificationsStore.getState().entityReadRetries[entryId]
               ?.attempts ?? 0) + 1;

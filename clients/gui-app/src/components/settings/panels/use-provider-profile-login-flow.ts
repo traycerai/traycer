@@ -62,6 +62,7 @@ import {
   type AnalyticsBlocker,
 } from "@/lib/analytics";
 import {
+  isProviderLoginStartBlocked,
   providerHostBlockLabel,
   type ProviderHostBlock,
 } from "@/components/providers/provider-signin-availability";
@@ -1791,7 +1792,7 @@ export function useProviderDestinationLoginFlow(
         return;
       }
       // Guard every caller, including reauth's automatic mount-effect start.
-      if (hostBlock?.kind === "macos") {
+      if (isProviderLoginStartBlocked(hostBlock)) {
         const message = providerHostBlockLabel(
           hostBlock,
           providerDisplayName(providerId),

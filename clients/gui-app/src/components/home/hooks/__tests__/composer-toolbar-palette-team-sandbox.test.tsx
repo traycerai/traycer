@@ -16,9 +16,6 @@ interface CapturedRegistration {
 }
 const captured: CapturedRegistration = vi.hoisted(() => ({ controls: null }));
 
-const gateState = vi.hoisted(() => ({
-  blockedIds: new Set<string>(),
-}));
 const providerList = vi.hoisted(() => ({
   providers: null as ReadonlyArray<ProviderCliState> | null,
 }));
@@ -42,17 +39,6 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
   useSandboxTraycerModels: () => ({ data: undefined }),
 }));
-
-vi.mock("@/hooks/sandboxes/use-team-sandbox-harness-blocked", () => {
-  const isBlocked = (harnessId: string): boolean =>
-    gateState.blockedIds.has(harnessId);
-  return {
-    useTeamSandboxHarnessGate: () => isBlocked,
-    useTeamSandboxHarnessBlocked: (input: {
-      readonly harnessId: string | null;
-    }): boolean => input.harnessId !== null && isBlocked(input.harnessId),
-  };
-});
 
 vi.mock("@/hooks/command-palette/use-register-composer-controls", () => ({
   useRegisterFocusedComposerControls: (
@@ -161,7 +147,6 @@ function latestControls(): ComposerControls {
 describe("palette controls registered by useComposerToolbarStore on a team sandbox", () => {
   beforeEach(() => {
     captured.controls = null;
-    gateState.blockedIds.clear();
     useSettingsStore.setState({
       defaultServiceTier: "",
       defaultSelection: {
@@ -176,11 +161,9 @@ describe("palette controls registered by useComposerToolbarStore on a team sandb
 
   afterEach(() => {
     cleanup();
-    gateState.blockedIds.clear();
   });
 
-  it("switchHarness commits an unblocked harness (control)", async () => {
-    gateState.blockedIds.add("claude");
+  it("switchHarness commits an available harness", async () => {
     const { result } = renderToolbarStore();
     await waitFor(() =>
       expect(result.current.getState().selection.harnessId).toBe("codex"),
@@ -195,23 +178,7 @@ describe("palette controls registered by useComposerToolbarStore on a team sandb
     );
   });
 
-  it("switchHarness leaves the selection unchanged for a blocked harness", async () => {
-    gateState.blockedIds.add("claude");
-    const { result } = renderToolbarStore();
-    await waitFor(() =>
-      expect(result.current.getState().selection.harnessId).toBe("codex"),
-    );
-    const before = result.current.getState().selection;
-
-    act(() => {
-      latestControls().switchHarness("claude");
-    });
-
-    expect(result.current.getState().selection).toEqual(before);
-  });
-
-  it("selectModel commits a model of an unblocked harness (control)", async () => {
-    gateState.blockedIds.add("claude");
+  it("selectModel commits a model of an available harness", async () => {
     const { result } = renderToolbarStore();
     await waitFor(() =>
       expect(result.current.getState().selection.harnessId).toBe("codex"),
@@ -228,21 +195,6 @@ describe("palette controls registered by useComposerToolbarStore on a team sandb
         profileId: null,
       }),
     );
-  });
-
-  it("selectModel leaves the selection unchanged for a model of a blocked harness", async () => {
-    gateState.blockedIds.add("claude");
-    const { result } = renderToolbarStore();
-    await waitFor(() =>
-      expect(result.current.getState().selection.harnessId).toBe("codex"),
-    );
-    const before = result.current.getState().selection;
-
-    act(() => {
-      latestControls().selectModel("claude", "claude-m");
-    });
-
-    expect(result.current.getState().selection).toEqual(before);
   });
 });
 
@@ -308,7 +260,6 @@ const PALETTE_COMMANDS = [
 describe("palette provider changes beside a signed-out Terminal login", () => {
   beforeEach(() => {
     captured.controls = null;
-    gateState.blockedIds.clear();
     providerList.providers = [
       signedOutBesideTwoAccounts("claude-code"),
       signedOutBesideTwoAccounts("codex"),

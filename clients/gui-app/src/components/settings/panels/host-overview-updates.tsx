@@ -14,7 +14,6 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import {
   describeOverviewDegrade,
@@ -346,7 +345,6 @@ function answerCardActions(answer: HostOverviewVersionAnswer): ReactNode {
 export function HostOverviewUpdateAction(
   answer: HostOverviewVersionAnswer,
   inFlight: boolean,
-  inMenu: boolean,
 ): ReactNode {
   const { summary } = answer;
   if (
@@ -362,21 +360,6 @@ export function HostOverviewUpdateAction(
   ) {
     return null;
   }
-  if (inMenu)
-    return (
-      <DropdownMenuItem
-        disabled={
-          summary.busy ||
-          summary.installing ||
-          summary.checking ||
-          !summary.writable
-        }
-        data-testid="host-overview-update-now"
-        onSelect={summary.onUpdateLatest}
-      >
-        Update now
-      </DropdownMenuItem>
-    );
   return (
     <Button
       type="button"

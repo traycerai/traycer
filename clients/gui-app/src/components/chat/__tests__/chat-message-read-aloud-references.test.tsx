@@ -14,6 +14,14 @@ import {
   createSynth,
   installSpeech,
 } from "@/components/chat/__tests__/fake-speech-synthesis";
+import {
+  OWNER_KEY,
+  answerListWith,
+  chatProjection,
+  listedRefRow,
+  disposeOpenEpicListings,
+  openEpicListing,
+} from "@/components/chat/__tests__/agent-reference-chip-support";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { EpicTreeRecord } from "@/lib/epic-selectors";
@@ -25,6 +33,8 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 
 const AGENT_ID = "3f2b9c4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f";
+/** The public id the open task's list carries for the chat `AGENT_ID`. */
+const PUBLIC_ID = "a8b9c0d1-2e3f-4a5b-8c6d-7e8f9a0b1c2d";
 const ROLE_CLAIM_ID = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
 
 const epic = vi.hoisted(() => ({
@@ -82,17 +92,29 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  disposeOpenEpicListings();
   installSpeech(null);
 });
 
 /**
- * `EpicSessionGate` only checks for a non-null handle; the mocked selectors
- * above are what read the epic, so the chips and the boundary row's
- * resolution both see the same agent and role claim.
+ * The open task lists the chat `AGENT_ID` with its public id. The mocked
+ * selectors above read the records and role claims, and the store holds the
+ * chat rows and public ids, so the chips and the boundary row's resolution
+ * both see the same agent and role claim.
  */
 function handle(): OpenEpicStoreHandle {
-  const value = {} as OpenEpicStoreHandle;
+  const value = openEpicListing({
+    chats: [chatProjection(AGENT_ID, "Planner")],
+  });
   handleHostIds.set(value, "host-1");
+  answerListWith(value, [
+    listedRefRow({
+      chatId: AGENT_ID,
+      ownerUserId: OWNER_KEY,
+      publicId: PUBLIC_ID,
+      title: "Planner",
+    }),
+  ]);
   return value;
 }
 
@@ -164,6 +186,12 @@ describe.each([
 ] as const)("reply read-aloud on %s", (_where, boundary) => {
   it("reads an agent reference as the chip shows it: the agent's name", () => {
     expect(spokenAfterPlay(`Ask ${AGENT_ID} for the plan.`, boundary)).toBe(
+      "Ask Planner for the plan.",
+    );
+  });
+
+  it("reads an agent's public id from the list as the chip shows it: the agent's name", () => {
+    expect(spokenAfterPlay(`Ask ${PUBLIC_ID} for the plan.`, boundary)).toBe(
       "Ask Planner for the plan.",
     );
   });

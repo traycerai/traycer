@@ -2799,12 +2799,8 @@ export const providersListResponseSchemaV108Preimage = lazySchema(() =>
   z.object({
     providers: z.array(providerCliStateSchemaV109),
     native: nativeListResultSchema.nullable().default(null),
-    // True on a sandbox host: it stores no provider credential
-    // (`SANDBOX_HOST_REFUSES_CREDENTIALS`), so API keys, logins and profiles
-    // are managed in the user's account and reach the sandbox through the
-    // egress broker. The Providers panel then replaces its credential controls
-    // with one line pointing there. Absent means false, which is every host
-    // that is not a sandbox and every host that predates the flag.
+    // Legacy flag for hosts that directed credential management to the
+    // account. Current hosts omit it and offer their own provider controls.
     //
     // A new KEY on `providers.list@10.5`. The frozen 10.0-10.4 responses strip
     // it on the within-major re-parse, so no emission gate is needed.

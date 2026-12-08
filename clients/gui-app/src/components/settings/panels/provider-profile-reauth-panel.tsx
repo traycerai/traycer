@@ -30,7 +30,10 @@ import {
   ProviderLoginRefusalAction,
   ProviderLoginRefusalMessage,
 } from "@/components/providers/provider-login-refusal";
-import { providerHostBlock } from "@/components/providers/provider-signin-availability";
+import {
+  isProviderLoginStartBlocked,
+  providerHostBlock,
+} from "@/components/providers/provider-signin-availability";
 import { providerLoginRetryLabel } from "@/lib/providers/provider-login-retry-label";
 import {
   AddProfileIdentityStep,
@@ -51,10 +54,8 @@ import {
   resultWithoutRow,
   type ProviderProfileLoginFlow,
 } from "./use-provider-profile-login-flow";
-import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
 import { profileSignInReconnects } from "@/components/providers/provider-profile-model";
 import type { CachedProviderProfilesReader } from "@/hooks/providers/use-cached-providers-list";
-import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
@@ -112,10 +113,6 @@ export function ProviderProfileReauthPanel({
   signInOutcomes,
 }: ProviderProfileReauthPanelProps): ReactNode {
   const openLink = useOpenLink();
-  // The floor under every way in (Sign in, Switch account, a deep link's
-  // auto-reauth): on a sandbox no sign-in starts, not even the automatic one
-  // this panel runs on mount.
-  const credentialRefusal = useHostCredentialRefusal(null);
   const signInHostId = useAddressableHostId();
   const startLogin = useProvidersStartLogin();
   const awaitLogin = useHostScopedProvidersAwaitLogin();
@@ -152,7 +149,6 @@ export function ProviderProfileReauthPanel({
   const antigravityChooserSupported = supportsAntigravitySignInMethodChooser({
     providerId: state.providerId,
     antigravityCli: state.antigravityCli,
-    credentialRefusal,
     loginVersion,
     isManagedProfile: entryProfile.kind === "managed",
     isEnvironmentTarget: environmentId !== null,
@@ -211,17 +207,17 @@ export function ProviderProfileReauthPanel({
   });
   useSettledReport(signInOutcomes, flow.state);
 
+  const startMethod = antigravityMethodForStartRequest({
+    chooserSupported: antigravityChooserSupported,
+    selectedMethod: antigravityMethod,
+  });
   const start = useCallback((): void => {
-    if (credentialRefusal !== null) return;
     flow.start({
       label: null,
       shareSkillsAndPlugins: false,
-      antigravityMethod: antigravityMethodForStartRequest({
-        chooserSupported: antigravityChooserSupported,
-        selectedMethod: antigravityMethod,
-      }),
+      antigravityMethod: startMethod,
     });
-  }, [antigravityChooserSupported, antigravityMethod, credentialRefusal, flow]);
+  }, [flow, startMethod]);
 
   const cancel = (): void => {
     flow.cancel();
@@ -243,18 +239,11 @@ export function ProviderProfileReauthPanel({
   }, [completed, onDone]);
 
   useEffect(() => {
-    if (
-      !shouldAutoStartReauth(
-        antigravityChooserSupported,
-        startedRef.current,
-        credentialRefusal,
-      )
-    ) {
-      return;
-    }
+    // Start once even if the flow changes while sign-in is in progress.
+    if (antigravityChooserSupported || startedRef.current) return;
     startedRef.current = true;
     start();
-  }, [antigravityChooserSupported, credentialRefusal, start]);
+  }, [antigravityChooserSupported, start]);
 
   // One-shot on its own ref, not on the dep list: the caller's handler is an
   // inline closure, so deps alone would re-fire this on every render the
@@ -271,19 +260,6 @@ export function ProviderProfileReauthPanel({
     handedOffRef.current = true;
     onSameAccountReconnected(handoffProfile);
   }, [handoffProfile, onSameAccountReconnected]);
-
-  if (credentialRefusal !== null) {
-    return (
-      <div className="flex flex-col gap-3 rounded-lg border border-border/60 bg-muted/20 p-3">
-        <CredentialRefusalNote refusal={credentialRefusal} />
-        <div>
-          <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
-            Back
-          </Button>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="flex flex-col gap-3 rounded-lg border border-border/60 bg-muted/20 p-3">
@@ -329,7 +305,7 @@ export function ProviderProfileReauthPanel({
           void openLink(url, "auth", null);
         }}
         onCancel={cancel}
-        retryBlocked={hostBlock?.kind === "macos"}
+        retryBlocked={isProviderLoginStartBlocked(hostBlock)}
         onRetry={() => {
           if (signInHostId !== null) redialHostForRetry(signInHostId);
           start();
@@ -661,18 +637,6 @@ function ProviderProfileReauthActions({
         </Button>
       ) : null}
     </div>
-  );
-}
-
-function shouldAutoStartReauth(
-  antigravityChooserSupported: boolean,
-  alreadyStarted: boolean,
-  credentialRefusal: string | null,
-): boolean {
-  return (
-    !antigravityChooserSupported &&
-    !alreadyStarted &&
-    credentialRefusal === null
   );
 }
 

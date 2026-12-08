@@ -42,10 +42,15 @@ import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 
 export interface ChatTurnMinimapProps {
   readonly ref?: Ref<HTMLDivElement>;
-  /** The array the list renders - the rail's `rowIndex` values feed
-   *  `positionAtIndex`, so they must live in LIST index space, which on the
-   *  windowed line includes placeholder rows. */
+  /** Every row of the chat, so the rail lists every turn. On the windowed
+   *  line this includes placeholder rows. The list holds a slice of these
+   *  starting at `listStartRef`. */
   readonly rows: ReadonlyArray<TranscriptListRow>;
+  /**
+   * Where the list's rows start in `rows`. A turn outside the list's slice has
+   * no position in it, and a turn inside it is asked for by its list index.
+   */
+  readonly listStartRef: RefObject<number>;
   /**
    * The window `rows` was merged from, or `null` on the legacy line. Read only
    * as the derive's cache key - see `chatTurnMinimapItems`, which is what keeps
@@ -109,6 +114,7 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     bottomInset,
     inViewRefreshRef,
     listRef,
+    listStartRef,
     rows,
     onSelect,
     senderFirst,
@@ -166,9 +172,23 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
   const refreshCurrent = useCallback((): void => {
     const rawState = listRef.current?.getState();
     if (rawState === undefined) return;
+    const listStart = listStartRef.current;
+    const listIndex = (rowIndex: number): number | null => {
+      const index = rowIndex - listStart;
+      return index >= 0 && index < rawState.data.length ? index : null;
+    };
     const next = resolveChatTurnMinimapCurrentIndex(
       {
         ...rawState,
+        sliceRange: { start: listStart, end: listStart + rawState.data.length },
+        positionAtIndex: (rowIndex) => {
+          const index = listIndex(rowIndex);
+          return index === null ? undefined : rawState.positionAtIndex(index);
+        },
+        sizeAtIndex: (rowIndex) => {
+          const index = listIndex(rowIndex);
+          return index === null ? undefined : rawState.sizeAtIndex(index);
+        },
         scrollLength: Math.max(
           0,
           rawState.scrollLength - Math.max(0, bottomInset),
@@ -180,7 +200,14 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     );
     if (next !== null)
       setCurrentIndex((current) => (current === next ? current : next));
-  }, [atEndRef, bottomInset, items, listRef, topOffsetAdjustmentRef]);
+  }, [
+    atEndRef,
+    bottomInset,
+    items,
+    listRef,
+    listStartRef,
+    topOffsetAdjustmentRef,
+  ]);
 
   useEffect(() => {
     inViewRefreshRef.current = refreshCurrent;

@@ -1,7 +1,6 @@
 import { useCallback } from "react";
 import { toast } from "sonner";
 import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { browserSessionsRefusal } from "@traycer-clients/shared/platform/browser-view";
 import {
   useMaybeBrowserOpenSessionsSnapshot,
@@ -10,11 +9,6 @@ import {
   type BrowserSessionsState,
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import {
-  CREDENTIALED_URL_REFUSAL_DESCRIPTION,
-  credentialedUrlRefusal,
-} from "@/hooks/host/use-host-credential-refusal";
-import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import { electronTabBinding } from "@/lib/browser-view/sessions/electron-tab-directory";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { useOpenExternalLink } from "@/lib/links/open-external-link";
@@ -67,8 +61,6 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
   // frame.
   const openSnapshot = useMaybeBrowserOpenSessionsSnapshot();
   const snapshot = useMaybeBrowserSessionsSnapshot();
-  const binding = useHostBinding();
-  const directory = binding === null ? null : binding.directory;
   const { openTile } = useEpicTileNavigation();
   const { mutateAsync: openExternal } = useOpenExternalLink();
 
@@ -96,25 +88,6 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
             ? browserSessionsRefusal(sessions)
             : "Browsers aren't connected on this host yet.",
         );
-        return;
-      }
-
-      // Before either RPC below (a navigate of a matched tab, or a new tab):
-      // a sandbox's browser is never sent a URL carrying a sign-in.
-      const refusal = credentialedUrlRefusal(
-        directoryEntry(directory, hostId),
-        input.url,
-      );
-      if (refusal !== null) {
-        toast.warning(refusal, {
-          description: CREDENTIALED_URL_REFUSAL_DESCRIPTION,
-          action: {
-            label: "Open in browser",
-            onClick: () => {
-              void openExternal(input.url).catch(ignoreError);
-            },
-          },
-        });
         return;
       }
 
@@ -162,15 +135,8 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
           );
         });
     },
-    [directory, openExternal, openTile, openSnapshot, snapshot],
+    [openExternal, openTile, openSnapshot, snapshot],
   );
-}
-
-function directoryEntry(
-  directory: HostDirectoryService | null,
-  hostId: string,
-): HostDirectoryEntry | null {
-  return directory === null ? null : directory.findById(hostId);
 }
 
 /**

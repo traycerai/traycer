@@ -121,6 +121,12 @@ const folderActionMocks = vi.hoisted(() => ({
 // because the real helper reaches a sonner instance this suite does not mount.
 const toastMocks = vi.hoisted(() => ({ errors: [] as string[] }));
 
+// The Antigravity account bar reads `providers.list`; these cases render a
+// tab outside a host runtime and a query client, and no Antigravity account.
+vi.mock("@/hooks/providers/use-providers-list-query", () => ({
+  useProvidersList: () => ({ data: undefined }),
+}));
+
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: (message: string) => {
     toastMocks.errors.push(message);
@@ -130,12 +136,6 @@ vi.mock("@/lib/reportable-error-toast", () => ({
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-1",
-}));
-
-// No host directory in this harness; the credential gate is the add and edit
-// dialogs' concern, not the origin and coverage rows'.
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => null,
 }));
 
 vi.mock("@/lib/host", () => ({

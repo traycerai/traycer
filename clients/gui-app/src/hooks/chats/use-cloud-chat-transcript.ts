@@ -24,6 +24,7 @@ import {
 export function useCloudChatTranscript(args: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly identity: CloudChatIdentity | null;
+  readonly expectedOwnerHostId?: string | undefined;
   readonly enabled: boolean;
   /**
    * The head digest the epic's RECORD row carries for this chat, or `null`

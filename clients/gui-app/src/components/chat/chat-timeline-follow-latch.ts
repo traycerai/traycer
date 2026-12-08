@@ -485,6 +485,14 @@ interface ChatTimelineFollowLatchOptions {
    * `isCorrectionSuppressed`.
    */
   readonly isReattachSuppressed: (() => boolean) | undefined;
+  /**
+   * True while the list holds a slice of the transcript that ends before its
+   * latest row (`transcript-row-slice.ts`). The list's bottom is then not the
+   * transcript's, so nothing grants follow, explicit go-live included: the
+   * owner moves the slice to the tail before it asks for the end. A reader
+   * who reaches the list's bottom is the slice's to extend.
+   */
+  readonly isTailOutsideList: (() => boolean) | undefined;
 }
 
 type ChatTimelineFollowGrantCause =
@@ -1489,6 +1497,7 @@ export function useChatTimelineFollowLatch(
     isCorrectionSuppressed,
     resolveSuppressedEndLanding,
     isReattachSuppressed,
+    isTailOutsideList,
   } = options;
   const permissionRef = useRef(initialScrollAtEnd);
   const [scrollNode, setScrollNode] = useState<HTMLElement | null>(null);
@@ -1810,8 +1819,11 @@ export function useChatTimelineFollowLatch(
     [isDroppedEndWrite],
   );
 
+  /** Returns whether the reader follows now: a grant is refused while the
+   *  chat's tail is outside the list. */
   const setFollowIntent = useCallback(
-    (isFollowing: boolean): void => {
+    (requested: boolean): boolean => {
+      const isFollowing = requested && isTailOutsideList?.() !== true;
       if (!isFollowing) cancelActiveCorrection();
       // Disarm only on an actual intent TRANSITION. An owned free navigation
       // (minimap/find/deep-link) arms departure while the viewport is still
@@ -1820,7 +1832,7 @@ export function useChatTimelineFollowLatch(
       // report must not consume the armed flag - otherwise every subsequent
       // (genuinely departing) report reads as layout-owned and the latch
       // yanks the jump straight back to the tail.
-      if (permissionRef.current === isFollowing) return;
+      if (permissionRef.current === isFollowing) return isFollowing;
       if (isFollowing) {
         readerDepartureScrollTopRef.current = null;
         departureOwedRef.current = false;
@@ -1833,15 +1845,17 @@ export function useChatTimelineFollowLatch(
       }
       permissionRef.current = isFollowing;
       onFollowIntentChangeRef.current?.(isFollowing);
+      return isFollowing;
     },
-    [cancelActiveCorrection],
+    [cancelActiveCorrection, isTailOutsideList],
   );
 
   // A detached reader becoming a following one is the transition a reader
   // feels. What made it is kept for the host, which knows the chat, to log
   // from `onFollowIntentChange` (`takeFollowGrant`).
   const grantFollow = useCallback(
-    (cause: ChatTimelineFollowGrantCause): void => {
+    (cause: ChatTimelineFollowGrantCause): boolean => {
+      if (isTailOutsideList?.() === true) return setFollowIntent(true);
       if (!permissionRef.current) {
         const node = listRef.current?.getScrollableNode();
         const lastReaderInputAt = lastReaderInputAtRef.current;
@@ -1859,12 +1873,13 @@ export function useChatTimelineFollowLatch(
           layoutHeld: isLayoutHeld(),
         };
       }
-      setFollowIntent(true);
+      return setFollowIntent(true);
     },
     [
       isCorrectionSuppressed,
       isLayoutHeld,
       isReattachSuppressed,
+      isTailOutsideList,
       listRef,
       setFollowIntent,
     ],
@@ -2256,8 +2271,7 @@ export function useChatTimelineFollowLatch(
     armedReaderDepartureRef.current = null;
     readerMomentumEndRef.current = null;
     ownsFreeNavigationRef.current = false;
-    grantFollow("owned-end-navigation");
-    createActiveCorrection();
+    if (grantFollow("owned-end-navigation")) createActiveCorrection();
   }, [createActiveCorrection, grantFollow, listRef]);
 
   const beginOwnedFreeNavigation = useCallback((): void => {
@@ -2414,7 +2428,7 @@ export function useChatTimelineFollowLatch(
         return false;
       }
       readerEndCandidateRef.current = null;
-      grantFollow("reader-end-candidate");
+      if (!grantFollow("reader-end-candidate")) return false;
       const list = listRef.current;
       if (list) startEndCorrection(list, node);
       return true;
@@ -2807,7 +2821,7 @@ export function useChatTimelineFollowLatch(
         return false;
       }
       readerMomentumEndRef.current = null;
-      grantFollow("reader-momentum-arrival");
+      if (!grantFollow("reader-momentum-arrival")) return false;
       const list = listRef.current;
       if (list) startEndCorrection(list, node);
       return true;
@@ -2966,7 +2980,7 @@ export function useChatTimelineFollowLatch(
         return false;
       }
       readerEndCandidateRef.current = null;
-      grantFollow("reader-end-reached-before-settle");
+      if (!grantFollow("reader-end-reached-before-settle")) return false;
       startEndCorrection(list, node);
       return true;
     },

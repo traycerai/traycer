@@ -53,8 +53,6 @@ const mcpMocks = vi.hoisted(() => ({
   discoverMutate: vi.fn(),
   authMutate: vi.fn(),
   openLink: vi.fn(),
-  /** What `useHostCredentialRefusal` answers; `null` is a host that takes sign-ins. */
-  credentialRefusal: null as string | null,
   listCalls: [] as Array<{
     providerId: string;
     scope: string;
@@ -110,15 +108,17 @@ const folderActionMocks = vi.hoisted(() => ({
 // because the real helper reaches a sonner instance this suite does not mount.
 const toastMocks = vi.hoisted(() => ({ errors: [] as string[] }));
 
+// The Antigravity account bar reads `providers.list`; these cases render a
+// tab outside a host runtime and a query client, and no Antigravity account.
+vi.mock("@/hooks/providers/use-providers-list-query", () => ({
+  useProvidersList: () => ({ data: undefined }),
+}));
+
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: (message: string) => {
     toastMocks.errors.push(message);
     return 0;
   },
-}));
-
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => mcpMocks.credentialRefusal,
 }));
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
@@ -425,7 +425,6 @@ describe("<ProviderMcpTab />", () => {
     mcpMocks.discoverMutate.mockReset();
     mcpMocks.authMutate.mockReset();
     mcpMocks.openLink.mockReset();
-    mcpMocks.credentialRefusal = null;
     mcpMocks.mutateIsPending = false;
     mcpMocks.listCalls = [];
     worktreeMocks.workspaces = [];
@@ -1301,34 +1300,7 @@ describe("<ProviderMcpTab />", () => {
     expect(mcpMocks.mutate).not.toHaveBeenCalled();
   });
 
-  it("renders no Sign in or Re-authenticate control, and shows the refusal, when the host takes no credentials", () => {
-    mcpMocks.credentialRefusal = "Sandboxes don't take sign-ins";
-    mcpMocks.listResult.data = {
-      servers: [
-        connectedServer({
-          name: "needs-login",
-          status: "needs_auth",
-          tools: [],
-        }),
-        connectedServer({ name: "broken", status: "error", tools: [] }),
-      ],
-    };
-    renderTab(
-      { ...FULL_CAPS, authActions: ["login", "logout", "forceReauth"] },
-      "codex",
-    );
-
-    expect(screen.getByTestId("credential-refusal").textContent).toBe(
-      "Sandboxes don't take sign-ins",
-    );
-    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Re-authenticate" }),
-    ).toBeNull();
-    expect(mcpMocks.authMutate).not.toHaveBeenCalled();
-  });
-
-  it("control: on a host that takes sign-ins the same servers offer Sign in and Re-authenticate, with no refusal", () => {
+  it("offers Sign in and Re-authenticate for a server that needs authentication", () => {
     mcpMocks.listResult.data = {
       servers: [
         connectedServer({
@@ -1343,7 +1315,6 @@ describe("<ProviderMcpTab />", () => {
       "codex",
     );
 
-    expect(screen.queryByTestId("credential-refusal")).toBeNull();
     expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
     expect(
       screen.getByRole("button", { name: "Re-authenticate" }),

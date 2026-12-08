@@ -570,6 +570,7 @@ function viewerSurfacesProps(): ChatLowerInteractionSurfacesProps {
   const access: ChatLowerAccessState = {
     isCopy: false,
     isViewer: true,
+    sandboxesReadOnly: true,
     canAct: false,
     readOnlyNotice: null,
   };

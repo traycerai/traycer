@@ -78,11 +78,7 @@ export function AntigravityAccountScopeBar(props: {
           onSelectProfile={context.onSelectedProfileIdChange}
           onCreateProfile={context.onAddProfile}
           createProfileDisabled={addProfileDisabled}
-          createProfileDisabledReason={
-            addProfileDisabled
-              ? (context.addProfileDisabledReason ?? undefined)
-              : undefined
-          }
+          createProfileDisabledReason={undefined}
           shortcutHintForIndex={noProfileShortcutHint}
           contentContainer={null}
           onCloseAutoFocus={null}

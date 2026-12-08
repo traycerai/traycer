@@ -3,6 +3,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,9 +16,12 @@ import {
   AUTO_JUDGE_UNAVAILABLE_DESCRIPTION,
   type PermissionMode,
 } from "@/components/home/data/landing-options";
+import { registerComposerFocus } from "@/lib/composer/composer-focus-registry";
+import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
 
 afterEach(() => {
   cleanup();
+  resetPrimaryFocusCoordinatorForTests();
 });
 
 function openMenu() {
@@ -33,6 +37,7 @@ interface RenderPickerOptions {
   readonly hostKnowsAutoMode: boolean;
   readonly turnActive: boolean;
   readonly judgeBilling: AutoJudgeBilling | null;
+  readonly closeFocus: "trigger" | "composer";
   readonly onOpenPermissionSettings: (() => void) | null;
   readonly onChange: (next: PermissionMode) => void;
 }
@@ -45,6 +50,7 @@ const DEFAULT_RENDER_PICKER_OPTIONS: RenderPickerOptions = {
   hostKnowsAutoMode: true,
   turnActive: false,
   judgeBilling: null,
+  closeFocus: "trigger",
   onOpenPermissionSettings: null,
   onChange: vi.fn(),
 };
@@ -69,7 +75,7 @@ function renderPicker(overrides: Partial<RenderPickerOptions>) {
       hostKnowsAutoMode={options.hostKnowsAutoMode}
       turnActive={options.turnActive}
       judgeBilling={options.judgeBilling}
-      closeFocus="trigger"
+      closeFocus={options.closeFocus}
       interactive
       onOpenPermissionSettings={options.onOpenPermissionSettings}
     />,
@@ -585,5 +591,42 @@ describe("<PermissionsPicker /> - Max Mode judge suffix", () => {
     openMenu();
 
     expect(within(autoMenuItem()).queryByText(/Max Mode/)).toBeNull();
+  });
+});
+
+describe("<PermissionsPicker /> - closeFocus='composer'", () => {
+  it("does not fall back to an unfocused split partner when closing with no active composer", async () => {
+    const partner = document.createElement("textarea");
+    document.body.append(partner);
+    const partnerFocus = vi.fn();
+    const unregisterPartner = registerComposerFocus(
+      "inactive-split-partner",
+      {
+        focus: (isCurrent) => {
+          partnerFocus();
+          if (isCurrent()) partner.focus();
+        },
+        containsActiveElement: (activeElement) => activeElement === partner,
+        isEligible: () => partner.isConnected,
+      },
+      false,
+      () => false,
+    );
+
+    try {
+      renderPicker({ closeFocus: "composer" });
+      openMenu();
+
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+
+      expect(partnerFocus).not.toHaveBeenCalled();
+      expect(document.activeElement).not.toBe(partner);
+    } finally {
+      unregisterPartner();
+      partner.remove();
+    }
   });
 });

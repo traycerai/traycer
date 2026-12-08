@@ -20,7 +20,6 @@ export interface AntigravityAccountTabContext {
   readonly onSelectedProfileIdChange: (profileId: string | null) => void;
   readonly onAddProfile: (() => void) | null;
   readonly canAddProfile: boolean;
-  readonly addProfileDisabledReason: string | null;
   readonly profileEnablementAvailable: boolean;
   readonly profileEnablementPending: (profileId: string | null) => boolean;
   readonly onSetProfileEnabled: (

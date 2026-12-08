@@ -95,8 +95,6 @@ import {
   type ProviderProfileLoginFlowState,
   type ProviderTargetLoginResult,
 } from "./use-provider-profile-login-flow";
-import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
-import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { AntigravitySignInMethodStepSection } from "./antigravity-sign-in-method-chooser";
 import {
@@ -169,15 +167,9 @@ export interface ProviderTargetLoginControls {
 function linkHeldOff(reasons: {
   readonly labelEmpty: boolean;
   readonly busy: boolean;
-  readonly credentialRefused: boolean;
   readonly macosBlocked: boolean;
 }): boolean {
-  return (
-    reasons.labelEmpty ||
-    reasons.busy ||
-    reasons.credentialRefused ||
-    reasons.macosBlocked
-  );
+  return reasons.labelEmpty || reasons.busy || reasons.macosBlocked;
 }
 
 interface AddProviderProfileDialogProps {
@@ -233,10 +225,7 @@ function ProviderProfileSignInDialog({
   readonly switchSourceProfileId: string | null;
 }): ReactNode {
   const openLink = useOpenLink();
-  // Every entry point gates on the target host already; this is the floor
-  // under all of them, so no sign-in ever starts on a sandbox.
   const signInHostId = client === null ? null : client.getActiveHostId();
-  const credentialRefusal = useHostCredentialRefusal(signInHostId);
   const redialSignInHost = (): void => {
     if (signInHostId !== null) redialHostForRetry(signInHostId);
   };
@@ -255,7 +244,6 @@ function ProviderProfileSignInDialog({
   const antigravityChooserSupported = supportsAntigravitySignInMethodChooser({
     providerId: state.providerId,
     antigravityCli: state.antigravityCli,
-    credentialRefusal,
     loginVersion,
     isManagedProfile: true,
     loginTarget: target,
@@ -465,7 +453,7 @@ function ProviderProfileSignInDialog({
   };
 
   const linkAccount = (): void => {
-    if (trimmedLabel.length === 0 || credentialRefusal !== null) return;
+    if (trimmedLabel.length === 0) return;
     // A fresh attempt supersedes any previously reported failure - covers
     // both the initial "Sign in" and the failed-state Retry.
     onFailedAttempt(null);
@@ -532,7 +520,6 @@ function ProviderProfileSignInDialog({
               onShareSkillsAndPluginsChange={setShareSkillsAndPlugins}
             />
 
-            <CredentialRefusalNote refusal={credentialRefusal} />
             <ProfileMacosNotice
               block={macosBlock}
               providerId={state.providerId}
@@ -567,7 +554,6 @@ function ProviderProfileSignInDialog({
               linkDisabled={linkHeldOff({
                 labelEmpty: trimmedLabel.length === 0,
                 busy: flow.busy,
-                credentialRefused: credentialRefusal !== null,
                 macosBlocked: macosBlock !== null,
               })}
               onLink={linkAccount}
@@ -620,7 +606,6 @@ function ProviderProfileSignInDialog({
           offersSignIns={offersSignIns}
           showsSignedIn={naming === null && recolorProfile.error === null}
           finalizing={finalizing}
-          signInAgainDisabled={credentialRefusal !== null}
           onUse={complete}
           onSignInWithAnother={linkAccount}
           listRereadPending={flow.listRereadPending}
@@ -639,7 +624,6 @@ function ProviderProfileSignInDialog({
               type="button"
               size="sm"
               variant="ghost"
-              disabled={credentialRefusal !== null}
               onClick={linkAccount}
             >
               Sign in again
@@ -1020,7 +1004,6 @@ function AddProfileOutcomeFooter({
   offersSignIns,
   showsSignedIn,
   finalizing,
-  signInAgainDisabled,
   onUse,
   onSignInWithAnother,
   listRereadPending,
@@ -1032,7 +1015,6 @@ function AddProfileOutcomeFooter({
   readonly offersSignIns: boolean;
   readonly showsSignedIn: boolean;
   readonly finalizing: boolean;
-  readonly signInAgainDisabled: boolean;
   readonly onUse: (profile: ProviderProfile) => void;
   readonly onSignInWithAnother: () => void;
   readonly listRereadPending: boolean;
@@ -1102,7 +1084,6 @@ function AddProfileOutcomeFooter({
           type="button"
           size="sm"
           variant="outline"
-          disabled={signInAgainDisabled}
           onClick={onSignInWithAnother}
         >
           {SIGN_IN_WITH_ANOTHER_TEXT}
