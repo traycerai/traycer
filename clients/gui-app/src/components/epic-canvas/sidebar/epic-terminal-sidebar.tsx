@@ -76,6 +76,7 @@ import {
 } from "@/components/epic-canvas/sidebar/use-epic-terminals-panel";
 import {
   FailedTerminalCreateRow,
+  TerminalsComputerNeededState,
   TerminalsEmptyState,
   TerminalsErrorState,
   TerminalsLoadingState,
@@ -206,6 +207,11 @@ function TerminalSidebarBody(props: TerminalSidebarBodyProps) {
     }
     clearSidebarNodeRevealRequest(props.tabId, revealRequest.nonce);
   }, [panel.rows, props.tabId, revealRequest]);
+  if (panel.computerNeeded) {
+    return (
+      <TerminalsComputerNeededState testIdPrefix={TERMINALS_TEST_ID_PREFIX} />
+    );
+  }
   if (panel.isLoading) {
     return <TerminalsLoadingState testIdPrefix={TERMINALS_TEST_ID_PREFIX} />;
   }

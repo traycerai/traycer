@@ -17,6 +17,7 @@ import {
   type ChatSearchMergedResults,
 } from "@/lib/chat-search/chat-search-results";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /** Everything a search request carries except the per-section paging. */
 export type ChatSearchBaseRequest = Omit<
@@ -57,7 +58,7 @@ export const CHAT_SEARCH_QUERY_OPTIONS = {
   // Neither refusal is transient: `E_HOST_UNSUPPORTED` is a host without the
   // index, `E_INVALID_ARGUMENT` a request the host will refuse again.
   retry: (failureCount: number, error: HostRpcError) =>
-    error.code !== "E_HOST_UNSUPPORTED" &&
+    !isUnservedMethodCode(error.code) &&
     error.code !== "E_INVALID_ARGUMENT" &&
     failureCount < 2,
   // No placeholderData: the status carries no request identity, so a held
@@ -72,7 +73,7 @@ function statusOf(
 ): Exclude<ChatSearchStatus, { readonly kind: "idle" | "ready" }> | null {
   const failed = results.find((result) => result.isError);
   if (failed !== undefined) {
-    return failed.error.code === "E_HOST_UNSUPPORTED"
+    return isUnservedMethodCode(failed.error.code)
       ? { kind: "unsupported" }
       : { kind: "error", message: failed.error.message };
   }

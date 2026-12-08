@@ -28,6 +28,7 @@ import {
 } from "@/lib/host-error-toast";
 import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /** Shown when the person may not attach the task to the team. */
 export const ATTACH_ENVIRONMENT_REFUSED_COPY =
@@ -44,7 +45,7 @@ export function toastAttachEnvironmentNeedsOwnHost(): void {
 
 /** A host that predates `epic.attachEnvironment` answers this for it alone. */
 export function isAttachEnvironmentUnsupported(error: unknown): boolean {
-  return error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED";
+  return error instanceof HostRpcError && isUnservedMethodCode(error.code);
 }
 
 /**

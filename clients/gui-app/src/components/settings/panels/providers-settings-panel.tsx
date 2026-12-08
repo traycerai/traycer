@@ -1,4 +1,5 @@
 import { useAccountProfileSetEnabledForClient } from "@/hooks/providers/use-account-profile-set-enabled";
+import { ConnectComputerAction } from "@/components/host/connect-computer-action";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import {
   createContext,
@@ -816,6 +817,13 @@ function ProvidersPanelBody({
         return (
           <div className="px-6 py-8 text-ui-sm text-destructive">
             {HOST_UNSUPPORTED_MESSAGE}
+          </div>
+        );
+      }
+      if (query.error.code === "E_COMPUTER_NEEDED") {
+        return (
+          <div className="px-6 py-8">
+            <ConnectComputerAction beforeOpen={null} size="sm" />
           </div>
         );
       }

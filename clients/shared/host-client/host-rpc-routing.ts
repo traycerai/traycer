@@ -112,6 +112,17 @@ export function hostRpcRouteOf(method: string): HostRpcRoute | null {
 }
 
 /**
+ * Whether a refusal says the peer a call was aimed at serves no such method
+ * for as long as it is that peer: a host that predates it
+ * (`E_HOST_UNSUPPORTED`), or Traycer cloud asked for a computer's own
+ * (`E_COMPUTER_NEEDED`, refused here before anything is sent). Asking the
+ * same peer again gets the same answer.
+ */
+export function isUnservedMethodCode(code: RpcErrorCode): boolean {
+  return code === "E_HOST_UNSUPPORTED" || code === "E_COMPUTER_NEEDED";
+}
+
+/**
  * The serving tier of this process, decided once from build configuration
  * (see the module doc) and frozen.
  */
@@ -358,8 +369,8 @@ export function decideHostRpcDispatch(
       if (target !== null && isPoolHostDirectoryEntry(target)) {
         return {
           kind: "refuse",
-          code: "E_HOST_UNSUPPORTED",
-          message: "The server pool does not serve this method",
+          code: "E_COMPUTER_NEEDED",
+          message: "This needs one of your computers",
         };
       }
       return dispatchToTarget(target);

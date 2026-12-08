@@ -22,6 +22,7 @@ import {
   decodeStringMapSnapshot,
   encodeStringMapSnapshot,
 } from "@/lib/string-map-snapshot";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 const EMPTY_TASK_TITLES: ReadonlyMap<string, string> = new Map();
 
@@ -153,7 +154,12 @@ function combineTaskContextTitleResults(
   results: Array<UseQueryResult<GetTaskContextsResponse, HostRpcError>>,
 ): ReadonlyMap<string, string> {
   // Older host: method unsupported → stay on tier 1 only (no throw).
-  if (results.some((result) => result.error?.code === "E_HOST_UNSUPPORTED")) {
+  if (
+    results.some(
+      (result) =>
+        result.error !== null && isUnservedMethodCode(result.error.code),
+    )
+  ) {
     return EMPTY_TASK_TITLES;
   }
   const titles = new Map<string, string>();

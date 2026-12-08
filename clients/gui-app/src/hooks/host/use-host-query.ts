@@ -205,6 +205,23 @@ export interface UseHostQueryWithResponseMapOptions<
 }
 
 /**
+ * A host read's result. `computerNeeded` is set beside the error when the
+ * method is a computer's own and the client it is read on is Traycer cloud,
+ * which refused it before sending (`E_COMPUTER_NEEDED`): a surface that knows
+ * shows "Connect a computer" in its place.
+ */
+export type HostQueryResult<TData> = UseQueryResult<TData, HostRpcError> & {
+  readonly computerNeeded: boolean;
+};
+
+function withComputerNeeded<TData>(
+  result: UseQueryResult<TData, HostRpcError>,
+  computerNeeded: boolean,
+): HostQueryResult<TData> {
+  return Object.assign(result, { computerNeeded });
+}
+
+/**
  * `useHostQuery`'s options, derived from `UseHostQueryWithResponseMapOptions`
  * (dropping `mapResponse`, which `useHostQuery` fixes to the identity) so the
  * two option shapes can't drift out of sync.
@@ -376,7 +393,7 @@ export function useHostQuery<
   Method extends keyof Registry & keyof HostRpcRegistry & string,
 >(
   args: UseHostQueryOptions<Registry, Method>,
-): UseQueryResult<ResponseOfMethod<Registry, Method>, HostRpcError> {
+): HostQueryResult<ResponseOfMethod<Registry, Method>> {
   return useHostQueryWithResponseMap<
     Registry,
     Method,
@@ -405,7 +422,7 @@ export function useHostQueryWithResponseMap<
     TData,
     TRequestContext
   >,
-): UseQueryResult<TData, HostRpcError> {
+): HostQueryResult<TData> {
   const { client, method, params, mapResponse } = args;
   const queryClient = useQueryClient();
   const conditionPollCoordinator =
@@ -511,7 +528,7 @@ export function useHostQueryWithResponseMap<
       }
     });
 
-  return useQuery<TData, HostRpcError, TData>(
+  const result = useQuery<TData, HostRpcError, TData>(
     queryOptions<TData, HostRpcError, TData>({
       ...queryOptionsWithoutReservedFields,
       ...tablePollingOptions,
@@ -548,6 +565,7 @@ export function useHostQueryWithResponseMap<
       },
     }),
   );
+  return withComputerNeeded(result, result.error?.code === "E_COMPUTER_NEEDED");
 }
 
 function shareHostStatus(previous: unknown, next: unknown): unknown {
