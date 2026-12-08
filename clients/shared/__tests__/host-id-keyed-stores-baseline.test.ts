@@ -171,6 +171,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
     },
+  "desktop/src/electron-main/browser-view/remote-network/remote-networks.ts::observersByHostKey":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "This desktop's own cookie observer of a remote partition, found by the person and home it writes back to so a flush can reach it; it goes when that partition's network ends, and holds no host or mint answer",
+    },
   "desktop/src/electron-main/desktop-state/desktop-state-service.ts::recordCutoffs":
     {
       class: "NOT-AN-ANSWER",
