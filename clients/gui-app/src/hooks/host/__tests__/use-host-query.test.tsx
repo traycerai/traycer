@@ -5,13 +5,23 @@ import {
   QueryClientProvider,
   type Query,
 } from "@tanstack/react-query";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  renderHook,
+  waitFor,
+  type RenderHookResult,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import {
+  createHostRpcTierPlan,
+  NO_SERVING_PEER_DECISION,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   mockLocalHostEntry,
   mockRemoteHostEntry,
@@ -45,6 +55,7 @@ import { USAGE_SUMMARY_RESPONSE_TIMEOUT_MS } from "@/lib/usage-analytics/usage-s
 import {
   useHostMutation,
   useHostQuery,
+  type HostQueryResult,
   useHostQueryEntryHash,
   useHostQueryWithResponseMap,
 } from "@/hooks/host/use-host-query";
@@ -2273,5 +2284,113 @@ describe("useHostQueryEntryHash", () => {
     // that authorizes a decision on evidence about another read.
     expect(seen.length).toBeGreaterThan(1);
     for (const render of seen) expect(render.named).toBe(render.read);
+  });
+});
+
+describe("useHostQuery on Traycer cloud for a computer's own method", () => {
+  afterEach(() => {
+    cleanup();
+    resetHostConnectionRegistryForTest();
+  });
+
+  function mountTerminalList(requesterHostId: string): {
+    readonly rendered: RenderHookResult<
+      HostQueryResult<ResponseOfMethod<HostRpcRegistry, "terminal.list">>,
+      unknown
+    >;
+    readonly messenger: MockHostMessenger<HostRpcRegistry>;
+    readonly queryClient: QueryClient;
+    readonly dispose: () => void;
+  } {
+    const queryClient = createAppQueryClient();
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "req-terminal-list",
+      handlers: {
+        "terminal.list": () => ({ sessions: [], homeCwd: null }),
+      },
+    });
+    const hostClient = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      schedulingPolicy: hostRpcSchedulingPolicy,
+      invalidator: createHostQueryInvalidator(queryClient),
+      findHostById: (hostId) => {
+        if (hostId === POOL_HOST_ID) return poolEntry;
+        return hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null;
+      },
+      routing: {
+        plan: createHostRpcTierPlan(poolEntry),
+        selectedHostId: () => null,
+        serving: () => NO_SERVING_PEER_DECISION,
+      },
+      messenger,
+    });
+    hostClient.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "tok-computer-needed",
+      }),
+    );
+    const client = hostClient.createRequesterForHostId(requesterHostId);
+    const Wrapper = (props: { readonly children: ReactNode }): ReactNode => (
+      <QueryClientProvider client={queryClient}>
+        {props.children}
+      </QueryClientProvider>
+    );
+    const rendered = renderHook(
+      () =>
+        useHostQuery<HostRpcRegistry, "terminal.list">({
+          cacheKeyIdentity: undefined,
+          client,
+          method: "terminal.list",
+          params: { scope: { kind: "epic", epicId: "epic-1" } },
+          options: null,
+        }),
+      { wrapper: Wrapper },
+    );
+    return {
+      rendered,
+      messenger,
+      queryClient,
+      dispose: () => {
+        rendered.unmount();
+        hostClient.dispose();
+        queryClient.clear();
+      },
+    };
+  }
+
+  it("reports computerNeeded with E_COMPUTER_NEEDED, fails once without a retry, and sends nothing", async () => {
+    const { rendered, messenger, queryClient, dispose } =
+      mountTerminalList(POOL_HOST_ID);
+    try {
+      await waitFor(() => {
+        expect(rendered.result.current.isError).toBe(true);
+      });
+      expect(rendered.result.current.computerNeeded).toBe(true);
+      expect(rendered.result.current.error?.code).toBe("E_COMPUTER_NEEDED");
+      expect(rendered.result.current.failureCount).toBe(1);
+      expect(
+        queryForMethod(queryClient, "terminal.list").state.fetchFailureCount,
+      ).toBe(1);
+      expect(messenger.calls).toHaveLength(0);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("leaves computerNeeded false for a computer", async () => {
+    const { rendered, messenger, dispose } = mountTerminalList(
+      mockLocalHostEntry.hostId,
+    );
+    try {
+      await waitFor(() => {
+        expect(rendered.result.current.isSuccess).toBe(true);
+      });
+      expect(rendered.result.current.computerNeeded).toBe(false);
+      expect(messenger.calls).toHaveLength(1);
+    } finally {
+      dispose();
+    }
   });
 });
