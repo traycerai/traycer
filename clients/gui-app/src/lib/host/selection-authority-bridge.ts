@@ -166,6 +166,15 @@ export function mountSelectionAuthorityBridge(
       pendingNarration = event;
       flushNarration(kernel.snapshot().selectionRevision);
     }),
+    // The engine asks for a re-attach after an account switch, having dropped
+    // its own serving history: no computer has served this window for the
+    // incoming account, so none it later serves from the pool is a switch
+    // from another account's computer. The engine's other re-attach, a new
+    // preferred-host lifetime, forgets it too, which can only keep a notice
+    // silent.
+    options.client.onReattachRequired(() => {
+      serviceMemory.lastServingComputerId = null;
+    }),
   ];
 
   // The kernel is already started, so its attach may well have settled before

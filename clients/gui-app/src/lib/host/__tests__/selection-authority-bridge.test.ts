@@ -1941,6 +1941,41 @@ describe("mountSelectionAuthorityBridge", () => {
       expect(toastSpy).not.toHaveBeenCalled();
     });
 
+    it("narrates nothing when another account's computer takes service after an account switch", async () => {
+      const { authority, kernel } = await mountServingWindow("acct-1", [
+        "host-a",
+      ]);
+      const toastSpy = vi.spyOn(toast, "info");
+      kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
+      kernel.sessionEstablished("host-a", "a-ready", "remote-relay", null);
+      expect(authority.engine.snapshot()).toMatchObject({
+        effectiveHostId: "host-a",
+        servingPeer: { kind: "computer", hostId: "host-a" },
+      });
+
+      authority.identity.set("acct-2");
+      authority.fleet.publish(1, null, [
+        { hostId: "host-c", kind: "remote", teamOwned: false, route: "relay" },
+      ]);
+      await flushMicrotasks();
+      expect(authority.engine.snapshot()).toMatchObject({
+        servingPeer: { kind: "pool" },
+      });
+      expect(
+        authority.engine.snapshot().leases.map((lease) => lease.hostId),
+      ).toEqual(["host-c"]);
+      expect(toastSpy).not.toHaveBeenCalled();
+
+      kernel.sessionEstablished("host-c", "c-ready", "remote-relay", null);
+      authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+      await flushMicrotasks();
+      expect(authority.engine.snapshot()).toMatchObject({
+        effectiveHostId: "host-c",
+        servingPeer: { kind: "computer", hostId: "host-c" },
+      });
+      expect(toastSpy).not.toHaveBeenCalled();
+    });
+
     it("narrates nothing for ten failed attempts on offline computers while the pool serves", async () => {
       const { authority, kernel, selectionEvents } = await mountServingWindow(
         "pool-failed-attempts",
@@ -1948,6 +1983,13 @@ describe("mountSelectionAuthorityBridge", () => {
       );
       const toastSpy = vi.spyOn(toast, "info");
       kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
+      kernel.sessionEstablished("host-0", "host-0-ready", "remote-relay", null);
+      expect(authority.engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "host-0",
+      });
+      // A computer has served this window before the pool takes over.
+      kernel.sessionLost("host-0", "host-0-ready", "remote-relay");
       selectionEvents.length = 0;
 
       for (let attempt = 0; attempt < 10; attempt += 1) {
