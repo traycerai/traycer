@@ -197,6 +197,7 @@ function SandboxTileOverlayLayer(props: {
   const costs = useSandboxCosts();
   const keptFilesMc = sandboxKeptFilesMc(
     costs.data?.sandboxes.find((row) => row.sandboxId === summary?.id) ?? null,
+    overlay.kind === "frozen",
   );
   return (
     <div

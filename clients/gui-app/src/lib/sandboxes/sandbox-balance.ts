@@ -100,12 +100,17 @@ export function frozenDestroyAt(frozenAt: number): number {
 }
 
 /**
- * What a frozen row's kept files cost at the payer's next top-up, or `null`
- * when the server names nothing above zero (an older server, an unpriced or
- * Automations row, or a row that is not frozen).
+ * What a frozen sandbox's kept files cost at the payer's next top-up, or
+ * `null` when the server names nothing above zero (an older server, an
+ * unpriced or Automations row, or a row that is not frozen). `frozen` is the
+ * sandbox on screen: the cost list refreshes apart from it, so after a top-up
+ * its row can still say frozen for a sandbox that has thawed.
  */
-export function sandboxKeptFilesMc(cost: SandboxCost | null): number | null {
-  if (cost === null || !cost.frozen) return null;
+export function sandboxKeptFilesMc(
+  cost: SandboxCost | null,
+  frozen: boolean,
+): number | null {
+  if (!frozen || cost === null || !cost.frozen) return null;
   const kept = cost.keptFilesMillicredits;
   return kept !== null && kept > 0 ? kept : null;
 }

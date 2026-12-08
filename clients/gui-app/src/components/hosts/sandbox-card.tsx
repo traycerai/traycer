@@ -709,7 +709,7 @@ function SandboxCostLedger(props: {
     null;
   const balanceMc = sandboxBalanceMc(user);
   const burn = costs.data?.awakeBurnMillicreditsPerHour ?? null;
-  const keptFilesMc = sandboxKeptFilesMc(cost);
+  const keptFilesMc = sandboxKeptFilesMc(cost, props.frozen);
   return (
     <>
       <dl className="col-span-full grid grid-cols-subgrid gap-y-1">

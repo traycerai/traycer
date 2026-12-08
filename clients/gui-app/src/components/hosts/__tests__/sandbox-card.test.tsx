@@ -2329,14 +2329,15 @@ describe("Overview Costs and Secrets tabs", () => {
     );
   });
 
-  function renderLedger(cost: SandboxCost): void {
+  /** `sandboxFrozen`: the card's sandbox, apart from the cached cost row. */
+  function renderLedger(cost: SandboxCost, sandboxFrozen: boolean): void {
     mocks.costs = {
       sandboxes: [cost],
       awakeBurnMillicreditsPerHour: 0,
       todayYoursMillicredits: 0,
       todayByEnvironment: [],
     };
-    renderCosts(sandboxOf("suspended", cost.frozen, {}));
+    renderCosts(sandboxOf("suspended", sandboxFrozen, {}));
   }
 
   function ledgerLabels(): string[] {
@@ -2363,7 +2364,7 @@ describe("Overview Costs and Secrets tabs", () => {
   ])(
     "lists a frozen sandbox's kept files (%i mc) after Storage, rounded up to %s",
     (keptFilesMillicredits, shown) => {
-      renderLedger({ ...COST, frozen: true, keptFilesMillicredits });
+      renderLedger({ ...COST, frozen: true, keptFilesMillicredits }, true);
 
       expect(ledgerLabels()).toEqual([
         "Today",
@@ -2381,27 +2382,39 @@ describe("Overview Costs and Secrets tabs", () => {
   );
 
   it.each([
-    ["a frozen sandbox with no amount", true, null],
-    ["a frozen sandbox with a zero amount", true, 0],
-    ["a sandbox that is not frozen", false, 1_221],
+    ["a frozen sandbox with no amount", true, true, null],
+    ["a frozen sandbox with a zero amount", true, true, 0],
+    ["a sandbox that is not frozen", false, false, 1_221],
+    [
+      "a thawed sandbox whose cached cost row still says frozen",
+      false,
+      true,
+      1_221,
+    ],
   ])(
     "adds no kept-files row for %s",
-    (_label, frozen, keptFilesMillicredits) => {
-      renderLedger({ ...COST, frozen, keptFilesMillicredits });
+    (_label, sandboxFrozen, costFrozen, keptFilesMillicredits) => {
+      renderLedger(
+        { ...COST, frozen: costFrozen, keptFilesMillicredits },
+        sandboxFrozen,
+      );
 
       expect(ledgerLabels()).toEqual(LEDGER_LABELS);
     },
   );
 
   it("reads the kept files on the Storage row once a top-up has taken them", () => {
-    renderLedger({
-      ...COST,
-      frozen: false,
-      charged: {
-        ...COST.charged,
-        storageMillicredits: COST.charged.storageMillicredits + 1_221,
+    renderLedger(
+      {
+        ...COST,
+        frozen: false,
+        charged: {
+          ...COST.charged,
+          storageMillicredits: COST.charged.storageMillicredits + 1_221,
+        },
       },
-    });
+      false,
+    );
 
     expect(ledgerLabels()).toEqual(LEDGER_LABELS);
     expect(
