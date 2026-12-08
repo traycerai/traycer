@@ -90,6 +90,15 @@ export interface BrowserCookieChangeObserverOptions {
    * explicitly removed keys).
    */
   readonly includeSessionCookieRemovals: boolean;
+  /**
+   * When an earlier observer of this SAME already-loaded jar attached in this
+   * process, on {@link monotonicNow}'s clock. The startup grace window guards
+   * a store's first load, which happens once per jar per process, so an
+   * observer rebuilt over that jar - a remote partition's network ended and
+   * built again - starts its window from here and not from its own attach.
+   * Absent for the first observer of a jar.
+   */
+  readonly graceAnchor?: number;
 }
 
 // ponytail: quiet time trades login latency for fewer deltas; tune from live traffic.
@@ -287,7 +296,9 @@ export class BrowserCookieChangeObserver {
       this.recordChange(cookie, cause, removed);
     };
     this.listener = listener;
-    this.attachedAt = this.options.monotonicNow();
+    const now = this.options.monotonicNow();
+    const anchor = this.options.graceAnchor;
+    this.attachedAt = anchor === undefined ? now : Math.min(anchor, now);
     this.options.cookies.on("changed", listener);
   }
 

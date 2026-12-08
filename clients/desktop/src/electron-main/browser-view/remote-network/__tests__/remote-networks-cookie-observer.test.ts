@@ -650,6 +650,51 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     );
   });
 
+  it("witnesses a page's sign-out right after saving is turned back on, once the partition's first minute is over", async () => {
+    const entries = new Map<string, HostDirectoryEntry>([
+      [
+        "home-1",
+        makeRemoteEntry({
+          hostId: "home-1",
+          label: "Home One",
+          kind: "personal",
+          ownerId: "user-a",
+          ownerKind: "user",
+        }),
+      ],
+    ]);
+    const delivered: RemotePartitionObservedDelta[] = [];
+    const networks = makeNetworks({
+      userId: () => "user-a",
+      entries,
+      delivered,
+      online: () => true,
+      onPortOpen: () => undefined,
+    });
+    const first = await networks.ensure("home-1");
+    if (first.kind !== "ready") throw new Error("expected ready");
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_REMOVAL_GRACE_MS);
+
+    // Saving off ends the persisted network and its observer; saving on
+    // builds both again over the same, already-loaded partition Session.
+    await setBrowserSavedLoginsEnabled(false);
+    await networks.endNetworksOffCurrentPartition();
+    await setBrowserSavedLoginsEnabled(true);
+    const again = await networks.ensure("home-1");
+    if (again.kind !== "ready") throw new Error("expected ready");
+    expect(again.partition).toBe(first.partition);
+
+    const sess = getOrCreateSession(again.partition);
+    const signedIn = makeCookie({ name: "e2e_persist", domain: "login.test" });
+    sess.seed(signedIn);
+    sess.removeLocalWithCause(signedIn, "explicit");
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+
+    expect(delivered.map((event) => event.delta.removedKeys)).toEqual([
+      [{ domain: "login.test", name: "e2e_persist", path: "/" }],
+    ]);
+  });
+
   it("emits unsuppressed removals on clearSiteInTab and clearRemoteSiteForUser (including cold persisted entries and session cookies)", async () => {
     const entries = new Map<string, HostDirectoryEntry>([
       [

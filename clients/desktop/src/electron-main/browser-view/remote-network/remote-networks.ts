@@ -202,6 +202,16 @@ let active: RemoteNetworks | null = null;
  * computer as someone allowed to use it is the permission; there is no grant,
  * no task and no per-tab credential.
  */
+/**
+ * When each partition Session's first cookie observer attached in this
+ * process. A Session lives for the process, and its store loads - and runs the
+ * boot-time cleanup the observer's grace window guards - once, on first use.
+ * An observer built again over the same Session later (saving turned back on,
+ * a route lost and rebuilt, an account followed back) starts its window from
+ * here, so a page's real sign-out is not withheld for another minute.
+ */
+const observerGraceAnchors = new WeakMap<object, number>();
+
 export class RemoteNetworks {
   private readonly networks = new Map<string, PartitionNetwork>();
   private readonly networksByPort = new Map<number, PartitionNetwork>();
@@ -1041,8 +1051,10 @@ export class RemoteNetworks {
     ) {
       return;
     }
+    const graceAnchor = observerGraceAnchors.get(partitionSession);
     const observer = new BrowserCookieChangeObserver({
       cookies: partitionSession.cookies,
+      ...(graceAnchor === undefined ? {} : { graceAnchor }),
       includeSessionCookieRemovals: true,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
       now: () => Date.now(),
@@ -1069,6 +1081,9 @@ export class RemoteNetworks {
     this.observersBySession.set(partitionSession, observer);
     this.observersByHostKey.set(hostKeyOf(userId, target.hostId), record);
     observer.attach();
+    if (graceAnchor === undefined) {
+      observerGraceAnchors.set(partitionSession, performance.now());
+    }
   }
 
   private disposeObserver(partition: string): void {
