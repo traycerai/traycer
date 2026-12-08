@@ -1012,16 +1012,15 @@ export class BrowserViewManager {
 
   /**
    * Closes every guest drawn in `partitionSession`, in every window, and
-   * answers the ones this call closed: a guest already closing for another
-   * reason is someone else's to report.
+   * answers them. A guest whose close another caller already started is not
+   * among them: `closeEntry` runs `destroyEntry` up to its registry removal
+   * before returning, so that guest has left the registry by now.
    */
   async closeGuestsInSession(
     partitionSession: object,
   ): Promise<readonly BrowserViewNativeTabCapability[]> {
     const closing = Array.from(this.entries.guestValues()).filter(
-      (entry) =>
-        entry.webContents.session === partitionSession &&
-        entry.closePromise === null,
+      (entry) => entry.webContents.session === partitionSession,
     );
     await Promise.all(closing.map((entry) => this.closeEntry(entry)));
     return closing.map(nativeCapabilityOf);
