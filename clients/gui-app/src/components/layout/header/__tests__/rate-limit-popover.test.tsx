@@ -110,6 +110,9 @@ type MockState = {
   // batch array). See `provider-rate-limit-fetch.test.ts` for the mechanism
   // itself; this fixture only proves each call site here dispatches it right.
   fetchProviderRateLimits: Mock<(...args: unknown[]) => Promise<unknown>>;
+  refetchProvidersListAfterRefresh: Mock<
+    (scope: unknown, reads: readonly Promise<unknown>[]) => Promise<void>
+  >;
   refreshProfileStatus: Mock<(...args: unknown[]) => Promise<unknown>>;
   consumeReset: Mock<
     (
@@ -156,6 +159,7 @@ const mocks = vi.hoisted<MockState>(() => ({
   traycerUsageUpdatedAt: {},
   openSettings: vi.fn(),
   fetchProviderRateLimits: vi.fn((..._args: unknown[]) => Promise.resolve()),
+  refetchProvidersListAfterRefresh: vi.fn(() => Promise.resolve()),
   refreshProfileStatus: vi.fn((..._args: unknown[]) => Promise.resolve()),
   consumeReset: vi.fn(),
   lastUseHostQueriesOptions: null,
@@ -332,6 +336,12 @@ vi.mock("@/lib/rate-limits/provider-rate-limit-fetch", () => ({
   // module load.
   fetchProviderRateLimits: (...args: unknown[]) =>
     mocks.fetchProviderRateLimits(...args),
+}));
+vi.mock("@/lib/rate-limits/refetch-providers-list-after-refresh", () => ({
+  refetchProvidersListAfterRefresh: (
+    scope: unknown,
+    reads: readonly Promise<unknown>[],
+  ) => mocks.refetchProvidersListAfterRefresh(scope, reads),
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: mocks.openSettings }),
@@ -1121,6 +1131,7 @@ beforeEach(() => {
   mocks.fetchProviderRateLimits = vi.fn((..._args: unknown[]) =>
     Promise.resolve(),
   );
+  mocks.refetchProvidersListAfterRefresh = vi.fn(() => Promise.resolve());
   mocks.refreshProfileStatus = vi.fn((..._args: unknown[]) =>
     Promise.resolve(),
   );
@@ -2400,7 +2411,61 @@ describe("<RateLimitPopover /> rail", () => {
     );
   });
 
-  it("moves a profile card's Updated time when a provider Refresh brings a newer reading than the list's", () => {
+  it("dates a profile card by the list, which one refetch moves after a provider Refresh's reads settle", async () => {
+    const profiles = ["work-profile", "home-profile"].map((profileId) =>
+      providerProfile({
+        profileId,
+        kind: "managed",
+        label: profileId,
+        tier: "Pro",
+        usageUpdatedAt: NOW - 4 * 60_000,
+      }),
+    );
+    const configure = (usageUpdatedAt: number): void => {
+      mocks.configured = [
+        {
+          providerId: "codex",
+          lane: "ephemeralProcess",
+          profiles: profiles.map((profile) => ({ ...profile, usageUpdatedAt })),
+          fetchEligibility: { ambient: false, managedProfiles: true },
+        },
+      ];
+    };
+    configure(NOW - 4 * 60_000);
+    mocks.results = Object.fromEntries(
+      profiles.map((profile) => [
+        resultKey("codex", profile.profileId),
+        readyResult(codexReady()),
+      ]),
+    );
+    // The host's list answers with the capture time of the reading the click
+    // just took.
+    mocks.refetchProvidersListAfterRefresh.mockImplementation(
+      async (_scope, reads) => {
+        await Promise.all(reads);
+        configure(Date.now());
+      },
+    );
+
+    const { rerenderPopover } = renderPopover();
+    fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
+    const card = (): HTMLElement =>
+      screen.getByTestId("rate-limit-profile-card-codex-work-profile");
+    expect(within(card()).getByText("4m ago")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Codex" }));
+
+    expect(mocks.refetchProvidersListAfterRefresh).toHaveBeenCalledTimes(1);
+    expect(mocks.refetchProvidersListAfterRefresh).toHaveBeenCalledWith(
+      fetchScope,
+      [expect.any(Promise), expect.any(Promise)],
+    );
+    await mocks.refetchProvidersListAfterRefresh.mock.results[0]?.value;
+    rerenderPopover();
+    expect(within(card()).getByText("Just now")).toBeTruthy();
+  });
+
+  it("keeps a profile card's older Updated time when an automatic read is answered from the host's gauge", () => {
     const managed = providerProfile({
       profileId: "work-profile",
       kind: "managed",
@@ -2416,29 +2481,15 @@ describe("<RateLimitPopover /> rail", () => {
         fetchEligibility: { ambient: false, managedProfiles: true },
       },
     ];
-    const stale = readyResult(codexReady());
-    mocks.results = {
-      [resultKey("codex", "work-profile")]: {
-        ...stale,
-        data:
-          stale.data === undefined
-            ? undefined
-            : { ...stale.data, lastGoodAt: NOW - 4 * 60_000 },
-      },
-    };
-    // The forced read lands in this profile's reading, not in the list.
-    mocks.fetchProviderRateLimits.mockImplementation(() => {
-      mocks.results = {
-        [resultKey("codex", "work-profile")]: {
-          ...stale,
-          data:
-            stale.data === undefined
-              ? undefined
-              : { ...stale.data, lastGoodAt: Date.now() },
-        },
-      };
-      return Promise.resolve();
+    const cached = readyResult(codexReady());
+    const withLastGoodAt = (lastGoodAt: number): QueryResult => ({
+      ...cached,
+      data:
+        cached.data === undefined ? undefined : { ...cached.data, lastGoodAt },
     });
+    mocks.results = {
+      [resultKey("codex", "work-profile")]: withLastGoodAt(NOW - 4 * 60_000),
+    };
 
     const { rerenderPopover } = renderPopover();
     fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
@@ -2446,11 +2497,15 @@ describe("<RateLimitPopover /> rail", () => {
       screen.getByTestId("rate-limit-profile-card-codex-work-profile");
     expect(within(card()).getByText("4m ago")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh Codex" }));
+    // A `force: false` read the host answered from its gauge: this renderer
+    // stamps its receipt time on the reading, the gauge is still 4 minutes old.
+    mocks.results = {
+      [resultKey("codex", "work-profile")]: withLastGoodAt(Date.now()),
+    };
     rerenderPopover();
 
-    expect(within(card()).queryByText("4m ago")).toBeNull();
-    expect(within(card()).getByText("Just now")).toBeTruthy();
+    expect(within(card()).getByText("4m ago")).toBeTruthy();
+    expect(mocks.refetchProvidersListAfterRefresh).not.toHaveBeenCalled();
   });
 
   it("keeps a disabled profile's cached usage visible and exposes only direct maintenance refresh", () => {
