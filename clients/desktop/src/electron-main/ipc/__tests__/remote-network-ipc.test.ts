@@ -613,7 +613,7 @@ describe("remote-network IPC wiring", () => {
     expect(onDisk.entries.map((e) => e.userId)).toEqual(["user-b"]);
   });
 
-  it("removes all remote partitions and disk index entries before desktopStateClear resolves without touching primary jar", async () => {
+  it("removes all remote partitions and disk index entries after the accepted clear and before desktopStateClear resolves, without touching primary jar", async () => {
     const pA = remotePartitionFor("user-a", "host-1");
     await writeFile(
       browserRemotePartitionsFilePath(),
@@ -671,11 +671,12 @@ describe("remote-network IPC wiring", () => {
     const pending = clearHandler({}, { requestId: "req-1" }).then(() => {
       resolved = true;
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    // The clear is accepted first, so a refused one deletes nothing. The
+    // partitions' removal then holds the reply.
+    await vi.waitFor(() => expect(state.releaseClear).not.toBeNull());
 
+    expect(serviceClear).toHaveBeenCalledTimes(1);
     expect(resolved).toBe(false);
-    expect(serviceClear).not.toHaveBeenCalled();
 
     const release = state.releaseClear;
     if (release === null) throw new Error("expected deferred clear");
