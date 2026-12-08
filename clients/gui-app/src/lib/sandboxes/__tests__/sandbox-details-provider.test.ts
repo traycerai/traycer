@@ -206,7 +206,7 @@ describe("sandboxDetailsEntry", () => {
     expect(history(20)).toMatch(/ · \$0\.02$/);
   });
 
-  it("dates a frozen sandbox's destroy to the minute", () => {
+  it("dates a frozen sandbox's destroy to the minute, and says Out of credits once in Status and History", () => {
     const frozenAt = new Date(2026, 9, 9, 12, 0).getTime();
     const entry = sandboxDetailsEntry({
       summary: sandboxSummaryFixture({ frozen: true, frozenAt }),
@@ -218,8 +218,11 @@ describe("sandboxDetailsEntry", () => {
     });
 
     expect(entry.export().status["Out of credits"]).toMatch(
-      /^out of credits since [A-Z][a-z]{2} \d{1,2} at \d{2}:\d{2}; destroyed on [A-Z][a-z]{2} \d{1,2} at \d{2}:\d{2}$/,
+      /^since [A-Z][a-z]{2} \d{1,2} at \d{2}:\d{2}; destroyed on [A-Z][a-z]{2} \d{1,2} at \d{2}:\d{2}$/,
     );
+    expect(
+      entry.history.find((event) => event.label === "Out of credits"),
+    ).toEqual({ at: frozenAt, label: "Out of credits", value: "" });
   });
 
   it("lists Kept with no time, since the summary carries none for it", () => {
