@@ -201,7 +201,7 @@ function ProviderSkillsTabBody({
   const [removeTarget, setRemoveTarget] = useState<ProviderSkill | null>(null);
   const removeTargetPersonal = usePersonalEntryApplied(
     "skills",
-    removeTarget?.name ?? null,
+    providerId === "antigravity" ? null : (removeTarget?.name ?? null),
     effectiveScope,
   );
   const [updateConfirm, setUpdateConfirm] = useState<ProviderSkill | null>(
@@ -285,6 +285,7 @@ function ProviderSkillsTabBody({
     updatable: openSkillUpdatable,
     readOnly: openSkillReadOnly,
   } = useOpenSkillActions({
+    providerId,
     openSkill,
     canEditHere,
     canUpdateHere,
@@ -1178,12 +1179,14 @@ description: Reviews a   # what the agent matches on
  * so edit and update are held off.
  */
 function useOpenSkillActions({
+  providerId,
   openSkill,
   canEditHere,
   canUpdateHere,
   scope,
   hostRunsEnvironments,
 }: {
+  readonly providerId: ProviderId;
   readonly openSkill: ProviderSkill | null;
   readonly canEditHere: boolean;
   readonly canUpdateHere: boolean;
@@ -1198,7 +1201,7 @@ function useOpenSkillActions({
 } {
   const personal = usePersonalEntryApplied(
     "skills",
-    openSkill?.name ?? null,
+    providerId === "antigravity" ? null : (openSkill?.name ?? null),
     scope,
   );
   if (openSkill === null) {
@@ -1338,7 +1341,7 @@ function SkillRowAction({
 }): ReactNode {
   const personal = usePersonalEntryApplied(
     "skills",
-    skill.name,
+    markTarget.providerId === "antigravity" ? null : skill.name,
     markTarget.scope,
   );
   if (skill.source === "managed" || markTarget.providerId === "antigravity") {

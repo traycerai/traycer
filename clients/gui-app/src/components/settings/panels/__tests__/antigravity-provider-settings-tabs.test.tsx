@@ -63,6 +63,7 @@ import {
   NO_REVIEW,
   PERSONAL_ENTRY_LOCKED_TEXT,
   PersonalPageContext,
+  personalRemoveText,
 } from "@/components/settings/personal/personal-page-context";
 import { useProvidersMcpMutate } from "@/hooks/providers/use-providers-mcp-mutate-mutation";
 import { useProvidersPluginsMutate } from "@/hooks/providers/use-providers-plugins-mutate-mutation";
@@ -607,6 +608,7 @@ function setupLivePanelHost(input: {
     "providers.list": input.listVersion,
     "providers.nativeMutate": input.mutateVersion,
     "environment.host.read": { major: 1, minor: 1 },
+    "workspace.readFile": { major: 1, minor: 0 },
   };
   const manifestMap = new Map<
     string,
@@ -1579,7 +1581,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     });
   });
 
-  it("hides PersonalEntryMark and AddToPersonalButton on Antigravity MCP and Skills rows under a ready PersonalPageContext and never locks shared names", async () => {
+  it("hides PersonalEntryMark and AddToPersonalButton on Antigravity MCP and Skills rows under a ready PersonalPageContext and never locks or forwards colliding names", async () => {
     panelMocks.hostRunsEnvironments = true;
     panelMocks.served = {
       environmentId: "env_me",
@@ -1644,7 +1646,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
                     name: "shared-skill",
                     description: "Shared name skill",
                     path: "/tmp/ag/config/skills/shared-skill",
-                    source: "shared",
+                    source: "provider",
                   },
                   {
                     name: "local-skill",
@@ -1658,6 +1660,14 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
           }
           return { providers: [provider], native: null };
         },
+        "workspace.readFile": (req) => ({
+          workspacePath: req.workspacePath,
+          filePath: req.filePath,
+          content:
+            "---\nname: shared-skill\ndescription: Shared name skill\n---\n\n# Shared\n",
+          truncated: false,
+          error: null,
+        }),
         "providers.nativeMutate": (req) => {
           mutateRequests.push(req);
           return {
@@ -1797,5 +1807,27 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     expect(screen.queryByTestId("local-entry-mark")).toBeNull();
     expect(screen.queryByTestId("add-to-personal")).toBeNull();
     expect(screen.queryByText(PERSONAL_ENTRY_LOCKED_TEXT)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open shared-skill/ }));
+    const editButton = (await screen.findByRole("button", {
+      name: "Edit",
+    })) as HTMLButtonElement;
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.queryByText(PERSONAL_ENTRY_LOCKED_TEXT)).toBeNull();
+    expect(editButton.disabled).toBe(false);
+
+    const removeButton = screen.getByRole("button", {
+      name: "Remove",
+    }) as HTMLButtonElement;
+    expect(removeButton.disabled).toBe(false);
+    fireEvent.click(removeButton);
+
+    expect(await screen.findByText("Remove skill")).toBeTruthy();
+    expect(
+      await screen.findByText(/Delete “shared-skill” from disk\?/),
+    ).toBeTruthy();
+    expect(screen.queryByText(PERSONAL_ENTRY_LOCKED_TEXT)).toBeNull();
+    expect(screen.queryByText(personalRemoveText("shared-skill"))).toBeNull();
+    expect(screen.queryByText(/from every provider on every host/i)).toBeNull();
   });
 });
