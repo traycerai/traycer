@@ -81,6 +81,7 @@ import { WindowsBridgeProvider } from "@/providers/windows-bridge-provider";
 import { AppTelemetryBridge } from "@/providers/app-telemetry-bridge";
 import { withStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { createAppRouter, type AppRouter } from "@/router";
+import { useStartPageShown } from "@/hooks/host/use-start-page-shown";
 // Side-effect import: installs the WCO → `.wco` class bridge at module
 // load (mirrors `theme-applier.ts`). The class drives the `wco:`
 // Tailwind variant so titlebar insets toggle on fullscreen.
@@ -256,7 +257,8 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                         is up, for as long as the runtime lives. */}
                       <DoorClearStatusRead />
                       <HostCompatibilityProvider>
-                        <HostReadinessControllerProvider
+                        <AppHostReadinessController
+                          router={router}
                           onConfigureShell={configureShell}
                           onOpenSettings={openSettings}
                         >
@@ -266,7 +268,7 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                           >
                             <TraycerAuthenticatedRuntime router={router} />
                           </RootErrorBoundary>
-                        </HostReadinessControllerProvider>
+                        </AppHostReadinessController>
                       </HostCompatibilityProvider>
                     </HostRuntimeProvider>
                   </KeybindingProvider>
@@ -282,6 +284,29 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
         </WindowsBridgeProvider>
       </LazyMotion>
     </RunnerHostProvider>
+  );
+}
+
+/**
+ * The readiness controller, told whether the window shows its Start page.
+ * Its own component, under the windows bridge, because that answer reads the
+ * window's hydrated tabs, and a change re-renders only this.
+ */
+function AppHostReadinessController(props: {
+  readonly router: AppRouter;
+  readonly onConfigureShell: () => void;
+  readonly onOpenSettings: () => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  const startPageShown = useStartPageShown(props.router);
+  return (
+    <HostReadinessControllerProvider
+      onConfigureShell={props.onConfigureShell}
+      onOpenSettings={props.onOpenSettings}
+      startPageShown={startPageShown}
+    >
+      {props.children}
+    </HostReadinessControllerProvider>
   );
 }
 

@@ -24,7 +24,8 @@ import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
  *   - `app.home.open` while the Home tab setting is off;
  *   - `app.tabs.vertical.collapse` while this window's tabs are at the top.
  */
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import {
   ACTION_IDS,
   ACTION_META,
@@ -38,6 +39,11 @@ import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import type { CommandItem, ReactCommandSource } from "@/lib/commands/types";
 import { readServingPeerSnapshot } from "@/stores/host/selection-authority-store";
+import { useTabsStore } from "@/stores/tabs/store";
+import {
+  selectLandingTerminalSurfaceActive,
+  useLandingTerminalSurfaceActive,
+} from "@/components/home/terminal-panel/landing-terminal-surface-binding";
 
 export const actionsSource: ReactCommandSource = {
   id: "actions",
@@ -50,9 +56,20 @@ export const actionsSource: ReactCommandSource = {
     const placement = useTabStripPlacement();
     const collapseOffered = useSideStripCollapseOffered();
     const onPool = useServingPeerHostId() === POOL_HOST_ID;
+    // Only the Start page waits on its host: a restored tab on another host
+    // reached meanwhile keeps its new terminal and browser.
+    const awaitingHost = useHostReadinessController().startPageAwaitingHost;
+    const startPageActive = useLandingTerminalSurfaceActive();
+    const hostStarting = awaitingHost && startPageActive;
+    const awaitingHostRef = useRef(awaitingHost);
+    useLayoutEffect(() => {
+      awaitingHostRef.current = awaitingHost;
+    }, [awaitingHost]);
     const availability = useLandingNewTabAvailability();
-    const terminalDisabled = onPool && (availability?.terminalDisabled ?? true);
-    const browserDisabled = onPool && (availability?.browserDisabled ?? true);
+    const terminalDisabled =
+      hostStarting || (onPool && (availability?.terminalDisabled ?? true));
+    const browserDisabled =
+      hostStarting || (onPool && (availability?.browserDisabled ?? true));
     const stripCollapsible = placement !== "top" && collapseOffered;
     return useMemo<ReadonlyArray<CommandItem>>(() => {
       const items: Array<CommandItem> = [];
@@ -73,8 +90,10 @@ export const actionsSource: ReactCommandSource = {
             ...item,
             ...(disabled ? { disabled: true } : {}),
             readDisabled: () =>
-              readServingPeerSnapshot()?.kind === "pool" &&
-              (useLandingNewTabAvailability.getState()?.[kind] ?? true),
+              (awaitingHostRef.current &&
+                selectLandingTerminalSurfaceActive(useTabsStore.getState())) ||
+              (readServingPeerSnapshot()?.kind === "pool" &&
+                (useLandingNewTabAvailability.getState()?.[kind] ?? true)),
           });
         } else {
           items.push(item);

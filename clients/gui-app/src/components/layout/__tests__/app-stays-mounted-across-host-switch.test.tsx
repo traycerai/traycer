@@ -315,6 +315,7 @@ describe("the app stays mounted across an effective-host switch", () => {
               <HostReadinessControllerProvider
                 onConfigureShell={() => undefined}
                 onOpenSettings={() => undefined}
+                startPageShown={false}
               >
                 <DefaultHostReadyGate>
                   <TargetKindReadout />

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderSetupGuidance } from "@/lib/providers/provider-setup-guidance";
@@ -33,6 +34,11 @@ vi.mock("@/hooks/providers/use-landing-provider-terminal-login", () => ({
 }));
 
 import { ProviderSetupTerminalAction } from "@/components/home/pickers/provider-setup-terminal-action";
+import {
+  HostReadinessControllerContext,
+  useHostReadinessController,
+} from "@/components/layout/host-readiness-controller-context";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 
 const REFUSAL = "Sandboxes don't take sign-ins";
 const HINT = "Reasonix asks for your key in that terminal.";
@@ -69,6 +75,38 @@ function renderAction(
       runTargetHostId="host-1"
       onBeforeStart={onBeforeStart}
     />,
+  );
+}
+
+function WindowHostLatches(props: {
+  readonly hasBeenDefaultHostReady: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const base = useHostReadinessController();
+  return (
+    <HostReadinessControllerContext.Provider
+      value={{
+        ...base,
+        startPageAwaitingHost: !props.hasBeenDefaultHostReady,
+        hasBeenDefaultHostReady: props.hasBeenDefaultHostReady,
+      }}
+    >
+      {props.children}
+    </HostReadinessControllerContext.Provider>
+  );
+}
+
+function renderLandingBeforeHost(hasBeenDefaultHostReady: boolean): void {
+  render(
+    <WindowHostLatches hasBeenDefaultHostReady={hasBeenDefaultHostReady}>
+      <ProviderSetupTerminalAction
+        providerId="reasonix"
+        guidance={GUIDANCE}
+        surface={landingSurface()}
+        runTargetHostId="host-1"
+        onBeforeStart={vi.fn()}
+      />
+    </WindowHostLatches>,
   );
 }
 
@@ -128,5 +166,31 @@ describe("<ProviderSetupTerminalAction />", () => {
     fireEvent.click(screen.getByRole("button", { name: "Set up in terminal" }));
 
     expect(mocks.landingStart).toHaveBeenCalledWith("draft-1");
+  });
+
+  it("landing, on a Start page opened before its host: disabled with the starting hint, and a press starts no login", () => {
+    renderLandingBeforeHost(false);
+
+    const button = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Set up in terminal",
+    });
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText(HOST_PROGRESS_IDLE_HEADING)).toBeDefined();
+    expect(screen.queryByText(HINT)).toBeNull();
+
+    fireEvent.click(button);
+
+    expect(mocks.landingStart).not.toHaveBeenCalled();
+  });
+
+  it("landing: once the host has been ready the button is live again", () => {
+    renderLandingBeforeHost(true);
+
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Set up in terminal",
+      }).disabled,
+    ).toBe(false);
+    expect(screen.getByText(HINT)).toBeDefined();
   });
 });
