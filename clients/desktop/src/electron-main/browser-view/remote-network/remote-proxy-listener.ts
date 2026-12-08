@@ -24,6 +24,14 @@ const MAX_HEAD_BYTES = 64 * 1024;
 const HEAD_DEADLINE_MS = 15_000;
 /** How long a refused connection may linger after its answer was written. */
 const REFUSAL_LINGER_MS = 5_000;
+/**
+ * How long a direct dial may take before it gives way to the destination's
+ * next resolved address. The last address has no such bound: it is dialled
+ * the way a single address always was.
+ */
+export const DIRECT_DIAL_ATTEMPT_MS = 3_000;
+/** RFC 9110 section 9.1: a method is a case-sensitive token. */
+const REQUEST_LINE = /^([!#$%&'*+\-.^_`|~0-9A-Za-z]+) (\S+) (HTTP\/1\.[01])$/;
 const CONNECT_ESTABLISHED = "HTTP/1.1 200 Connection Established\r\n\r\n";
 const HOP_BY_HOP_HEADERS: ReadonlySet<string> = new Set([
   "proxy-authorization",
@@ -178,7 +186,7 @@ export class RemoteProxyListener {
 
   private admit(socket: Socket, head: string, rest: Buffer): void {
     const lines = head.split("\r\n");
-    const requestLine = /^([A-Z]+) (\S+) (HTTP\/1\.[01])$/.exec(lines[0] ?? "");
+    const requestLine = REQUEST_LINE.exec(lines[0] ?? "");
     if (requestLine === null) {
       this.refuse(socket, 400);
       return;
@@ -349,16 +357,43 @@ export class RemoteProxyListener {
       this.refusePolicy(socket, "loopback-literal");
       return;
     }
-    const first = addresses[0];
-    if (first === undefined || socket.destroyed) {
+    this.dialDirect(socket, isConnect, addresses, port, firstBytes);
+  }
+
+  /**
+   * Dials the destination's resolved addresses in order until one connects:
+   * a name commonly resolves to an address this network cannot reach (an
+   * IPv6 one on an IPv4-only network) ahead of one it can. Every address was
+   * checked above, so none of them is the Mac's own.
+   */
+  private dialDirect(
+    socket: Socket,
+    isConnect: boolean,
+    addresses: readonly ResolvedAddress[],
+    port: number,
+    firstBytes: Buffer,
+  ): void {
+    const [next, ...rest] = addresses;
+    if (next === undefined || socket.destroyed) {
       this.refuse(socket, 502);
       return;
     }
-    const upstream = connect({ host: first.address, port });
+    const upstream = connect({ host: next.address, port });
     this.track(upstream);
     let connected = false;
+    const giveWay =
+      rest.length === 0
+        ? null
+        : setTimeout(() => {
+            upstream.destroy();
+          }, DIRECT_DIAL_ATTEMPT_MS);
+    const onClientClose = (): void => {
+      upstream.destroy();
+    };
+    socket.once("close", onClientClose);
     upstream.once("connect", () => {
       connected = true;
+      if (giveWay !== null) clearTimeout(giveWay);
       if (isConnect) socket.write(CONNECT_ESTABLISHED);
       if (firstBytes.length > 0) upstream.write(firstBytes);
       socket.pipe(upstream);
@@ -366,12 +401,18 @@ export class RemoteProxyListener {
       socket.resume();
     });
     upstream.once("close", (hadError) => {
-      if (!connected) this.refuse(socket, 502);
-      else if (hadError) socket.destroy();
-      else socket.end();
-    });
-    socket.once("close", () => {
-      upstream.destroy();
+      if (giveWay !== null) clearTimeout(giveWay);
+      if (connected) {
+        if (hadError) socket.destroy();
+        else socket.end();
+        return;
+      }
+      socket.off("close", onClientClose);
+      if (rest.length > 0 && !socket.destroyed) {
+        this.dialDirect(socket, isConnect, rest, port, firstBytes);
+        return;
+      }
+      this.refuse(socket, 502);
     });
   }
 

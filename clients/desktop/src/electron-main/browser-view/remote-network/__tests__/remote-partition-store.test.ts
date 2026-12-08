@@ -1,5 +1,12 @@
 // @vitest-environment node
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -56,10 +63,12 @@ import type {
   BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
 import {
+  acknowledgeRemotePartitionForget,
   browserRemotePartitionsFilePath,
-  clearPendingRemotePartitionWriteBack,
   flushPendingRemotePartitionWriteBack,
   initRemotePartitionStore,
+  MAX_PENDING_REMOTE_REMOVALS,
+  PENDING_REMOVAL_DELTA_BATCH,
   recordPendingRemotePartitionForget,
   recordPendingRemotePartitionRemovals,
   recordRemotePartition,
@@ -134,6 +143,142 @@ describe("remote-partition-store", () => {
     expect(remotePartitionsOfUser("user-a")).toEqual([pMem]);
   });
 
+  it("keeps every index row that still reads, sets a damaged index aside before anything overwrites it, and starts fresh on a missing one", async () => {
+    const indexPath = browserRemotePartitionsFilePath();
+    const pA = remotePartitionFor("user-a", "host-1");
+    const damagedText = JSON.stringify({
+      entries: [
+        { userId: "user-a", hostId: "host-1", partition: pA },
+        { userId: "user-a", hostId: "host-2", partition: "not-a-partition" },
+      ],
+    });
+    await writeFile(indexPath, damagedText);
+    await initRemotePartitionStore(indexPath);
+    expect(remotePartitionsOfUser("user-a")).toEqual([pA]);
+    const aside = (await readdir(electronState.userDataDir)).filter((name) =>
+      name.startsWith("browser-remote-partitions.json.damaged-"),
+    );
+    expect(aside).toHaveLength(1);
+    expect(
+      await readFile(join(electronState.userDataDir, aside[0] ?? ""), "utf8"),
+    ).toBe(damagedText);
+    // The recovered row is on disk at once, so a restart before any other
+    // write still finds it.
+    const recovered = JSON.parse(await readFile(indexPath, "utf8")) as {
+      readonly entries: ReadonlyArray<{ readonly partition: string }>;
+    };
+    expect(recovered.entries.map((entry) => entry.partition)).toEqual([pA]);
+
+    // The next write keeps the recovered row beside the new one.
+    const pB = remotePartitionFor("user-a", "host-3");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-3",
+      partition: pB,
+    });
+    const rewritten = JSON.parse(await readFile(indexPath, "utf8")) as {
+      readonly entries: ReadonlyArray<{ readonly partition: string }>;
+    };
+    expect(rewritten.entries.map((entry) => entry.partition)).toEqual([pA, pB]);
+
+    // Unparseable: nothing recovered, and set aside too.
+    await writeFile(indexPath, "{not json");
+    await initRemotePartitionStore(indexPath);
+    expect(remotePartitionsOfUser("user-a")).toEqual([]);
+    expect(
+      (await readdir(electronState.userDataDir)).filter((name) =>
+        name.startsWith("browser-remote-partitions.json.damaged-"),
+      ),
+    ).toHaveLength(2);
+
+    // Missing is simply empty: nothing to set aside.
+    await rm(indexPath, { force: true });
+    await initRemotePartitionStore(indexPath);
+    expect(remotePartitionsOfUser("user-a")).toEqual([]);
+    expect(
+      (await readdir(electronState.userDataDir)).filter((name) =>
+        name.startsWith("browser-remote-partitions.json.damaged-"),
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("clears the partition directories a damaged index lost the rows of at the first removal that takes them all, across a restart, and never again", async () => {
+    const indexPath = browserRemotePartitionsFilePath();
+    const partitionsDir = join(electronState.userDataDir, "Partitions");
+    const tracked = remotePartitionFor("user-a", "host-1");
+    const lost = remotePartitionFor("user-lost", "host-lost");
+    for (const name of [
+      tracked.slice("persist:".length),
+      lost.slice("persist:".length),
+      "traycer-remote-mem-0123456789abcdef0123456789abcdef",
+      "some-other-partition",
+    ]) {
+      await mkdir(join(partitionsDir, name), { recursive: true });
+    }
+    // The second row no longer parses, so `lost` is on disk with no row.
+    await writeFile(
+      indexPath,
+      JSON.stringify({
+        entries: [
+          { userId: "user-a", hostId: "host-1", partition: tracked },
+          { userId: "user-lost", hostId: "host-lost", partition: 7 },
+        ],
+      }),
+    );
+    await initRemotePartitionStore(indexPath);
+    expect(remotePartitionsOfUser("user-a")).toEqual([tracked]);
+
+    // A removal of one named partition leaves the lost one alone, and the
+    // sweep stays owed, across a restart too.
+    await removeRemotePartitions(
+      (entry) => entry.partition === remotePartitionFor("user-a", "host-9"),
+    );
+    expect(electronState.storageClears).toEqual([]);
+    await initRemotePartitionStore(indexPath);
+    expect(remotePartitionsOfUser("user-a")).toEqual([tracked]);
+
+    // An account change keeps the current account's rows; a directory no
+    // row names has no known account, so it goes, and nothing unrelated.
+    await removeRemotePartitions((entry) => entry.userId !== "user-a");
+    expect(electronState.storageClears).toEqual([lost]);
+    expect(remotePartitionsOfUser("user-a")).toEqual([tracked]);
+
+    // Settled: the emptied directory is not cleared again, in this run or
+    // the next, and the damaged index is still kept.
+    electronState.storageClears.length = 0;
+    await removeRemotePartitions((entry) => entry.userId !== "user-a");
+    expect(electronState.storageClears).toEqual([]);
+    await initRemotePartitionStore(indexPath);
+    await removeRemotePartitions(() => true);
+    expect(electronState.storageClears).toEqual([tracked]);
+    expect(
+      (await readdir(electronState.userDataDir)).filter((name) =>
+        name.startsWith("browser-remote-partitions.json.damaged-"),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("never clears again the directory a removed partition leaves behind when no damaged index owes a sweep", async () => {
+    const partitionsDir = join(electronState.userDataDir, "Partitions");
+    const removedEarlier = remotePartitionFor("user-a", "host-1");
+    await mkdir(join(partitionsDir, removedEarlier.slice("persist:".length)), {
+      recursive: true,
+    });
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: removedEarlier,
+    });
+    await removeRemotePartitions(() => true);
+    expect(electronState.storageClears).toEqual([removedEarlier]);
+
+    // Every later account check and reset finds its directory still there.
+    electronState.storageClears.length = 0;
+    await removeRemotePartitions((entry) => entry.userId !== "user-a");
+    await removeRemotePartitions(() => true);
+    expect(electronState.storageClears).toEqual([]);
+  });
+
   it("removes only the departing account's partitions and index rows while leaving another account's partition untouched", async () => {
     const pA = remotePartitionFor("user-a", "host-1");
     const pB = remotePartitionFor("user-b", "host-1");
@@ -190,8 +335,7 @@ describe("remote-partition-store", () => {
     const clearing = removeRemotePartitions(() => true).then(() => {
       settled = true;
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(electronState.releaseClear).not.toBeNull());
     expect(settled).toBe(false);
 
     const release = electronState.releaseClear;
@@ -244,8 +388,7 @@ describe("remote-partition-store", () => {
       hostId: "host-3",
       partition: pC,
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(electronState.releaseClear).not.toBeNull());
     const release = electronState.releaseClear;
     if (release === null) throw new Error("expected deferred clear");
     release();
@@ -394,7 +537,7 @@ describe("remote-partition-store", () => {
     expect(afterFlush.pendingForgetAt).toBeNull();
   });
 
-  it("persists pendingForgetAt across restart, supersedes earlier removals, and clears via flush or clearPendingRemotePartitionWriteBack", async () => {
+  it("persists pendingForgetAt across restart, supersedes earlier removals, keeps it through a sent flush, and retires it only on the home's answer", async () => {
     const partition = remotePartitionFor("user-a", "host-2");
     await recordRemotePartition({
       userId: "user-a",
@@ -436,12 +579,146 @@ describe("remote-partition-store", () => {
       5_000,
     );
 
-    // Live forget clears queued write-back state cleanly.
-    await clearPendingRemotePartitionWriteBack("user-a", "host-2");
+    // A removal recorded after the forget rides the same replay: sent after
+    // it, and cleared once written.
+    await recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-2",
+      domain: "later.test",
+      removedKeys: [{ domain: "later.test", name: "sid", path: "/" }],
+      presentCookies: [],
+      capturedAt: 6_000,
+    });
+    expect(
+      await flushPendingRemotePartitionWriteBack("user-a", "host-2", (p) => {
+        delivered.push(p);
+        return true;
+      }),
+    ).toBe(true);
+    expect(delivered[1]).toMatchObject({
+      pendingForgetAt: 5_000,
+      pendingRemovalDeltas: [{ domain: "later.test", capturedAt: 6_000 }],
+    });
     await initRemotePartitionStore(browserRemotePartitionsFilePath());
-    const cleared = remotePartitionEntryFor("user-a", "host-2");
-    if (cleared === null) throw new Error("expected persisted entry");
-    expect(cleared.pendingForgetAt).toBeNull();
-    expect(cleared.pendingRemovals).toEqual([]);
+    const afterSend = remotePartitionEntryFor("user-a", "host-2");
+    if (afterSend === null) throw new Error("expected persisted entry");
+    expect(afterSend.pendingRemovals).toEqual([]);
+    // Written is not delivered: the forget is sent again at the next attach.
+    expect(afterSend.pendingForgetAt).toBe(5_000);
+    await flushPendingRemotePartitionWriteBack("user-a", "host-2", (p) => {
+      delivered.push(p);
+      return true;
+    });
+    expect(delivered[2]).toEqual({
+      partition,
+      pendingForgetAt: 5_000,
+      pendingRemovalDeltas: [],
+    });
+
+    // An answer for an older forget does not retire a newer one.
+    await acknowledgeRemotePartitionForget("user-a", "host-2", 4_999);
+    expect(remotePartitionEntryFor("user-a", "host-2")?.pendingForgetAt).toBe(
+      5_000,
+    );
+    await acknowledgeRemotePartitionForget("user-a", "host-2", 5_000);
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    expect(
+      remotePartitionEntryFor("user-a", "host-2")?.pendingForgetAt,
+    ).toBeNull();
+    expect(
+      await flushPendingRemotePartitionWriteBack("user-a", "host-2", (p) => {
+        delivered.push(p);
+        return true;
+      }),
+    ).toBe(true);
+    expect(delivered).toHaveLength(3);
+  });
+
+  it("keeps up to MAX_PENDING_REMOTE_REMOVALS distinct removals and replays them in frames of at most PENDING_REMOVAL_DELTA_BATCH keys", async () => {
+    expect(MAX_PENDING_REMOTE_REMOVALS).toBe(16_384);
+    expect(PENDING_REMOVAL_DELTA_BATCH).toBe(500);
+    const partition = remotePartitionFor("user-a", "host-cap");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-cap",
+      partition,
+    });
+    const keyAt = (index: number): BrowserCookieKey => ({
+      domain: "many.test",
+      name: `c${index}`,
+      path: "/",
+    });
+    // One more than the old 2,048 bound, all in one window, plus an older one
+    // of another site that must survive too.
+    const total = 2_049;
+    await recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-cap",
+      domain: "first.test",
+      removedKeys: [{ domain: "first.test", name: "oldest", path: "/" }],
+      presentCookies: [],
+      capturedAt: 1_000,
+    });
+    await recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-cap",
+      domain: "many.test",
+      removedKeys: Array.from({ length: total }, (_, index) => keyAt(index)),
+      presentCookies: [],
+      capturedAt: 2_000,
+    });
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    expect(
+      remotePartitionEntryFor("user-a", "host-cap")?.pendingRemovals,
+    ).toHaveLength(total + 1);
+
+    const delivered: PendingRemotePartitionWriteBack[] = [];
+    await flushPendingRemotePartitionWriteBack("user-a", "host-cap", (p) => {
+      delivered.push(p);
+      return true;
+    });
+    const deltas = delivered[0]?.pendingRemovalDeltas ?? [];
+    expect(deltas.map((delta) => delta.removedKeys.length)).toEqual([
+      1, 500, 500, 500, 500, 49,
+    ]);
+    expect(deltas[0]?.domain).toBe("first.test");
+    expect(
+      deltas
+        .slice(1)
+        .flatMap((delta) => delta.removedKeys.map((key) => key.name)),
+    ).toEqual(Array.from({ length: total }, (_, index) => `c${index}`));
+    for (const delta of deltas.slice(1)) {
+      expect(delta).toMatchObject({
+        domain: "many.test",
+        cookies: [],
+        capturedAt: 2_000,
+      });
+    }
+
+    // Past the bound the oldest go first.
+    await recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-cap",
+      domain: "many.test",
+      removedKeys: Array.from(
+        { length: MAX_PENDING_REMOTE_REMOVALS + 1 },
+        (_, index) => keyAt(index),
+      ),
+      presentCookies: [],
+      capturedAt: 3_000,
+    });
+    await recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-cap",
+      domain: "first.test",
+      removedKeys: [{ domain: "first.test", name: "oldest", path: "/" }],
+      presentCookies: [],
+      capturedAt: 500,
+    });
+    const capped = remotePartitionEntryFor("user-a", "host-cap");
+    expect(capped?.pendingRemovals).toHaveLength(MAX_PENDING_REMOTE_REMOVALS);
+    expect(
+      capped?.pendingRemovals.some((item) => item.domain === "first.test"),
+    ).toBe(false);
   });
 });

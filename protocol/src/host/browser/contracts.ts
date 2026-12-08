@@ -2021,8 +2021,8 @@ const browserSessionsServerFrameV25Arms = [
   ),
 ] as const;
 
-/** The live `browser.sessions` server line, `@2.6` (unchanged from `@2.5`). */
-export const browserSessionsServerFrameSchema = lazySchema(() =>
+/** The server line of `@2.5`, frozen. */
+export const browserSessionsServerFrameV25Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserSessionsSnapshotFrameSchema,
     browserSessionsSessionCreatedFrameSchema,
@@ -2033,6 +2033,36 @@ export const browserSessionsServerFrameSchema = lazySchema(() =>
       browserSessionsSessionUpdatedFrameV24Schema,
     ]),
     ...browserSessionsServerFrameV25Arms,
+  ]),
+);
+export type BrowserSessionsServerFrameV25 = z.infer<
+  typeof browserSessionsServerFrameV25Schema
+>;
+
+// --- browser.sessions@2.6 server line: remote-partition forget answer -----
+
+const browserSessionsServerFrameV26Arms = [
+  lazySchema(() =>
+    z
+      .object({
+        // Answers a `forgetRemotePartitionCookies` once this home's slice for
+        // the account holds that forget, applied now or already. `forgottenAt`
+        // is the value the desktop sent, unchanged: the desktop keeps the
+        // forget pending, and sends it again on every attach, until the answer
+        // naming it arrives.
+        kind: z.literal("remotePartitionForgetApplied"),
+        ...textFrameFields,
+        ...browserForgetRemotePartitionCookiesSchema.shape,
+      })
+      .strict(),
+  ),
+] as const;
+
+/** The live `browser.sessions` server line, `@2.6`. */
+export const browserSessionsServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserSessionsServerFrameV25Schema.options,
+    ...browserSessionsServerFrameV26Arms,
   ]),
 );
 export type BrowserSessionsServerFrame = z.infer<
@@ -2183,6 +2213,11 @@ export const BROWSER_SESSIONS_V26_CLIENT_FRAME_KINDS = [
   "remotePartitionReleaseFlushed",
 ] as const satisfies readonly BrowserSessionsClientFrame["kind"][];
 
+/** The server frame kinds `@2.6` added; a 2.5 or older peer is sent none of them. */
+export const BROWSER_SESSIONS_V26_SERVER_FRAME_KINDS = [
+  "remotePartitionForgetApplied",
+] as const satisfies readonly BrowserSessionsServerFrame["kind"][];
+
 export function projectBrowserTabInfoToV24(
   tab: BrowserTabInfo,
 ): BrowserTabInfoV24 {
@@ -2213,29 +2248,46 @@ export function projectBrowserSessionInfoToV24(
 }
 
 /**
+ * A live server frame as a 2.5 peer may receive it, or `null` for a 2.6 frame
+ * kind. Frames 2.5 already spoke pass through unchanged.
+ */
+export function projectBrowserSessionsServerFrameToV25(
+  frame: BrowserSessionsServerFrame,
+): BrowserSessionsServerFrameV25 | null {
+  switch (frame.kind) {
+    case "remotePartitionForgetApplied":
+      return null;
+    default:
+      return frame;
+  }
+}
+
+/**
  * A live server frame as a 2.4 peer may receive it, stripping the 2.5 fields
- * (`nativePlacement` on tabs, `openedBy` on sessions) and dropping 2.5 frame
+ * (`nativePlacement` on tabs, `openedBy` on sessions) and dropping 2.5+ frame
  * kinds.
  */
 export function projectBrowserSessionsServerFrameToV24(
   frame: BrowserSessionsServerFrame,
 ): BrowserSessionsServerFrameV24 | null {
-  switch (frame.kind) {
+  const v25 = projectBrowserSessionsServerFrameToV25(frame);
+  if (v25 === null) return null;
+  switch (v25.kind) {
     case "reopenTabHereResult":
       return null;
     case "snapshot":
       return {
-        ...frame,
-        sessions: frame.sessions.map(projectBrowserSessionInfoToV24),
+        ...v25,
+        sessions: v25.sessions.map(projectBrowserSessionInfoToV24),
       };
     case "sessionCreated":
     case "sessionUpdated":
       return {
-        ...frame,
-        session: projectBrowserSessionInfoToV24(frame.session),
+        ...v25,
+        session: projectBrowserSessionInfoToV24(v25.session),
       };
     default:
-      return frame;
+      return v25;
   }
 }
 
@@ -2420,6 +2472,9 @@ export const BROWSER_SESSIONS_JAR_SERVER_FRAME_KINDS = [
   "electronDialogOwner",
   "answerElectronDialog",
   "releaseStaleElectronGuest",
+  // 2.6: the answer to a remote partition's forget retires main's pending
+  // forget, and main is the only reader.
+  "remotePartitionForgetApplied",
 ] as const;
 
 export type BrowserSessionsJarServerFrame = Extract<
@@ -2584,15 +2639,15 @@ export const browserSessionsV25 = defineStreamRpcContract({
   method: "browser.sessions",
   schemaVersion: { major: 2, minor: 5 } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
-  serverFrameSchema: browserSessionsServerFrameSchema,
+  serverFrameSchema: browserSessionsServerFrameV25Schema,
   clientFrameSchema: browserSessionsClientFrameV25Schema,
 });
 
 /**
  * Per-account remote-partition cookie write-back (`remotePartitionCookiesSnapshot`,
- * `remotePartitionCookiesDelta`, `forgetRemotePartitionCookies`) and the
- * release-flush answer that orders a reopen after it
- * (`remotePartitionReleaseFlushed`).
+ * `remotePartitionCookiesDelta`, `forgetRemotePartitionCookies` and its answer
+ * `remotePartitionForgetApplied`) and the release-flush answer that orders a
+ * reopen after it (`remotePartitionReleaseFlushed`).
  */
 export const browserSessionsV26 = defineStreamRpcContract({
   method: "browser.sessions",

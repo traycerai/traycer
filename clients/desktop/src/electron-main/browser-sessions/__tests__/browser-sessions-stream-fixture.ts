@@ -503,6 +503,7 @@ export function createRegistryHarness(): RegistryHarness {
         captureCookies: async () => null,
         flushPendingWriteBack: async () => true,
         recordPendingRemovals: async () => undefined,
+        acknowledgeForget: async () => undefined,
       },
       tabs: tabs.port,
       nativeCapture: null,

@@ -75,6 +75,7 @@ vi.mock("../../app/logger", () => ({
 import { log } from "../../app/logger";
 import { initBrowserSavedLogins } from "../../browser-view/storage/browser-saved-logins";
 import {
+  acknowledgeRemotePartitionForget,
   browserRemotePartitionsFilePath,
   flushPendingRemotePartitionWriteBack,
   initRemotePartitionStore,
@@ -730,6 +731,8 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
             capturedAt: delta.capturedAt,
           });
         },
+        acknowledgeForget: (userId, hostId, forgottenAt) =>
+          acknowledgeRemotePartitionForget(userId, hostId, forgottenAt),
       },
     };
 
@@ -837,14 +840,18 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       1,
     );
 
-    // Persisted queue was cleared once sent, and stays cleared after store reload.
+    // The sent removals are cleared and stay cleared after a store reload.
+    // The forget is not: only the home's answer proves it arrived, so it
+    // stays pending across the reload.
     await initRemotePartitionStore(browserRemotePartitionsFilePath());
     const reloaded = remotePartitionEntryFor("user-1", "remote-attach");
     if (reloaded === null) throw new Error("expected persisted entry");
-    expect(reloaded.pendingForgetAt).toBeNull();
+    expect(reloaded.pendingForgetAt).toBe(900);
     expect(reloaded.pendingRemovals).toEqual([]);
 
-    // Fresh non-continued reconnect waits for remoteDesktopLifecycleAcceptance, then sends one new snapshot.
+    // The session is rebuilt before any answer, which discards whatever was
+    // in flight. The fresh connection waits for remoteDesktopLifecycleAcceptance,
+    // then sends the forget again, ahead of its one new snapshot.
     session.emitStatus("reconnecting");
     session.emitStatus("open");
     await vi.waitFor(() =>
@@ -860,6 +867,75 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       expect(
         session.framesOfKind("remotePartitionCookiesSnapshot"),
       ).toHaveLength(2),
+    );
+    expect(session.framesOfKind("forgetRemotePartitionCookies")).toEqual([
+      {
+        kind: "forgetRemotePartitionCookies",
+        hasBinaryPayload: false,
+        forgottenAt: 900,
+      },
+      {
+        kind: "forgetRemotePartitionCookies",
+        hasBinaryPayload: false,
+        forgottenAt: 900,
+      },
+    ]);
+    const rebuiltKinds = session.sentFrames
+      .map((frame) => frame.kind)
+      .filter(
+        (kind) =>
+          kind === "forgetRemotePartitionCookies" ||
+          kind === "remotePartitionCookiesSnapshot",
+      );
+    expect(rebuiltKinds.slice(-2)).toEqual([
+      "forgetRemotePartitionCookies",
+      "remotePartitionCookiesSnapshot",
+    ]);
+
+    // An answer for an older forget leaves this one pending; the answer
+    // naming it retires it, on disk.
+    session.emit(
+      {
+        kind: "remotePartitionForgetApplied",
+        hasBinaryPayload: false,
+        forgottenAt: 899,
+      },
+      null,
+    );
+    session.emit(
+      {
+        kind: "remotePartitionForgetApplied",
+        hasBinaryPayload: false,
+        forgottenAt: 900,
+      },
+      null,
+    );
+    await vi.waitFor(() =>
+      expect(
+        remotePartitionEntryFor("user-1", "remote-attach")?.pendingForgetAt,
+      ).toBeNull(),
+    );
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    expect(
+      remotePartitionEntryFor("user-1", "remote-attach")?.pendingForgetAt,
+    ).toBeNull();
+
+    // Retired: the next fresh connection sends no forget.
+    session.emitStatus("reconnecting");
+    session.emitStatus("open");
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("remoteDesktopLifecycleReady")).toHaveLength(
+        3,
+      ),
+    );
+    session.emit(acceptanceFrame("win-1", true), null);
+    await vi.waitFor(() =>
+      expect(
+        session.framesOfKind("remotePartitionCookiesSnapshot"),
+      ).toHaveLength(3),
+    );
+    expect(session.framesOfKind("forgetRemotePartitionCookies")).toHaveLength(
+      2,
     );
 
     // Logs must never contain cookie names or values.
@@ -1013,6 +1089,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         recordPendingRemovals: async ({ delta }) => {
           recordedPending.push(delta);
         },
+        acknowledgeForget: async () => undefined,
       },
     };
 

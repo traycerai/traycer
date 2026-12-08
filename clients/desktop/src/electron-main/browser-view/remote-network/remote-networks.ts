@@ -31,7 +31,6 @@ import {
   type TunnelSessionPort,
 } from "./remote-host-link";
 import {
-  clearPendingRemotePartitionWriteBack,
   isPersistedRemotePartition,
   isRemoteIsolatedPartition,
   isRemotePartition,
@@ -206,6 +205,14 @@ export class RemoteNetworks {
     PartitionObserverRecord
   >();
   private readonly pendingEmitWrites = new Map<string, Set<Promise<void>>>();
+  /** The relay address and key each link's current session was opened with. */
+  private readonly openedTransportKeys = new WeakMap<RemoteHostLink, string>();
+  /**
+   * Partitions whose removal is closing their guests, counted per partition.
+   * A removal runs under the index store's chain, and a write this
+   * partition's observer queued meanwhile waits behind that same chain.
+   */
+  private readonly removingPartitions = new Map<string, number>();
   private readonly forgetEpochs = new Map<string, number>();
   /**
    * The origins each remote partition's pages showed this run. localStorage
@@ -406,7 +413,18 @@ export class RemoteNetworks {
       network.link = link;
     }
     network.ownerKey = ownerKeyOf(liveTarget);
-    network.transportKey = transportKeyOf(liveTarget);
+    // The session that passed the probe was opened with the row as it was
+    // then, and a refresh in between found no network to follow it. A key
+    // or address that has changed since is followed here the way
+    // `followDirectory` follows it for a live network: the stale session is
+    // dropped, and the next connection opens one with the current row.
+    network.transportKey = this.openedTransportKeys.get(link) ?? null;
+    if (
+      network.transportKey !== null &&
+      network.transportKey !== transportKeyOf(liveTarget)
+    ) {
+      link.replaceSession();
+    }
     network.credential = mintProxyCredential();
     await network.proxyReady;
     if (this.disposed || this.deps.userId() !== userId) {
@@ -554,9 +572,11 @@ export class RemoteNetworks {
         if (this.deps.userId() !== userId) return null;
         const row = asRemoteEntry(this.deps.directory.peek(hostId));
         if (row === null) return null;
+        const transportKey = transportKeyOf(row);
+        this.openedTransportKeys.set(link, transportKey);
         const network = this.networks.get(partition);
         if (network !== undefined && network.link === link) {
-          network.transportKey = transportKeyOf(row);
+          network.transportKey = transportKey;
         }
         return this.deps.openSession(row, userId);
       },
@@ -635,6 +655,10 @@ export class RemoteNetworks {
     if (record !== undefined) {
       await record.observer.flush();
     }
+    // Its last tab closing during its own removal: the writes it has pending
+    // queue behind that removal, which is waiting on this, and they are for
+    // a row the removal is deleting anyway.
+    if (this.removingPartitions.has(partition)) return;
     await this.awaitPendingEmitWrites(partition);
   }
 
@@ -707,14 +731,33 @@ export class RemoteNetworks {
 
   /**
    * "Clear" one site on a real tab: the site's cookies in that tab's own
-   * partition, and nowhere else. Removals are never suppressed so real-tab clears
-   * flow to that home's slice.
+   * partition, and nowhere else. Its removals flow to that home's slice: the
+   * partition's observer witnesses them, except inside its first minute, when
+   * it withholds every removal and the clear carries them itself.
    */
   async clearSiteInTab(domain: string, guestSession: object): Promise<void> {
     const partitionSession = this.sessions.get(guestSession);
     if (partitionSession === undefined) return;
-    await clearBrowserSite(domain, partitionSession, () =>
-      this.visitedOriginsOf(partitionSession),
+    const visitedOrigins = (): readonly string[] =>
+      this.visitedOriginsOf(partitionSession);
+    const record = [...this.observers.values()].find(
+      (candidate) => candidate.session === partitionSession,
+    );
+    if (record === undefined || !record.observer.withholdsRemovalsNow()) {
+      await clearBrowserSite(domain, partitionSession, visitedOrigins);
+      return;
+    }
+    await clearSiteCarryingRemovals(
+      domain,
+      partitionSession,
+      visitedOrigins,
+      (delta) =>
+        this.dispatchOrQueueDelta(
+          record.userId,
+          record.hostId,
+          record.partition,
+          delta,
+        ),
     );
   }
 
@@ -843,9 +886,19 @@ export class RemoteNetworks {
     if (network === undefined) return;
     this.tearDown(network, "removed");
     this.retireListener(network);
-    await this.deps.closeGuests(
-      ensureBrowserViewSessionForPartition(partition),
+    this.removingPartitions.set(
+      partition,
+      (this.removingPartitions.get(partition) ?? 0) + 1,
     );
+    try {
+      await this.deps.closeGuests(
+        ensureBrowserViewSessionForPartition(partition),
+      );
+    } finally {
+      const remaining = (this.removingPartitions.get(partition) ?? 1) - 1;
+      if (remaining > 0) this.removingPartitions.set(partition, remaining);
+      else this.removingPartitions.delete(partition);
+    }
   }
 
   /** The listener stops accepting and its port names no partition again. */
@@ -969,9 +1022,52 @@ export class RemoteNetworks {
 }
 
 /**
+ * Clears one site in one partition and hands `deliver` the delta that names
+ * what the clear removed, from the partition's own before and after: for a
+ * partition no observer can witness the removals for.
+ */
+async function clearSiteCarryingRemovals(
+  domain: string,
+  partitionSession: Session,
+  visitedOrigins: () => readonly string[],
+  deliver: (delta: BrowserRemotePartitionCookiesDelta) => Promise<void>,
+): Promise<void> {
+  const before = browserStorageCookies(
+    await partitionSession.cookies.get({ domain }),
+  ).filter((cookie) => cookieDomainInScope(cookie.domain, domain));
+  await clearBrowserSite(domain, partitionSession, visitedOrigins);
+  if (before.length === 0) return;
+  const after = browserStorageCookies(
+    await partitionSession.cookies.get({ domain }),
+  ).filter((cookie) => cookieDomainInScope(cookie.domain, domain));
+  const afterIds = new Set(after.map((cookie) => cookieKeyId(cookie)));
+  const seenRemoved = new Map<string, BrowserCookieKey>();
+  for (const cookie of before) {
+    const id = cookieKeyId(cookie);
+    if (!afterIds.has(id) && !seenRemoved.has(id)) {
+      seenRemoved.set(id, {
+        domain: cookie.domain,
+        name: cookie.name,
+        path: cookie.path,
+      });
+    }
+  }
+  const removedKeys = [...seenRemoved.values()];
+  if (removedKeys.length === 0) return;
+  await deliver({
+    domain,
+    cookies: after,
+    removedKeys,
+    capturedAt: Date.now(),
+  });
+}
+
+/**
  * Settings' "Clear" for one site: its cookies in every remote partition of
  * `userId`, opened this run or not. Every partition is attempted; the first
- * failure is re-thrown at the end.
+ * failure is re-thrown at the end. A persisted personal partition's removals
+ * reach its home: witnessed by its observer, or carried by the clear itself
+ * when it has none or its observer is still withholding removals.
  */
 export async function clearRemoteSiteForUser(
   userId: string,
@@ -980,66 +1076,49 @@ export async function clearRemoteSiteForUser(
   await everyPartitionOf(userId, async (entry, partitionSession) => {
     const visitedOrigins = (): readonly string[] =>
       active?.visitedOriginsOf(partitionSession) ?? [];
+    const observer = active?.observerForPartition(entry.partition) ?? null;
     if (
-      active?.hasObserver(entry.partition) === true ||
+      (observer !== null && !observer.withholdsRemovalsNow()) ||
       !isPersistedRemotePartition(entry.partition) ||
       active?.isKnownTeamHost(entry.hostId) === true
     ) {
       await clearBrowserSite(domain, partitionSession, visitedOrigins);
       return;
     }
-    const before = browserStorageCookies(
-      await partitionSession.cookies.get({ domain }),
-    ).filter((cookie) => cookieDomainInScope(cookie.domain, domain));
-    await clearBrowserSite(domain, partitionSession, visitedOrigins);
-    if (before.length === 0) return;
-    const after = browserStorageCookies(
-      await partitionSession.cookies.get({ domain }),
-    ).filter((cookie) => cookieDomainInScope(cookie.domain, domain));
-    const afterIds = new Set(after.map((cookie) => cookieKeyId(cookie)));
-    const seenRemoved = new Map<string, BrowserCookieKey>();
-    for (const cookie of before) {
-      const id = cookieKeyId(cookie);
-      if (!afterIds.has(id) && !seenRemoved.has(id)) {
-        seenRemoved.set(id, {
-          domain: cookie.domain,
-          name: cookie.name,
-          path: cookie.path,
+    await clearSiteCarryingRemovals(
+      domain,
+      partitionSession,
+      visitedOrigins,
+      async (delta) => {
+        if (active !== null) {
+          await active.dispatchOrQueueDelta(
+            entry.userId,
+            entry.hostId,
+            entry.partition,
+            delta,
+          );
+          return;
+        }
+        await recordPendingRemotePartitionRemovals({
+          userId: entry.userId,
+          hostId: entry.hostId,
+          domain,
+          removedKeys: delta.removedKeys,
+          presentCookies: delta.cookies,
+          capturedAt: delta.capturedAt,
         });
-      }
-    }
-    const removedKeys = [...seenRemoved.values()];
-    if (removedKeys.length === 0) return;
-    const delta: BrowserRemotePartitionCookiesDelta = {
-      domain,
-      cookies: after,
-      removedKeys,
-      capturedAt: Date.now(),
-    };
-    if (active !== null) {
-      await active.dispatchOrQueueDelta(
-        entry.userId,
-        entry.hostId,
-        entry.partition,
-        delta,
-      );
-      return;
-    }
-    await recordPendingRemotePartitionRemovals({
-      userId: entry.userId,
-      hostId: entry.hostId,
-      domain,
-      removedKeys,
-      presentCookies: after,
-      capturedAt: delta.capturedAt,
-    });
+      },
+    );
   });
 }
 
 /**
  * "Forget all browser logins": empties every remote partition of `userId` under
- * whole-jar suppression and sends `forgetRemotePartitionCookies` (or queues
- * it offline) to each non-team home this account holds a partition for.
+ * whole-jar suppression and sends `forgetRemotePartitionCookies` to each
+ * non-team home this account holds a partition for. A persisted partition's
+ * forget is recorded as pending first and stays pending until that home
+ * answers `remotePartitionForgetApplied`, so one lost with a held stream that
+ * is rebuilt, or written while offline, is sent again at the next attach.
  */
 export async function forgetRemoteLoginsForUser(
   userId: string,
@@ -1062,16 +1141,8 @@ export async function forgetRemoteLoginsForUser(
       sendForgetToHost(entry.hostId, { forgottenAt });
       return;
     }
-    const sent = sendForgetToHost(entry.hostId, { forgottenAt });
-    if (sent) {
-      await clearPendingRemotePartitionWriteBack(userId, entry.hostId);
-    } else {
-      await recordPendingRemotePartitionForget(
-        userId,
-        entry.hostId,
-        forgottenAt,
-      );
-    }
+    await recordPendingRemotePartitionForget(userId, entry.hostId, forgottenAt);
+    sendForgetToHost(entry.hostId, { forgottenAt });
   });
 }
 

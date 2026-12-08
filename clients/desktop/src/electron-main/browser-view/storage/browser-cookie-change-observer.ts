@@ -358,6 +358,20 @@ export class BrowserCookieChangeObserver {
   }
 
   /**
+   * Whether a removal the jar performed right now would be withheld by
+   * {@link BROWSER_COOKIE_REMOVAL_GRACE_MS}. A caller removing cookies on the
+   * user's own instruction carries those removals itself while this holds,
+   * since no event this observer sees can.
+   */
+  withholdsRemovalsNow(): boolean {
+    const attachedAt = this.attachedAt;
+    return (
+      attachedAt === null ||
+      this.options.monotonicNow() - attachedAt < BROWSER_COOKIE_REMOVAL_GRACE_MS
+    );
+  }
+
+  /**
    * Detaches for good. The epoch moves here too: dropping the open windows
    * cannot reach a flush that is already awaiting its slice, and that slice
    * landing after disposal would emit a delta from an observer the caller has
@@ -516,13 +530,7 @@ export class BrowserCookieChangeObserver {
     if (!this.options.includeSessionCookieRemovals && cookie.expires < 0) {
       return "session-cookie";
     }
-    const attachedAt = this.attachedAt;
-    if (
-      attachedAt === null ||
-      this.options.monotonicNow() - attachedAt < BROWSER_COOKIE_REMOVAL_GRACE_MS
-    ) {
-      return "grace-window";
-    }
+    if (this.withholdsRemovalsNow()) return "grace-window";
     return null;
   }
 

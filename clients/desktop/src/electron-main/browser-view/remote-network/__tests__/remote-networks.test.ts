@@ -788,20 +788,30 @@ describe("RemoteNetworks", () => {
     const holdClear = removeRemotePartitions(
       (entry) => entry.partition === holdPartition,
     );
-    await vi.waitFor(() => expect(holdRef.release).not.toBeNull());
+    let answer: unknown;
+    let boundPort: number | undefined;
+    try {
+      await vi.waitFor(() => expect(holdRef.release).not.toBeNull());
 
-    const ensuring = networks.ensure("host-a");
-    await vi.waitFor(() => expect(state.listenedPorts).toHaveLength(1));
-    const boundPort = state.listenedPorts[0];
-    if (boundPort === undefined) throw new Error("expected bound port");
+      const ensuring = networks.ensure("host-a");
+      await vi.waitFor(() => expect(state.listenedPorts).toHaveLength(1));
+      boundPort = state.listenedPorts[0];
+      if (boundPort === undefined) throw new Error("expected bound port");
 
-    activeUser = null;
-    state.clearHook = null;
-    const release = holdRef.release;
-    if (release === null) throw new Error("expected hold release");
-    release();
+      activeUser = null;
+      state.clearHook = null;
+      const release = holdRef.release;
+      if (release === null) throw new Error("expected hold release");
+      release();
 
-    const [answer] = await Promise.all([ensuring, holdClear]);
+      [answer] = await Promise.all([ensuring, holdClear]);
+    } finally {
+      // Whatever failed above, the held clear is released and joined: the
+      // teardown's own removal queues behind it on the index chain.
+      state.clearHook = null;
+      holdRef.release?.();
+      await holdClear.catch(() => undefined);
+    }
     expect(answer).toEqual({ kind: "unavailable" });
     expect(remotePartitionsOfUser("user-a")).toEqual([]);
 
@@ -898,6 +908,63 @@ describe("RemoteNetworks", () => {
     if (flipped.kind !== "ready") throw new Error("expected flipped ready");
     expect(flipped.mode).toBe("direct");
     expect(proxyPortFromSession(flipped.partition)).not.toBe(port1);
+  });
+
+  it("drops a session opened with a relay key the directory rotated during the probe, so the next connection opens one with the current key", async () => {
+    let currentRow: HostDirectoryEntry = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Home A",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/a",
+      publicKey: "a2V5LW9sZA==",
+    });
+    const opened: {
+      readonly publicKey: string;
+      readonly port: FakeTunnelSessionPort;
+    }[] = [];
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => currentRow,
+        peek: () => currentRow,
+      },
+      openSession: (target) => {
+        const port = new FakeTunnelSessionPort(false, "unknown");
+        opened.push({ publicKey: target.publicKey, port });
+        return port;
+      },
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+      onPartitionDelta: () => false,
+    });
+    activeNetworks.push(networks);
+
+    const attempt = networks.ensure("host-a");
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    // The key rotates while the probe is waiting, and the refresh that
+    // carries it finds no network to follow yet.
+    currentRow = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Home A",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/a",
+      publicKey: "a2V5LW5ldw==",
+    });
+    networks.followDirectory();
+    const probed = opened[0];
+    if (probed === undefined) throw new Error("expected the probe's session");
+    probed.port.setReady(true, "supported");
+
+    const answer = await attempt;
+    if (answer.kind !== "ready") throw new Error("expected ready");
+    expect(probed.publicKey).toBe("a2V5LW9sZA==");
+    expect(probed.port.isClosed()).toBe(true);
+
+    // A later refresh with the same key changes nothing more.
+    networks.followDirectory();
+    expect(opened).toHaveLength(1);
   });
 
   it("isolates a remote isolated session in memory with its own listener and credential and keeps it off disk and the index", async () => {
@@ -1004,13 +1071,17 @@ describe("RemoteNetworks", () => {
       websocketUrl: "wss://relay.test/a",
       publicKey: "a2V5LWE=",
     });
+    let sessionsOpened = 0;
     const networks = new RemoteNetworks({
       userId: () => "user-a",
       directory: {
         resolve: async () => row,
         peek: () => row,
       },
-      openSession: () => new FakeTunnelSessionPort(true, "supported"),
+      openSession: () => {
+        sessionsOpened += 1;
+        return new FakeTunnelSessionPort(true, "supported");
+      },
       closeGuests: async () => undefined,
       lookup: async () => [],
       onPartitionDelta: () => false,
@@ -1053,6 +1124,11 @@ describe("RemoteNetworks", () => {
       }),
     ).rejects.toThrow();
 
+    // Opening the probe's session is the first thing a re-ensure does past
+    // the release barrier. Without the barrier it is reached within one
+    // macrotask, while the clear is still held; with it, not until the clear
+    // is done.
+    const openedBeforeReEnsure = sessionsOpened;
     let reEnsuredSettled = false;
     const reEnsuring = networks
       .ensureIsolated("host-a", "sess-1")
@@ -1060,13 +1136,18 @@ describe("RemoteNetworks", () => {
         reEnsuredSettled = true;
         return answer;
       });
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 25);
+    });
+    expect(sessionsOpened).toBe(openedBeforeReEnsure);
     expect(reEnsuredSettled).toBe(false);
 
     state.clearHook = null;
     clearGate.resolve();
     await releasing;
+    await vi.waitFor(() =>
+      expect(sessionsOpened).toBe(openedBeforeReEnsure + 1),
+    );
 
     const second = await reEnsuring;
     if (second.kind !== "ready") throw new Error("expected second ready");

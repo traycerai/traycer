@@ -99,17 +99,35 @@ function parseLinuxPrettyHostname(content: string): string | null {
   return null;
 }
 
+/**
+ * The value as systemd reads `/etc/machine-info`, so the name shown is the
+ * one `hostnamectl` shows: single quotes are literal; inside double quotes a
+ * backslash escapes only `"`, `\\`, `` ` `` and `$`, and is kept with any
+ * other character; unquoted, a backslash escapes whatever follows it.
+ */
 function unquoteShellAssignment(raw: string): string {
   if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) {
-    return unescapeQuotedValue(raw.slice(1, -1));
+    return unescapeValue(raw.slice(1, -1), DOUBLE_QUOTE_ESCAPABLE);
   }
   if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) {
     return raw.slice(1, -1);
   }
-  return unescapeQuotedValue(raw);
+  return unescapeValue(raw, null);
 }
 
-function unescapeQuotedValue(value: string): string {
+/** What a backslash escapes inside double quotes (systemd's SHELL_NEED_ESCAPE). */
+const DOUBLE_QUOTE_ESCAPABLE: ReadonlySet<string> = new Set([
+  '"',
+  "\\",
+  "`",
+  "$",
+]);
+
+/** `escapable` null: a backslash escapes any character, as unquoted. */
+function unescapeValue(
+  value: string,
+  escapable: ReadonlySet<string> | null,
+): string {
   let result = "";
   for (let index = 0; index < value.length; index += 1) {
     const ch = value.charAt(index);
@@ -119,10 +137,10 @@ function unescapeQuotedValue(value: string): string {
     }
     const next = value.charAt(index + 1);
     index += 1;
-    if (next === "n" || next === "r" || next === "t") {
-      result += " ";
-    } else {
+    if (escapable === null || escapable.has(next)) {
       result += next;
+    } else {
+      result += `\\${next}`;
     }
   }
   return result;
@@ -143,15 +161,27 @@ function sanitizeRemoteDesktopDeviceLabel(
     .trim()
     .replace(/\.$/, "")
     .toLowerCase();
-  const normalizedCandidate = cleaned.replace(/\.$/, "").toLowerCase();
-  if (normalizedHost.length > 0 && normalizedCandidate === normalizedHost) {
+  if (looksLikeNetworkName(cleaned, normalizedHost)) return null;
+  const label = truncateUtf16Safe(cleaned, REMOTE_DESKTOP_LABEL_MAX_CHARS);
+  // What is sent is the truncated label, and cutting a name at the bound can
+  // leave exactly a hostname, a `.local` name or an address.
+  if (label === null || looksLikeNetworkName(label, normalizedHost)) {
     return null;
   }
-  if (/\.local\.?$/i.test(cleaned)) return null;
-  if (looksLikeIpAddress(cleaned)) return null;
-  if (!/\s/.test(cleaned) && DNS_HOSTNAME_PATTERN.test(cleaned)) return null;
+  return label;
+}
 
-  return truncateUtf16Safe(cleaned, REMOTE_DESKTOP_LABEL_MAX_CHARS);
+function looksLikeNetworkName(
+  candidate: string,
+  normalizedHost: string,
+): boolean {
+  const normalizedCandidate = candidate.replace(/\.$/, "").toLowerCase();
+  if (normalizedHost.length > 0 && normalizedCandidate === normalizedHost) {
+    return true;
+  }
+  if (/\.local\.?$/i.test(candidate)) return true;
+  if (looksLikeIpAddress(candidate)) return true;
+  return !/\s/.test(candidate) && DNS_HOSTNAME_PATTERN.test(candidate);
 }
 
 function stripBracketsAndZone(value: string): string {

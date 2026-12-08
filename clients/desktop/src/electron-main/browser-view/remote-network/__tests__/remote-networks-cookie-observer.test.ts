@@ -226,6 +226,7 @@ import {
   remotePartitionEntryFor,
   remotePartitionFor,
   removeRemotePartitions,
+  setRemotePartitionRemovalHook,
 } from "../remote-partition-store";
 import {
   clearRemoteSiteForUser,
@@ -309,6 +310,9 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     readonly delivered: RemotePartitionObservedDelta[];
     readonly online: () => boolean;
     readonly onPortOpen: (hostId: string, port: FakeTunnelSessionPort) => void;
+    readonly closeGuests?: (partitionSession: object) => Promise<void>;
+    /** Every delta offered to the home, online or not. */
+    readonly offered?: RemotePartitionObservedDelta[];
   }): RemoteNetworks {
     const networks = new RemoteNetworks({
       userId: options.userId,
@@ -321,9 +325,10 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
         options.onPortOpen(target.hostId, port);
         return port;
       },
-      closeGuests: async () => undefined,
+      closeGuests: options.closeGuests ?? (async () => undefined),
       lookup: async () => [],
       onPartitionDelta: (event) => {
+        options.offered?.push(event);
         if (!options.online()) return false;
         options.delivered.push(event);
         return true;
@@ -475,6 +480,74 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     expect(delivered.filter((d) => d.hostId === "personal-mem")).toEqual([]);
   });
 
+  it("removes every partition while another one's observer queues a removal offline mid-removal, instead of waiting on that queued write forever", async () => {
+    const entries = new Map<string, HostDirectoryEntry>(
+      ["home-first", "home-second"].map((hostId) => [
+        hostId,
+        makeRemoteEntry({
+          hostId,
+          label: hostId,
+          kind: "personal",
+          ownerId: "user-a",
+          ownerKind: "user",
+        }),
+      ]),
+    );
+    const firstPartition = remotePartitionFor("user-a", "home-first");
+    const secondPartition = remotePartitionFor("user-a", "home-second");
+    const doomed = makeCookie({ name: "second_sid", domain: "second.test" });
+    const holder: { networks: RemoteNetworks | null } = { networks: null };
+    const networks = makeNetworks({
+      userId: () => "user-a",
+      entries,
+      delivered: [],
+      online: () => false,
+      onPortOpen: () => undefined,
+      // The real wiring: a partition's last tab closing flushes it.
+      closeGuests: async (partitionSession) => {
+        if (partitionSession === getOrCreateSession(firstPartition)) {
+          // While the first partition is being removed, the second one's
+          // observer sees a removal and, offline, queues it in the index.
+          getOrCreateSession(secondPartition).removeLocalWithCause(
+            doomed,
+            "explicit",
+          );
+          await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+          await holder.networks?.flushPartition(firstPartition);
+          return;
+        }
+        await holder.networks?.flushPartition(secondPartition);
+      },
+    });
+    holder.networks = networks;
+    setRemotePartitionRemovalHook((partition) =>
+      networks.removePartition(partition),
+    );
+    try {
+      for (const hostId of ["home-first", "home-second"]) {
+        const answer = await networks.ensure(hostId);
+        if (answer.kind !== "ready") throw new Error("expected ready");
+      }
+      await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_REMOVAL_GRACE_MS);
+      getOrCreateSession(secondPartition).seed(doomed);
+
+      let settled = false;
+      const removal = removeRemotePartitions(
+        (entry) => entry.userId === "user-a",
+      ).then(() => {
+        settled = true;
+      });
+      // Bounded in real time: the index writes are real file IO.
+      await vi.waitFor(() => expect(settled).toBe(true), { timeout: 3_000 });
+      await removal;
+      expect(remotePartitionEntryFor("user-a", "home-first")).toBeNull();
+      expect(remotePartitionEntryFor("user-a", "home-second")).toBeNull();
+      expect(networks.hasObserver(secondPartition)).toBe(false);
+    } finally {
+      setRemotePartitionRemovalHook(async () => undefined);
+    }
+  });
+
   it("queues removals offline in browser-remote-partitions.json when onPartitionDelta returns false, and suppresses self-seed echo", async () => {
     const entries = new Map<string, HostDirectoryEntry>([
       [
@@ -489,6 +562,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       ],
     ]);
     const delivered: RemotePartitionObservedDelta[] = [];
+    const offered: RemotePartitionObservedDelta[] = [];
     let isOnline = false;
     const networks = makeNetworks({
       userId: () => "user-a",
@@ -496,6 +570,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       delivered,
       online: () => isOnline,
       onPortOpen: () => undefined,
+      offered,
     });
 
     const answer = await networks.ensure("home-1");
@@ -513,6 +588,8 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       path: "/",
     });
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+    // Never offered at all, not merely refused because the home is offline.
+    expect(offered).toEqual([]);
     expect(delivered).toEqual([]);
 
     // Pass grace window, then remove a session cookie while offline.
@@ -568,6 +645,9 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
 
     expect(delivered).toHaveLength(1);
     expect(delivered[0]?.delta.domain).toBe("retry.test");
+    expect(offered.map((event) => event.delta.domain)).not.toContain(
+      "seed.test",
+    );
   });
 
   it("emits unsuppressed removals on clearSiteInTab and clearRemoteSiteForUser (including cold persisted entries and session cookies)", async () => {
@@ -711,6 +791,66 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     expect(networks.visitedOriginsOf(notRemote)).toEqual([]);
   });
 
+  it("carries a clear's removals to the home inside the observer's first minute, when the observer withholds them", async () => {
+    const entries = new Map<string, HostDirectoryEntry>([
+      [
+        "fresh-home",
+        makeRemoteEntry({
+          hostId: "fresh-home",
+          label: "Fresh Home",
+          kind: "personal",
+          ownerId: "user-a",
+          ownerKind: "user",
+        }),
+      ],
+    ]);
+    const delivered: RemotePartitionObservedDelta[] = [];
+    const networks = makeNetworks({
+      userId: () => "user-a",
+      entries,
+      delivered,
+      online: () => true,
+      onPortOpen: () => undefined,
+    });
+    const fresh = await networks.ensure("fresh-home");
+    if (fresh.kind !== "ready") throw new Error("expected ready");
+    const freshSession = getOrCreateSession(fresh.partition);
+    freshSession.seed(
+      makeCookie({ name: "tab_sid", domain: "tab-clear.test" }),
+    );
+    freshSession.seed(
+      makeSessionCookie({
+        name: "settings_sid",
+        domain: "settings-clear.test",
+      }),
+    );
+    // Still inside the grace window: the observer witnesses no removal.
+    expect(
+      networks.observerForPartition(fresh.partition)?.withholdsRemovalsNow(),
+    ).toBe(true);
+
+    const removalsFor = (domain: string): readonly unknown[] =>
+      delivered
+        .filter((event) => event.delta.domain === domain)
+        .flatMap((event) => event.delta.removedKeys);
+
+    await networks.clearSiteInTab("tab-clear.test", freshSession);
+    await networks.flushPartition(fresh.partition);
+    expect(removalsFor("tab-clear.test")).toEqual([
+      { domain: "tab-clear.test", name: "tab_sid", path: "/" },
+    ]);
+
+    await clearRemoteSiteForUser("user-a", "settings-clear.test");
+    await networks.flushAllPartitions();
+    expect(removalsFor("settings-clear.test")).toEqual([
+      { domain: "settings-clear.test", name: "settings_sid", path: "/" },
+    ]);
+    expect(delivered.every((event) => event.hostId === "fresh-home")).toBe(
+      true,
+    );
+    expect(await freshSession.cookies.get({})).toEqual([]);
+  });
+
   it("suppresses per-key removals on forgetRemoteLoginsForUser, sends forget to each personal home (or queues offline), and skips team homes", async () => {
     const entries = new Map<string, HostDirectoryEntry>([
       [
@@ -779,9 +919,15 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     const forgetCalls: Array<{
       readonly hostId: string;
       readonly forget: BrowserForgetRemotePartitionCookies;
+      readonly pendingAtSend: number | null;
     }> = [];
     await forgetRemoteLoginsForUser("user-a", (hostId, forget) => {
-      forgetCalls.push({ hostId, forget });
+      forgetCalls.push({
+        hostId,
+        forget,
+        pendingAtSend:
+          remotePartitionEntryFor("user-a", hostId)?.pendingForgetAt ?? null,
+      });
       return hostId === "online-home";
     });
     await networks.flushAllPartitions();
@@ -795,12 +941,14 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     expect(networks.forgetEpoch("user-a", "online-home")).toBe(1);
     expect(networks.forgetEpoch("user-a", "offline-sandbox")).toBe(1);
 
-    expect(
-      remotePartitionEntryFor("user-a", "online-home")?.pendingForgetAt,
-    ).toBeNull();
-    expect(
-      remotePartitionEntryFor("user-a", "offline-sandbox")?.pendingForgetAt,
-    ).toEqual(expect.any(Number));
+    // Recorded before it is sent, and kept whether or not the frame was
+    // written: only the home's answer retires it.
+    for (const call of forgetCalls) {
+      expect(call.pendingAtSend).toBe(call.forget.forgottenAt);
+      expect(
+        remotePartitionEntryFor("user-a", call.hostId)?.pendingForgetAt,
+      ).toBe(call.forget.forgottenAt);
+    }
     expect(getOrCreateSession(team.partition).clearStorageDataCalls).toBe(1);
   });
 
