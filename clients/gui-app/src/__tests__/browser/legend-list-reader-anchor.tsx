@@ -169,6 +169,8 @@ declare global {
     __rowTop?: (contentId: string) => number | null;
     /** Same as `__reindex`, as fresh data: the list's `dataKey` changes too. */
     __refill?: () => void;
+    __refillWithCommand?: (index: number) => void;
+    __measureRow?: (contentId: string) => void;
     /** Same as `__reindex`, with the list header removed in the same commit. */
     __reindexWithoutHeader?: () => void;
     /** The next `onViewableItemsChanged` the list calls retires the anchor first. */
@@ -185,6 +187,7 @@ declare global {
     __scrollToEnd?: () => void;
     /** The next node function the list calls retires the anchor first. */
     __retireOnRead?: () => void;
+    __scrollToEndOnRead?: () => void;
     /** The reading element's offset from the scroller's top; null unmounted. */
     __reading?: (contentId: string) => number | null;
     __metrics?: () => ScrollerMetrics;
@@ -364,6 +367,7 @@ export function Harness() {
   const keyGeneration = useRef(0);
   const anchorGeneration = useRef(0);
   const retireOnRead = useRef(false);
+  const scrollToEndOnRead = useRef(false);
   const retireOnViewable = useRef(false);
   const underLock = useRef<UnderLockPlan | null>(null);
   const afterMeasure = useRef<((plan: UnderLockPlan) => void) | null>(null);
@@ -469,6 +473,7 @@ export function Harness() {
         const readingTop = reading.getBoundingClientRect().top;
         candidates.push({
           key,
+          ...{ captureKey: contentId },
           node:
             withNode && reading !== row
               ? () => {
@@ -477,6 +482,12 @@ export function Harness() {
                     listRef.current?.retireReaderAnchor(
                       anchorGeneration.current,
                     );
+                  }
+                  if (scrollToEndOnRead.current) {
+                    scrollToEndOnRead.current = false;
+                    listRef.current
+                      ?.scrollToEnd({ animated: false })
+                      .catch(() => undefined);
                   }
                   return readingElement(contentId);
                 }
@@ -509,6 +520,19 @@ export function Harness() {
     window.__retireGeneration = (generation) =>
       listRef.current?.retireReaderAnchor(generation) ?? false;
     window.__resizeBlock = resizeBlock;
+    window.__measureRow = (contentId) => {
+      const row = document.querySelector<HTMLElement>(
+        `[data-content="${contentId}"]`,
+      );
+      const key = row?.dataset.row;
+      const size = row?.parentElement?.getBoundingClientRect();
+      if (key === undefined || size === undefined)
+        throw new Error("no mounted row");
+      listRef.current?.setItemSize(key, {
+        height: size.height,
+        width: size.width,
+      });
+    };
     const setPlaceholder = (
       contentId: string,
       placeholder: number | null,
@@ -577,7 +601,12 @@ export function Harness() {
       window.__retire?.();
       scroller.scrollTop -= 150;
     };
-    const reindex = (withHeader: boolean, freshData: boolean): void => {
+    const reindex = (
+      withHeader: boolean,
+      freshData: boolean,
+      commandIndex: number | undefined,
+    ): void => {
+      let queuedCommand = false;
       keyGeneration.current += 1;
       const next = rowsFor(keyGeneration.current);
       flushSync(() => {
@@ -587,6 +616,22 @@ export function Harness() {
               ? undefined
               : {
                   ...current.anchor,
+                  ...(commandIndex === undefined
+                    ? {}
+                    : {
+                        canHold: () => {
+                          if (!queuedCommand) {
+                            queuedCommand = true;
+                            listRef.current
+                              ?.scrollToIndex({
+                                index: commandIndex,
+                                animated: false,
+                              })
+                              .catch(() => undefined);
+                          }
+                          return false;
+                        },
+                      }),
                   candidates: current.anchor.candidates.map((candidate) => {
                     const index = current.rows.findIndex(
                       (row) => row.key === candidate.key,
@@ -607,14 +652,15 @@ export function Harness() {
       });
     };
     window.__reindex = () => {
-      reindex(true, false);
+      reindex(true, false, undefined);
     };
     window.__reindexWithoutHeader = () => {
-      reindex(false, false);
+      reindex(false, false, undefined);
     };
     window.__refill = () => {
-      reindex(true, true);
+      reindex(true, true, undefined);
     };
+    window.__refillWithCommand = (index) => reindex(true, true, index);
     let overflow: HTMLElement | null = null;
     window.__setPaneWidth = (width) => {
       const pane = document.querySelector<HTMLElement>('[data-testid="pane"]');
@@ -638,6 +684,9 @@ export function Harness() {
     };
     window.__retireOnRead = () => {
       retireOnRead.current = true;
+    };
+    window.__scrollToEndOnRead = () => {
+      scrollToEndOnRead.current = true;
     };
     window.__retireOnViewable = () => {
       retireOnViewable.current = true;

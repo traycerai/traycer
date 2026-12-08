@@ -1,4 +1,4 @@
-import type { LegendListRef } from "@legendapp/list/react";
+import type { LegendListRef, LegendListState } from "@legendapp/list/react";
 import {
   assistantRowTurnKey,
   assistantSliceRowId,
@@ -6,6 +6,7 @@ import {
 import { messageIdForBlock } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { chatTimelineRowKeyForBlock } from "@/components/chat/chat-messages-scroll-helpers";
 import {
+  matchingReaderAnchorNodes,
   readerAnchorNodeMatches,
   type ChatTimelineReaderAnchorCapture,
 } from "@/components/chat/chat-timeline-follow-latch";
@@ -18,6 +19,7 @@ import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 
 interface ReaderAnchorPlacement {
   readonly key: string;
+  readonly captureKey: string;
   readonly offsetInRow: number;
   readonly screenOffset: number;
   readonly reading: ChatTimelineReaderAnchorCapture["reading"];
@@ -76,6 +78,7 @@ export function placeChatReaderAnchor(
     if (key !== undefined) {
       placements.set(key, {
         key,
+        captureKey: savedKey,
         offsetInRow: key === savedKey ? reading.offsetInRow : 0,
         screenOffset: reading.screenOffset,
         reading,
@@ -94,6 +97,7 @@ export function placeChatReaderAnchor(
     if (key !== undefined && !placements.has(key)) {
       placements.set(key, {
         key,
+        captureKey: savedKey,
         offsetInRow: 0,
         screenOffset: row.screenTop,
         reading: null,
@@ -113,6 +117,7 @@ export function sameReaderAnchorPlacements(
       const b = right[index];
       return (
         a.key === b.key &&
+        a.captureKey === b.captureKey &&
         a.screenOffset === b.screenOffset &&
         a.offsetInRow === b.offsetInRow &&
         a.reading === b.reading
@@ -122,7 +127,9 @@ export function sameReaderAnchorPlacements(
 }
 
 export function resolveReaderAnchorNode(
-  list: LegendListRef | null,
+  list: {
+    getState: () => Pick<LegendListState, "indexByKey" | "elementAtIndex">;
+  } | null,
   key: string,
   reading: NonNullable<ReaderAnchorPlacement["reading"]>,
 ): Element | null {
@@ -138,10 +145,9 @@ export function resolveReaderAnchorNode(
   if (blockId === null) return null;
   const block = row.querySelector(`[data-block-id="${CSS.escape(blockId)}"]`);
   if (block === null) return null;
-  // Use the deepest matching descendant when React replaced the reading block.
+  if (element === null || reading.occurrence === undefined) return null;
   return (
-    Array.from(block.querySelectorAll("*")).findLast(matches) ??
-    (matches(block) ? block : null)
+    matchingReaderAnchorNodes(block, element, head)[reading.occurrence] ?? null
   );
 }
 

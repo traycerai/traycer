@@ -7948,6 +7948,80 @@ describe("ChatMessages scroll policy", () => {
       view.unmount();
     });
 
+    it("restores a surviving neighbor when the skeleton finishes after mount", async () => {
+      const rowCount = 60;
+      const neighbor = "row-22";
+      const offset = 24;
+      const skeleton = Array.from({ length: rowCount }, (_, ordinal) => ({
+        rowId: `row-${ordinal}`,
+        createdAt: ordinal,
+        role: "assistant" as const,
+        byteLength: 80,
+        bodyDigest: `digest-${ordinal}`,
+      }));
+      const window: TranscriptWindow = {
+        ...emptyTranscriptWindow(),
+        epoch: 1,
+        rowCount,
+        skeleton,
+        skeletonRevision: 2,
+        skeletonComplete: true,
+        skeletonStreamCoveredThrough: rowCount,
+        indexRevision: 2,
+        indexRevisionRebuilding: false,
+      };
+      const instanceId = "late-neighbor-restore";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "deleted-row",
+        anchorRowKey: "deleted-row",
+        anchorIndex: 21,
+        offset,
+        readerAnchorFallbacks: [{ key: neighbor, offset }],
+      });
+      setLegendListScrollContainerScrollHeightOverride(
+        LEGEND_LIST_HEADER_PX + rowCount * TICKET_13_ROW_HEIGHT_PX + 40,
+      );
+      tileLiveness.live = true;
+      const view = renderChatMessages({
+        messages: [],
+        instanceId,
+        epicId: "epic-1",
+        taskId: "task-1",
+        transcriptWindow: {
+          ...window,
+          skeleton: skeleton.map((row, ordinal) =>
+            ordinal < 10 ? row : undefined,
+          ),
+          skeletonComplete: false,
+          skeletonStreamCoveredThrough: 10,
+        },
+      });
+      await waitForNavigationSettle();
+      expect(pendingHydrationRestore(identity)).not.toBeNull();
+
+      const list = legendListRefHolder.current;
+      if (list === null) throw new Error("LegendList ref is not mounted");
+      const scrollToIndex = vi.spyOn(list, "scrollToIndex");
+      view.rerenderWith({ transcriptWindow: window });
+      await waitForNavigationSettle();
+      await waitFor(() => {
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(legendListRefHolder.current?.getState().isAtEnd).toBe(false);
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        expect(scrollToIndex).toHaveBeenCalledWith(
+          expect.objectContaining({
+            index: list.getState().indexByKey(neighbor),
+            viewOffset: offset,
+          }),
+        );
+      });
+      scrollToIndex.mockRestore();
+      view.unmount();
+    });
+
     describe.each([
       {
         label: "invalidated",

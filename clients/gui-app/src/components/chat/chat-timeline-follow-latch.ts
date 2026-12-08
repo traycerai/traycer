@@ -335,6 +335,7 @@ interface ChatTimelineReaderAnchorReading {
   readonly element: Element | null;
   readonly blockId: string | null;
   readonly head: string;
+  readonly occurrence?: number;
   readonly offsetInRow: number;
   readonly screenOffset: number;
 }
@@ -1114,6 +1115,17 @@ export function readerAnchorNodeMatches(node: Element, head: string): boolean {
   return tailBlockHolds(tailBlockHead(node), head);
 }
 
+export function matchingReaderAnchorNodes(
+  block: Element,
+  element: Element,
+  head: string,
+): Element[] {
+  return [block, ...block.querySelectorAll("*")].filter(
+    (node) =>
+      node.tagName === element.tagName && readerAnchorNodeMatches(node, head),
+  );
+}
+
 function contentContainerOf(node: HTMLElement): Element | null {
   return node.querySelector(`:scope > .${LEGEND_LIST_CONTENT_CONTAINER_CLASS}`);
 }
@@ -1467,15 +1479,19 @@ function readerAnchorReadingAt(
   }
   const pointTop =
     element === null ? readingY : element.getBoundingClientRect().top;
-  const block = element?.closest<HTMLElement>("[data-block-id]");
+  const ancestor = element?.closest<HTMLElement>("[data-block-id]");
+  const block = ancestor && rowElement.contains(ancestor) ? ancestor : null;
+  const head = element === null ? "" : tailBlockHead(element);
+  const occurrence =
+    block !== null && element !== null
+      ? matchingReaderAnchorNodes(block, element, head).indexOf(element)
+      : undefined;
   return {
     row,
     element,
-    blockId:
-      block && rowElement.contains(block)
-        ? (block.dataset.blockId ?? null)
-        : null,
-    head: element === null ? "" : tailBlockHead(element),
+    blockId: block?.dataset.blockId ?? null,
+    head,
+    ...(occurrence === undefined ? {} : { occurrence }),
     offsetInRow: pointTop - rowTop,
     screenOffset: pointTop - viewportTop,
   };
@@ -3964,10 +3980,28 @@ export function useChatTimelineFollowLatch(
         publishesReaderPosition: true,
       });
     };
+    const clearLandingAfterUnreportedTouch = (
+      departure: ArmedReaderDeparture,
+      geometry: ChatTimelineScrollGeometry | null,
+    ): void => {
+      if (
+        readerAnchorLandedRef.current &&
+        !permissionRef.current &&
+        departure?.source === "touch" &&
+        geometry !== null &&
+        isChatTimelineGeometryMeasurable(geometry) &&
+        Math.abs(restingScrollTop(geometry) - departure.scrollTopAtStep) >
+          CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+      ) {
+        retireReaderAnchorForMove("move");
+      }
+    };
     const clearTouch = (): void => {
       lastTouchClientYRef.current = null;
       const liveNode = listRef.current?.getScrollableNode();
       const liveGeometry = liveNode ? readScrollGeometry(liveNode) : null;
+      const armedDeparture = armedReaderDepartureRef.current;
+      clearLandingAfterUnreportedTouch(armedDeparture, liveGeometry);
       // Everything up to the lift was the reader's movement, so the ledger
       // resumes from the view as it stands rather than waiting on a report
       // the contact may never have produced.
@@ -3980,7 +4014,6 @@ export function useChatTimelineFollowLatch(
       // The contact is over; momentum may still carry the view, and the
       // anchor is taken once it rests.
       noteReaderAnchorActivity();
-      const armedDeparture = armedReaderDepartureRef.current;
       if (armedDeparture?.source !== "touch") {
         touchAwayFloorRef.current = null;
         return;

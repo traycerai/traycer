@@ -10372,6 +10372,22 @@ describe("useChatTimelineFollowLatch", () => {
       },
     );
 
+    it("takes the top-edge anchor after an unreported detached touch pan", () => {
+      const { node, result } = mountDetached([ROW_A, ROW_B], {});
+      result.current.beginOwnedFreeNavigation();
+      result.current.completeOwnedFreeNavigation();
+      const capture = captureOf(result);
+      expect(capture?.reading?.screenOffset).toBe(40);
+      result.current.noteReaderAnchorSupplied(capture?.generation ?? 0);
+
+      fireTouch(node, "touchstart", 300);
+      node.scrollTop += 20;
+      fireTouch(node, "touchend", 280);
+      flushAnimationFrame();
+      flushAnimationFrame();
+      expect(captureOf(result)?.reading?.screenOffset).toBe(5);
+    });
+
     it("names each row by what a re-index keeps and skips the rows nothing names", () => {
       const rowAt = (item: unknown, screenTop: number): AnchorRowSpec => ({
         item,

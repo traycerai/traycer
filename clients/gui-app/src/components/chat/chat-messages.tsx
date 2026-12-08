@@ -3111,8 +3111,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     return {
       generation: readerGeneration,
       candidates: stablePlacements.map(
-        ({ key, reading, offsetInRow, screenOffset }) => ({
+        ({ key, captureKey, reading, offsetInRow, screenOffset }) => ({
           key,
+          captureKey,
           node:
             reading === null
               ? null
@@ -5574,6 +5575,29 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       );
     },
   );
+  const restoreCompletedWindowNeighbor = useEffectEvent(
+    (saved: SavedChatTabScrollState, rowKeys: ReadonlyArray<string>): void => {
+      const neighbor = restoreNeighboringChatAnchor(
+        saved,
+        { ...saved, anchorMessageId: null },
+        rowKeys,
+      );
+      if (!neighbor?.anchorMessageId) {
+        retireGoneAnchor();
+        return;
+      }
+      const key = neighbor.anchorMessageId;
+      if (revealRowInSlice(key, () => undefined, null) !== "unchanged") return;
+      restorePersistedTimelineLocation(key, neighbor.offset, {
+        isAborted: () => false,
+        onValidated: () => {
+          pendingHydrationRestoreAnchorIdRef.current = null;
+          forgetPendingHydrationRestore(identity);
+        },
+        onExhausted: () => undefined,
+      });
+    },
+  );
   // Whether a row missing from the list is gone rather than late. A skeleton
   // mid-stream has not named every row, and a window recovering from a void is
   // being renamed. The legacy line has no such signal, so its restore waits.
@@ -5647,7 +5671,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const ownerIndex =
         owner === null ? undefined : rowIndexByKeyRef.current.get(owner);
       if (ownerIndex === undefined) {
-        if (everyRowIsNamed) retireGoneAnchor();
+        if (everyRowIsNamed)
+          restoreCompletedWindowNeighbor(rawSavedTabState, rowKeys);
         return;
       }
       const ownerRow = listRows[ownerIndex];

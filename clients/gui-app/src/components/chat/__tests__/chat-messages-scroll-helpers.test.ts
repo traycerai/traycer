@@ -20,7 +20,10 @@ import {
   viewportAnchorRowKey,
 } from "@/components/chat/chat-messages-scroll-helpers";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
-import { placeChatReaderAnchor } from "@/components/chat/chat-reader-anchor";
+import {
+  placeChatReaderAnchor,
+  resolveReaderAnchorNode,
+} from "@/components/chat/chat-reader-anchor";
 import type { ChatTimelineReaderAnchorCapture } from "@/components/chat/chat-timeline-follow-latch";
 import { makeMessageAt } from "./chat-message-fixtures";
 
@@ -555,6 +558,32 @@ describe("placeChatReaderAnchor over a long turn's parts", () => {
       // The row fallback: the part is gone, so the turn's own row.
       { key: "assistant:t", offsetInRow: 0, screenOffset: -12 },
     ]);
+  });
+
+  it("resolves the captured copy of a repeated paragraph after replacement", () => {
+    const row = document.createElement("div");
+    row.innerHTML =
+      '<div data-block-id="paragraphs"><p>Same</p><p>Same</p></div>';
+    const captured = row.querySelector("p");
+    if (!captured) throw new Error("missing captured paragraph");
+    const block = captured.parentElement;
+    if (!block) throw new Error("missing reading block");
+    const replacement = block.cloneNode(true);
+    block.replaceWith(replacement);
+    const list = {
+      getState: () => ({ indexByKey: () => 0, elementAtIndex: () => row }),
+    };
+    expect(
+      resolveReaderAnchorNode(list, "row", {
+        row: { rowId: "row", segmentId: null, screenTop: 0 },
+        element: captured,
+        blockId: "paragraphs",
+        head: "Same",
+        ...{ occurrence: 0 },
+        offsetInRow: 0,
+        screenOffset: 0,
+      }),
+    ).toBe(row.querySelector("p"));
   });
 
   it("keeps the captured part when no painted block names the reading point", () => {

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { isRecord } from "@/lib/editor/prosemirror-json";
 
@@ -135,13 +135,11 @@ function loadFlushItemSizeUpdates(source: string): {
 /** The installed `getReaderAnchor`, for a list with no command, deferred pass
  *  or first paint holding the view. */
 function loadGetReaderAnchor(source: string): (ctx: object) => unknown {
-  const start = source.indexOf("function getReaderAnchor(");
-  const end = source.indexOf("\n}\n", start);
-  if (start === -1 || end === -1) {
-    throw new Error("getReaderAnchor is not in the installed build");
-  }
+  const bodies = ["readerAnchorHasOtherOwner", "getReaderAnchor"]
+    .map((name) => sliceFunction(source, name))
+    .join("\n");
   const factory: unknown = runInNewContext(
-    `(function (hasActiveInitialScroll, peek$) { ${source.slice(start, end + 2)}\n return getReaderAnchor; })`,
+    `(function (hasActiveInitialScroll, peek$) { ${bodies}\n return getReaderAnchor; })`,
     {},
   );
   if (typeof factory !== "function") throw new Error("no factory");
@@ -984,6 +982,77 @@ describe("@legendapp/list web patch", () => {
     "react-native.web.js",
     "react-native.web.mjs",
   ]) {
+    it(`${file} declares the size-only data flag in the pass that reads it`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const calculate = sliceFunction(source, "calculateItemsInView");
+      const declaration = calculate.indexOf("const sizeOnlyDataUpdate = ");
+      const use = calculate.indexOf("prepareMVCP(ctx, sizeOnlyDataUpdate ?");
+      expect(declaration).toBeGreaterThanOrEqual(0);
+      expect(use).toBeGreaterThan(declaration);
+    });
+
+    it(`${file} keeps exclusions when a capture is re-keyed`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const body = ["readerAnchorCandidateSurvives", "hasReaderAnchorCandidate"]
+        .map((name) => sliceFunction(source, name))
+        .join("\n");
+      const candidates = [{ key: "g1-40", captureKey: "g0-40" }];
+      const state = {
+        indexByKey: new Map([["g1-40", 0]]),
+        readerAnchorReplaced: { generation: 1, keys: new Set(["g0-40"]) },
+      };
+      const run = (generation: number): unknown =>
+        runInNewContext(
+          `${body}\nhasReaderAnchorCandidate({ state }, { generation, candidates });`,
+          { state, generation, candidates },
+        );
+      expect(run(1)).toBe(false);
+      expect(run(2)).toBe(true);
+    });
+
+    it(`${file} leaves an inset adjustment to the ordinary writer without a candidate`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const body = [
+        "readerAnchorCandidateSurvives",
+        "hasReaderAnchorCandidate",
+        "retargetActiveInitialScrollAtEnd",
+        "updateContentInsetEndAdjustment",
+      ]
+        .map((name) => sliceFunction(source, name))
+        .join("\n");
+      const run = (key: string) => {
+        const requestAdjust = vi.fn();
+        const scheduleReaderAnchorRecheck = vi.fn();
+        const anchor = { generation: 1, candidates: [{ key }] };
+        const state = {
+          didFinishInitialScroll: true,
+          indexByKey: new Map([["row", 0]]),
+          scroll: 400,
+        };
+        runInNewContext(
+          `${body}\nupdateContentInsetEndAdjustment({ state }, 0);`,
+          {
+            state,
+            getReaderAnchor: () => anchor,
+            getContentInsetEnd: (_ctx: unknown, previous: number | undefined) =>
+              previous ?? 50,
+            peek$: () => true,
+            updateScroll: () => undefined,
+            schedulePreservedEndAnchorCorrection: () => false,
+            scheduleReaderAnchorRecheck,
+            requestAdjust,
+          },
+        );
+        return { requestAdjust, scheduleReaderAnchorRecheck };
+      };
+      const absent = run("absent");
+      expect(absent.requestAdjust).toHaveBeenCalledWith(expect.anything(), 50);
+      expect(absent.scheduleReaderAnchorRecheck).not.toHaveBeenCalled();
+      const present = run("row");
+      expect(present.requestAdjust).not.toHaveBeenCalled();
+      expect(present.scheduleReaderAnchorRecheck).toHaveBeenCalledOnce();
+    });
+
     it(`${file} asks the caller's canHold before a reader anchor takes a pass`, () => {
       const getReaderAnchor = loadGetReaderAnchor(
         readFileSync(join(packageDir, file), "utf8"),
@@ -992,6 +1061,8 @@ describe("@legendapp/list web patch", () => {
         const anchor = { generation: 2, candidates: [], canHold };
         const state = {
           readerAnchorCommitted: anchor,
+          pendingScrollToEnd: undefined as object | undefined,
+          imperativeScrollGeneration: 0,
           readerAnchorFence: undefined as number | undefined,
           props: { horizontal: false, keyExtractor: () => "k" },
           scheduledWork: { has: () => false },
@@ -1008,6 +1079,80 @@ describe("@legendapp/list web patch", () => {
         return true;
       });
       expect(getReaderAnchor({ state: retiring.state })).toBeUndefined();
+      const commanding = anchored(() => {
+        commanding.state.pendingScrollToEnd = {};
+        return true;
+      });
+      expect(getReaderAnchor({ state: commanding.state })).toBeUndefined();
+      const finishedDuringCallback = anchored(() => {
+        finishedDuringCallback.state.imperativeScrollGeneration += 1;
+        return true;
+      });
+      expect(
+        getReaderAnchor({ state: finishedDuringCallback.state }),
+      ).toBeUndefined();
+    });
+
+    it(`${file} does not re-arm the initial target after a command takes a fresh refill`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const bodies = [
+        "isReaderAnchorUsable",
+        "canTransferFirstPaint",
+        "readerAnchorCandidateSurvives",
+        "canReaderAnchorOwnFirstPaint",
+        ...["initialScrollWasSuperseded", "yieldInitialScrollToCommand"].filter(
+          (name) => source.includes(`function ${name}(`),
+        ),
+        "handleInitialScrollDataChange",
+      ]
+        .map((name) => sliceFunction(source, name))
+        .join("\n");
+      const run = (startsCommand: boolean) => {
+        const state = {
+          props: { data: ["row"], keyExtractor: (key: string) => key },
+          scheduledWork: { has: () => false },
+          imperativeScrollGeneration: 0,
+          pendingScrollToEnd: undefined as object | undefined,
+          readerAnchorCommitted: {
+            generation: 1,
+            candidates: [{ key: "row" }],
+            canHold: () => {
+              if (startsCommand) {
+                state.imperativeScrollGeneration += 1;
+                state.pendingScrollToEnd = {};
+              }
+              return false;
+            },
+          },
+        };
+        const setInitialScrollTarget = vi.fn();
+        const setInitialRenderState = vi.fn();
+        runInNewContext(
+          `${bodies}\nhandleInitialScrollDataChange({ state }, {
+            commandAtRender: 0, dataLength: 1, didStartFreshData: true,
+            latestInitialScroll: { index: 0 }, useBootstrapInitialScroll: true
+          });`,
+          {
+            state,
+            initialScrollWatchdog: { clear: () => undefined },
+            clearBootstrapInitialScrollSession: () => undefined,
+            clearPreservedInitialScrollTarget: () => undefined,
+            setInitialRenderState,
+            setInitialScrollTarget,
+            setInitialScrollSession: () => undefined,
+            handleBootstrapInitialScrollDataChange: () => undefined,
+          },
+        );
+        return { state, setInitialScrollTarget, setInitialRenderState };
+      };
+      expect(run(false).setInitialScrollTarget).toHaveBeenCalledOnce();
+      const successor = run(true);
+      expect(successor.setInitialScrollTarget).not.toHaveBeenCalled();
+      expect(successor.setInitialRenderState).toHaveBeenCalledWith(
+        expect.anything(),
+        { didInitialScroll: true },
+      );
+      expect(successor.state.pendingScrollToEnd).toEqual({});
     });
 
     it(`${file} gives a first paint only to a reader anchor that can take it`, () => {

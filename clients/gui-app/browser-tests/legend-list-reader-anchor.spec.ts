@@ -73,12 +73,15 @@ declare global {
     __setHeaderHeight?: (height: number) => void;
     __scrollToEnd?: () => void;
     __retireOnRead?: () => void;
+    __scrollToEndOnRead?: () => void;
     __retireOnViewable?: () => void;
     __scrollToOffset?: (offset: number) => void;
     __recheck?: () => boolean;
     __setOverflow?: (extent: number) => void;
     __reindexWithoutHeader?: () => void;
     __refill?: () => void;
+    __refillWithCommand?: (index: number) => void;
+    __measureRow?: (contentId: string) => void;
     __refuseHold?: () => void;
     __makePlaceholder?: (contentId: string, height: number) => void;
     __loadRow?: (contentId: string) => void;
@@ -1064,6 +1067,43 @@ test.describe("the hold and the list's other writes", () => {
       .toBe(true);
   });
 
+  test("a command from canHold supersedes the initial end on refill", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("legend-list-reader-anchor")}?initial=end`);
+    await expectAtEnd(page);
+    await place(page, "c30", 300);
+    await capture(page, { generation: 1, contentIds: ["c30"], withNode: true });
+    await nextFrames(page, 4);
+    const start = await logLength(page);
+    const { scrollHeight, clientHeight } = await metrics(page);
+    const end = scrollHeight - clientHeight;
+    await page.evaluate(() => {
+      if (window.__refillWithCommand === undefined)
+        throw new Error("no fixture");
+      window.__refillWithCommand(10);
+    });
+    const actualMoves = async () =>
+      (await writesSince(page, start)).filter(
+        (write) => Math.abs(write.to - write.from) > POSITION_TOLERANCE,
+      );
+    await expect
+      .poll(async () => (await actualMoves()).length)
+      .toBeGreaterThan(0);
+    const first = (await actualMoves())[0];
+    expect(first.to).toBeLessThan(end - 1000);
+    await expect
+      .poll(() => page.evaluate(() => window.__rowTop?.("c10") ?? null))
+      .toBeCloseTo(0, 0);
+    await nextFrames(page, 10);
+    await expect
+      .poll(() => page.evaluate(() => window.__rowTop?.("c10") ?? null))
+      .toBeCloseTo(0, 0);
+    for (const write of await actualMoves()) {
+      expect(write.to).toBeLessThan(end - 1000);
+    }
+  });
+
   async function expectAtEnd(page: Page): Promise<void> {
     await expect
       .poll(async () => {
@@ -1434,6 +1474,57 @@ test.describe("the hold beside the list's own anchoring", () => {
     expect(await grow(true)).toEqual(plain);
   });
 
+  test("ordinary compensation runs when the reader anchor retires during resolution", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c40", 300);
+    await capture(page, { generation: 1, contentIds: ["c40"], withNode: true });
+    await nextFrames(page, 4);
+    const contentId = await rowAboveView(page);
+    const start = await logLength(page);
+    await page.evaluate(() => window.__retireOnRead?.());
+    await resize(page, [{ contentId, block: "tail", height: 500 }]);
+    await waitForWrite(page, start);
+    await nextFrames(page, 4);
+    expect(await writesSince(page, start)).toHaveLength(1);
+    expect(await heldSince(page, start)).toEqual([]);
+    await expectReadingAt(page, "c40", 300);
+  });
+
+  test("a command queued by the resolver takes over before ordinary compensation", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c40", 300);
+    await capture(page, { generation: 1, contentIds: ["c40"], withNode: true });
+    await nextFrames(page, 4);
+    const contentId = await rowAboveView(page);
+    const start = await logLength(page);
+    const before = await metrics(page);
+    await page.evaluate((row) => {
+      if (
+        window.__scrollToEndOnRead === undefined ||
+        window.__resizeBlock === undefined ||
+        window.__measureRow === undefined
+      )
+        throw new Error("no fixture");
+      window.__scrollToEndOnRead();
+      window.__resizeBlock({ contentId: row, block: "tail", height: 500 });
+      window.__measureRow(row);
+    }, contentId);
+    await waitForWrite(page, start);
+    const writes = await writesSince(page, start);
+    expect(writes[0]?.to).toBeGreaterThan(
+      before.scrollTop + before.clientHeight,
+    );
+    const reports = await logSince(page, start);
+    const firstWrite = reports.findIndex((entry) => entry.kind === "moved");
+    expect(
+      reports.slice(0, firstWrite).some((entry) => entry.kind === "held"),
+    ).toBe(false);
+  });
+
   test("a header that grows as the anchor is retired is paid once", async ({
     page,
   }) => {
@@ -1513,20 +1604,28 @@ test.describe("a candidate whose row is replaced", () => {
     const survivor = await rowTop(page, "c41");
     const start = await logLength(page);
     await load(page);
-    await waitForHeld(page, start, () => true);
+    await waitForHeld(page, start, (held) => held.candidate === 1);
+    expect((await heldSince(page, start)).at(-1)?.key).toBe("g0-41");
     await nextFrames(page, 10);
     expect(
       Math.abs((await rowTop(page, "c41")) - survivor),
     ).toBeLessThanOrEqual(POSITION_TOLERANCE);
 
-    await page.evaluate(() => window.__recheck?.());
+    expect(await page.evaluate(() => window.__recheck?.())).toBe(true);
     await nextFrames(page, 10);
     expect(
       Math.abs((await rowTop(page, "c41")) - survivor),
     ).toBeLessThanOrEqual(POSITION_TOLERANCE);
-    for (const report of await heldSince(page, start)) {
-      expect(report.generation).toBe(1);
-    }
+    expect((await heldSince(page, start)).at(-1)).toMatchObject({
+      generation: 1,
+      candidate: 1,
+      key: "g0-41",
+    });
+
+    const rekeyStart = await logLength(page);
+    await page.evaluate(() => window.__reindex?.());
+    await waitForHeld(page, rekeyStart, (held) => held.candidate === 1);
+    expect((await heldSince(page, rekeyStart)).at(-1)?.key).toBe("g1-41");
   });
 
   test("with no anchor the list's own anchoring leaves the row below where it stood", async ({
