@@ -6335,6 +6335,52 @@ describe("BrowserViewManager in-page window.open (Decision #22)", () => {
     expect(safelyOpenExternalMock).not.toHaveBeenCalled();
   });
 
+  describe("when the account main was signed in as leaves", () => {
+    it("closes a guest no stream holds a birth for", async () => {
+      const harness = createHarness();
+      // Accepted and never released: nothing but this call reaches it.
+      const orphan = await harness.manager.ensureTab("window-1", {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: "orphan-tab",
+        requestedUrl: "https://example.com/",
+        profile: "primary",
+        remoteRoute: false,
+        seedStorageState: null,
+        connectionId: null,
+      });
+      await harness.manager.acceptTab(orphan);
+      const guest = harness.guests.at(-1);
+      if (guest === undefined) throw new Error("expected native guest");
+
+      await harness.manager.closeDepartedAccountGuests();
+
+      expect(guest.closeCalls).toBe(1);
+    });
+
+    it("closes a popup window a guest opened", async () => {
+      const harness = createHarness();
+      const { view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        "https://opener.example/",
+      );
+      const handler = view.windowOpenHandler;
+      if (handler === null) throw new Error("expected a window-open handler");
+      const popup = openPopupThroughHandler(harness, handler, view, {
+        url: "https://accounts.example/sign-in",
+        frameName: "sign-in",
+        features: "width=400,height=300",
+        disposition: "new-window",
+      });
+
+      await harness.manager.closeDepartedAccountGuests();
+
+      expect(popup.closeCalls).toBe(1);
+    });
+  });
+
   it("denies a real popup opened without a recent user gesture", async () => {
     const harness = createHarness();
     const { view } = await attachNativeTab(

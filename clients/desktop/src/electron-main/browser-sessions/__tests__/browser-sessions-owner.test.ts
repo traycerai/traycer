@@ -1683,6 +1683,8 @@ describe("the browser.sessions jar plane lives in main", () => {
       await settle();
 
       expect(harness.tabs.released.map((tab) => tab.tabId)).toEqual(["tab-1"]);
+      // And what the account left in main beyond its births, once.
+      expect(harness.departedAccountCloses.count).toBe(1);
     });
 
     it("closes when the person signs out", async () => {
@@ -1693,6 +1695,13 @@ describe("the browser.sessions jar plane lives in main", () => {
       await settle();
 
       expect(harness.tabs.released.map((tab) => tab.tabId)).toEqual(["tab-1"]);
+      expect(harness.departedAccountCloses.count).toBe(1);
+
+      // Signing in again from signed-out is no departure.
+      harness.userId = "user-1";
+      harness.rotateBearer();
+      await settle();
+      expect(harness.departedAccountCloses.count).toBe(1);
     });
 
     it("stays when the same account's token is refreshed", async () => {
@@ -1702,6 +1711,7 @@ describe("the browser.sessions jar plane lives in main", () => {
       await settle();
 
       expect(harness.tabs.released).toEqual([]);
+      expect(harness.departedAccountCloses.count).toBe(0);
     });
   });
 

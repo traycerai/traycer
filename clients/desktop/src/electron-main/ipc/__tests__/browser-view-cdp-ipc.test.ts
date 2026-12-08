@@ -57,6 +57,8 @@ const captured = vi.hoisted(() => ({
   transportOpens: [] as string[],
   /** Transports the registry tore back down. */
   transportCloses: 0,
+  /** Each time main closed what a departed account left in the manager. */
+  departedAccountCloses: 0,
   /** Everyone main told to re-read the auth session. */
   authChangeListeners: [] as Array<() => void>,
   authSnapshot: {
@@ -205,6 +207,11 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
     ): Promise<boolean> {
       captured.controlledTabs.push({ windowId, input });
       return Promise.resolve(true);
+    }
+
+    closeDepartedAccountGuests(): Promise<void> {
+      captured.departedAccountCloses += 1;
+      return Promise.resolve();
     }
 
     dispose(): void {}
@@ -373,6 +380,7 @@ describe("native browser tab IPC", () => {
     captured.controlledTabs = [];
     captured.transportOpens = [];
     captured.transportCloses = 0;
+    captured.departedAccountCloses = 0;
     captured.authChangeListeners = [];
     captured.authSnapshot = SIGNED_OUT;
     captured.browserWindowOptions = [];
@@ -573,5 +581,7 @@ describe("native browser tab IPC", () => {
 
     expect(captured.transportCloses).toBe(1);
     expect(captured.transportOpens).toEqual(["user-1"]);
+    // What the account left in main beyond the stream's own guests goes too.
+    expect(captured.departedAccountCloses).toBe(1);
   });
 });

@@ -1005,6 +1005,9 @@ export function registerBrowserViewIpc(
         bridge.authSession.off("change", onChange);
       };
     },
+    closeDepartedAccountGuests: () => {
+      void manager.closeDepartedAccountGuests();
+    },
     readDeviceLabel: () => readRemoteDesktopDeviceLabel(null),
     emit: (windowId, envelope) => {
       bridge.safeSendToWindow(
