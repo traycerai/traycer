@@ -29,6 +29,9 @@ import {
 } from "@/stores/chats/transcript-window";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { getProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 
@@ -5158,6 +5161,226 @@ describe("a row-targeted delta on the windowed line", () => {
       expect(
         row?.role === "assistant" ? row.imageResolutions : [],
       ).toHaveLength(1);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("keeps a persisted working row seated across turnId rename, late same-epoch range, and reindexed void", () => {
+    const harness = createWindowedHarness();
+    try {
+      const LAUNCH_TURN = "turn:launch-1";
+      const PROVIDER_TURN = "provider-uuid-1";
+      const launchRowId = assistantRowId(LAUNCH_TURN);
+      const providerRowId = assistantRowId(PROVIDER_TURN);
+      const u0 = userMessage("u-0", 1);
+      const u1 = userMessage("u-1", 2);
+      const emptyAssistant = assistantWithBlocks("m-asst", 3, LAUNCH_TURN, []);
+
+      harness.callbacks().onWindowedSnapshot(
+        windowedSnapshot({
+          epoch: 1,
+          rowCount: 3,
+          tailFromOrdinal: 0,
+          tailMessages: [u0, u1, emptyAssistant],
+          accumulatedFileChangeCount: 0,
+        }),
+      );
+      harness.callbacks().onSkeletonChunk({
+        kind: "skeletonChunk",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        chunk: {
+          epoch: 1,
+          fromOrdinal: 0,
+          entries: [
+            {
+              rowId: "u-0",
+              role: "user",
+              createdAt: 1,
+              byteLength: 10,
+              bodyDigest: "d0",
+            },
+            {
+              rowId: "u-1",
+              role: "user",
+              createdAt: 2,
+              byteLength: 10,
+              bodyDigest: "d1",
+            },
+            {
+              rowId: launchRowId,
+              role: "assistant",
+              createdAt: 3,
+              byteLength: 10,
+              bodyDigest: "d2",
+            },
+          ],
+          isFinal: true,
+        },
+      });
+      raiseActiveTurn(harness.callbacks(), LAUNCH_TURN);
+
+      // Anchor resolution updates u-1: demotes the wider span to staleSpans.
+      harness.callbacks().onIndexChanged({
+        kind: "indexChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        epoch: 1,
+        rowCount: 3,
+        indexRevision: 1,
+        changes: [
+          {
+            type: "updated",
+            entries: [
+              {
+                ordinal: 1,
+                entry: {
+                  rowId: "u-1",
+                  role: "user",
+                  createdAt: 2,
+                  byteLength: 12,
+                  bodyDigest: "d1-anchored",
+                },
+              },
+            ],
+          },
+        ],
+      });
+      // Seat a narrower fresh span [1, 3) so staleSpans still backs m-asst
+      // alongside the fresh span.
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 1, toOrdinal: 3 });
+      const narrowReqId = harness.lastRangeRequestId();
+      harness.callbacks().onRange({
+        kind: "range",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        range: {
+          requestId: narrowReqId,
+          epoch: 1,
+          fromOrdinal: 1,
+          rowIds: ["u-1", launchRowId],
+          rowContext: {},
+          messages: [u1, emptyAssistant],
+          events: [],
+          reachedStart: false,
+          reachedEnd: true,
+        },
+      });
+
+      // Queue an in-flight same-epoch range covering ordinal 0..3 BEFORE the rename.
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: 3 });
+      const inflightReqId = harness.lastRangeRequestId();
+      expect(inflightReqId).not.toBe(narrowReqId);
+
+      // Host broadcasts turnStateChanged renaming provisional launch turnId to provider UUID.
+      raiseActiveTurn(harness.callbacks(), PROVIDER_TURN);
+
+      const afterRename = harness.handle.store.getState();
+      const remappedRecord = afterRename.messages.find(
+        (m) => m.messageId === "m-asst",
+      );
+      expect(
+        remappedRecord?.role === "assistant" ? remappedRecord.turnId : null,
+      ).toBe(PROVIDER_TURN);
+      // Wire skeleton stays host-authoritative (still names the launch id).
+      expect(afterRename.transcriptWindow.skeleton[2]?.rowId).toBe(launchRowId);
+
+      const renderedWorking = (): readonly ChatMessageModel[] => [
+        {
+          ...makeMessage(0, "user"),
+          id: "u-0",
+          persistentMessageId: "u-0",
+        },
+        {
+          ...makeMessage(1, "user"),
+          id: "u-1",
+          persistentMessageId: "u-1",
+        },
+        {
+          ...makeMessage(2, "assistant"),
+          id: providerRowId,
+          persistentMessageId: "m-asst",
+          content: "",
+          segments: [],
+          statusLabel: null,
+          runState: "running",
+        },
+      ];
+
+      const rowsAfterRename = transcriptListRows({
+        window: afterRename.transcriptWindow,
+        rendered: renderedWorking(),
+        splitLongTurns: true,
+      });
+      expect(rowsAfterRename).toHaveLength(3);
+      expect(rowsAfterRename[2]).toMatchObject({
+        kind: "hydrated",
+        key: providerRowId,
+        ordinal: 2,
+      });
+
+      // A late same-epoch range response framed before the rename (still naming
+      // launchRowId) must NOT void the window.
+      harness.callbacks().onRange({
+        kind: "range",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        range: {
+          requestId: inflightReqId,
+          epoch: 1,
+          fromOrdinal: 0,
+          rowIds: ["u-0", "u-1", launchRowId],
+          rowContext: {},
+          messages: [u0, u1, emptyAssistant],
+          events: [],
+          reachedStart: true,
+          reachedEnd: true,
+        },
+      });
+      const afterLateRange = harness.handle.store.getState();
+      expect(afterLateRange.transcriptWindow.invalidated).toBe(false);
+      // The delayed launch range must not revert the held active assistant's turnId.
+      const keptRecord = afterLateRange.messages.find(
+        (m) => m.messageId === "m-asst",
+      );
+      expect(keptRecord?.role === "assistant" ? keptRecord.turnId : null).toBe(
+        PROVIDER_TURN,
+      );
+
+      // When the host's reindexed epoch voids the window, the working row
+      // stays seated in place across the void without a shimmer placeholder.
+      harness.callbacks().onIndexChanged({
+        kind: "indexChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        epoch: 2,
+        rowCount: 3,
+        indexRevision: 2,
+        changes: [{ type: "reindexed" }],
+      });
+      const afterVoid = harness.handle.store.getState().transcriptWindow;
+      expect(afterVoid.invalidated).toBe(true);
+      const rowsAfterVoid = transcriptListRows({
+        window: afterVoid,
+        rendered: renderedWorking(),
+        splitLongTurns: true,
+      });
+      expect(rowsAfterVoid).toHaveLength(3);
+      expect(rowsAfterVoid[2]).toMatchObject({
+        kind: "hydrated",
+        key: providerRowId,
+        ordinal: 2,
+      });
     } finally {
       harness.handle.dispose();
     }
