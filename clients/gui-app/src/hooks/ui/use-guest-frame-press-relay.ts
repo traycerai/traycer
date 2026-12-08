@@ -10,7 +10,7 @@ export function useGuestFramePressRelay(
   frameRef: RefObject<Element | null>,
 ): void {
   useEffect(
-    () => attachGuestFramePressRelay(() => frameRef.current),
+    () => attachGuestFramePressRelay(() => frameRef.current, document),
     [frameRef],
   );
 }

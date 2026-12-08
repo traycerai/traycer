@@ -15,8 +15,23 @@ export function holdEditorPresence(
   awareness: Awareness,
   user: CollabUser,
 ): () => void {
-  openEditors.set(awareness, (openEditors.get(awareness) ?? 0) + 1);
-  awareness.setLocalStateField("user", user);
+  const previous = openEditors.get(awareness) ?? 0;
+  openEditors.set(awareness, previous + 1);
+  try {
+    awareness.setLocalStateField("user", user);
+  } catch (error) {
+    if (previous > 0) {
+      openEditors.set(awareness, previous);
+      throw error;
+    }
+    openEditors.delete(awareness);
+    try {
+      awareness.setLocalStateField("user", null);
+    } catch {
+      // Preserve the original publication error after best-effort cleanup.
+    }
+    throw error;
+  }
   let released = false;
   return () => {
     if (released) return;

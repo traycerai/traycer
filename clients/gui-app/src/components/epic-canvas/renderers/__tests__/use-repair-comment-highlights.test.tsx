@@ -36,6 +36,7 @@ import { CollabTileBody } from "../collab-tile-body";
 import {
   createOpenEpicStore,
   type EpicRuntimeBinding,
+  type OpenEpicState,
   type OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 import { createProcessBackedAccountingPort } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
@@ -43,10 +44,25 @@ import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runti
 import { appLogger } from "@/lib/logger";
 import { seedArtifactTitleHeading } from "../artifact-editor-seed";
 
-interface BodyStoreState {
-  readonly artifactRooms: {
-    readonly readOnlyByArtifactId: Readonly<Record<string, boolean>>;
-  };
+type BodyStoreState = Pick<
+  OpenEpicState,
+  | "accessLost"
+  | "epicDeleted"
+  | "artifacts"
+  | "deletedArtifacts"
+  | "artifactRooms"
+  | "isArtifactBodyReconnecting"
+>;
+
+function createBodyStore() {
+  return createStore<BodyStoreState>(() => ({
+    accessLost: false,
+    epicDeleted: null,
+    artifacts: { byId: {}, allIds: [] },
+    deletedArtifacts: { byId: {}, allIds: [] },
+    artifactRooms: { stateByArtifactId: {}, bodySyncingByArtifactId: {} },
+    isArtifactBodyReconnecting: () => false,
+  }));
 }
 
 interface BodyThreadQueryReadResult {
@@ -95,6 +111,7 @@ const bodyFixture = vi.hoisted(() => ({
   fragment: null as import("yjs").XmlFragment | null,
   awareness: null as import("y-protocols/awareness").Awareness | null,
   threads: null as CommentThreadWire[] | null,
+  syncing: false,
   store: null as import("zustand/vanilla").StoreApi<BodyStoreState> | null,
   editor: null as import("@tiptap/core").Editor | null,
   residentStore: null as OpenEpicStoreHandle | null,
@@ -134,7 +151,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     useEpicArtifactBodyAvailability: () => "ready",
     useEpicArtifactBodyAwareness: () => bodyFixture.awareness,
     useEpicArtifactBodySubscribeAnswered: () => true,
-    useEpicArtifactBodySyncing: () => false,
+    useEpicArtifactBodySyncing: () => bodyFixture.syncing,
     useEpicArtifactFragment: () => bodyFixture.fragment,
     useEpicCommentsHaveNoUsableRoom: () => false,
     useEpicPermissionRole: () => "owner",
@@ -144,10 +161,8 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
 });
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useMaybeOpenEpicHandle: () => bodyFixture.residentStore,
-  useOpenEpicHandle: () => ({
-    store: bodyFixture.residentStore?.store ?? bodyFixture.store,
-    epicId: EPIC_ID,
-  }),
+  useOpenEpicHandle: () =>
+    bodyFixture.residentStore ?? { store: bodyFixture.store, epicId: EPIC_ID },
 }));
 vi.mock("@/hooks/comments/use-lane-comment-threads", async (importOriginal) => {
   const actual =
@@ -470,6 +485,8 @@ async function openResidentStore(
   initialUpdate: Uint8Array,
 ): Promise<ResidentStoreFixture> {
   const pair = createFakeBridgePair("sync");
+  const docGuid = `guid-${ARTIFACT_ID}`;
+  const attachment = "comment-repair-attachment";
   const pendingBodyUpdateCallIds: number[] = [];
   const unsubscribe = pair.worker.subscribe((message) => {
     if (!isMainToWorkerFrame(message) || message.frame !== "call") return;
@@ -484,9 +501,9 @@ async function openResidentStore(
             value: {
               docKey: call.request.artifactId,
               update: initialUpdate,
-              docGuid: `guid-${call.request.artifactId}`,
+              docGuid,
               hold: "comment-repair-hold",
-              attachment: "comment-repair-attachment",
+              attachment,
               seedMode: "full",
               hostStateVector: null,
               awarenessFrames: [],
@@ -520,7 +537,19 @@ async function openResidentStore(
       environment: createRendererRuntimeEnvironment(),
     }),
   });
-  handle.projection.apply({ installedArm: "lanes" }, 1);
+  handle.projection.apply(
+    {
+      installedArm: "lanes",
+      permissionRole: "owner",
+      artifactRooms: {
+        stateByArtifactId: { [ARTIFACT_ID]: "ready" },
+        bodySyncingByArtifactId: {},
+        docGuidByArtifactId: { [ARTIFACT_ID]: docGuid },
+        attachmentByArtifactId: { [ARTIFACT_ID]: attachment },
+      },
+    },
+    1,
+  );
   const lease = handle.store
     .getState()
     .acquireResidentArtifactBodyLease(ARTIFACT_ID, "linger");
@@ -673,6 +702,7 @@ function mermaidCode(editor: Editor): string | undefined {
 
 afterEach(() => {
   cleanup();
+  bodyFixture.syncing = false;
   bodyFixture.laneDroppedAt = null;
   bodyFixture.query = {
     data: undefined,
@@ -693,15 +723,57 @@ afterEach(() => {
 });
 
 describe("repairing saved comment highlights", () => {
+  it("resumes comment highlight repair after the body catches up", async () => {
+    const item = thread(QUOTE, false, "thread-repair");
+    const collaboration = makeDocument([`before ${QUOTE} after`]);
+    bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
+    bodyFixture.awareness = collaboration.awareness;
+    bodyFixture.threads = [item];
+    bodyFixture.syncing = true;
+    bodyFixture.store = createBodyStore();
+    const card = render(<StoredThreadCard item={item} />);
+    const tile = (active: boolean) => (
+      <CollabTileBody
+        node={NODE}
+        viewTabId="view-sync-repair"
+        tileId="tile-sync-repair"
+        isActive={active}
+        testId="sync-repair"
+      />
+    );
+    const body = render(tile(true));
+    try {
+      const editor = bodyFixture.editor;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      act(() => appendUserText(editor, " while-syncing"));
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+      bodyFixture.syncing = false;
+      body.rerender(tile(true));
+      act(() => appendUserText(editor, " after-sync"));
+      await waitFor(() =>
+        expect(screen.queryByText("Anchor missing")).toBeNull(),
+      );
+    } finally {
+      body.unmount();
+      card.unmount();
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
+      bodyFixture.fragment = null;
+      bodyFixture.awareness = null;
+      bodyFixture.threads = null;
+      bodyFixture.store = null;
+      bodyFixture.editor = null;
+    }
+  });
+
   it("repairs only after an own text edit, then leaves the mark through undo", async () => {
     const item = thread(QUOTE, false, "thread-repair");
     const collaboration = makeDocument([`before ${QUOTE} after`]);
     bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
     bodyFixture.awareness = collaboration.awareness;
     bodyFixture.threads = [item];
-    bodyFixture.store = createStore<BodyStoreState>(() => ({
-      artifactRooms: { readOnlyByArtifactId: {} },
-    }));
+    bodyFixture.store = createBodyStore();
     const card = render(<StoredThreadCard item={item} />);
     let unmountBody: (() => void) | undefined;
 
@@ -790,9 +862,7 @@ describe("repairing saved comment highlights", () => {
     bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
     bodyFixture.awareness = collaboration.awareness;
     bodyFixture.threads = [item];
-    bodyFixture.store = createStore<BodyStoreState>(() => ({
-      artifactRooms: { readOnlyByArtifactId: {} },
-    }));
+    bodyFixture.store = createBodyStore();
     const card = render(<StoredThreadCard item={item} />);
     const queryClient = new QueryClient();
     let unmountBody: (() => void) | undefined;
@@ -848,9 +918,7 @@ describe("repairing saved comment highlights", () => {
     bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
     bodyFixture.awareness = collaboration.awareness;
     bodyFixture.threads = [];
-    bodyFixture.store = createStore<BodyStoreState>(() => ({
-      artifactRooms: { readOnlyByArtifactId: {} },
-    }));
+    bodyFixture.store = createBodyStore();
     const card = render(<StoredThreadCard item={item} />);
     let unmountBody: (() => void) | undefined;
 
@@ -915,9 +983,7 @@ describe("repairing saved comment highlights", () => {
     bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
     bodyFixture.awareness = collaboration.awareness;
     bodyFixture.threads = [olderItem];
-    bodyFixture.store = createStore<BodyStoreState>(() => ({
-      artifactRooms: { readOnlyByArtifactId: {} },
-    }));
+    bodyFixture.store = createBodyStore();
     const card = render(<StoredThreadCard item={item} />);
     let unmountBody: (() => void) | undefined;
 
@@ -979,9 +1045,7 @@ describe("repairing saved comment highlights", () => {
     bodyFixture.awareness = collaboration.awareness;
     bodyFixture.threads = null;
     bodyFixture.laneDroppedAt = 1;
-    bodyFixture.store = createStore<BodyStoreState>(() => ({
-      artifactRooms: { readOnlyByArtifactId: {} },
-    }));
+    bodyFixture.store = createBodyStore();
     const card = render(<StoredThreadCard item={item} />);
     let unmountBody: (() => void) | undefined;
 
@@ -1123,9 +1187,7 @@ describe("repairing saved comment highlights", () => {
     bodyFixture.awareness = collaboration.awareness;
     bodyFixture.threads = null;
     bodyFixture.laneDroppedAt = 1;
-    bodyFixture.store = createStore<BodyStoreState>(() => ({
-      artifactRooms: { readOnlyByArtifactId: {} },
-    }));
+    bodyFixture.store = createBodyStore();
     const card = render(<StoredThreadCard item={item} />);
     let unmountBody: (() => void) | undefined;
     const updates: Uint8Array[] = [];
@@ -1185,9 +1247,7 @@ describe("repairing saved comment highlights", () => {
     bodyFixture.awareness = collaboration.awareness;
     bodyFixture.threads = null;
     bodyFixture.laneDroppedAt = 1;
-    bodyFixture.store = createStore<BodyStoreState>(() => ({
-      artifactRooms: { readOnlyByArtifactId: {} },
-    }));
+    bodyFixture.store = createBodyStore();
     bodyFixture.query = {
       data: { threads: [staleItem], requestedAt: 2 },
       dataUpdatedAt: 2,
@@ -1271,9 +1331,7 @@ describe("repairing saved comment highlights", () => {
     bodyFixture.awareness = collaboration.awareness;
     bodyFixture.threads = null;
     bodyFixture.laneDroppedAt = 1;
-    bodyFixture.store = createStore<BodyStoreState>(() => ({
-      artifactRooms: { readOnlyByArtifactId: {} },
-    }));
+    bodyFixture.store = createBodyStore();
     bodyFixture.query = {
       data: { threads: [staleItem], requestedAt: 2 },
       dataUpdatedAt: 2,
@@ -1350,9 +1408,7 @@ describe("repairing saved comment highlights", () => {
     bodyFixture.fragment = doc.getXmlFragment("default");
     bodyFixture.awareness = awareness;
     bodyFixture.threads = [item];
-    bodyFixture.store = createStore<BodyStoreState>(() => ({
-      artifactRooms: { readOnlyByArtifactId: {} },
-    }));
+    bodyFixture.store = createBodyStore();
     const card = render(<StoredThreadCard item={item} />);
     let unmountBody: (() => void) | undefined;
 
@@ -1461,6 +1517,7 @@ describe("repairing saved comment highlights", () => {
       const editor = bodyFixture.editor;
       if (editor === null)
         throw new Error("collaboration editor did not mount");
+      expect(editor.isEditable).toBe(true);
       act(() => appendUserText(editor, "!"));
       await waitFor(() =>
         expect(screen.queryByText("Anchor missing")).toBeNull(),

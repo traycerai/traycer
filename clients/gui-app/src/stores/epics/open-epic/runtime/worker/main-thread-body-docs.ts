@@ -153,6 +153,18 @@ type BodyInstall = Parameters<MainThreadBodyDocs["install"]>[0] & {
 export interface MainThreadBodyDocStore extends MainThreadBodyDocs {
   install(input: BodyInstall): void;
   /**
+   * Null leaves the candidate with the caller. Success transfers ownership to
+   * the store; a throw after transfer leaves ownership with the store. The
+   * caller must keep the candidate awareness live until transfer.
+   */
+  adoptPrepared(input: {
+    docKey: string;
+    expectedResident: Y.Doc;
+    expectedDocGuid: string;
+    doc: Y.Doc;
+    awareness: Awareness;
+  }): { announce(): void } | null;
+  /**
    * The live fragment Tiptap binds to, or `null` when this body is not
    * resident.
    *
@@ -208,6 +220,8 @@ export function createMainThreadBodyDocStore(
   sinks: MainThreadBodyDocSinks,
 ): MainThreadBodyDocStore {
   const bodies = new Map<string, LiveBody>();
+  const ownedDocs = new WeakSet<Y.Doc>();
+  const ownedAwareness = new WeakSet<Awareness>();
 
   function destroy(body: LiveBody): void {
     // Detach BEFORE destroying either object. `Awareness.destroy()` removes
@@ -371,7 +385,67 @@ export function createMainThreadBodyDocStore(
       : undefined;
   }
 
+  function swapResident({
+    docKey,
+    doc,
+    makeAwareness,
+    seed,
+    docGuid,
+    hostStateVector,
+    beforeSwap,
+  }: {
+    docKey: string;
+    doc: Y.Doc;
+    makeAwareness: () => Awareness;
+    seed: Uint8Array | undefined;
+    docGuid: string | null;
+    hostStateVector: string | null;
+    beforeSwap: () => void;
+  }): void {
+    beforeSwap();
+    const awareness = makeAwareness();
+    const tracked = track(docKey, doc, awareness, seed);
+    tracked.docGuid = docGuid;
+    tracked.hostStateVector = hostStateVector;
+    ownedDocs.add(doc);
+    ownedAwareness.add(awareness);
+    bodies.set(docKey, tracked);
+  }
+
   return {
+    adoptPrepared(input) {
+      const held = bodies.get(input.docKey);
+      if (
+        held === undefined ||
+        held.doc !== input.expectedResident ||
+        held.docGuid !== input.expectedDocGuid ||
+        input.doc.isDestroyed ||
+        input.awareness.doc !== input.doc ||
+        ownedDocs.has(input.doc) ||
+        ownedAwareness.has(input.awareness)
+      )
+        return null;
+
+      swapResident({
+        docKey: input.docKey,
+        doc: input.doc,
+        makeAwareness: () => input.awareness,
+        seed: undefined,
+        docGuid: held.docGuid,
+        hostStateVector: held.hostStateVector,
+        beforeSwap: () => {},
+      });
+      let announced = false;
+      return {
+        announce(): void {
+          if (announced) return;
+          announced = true;
+          destroy(held);
+          sinks.onDocRetired(input.docKey);
+          sinks.onResidencyChange(input.docKey);
+        },
+      };
+    },
     install(input): void {
       const held = bodies.get(input.docKey);
       const remoteUpdates = input.remoteUpdates ?? [];
@@ -415,20 +489,21 @@ export function createMainThreadBodyDocStore(
         return;
       }
 
-      if (held !== undefined) {
-        bodies.delete(input.docKey);
-        destroy(held);
-        sinks.onDocRetired(input.docKey);
-      }
-      const tracked = track(
-        input.docKey,
+      swapResident({
+        docKey: input.docKey,
         doc,
-        new Awareness(doc),
-        reusableBodySeed(input, commitCarry !== undefined),
-      );
-      tracked.docGuid = input.docGuid;
-      tracked.hostStateVector = input.hostStateVector;
-      bodies.set(input.docKey, tracked);
+        makeAwareness: () => new Awareness(doc),
+        seed: reusableBodySeed(input, commitCarry !== undefined),
+        docGuid: input.docGuid,
+        hostStateVector: input.hostStateVector,
+        beforeSwap: () => {
+          if (held !== undefined) {
+            bodies.delete(input.docKey);
+            destroy(held);
+            sinks.onDocRetired(input.docKey);
+          }
+        },
+      });
       commitCarry?.(doc);
       sinks.onResidencyChange(input.docKey);
     },

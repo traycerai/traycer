@@ -23,6 +23,7 @@ import {
   TraycerApp,
   hostRpcRegistry,
   initializeWindowLineage,
+  setCanvasPageOpener,
   setMobileApp,
   setMobileAppPlatform,
   setPhoneLayoutOnly,
@@ -63,6 +64,7 @@ import { MobileSystemBack } from "../system-back";
 import { startSystemGestureInsets } from "../system-gesture-insets";
 import { DeviceDictation, MobileDeviceDictation } from "../device-dictation";
 import { createHostPageViewBridge, HostPageView } from "../host-page-view";
+import { openCanvasPage } from "../canvas-page";
 import { AppBadge } from "../app-badge";
 import {
   installNativeCompositionEnd,
@@ -239,6 +241,10 @@ function bootstrap(): void {
   // mounting the phone shell while `md:` utilities still turn on would paint
   // desktop controls over it.
   setPhoneLayoutOnly(Capacitor.isNativePlatform());
+  // iOS draws a canvas in a page of its own under the app's, so that WebKit
+  // can paint it at the size it is shown (`src/canvas-page.ts`). Chromium
+  // already does, so Android keeps the canvas in the app's page.
+  if (Capacitor.getPlatform() === "ios") setCanvasPageOpener(openCanvasPage);
   if (Capacitor.isNativePlatform()) {
     document.documentElement.classList.add("traycer-phone-layout-only");
   }

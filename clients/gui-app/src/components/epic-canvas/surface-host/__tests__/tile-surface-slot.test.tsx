@@ -263,7 +263,7 @@ describe("TileSurfaceSlot environment publish", () => {
     });
   });
 
-  it("publishes topLevelFocused from the RAW PaneSurfaceActivityContext.focused, not visible&&focused (design-review finding 1)", async () => {
+  it("publishes topLevelFocused from pane focus even when the pane is hidden", async () => {
     // Case A: visible=true, focused=false -> collapsed (visible&&focused) is
     // false, raw focused is false - both agree, baseline.
     const { rerender } = renderSlot({
@@ -278,6 +278,7 @@ describe("TileSurfaceSlot environment publish", () => {
     expect(getTileSurfaceEnvironment(INSTANCE_ID)?.presentation).toEqual({
       topLevelVisible: true,
       topLevelFocused: false,
+      readOnly: false,
     });
 
     // Case B: visible=false, focused=true -> collapsed would be false, raw
@@ -308,6 +309,7 @@ describe("TileSurfaceSlot environment publish", () => {
       expect(getTileSurfaceEnvironment(INSTANCE_ID)?.presentation).toEqual({
         topLevelVisible: false,
         topLevelFocused: true,
+        readOnly: false,
       });
     });
     // Collapsed form (visible && focused) would be false here - asserting the
@@ -370,6 +372,7 @@ describe("TileSurfaceSlot environment publish", () => {
     expect(getTileSurfaceEnvironment(INSTANCE_ID)?.presentation).toEqual({
       topLevelVisible: true,
       topLevelFocused: true,
+      readOnly: false,
     });
     unsubscribe();
   });
