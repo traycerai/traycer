@@ -75,7 +75,7 @@ afterEach(() => {
 });
 
 describe("Antigravity cloud API key helpers and CloudProviderApiKeySection", () => {
-  it("recognizes antigravity in isProviderKeyProviderId, maps GEMINI_API_KEY in PROVIDER_KEY_SECRET_NAMES and teamProviderStateWord, and formats sandbox-only custody text", () => {
+  it("recognizes antigravity in isProviderKeyProviderId, maps GEMINI_API_KEY in PROVIDER_KEY_SECRET_NAMES and teamProviderStateWord, and formats OpenRouter's custody text", () => {
     expect(isProviderKeyProviderId("antigravity")).toBe(true);
     expect(PROVIDER_KEY_SECRET_NAMES.antigravity).toBe("GEMINI_API_KEY");
 
@@ -117,18 +117,13 @@ describe("Antigravity cloud API key helpers and CloudProviderApiKeySection", () 
     const teamLine = recordKeyCustodyLine("antigravity", "Acme");
     const fallbackLine = recordKeyCustodyLine("antigravity", null);
 
-    expect(personalLine).toBe(
-      "Stored encrypted in Traycer's cloud. Sandboxes running Personal use it without seeing it.",
-    );
+    // Every computer running the environment receives the key, as
+    // OpenRouter's does.
+    expect(personalLine).toBe(recordKeyCustodyLine("openrouter", "Personal"));
     expect(teamLine).toBe(
-      "Stored encrypted in Traycer's cloud. Sandboxes running Acme use it without seeing it.",
+      "Stored encrypted in Traycer's cloud. Computers running Acme receive the value, readable by their tools and agents; sandboxes use it without seeing it.",
     );
-    expect(fallbackLine).toBe(
-      "Stored encrypted in Traycer's cloud. Sandboxes running this environment use it without seeing it.",
-    );
-    expect(personalLine).not.toMatch(/computer/i);
-    expect(teamLine).not.toMatch(/computer/i);
-    expect(fallbackLine).not.toMatch(/computer/i);
+    expect(fallbackLine).toBe(recordKeyCustodyLine("openrouter", null));
   });
 
   it("changes antigravity provider key records via changeProviderKeyRecordViaHttp for set and clear", async () => {
@@ -189,7 +184,7 @@ describe("Antigravity cloud API key helpers and CloudProviderApiKeySection", () 
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("renders sandbox-only custody text inside CloudProviderApiKeySection when recordEnvironmentId matches environmentId", async () => {
+  it("renders OpenRouter's custody text inside CloudProviderApiKeySection when recordEnvironmentId matches environmentId", async () => {
     const antigravityRow: ProviderCliState = {
       ...cursorProviderListRow(),
       providerId: "antigravity",
@@ -229,9 +224,8 @@ describe("Antigravity cloud API key helpers and CloudProviderApiKeySection", () 
 
     expect(
       await screen.findByText(
-        "Stored encrypted in Traycer's cloud. Sandboxes running Acme use it without seeing it.",
+        "Stored encrypted in Traycer's cloud. Computers running Acme receive the value, readable by their tools and agents; sandboxes use it without seeing it.",
       ),
     ).toBeTruthy();
-    expect(screen.queryByText(/Computers running Acme/i)).toBeNull();
   });
 });
