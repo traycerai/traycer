@@ -1472,8 +1472,19 @@ export function registerBrowserViewIpc(
         await manager.recreateNativeTabsOnCurrentPartition(),
         "replaced",
       );
-      // The home networks the tabs left end, their jars kept.
-      await remoteNetworks?.endNetworksOffCurrentPartition();
+      // The home networks the tabs left end, their jars kept. The pref has
+      // flipped, which is all the person asked for, so a teardown that fails
+      // is logged rather than answered as a failed toggle.
+      await remoteNetworks
+        ?.endNetworksOffCurrentPartition()
+        .catch((error: unknown) => {
+          log.warn(
+            "[browser-view] ending the home networks saving left failed",
+            {
+              error: describeLogError(error),
+            },
+          );
+        });
       return settled;
     },
   );
