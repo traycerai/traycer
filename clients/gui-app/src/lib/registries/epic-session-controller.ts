@@ -2778,7 +2778,10 @@ function createEpicSessionController(): EpicSessionController {
         return;
       // The outgoing read and handoff wait can both outlive the candidate's proof.
       settled = false;
-      if (!canInstallCandidate()) return;
+      if (!canInstallCandidate()) {
+        resumeDeadlineAfterRead();
+        return;
+      }
       settled = true;
       // A SECOND liveness question: not whether this re-point is still
       // wanted, but whether the thing it is about to install still exists.
@@ -2946,25 +2949,35 @@ function createEpicSessionController(): EpicSessionController {
       return true;
     }
 
-    const deadline =
-      poolWinner !== undefined
-        ? undefined
-        : window.setTimeout(
-            () => {
-              if (restartingComputer) {
-                if (!settled && !run.cancelled) beginReturnAgain();
-                return;
-              }
-              if ((automaticPoolReturn || staysOnPool()) && holdPoolReturn())
-                return;
-              failPending(false);
-            },
-            deadlineAt === null
-              ? ESTABLISHING_DEADLINE_MS
-              : Math.max(0, deadlineAt - Date.now()),
-          );
+    const deadlineTime = deadlineAt ?? Date.now() + ESTABLISHING_DEADLINE_MS;
+    let deadlineTimer: number | null = null;
+    const scheduleDeadline = (): void => {
+      if (deadlineTimer !== null) window.clearTimeout(deadlineTimer);
+      deadlineTimer = window.setTimeout(
+        () => {
+          deadlineTimer = null;
+          if (restartingComputer) {
+            if (!settled && !run.cancelled) beginReturnAgain();
+            return;
+          }
+          if ((automaticPoolReturn || staysOnPool()) && holdPoolReturn())
+            return;
+          failPending(false);
+        },
+        Math.max(0, deadlineTime - Date.now()),
+      );
+    };
+    // A read that spanned the deadline leaves a restart with no timer: the
+    // timer skipped while the move was settled. Start the next attempt once
+    // the deadline has passed; otherwise wait out what remains of it.
+    function resumeDeadlineAfterRead(): void {
+      if (!restartingComputer || lostComputer()) return;
+      if (Date.now() >= deadlineTime) beginReturnAgain();
+      else scheduleDeadline();
+    }
+    if (poolWinner === undefined) scheduleDeadline();
     run.cleanup = () => {
-      window.clearTimeout(deadline);
+      if (deadlineTimer !== null) window.clearTimeout(deadlineTimer);
       if (lostReturnTimer !== null) window.clearTimeout(lostReturnTimer);
       stopReadinessWatch?.();
       unsubscribe();

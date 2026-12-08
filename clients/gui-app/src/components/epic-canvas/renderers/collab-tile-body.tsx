@@ -2,6 +2,7 @@ import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-v
 import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
 import { readEditorSelection } from "@/editor-core/read-editor-selection";
 import { useStore } from "zustand";
+import { DOMParser as ProseMirrorDOMParser } from "@tiptap/pm/model";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { isEditableRole } from "@/lib/epic-permissions";
 import {
@@ -208,7 +209,16 @@ function artifactPasteHandlers(
           template.content
             .querySelectorAll("img, script, style")
             .forEach((node) => node.remove());
-          editor.view.pasteHTML(template.innerHTML);
+          // An empty slice can still replace a selection (or insert an empty
+          // paragraph). Only enter the paste pipeline when content remains.
+          let contentNodes = 0;
+          ProseMirrorDOMParser.fromSchema(editor.schema)
+            .parseSlice(template.content)
+            .content.descendants((node) => {
+              if (node.isText || node.isLeaf || node.type.name === "table")
+                contentNodes += 1;
+            });
+          if (contentNodes > 0) editor.view.pasteHTML(template.innerHTML);
         }
       }
     },

@@ -90,6 +90,7 @@ import {
   __resetEpicSessionControllerForTests,
   type EpicSessionController,
 } from "@/lib/registries/epic-session-controller";
+import * as epicSessionHandleFactory from "@/lib/registries/epic-session-handle-factory";
 import { observeArtifactBodyEditorMount } from "@/lib/registries/epic-session-body-carry";
 import {
   registerRecordingBodyEditorHandoff,
@@ -20142,6 +20143,117 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     });
   }
 
+  async function prepareRestartWithHeldChatRead(
+    epicId: string,
+    elapsedBeforeCandidateReady: number,
+  ) {
+    const tabId = `tab-${epicId}`;
+    const controller = getEpicSessionController();
+    const rig = await openCleanMountedComputerBodyRig({
+      epicId,
+      tabId,
+      artifactId: `${epicId}-artifact`,
+      sourceEpoch: `${epicId}-source-epoch`,
+      sourceGuid: `${epicId}-source-guid`,
+      sourceClientId: 997,
+      threadId: `${epicId}-thread`,
+    });
+    const registry = rig.registry;
+    const spy = rig.spy;
+    const outgoing = spy.sessions.at(0);
+    assertPoolTaskLanes(outgoing, "expected the outgoing computer lanes");
+    const original = rig.sourceHandle;
+    expect(original.mountedBodyIds?.()).toContain(rig.artifactId);
+    const writerSamples = [
+      original.store.getState().displayedWriterByArtifactId[rig.artifactId],
+    ];
+    const stopWriterSampling = original.store.subscribe((state) => {
+      writerSamples.push(state.displayedWriterByArtifactId[rig.artifactId]);
+    });
+    onTestFinished(stopWriterSampling);
+    expect(
+      original.store.getState().displayedWriterByArtifactId[rig.artifactId],
+    ).toBe("writable");
+
+    act(() => {
+      beginPendingChatCreation(epicId, {
+        chatId: `${epicId}-chat`,
+        hostId: "host-a",
+        parentChatId: null,
+        title: "",
+        ownerUserId: "synthetic-user",
+      });
+    });
+    await waitFor(() =>
+      expect(original.store.getState().holdsPendingChatCreations).toBe(true),
+    );
+    const outgoingWorker = spy.workers.at(0);
+    assertTestFixture(outgoingWorker, "expected the outgoing worker");
+    let readSent = false;
+    const releaseRead = outgoingWorker.holdNextMainFrame((message) => {
+      if (typeof message !== "object" || message === null) return false;
+      const frame: unknown = Reflect.get(message, "frame");
+      const call: unknown = Reflect.get(message, "call");
+      const isRead =
+        frame === "call" &&
+        typeof call === "object" &&
+        call !== null &&
+        Reflect.get(call, "kind") === "chat-creations/read";
+      if (isRead) readSent = true;
+      return isRead;
+    });
+    onTestFinished(releaseRead);
+
+    const restartTriggeredAt = Date.now();
+    const createdHandles: OpenEpicStoreHandle[] = [];
+    const createHandle = epicSessionHandleFactory.createEpicSessionHandle;
+    const handleFactorySpy = vi
+      .spyOn(epicSessionHandleFactory, "createEpicSessionHandle")
+      .mockImplementation((spec) => {
+        const handle = createHandle(spec);
+        createdHandles.push(handle);
+        return handle;
+      });
+    onTestFinished(() => handleFactorySpy.mockRestore());
+    act(() => {
+      outgoing.status.onSnapshot(
+        statusLaneSnapshot("restart-next-epoch"),
+        true,
+      );
+    });
+    await waitFor(() =>
+      expect(original.store.getState().poolTaskStatus).toBe("replace"),
+    );
+    await waitFor(() => expect(spy.sessions).toHaveLength(2));
+    const candidate = spy.sessions.at(1);
+    const candidateHandle = createdHandles.at(-1);
+    assertTestFixture(candidateHandle, "expected the candidate store handle");
+    assertPoolTaskLanes(candidate, "expected the restart candidate");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(elapsedBeforeCandidateReady);
+    });
+    openLanes(candidate, "restart-next-epoch");
+    deliverTaskSnapshot(candidate, "restart-next-epoch", "Restart task");
+    await waitFor(() => expect(readSent).toBe(true));
+    return {
+      candidate,
+      candidateHandle,
+      artifactId: rig.artifactId,
+      controller,
+      epicId,
+      outgoingWorker,
+      original,
+      readSent: () => readSent,
+      registry,
+      releaseRead,
+      restartTriggeredAt,
+      spy,
+      tabId,
+      writerSamples,
+      createdHandles,
+    };
+  }
+
   /** A task opened on host-a, then served by the pool: the starting point of
    * every automatic return. */
   async function openPoolServedTask(epicId: string, tabId: string) {
@@ -20223,6 +20335,229 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBe(poolHandle));
     expect(read().sessionHostId).toBe("host-a");
     expect(read().presentation.kind).toBe("ready");
+  });
+
+  it("does not strand a same-computer restart when its ready candidate reconnects during the pending-chat read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const held = await prepareRestartWithHeldChatRead(
+      "epic-restart-reconnecting-during-pending-chat-read",
+      ESTABLISHING_DEADLINE_MS - 500,
+    );
+    const {
+      candidate,
+      candidateHandle,
+      artifactId,
+      epicId,
+      original,
+      registry,
+      releaseRead,
+      restartTriggeredAt,
+      spy,
+      writerSamples,
+    } = held;
+    act(() => {
+      candidate.status.onConnectionStatus("reconnecting", null, null, null);
+    });
+    const reconnecting = candidateHandle.store.getState();
+    expect(candidate.statusClosed).toBe(false);
+    expect(candidate.stateClosed).toBe(false);
+    expect(reconnecting.hostTransportStatus).toBe("reconnecting");
+    expect(reconnecting.poolTaskStatus).toBe("status-ready");
+    expect(reconnecting.snapshotLoaded).toBe(true);
+    expect(registry.peek(epicId)).toBe(original);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(Date.now()).toBeGreaterThanOrEqual(
+      restartTriggeredAt + ESTABLISHING_DEADLINE_MS,
+    );
+    expect(candidate.statusClosed).toBe(false);
+    expect(candidate.stateClosed).toBe(false);
+    expect(candidateHandle.store.getState().hostTransportStatus).toBe(
+      "reconnecting",
+    );
+    expect(registry.peek(epicId)).toBe(original);
+    expect(spy.sessions).toHaveLength(2);
+
+    await act(async () => {
+      releaseRead();
+      await held.outgoingWorker.flush();
+      await Promise.resolve();
+    });
+    expect(held.readSent()).toBe(true);
+    expect(candidate.statusClosed).toBe(true);
+    expect(candidate.stateClosed).toBe(true);
+    expect(registry.peek(epicId)).toBe(original);
+    expect(original.mountedBodyIds?.()).toContain(artifactId);
+    expect(
+      original.store.getState().displayedWriterByArtifactId[artifactId],
+    ).toBe("writable");
+    expect(writerSamples.every((sample) => sample === "writable")).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    await waitFor(() => expect(spy.sessions).toHaveLength(3));
+    const retryCandidate = spy.sessions.at(2);
+    assertPoolTaskLanes(retryCandidate, "expected the next restart attempt");
+    openLanes(retryCandidate, "restart-retry-epoch");
+    expect(registry.peek(epicId)).toBe(original);
+    expect(original.mountedBodyIds?.()).toContain(artifactId);
+    expect(
+      original.store.getState().displayedWriterByArtifactId[artifactId],
+    ).toBe("writable");
+    expect(writerSamples.every((sample) => sample === "writable")).toBe(true);
+    deliverTaskSnapshot(retryCandidate, "restart-retry-epoch", "Restart task");
+    await waitFor(() => expect(registry.peek(epicId)).not.toBe(original));
+    const installed = registry.peek(epicId);
+    assertTestFixture(installed, "expected the retry to install");
+    expect(installed.hostId).toBe("host-a");
+  });
+
+  it("waits only until the original deadline when the chat read returns before it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const held = await prepareRestartWithHeldChatRead(
+      "epic-restart-read-before-deadline",
+      ESTABLISHING_DEADLINE_MS - 500,
+    );
+    const {
+      artifactId,
+      candidate,
+      candidateHandle,
+      epicId,
+      original,
+      registry,
+      releaseRead,
+      restartTriggeredAt,
+      spy,
+      writerSamples,
+    } = held;
+    act(() => {
+      candidate.status.onConnectionStatus("reconnecting", null, null, null);
+    });
+    await act(async () => {
+      releaseRead();
+      await held.outgoingWorker.flush();
+      await Promise.resolve();
+    });
+    expect(Date.now()).toBeLessThan(
+      restartTriggeredAt + ESTABLISHING_DEADLINE_MS,
+    );
+    expect(registry.peek(epicId)).toBe(original);
+    expect(candidate.statusClosed).toBe(false);
+    expect(candidateHandle.store.getState().hostTransportStatus).toBe(
+      "reconnecting",
+    );
+    expect(spy.sessions).toHaveLength(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(Date.now()).toBeGreaterThanOrEqual(
+      restartTriggeredAt + ESTABLISHING_DEADLINE_MS,
+    );
+    expect(candidate.statusClosed).toBe(true);
+    expect(registry.peek(epicId)).toBe(original);
+    expect(original.mountedBodyIds?.()).toContain(artifactId);
+    expect(
+      original.store.getState().displayedWriterByArtifactId[artifactId],
+    ).toBe("writable");
+    expect(writerSamples.every((sample) => sample === "writable")).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    await waitFor(() => expect(spy.sessions).toHaveLength(3));
+    const retryCandidate = spy.sessions.at(2);
+    assertPoolTaskLanes(retryCandidate, "expected the next restart attempt");
+    openLanes(retryCandidate, "restart-retry-epoch");
+    expect(registry.peek(epicId)).toBe(original);
+    expect(original.mountedBodyIds?.()).toContain(artifactId);
+    expect(
+      original.store.getState().displayedWriterByArtifactId[artifactId],
+    ).toBe("writable");
+    expect(writerSamples.every((sample) => sample === "writable")).toBe(true);
+    deliverTaskSnapshot(retryCandidate, "restart-retry-epoch", "Restart task");
+    await waitFor(() => expect(registry.peek(epicId)).not.toBe(original));
+    const installed = registry.peek(epicId);
+    assertTestFixture(installed, "expected the retry to install");
+    expect(installed.hostId).toBe("host-a");
+  });
+
+  it("keeps the existing lost-computer path when the candidate closes before the chat read returns", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const held = await prepareRestartWithHeldChatRead(
+      "epic-restart-candidate-closes-during-read",
+      ESTABLISHING_DEADLINE_MS - 500,
+    );
+    const {
+      candidate,
+      candidateHandle,
+      epicId,
+      original,
+      registry,
+      releaseRead,
+      spy,
+    } = held;
+    act(() => {
+      candidate.status.onConnectionStatus("closed", null, null, null);
+      candidate.state.onConnectionStatus("closed", null, null, null);
+    });
+    expect(candidate.statusClosed).toBe(false);
+    expect(candidate.stateClosed).toBe(false);
+    expect(candidateHandle.store.getState().hostTransportStatus).toBe("closed");
+    await act(async () => {
+      releaseRead();
+      await held.outgoingWorker.flush();
+      await Promise.resolve();
+    });
+    expect(candidate.statusClosed).toBe(true);
+    expect(candidate.stateClosed).toBe(true);
+    expect(registry.peek(epicId)).toBe(original);
+    expect(spy.sessions).toHaveLength(2);
+  });
+
+  it("installs normally when the restart candidate reconnects before the deadline", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const held = await prepareRestartWithHeldChatRead(
+      "epic-restart-candidate-recovers-during-read",
+      ESTABLISHING_DEADLINE_MS - 500,
+    );
+    const {
+      candidate,
+      candidateHandle,
+      epicId,
+      original,
+      registry,
+      releaseRead,
+      restartTriggeredAt,
+      spy,
+    } = held;
+    act(() => {
+      candidate.status.onConnectionStatus("reconnecting", null, null, null);
+      candidate.status.onConnectionStatus("open", null, null, null);
+    });
+    expect(candidateHandle.store.getState().hostTransportStatus).toBe("open");
+    await act(async () => {
+      releaseRead();
+      await held.outgoingWorker.flush();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(registry.peek(epicId)).not.toBe(original));
+    const installed = registry.peek(epicId);
+    assertTestFixture(installed, "expected the computer candidate to install");
+    expect(installed.hostId).toBe("host-a");
+    expect(spy.sessions).toHaveLength(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(Date.now()).toBeGreaterThanOrEqual(
+      restartTriggeredAt + ESTABLISHING_DEADLINE_MS,
+    );
+    expect(registry.peek(epicId)).toBe(installed);
+    expect(installed.hostId).toBe("host-a");
+    expect(spy.sessions).toHaveLength(2);
   });
 
   it("moves to the computer the moment its relay session becomes ready after being down for the whole deadline", async () => {
