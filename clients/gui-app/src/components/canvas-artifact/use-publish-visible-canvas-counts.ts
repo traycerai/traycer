@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
-import { useCanvasPageOpenStore } from "@/stores/canvas-page-open-store";
 import { useVisibleCanvasCountsStore } from "@/stores/visible-canvas-counts-store";
 
 /**
@@ -14,11 +13,11 @@ export function usePublishVisibleCanvasCounts(
   artifactId: string,
   boards: number,
   liveBoards: number,
+  inCanvasPage: boolean,
 ): void {
   const paneVisible = usePaneVisible();
   const tabSelected = useTabBodySelected();
   const visible = paneVisible && tabSelected;
-  const inCanvasPage = useCanvasPageOpenStore((state) => state.open);
   useEffect(() => {
     if (!visible) return;
     useVisibleCanvasCountsStore.setState((state) => ({

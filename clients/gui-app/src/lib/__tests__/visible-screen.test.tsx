@@ -17,7 +17,6 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import type { EpicCanvasState } from "@/stores/epics/canvas/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
-import { useCanvasPageOpenStore } from "@/stores/canvas-page-open-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import {
   resetTabsStoreForTest,
@@ -101,7 +100,6 @@ function resetStores(): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useNotificationsPopoverStore.getState().setOpen(false);
   useVisibleCanvasCountsStore.setState({ byArtifactId: new Map() });
-  useCanvasPageOpenStore.setState({ open: false });
   useEngagedMobileTileStore.setState({ byTabId: new Map() });
 }
 
@@ -165,6 +163,7 @@ function CountsProbe(props: {
   readonly artifactId: string;
   readonly boards: number;
   readonly liveBoards: number;
+  readonly inCanvasPage: boolean;
   readonly paneVisible: boolean;
   readonly tabSelected: boolean;
 }) {
@@ -175,6 +174,7 @@ function CountsProbe(props: {
           artifactId={props.artifactId}
           boards={props.boards}
           liveBoards={props.liveBoards}
+          inCanvasPage={props.inCanvasPage}
         />
       </TabBodySelectedContext.Provider>
     </PaneVisibilityContext.Provider>
@@ -185,11 +185,13 @@ function CountsHook(props: {
   readonly artifactId: string;
   readonly boards: number;
   readonly liveBoards: number;
+  readonly inCanvasPage: boolean;
 }) {
   usePublishVisibleCanvasCounts(
     props.artifactId,
     props.boards,
     props.liveBoards,
+    props.inCanvasPage,
   );
   return null;
 }
@@ -376,6 +378,7 @@ describe("usePublishVisibleCanvasCounts", () => {
         artifactId={ARTIFACT_ID}
         boards={200}
         liveBoards={8}
+        inCanvasPage={false}
         paneVisible
         tabSelected
       />,
@@ -385,13 +388,13 @@ describe("usePublishVisibleCanvasCounts", () => {
     ).toEqual({ boards: 200, liveBoards: 8, inCanvasPage: false });
   });
 
-  it("publishes whether the canvas page is open, and again when that changes", () => {
-    useCanvasPageOpenStore.setState({ open: true });
-    render(
+  it("publishes whether the canvas is drawn in the canvas page, and again when that changes", () => {
+    const view = render(
       <CountsProbe
         artifactId={ARTIFACT_ID}
         boards={200}
         liveBoards={8}
+        inCanvasPage
         paneVisible
         tabSelected
       />,
@@ -404,9 +407,16 @@ describe("usePublishVisibleCanvasCounts", () => {
       inCanvasPage: true,
     });
 
-    act(() => {
-      useCanvasPageOpenStore.setState({ open: false });
-    });
+    view.rerender(
+      <CountsProbe
+        artifactId={ARTIFACT_ID}
+        boards={200}
+        liveBoards={8}
+        inCanvasPage={false}
+        paneVisible
+        tabSelected
+      />,
+    );
     expect(published()).toEqual({
       boards: 200,
       liveBoards: 8,
@@ -420,6 +430,7 @@ describe("usePublishVisibleCanvasCounts", () => {
         artifactId={ARTIFACT_ID}
         boards={200}
         liveBoards={8}
+        inCanvasPage={false}
         paneVisible
         tabSelected
       />,
@@ -429,6 +440,7 @@ describe("usePublishVisibleCanvasCounts", () => {
         artifactId={ARTIFACT_ID}
         boards={200}
         liveBoards={8}
+        inCanvasPage={false}
         paneVisible={false}
         tabSelected
       />,
@@ -442,6 +454,7 @@ describe("usePublishVisibleCanvasCounts", () => {
         artifactId={ARTIFACT_ID}
         boards={200}
         liveBoards={8}
+        inCanvasPage={false}
         paneVisible
         tabSelected
       />,
@@ -451,6 +464,7 @@ describe("usePublishVisibleCanvasCounts", () => {
         artifactId={ARTIFACT_ID}
         boards={200}
         liveBoards={8}
+        inCanvasPage={false}
         paneVisible
         tabSelected={false}
       />,
@@ -466,6 +480,7 @@ describe("usePublishVisibleCanvasCounts", () => {
         artifactId={ARTIFACT_ID}
         boards={200}
         liveBoards={8}
+        inCanvasPage={false}
         paneVisible
         tabSelected
       />,

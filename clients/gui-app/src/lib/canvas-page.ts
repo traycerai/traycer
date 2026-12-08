@@ -1,5 +1,3 @@
-import { useCanvasPageOpenStore } from "@/stores/canvas-page-open-store";
-
 /** A box on screen, in CSS pixels of the app's own page. */
 export interface ScreenArea {
   readonly x: number;
@@ -107,7 +105,6 @@ export function leaseCanvasPage(): CanvasPageLease | null {
       closing: null,
       sentTouches: JSON.stringify({ areas: [], exclusions: [] }),
     };
-    useCanvasPageOpenStore.setState({ open: true });
   }
   const open = current;
   if (open.closing !== null) window.clearTimeout(open.closing);
@@ -148,7 +145,6 @@ export function leaseCanvasPage(): CanvasPageLease | null {
       open.closing = window.setTimeout(() => {
         if (current !== open || open.canvases.size > 0) return;
         current = null;
-        useCanvasPageOpenStore.setState({ open: false });
         open.page.close();
       }, 0);
     },

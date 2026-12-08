@@ -5,7 +5,6 @@ import {
   setCanvasPageOpener,
   type CanvasPage,
 } from "@/lib/canvas-page";
-import { useCanvasPageOpenStore } from "@/stores/canvas-page-open-store";
 
 function frameIn(owner: Document): HTMLIFrameElement {
   const frame = owner.createElement("iframe");
@@ -85,42 +84,5 @@ describe("leaseCanvasPage", () => {
     staying?.release();
     vi.runAllTimers();
     expect(close).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("whether the canvas page is open", () => {
-  const open = (): boolean => useCanvasPageOpenStore.getState().open;
-
-  it("is true from the first lease until the last release closes the page", () => {
-    vi.useFakeTimers();
-    setCanvasPageOpener(() => ({
-      document: document.implementation.createHTMLDocument(),
-      postToFrame: () => undefined,
-      setTouchAreas: () => undefined,
-      setSharpness: () => undefined,
-      close: () => undefined,
-    }));
-    expect(open()).toBe(false);
-
-    const first = leaseCanvasPage();
-    const second = leaseCanvasPage();
-    expect(open()).toBe(true);
-
-    first?.release();
-    vi.runAllTimers();
-    expect(open()).toBe(true);
-
-    second?.release();
-    // The page closes a task later.
-    expect(open()).toBe(true);
-    vi.runAllTimers();
-    expect(open()).toBe(false);
-  });
-
-  it("stays false when no page can be opened", () => {
-    setCanvasPageOpener(() => null);
-
-    expect(leaseCanvasPage()).toBeNull();
-    expect(open()).toBe(false);
   });
 });
