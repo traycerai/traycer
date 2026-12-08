@@ -117,7 +117,6 @@ describe("<AgentBrowserPip /> for a tab on another host", () => {
     });
     expect(openTile).toHaveBeenCalledWith(
       expect.objectContaining({ node: restoredNode }),
-      "user",
     );
   });
 });
