@@ -117,6 +117,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason: "Directory rows (registry), not a host answer",
     },
+  "desktop/src/electron-main/browser-view/remote-network/remote-networks.ts::observersByHostKey":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Local Electron cookie observers indexed by account and host for flushing. Attach replaces the index entry, and partition disposal removes its observer. No host or mint answer is stored.",
+    },
   "desktop/src/electron-main/browser-view/browser-session.ts::sessionsByPartition":
     {
       class: "NOT-AN-ANSWER",
