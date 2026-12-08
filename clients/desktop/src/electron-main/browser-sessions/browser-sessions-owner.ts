@@ -557,7 +557,10 @@ export class BrowserSessionsRegistry {
    * personal remote stream belonging to `(userId, hostId)` that currently
    * holds a live `primary` tab and whose attach sync has completed (or
    * queues behind an attach sync currently reading its initial snapshot).
-   * Returns `false` otherwise so the caller queues removals offline.
+   * Returns `false` otherwise so the caller queues removals offline, and
+   * also when it sent the delta with the host away (the resume mask): there
+   * the stream only queues it, and a relink that finds a fresh session
+   * discards that queue, so the removals must outlive it on disk too.
    *
    * A stream still settling a host-requested release of a `primary` tab is
    * tried first. The home seeds the page it reopens in that tab's place only
@@ -576,7 +579,11 @@ export class BrowserSessionsRegistry {
     );
     for (const stream of releasingFirst) {
       if (!stream.matchesRemotePartitionDeltaTarget(userId, hostId)) continue;
-      if (stream.sendRemotePartitionCookiesDeltaIfSynced(delta)) return true;
+      if (stream.sendRemotePartitionCookiesDeltaIfSynced(delta)) {
+        // Sent with the host away, the delta is only queued, so the caller
+        // keeps its removals for the next attach sync as well.
+        return stream.isHostAttached();
+      }
       if (
         bufferingCandidate === null &&
         stream.isBufferingRemotePartitionAttach()
@@ -1177,6 +1184,11 @@ class BrowserSessionsStream {
     if (!this.isBufferingRemotePartitionAttach()) return false;
     this.remotePartitionAttachQueue.push(delta);
     return true;
+  }
+
+  /** See {@link BrowserSessionsHostTransport.isHostAttached}. */
+  isHostAttached(): boolean {
+    return this.transport?.isHostAttached() ?? false;
   }
 
   sendRemotePartitionCookiesDeltaIfSynced(
@@ -1974,6 +1986,7 @@ class BrowserSessionsStream {
         return;
       }
       let flushed = false;
+      let flushedRemovals: readonly BrowserRemotePartitionCookiesDelta[] = [];
       try {
         flushed = await this.deps.remotePartitions.flushPendingWriteBack(
           userId,
@@ -1993,6 +2006,7 @@ class BrowserSessionsStream {
                 false;
               if (!sentDelta) return false;
             }
+            flushedRemovals = pending.pendingRemovalDeltas;
             return true;
           },
         );
@@ -2018,6 +2032,10 @@ class BrowserSessionsStream {
         );
         this.remotePartitionAttachBufferingConnectionId = null;
         return;
+      }
+      // The flush cleared what it sent; with the host away that only queued.
+      if (!this.isHostAttached()) {
+        this.persistDeltasAsPending(userId, flushedRemovals);
       }
       if (
         this.deps.remotePartitions.forgetEpoch(userId, this.hostId) !==
@@ -2050,6 +2068,9 @@ class BrowserSessionsStream {
         if (!sent) {
           this.persistDeltasAsPending(userId, queued.slice(index));
           break;
+        }
+        if (!this.isHostAttached()) {
+          this.persistDeltasAsPending(userId, [delta]);
         }
       }
       return;

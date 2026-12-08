@@ -374,6 +374,8 @@ export interface RegistryHarness {
   localHostId: string | null;
   /** The signed-in user main reads for itself; null while signed out. */
   userId: string | null;
+  /** What every transport answers for `isHostAttached`; false is the resume mask. */
+  hostAttached: boolean;
   publishLocalHost: (hostId: string) => void;
   /**
    * What the directory answers for a host id. Replaceable so a suite can hold
@@ -425,6 +427,7 @@ export function createRegistryHarness(): RegistryHarness {
     else waiter(client);
     return {
       wsStreamClient: client,
+      isHostAttached: () => harness.hostAttached,
       close: () => {
         closedTransports.push(index);
       },
@@ -452,6 +455,7 @@ export function createRegistryHarness(): RegistryHarness {
     invalidated,
     localHostId: "host-1",
     userId: "user-1",
+    hostAttached: true,
     resolveHost: () => Promise.resolve(LOCAL_HOST_ENTRY),
     directoryResets: { count: 0 },
     rotateBearer: () => {
