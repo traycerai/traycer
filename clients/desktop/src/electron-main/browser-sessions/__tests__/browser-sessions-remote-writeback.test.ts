@@ -17,6 +17,7 @@ import {
   hostListItemToDirectoryEntry,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { BrowserSessionsStreamClient } from "@traycer-clients/shared/host-transport/browser-sessions-stream-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
@@ -893,18 +894,32 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     });
     await recordPendingRemotePartitionForget("user-1", "remote-v24", 777);
 
+    let flushPartitionCalls = 0;
+    let captureCalls = 0;
+    let flushPendingCalls = 0;
     harness.deps = {
       ...harness.deps,
       remotePartitions: {
         ...harness.deps.remotePartitions,
-        captureCookies: async () => [makeCookie("v24_sid", "v24.test")],
-        flushPendingWriteBack: (userId, hostId, send) =>
-          flushPendingRemotePartitionWriteBack(userId, hostId, (pending) =>
-            send({
-              pendingForgetAt: pending.pendingForgetAt,
-              pendingRemovalDeltas: pending.pendingRemovalDeltas,
-            }),
-          ),
+        flushPartition: async () => {
+          flushPartitionCalls += 1;
+        },
+        captureCookies: async () => {
+          captureCalls += 1;
+          return [makeCookie("v24_sid", "v24.test")];
+        },
+        flushPendingWriteBack: (userId, hostId, send) => {
+          flushPendingCalls += 1;
+          return flushPendingRemotePartitionWriteBack(
+            userId,
+            hostId,
+            (pending) =>
+              send({
+                pendingForgetAt: pending.pendingForgetAt,
+                pendingRemovalDeltas: pending.pendingRemovalDeltas,
+              }),
+          );
+        },
       },
     };
 
@@ -922,9 +937,26 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         v24Session.framesOfKind("remoteDesktopLifecycleReady"),
       ).toHaveLength(1),
     );
+    // Placement is accepted and a primary tab provisioned, so the version is
+    // all that keeps the attach sync from running.
+    v24Session.emit(acceptanceFrame("win-24", true), null);
+    await provisionRemoteTab(v24Session, {
+      hostId: "remote-v24",
+      requestId: "req-v24",
+      sessionId: "sess-v24",
+      tabId: "tab-v24",
+      requestedUrl: "https://v24.test/",
+      profile: "primary",
+      accept: true,
+    });
+    // The attach sync starts at acceptance, synchronously, with its flush.
+    expect(flushPartitionCalls).toBe(0);
+    expect(captureCalls).toBe(0);
+    expect(flushPendingCalls).toBe(0);
     expect(v24Session.framesOfKind("remotePartitionCookiesSnapshot")).toEqual(
       [],
     );
+    expect(v24Session.framesOfKind("forgetRemotePartitionCookies")).toEqual([]);
     expect(
       registry.sendRemotePartitionCookiesDelta(
         "user-1",
@@ -1386,7 +1418,12 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     expect(session.framesOfKind("remotePartitionCookiesDelta")).toHaveLength(1);
 
     pendingReleaseGate.resolve(true);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The release has settled once it is answered.
+    await vi.waitFor(() =>
+      expect(
+        session.framesOfKind("remotePartitionReleaseFlushed"),
+      ).toHaveLength(1),
+    );
     expect(
       registry.sendRemotePartitionCookiesDelta(
         "user-1",
@@ -1522,12 +1559,16 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     });
     await recordPendingRemotePartitionForget("user-1", "remote-v25", 777);
 
+    let flushPartitionCalls = 0;
     let captureCalls = 0;
     let flushPendingCalls = 0;
     harness.deps = {
       ...harness.deps,
       remotePartitions: {
         ...harness.deps.remotePartitions,
+        flushPartition: async () => {
+          flushPartitionCalls += 1;
+        },
         captureCookies: async () => {
           captureCalls += 1;
           return [makeCookie("v25_sid", "v25.test")];
@@ -1560,8 +1601,9 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         tabId: "tab-25",
       },
     );
-    await new Promise((resolve) => setTimeout(resolve, 0));
 
+    // The attach sync starts at acceptance, synchronously, with its flush.
+    expect(flushPartitionCalls).toBe(0);
     expect(captureCalls).toBe(0);
     expect(flushPendingCalls).toBe(0);
     expect(v25Session.framesOfKind("remotePartitionCookiesSnapshot")).toEqual(
@@ -1846,10 +1888,23 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         minor: 5,
         tabId: "tab-25",
       });
+    const answer = vi.spyOn(
+      BrowserSessionsStreamClient.prototype,
+      "sendRemotePartitionReleaseFlushed",
+    );
     flushed.length = 0;
     v25.emit(releaseFrame(v25Tab), null);
-    await vi.waitFor(() => expect(flushed).toEqual(["remote-25"]));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The release settles and asks for its answer, which @2.5 does not send.
+    await vi.waitFor(() =>
+      expect(answer).toHaveBeenCalledWith({
+        sessionId: v25Tab.sessionId,
+        tabId: v25Tab.tabId,
+        registrationId: v25Tab.registrationId,
+      }),
+    );
+    expect(answer.mock.results.at(-1)?.value).toBe(false);
+    answer.mockRestore();
+    expect(flushed).toEqual(["remote-25"]);
     expect(v25.framesOfKind("remotePartitionReleaseFlushed")).toEqual([]);
   });
 
@@ -2177,6 +2232,12 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
           captures.push(capture);
           return capture.promise;
         },
+        // The pending write-back is read from disk, which finishes on a later
+        // turn than anything the release still has to do.
+        flushPendingWriteBack: async () => {
+          await new Promise((resolve) => setImmediate(resolve));
+          return true;
+        },
         // The release's flush hands the owed sign-in to the registry; the
         // attach syncs' own flushes owe nothing.
         flushPartition: async (userId, hostId) => {
@@ -2222,11 +2283,8 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     // again, and the flush's sign-in is queued behind that sync's snapshot.
     session.emitContinuityStatus("open", "continued");
     await vi.waitFor(() => expect(captures).toHaveLength(2));
-    releaseFlushGate.resolve();
-    // What is left of the flush and of the release runs without a timer, so a
-    // release that did not wait for the restarted sync has answered by now.
-    await new Promise((resolve) => setTimeout(resolve, 0));
     const attachCookies = [makeCookie("restart_sid", "restart.test")];
+    releaseFlushGate.resolve();
     captures[1]?.resolve(attachCookies);
 
     await vi.waitFor(() =>
