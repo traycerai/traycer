@@ -849,6 +849,28 @@ export class RemoteNetworks {
   }
 
   /**
+   * Saving was turned on or off, and the recreate has moved the tabs off the
+   * partitions the pref no longer names. Each home network still on one ends
+   * once its cookie observer has flushed: its credential, its listener, its
+   * observer, and its hold on main's session to that home, which would
+   * otherwise keep that session connected with nothing using it. Its jar
+   * stays as it is, a persisted one on disk, and turning saving back on
+   * builds a network for it again on demand.
+   */
+  async endNetworksOffCurrentPartition(): Promise<void> {
+    const isStale = (network: PartitionNetwork): boolean =>
+      !network.isolated &&
+      remotePartitionFor(network.userId, network.hostId) !== network.partition;
+    for (const network of [...this.networks.values()].filter(isStale)) {
+      await this.flushPartition(network.partition).catch(() => undefined);
+      if (this.networks.get(network.partition) !== network) continue;
+      if (!isStale(network)) continue;
+      this.tearDown(network, "saving-toggled");
+      this.retireListener(network);
+    }
+  }
+
+  /**
    * Follows main's directory after a completed read: a computer that left the
    * account's list, changed owner, or lost personal write-back eligibility ends
    * its network and disposes its cookie observer; a new relay address or key

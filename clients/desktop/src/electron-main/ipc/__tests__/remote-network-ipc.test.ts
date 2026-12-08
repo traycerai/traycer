@@ -42,6 +42,8 @@ const state = vi.hoisted(() => ({
     readonly BrowserViewNativeTabCapability[]
   >(),
   endNetworksExceptCalls: [] as Array<string | null>,
+  /** Each `endNetworksOffCurrentPartition`, with how many reports preceded it. */
+  endedOffCurrentPartition: [] as number[],
   clearSiteInTabCalls: [] as Array<{
     readonly domain: string;
     readonly guestSession: object;
@@ -383,6 +385,11 @@ vi.mock(
         super.endNetworksExcept(userId);
       }
 
+      override async endNetworksOffCurrentPartition(): Promise<void> {
+        state.endedOffCurrentPartition.push(state.reported.length);
+        await super.endNetworksOffCurrentPartition();
+      }
+
       override async clearSiteInTab(
         domain: string,
         guestSession: object,
@@ -541,6 +548,7 @@ describe("remote-network IPC wiring", () => {
     state.closeRealTabsCalls.length = 0;
     state.liveTabsByWindowEpic.clear();
     state.endNetworksExceptCalls.length = 0;
+    state.endedOffCurrentPartition.length = 0;
     state.clearSiteInTabCalls.length = 0;
     state.confirmationDetails.length = 0;
     state.managerOptions = null;
@@ -817,6 +825,8 @@ describe("remote-network IPC wiring", () => {
 
     expect(reportedGuests()).toEqual([local, real]);
     expect(getOrCreateSession(persisted).clearStorageDataCalls).toBe(0);
+    // The home networks the tabs left end once their homes are told.
+    expect(state.endedOffCurrentPartition).toEqual([1]);
 
     state.reported.length = 0;
     state.recreated.push(local, real);

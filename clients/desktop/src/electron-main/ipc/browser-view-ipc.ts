@@ -1472,6 +1472,8 @@ export function registerBrowserViewIpc(
         await manager.recreateNativeTabsOnCurrentPartition(),
         "replaced",
       );
+      // The home networks the tabs left end, their jars kept.
+      await remoteNetworks?.endNetworksOffCurrentPartition();
       return settled;
     },
   );
