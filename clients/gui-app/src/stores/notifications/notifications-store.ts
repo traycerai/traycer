@@ -3,6 +3,10 @@ import { create, type UseBoundStore, type StoreApi } from "zustand";
 import * as Y from "yjs";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type {
+  CollabNotificationsStreamCallbacks,
+  CollabNotificationsStreamClient,
+} from "@traycer-clients/shared/host-transport/collab-notifications-stream-client";
+import type {
   NotificationsSnapshotMeta,
   NotificationsStreamCallbacks,
   NotificationsStreamClient,
@@ -33,6 +37,21 @@ type NotificationsStreamClientHandle = Pick<
 export type NotificationsStreamClientFactory = (
   callbacks: NotificationsStreamCallbacks,
 ) => NotificationsStreamClientHandle;
+
+type CollabNotificationsStreamClientHandle = Pick<
+  CollabNotificationsStreamClient,
+  "markAsRead" | "markAllAsRead" | "clearAll" | "close"
+>;
+
+export type CollabNotificationsStreamClientFactory = (
+  callbacks: CollabNotificationsStreamCallbacks,
+) => CollabNotificationsStreamClientHandle;
+
+interface CollabNotificationsMutator {
+  readonly markAsRead: (notificationId: string) => void;
+  readonly markAllAsRead: () => void;
+  readonly clearAll: () => void;
+}
 
 interface NotificationsState {
   readonly doc: Y.Doc;
@@ -74,9 +93,10 @@ function sameIds(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
  * Owns the replaceable Y.Doc plus the cached projection tuple for the
  * notifications singleton. Kept inside an IIFE closure so no module-level
  * `let` bindings leak; production callers interact only with the exported
- * zustand store and `openNotificationsStream`. `reset()` swaps the doc and
- * the projection cache atomically, matching the "fresh replica on identity
- * change" invariant the session provider relies on.
+ * zustand store and stream openers. `reset()` swaps the doc, clears any
+ * active collab mutator, and resets the projection cache atomically, matching
+ * the "fresh replica on identity change" invariant the session provider relies
+ * on.
  */
 interface NotificationsProjection {
   readonly entries: ReadonlyArray<NotificationEntry>;
@@ -88,7 +108,13 @@ interface NotificationsProjection {
 interface NotificationsReplica {
   getDoc(): Y.Doc;
   project(): NotificationsProjection;
+  projectEntries(
+    rawEntries: ReadonlyArray<NotificationEntry>,
+  ): NotificationsProjection;
   onProjection(handler: () => void): () => void;
+  getCollabMutator(): CollabNotificationsMutator | null;
+  setCollabMutator(mutator: CollabNotificationsMutator | null): void;
+  clearCollabMutatorIf(mutator: CollabNotificationsMutator): void;
   replace(): void;
 }
 
@@ -98,25 +124,23 @@ function createNotificationsReplica(): NotificationsReplica {
   let lastEntries: ReadonlyArray<NotificationEntry> = [];
   let lastEntryIds: ReadonlyArray<string> = [];
   let lastUnread = 0;
+  let collabMutator: CollabNotificationsMutator | null = null;
 
-  function project(): NotificationsProjection {
-    const arr = getNotificationsArray(doc);
-    const out: NotificationEntry[] = [];
+  function projectEntries(
+    rawEntries: ReadonlyArray<NotificationEntry>,
+  ): NotificationsProjection {
+    const out: NotificationEntry[] = [...rawEntries];
     let unread = 0;
-    for (let i = 0; i < arr.length; i++) {
-      const parsed = parseNotificationRoomEntry(arr.get(i));
-      if (parsed !== undefined) {
-        out.push(parsed);
-        if (
-          !notificationCountsTowardUnread(
-            { plane: "room", event: parsed.event },
-            EVERY_SEVERITY_COUNTED,
-          )
-        ) {
-          continue;
-        }
-        if (parsed.readAt === null) unread++;
+    for (const entry of out) {
+      if (
+        !notificationCountsTowardUnread(
+          { plane: "room", event: entry.event },
+          EVERY_SEVERITY_COUNTED,
+        )
+      ) {
+        continue;
       }
+      if (entry.readAt === null) unread++;
     }
     out.sort((a, b) => b.createdAt - a.createdAt);
     const entryIds = out.map((entry) => entry.id);
@@ -143,6 +167,18 @@ function createNotificationsReplica(): NotificationsReplica {
     };
   }
 
+  function project(): NotificationsProjection {
+    const arr = getNotificationsArray(doc);
+    const parsedEntries: NotificationEntry[] = [];
+    for (let i = 0; i < arr.length; i++) {
+      const parsed = parseNotificationRoomEntry(arr.get(i));
+      if (parsed !== undefined) {
+        parsedEntries.push(parsed);
+      }
+    }
+    return projectEntries(parsedEntries);
+  }
+
   function onProjection(handler: () => void): () => void {
     doc.on("update", handler);
     return () => {
@@ -157,12 +193,23 @@ function createNotificationsReplica(): NotificationsReplica {
     lastEntries = [];
     lastEntryIds = [];
     lastUnread = 0;
+    collabMutator = null;
   }
 
   return {
     getDoc: () => doc,
     project,
+    projectEntries,
     onProjection,
+    getCollabMutator: () => collabMutator,
+    setCollabMutator: (mutator) => {
+      collabMutator = mutator;
+    },
+    clearCollabMutatorIf: (mutator) => {
+      if (collabMutator === mutator) {
+        collabMutator = null;
+      }
+    },
     replace,
   };
 }
@@ -172,9 +219,8 @@ function createNotificationsStore(
 ): UseBoundStore<StoreApi<NotificationsState>> {
   let unwireProjection: (() => void) | null = null;
 
-  const store = create<NotificationsState>()((set) => {
-    const projectFromDoc = (): void => {
-      const projected = replica.project();
+  const store = create<NotificationsState>()((set, get) => {
+    const applyProjection = (projected: NotificationsProjection): void => {
       if (!projected.changed) return;
       set({
         entries: projected.entries,
@@ -182,6 +228,10 @@ function createNotificationsStore(
         unreadCount: projected.unreadCount,
         revision: Date.now(),
       });
+    };
+
+    const projectFromDoc = (): void => {
+      applyProjection(replica.project());
     };
 
     unwireProjection = replica.onProjection(projectFromDoc);
@@ -196,6 +246,24 @@ function createNotificationsStore(
       revision: 0,
 
       markAsRead: (notificationId) => {
+        const collabMutator = replica.getCollabMutator();
+        if (collabMutator !== null) {
+          const current = get().entries;
+          const target = current.find((entry) => entry.id === notificationId);
+          if (target === undefined || target.readAt !== null) {
+            return;
+          }
+          const readAt = Date.now();
+          applyProjection(
+            replica.projectEntries(
+              current.map((entry) =>
+                entry.id === notificationId ? { ...entry, readAt } : entry,
+              ),
+            ),
+          );
+          collabMutator.markAsRead(notificationId);
+          return;
+        }
         const doc = replica.getDoc();
         const arr = getNotificationsArray(doc);
         doc.transact(() => {
@@ -214,6 +282,23 @@ function createNotificationsStore(
       },
 
       markAllAsRead: () => {
+        const collabMutator = replica.getCollabMutator();
+        if (collabMutator !== null) {
+          const current = get().entries;
+          if (!current.some((entry) => entry.readAt === null)) {
+            return;
+          }
+          const readAt = Date.now();
+          applyProjection(
+            replica.projectEntries(
+              current.map((entry) =>
+                entry.readAt === null ? { ...entry, readAt } : entry,
+              ),
+            ),
+          );
+          collabMutator.markAllAsRead();
+          return;
+        }
         const doc = replica.getDoc();
         const arr = getNotificationsArray(doc);
         doc.transact(() => {
@@ -227,6 +312,13 @@ function createNotificationsStore(
       },
 
       clearAll: () => {
+        const collabMutator = replica.getCollabMutator();
+        if (collabMutator !== null) {
+          if (get().entries.length === 0) return;
+          applyProjection(replica.projectEntries([]));
+          collabMutator.clearAll();
+          return;
+        }
         const doc = replica.getDoc();
         const arr = getNotificationsArray(doc);
         if (arr.length === 0) return;
@@ -243,6 +335,7 @@ function createNotificationsStore(
         }
         replica.replace();
         unwireProjection = replica.onProjection(projectFromDoc);
+        const initialStatus: StreamConnectionStatus = "connecting";
         set({
           doc: replica.getDoc(),
           snapshotMeta: null,
@@ -250,7 +343,7 @@ function createNotificationsStore(
           entryIds: [],
           unreadCount: 0,
           revision: 0,
-          connectionStatus: "connecting" as StreamConnectionStatus,
+          connectionStatus: initialStatus,
         });
       },
     };
@@ -261,7 +354,7 @@ function createNotificationsStore(
 
 // Module-local singleton. The replica + store are co-owned - no mutable
 // module-level bindings are exposed; all lifecycle mutation happens through
-// the store's `reset()` action or the exported `openNotificationsStream`.
+// the store's `reset()` action or the exported stream openers.
 const replica: NotificationsReplica = createNotificationsReplica();
 export const useNotificationsStore = createNotificationsStore(replica);
 
@@ -376,6 +469,88 @@ export function openNotificationsStream(
     disposed = true;
     reopenScheduler.dispose();
     targetDoc.off("update", forwardLocal);
+    currentClient?.close();
+    currentClient = null;
+  };
+}
+
+/**
+ * Opens the JSON-only `notifications.collab.subscribe@1.0` stream backed by
+ * user records on the host. Populates `useNotificationsStore` directly from
+ * authoritative `snapshot` frames and routes read/clear mutations through the
+ * active stream client without touching the inert Y.Doc.
+ */
+export function openCollabNotificationsStream(
+  reconnectEngine: HostReconnectEngine,
+  factory: CollabNotificationsStreamClientFactory,
+  onAuthError: (() => void) | null,
+): () => void {
+  let disposed = false;
+  let currentClient: CollabNotificationsStreamClientHandle | null = null;
+  let generation = 0;
+
+  const mutator: CollabNotificationsMutator = {
+    markAsRead: (notificationId) => {
+      currentClient?.markAsRead(notificationId);
+    },
+    markAllAsRead: () => {
+      currentClient?.markAllAsRead();
+    },
+    clearAll: () => {
+      currentClient?.clearAll();
+    },
+  };
+  replica.setCollabMutator(mutator);
+
+  const reopenScheduler = reconnectEngine.openReopenLane(() => {
+    currentClient?.close();
+    currentClient = null;
+    openClient();
+  }, isReopenableHostStreamClose);
+
+  function openClient(): void {
+    if (disposed) return;
+    generation += 1;
+    const clientGeneration = generation;
+    const isCurrent = (): boolean =>
+      !disposed && clientGeneration === generation;
+    currentClient = factory({
+      onSnapshot: (entries) => {
+        if (!isCurrent()) return;
+        const projected = replica.projectEntries(entries);
+        if (projected.changed) {
+          useNotificationsStore.setState({
+            entries: projected.entries,
+            entryIds: projected.entryIds,
+            unreadCount: projected.unreadCount,
+            revision: Date.now(),
+          });
+        }
+        reopenScheduler.resetBackoff();
+      },
+      onConnectionStatus: (status, reason) => {
+        if (!isCurrent()) return;
+        useNotificationsStore.setState({ connectionStatus: status });
+        if (status !== "closed") return;
+        reopenScheduler.scheduleAfterClose(reason);
+        if (
+          reason !== null &&
+          reason.kind === "fatalError" &&
+          reason.details.code === "UNAUTHORIZED" &&
+          onAuthError !== null
+        ) {
+          onAuthError();
+        }
+      },
+    });
+  }
+
+  openClient();
+
+  return () => {
+    disposed = true;
+    reopenScheduler.dispose();
+    replica.clearCollabMutatorIf(mutator);
     currentClient?.close();
     currentClient = null;
   };

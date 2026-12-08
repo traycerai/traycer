@@ -1150,6 +1150,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "managedCommand.subscribeOutput": "target-host",
   "migration.run": "target-host",
   "nativeCapture.open": "target-host",
+  "notifications.collab.subscribe": "target-host",
   "notifications.subscribe": "target-host",
   "organization.subscribe": "account-wide",
   "pr.subscribeDetail": "target-host",

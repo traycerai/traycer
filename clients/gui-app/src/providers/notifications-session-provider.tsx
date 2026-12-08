@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { CollabNotificationsStreamClient } from "@traycer-clients/shared/host-transport/collab-notifications-stream-client";
 import {
   NotificationsStreamClient,
   type NotificationsStreamCallbacks,
@@ -25,9 +26,11 @@ import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
 import { signInRecoveryForStream } from "@/lib/host/stream-presents-sign-in";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import {
+  openCollabNotificationsStream,
   openNotificationsStream,
   useNotificationsStore,
 } from "@/stores/notifications/notifications-store";
+import { useHostRecordsHub } from "@/hooks/host/use-host-records-hub";
 import {
   markAgentActivityReconnecting,
   openAgentActivityStream,
@@ -499,6 +502,7 @@ function NotificationsSessionBody(
   const servingHostClient = useHostClientFor(servingHostEntry);
   const hasServingHostClient = servingHostClient !== null;
   const servingHostId = servingHostEntry?.hostId ?? null;
+  const useRecordsHub = useHostRecordsHub(servingHostId);
   // Whether THIS connection can be asked for the local activity plane. Read
   // from the stream client's own manifest prediction rather than from any
   // frame, because the decision is made before a frame exists (see
@@ -592,6 +596,7 @@ function NotificationsSessionBody(
   // Start unset so an initially cloud-capable session also clears the legacy
   // local sources before opening its first relay stream.
   const previousFeedModeRef = useRef<NotificationFeedMode | null>(null);
+  const previousUseRecordsHubRef = useRef<boolean>(useRecordsHub);
   const [fallbackWindowId] = useState(createFallbackNotificationsWindowId);
   const windowId = windowsBridge?.windowId ?? fallbackWindowId;
   const markEntityReadMutation =
@@ -1507,6 +1512,28 @@ function NotificationsSessionBody(
           callbacks,
         });
       };
+      const openCollabLane = (): (() => void) => {
+        if (
+          useRecordsHub &&
+          getNotificationsStreamFactoryOverride() === null &&
+          servingStreamClient !== null
+        ) {
+          return openCollabNotificationsStream(
+            reconnect,
+            (callbacks) =>
+              new CollabNotificationsStreamClient({
+                wsStreamClient: servingStreamClient,
+                callbacks,
+              }),
+            onAuthError,
+          );
+        }
+        return openNotificationsStream(
+          reconnect,
+          createNotificationsStream,
+          onAuthError,
+        );
+      };
       // Host-selected activity planes (#906) replaced the notifications-room
       // awareness reader that used to carry agent-activity presence, and moved
       // it out of the cloud-only branch.
@@ -1545,11 +1572,7 @@ function NotificationsSessionBody(
         // still written to the per-user Notifications room, so cloud mode must
         // keep that replica live alongside the relay or sharing notifications
         // disappear after the mode-transition reset below.
-        disposerRef.current = openNotificationsStream(
-          reconnect,
-          createNotificationsStream,
-          onAuthError,
-        );
+        disposerRef.current = openCollabLane();
         openCloudFeedLane(
           reconnect,
           cloudFeedStreamClient,
@@ -1583,11 +1606,7 @@ function NotificationsSessionBody(
       // account's server-side collaboration data, not this machine's - which is
       // why `tearDownCloudLanes` closes this exact ref on a verdict loss.
       if (settledFeedMode === "local" && cloudAuthorized) {
-        disposerRef.current = openNotificationsStream(
-          reconnect,
-          createNotificationsStream,
-          onAuthError,
-        );
+        disposerRef.current = openCollabLane();
       }
       if (
         hostDisposerRef.current === null &&
@@ -1632,6 +1651,7 @@ function NotificationsSessionBody(
       openCloudOnly,
       openCloudFeedLane,
       servingHostId,
+      useRecordsHub,
       windowId,
       showNotification,
       notifies,
@@ -1670,6 +1690,13 @@ function NotificationsSessionBody(
   // The last non-null host identifies the departed slice across a disconnect.
   // A new stream client for that same host replaces its rows on the first
   // snapshot, so the rows stay visible during the reconnect.
+  const reconcileRecordsHubToggle = useCallback((): void => {
+    if (previousUseRecordsHubRef.current === useRecordsHub) return;
+    previousUseRecordsHubRef.current = useRecordsHub;
+    tearDown();
+    useNotificationsStore.getState().reset();
+  }, [useRecordsHub, tearDown]);
+
   const reconcileServingHostMove = useCallback(
     (
       priorStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null,
@@ -1773,6 +1800,7 @@ function NotificationsSessionBody(
       return;
     }
     reconcileServingHostMove(priorStreamClient);
+    reconcileRecordsHubToggle();
     // The mode this pass DECIDES on. A rebuilt stream client reports every
     // method's support as `unknown` until its handshake lands, so the raw
     // negotiation reads `local` for a beat even when the same cloud-capable
@@ -1869,6 +1897,7 @@ function NotificationsSessionBody(
     tearDown,
     settleCloudVerdictEdge,
     reconcileServingHostMove,
+    reconcileRecordsHubToggle,
     resetHostProjection,
     retainCloudRelayRows,
     resetCloudRelaySession,
