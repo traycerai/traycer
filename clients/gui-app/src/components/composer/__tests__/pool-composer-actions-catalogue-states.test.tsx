@@ -101,6 +101,7 @@ function renderActions() {
         place={vi.fn()}
         watchPlacement={null}
         releaseNamedHostOnConnect={null}
+        afterSandboxReady={null}
       />
     </QueryClientProvider>,
   );

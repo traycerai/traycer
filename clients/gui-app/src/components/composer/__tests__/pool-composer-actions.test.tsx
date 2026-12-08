@@ -353,6 +353,7 @@ function renderActionsWithOrigin(
           watchPlacement={null}
           originatingChatHostId={options.originatingChatHostId}
           releaseNamedHostOnConnect={null}
+          afterSandboxReady={null}
         />
       </QueryClientProvider>
     </RunnerHostProvider>,

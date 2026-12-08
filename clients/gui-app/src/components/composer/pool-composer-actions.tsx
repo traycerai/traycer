@@ -88,6 +88,11 @@ interface PoolComposerActionsProps {
    * connects take the surface.
    */
   readonly releaseNamedHostOnConnect: (() => boolean) | null;
+  /**
+   * Runs once a sandbox started here serves: the app's for a Personal start,
+   * or placed here for a team's.
+   */
+  readonly afterSandboxReady: (() => void) | null;
 }
 
 type PoolSandboxAuth = HostRuntimeBinding<HostRpcRegistry>["auth"];
@@ -297,6 +302,7 @@ function StartSandbox(
               activate: makeActiveWithWakeNotice,
               openTransport,
               place: placement.place,
+              served: props.afterSandboxReady,
             })
           : null;
       refreshSandboxCreateLists(queryClient, directory, result);

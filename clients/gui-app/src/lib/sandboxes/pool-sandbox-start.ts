@@ -26,6 +26,11 @@ interface PoolSandboxStart {
     hostId: string,
   ) => AttributableDurableStreamTransport;
   readonly place: (hostId: string) => void;
+  /**
+   * Runs once the sandbox serves: as the app's serving computer for a
+   * Personal start, or placed on this surface for a team's.
+   */
+  readonly served: (() => void) | null;
 }
 
 function ready(hostId: string, personal: boolean): boolean {
@@ -62,6 +67,7 @@ function settleReadiness(
     toastWakeFailed();
   } else if (outcome === "ready") {
     if (!input.personal) input.place(input.accepted.hostId);
+    input.served?.();
   } else {
     outcome();
   }

@@ -467,13 +467,17 @@ export function LandingComposer(props: LandingComposerProps) {
             return;
           }
           placement.pin.setSelection(hostId);
-          // Released only once the sandbox is placed: the named draft's
-          // staging surface is keyed by its machine, so releasing at the
-          // start's claim would move the surface under the start.
-          if (draftId !== null) {
-            useLandingDraftStore.getState().releaseDraftNamedHost(draftId);
-          }
         }}
+        // Released only once the sandbox serves, Personal or a team's: the
+        // named draft's staging surface is keyed by its machine, so
+        // releasing at the start's claim would move the surface under the
+        // start.
+        afterSandboxReady={
+          draftId === null || namedHostId === null
+            ? null
+            : () =>
+                useLandingDraftStore.getState().releaseDraftNamedHost(draftId)
+        }
       />
     );
   }

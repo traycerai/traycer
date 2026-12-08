@@ -1127,6 +1127,7 @@ function PoolChatActions(props: {
       watchPlacement={null}
       originatingChatHostId={ownerHostId}
       releaseNamedHostOnConnect={null}
+      afterSandboxReady={null}
       place={(hostId) => {
         const tabs = useEpicCanvasStore.getState();
         if (
