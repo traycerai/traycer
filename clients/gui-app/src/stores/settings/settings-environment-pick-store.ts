@@ -1,6 +1,7 @@
 import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { create } from "zustand";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   UNRESOLVED_PICK,
@@ -100,12 +101,20 @@ export const useSettingsEnvironmentPickStore =
       set({ defaultPick, defaultHostId }),
   }));
 
+/**
+ * A Local row names a computer. Traycer cloud is none, so a pick naming it
+ * reads as no pick at all.
+ */
+function computerPick(pick: EnvironmentPick | null): EnvironmentPick | null {
+  return pick?.kind === "local" && pick.hostId === POOL_HOST_ID ? null : pick;
+}
+
 /** The configuration the Environment group shows in this window. */
 export function useEnvironmentPick(): EnvironmentPick {
   const hostId = useSettingsDefaultHostId(useEffectiveHostId());
   return useSettingsEnvironmentPickStore(
     (state) =>
-      state.pick ??
+      computerPick(state.pick) ??
       (state.defaultHostId === hostId ? state.defaultPick : UNRESOLVED_PICK),
   );
 }
