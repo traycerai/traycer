@@ -8,6 +8,10 @@ export const ArtifactImageNode = Image.extend({
       alt: { default: null },
       attachmentHash: { default: null, rendered: false },
       mediaType: { default: null, rendered: false },
+      // Set while a pasted image's bytes are owed and removed at its commit
+      // (`lib/artifacts/owed-artifact-images.ts`): the document-side identity
+      // of that one paste. Never rendered or exported.
+      pasteId: { default: null, rendered: false },
     };
   },
   // Images are admitted through the prepare/commit flow below the editor.

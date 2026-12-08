@@ -73,6 +73,8 @@ import {
   EpicSessionContext,
   EpicSessionHostClientContext,
   EpicSessionPresentationContext,
+  getOpenEpicRegistry,
+  handleHostClients,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicSyncPillState } from "@/lib/epic-selectors";
 import "@/lib/registries/epic-session-controller";
@@ -349,16 +351,54 @@ afterEach(() => {
 });
 const realImagePaste = vi.hoisted(() => ({ enabled: false }));
 const imageOperations = vi.hoisted(() => ({
-  prepareBytes: vi.fn(),
+  prepareBytes:
+    vi.fn<(client: unknown, bytes: Uint8Array) => Promise<unknown>>(),
   prepareRemote: vi.fn(),
-  commit: vi.fn(),
-  abort: vi.fn(),
+  commit:
+    vi.fn<
+      (
+        client: unknown,
+        artifactId: string,
+        operationId: string,
+        attempt: number,
+      ) => Promise<unknown>
+    >(),
+  abort:
+    vi.fn<
+      (
+        client: unknown,
+        artifactId: string,
+        operationId: string,
+      ) => Promise<unknown>
+    >(),
 }));
 vi.mock("@/hooks/artifacts/use-artifact-image-operations", () => ({
   useArtifactImageOperations: () => ({
     supported: true,
     ...imageOperations,
   }),
+  // The owner of an image whose tile is gone sends through these; they record
+  // on the same mocks, so one assertion names the server any send reached.
+  artifactImageOperationsOutsideReact: {
+    prepareBytes: (
+      client: unknown,
+      _epicId: string,
+      bytes: Uint8Array,
+    ): Promise<unknown> => imageOperations.prepareBytes(client, bytes),
+    commit: (
+      client: unknown,
+      request: { readonly artifactId: string },
+      operationId: string,
+      attempt: number,
+    ): Promise<unknown> =>
+      imageOperations.commit(client, request.artifactId, operationId, attempt),
+    abort: (
+      client: unknown,
+      request: { readonly artifactId: string },
+      operationId: string,
+    ): Promise<unknown> =>
+      imageOperations.abort(client, request.artifactId, operationId),
+  },
 }));
 const reportableErrorToast = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/reportable-error-toast", () => ({ reportableErrorToast }));
@@ -2605,27 +2645,55 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         };
       }
 
+      const plainSeed = (): HostBodySeed =>
+        makeBodySeed("real-hook-paste", "hello world");
+
+      /** "hello world", then an image another paste committed earlier. */
+      function seedWithCommittedImage(): HostBodySeed {
+        const donor = new Y.Doc();
+        const body = donor.getXmlFragment(artifactBodyFragmentName(NODE_A.id));
+        const paragraph = new Y.XmlElement("paragraph");
+        paragraph.insert(0, [new Y.XmlText("hello world")]);
+        const image = new Y.XmlElement("image");
+        image.setAttribute("src", "images/shot.png");
+        image.setAttribute("alt", "shot.png");
+        image.setAttribute("attachmentHash", "b".repeat(64));
+        image.setAttribute("mediaType", "image/png");
+        body.insert(0, [paragraph, image]);
+        const seed = {
+          docGuid: "real-hook-paste",
+          update: Y.encodeStateAsUpdate(donor),
+          stateVectorBase64: encodeDocStateVectorBase64(donor),
+        };
+        donor.destroy();
+        return seed;
+      }
+
       interface Prepare {
         readonly server: string;
         readonly reconnecting: boolean;
         readonly bytes: Uint8Array;
       }
 
-      async function mountMovable() {
+      async function mountMovable(seed: HostBodySeed) {
         reportableErrorToast.mockReset();
         imageOperations.commit.mockReset();
         imageOperations.abort.mockReset();
         realImagePaste.enabled = true;
         imageOperations.prepareBytes.mockReset();
-        const rig = rigUnderTestWithSeeds(
-          new Map([
-            [NODE_A.id, makeBodySeed("real-hook-paste", "hello world")],
-          ]),
-        );
+        // The session is the one the image's owner finds in the registry once
+        // its tile is gone: same epic, same account, stamped with its client.
+        const rig = createBodyRig(new Map([[NODE_A.id, seed]]), TEST_USER_ID);
+        installTestOwedBodyWorkOwner(rig.handle);
+        opened.push(rig.handle);
         await rig.announceEpoch("editor");
         const queryClient = createAppQueryClient();
         const clientA = handoverClient("server-a", undefined, undefined);
         const clientB = handoverClient("server-b", undefined, undefined);
+        const registry = getOpenEpicRegistry();
+        registry.acquireMounted(EPIC_ID, () => rig.handle);
+        handleHostClients.set(rig.handle, clientA);
+        onTestFinished(() => registry.disposeAll());
         const view = render(
           <QueryClientProvider client={queryClient}>
             {tileElement(rig.handle, COMMENT_NODE_A, clientA)}
@@ -2671,6 +2739,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         imageOperations.commit.mockResolvedValue({ committed: true });
         imageOperations.abort.mockResolvedValue(undefined);
         const move = (): void => {
+          handleHostClients.set(rig.handle, clientB);
           setReconnecting(rig, true);
           view.rerender(
             <QueryClientProvider client={queryClient}>
@@ -2679,6 +2748,12 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           );
         };
         const endMove = (): void => setReconnecting(rig, false);
+        // The move, with no tile left to re-render: only the session changes.
+        const moveSession = (): void => {
+          handleHostClients.set(rig.handle, clientB);
+          setReconnecting(rig, true);
+          setReconnecting(rig, false);
+        };
         const pasteImage = (): void => {
           const image = new File([tinyPng], "shot.png", {
             type: "image/png",
@@ -2697,24 +2772,60 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           prepareReplies,
           move,
           endMove,
+          moveSession,
           pasteImage,
         };
       }
 
-      function images(editor: Editor): { src: string; textBefore: string }[] {
-        const found: { src: string; textBefore: string }[] = [];
+      interface ImageInBody {
+        readonly src: string;
+        readonly pasteId: string | null;
+        readonly textBefore: string;
+      }
+
+      function images(editor: Editor): ImageInBody[] {
+        const found: ImageInBody[] = [];
         editor.state.doc.descendants((node, pos) => {
           if (node.type.name === "image")
             found.push({
               src: String(node.attrs.src),
+              pasteId:
+                typeof node.attrs.pasteId === "string"
+                  ? node.attrs.pasteId
+                  : null,
               textBefore: editor.state.doc.textBetween(0, pos, "|"),
             });
         });
         return found;
       }
 
+      /** The images of the body the session holds, with or without a tile. */
+      function sessionImages(m: { readonly rig: BodyRig }): ImageInBody[] {
+        const body = m.rig.handle.store
+          .getState()
+          .getArtifactFragment(NODE_A.id);
+        if (body === null) return [];
+        const found: ImageInBody[] = [];
+        const walk = (parent: Y.XmlFragment | Y.XmlElement): void => {
+          for (const child of parent.toArray()) {
+            if (!(child instanceof Y.XmlElement)) continue;
+            if (child.nodeName === "image") {
+              const pasteId: unknown = child.getAttribute("pasteId");
+              found.push({
+                src: String(child.getAttribute("src")),
+                pasteId: typeof pasteId === "string" ? pasteId : null,
+                textBefore: "",
+              });
+            }
+            walk(child);
+          }
+        };
+        walk(body);
+        return found;
+      }
+
       it("an image pasted while the reconnecting strip shows is inserted at the paste position once the move ends, and committed on the new server", async () => {
-        const m = await mountMovable();
+        const m = await mountMovable(plainSeed());
         m.editor.commands.setTextSelection(6);
         m.move();
         m.pasteImage();
@@ -2732,13 +2843,13 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           ["server-b", false],
         ]);
         expect(imageOperations.commit).toHaveBeenCalledTimes(1);
-        expect(images(m.editor)).toEqual([
+        expect(images(m.editor)).toMatchObject([
           { src: "images/shot.png", textBefore: "hello" },
         ]);
       });
 
       it("a move during preparation aborts the old operation and commits on the new server; one image", async () => {
-        const m = await mountMovable();
+        const m = await mountMovable(plainSeed());
         const heldOnA = deferred<unknown>();
         m.prepareReplies.set("server-a", heldOnA);
         m.pasteImage();
@@ -2770,7 +2881,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       });
 
       it("a move after insertion but before commit leaves the node in place and commits the same bytes on the new server", async () => {
-        const m = await mountMovable();
+        const m = await mountMovable(plainSeed());
         const heldCommit = deferred<unknown>();
         imageOperations.commit.mockImplementation((client: unknown) =>
           client === m.clientA
@@ -2807,11 +2918,146 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           "server-b",
         ]);
         expect(m.prepares[1].bytes).toEqual(m.prepares[0].bytes);
-        expect(images(m.editor)).toEqual(before);
+        expect(images(m.editor)).toMatchObject([
+          { src: before[0].src, textBefore: before[0].textBefore },
+        ]);
+      });
+
+      it("while the commit is pending the inserted node carries a pasteId, and once it lands the node carries none", async () => {
+        const m = await mountMovable(plainSeed());
+        const heldCommit = deferred<unknown>();
+        imageOperations.commit.mockReturnValue(heldCommit.promise);
+        m.pasteImage();
+        await waitFor(() => expect(imageOperations.commit).toHaveBeenCalled());
+
+        const pending = images(m.editor);
+        expect(pending).toHaveLength(1);
+        expect(pending[0].pasteId).toEqual(expect.any(String));
+
+        heldCommit.resolve({ committed: true });
+
+        await waitFor(() => expect(images(m.editor)[0].pasteId).toBeNull());
+        expect(images(m.editor)).toHaveLength(1);
+      });
+
+      /**
+       * The tile pasted the image and then went away: it closed, or the
+       * least-recently-used surface was evicted while its session stayed warm.
+       * The first commit is still in flight when the tile goes, and the task
+       * moves before it answers.
+       */
+      async function pasteThenLoseTheTile(release: () => void) {
+        const m = await mountMovable(plainSeed());
+        const heldCommit = deferred<unknown>();
+        imageOperations.commit.mockImplementation((client: unknown) =>
+          client === m.clientA
+            ? heldCommit.promise
+            : Promise.resolve({ committed: true }),
+        );
+        m.pasteImage();
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientA,
+            NODE_A.id,
+            "op-server-a-1",
+            0,
+          ),
+        );
+        m.view.unmount();
+        release();
+        m.moveSession();
+        heldCommit.resolve({ status: "unknown-operation" });
+        return m;
+      }
+
+      it("the tile unmounts while the image waits for the move; the move completes, the image is committed on the new server and stays", async () => {
+        const m = await pasteThenLoseTheTile(() => undefined);
+
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientB,
+            NODE_A.id,
+            "op-server-b-2",
+            0,
+          ),
+        );
+        expect(m.prepares.map((p) => p.server)).toEqual([
+          "server-a",
+          "server-b",
+        ]);
+        expect(m.prepares[1].bytes).toEqual(m.prepares[0].bytes);
+        await waitFor(() =>
+          expect(sessionImages(m).map((i) => i.pasteId)).toEqual([null]),
+        );
+        expect(reportableErrorToast).not.toHaveBeenCalled();
+      });
+
+      it("MRU eviction while the image waits for the move does the same", async () => {
+        // Eviction unmounts the task surface and drops its mounted reference
+        // while the session stays warm in the registry; that is what is done
+        // here, not the real `TopLevelTabHost`.
+        const m = await pasteThenLoseTheTile(() =>
+          getOpenEpicRegistry().releaseMounted(EPIC_ID),
+        );
+
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientB,
+            NODE_A.id,
+            "op-server-b-2",
+            0,
+          ),
+        );
+        await waitFor(() =>
+          expect(sessionImages(m).map((i) => i.pasteId)).toEqual([null]),
+        );
+        expect(reportableErrorToast).not.toHaveBeenCalled();
+      });
+
+      it("a refusal after a move removes only the new node; the same image committed earlier elsewhere in the document stays", async () => {
+        const m = await mountMovable(seedWithCommittedImage());
+        const refusal = HostRpcError.fromWireEnvelope(
+          { code: "E_READ_ONLY", message: "This artifact is read-only." },
+          "finish-image-b",
+          "epic.finishArtifactImage",
+        );
+        markTargetAnswer(refusal);
+        const heldCommit = deferred<unknown>();
+        imageOperations.commit.mockImplementation((client: unknown) =>
+          client === m.clientA ? heldCommit.promise : Promise.reject(refusal),
+        );
+        m.editor.commands.setTextSelection(1);
+        m.pasteImage();
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientA,
+            NODE_A.id,
+            "op-server-a-1",
+            0,
+          ),
+        );
+        expect(images(m.editor).map((i) => i.pasteId)).toEqual([
+          expect.any(String),
+          null,
+        ]);
+        m.move();
+        m.endMove();
+        heldCommit.resolve({ status: "unknown-operation" });
+
+        await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
+        expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+        expect(reportableErrorToast).toHaveBeenCalledWith(
+          "Couldn't add the image to this artifact.",
+          expect.anything(),
+          expect.anything(),
+        );
+        expect(images(m.editor)).toMatchObject([
+          { src: "images/shot.png", pasteId: null },
+        ]);
       });
 
       it("closing the tile during the wait inserts nothing and aborts the operation", async () => {
-        const m = await mountMovable();
+        const m = await mountMovable(plainSeed());
         const heldOnA = deferred<unknown>();
         m.prepareReplies.set("server-a", heldOnA);
         m.pasteImage();
@@ -2837,7 +3083,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       });
 
       it("a refusal after the move (read-only) removes the node and shows today's message", async () => {
-        const m = await mountMovable();
+        const m = await mountMovable(plainSeed());
         const refusal = HostRpcError.fromWireEnvelope(
           { code: "E_READ_ONLY", message: "This artifact is read-only." },
           "finish-image-b",

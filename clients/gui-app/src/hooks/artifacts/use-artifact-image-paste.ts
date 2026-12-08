@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-} from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import type { Editor } from "@tiptap/core";
 import type { Transaction } from "@tiptap/pm/state";
 import { Mapping } from "@tiptap/pm/transform";
@@ -24,7 +18,6 @@ import type {
   ComposerImageInsertion,
   UseComposerPasteResult,
 } from "@/hooks/composer/use-composer-paste";
-import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import {
   isUnsyncedExitFenceHeld,
   rollbackAdmittedBodyWrite,
@@ -47,12 +40,27 @@ import {
 } from "./use-artifact-image-operations";
 import { beginArtifactImageSettlement } from "./artifact-image-settlement-barrier";
 import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
+import {
+  ARTIFACT_IMAGE_PASTE_ID_ATTR,
+  artifactImageElements,
+  clearArtifactImagePasteId,
+  finishOwedArtifactImage,
+  removeArtifactImageByPasteId,
+  reportArtifactImageFailure,
+} from "@/lib/artifacts/owed-artifact-images";
 
 export interface PreparedArtifactImage {
   /** Replaced when the server that holds the task now prepares the bytes. */
   operationId: string;
   /** The session client `operationId` was prepared on. */
   client: ArtifactImageClient;
+  /**
+   * Names this pasted image from before its first prepare until its commit,
+   * on the node too (`ARTIFACT_IMAGE_PASTE_ID_ATTR`), across every server.
+   */
+  readonly pasteId: string;
+  /** The account that pasted it. */
+  readonly userId: string | null;
   readonly src: string;
   readonly alt: string;
   readonly attachmentHash: string;
@@ -218,16 +226,6 @@ function collaborationFragment(editor: Editor): Y.XmlFragment | null {
   return fragment instanceof Y.XmlFragment ? fragment : null;
 }
 
-function imageElements(parent: Y.XmlFragment | Y.XmlElement): Y.XmlElement[] {
-  const images: Y.XmlElement[] = [];
-  for (const child of parent.toArray()) {
-    if (!(child instanceof Y.XmlElement)) continue;
-    if (child.nodeName === "image") images.push(child);
-    images.push(...imageElements(child));
-  }
-  return images;
-}
-
 function removeYImage(image: Y.XmlElement): boolean {
   const parent = image.parent;
   if (!(parent instanceof Y.XmlFragment || parent instanceof Y.XmlElement)) {
@@ -273,9 +271,6 @@ function removeArtifactImage(
   const inserted = insertedArtifactImages.get(image);
   if (inserted !== undefined) {
     insertedArtifactImages.delete(image);
-    // After a move the editor shows the next server's document. The image's
-    // item is there when the move carried its history; otherwise the image
-    // is found by its attributes below.
     const body =
       editor === null || editor.isDestroyed
         ? null
@@ -296,23 +291,24 @@ function removeArtifactImage(
       }
       return;
     }
-    if (doc === inserted.doc) return;
+    // The editor now shows another document, whose copy of the image the
+    // move did not carry as the same item: it is found by its paste.
+    if (body !== null && doc !== inserted.doc)
+      removeArtifactImageByPasteId(body, image.pasteId);
+    return;
   }
   if (editor === null || editor.isDestroyed) return;
-  const positions: number[] = [];
+  const found: { position: number | null } = { position: null };
   editor.state.doc.descendants((node, pos) => {
     if (
       node.type.name === "image" &&
-      node.attrs.src === image.src &&
-      node.attrs.alt === image.alt &&
-      node.attrs.attachmentHash === image.attachmentHash
-    ) {
-      positions.push(pos);
-    }
-    return true;
+      node.attrs[ARTIFACT_IMAGE_PASTE_ID_ATTR] === image.pasteId
+    )
+      found.position = pos;
+    return found.position === null;
   });
-  const position = positions.at(-1);
-  if (position === undefined) return;
+  const { position } = found;
+  if (position === null) return;
   editor.view.dispatch(editor.state.tr.delete(position, position + 1));
 }
 
@@ -338,7 +334,7 @@ function insertImages(
   const existingImages =
     fragment === null
       ? new Set<Y.XmlElement>()
-      : new Set(imageElements(fragment));
+      : new Set(artifactImageElements(fragment));
   const imageContent = images.map((image) => ({
     type: "image",
     attrs: {
@@ -346,6 +342,7 @@ function insertImages(
       alt: image.alt,
       attachmentHash: image.attachmentHash,
       mediaType: image.mediaType,
+      [ARTIFACT_IMAGE_PASTE_ID_ATTR]: image.pasteId,
     },
   }));
   const selectionParent = editor.state.selection.$from.parent;
@@ -365,7 +362,7 @@ function insertImages(
       .run(),
   );
   if (inserted && fragment !== null) {
-    imageElements(fragment)
+    artifactImageElements(fragment)
       .filter((image) => !existingImages.has(image))
       .slice(0, images.length)
       .forEach((image, index) => {
@@ -431,13 +428,6 @@ export function useArtifactImagePaste(
     () => subscribeReadiness(updateAdmission),
     [subscribeReadiness, updateAdmission],
   );
-  // Ends the wait of an image already in the body when the tile closes.
-  const lifetime = useRef<AbortController | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    lifetime.current = controller;
-    return () => controller.abort();
-  }, []);
 
   const imageIngest =
     useMemo((): ComposerImageIngest<PreparedArtifactImage> => {
@@ -491,6 +481,15 @@ export function useArtifactImagePaste(
           removeArtifactImage(live.current.editor, image),
         );
       };
+      const clearPasteId = (image: PreparedArtifactImage): void => {
+        const { editor: body } = live.current;
+        const fragment =
+          body === null || body.isDestroyed
+            ? null
+            : collaborationFragment(body);
+        if (fragment !== null)
+          clearArtifactImagePasteId(fragment, image.pasteId);
+      };
       const verifyPoolAttachment = async (
         sent: ArtifactImageClient,
         hash: string,
@@ -524,6 +523,7 @@ export function useArtifactImagePaste(
       const prepareWhenInsertable = async (
         bytes: Uint8Array,
         alt: string,
+        pasteId: string,
         signal: AbortSignal,
       ): Promise<PreparedArtifactImage> => {
         for (;;) {
@@ -540,6 +540,8 @@ export function useArtifactImagePaste(
           const image: PreparedArtifactImage = {
             operationId: response.operationId,
             client: sent,
+            pasteId,
+            userId: useAuthStore.getState().profile?.userId ?? null,
             src: response.src,
             alt,
             attachmentHash: response.attachmentHash,
@@ -604,74 +606,21 @@ export function useArtifactImagePaste(
           };
         }
       };
-      // The node stays where it was pasted while the task moves. The server that
-      // holds the task once it can take an image prepares the same bytes, and
-      // `src` depends only on the bytes, so the commit changes no document.
-      // Only that server's refusal, or the tile closing, removes the node.
-      const commitAfterMove = async (
-        image: PreparedArtifactImage,
-        retryLost: boolean,
-      ): Promise<Error | null> => {
-        let mayRetryLost = retryLost;
-        for (;;) {
-          try {
-            await untilInsertable(
-              lifetime.current?.signal ?? AbortSignal.abort(),
-            );
-          } catch {
-            rollBack(image);
-            return null;
-          }
-          const epoch = admission.current.epoch;
-          const { client: sent, editor: body } = live.current;
-          let preparation: ArtifactImagePreparation;
-          try {
-            preparation = await prepareOn(sent, image.bytes);
-          } catch (cause) {
-            if (movedFrom(sent, epoch, cause)) {
-              mayRetryLost = true;
-              continue;
-            }
-            rollBack(image);
-            return cause instanceof Error
-              ? cause
-              : new Error("The artifact image could not be committed.");
-          }
-          image.operationId = preparation.operationId;
-          image.client = sent;
-          image.abortPending = true;
-          const release =
-            body === null || body.isDestroyed
-              ? () => undefined
-              : beginBodyImageSettlement(body, [image]);
-          let outcome: ImageCommitOutcome;
-          try {
-            outcome = await runEpicWrite(async () => {
-              const result = await commitImage(image);
-              if (result.kind === "refused") rollBack(image);
-              return result;
-            });
-          } finally {
-            release();
-          }
-          switch (outcome.kind) {
-            case "committed":
-              return null;
-            case "refused":
-              return outcome.error;
-            case "moved":
-              mayRetryLost = true;
-              continue;
-            case "lost":
-              if (mayRetryLost) {
-                mayRetryLost = false;
-                continue;
-              }
-              void abortImage(image).catch(() => {});
-              rollBack(image);
-              return new ArtifactImageOperationUnknownError();
-          }
-        }
+      // The node stays where it was pasted while the task moves, and the
+      // image no longer depends on this tile: closing or evicting it neither
+      // aborts nor removes it.
+      const handOver = (image: PreparedArtifactImage): void => {
+        void finishOwedArtifactImage({
+          epicId,
+          artifactId,
+          userId: image.userId,
+          pasteId: image.pasteId,
+          bytes: image.bytes,
+          src: image.src,
+          alt: image.alt,
+          attachmentHash: image.attachmentHash,
+          mediaType: image.mediaType,
+        });
       };
       return {
         convert: async (
@@ -694,6 +643,7 @@ export function useArtifactImagePaste(
                 await prepareWhenInsertable(
                   bytes,
                   file.name || "Image",
+                  crypto.randomUUID(),
                   signal,
                 ),
               );
@@ -729,32 +679,25 @@ export function useArtifactImagePaste(
             await abortUninserted;
             const settled = await Promise.all(accepted.map(commitImage));
             settled.forEach((outcome, index) => {
-              if (outcome.kind === "refused") rollBack(accepted[index]);
+              const image = accepted[index];
+              if (outcome.kind === "refused") rollBack(image);
+              if (outcome.kind === "committed") clearPasteId(image);
             });
             return settled;
           }).finally(() => releaseImageSettlement(accepted[0]));
           // The settlement is released first: a move waits for it before it
           // carries the body, and these images wait for the move.
-          const failures = await Promise.all(
-            outcomes.map(async (outcome, index): Promise<Error | null> => {
-              switch (outcome.kind) {
-                case "committed":
-                  return null;
-                case "refused":
-                  return outcome.error;
-                case "moved":
-                case "lost":
-                  return commitAfterMove(
-                    accepted[index],
-                    outcome.kind === "moved",
-                  );
-              }
-            }),
+          outcomes.forEach((outcome, index) => {
+            if (outcome.kind === "moved" || outcome.kind === "lost")
+              handOver(accepted[index]);
+          });
+          const failure = outcomes.find(
+            (
+              outcome,
+            ): outcome is Extract<ImageCommitOutcome, { kind: "refused" }> =>
+              outcome.kind === "refused",
           );
-          const failure = failures.find(
-            (error): error is Error => error !== null,
-          );
-          if (failure !== undefined) throw failure;
+          if (failure !== undefined) throw failure.error;
         },
         onRejected: (error, aborted) => {
           const currentHostId = live.current.hostId;
@@ -771,19 +714,7 @@ export function useArtifactImagePaste(
             (error instanceof DOMException && error.name === "AbortError")
           )
             return;
-          reportableErrorToast(
-            "Couldn't add the image to this artifact.",
-            {
-              description:
-                error instanceof Error ? error.message : "Please try again.",
-            },
-            {
-              title: "Could not add artifact image",
-              message: error instanceof Error ? error.message : null,
-              code: null,
-              source: "Artifact editor",
-            },
-          );
+          reportArtifactImageFailure(error);
         },
       };
     }, [artifactId, epicId]);

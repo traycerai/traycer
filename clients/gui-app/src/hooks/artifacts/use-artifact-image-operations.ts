@@ -5,12 +5,16 @@ import type {
   AbortArtifactImageResponse,
   CommitArtifactImageResponse,
   FinishArtifactImageRequest,
+  FinishArtifactImageResponse,
   PrepareArtifactImageRequest,
   PrepareArtifactImageResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { useHostMutation } from "@/hooks/host/use-host-query";
+import {
+  dispatchHostMutation,
+  useHostMutation,
+} from "@/hooks/host/use-host-query";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { bytesToBase64 } from "@/lib/composer/image-base64";
 import { epicMutationKeys } from "@/lib/query-keys";
@@ -22,6 +26,39 @@ export type ArtifactImagePreparation = Extract<
   PrepareArtifactImageResponse,
   { readonly ok: true }
 >;
+
+const commitKey = (operationId: string, attempt: number): string =>
+  `artifact-image:${operationId}:commit:${String(attempt)}`;
+const abortKey = (operationId: string): string =>
+  `artifact-image:${operationId}:abort`;
+
+function preparedImage(
+  response: PrepareArtifactImageResponse,
+): ArtifactImagePreparation {
+  if (!response.ok) throw new Error(response.message);
+  return response;
+}
+
+function commitAnswer(
+  response: FinishArtifactImageResponse,
+): CommitArtifactImageResponse {
+  if ("status" in response && response.status === "aborted") {
+    throw new Error("The host returned an abort response for a commit.");
+  }
+  return response;
+}
+
+function abortAnswer(
+  response: FinishArtifactImageResponse,
+): AbortArtifactImageResponse {
+  if (
+    !("status" in response) ||
+    (response.status !== "aborted" && response.status !== "unknown-operation")
+  ) {
+    throw new Error("The host returned a commit response for an abort.");
+  }
+  return response;
+}
 
 /** The session client an image operation is sent on; `null` refuses unsent. */
 export type ArtifactImageClient = HostClient<HostRpcRegistry> | null;
@@ -105,12 +142,12 @@ export function useArtifactImageOperations(
       target: ArtifactImageClient,
       source: PrepareArtifactImageRequest["source"],
     ): Promise<ArtifactImagePreparation> => {
-      const response = await prepareMutation.mutateAsync({
-        client: target,
-        request: { epicId, source },
-      });
-      if (!response.ok) throw new Error(response.message);
-      return response;
+      return preparedImage(
+        await prepareMutation.mutateAsync({
+          client: target,
+          request: { epicId, source },
+        }),
+      );
     },
     [epicId, prepareMutation],
   );
@@ -131,15 +168,13 @@ export function useArtifactImageOperations(
       operationId: string,
       attempt: number,
     ): Promise<CommitArtifactImageResponse> => {
-      const response = await finishMutation.mutateAsync({
-        client: target,
-        request: { epicId, artifactId, operationId, commit: true },
-        idempotencyKey: `artifact-image:${operationId}:commit:${String(attempt)}`,
-      });
-      if ("status" in response && response.status === "aborted") {
-        throw new Error("The host returned an abort response for a commit.");
-      }
-      return response;
+      return commitAnswer(
+        await finishMutation.mutateAsync({
+          client: target,
+          request: { epicId, artifactId, operationId, commit: true },
+          idempotencyKey: commitKey(operationId, attempt),
+        }),
+      );
     },
     [epicId, finishMutation],
   );
@@ -149,19 +184,13 @@ export function useArtifactImageOperations(
       artifactId: string,
       operationId: string,
     ): Promise<AbortArtifactImageResponse> => {
-      const response = await finishMutation.mutateAsync({
-        client: target,
-        request: { epicId, artifactId, operationId, commit: false },
-        idempotencyKey: `artifact-image:${operationId}:abort`,
-      });
-      if (
-        !("status" in response) ||
-        (response.status !== "aborted" &&
-          response.status !== "unknown-operation")
-      ) {
-        throw new Error("The host returned a commit response for an abort.");
-      }
-      return response;
+      return abortAnswer(
+        await finishMutation.mutateAsync({
+          client: target,
+          request: { epicId, artifactId, operationId, commit: false },
+          idempotencyKey: abortKey(operationId),
+        }),
+      );
     },
     [epicId, finishMutation],
   );
@@ -174,3 +203,55 @@ export function useArtifactImageOperations(
     abort,
   };
 }
+
+/**
+ * The same Prepare and Finish for a caller outside React: an image already in
+ * a body whose bytes are owed after the task moved, which outlives its tile.
+ */
+export const artifactImageOperationsOutsideReact = {
+  prepareBytes: (
+    client: ArtifactImageClient,
+    epicId: string,
+    bytes: Uint8Array,
+  ): Promise<ArtifactImagePreparation> =>
+    dispatchHostMutation(
+      {
+        client,
+        method: PREPARE_ARTIFACT_IMAGE_METHOD,
+        mapVariables: (request: PrepareArtifactImageRequest) => request,
+      },
+      { epicId, source: { kind: "bytes", base64: bytesToBase64(bytes) } },
+      null,
+    ).then(preparedImage),
+  commit: (
+    client: ArtifactImageClient,
+    request: { readonly epicId: string; readonly artifactId: string },
+    operationId: string,
+    attempt: number,
+  ): Promise<CommitArtifactImageResponse> =>
+    dispatchHostMutation(
+      {
+        client,
+        method: FINISH_ARTIFACT_IMAGE_METHOD,
+        mapVariables: (finish: FinishArtifactImageRequest) => finish,
+        idempotencyKey: () => commitKey(operationId, attempt),
+      },
+      { ...request, operationId, commit: true },
+      null,
+    ).then(commitAnswer),
+  abort: (
+    client: ArtifactImageClient,
+    request: { readonly epicId: string; readonly artifactId: string },
+    operationId: string,
+  ): Promise<AbortArtifactImageResponse> =>
+    dispatchHostMutation(
+      {
+        client,
+        method: FINISH_ARTIFACT_IMAGE_METHOD,
+        mapVariables: (finish: FinishArtifactImageRequest) => finish,
+        idempotencyKey: () => abortKey(operationId),
+      },
+      { ...request, operationId, commit: false },
+      null,
+    ).then(abortAnswer),
+};
