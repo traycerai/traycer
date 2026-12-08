@@ -1947,9 +1947,10 @@ describe("a route that names an agent whose chat is served by another peer", () 
       expect(expectationOf()).toBeNull();
     });
 
-    it("runs the attempt for an answer whose tile is open only in another header tab, as for any new open", async () => {
+    it("opens a listed answer whose tile is open only in another header tab when the peer states no line", async () => {
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
       holdChatInAnotherHeaderTab();
+      mocks.settleAttempt.mockResolvedValue("settled");
 
       await mountSettledUnlined(agentAnswer({ taskId: TASK_ID }), (handle) => {
         listChat(handle, CHAT_ID);
@@ -1960,7 +1961,8 @@ describe("a route that names an agent whose chat is served by another peer", () 
       });
       expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
       expect(latestRequest().agentAnswer).toMatchObject({
-        expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
+        expected: null,
+        joinConnection: true,
       });
       expect(expectationOf()).toBeNull();
     });

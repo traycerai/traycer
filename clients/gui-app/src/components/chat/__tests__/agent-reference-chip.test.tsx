@@ -31,7 +31,13 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  queryOptions,
+  useQuery,
+} from "@tanstack/react-query";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { toast } from "sonner";
 import {
   afterEach,
@@ -4911,6 +4917,66 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
     });
+
+    it.each([true, false])(
+      "refreshes the task list only when the live agent is absent (%s)",
+      async (absent) => {
+        const client = serveChat(AT_THE_LINE - 1);
+        resetNegotiatedStreamVersions();
+        attemptRecords(AT_THE_LINE - 1);
+        answerWithPublicId();
+        const handle = openEpicListing({ chats: absent ? [] : [CHAT_A] });
+        if (!absent) {
+          statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
+        }
+        const listKey = [
+          ...hostQueryKeys.methodScope(HOST_ID, "epic.listChatRecords"),
+          { epicId: OPEN_TASK_ID },
+          signedInViewerId(),
+          handle.store.getState().ingestFenceIdentity,
+        ];
+        const readList = vi.fn(() => Promise.resolve([]));
+        const list = queryOptions({
+          queryKey: listKey,
+          queryFn: readList,
+          initialData: [],
+          staleTime: Infinity,
+        });
+        function MountedList() {
+          useQuery(list);
+          return null;
+        }
+        render(
+          <>
+            <MountedList />
+            {messageIn(handle, `Ask ${PUBLIC_A} now.`)}
+          </>,
+          { wrapper: Providers },
+        );
+        const chip = await chipOfChatA();
+        const askedAtDraw = resolveCalls(mocks.request);
+        const held = holdReCheck();
+        fireEvent.click(chip);
+        await waitFor(() =>
+          expect(resolveCalls(mocks.request)).toBe(askedAtDraw + 1),
+        );
+        await answered(client, held);
+        state(client, "live");
+
+        if (absent) {
+          await waitFor(() =>
+            expect(toastError).toHaveBeenCalledWith(
+              "This agent isn’t in this task’s list yet.",
+            ),
+          );
+          expect(mocks.openTile).not.toHaveBeenCalled();
+        } else {
+          await waitFor(() => expect(mocks.openTile).toHaveBeenCalledTimes(1));
+          expect(toastError).not.toHaveBeenCalled();
+        }
+        expect(readList).toHaveBeenCalledTimes(absent ? 1 : 0);
+      },
+    );
 
     it("asks no attempt when the line is already known", async () => {
       const client = serveChat(AT_THE_LINE);
