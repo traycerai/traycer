@@ -68,6 +68,8 @@ declare global {
     __scrollToIndex?: (index: number) => void;
     __commandInFlight?: () => boolean;
     __contentCommit?: () => void;
+    __edgeNode?: () => Element | null;
+    __lastListLabel?: () => string | null;
     __resizeRow?: (index: number, height: number) => void;
     __arm?: (plan: ArmPlan) => void;
     __readerScroll?: (delta: number) => Promise<void>;
@@ -538,6 +540,88 @@ test.describe("a reader leaving the row an anchor lock holds", () => {
     expect(held.lock).toEqual({ id: ANCHOR });
     await expectRowTopAt(page, ANCHOR, 0);
   });
+});
+
+test.describe("a hydrated row at the view edge", () => {
+  for (const stream of [false, true]) {
+    test(`holds the row through a width round trip ${stream ? "with content commits" : "without content commits"}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 900, height: 700 });
+      await openAt(page, "?wrapHydration");
+      await page.evaluate(() => {
+        if (window.__makePlaceholders === undefined)
+          throw new Error("no fixture");
+        window.__makePlaceholders([{ index: 30, height: 100 }]);
+      });
+      await expect(
+        page.locator('[data-wrap-kind="placeholder"]'),
+      ).toBeAttached();
+      await viewSettled(page);
+      const top = await rowTop(page, "row-30");
+      const scroll = await scrollTop(page);
+      if (top === null || scroll === null) throw new Error("no reading row");
+      await writeScrollTop(page, scroll + top + 80);
+      await viewSettled(page);
+      await expectRowTopAt(page, "row-30", -80);
+
+      const edge = await page.evaluateHandle(
+        () => window.__edgeNode?.() ?? null,
+      );
+      expect(
+        await edge.evaluate(
+          (node) =>
+            node instanceof Element &&
+            node.matches('[data-wrap-kind="placeholder"]'),
+        ),
+      ).toBe(true);
+      await page.evaluate(() => {
+        if (window.__loadRows === undefined) throw new Error("no fixture");
+        window.__loadRows([{ index: 30, height: 100 }]);
+      });
+      await expect(page.locator('[data-wrap-kind="row"]')).toBeAttached();
+      await expect
+        .poll(() =>
+          edge.evaluate((node) => node instanceof Element && node.isConnected),
+        )
+        .toBe(false);
+      await viewSettled(page);
+      await expectRowTopAt(page, "row-30", -80);
+
+      const row = page.locator('[data-row="row-30"]');
+      const wideHeight = await row.evaluate(
+        (element) => element.getBoundingClientRect().height,
+      );
+      await page.setViewportSize({ width: 600, height: 700 });
+      await expect
+        .poll(() =>
+          row.evaluate((element) => element.getBoundingClientRect().height),
+        )
+        .toBeGreaterThan(wideHeight);
+      await viewSettled(page);
+      if (stream) {
+        const label = await page.evaluate(
+          () => window.__lastListLabel?.() ?? null,
+        );
+        if (label === null) throw new Error("no list data");
+        for (let count = 1; count <= 3; count += 1) {
+          await page.evaluate(() => {
+            if (window.__contentCommit === undefined)
+              throw new Error("no fixture");
+            window.__contentCommit();
+          });
+          await expect
+            .poll(() => page.evaluate(() => window.__lastListLabel?.() ?? null))
+            .toBe(label + "!".repeat(count));
+          await viewSettled(page);
+        }
+      }
+      await page.setViewportSize({ width: 900, height: 700 });
+      await viewSettled(page);
+      await expectRowTopAt(page, "row-30", -80);
+      await edge.dispose();
+    });
+  }
 });
 
 // A row re-measured under a reader is held by the element on the view's top
@@ -1030,6 +1114,27 @@ test.describe("reports the lock's release reads", () => {
     if (after === null) throw new Error("no second block");
     expect(Math.abs(after - second)).toBeLessThanOrEqual(1);
     await expectRowTopAt(page, "row-56", resting - 50);
+  });
+
+  test("an end-pad clamp after a width change records the newly exposed block", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 900, height: 700 });
+    await open(page);
+    await endRow(page, 100, 100, 350);
+    await expectRowTopAt(page, "row-56", -250);
+    await page.setViewportSize({ width: 600, height: 700 });
+    await viewSettled(page);
+    await expectRowTopAt(page, "row-56", -250);
+
+    const resting = await clampAtEnd(page);
+    expect(resting).toBeCloseTo(-200, 0);
+    const before = await blockTop(page, "row-56", "2");
+    if (before === null) throw new Error("no second block");
+    await reflowEndRow(page, 150, 400);
+    const after = await blockTop(page, "row-56", "2");
+    if (after === null) throw new Error("no second block");
+    expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
   });
 
   test("a clamp that moves the view from one block to the one above it in a row is not undone by the row's next reflow", async ({
