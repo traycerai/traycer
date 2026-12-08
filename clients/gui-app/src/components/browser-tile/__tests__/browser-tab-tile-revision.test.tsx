@@ -41,6 +41,8 @@ import type {
 } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import type { ElectronTabBinding } from "@/lib/browser-view/sessions/electron-tab-directory";
 import { setMobileApp } from "@/lib/mobile-app";
+import { browserMutationKeys } from "@/lib/query-keys";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   sessionInfo,
   tabInfo,
@@ -624,8 +626,11 @@ it("sends one reopenTabHere with a null window for a viewer, spinning and disabl
   await confirmReload();
 
   expect(calls).toEqual([[SESSION_ID, "tab-1", null]]);
-  const button = screen.getByRole("button", { name: "Continue here" });
-  expect(button).toHaveProperty("disabled", true);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByRole("button", { name: "Continue here" })).toHaveProperty(
+    "disabled",
+    true,
+  );
   expect(screen.getByTestId("browser-continue-here-spinner")).toBeTruthy();
   await act(() => {
     settle.resolve({
@@ -638,6 +643,7 @@ it("sends one reopenTabHere with a null window for a viewer, spinning and disabl
     return Promise.resolve();
   });
   expect(screen.queryByRole("alert")).toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(0));
   expect(screen.queryByTestId("browser-continue-here-spinner")).toBeNull();
   expect(screen.getByRole("button", { name: "Continue here" })).toHaveProperty(
     "disabled",
@@ -670,6 +676,38 @@ it.each([
     expect(screen.queryByTestId("browser-continue-here-spinner")).toBeNull();
   },
 );
+
+function ReopenInFlight() {
+  const count = useIsMutatingOf({
+    mutationKey: browserMutationKeys.reopenTabHere(SESSION_ID, "tab-1"),
+  });
+  return <div data-testid="reopen-in-flight">{count}</div>;
+}
+
+it("runs Continue here as the tab's reopen mutation, in flight until the host answers", async () => {
+  const { settle, reopenTabHere } = pendingReopen();
+  const mounted = mountElsewhere(reopenTabHere, "Studio Mac");
+  mounted.view.rerender(
+    <>
+      {elsewhereTile(reopenTabHere, "Studio Mac")}
+      <ReopenInFlight />
+    </>,
+  );
+  expect(screen.getByTestId("reopen-in-flight").textContent).toBe("0");
+
+  pressContinue("Continue here");
+  await confirmReload();
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByTestId("reopen-in-flight").textContent).toBe("1");
+
+  await act(async () => {
+    settle.resolve({ ok: false, reason: "tab_not_found" });
+    await Promise.resolve();
+  });
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByTestId("reopen-in-flight").textContent).toBe("0");
+  expect(screen.getByText("This tab is no longer open.")).toBeTruthy();
+});
 
 it("tells the reader to try again once reconnected when the request is rejected", async () => {
   const { settle, reopenTabHere } = pendingReopen();
@@ -969,6 +1007,7 @@ it("toasts a refused Continue here from the streamed tile and stops spinning", a
   expect(toastError).toHaveBeenCalledWith(
     "An agent is still using this tab. Try again in a moment.",
   );
+  await act(() => vi.advanceTimersByTimeAsync(0));
   expect(screen.queryByTestId("browser-continue-here-spinner")).toBeNull();
   toastError.mockRestore();
 });

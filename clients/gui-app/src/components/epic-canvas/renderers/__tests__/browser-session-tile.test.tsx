@@ -3,10 +3,12 @@ import {
   act,
   cleanup,
   fireEvent,
-  render,
+  render as renderBare,
   screen,
   waitFor,
+  type RenderResult,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import {
   afterEach,
@@ -17,7 +19,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import type {
   BrowserOpenedTab,
   BrowserSessionInfo,
@@ -462,6 +464,20 @@ function binding(): ElectronTabBinding {
     control: vi.fn(async () => {}),
     bindSurface: vi.fn(),
   };
+}
+
+/** Every tile renders under a QueryClient: Continue here's request is a mutation. */
+function render(ui: ReactElement): RenderResult {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+  return renderBare(ui, { wrapper });
 }
 
 function tileElement(paneId: string): ReactElement {
