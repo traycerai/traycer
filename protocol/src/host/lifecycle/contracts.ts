@@ -6,6 +6,7 @@ import {
   claimShutdownRequestSchema,
   claimShutdownRequestSchemaV11,
   claimShutdownRequestSchemaV12,
+  claimShutdownRequestSchemaV13,
   claimShutdownResponseSchema,
   commitShutdownRequestSchema,
   commitShutdownResponseSchema,
@@ -69,6 +70,28 @@ export const lifecycleClaimShutdownUpgradeV11ToV12 = defineUpgradePath<
 >({
   from: lifecycleClaimShutdownV11.schemaVersion,
   to: lifecycleClaimShutdownV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/**
+ * @1.3 lets the caller name its own pid, so the host's busy verdict leaves
+ * out the terminal or one-off command the caller itself runs in.
+ */
+export const lifecycleClaimShutdownV13 = defineRpcContract({
+  method: "lifecycle.claimShutdown",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: claimShutdownRequestSchemaV13,
+  responseSchema: claimShutdownResponseSchema,
+});
+
+/** A @1.2 caller names no pid: nothing is left out, as before. */
+export const lifecycleClaimShutdownUpgradeV12ToV13 = defineUpgradePath<
+  typeof lifecycleClaimShutdownV12,
+  typeof lifecycleClaimShutdownV13
+>({
+  from: lifecycleClaimShutdownV12.schemaVersion,
+  to: lifecycleClaimShutdownV13.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

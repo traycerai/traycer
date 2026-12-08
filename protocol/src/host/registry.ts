@@ -594,9 +594,11 @@ import {
 import {
   lifecycleClaimShutdownUpgradeV10ToV11,
   lifecycleClaimShutdownUpgradeV11ToV12,
+  lifecycleClaimShutdownUpgradeV12ToV13,
   lifecycleClaimShutdownV10,
   lifecycleClaimShutdownV11,
   lifecycleClaimShutdownV12,
+  lifecycleClaimShutdownV13,
   lifecycleCommitShutdownV10,
   lifecycleReleaseShutdownV10,
 } from "@traycer/protocol/host/lifecycle/contracts";
@@ -8100,8 +8102,11 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       // host a start follows the stop - the only way the host can know, and
       // what lets it publish its restart tombstone (D5/M1). @1.0 stays
       // installed: its requests upgrade to `intent: "shutdown"`, reproducing
-      // today's no-tombstone behaviour exactly.
-      latestMinor: 2,
+      // today's no-tombstone behaviour exactly. @1.3 adds the optional
+      // `callerPid`, whose own terminal or one-off command the host leaves
+      // out of the claim's busy verdict; a caller that names none changes
+      // nothing.
+      latestMinor: 3,
       versions: {
         0: {
           contract: lifecycleClaimShutdownV10,
@@ -8114,6 +8119,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         2: {
           contract: lifecycleClaimShutdownV12,
           upgradeFromPreviousVersion: lifecycleClaimShutdownUpgradeV11ToV12,
+        },
+        3: {
+          contract: lifecycleClaimShutdownV13,
+          upgradeFromPreviousVersion: lifecycleClaimShutdownUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},

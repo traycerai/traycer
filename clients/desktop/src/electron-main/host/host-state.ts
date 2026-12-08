@@ -500,7 +500,7 @@ export async function probeHostBusyVerdict(
   if (await publishedHostProcessIsGone(identity)) return "no-host";
   const websocketUrl = await readWebsocketUrl(layout);
   if (websocketUrl === null) return "no-host";
-  return (await probeHostActivityBusy(websocketUrl)) ? "busy" : "idle";
+  return (await probeHostActivityBusy(websocketUrl, null)) ? "busy" : "idle";
 }
 
 /**

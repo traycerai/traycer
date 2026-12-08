@@ -63,6 +63,20 @@ export const claimShutdownRequestSchemaV12 = lazySchema(() =>
     ),
 );
 
+/**
+ * @1.3 adds the additive `callerPid`, the asking process's own pid. The host
+ * leaves out of the claim's busy verdict the one terminal or one-off command
+ * whose process tree holds that pid, so a restart asked from a shell the host
+ * supervises does not count its own run as work. A pid inside no supervised
+ * tree changes nothing. A @1.3 client on an older host is stripped to that
+ * host's minor; an older client sends none.
+ */
+export const claimShutdownRequestSchemaV13 = lazySchema(() =>
+  claimShutdownRequestSchemaV12.safeExtend({
+    callerPid: z.number().int().positive().optional(),
+  }),
+);
+
 export const claimShutdownResponseSchema = lazySchema(() =>
   z.union([
     z.object({ granted: z.object({ token: z.string().min(1) }) }),

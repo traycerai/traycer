@@ -95,7 +95,7 @@ const SITES: readonly Site[] = [
   },
   {
     name: "host-activity-probe probeHostActivityBusy",
-    run: () => probeHostActivityBusy(WS_URL),
+    run: () => probeHostActivityBusy(WS_URL, null),
   },
   {
     name: "host-activity-probe probeHostActivity",

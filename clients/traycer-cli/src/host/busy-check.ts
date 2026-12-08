@@ -127,5 +127,9 @@ async function probeHostForRestart(
   // unprobeable outcome (404 from a pre-feature host, malformed body, connect
   // error, or timeout) is treated as busy (fail-safe), so we never tear down a
   // live host we cannot confirm is idle. Only an explicit `busy:false` is idle.
-  return (await probeHostActivityBusy(metadata.websocketUrl)) ? "busy" : "idle";
+  // Our own pid: run from a terminal or one-off command the host supervises,
+  // this command is not the work it waits for.
+  return (await probeHostActivityBusy(metadata.websocketUrl, process.pid))
+    ? "busy"
+    : "idle";
 }
