@@ -6,6 +6,7 @@ import {
   type SelectionAttachResult,
   type SelectionAuthorityClient,
   type SelectionChange,
+  type SelectionDialEvidence,
   type SelectionEvidenceReport,
   type SelectionReattachRequired,
   type SelectionRevisioned,
@@ -329,10 +330,10 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
 
   function dial(
     attemptId: string,
-    outcome: string,
+    outcome: "timeout" | "indeterminate" | "confirmed-refusal",
     at: number,
     absentParkId: string | null,
-  ): SelectionEvidenceReport {
+  ): SelectionDialEvidence {
     return {
       kind: "dial",
       hostId: "H",
@@ -341,7 +342,7 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
       absentParkId,
       transportKind: "remote-relay",
       at,
-    } as SelectionEvidenceReport;
+    };
   }
 
   it("holds a loss seen while asleep through the wake, and no failure while asleep counts", async () => {
