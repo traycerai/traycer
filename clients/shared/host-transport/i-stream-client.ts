@@ -72,6 +72,20 @@ export interface IStreamClient<Registry extends VersionedStreamRpcRegistry> {
   ): IStreamSession;
 
   /**
+   * {@link subscribeWithParamsProvider} pinned as {@link subscribeAtVersion}
+   * pins: a host whose line for `method` is below `schemaVersion` (same major,
+   * lower minor) is refused before any subscribe is sent, so an open request
+   * field that an older host would strip silently is never sent to one.
+   * Optional as `subscribeAtVersion` is; a consumer that needs the pin treats
+   * its absence as a host it cannot check.
+   */
+  subscribeWithParamsProviderAtVersion?<Method extends keyof Registry & string>(
+    method: Method,
+    schemaVersion: SchemaVersion,
+    paramsProvider: StreamParamsProvider<Registry, Method>,
+  ): IStreamSession;
+
+  /**
    * The schema version the peer negotiated for `method`, or `null` when it is
    * not (yet) known. Wrappers use it to gate additive minor-line features
    * (e.g. `ChatStreamClient.sameTurnSteeringProtocolSupported`).
@@ -85,4 +99,12 @@ export interface IStreamClient<Registry extends VersionedStreamRpcRegistry> {
   getMethodSchemaVersion<Method extends keyof Registry & string>(
     method: Method,
   ): SchemaVersion | null;
+
+  /**
+   * The negotiated stream versions for this ready pool connection. The map
+   * has a distinct identity for each handshake, so a typed stream wrapper can
+   * check that the connection selected for a retry is still the one it will
+   * use to subscribe. Other transports need not implement this method.
+   */
+  getReadyPoolStreamHandshake?(): ReadonlyMap<string, SchemaVersion> | null;
 }

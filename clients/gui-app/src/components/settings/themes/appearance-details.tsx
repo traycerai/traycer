@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { FontPicker } from "@/components/settings/controls/font-picker";
@@ -27,7 +28,7 @@ export function AppearanceFontRows() {
             <FontPicker
               value={preferences.promptFontFamily}
               onChange={(promptFontFamily) =>
-                preferences.setAppearancePreference({ promptFontFamily })
+                void preferences.setAppearancePreference({ promptFontFamily })
               }
               options={fonts.data ?? []}
               defaultLabel="Same as interface"
@@ -37,7 +38,7 @@ export function AppearanceFontRows() {
             <SettingsNumberInput
               value={preferences.promptFontSize}
               onChange={(promptFontSize) =>
-                preferences.setAppearancePreference({ promptFontSize })
+                void preferences.setAppearancePreference({ promptFontSize })
               }
               min={10}
               max={24}
@@ -55,7 +56,7 @@ export function AppearanceFontRows() {
           <Switch
             checked={preferences.fontLigatures}
             onCheckedChange={(fontLigatures) =>
-              preferences.setAppearancePreference({ fontLigatures })
+              void preferences.setAppearancePreference({ fontLigatures })
             }
             aria-label="Use font ligatures"
           />
@@ -86,7 +87,7 @@ export function AppearanceMotionRows() {
           <Switch
             checked={preferences.panelAnimations}
             onCheckedChange={(panelAnimations) =>
-              preferences.setAppearancePreference({ panelAnimations })
+              void preferences.setAppearancePreference({ panelAnimations })
             }
             aria-label="Panel animations"
           />
@@ -102,7 +103,7 @@ export function AppearanceMotionRows() {
             <SettingsNumberInput
               value={preferences.panelAnimationDuration}
               onChange={(panelAnimationDuration) =>
-                preferences.setAppearancePreference({
+                void preferences.setAppearancePreference({
                   panelAnimationDuration,
                 })
               }
@@ -119,35 +120,57 @@ export function AppearanceMotionRows() {
       <SettingsRow
         row={APPEARANCE.definitions.contrast}
         control={
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <output className="text-ui-xs tabular-nums">
-              {preferences.contrast}%
-            </output>
-            <input
-              type="range"
-              aria-label="Text and border contrast"
-              min={70}
-              max={130}
-              value={preferences.contrast}
-              onChange={(event) =>
-                preferences.setAppearancePreference({
-                  contrast: Number(event.target.value),
-                })
-              }
-              className="accent-primary"
-            />
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() =>
-                preferences.setAppearancePreference({ contrast: 100 })
-              }
-            >
-              Reset
-            </Button>
-          </div>
+          <ContrastControl
+            contrast={preferences.contrast}
+            setAppearancePreference={preferences.setAppearancePreference}
+          />
         }
       />
     </>
+  );
+}
+
+/**
+ * The slider follows the pointer and the arrow keys at once; the theme takes
+ * a contrast only once it is saved. The slider shows the last value moved to
+ * until its save settles, then the saved value, which is the previous one if
+ * the save failed.
+ */
+function ContrastControl({
+  contrast,
+  setAppearancePreference,
+}: {
+  contrast: number;
+  setAppearancePreference: (preference: {
+    contrast: number;
+  }) => Promise<boolean>;
+}) {
+  const [moved, setMoved] = useState<number | null>(null);
+  const latestMove = useRef(0);
+  const shown = moved ?? contrast;
+  function move(next: number) {
+    setMoved(next);
+    latestMove.current += 1;
+    const thisMove = latestMove.current;
+    void setAppearancePreference({ contrast: next }).then(() => {
+      if (latestMove.current === thisMove) setMoved(null);
+    });
+  }
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      <output className="text-ui-xs tabular-nums">{shown}%</output>
+      <input
+        type="range"
+        aria-label="Text and border contrast"
+        min={70}
+        max={130}
+        value={shown}
+        onChange={(event) => move(Number(event.target.value))}
+        className="accent-primary"
+      />
+      <Button variant="ghost" size="sm" onClick={() => move(100)}>
+        Reset
+      </Button>
+    </div>
   );
 }

@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { z } from "zod";
 import type { BotConversationSearchHit } from "@traycer/protocol/host/bot/conversation-schemas";
 import {
@@ -14,8 +15,17 @@ import {
   type BotRail,
 } from "@/stores/bots/bot-open-thread-store";
 import { botSearchHitKey, botSearchWordsOf } from "@/lib/bots/bot-search-model";
+import {
+  preferenceStorage,
+  withPreferenceOperation,
+} from "@/lib/persist/preference-storage";
+import {
+  addToDeviceList,
+  DEVICE_PREFERENCE_LISTS,
+} from "@/lib/persist/device-preference-lists";
 
-export const BOT_SEARCH_RECENTS_LIMIT = 10;
+export const BOT_SEARCH_RECENTS_LIMIT =
+  DEVICE_PREFERENCE_LISTS["bot-search-recents"].cap;
 
 /** One bot's channel and threads, or every bot's. */
 export type BotSearchScope =
@@ -143,12 +153,6 @@ const persistedRecentsSchema = z.object({
     .max(BOT_SEARCH_RECENTS_LIMIT),
 });
 
-function sameScope(left: BotSearchScope, right: BotSearchScope): boolean {
-  return left.kind === "bot"
-    ? right.kind === "bot" && left.botId === right.botId
-    : right.kind === "all";
-}
-
 /**
  * The search of the Tracy surface: one at a time, held above the channels so
  * it outlives the move to another bot a result can make, and kept while a
@@ -157,7 +161,7 @@ function sameScope(left: BotSearchScope, right: BotSearchScope): boolean {
  * device, each with the scope it ran in.
  */
 export const useBotSearchStore = create<BotSearchState>()(
-  persist(
+  persistRouted(
     (set) => ({
       ...SESSION,
       opens: 0,
@@ -225,21 +229,30 @@ export const useBotSearchStore = create<BotSearchState>()(
           missedKey: state.selectedKey,
         })),
       clearMarks: () => set({ marks: null }),
-      remember: (recent) =>
-        set((state) => ({
-          recents: [
-            recent,
-            ...state.recents.filter(
-              (entry) =>
-                entry.query !== recent.query ||
-                !sameScope(entry.scope, recent.scope),
-            ),
-          ].slice(0, BOT_SEARCH_RECENTS_LIMIT),
-        })),
+      remember: (recent) => {
+        const item = {
+          query: recent.query,
+          scope: recent.scope,
+          scopeTitle: recent.scopeTitle,
+        };
+        withPreferenceOperation(
+          { kind: "list-add", list: "bot-search-recents", item },
+          () => {
+            set((state) => {
+              const added = addToDeviceList<BotSearchRecent>(
+                state.recents,
+                item,
+                "bot-search-recents",
+              );
+              return added.kind === "applied" ? { recents: added.list } : state;
+            });
+          },
+        );
+      },
     }),
     {
       ...basePersistOptions(BOT_SEARCH_RECENTS_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({ recents: state.recents }),
       // A record from another build, or hand-edited storage, reads as none.
       merge: (persistedState, currentState) => {

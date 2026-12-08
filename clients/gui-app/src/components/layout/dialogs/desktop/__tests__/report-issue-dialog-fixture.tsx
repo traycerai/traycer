@@ -239,6 +239,7 @@ function createBaseRunnerHost(): IRunnerHost {
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
+    getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCatalogue: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
@@ -304,6 +305,7 @@ function createBaseRunnerHost(): IRunnerHost {
     beginAuthAttempt: () => undefined,
     onAuthCallback: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
+    accountCaches: null,
     secureStorage: {
       get: () => Promise.resolve(null),
       set: () => Promise.resolve(),
@@ -345,6 +347,7 @@ function createBaseRunnerHost(): IRunnerHost {
         }),
       delete: () => Promise.resolve(),
       deleteIfToken: () => Promise.resolve("kept" as const),
+      deleteIfAccount: () => Promise.resolve({ kind: "absent" as const }),
       subscribe: () => ({ dispose: () => undefined }),
       migrateLegacyCredentials: () =>
         Promise.resolve("identity-unknown" as const),
@@ -366,6 +369,7 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "ok" as const, closedAt: null }),
     setVoiceSessionLive: () => Promise.resolve(),
     setVoiceSessionIndicator: () => Promise.resolve(),
+    reportVisibleScreen: () => undefined,
     requestHostRespawn: () => Promise.resolve({ kind: "restarted" as const }),
     forceRestartUnresponsiveHost: () =>
       Promise.resolve({ kind: "restarted" as const }),

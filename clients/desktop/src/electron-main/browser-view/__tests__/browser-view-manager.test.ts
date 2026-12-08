@@ -68,7 +68,6 @@ import type {
   BrowserSessionProfileRequest,
 } from "../browser-session";
 import {
-  debuggerKey,
   FROM_DEBUGGER,
   personKey,
 } from "../manager/__tests__/input-event-fixtures";
@@ -706,6 +705,11 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
 
   reload(): void {
     this.reloadCalls += 1;
+    this.recordLifecycle("reload");
+  }
+
+  reloadIgnoringCache(): void {
+    this.recordLifecycle("reloadIgnoringCache");
   }
 
   stop(): void {
@@ -8630,45 +8634,48 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
   it("sends an agent's Ctrl+R to its page as the agent sent it, and lets it through", async () => {
     const harness = createHarness();
     const { capability, view } = await attach(harness);
-    const prevented = vi.fn();
-    onDispatchedKeyDown(view, () => {
-      view.emit(
-        "before-input-event",
-        { preventDefault: prevented },
-        { ...debuggerKey("r", "KeyR"), control: true },
-      );
-    });
+    for (const type of ["keyDown", "keyUp"] as const) {
+      await expect(
+        harness.manager.dispatchElectronTabCdp(
+          screenshotDispatch(capability, {
+            kind: "cdpDispatchKeyEvent",
+            type,
+            key: "r",
+            code: "KeyR",
+            text: null,
+            modifiers: 2,
+            unmodifiedText: null,
+            windowsVirtualKeyCode: null,
+            location: null,
+            isKeypad: null,
+            autoRepeat: null,
+            commands: null,
+          }),
+        ),
+      ).resolves.toMatchObject({ ok: true });
+    }
 
-    await expect(
-      harness.manager.dispatchElectronTabCdp(
-        screenshotDispatch(capability, {
-          kind: "cdpDispatchKeyEvent",
-          type: "keyDown",
-          key: "r",
-          code: "KeyR",
-          text: null,
-          modifiers: 2,
-          unmodifiedText: null,
-          windowsVirtualKeyCode: null,
-          location: null,
-          isKeypad: null,
-          autoRepeat: null,
-          commands: null,
-        }),
-      ),
-    ).resolves.toMatchObject({ ok: true });
-
-    expect(view.debugger.commands).toContainEqual(
-      expect.objectContaining({
-        method: "Input.dispatchKeyEvent",
-        params: expect.objectContaining({
-          type: "keyDown",
-          key: "r",
-          modifiers: 2,
-        }),
+    expect(view.debugger.commands).toContainEqual({
+      method: "Input.dispatchKeyEvent",
+      params: expect.objectContaining({
+        type: "keyDown",
+        key: "r",
+        code: "KeyR",
+        modifiers: 2,
       }),
-    );
-    expect(prevented).not.toHaveBeenCalled();
+      sessionId: undefined,
+    });
+    expect(view.debugger.commands).toContainEqual({
+      method: "Input.dispatchKeyEvent",
+      params: expect.objectContaining({
+        type: "keyUp",
+        key: "r",
+        code: "KeyR",
+        modifiers: 2,
+      }),
+      sessionId: undefined,
+    });
+    expect(view.reloadCalls).toBe(0);
   });
 
   it("leaves the person's key to the menu while an agent's key command is out", async () => {
@@ -9075,5 +9082,115 @@ describe("BrowserViewManager orphan release", () => {
         connectionId: "connection-2",
       }),
     ).resolves.toBeNull();
+  });
+});
+
+describe("BrowserViewManager reload", () => {
+  const FORM_URL = "https://example.com/result";
+
+  /** Puts the guest on a form's entry, and records each script run in it. */
+  function onFormEntry(view: FakeWebContents): readonly unknown[] {
+    const visits: unknown[] = [];
+    const send = view.debugger.sendCommand.bind(view.debugger);
+    vi.spyOn(view.debugger, "sendCommand").mockImplementation(
+      (method, params, sessionId) => {
+        if (method === "Page.getNavigationHistory") {
+          return Promise.resolve({
+            currentIndex: 0,
+            entries: [{ url: FORM_URL, transitionType: "form_submit" }],
+          });
+        }
+        if (method === "Runtime.evaluate") {
+          visits.push(params.expression);
+          view.recordLifecycle("freshVisit");
+        }
+        return send(method, params, sessionId);
+      },
+    );
+    return visits;
+  }
+
+  it.each<
+    [
+      string,
+      (
+        harness: Harness,
+        capability: BrowserViewNativeTabCapability,
+        view: FakeWebContents,
+      ) => Promise<void>,
+    ]
+  >([
+    [
+      "the tile's reload",
+      async (harness, capability) => {
+        await harness.manager.controlElectronTab("window-1", {
+          ...capability,
+          action: { kind: "reload" },
+          origin: "app",
+        });
+      },
+    ],
+    [
+      "a certificate retry",
+      (harness, _capability, view) => {
+        harness.emitCertificateError({
+          webContentsId: view.id,
+          certificateErrorId: "certificate-1",
+          url: FORM_URL,
+          hostname: "example.com",
+          error: "net::ERR_CERT_AUTHORITY_INVALID",
+          fingerprint: "fingerprint",
+          subject: "subject",
+          issuer: "issuer",
+        });
+        harness.manager.clearCertificateError("window-1", {
+          ...BASE_TILE_KEY,
+          certificateErrorId: "certificate-1",
+        });
+        return Promise.resolve();
+      },
+    ],
+    [
+      "the menu",
+      (harness, _capability, view) => {
+        expect(harness.manager.reloadBrowserTab(view.id, false)).toBe(true);
+        return Promise.resolve();
+      },
+    ],
+  ])("opens a form page fresh on %s", async (_trigger, reload) => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const visits = onFormEntry(view);
+    const stepsBefore = view.lifecycle.length;
+
+    await reload(harness, capability, view);
+    await view.untilLifecycle((steps) =>
+      steps
+        .slice(stepsBefore)
+        .some((step) => step === "freshVisit" || step === "reload"),
+    );
+
+    expect(visits).toEqual([`location.replace("${FORM_URL}")`]);
+    expect(view.reloadCalls).toBe(0);
+  });
+
+  it("ignores a menu reload for a foreign tab id", async () => {
+    const harness = createHarness();
+    const { view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+
+    expect(harness.manager.reloadBrowserTab(view.id + 1000, true)).toBe(false);
+    expect(view.lifecycle.filter((step) => step.startsWith("reload"))).toEqual(
+      [],
+    );
   });
 });

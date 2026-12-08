@@ -4,6 +4,7 @@ import type {
   ExternalActionKind,
   ObjectFingerprint,
 } from "@traycer/protocol/config/data-migration-contracts";
+import { assertMutationPath } from "../engine/semantic-path";
 import {
   compareAndSetFileImage,
   decodeImage,
@@ -75,22 +76,30 @@ export async function observeFileImage(
   return fileImageFingerprint(await readFileImage(forward.path));
 }
 
-export async function applyFileImage(action: ExternalAction): Promise<void> {
+export async function applyFileImage(
+  action: ExternalAction,
+  roots: readonly string[],
+): Promise<void> {
   const forward = fileImageForwardSchema.parse(action.forward);
   const inverse = fileImageInverseSchema.parse(action.inverse);
   await compareAndSetFileImage(
     forward.path,
     decodeImage(inverse.image),
     decodeImage(forward.image),
+    (path) => assertMutationPath(roots, path, "file", "service-path-alias"),
   );
 }
 
-export async function invertFileImage(action: ExternalAction): Promise<void> {
+export async function invertFileImage(
+  action: ExternalAction,
+  roots: readonly string[],
+): Promise<void> {
   const forward = fileImageForwardSchema.parse(action.forward);
   const inverse = fileImageInverseSchema.parse(action.inverse);
   await compareAndSetFileImage(
     forward.path,
     decodeImage(forward.image),
     decodeImage(inverse.image),
+    (path) => assertMutationPath(roots, path, "file", "service-path-alias"),
   );
 }

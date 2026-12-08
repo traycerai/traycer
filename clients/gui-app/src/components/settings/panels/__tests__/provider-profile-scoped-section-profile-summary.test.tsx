@@ -153,7 +153,6 @@ function renderSection(
           hostId="host-1"
           isSelectedHostLocal
           canAddProfile
-          credentialRefusal={null}
           onOpenCliSettings={() => undefined}
           startInReauth={false}
           failedAttempt={null}
@@ -363,7 +362,24 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
     expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
   });
 
-  it("badges a refused credential and shows only its cause on the detail line", () => {
+  it.each([
+    ["signed-out", "signed-out-by-person", "Signed out"],
+    ["refused-by-provider", "material-rejected", "Refused by provider"],
+  ] as const)(
+    "retains %s cause only as structured data",
+    (material, cause, label) => {
+      renderProfile(profileWithStanding({ material, cause }, {}));
+      const badge = screen.getByText(label);
+      expect(screen.queryByText(cause)).toBeNull();
+      expect(
+        badge
+          .closest("section")
+          ?.getAttribute("data-provider-profile-standing"),
+      ).toContain(cause);
+    },
+  );
+
+  it("badges a refused credential without exposing its cause", () => {
     renderProfile(
       profileWithStanding(
         { material: "refused-by-provider", cause: "plan lapsed" },
@@ -374,12 +390,12 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
     expect(
       screen.getByText("Refused by provider").getAttribute("data-slot"),
     ).toBe("badge");
-    expect(screen.getByText("plan lapsed")).toBeTruthy();
+    expect(screen.queryByText("plan lapsed")).toBeNull();
     expect(screen.queryByText("Signed in")).toBeNull();
     expect(screen.queryByText(/Refused by provider:/)).toBeNull();
   });
 
-  it("badges Unknown with the cause when the credential observation is unknown", () => {
+  it("badges Unknown without the cause when the credential observation is unknown", () => {
     renderProfile(
       profileWithStanding(
         {
@@ -395,7 +411,7 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
     );
 
     expect(screen.getByText("Unknown").getAttribute("data-slot")).toBe("badge");
-    expect(screen.getByText("probe timed out")).toBeTruthy();
+    expect(screen.queryByText("probe timed out")).toBeNull();
     expect(screen.queryByText(/Status unknown/)).toBeNull();
   });
 
@@ -407,19 +423,35 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
     expect(summaryColumn(badge)?.querySelector("p")).toBeNull();
   });
 
-  it("keeps the whole revoking notice on the detail line beside the status badge", () => {
+  it("badges a revoking row by its disconnect sentence with no detail line", () => {
     renderProfile({
       ...managedProfile(),
       presence: { kind: "revoking", cause: "signed-out-by-person" },
     });
 
-    expect(screen.getByText("Signed in").getAttribute("data-slot")).toBe(
-      "badge",
-    );
-    expect(screen.getByText("Disconnecting: signed out.")).toBeTruthy();
+    const badge = screen.getByText("Disconnecting: signed out.");
+    expect(badge.getAttribute("data-slot")).toBe("badge");
+    expect(screen.queryByText("Signed in")).toBeNull();
+    expect(summaryColumn(badge)?.querySelector("p")).toBeNull();
   });
 
-  it("carries the inventory attributes on the root section and the cause below the badge", () => {
+  it("badges an unreadable row and puts its reason on the only detail line", () => {
+    renderProfile({
+      ...managedProfile(),
+      readability: { kind: "unreadable", reason: "bad row" },
+    });
+
+    const badge = screen.getByText("Unreadable profile");
+    expect(badge.getAttribute("data-slot")).toBe("badge");
+    expect(
+      [...(summaryColumn(badge)?.querySelectorAll("p") ?? [])].map(
+        (line) => line.textContent,
+      ),
+    ).toEqual(["Unreadable profile: bad row"]);
+    expect(screen.queryByText("Signed in")).toBeNull();
+  });
+
+  it("carries the inventory attributes without displaying the cause", () => {
     renderProfile({
       ...profileWithStanding(
         { material: "stale", cause: "session expired" },
@@ -441,16 +473,14 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
     );
     expect(section?.querySelector("[data-provider-profile-id]")).toBeNull();
 
-    const cause = screen.getByText("session expired");
-    expect(summaryColumn(badge)?.contains(cause)).toBe(true);
-    expect(
-      badge.compareDocumentPosition(cause) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(section?.getAttribute("data-provider-profile-standing")).toContain(
+      "session expired",
+    );
+    expect(screen.queryByText("session expired")).toBeNull();
   });
 
   it.each([
     [{ kind: "admitted", bindingVersion: 1 }, []],
-    [{ kind: "no-home" }, ["Not on this device yet"]],
     [
       { kind: "placeholder-only" },
       ["Used from the environment. Nothing is kept on this sandbox."],
@@ -483,7 +513,30 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
     },
   );
 
-  it("keeps an unknown credential cause visible beside the no-home presence line", () => {
+  it("badges a signed-out profile with no home by the missing home alone and still offers Sign in", () => {
+    renderProfile({
+      ...managedProfile(),
+      auth: {
+        status: "unauthenticated",
+        badgeText: null,
+        label: null,
+        detail: null,
+      },
+      presence: { kind: "no-home" },
+    });
+
+    const badge = screen.getByText("Not on this device yet");
+    expect(badge.getAttribute("data-slot")).toBe("badge");
+    expect(screen.queryByText("Signed out")).toBeNull();
+    expect(summaryColumn(badge)?.querySelector("p")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Sign in" })
+        .getAttribute("data-variant"),
+    ).toBe("secondary");
+  });
+
+  it("shows the no-home presence without the unknown credential cause", () => {
     renderProfile({
       ...profileWithStanding(
         {
@@ -504,6 +557,6 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
     const rendered = [
       ...(summaryColumn(badge)?.querySelectorAll("p") ?? []),
     ].map((line) => line.textContent);
-    expect(rendered).toEqual(["Not on this device yet", "probe timed out"]);
+    expect(rendered).toEqual(["Not on this device yet"]);
   });
 });

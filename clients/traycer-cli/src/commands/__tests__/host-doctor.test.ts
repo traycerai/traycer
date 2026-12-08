@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
+import { join } from "node:path";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import {
   acquireLock,
@@ -18,6 +20,7 @@ import {
   RetryableTransportError,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { CommandContext } from "../../runner/runner";
 import type { RuntimeContext } from "../../runner/runtime";
 import { noopLogger } from "../../logger";
@@ -66,13 +69,34 @@ const mocks = vi.hoisted(() => ({
   runDoctorMock: vi.fn(),
   readHostPidMetadataMock: vi.fn(),
   callHostRpcMock: vi.fn(),
+  readPreviousAccountMock: vi.fn(),
+  holdProbeMock: vi.fn(),
 }));
+
+vi.mock("../../host/previous-account-probe", () => ({
+  previousAccountHoldMayBePresent: mocks.holdProbeMock,
+}));
+
+vi.mock("../../host/previous-account", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../host/previous-account")>()),
+  readPreviousAccount: mocks.readPreviousAccountMock,
+}));
+
+vi.mock("../../store/process-identity", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../store/process-identity")>();
+  return { ...actual, matchLiveProcessStartIdentity: () => "same" };
+});
 
 vi.mock("../../host/pid-metadata", async () => {
   const actual = await vi.importActual<
     typeof import("../../host/pid-metadata")
   >("../../host/pid-metadata");
-  return { ...actual, readHostPidMetadata: mocks.readHostPidMetadataMock };
+  return {
+    ...actual,
+    readHostPidMetadata: mocks.readHostPidMetadataMock,
+    publishedHostProcessGone: () => false,
+  };
 });
 
 vi.mock("../../internal/host-rpc", async () => {
@@ -156,6 +180,9 @@ function doctorResult(overrides: Partial<DoctorResult>): DoctorResult {
 }
 
 beforeEach(() => {
+  mocks.holdProbeMock.mockReset().mockResolvedValue(false);
+  mocks.readPreviousAccountMock.mockReset();
+  mocks.readPreviousAccountMock.mockResolvedValue({ held: false });
   vi.clearAllMocks();
   mocks.runDoctorMock.mockResolvedValue(doctorResult({}));
   mocks.readHostPidMetadataMock.mockResolvedValue(null);
@@ -308,6 +335,88 @@ const otherHostPid = process.ppid + 1;
 describe("hostDoctorCommand asks the running host", () => {
   beforeEach(() => {
     mocks.readHostPidMetadataMock.mockResolvedValue(hostMetadata(otherHostPid));
+  });
+
+  it("shows the previous account hold for the newly signed-in owner", async () => {
+    mocks.holdProbeMock.mockResolvedValue(true);
+    const actual = await vi.importActual<
+      typeof import("../../host/previous-account")
+    >("../../host/previous-account");
+    mocks.readPreviousAccountMock.mockImplementation(
+      actual.readPreviousAccount,
+    );
+    const offer = new HostRpcError({
+      code: "UNAUTHORIZED",
+      message: "Owner sign-in required",
+      requestId: "doctor-owner-offer",
+      method: "host.doctor",
+      fatalDetails: {
+        code: "UNAUTHORIZED",
+        reason: "Owner sign-in required",
+        doorReason: "owner_sign_in",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    });
+    mocks.callHostRpcMock.mockImplementation((method: string) =>
+      method === "host.previousAccount.read"
+        ? Promise.resolve({
+            held: true,
+            planRef: "doctor-plan",
+            settings: [{ providerId: "claude-code", count: 2 }],
+            signIns: 1,
+          })
+        : Promise.reject(offer),
+    );
+    const result = await hostDoctorCommand(makeCtx());
+    expect(result.human).toContain("PREVIOUS_ACCOUNT_SETTINGS");
+    expect(result.human).toContain("traycer host remove-previous");
+    expect(mocks.readPreviousAccountMock).toHaveBeenCalledOnce();
+    expect(mocks.callHostRpcMock.mock.calls.map(([method]) => method)).toEqual([
+      "host.doctor",
+      "host.previousAccount.read",
+    ]);
+  });
+
+  it("does not read previous account settings when a failed doctor probe finds no hold", async () => {
+    mocks.callHostRpcMock.mockRejectedValue(new Error("host unavailable"));
+    mocks.holdProbeMock.mockResolvedValue(false);
+    const result = await hostDoctorCommand(makeCtx());
+    expect(result.data).toMatchObject({ localOnly: true });
+    expect(mocks.holdProbeMock).toHaveBeenCalledOnce();
+    expect(mocks.readPreviousAccountMock).not.toHaveBeenCalled();
+  });
+
+  it("does not read previous account settings when the host doctor succeeds", async () => {
+    mocks.callHostRpcMock.mockResolvedValue({
+      status: "ok",
+      issues: [],
+      triviallyGreenIssueCodes: [],
+    });
+    await hostDoctorCommand(makeCtx());
+    expect(mocks.readPreviousAccountMock).not.toHaveBeenCalled();
+  });
+
+  it("shows the team's confirmed refusal without personal login advice", async () => {
+    mocks.callHostRpcMock.mockResolvedValue(
+      hostOk([
+        {
+          code: "HOST_CREDENTIAL_REJECTIONS_OBSERVED",
+          severity: "warning",
+          title: "Cloud is refusing this host's credential",
+          message:
+            "This team computer's authorization was refused. Check this computer in the app.",
+          fixAction: null,
+          terminalCommand: null,
+          details: null,
+        },
+      ]),
+    );
+    const result = await hostDoctorCommand(makeCtx());
+    expect(result.human).toContain(
+      "This team computer's authorization was refused. Check this computer in the app.",
+    );
+    expect(result.human).not.toContain("traycer login");
   });
 
   it("keeps a local managed protocol-skew finding when the host doctor RPC is incompatible", async () => {
@@ -713,4 +822,274 @@ describe("hostDoctorCommand lease", () => {
     expect(existsSync(leasePath())).toBe(false);
     await expect(leaseIsFree()).resolves.toBe(true);
   });
+});
+
+describe("serving state", () => {
+  it("reports an owner-confirmation hold when the host refuses RPC", async () => {
+    const metadata = {
+      pid: process.pid,
+      hostId: "host-1",
+      version: "1",
+      websocketUrl: "ws://127.0.0.1:9876",
+      startedAt: "2026-08-01T00:00:00.000Z",
+      processStartIdentity: "linux:test 123",
+      processStartIdentityRead: "present",
+      layer0: null,
+      layer0Slot: null,
+    };
+    mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+    mkdirSync(hostHomeDir("production"), { recursive: true });
+    writeFileSync(
+      join(
+        hostHomeDir("production"),
+        `serving-state.${metadata.pid}.${createHash("sha256")
+          .update(metadata.processStartIdentity ?? "")
+          .digest("hex")}.json`,
+      ),
+      JSON.stringify({
+        version: 1,
+        pid: metadata.pid,
+        processStartIdentity: metadata.processStartIdentity,
+        state: "not_serving",
+        reason: "owner_unconfirmed",
+        since: "2026-08-01T00:00:00.000Z",
+      }),
+    );
+    const result = await hostDoctorCommand(makeCtx());
+    expect(result.human).toContain("because its owner could not be confirmed.");
+  });
+});
+
+describe("host serving record states", () => {
+  function writeNotServingRecord(reason: string): void {
+    const metadata = {
+      pid: process.pid,
+      hostId: "host-1",
+      version: "1",
+      websocketUrl: "ws://127.0.0.1:9876",
+      startedAt: "2026-08-01T00:00:00.000Z",
+      processStartIdentity: "linux:test 123",
+      processStartIdentityRead: "present",
+      layer0: null,
+      layer0Slot: null,
+    };
+    mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+    mkdirSync(hostHomeDir("production"), { recursive: true });
+    writeFileSync(
+      join(
+        hostHomeDir("production"),
+        `serving-state.${metadata.pid}.${createHash("sha256")
+          .update(metadata.processStartIdentity ?? "")
+          .digest("hex")}.json`,
+      ),
+      JSON.stringify({
+        version: 1,
+        pid: metadata.pid,
+        processStartIdentity: metadata.processStartIdentity,
+        state: "not_serving",
+        reason,
+        since: "2026-08-01T00:00:00.000Z",
+      }),
+    );
+  }
+
+  it.each([
+    ["owner_change", "while it changes owners. Check again shortly."],
+    ["owner_unconfirmed", "because its owner could not be confirmed."],
+    ["restarting", "because it is restarting. Check again shortly."],
+    [
+      "previous_account_settings",
+      "because the previous account's settings are still here. Remove them in the app, or run `traycer host remove-previous`.",
+    ],
+  ])("reports %s", async (reason, message) => {
+    writeNotServingRecord(reason);
+    const result = await hostDoctorCommand(makeCtx());
+    expect(result.human).toContain(message);
+  });
+
+  it("says the previous account hold's own words on a held computer, not the record's", async () => {
+    writeNotServingRecord("previous_account_settings");
+    mocks.holdProbeMock.mockResolvedValue(true);
+    mocks.readPreviousAccountMock.mockResolvedValue({
+      held: true,
+      planRef: "doctor-plan",
+      settings: [{ providerId: "claude-code", count: 2 }],
+      signIns: 1,
+    });
+    const result = await hostDoctorCommand(makeCtx());
+    expect(result.human).toContain("✗ PREVIOUS_ACCOUNT_SETTINGS");
+    expect(result.human).toContain("Fix: traycer host remove-previous");
+    expect(result.human).not.toContain("has not been serving");
+    expect(result.exitCode).toBe(1);
+  });
+
+  it("does not print the previous account's sentence after a hold read that answers not held", async () => {
+    writeNotServingRecord("previous_account_settings");
+    mocks.holdProbeMock.mockResolvedValue(true);
+    mocks.readPreviousAccountMock.mockResolvedValue({ held: false });
+    const result = await hostDoctorCommand(makeCtx());
+    expect(mocks.readPreviousAccountMock).toHaveBeenCalledOnce();
+    expect(result.human).not.toContain("has not been serving");
+    expect(result.human).not.toContain("PREVIOUS_ACCOUNT_SETTINGS");
+  });
+
+  it("still prints another reason after a hold read that answers not held", async () => {
+    writeNotServingRecord("restarting");
+    mocks.holdProbeMock.mockResolvedValue(true);
+    mocks.readPreviousAccountMock.mockResolvedValue({ held: false });
+    const result = await hostDoctorCommand(makeCtx());
+    expect(mocks.readPreviousAccountMock).toHaveBeenCalledOnce();
+    expect(result.human).toContain(
+      "because it is restarting. Check again shortly.",
+    );
+  });
+});
+
+it("reports the team refusal from the local record when RPC is refused", async () => {
+  const metadata = {
+    pid: process.pid,
+    hostId: "host-1",
+    version: "1",
+    websocketUrl: "ws://127.0.0.1:9876",
+    startedAt: "2026-08-01T00:00:00.000Z",
+    processStartIdentity: "linux:test 123",
+    processStartIdentityRead: "present",
+    layer0: null,
+    layer0Slot: null,
+  };
+  mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+  mkdirSync(hostHomeDir("production"), { recursive: true });
+  writeFileSync(
+    join(
+      hostHomeDir("production"),
+      `serving-state.${metadata.pid}.${createHash("sha256")
+        .update(metadata.processStartIdentity ?? "")
+        .digest("hex")}.json`,
+    ),
+    JSON.stringify({
+      version: 1,
+      pid: metadata.pid,
+      processStartIdentity: metadata.processStartIdentity,
+      state: "serving",
+      reason: "team_authorization_refused",
+      validUntil: "2100-01-01T00:00:00.000Z",
+      since: "2026-08-01T00:00:00.000Z",
+    }),
+  );
+  const result = await hostDoctorCommand(makeCtx());
+  expect(result.human).toContain(
+    "This team computer's authorization was refused. Check this computer in the app.",
+  );
+  expect(result.human).not.toContain("traycer login");
+});
+
+it("reports the existing personal warning from the local record when RPC is refused", async () => {
+  const metadata = {
+    pid: process.pid,
+    hostId: "host-1",
+    version: "1",
+    websocketUrl: "ws://127.0.0.1:9876",
+    startedAt: "2026-08-01T00:00:00.000Z",
+    processStartIdentity: "linux:test 123",
+    processStartIdentityRead: "present",
+    layer0: null,
+    layer0Slot: null,
+  };
+  mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+  mkdirSync(hostHomeDir("production"), { recursive: true });
+  writeFileSync(
+    join(
+      hostHomeDir("production"),
+      `serving-state.${metadata.pid}.${createHash("sha256")
+        .update(metadata.processStartIdentity ?? "")
+        .digest("hex")}.json`,
+    ),
+    JSON.stringify({
+      version: 1,
+      pid: metadata.pid,
+      processStartIdentity: metadata.processStartIdentity,
+      state: "serving",
+      reason: "personal_authorization_refused",
+      validUntil: "2100-01-01T00:00:00.000Z",
+      since: "2026-08-01T00:00:00.000Z",
+    }),
+  );
+  const result = await hostDoctorCommand(makeCtx());
+  expect(result.human).toContain(
+    "The cloud has recently rejected this host's own delegated credential and a refresh has not yet been confirmed accepted.",
+  );
+  expect(result.human).toContain("fix:  traycer login");
+});
+
+it("uses the host's answer over an older local not-serving record", async () => {
+  const metadata = {
+    pid: process.pid,
+    hostId: "host-1",
+    version: "1",
+    websocketUrl: "ws://127.0.0.1:9876",
+    startedAt: "2026-08-01T00:00:00.000Z",
+    processStartIdentity: "linux:test 123",
+    processStartIdentityRead: "present",
+    layer0: null,
+    layer0Slot: null,
+  };
+  mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+  mocks.callHostRpcMock.mockResolvedValue(hostOk([]));
+  mkdirSync(hostHomeDir("production"), { recursive: true });
+  writeFileSync(
+    join(
+      hostHomeDir("production"),
+      `serving-state.${metadata.pid}.${createHash("sha256")
+        .update(metadata.processStartIdentity ?? "")
+        .digest("hex")}.json`,
+    ),
+    JSON.stringify({
+      version: 1,
+      pid: metadata.pid,
+      processStartIdentity: metadata.processStartIdentity,
+      state: "not_serving",
+      reason: "owner_change",
+      since: "2026-08-01T00:00:00.000Z",
+    }),
+  );
+  const result = await hostDoctorCommand(makeCtx());
+  expect(result.human).not.toContain("while it changes owners");
+});
+
+it("does not report an expired refusal from the local record", async () => {
+  const metadata = {
+    pid: process.pid,
+    hostId: "host-1",
+    version: "1",
+    websocketUrl: "ws://127.0.0.1:9876",
+    startedAt: "2026-08-01T00:00:00.000Z",
+    processStartIdentity: "linux:test 123",
+    processStartIdentityRead: "present",
+    layer0: null,
+    layer0Slot: null,
+  };
+  mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+  mkdirSync(hostHomeDir("production"), { recursive: true });
+  writeFileSync(
+    join(
+      hostHomeDir("production"),
+      `serving-state.${metadata.pid}.${createHash("sha256")
+        .update(metadata.processStartIdentity ?? "")
+        .digest("hex")}.json`,
+    ),
+    JSON.stringify({
+      version: 1,
+      pid: metadata.pid,
+      processStartIdentity: metadata.processStartIdentity,
+      state: "serving",
+      reason: "team_authorization_refused",
+      since: "2026-08-01T00:00:00.000Z",
+      validUntil: "2001-01-01T00:00:00.000Z",
+    }),
+  );
+  const result = await hostDoctorCommand(makeCtx());
+  expect(result.human).not.toContain(
+    "This team computer's authorization was refused",
+  );
+  expect(result.human).toContain("Checked on this machine only");
 });

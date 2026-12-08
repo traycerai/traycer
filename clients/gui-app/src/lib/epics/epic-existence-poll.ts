@@ -26,6 +26,7 @@
  */
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import {
+  HostRequestAbortedError,
   HostRpcError,
   isTransientHostRpcFailure,
 } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -49,9 +50,9 @@ export type EpicExistenceVerdict = "exists" | "absent" | "unknown";
  * its own comments there are what this list is derived from - it is a reading of
  * the three-way taxonomy, not a guess:
  *
- *  - `E_IDEMPOTENCY_OUTCOME_UNKNOWN` - the original execution passed the host's
- *    in-flight replay ceiling, so the host "can no longer promise a committed or
- *    rejected answer". Genuinely ambiguous, which is precisely this poll's case.
+ *  - `E_IDEMPOTENCY_OUTCOME_UNKNOWN` - the peer cannot confirm the result of a
+ *    write that may have dispatched. Exceeding the keyed in-flight replay
+ *    ceiling is one way to get this answer.
  *  - `E_IDEMPOTENCY_REPLAY_TOO_LARGE` - the original "SETTLED", and only its
  *    response was too large to retain. So the create almost certainly LANDED and
  *    the poll will find it; narrating this one as a failure is the worst answer
@@ -111,6 +112,21 @@ export function createOutcomeIsDecidable(error: HostRpcError): boolean {
     isUnknownOutcomeTransportFailure(error) ||
     DECIDABLE_IDEMPOTENCY_CODES.has(error.code) ||
     isIdempotencyKeyReuseConflict(error)
+  );
+}
+
+/**
+ * Whether a rejected create ended without the host's answer: it went out
+ * and the answer was lost, it never reached a host that was not there, or it
+ * was cancelled. Every other rejection is the host's answer. A landing Send
+ * left so is settled at its deadline (`held-landing-sends.ts`).
+ */
+export function createLeftNoAnswer(error: unknown): boolean {
+  return (
+    error instanceof HostRpcError &&
+    (error instanceof HostRequestAbortedError ||
+      isTransientHostRpcFailure(error) ||
+      createOutcomeIsDecidable(error))
   );
 }
 
@@ -245,7 +261,7 @@ async function probeWithinDeadline(
     }, remaining);
   });
   try {
-    return await Promise.race([probe(client, epicId), expired]);
+    return await Promise.race([probeEpicExistence(client, epicId), expired]);
   } finally {
     window.clearTimeout(expiry);
   }
@@ -264,9 +280,9 @@ function backoffMs(attempt: number): number {
  * again cannot help. A host that does not carry `epic.getTaskContexts`
  * (`E_HOST_UNSUPPORTED`) or that refuses the call answers the same way on every
  * retry, so the loop stops and the caller gets `unknown` now rather than in a
- * minute.
+ * minute. Exported for a caller that keeps its own schedule.
  */
-async function probe(
+export async function probeEpicExistence(
   client: EpicExistenceClient,
   epicId: string,
 ): Promise<EpicExistenceVerdict | "give-up"> {

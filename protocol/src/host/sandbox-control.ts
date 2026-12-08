@@ -207,7 +207,7 @@ export interface SandboxSummary {
   /** The vendor's or the lifecycle's code on a `failed` row, else `null`. */
   readonly failureCode: string | null;
   readonly rateLimit?: SandboxRateLimit;
-  /** `null` = the default idle period (30 minutes). */
+  /** `null` = the default idle period (10 minutes). */
   readonly idleMinutes: number | null;
   /** Created by an agent for one task; offered in no picker. */
   readonly burst: boolean;
@@ -985,7 +985,7 @@ export const sandboxCatalogueProviderSchema: z.ZodType<SandboxCatalogueProvider>
 /** `GET /api/sandboxes/catalogue`. */
 export interface SandboxCatalogue {
   readonly providers: readonly SandboxCatalogueProvider[];
-  /** Agent ids offered by sandbox hosts; absent from older servers. */
+  /** Legacy agent list accepted from older servers. The destination host reports availability. */
   readonly offeredAgents?: readonly string[];
 }
 
@@ -1000,7 +1000,7 @@ export const sandboxCatalogueSchema: z.ZodType<SandboxCatalogue> = lazySchema(
 /**
  * `POST /api/sandboxes` body. Every `null` takes the server's default:
  * `diskMb` the provider's default disk, `region` the provider's first priced
- * region, `idleMinutes` 30 minutes. `createdByHostId` / `createdByAgentId`
+ * region, `idleMinutes` 10 minutes. `createdByHostId` / `createdByAgentId`
  * name the host and agent that asked (both `null` from the GUI form); `burst`
  * is false from the form.
  */

@@ -1,10 +1,14 @@
 import { v4 as uuidv4 } from "uuid";
+import {
+  desktopLandingDraftPresentation,
+  desktopLandingSends,
+} from "@/lib/persist/landing-sends-port";
 import type {
   NavigateOptions,
   UseNavigateResult,
 } from "@tanstack/react-router";
 import {
-  draftPathname,
+  readDraftIdFromPath,
   isTracyPath,
   readBotIdFromPath,
   tracyPathname,
@@ -475,15 +479,6 @@ function activeEmptyFocusKeepsBackingRef(ref: TabRef): boolean {
   return refsEqual(backingRefOfLayout(layout), ref);
 }
 
-function readDraftId(pathname: string): string | null {
-  const prefix = "/draft/";
-  if (!pathname.startsWith(prefix)) return null;
-  const id = pathname.slice(prefix.length).replace(/\/$/, "");
-  return id.length > 0 && draftPathname(id) === pathname.replace(/\/$/, "")
-    ? id
-    : null;
-}
-
 function isSettingsPath(pathname: string): boolean {
   return (
     pathname === SETTINGS_PATH_PREFIX ||
@@ -522,7 +517,7 @@ function routedTabTarget(pathname: string): RoutedTabTarget | null {
   if (epicId !== null && epicTabId !== null) {
     return { ref: { kind: "epic", id: epicTabId }, epicId };
   }
-  const draftId = readDraftId(pathname);
+  const draftId = readDraftIdFromPath(pathname);
   if (draftId !== null) {
     return { ref: { kind: "draft", id: draftId }, epicId: null };
   }
@@ -564,6 +559,7 @@ function intentForRef(
       focus: {
         focusedAt: normalizedSearch.focusedAt,
         focusArtifactId: normalizedSearch.focusArtifactId,
+        focusAgentPublicId: normalizedSearch.focusAgentPublicId,
         focusThreadId: normalizedSearch.focusThreadId,
         migrationSource: normalizedSearch.migrationSource,
       },
@@ -1332,6 +1328,7 @@ export class TabNavigationController {
         focus: requested.focus ?? {
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           migrationSource: "phase",
         },
@@ -2005,6 +2002,7 @@ export class TabNavigationController {
       focus: {
         focusedAt: search.focusedAt,
         focusArtifactId: search.focusArtifactId,
+        focusAgentPublicId: search.focusAgentPublicId,
         focusThreadId: search.focusThreadId,
         migrationSource: search.migrationSource,
       },
@@ -2035,6 +2033,12 @@ export class TabNavigationController {
     draftId: string,
     navigate: NavigateFn,
   ): void {
+    if (
+      useLandingDraftStore.getState().pendingLandingDraftId === draftId ||
+      (desktopLandingSends() &&
+        desktopLandingDraftPresentation(draftId, undefined) === "unavailable")
+    )
+      return;
     const ref: TabRef = { kind: "draft", id: draftId };
     if (!isOpenLandingDraftId(draftId)) {
       this.issueLandingCorrection(location, navigate);

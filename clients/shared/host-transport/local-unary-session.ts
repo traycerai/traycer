@@ -1,5 +1,7 @@
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   isRpcErrorCode,
+  UNARY_CAPABILITY_GRACEFUL_SHUTDOWN,
   type ClientFrame,
   type ConnectionManifest,
   type FatalErrorDetails,
@@ -11,6 +13,8 @@ import {
 } from "@traycer/protocol/framework/index";
 import {
   markMayHaveReachedHost,
+  markRequestNotSent,
+  markTargetAnswer,
   transportFailureBeforeSend,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { resolveUnavailableMethodDegrade } from "./unavailable-method-degrade";
@@ -23,6 +27,7 @@ import {
   negotiatedVersionMeetsRequirement,
   selectUnaryPeerVersion,
   RetryableTransportError,
+  ShutdownDispatchedRequestError,
   type HostRequestAuthority,
   type HostRequestOptions,
   type RequestOfMethod,
@@ -63,6 +68,7 @@ function sessionKeyPrefix(hostId: string, userId: string): string {
 
 export interface PersistentSocketHandlers {
   onFrame(frame: HostFrame): void;
+  onShutdownNotice(unresolvedRequestIds: readonly string[]): void;
   /** A frame from a host process that is no longer the host's (see `openSession`). */
   onReplacedProcessFrame(frame: HostFrame): void;
   onTransportClosed(message: string, selfInitiated: boolean): void;
@@ -117,6 +123,7 @@ type PreparedSend =
   | { readonly accepted: true; readonly done: Promise<unknown> };
 
 interface InFlightCall {
+  readonly wireRequestId: string;
   readonly requestId: string;
   readonly method: string;
   readonly wireMethod: string;
@@ -186,7 +193,9 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
   private capabilities: readonly string[] = [];
   private readonly queue: QueuedCall[] = [];
   private readonly inFlight = new Map<string, InFlightCall>();
+  private nextWireRequestId = 0n;
   private retired = false;
+  private draining = false;
   /**
    * A release arrived. A call that claims this session after publish clears
    * it. A call admitted on the dial leaves it set. The flag stays on the
@@ -218,6 +227,22 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
       onFrame: (frame) => {
         this.onFrame(frame);
       },
+      onShutdownNotice: (unresolvedRequestIds) => {
+        this.draining = true;
+        this.closeWhenIdle = true;
+        this.directory.release(this.key, this);
+        for (const id of unresolvedRequestIds) {
+          const entry = this.inFlight.get(id);
+          if (entry !== undefined) {
+            this.rejectInFlight(
+              entry,
+              new ShutdownDispatchedRequestError(entry.requestId, entry.method),
+            );
+          }
+        }
+        this.failQueued(null);
+        this.retireIfReleased();
+      },
       onReplacedProcessFrame: (frame) => {
         this.onReplacedProcessFrame(frame);
       },
@@ -229,7 +254,7 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
 
   /** Whether this object still accepts calls. A retired session is dropped from the directory. */
   get isRetired(): boolean {
-    return this.retired;
+    return this.retired || this.draining;
   }
 
   /** The host fatal that arrived before a call was queued, if adoption delivered one. */
@@ -260,7 +285,7 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
      */
     readonly boundToDialRelease: boolean;
   }): Promise<ResponseOfMethod<Registry, Method>> {
-    if (this.retired) {
+    if (this.isRetired) {
       return Promise.reject(
         preSendRetryable(
           input.requestId,
@@ -305,7 +330,7 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
   }
 
   private pump(): void {
-    if (this.pumping) {
+    if (this.pumping || this.draining) {
       return;
     }
     const manifest = this.hostManifest;
@@ -509,6 +534,16 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
     hostCanonical: SchemaVersion,
     params: unknown,
   ): PreparedSend {
+    if (this.draining) {
+      return {
+        accepted: false,
+        error: preSendRetryable(
+          call.requestId,
+          call.method,
+          "Persistent session closed before the request was sent",
+        ),
+      };
+    }
     let prepared: { onWireVersion: SchemaVersion; onWirePayload: unknown };
     try {
       prepared = prepareRequestPayload(
@@ -546,7 +581,12 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
     } catch (cause) {
       return { accepted: false, error: cause };
     }
-    if (this.inFlight.has(call.requestId)) {
+    const wireRequestId = this.capabilities.includes(
+      UNARY_CAPABILITY_GRACEFUL_SHUTDOWN,
+    )
+      ? String(++this.nextWireRequestId)
+      : call.requestId;
+    if (this.inFlight.has(wireRequestId)) {
       return {
         accepted: false,
         error: new HostRpcError({
@@ -562,13 +602,14 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
       if (
         this.registrationDeadlineExpired?.(call.options.authority.abortSignal)
       )
-        this.timeoutSent(call.requestId);
-      else this.cancelSent(call.requestId);
+        this.timeoutSent(wireRequestId);
+      else this.cancelSent(wireRequestId);
     };
     return {
       accepted: true,
       done: new Promise((resolve, reject) => {
         const entry: InFlightCall = {
+          wireRequestId,
           requestId: call.requestId,
           method: call.method,
           wireMethod,
@@ -578,27 +619,30 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
           onWirePayload: prepared.onWirePayload,
           responseTimeoutMs: call.responseTimeoutMs,
           timer: setTimeout(() => {
-            this.timeoutSent(call.requestId);
+            this.timeoutSent(wireRequestId);
           }, call.responseTimeoutMs),
           abortListener,
           abortSignal: call.options.authority.abortSignal,
           resolve,
           reject,
         };
-        this.inFlight.set(call.requestId, entry);
+        this.inFlight.set(wireRequestId, entry);
         call.options.authority.abortSignal.addEventListener(
           "abort",
           abortListener,
           { once: true },
         );
-        if (call.options.authority.abortSignal.aborted) {
+        if (
+          call.options.authority.abortSignal.aborted ||
+          !hostDispatchIsCurrent(call.options.authority.abortSignal)
+        ) {
           this.rejectInFlight(entry, abortedCall(call, false));
           return;
         }
         try {
           connection.send({
             kind: "request",
-            requestId: call.requestId,
+            requestId: wireRequestId,
             method: wireMethod,
             schemaVersion: prepared.onWireVersion,
             params: prepared.onWirePayload,
@@ -651,7 +695,11 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
       return;
     }
     if (frame.error !== null) {
-      const shutdown = localShutdownResponseRefusal(frame, entry.method);
+      const shutdown = localShutdownResponseRefusal(
+        frame,
+        entry.requestId,
+        entry.method,
+      );
       if (shutdown !== null) {
         this.rejectInFlight(entry, shutdown);
         return;
@@ -673,18 +721,17 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
           retryable: true,
           ...(doorReason === undefined ? {} : { doorReason }),
         };
-        this.rejectInFlight(
-          entry,
-          new RetryableTransportError({
-            code,
-            message: frame.error.message,
-            requestId: entry.requestId,
-            method: entry.method,
-            fatalDetails: refusal,
-            doorRefusal: doorReason === undefined ? null : refusal,
-            replaySafetyFromKey: false,
-          }),
-        );
+        const answer = new RetryableTransportError({
+          code,
+          message: frame.error.message,
+          requestId: entry.requestId,
+          method: entry.method,
+          fatalDetails: refusal,
+          doorRefusal: doorReason === undefined ? null : refusal,
+          replaySafetyFromKey: false,
+        });
+        markTargetAnswer(answer);
+        this.rejectInFlight(entry, answer);
         return;
       }
       this.rejectInFlight(
@@ -768,19 +815,21 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
   /**
    * A frame from a host process that is no longer the host's. Only a call's
    * own answer that says it ran there is delivered ({@link answersAsRun}).
-   * Every other frame, a door refusal or a fatal included, is the socket's
-   * loss: sent calls are left uncertain and queued ones fail before send, as
-   * on any loss.
+   * A draining socket keeps each other call's reply outstanding even when
+   * replacement makes one correlated refusal unusable.
    */
   private onReplacedProcessFrame(frame: HostFrame): void {
     if (answersAsRun(frame)) {
       this.onFrame(frame);
       return;
     }
-    this.onPeerLoss(
-      `Unexpected host frame '${frame.kind}' on the persistent session`,
-      false,
-    );
+    const message = `Unexpected host frame '${frame.kind}' on the persistent session`;
+    if (this.draining && frame.kind === "response") {
+      const entry = this.inFlight.get(frame.requestId);
+      if (entry !== undefined) this.rejectLostCall(entry, message);
+      return;
+    }
+    this.onPeerLoss(message, false);
   }
 
   private onTransportClosed(message: string, selfInitiated: boolean): void {
@@ -809,18 +858,22 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
     }
     const sent = Array.from(this.inFlight.values());
     for (const entry of sent) {
-      const error = new HostTransportFailureError({
-        code: "RPC_ERROR",
-        message,
-        requestId: entry.requestId,
-        method: entry.method,
-        fatalDetails: null,
-      });
-      markMayHaveReachedHost(error);
-      this.rejectInFlight(entry, error);
+      this.rejectLostCall(entry, message);
     }
     this.failQueued(null);
     this.retireIfUnoccupied(true);
+  }
+
+  private rejectLostCall(entry: InFlightCall, message: string): void {
+    const error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message,
+      requestId: entry.requestId,
+      method: entry.method,
+      fatalDetails: null,
+    });
+    markMayHaveReachedHost(error);
+    this.rejectInFlight(entry, error);
   }
 
   private cancelSent(requestId: string): void {
@@ -889,17 +942,17 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
   }
 
   private releaseInFlight(entry: InFlightCall): boolean {
-    if (this.inFlight.get(entry.requestId) !== entry) {
+    if (this.inFlight.get(entry.wireRequestId) !== entry) {
       return false;
     }
-    this.inFlight.delete(entry.requestId);
+    this.inFlight.delete(entry.wireRequestId);
     clearTimeout(entry.timer);
     entry.abortSignal.removeEventListener("abort", entry.abortListener);
     return true;
   }
 
-  private dropQueued(requestId: string): boolean {
-    const index = this.queue.findIndex((call) => call.requestId === requestId);
+  private dropQueued(call: QueuedCall): boolean {
+    const index = this.queue.indexOf(call);
     if (index < 0) {
       return false;
     }
@@ -921,7 +974,7 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
       return;
     }
     call.settled = true;
-    this.dropQueued(call.requestId);
+    this.dropQueued(call);
     this.pump();
     this.retireIfReleased();
     if (outcome.ok) {
@@ -1001,7 +1054,11 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
     if (this.queue.length > 0 || this.inFlight.size > 0) {
       return;
     }
-    if (!terminal && this.directory.dialHoldCount(this.key) > 0) {
+    if (
+      !terminal &&
+      !this.draining &&
+      this.directory.dialHoldCount(this.key) > 0
+    ) {
       return;
     }
     this.retired = true;
@@ -1497,14 +1554,16 @@ function preSendRetryable(
   method: string,
   message: string,
 ): RetryableTransportError {
-  return new RetryableTransportError({
-    code: "RPC_ERROR",
-    message,
-    requestId,
-    method,
-    fatalDetails: null,
-    replaySafetyFromKey: false,
-  });
+  return markRequestNotSent(
+    new RetryableTransportError({
+      code: "RPC_ERROR",
+      message,
+      requestId,
+      method,
+      fatalDetails: null,
+      replaySafetyFromKey: false,
+    }),
+  );
 }
 
 function readBearer(

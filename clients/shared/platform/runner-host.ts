@@ -1,3 +1,5 @@
+import { loggableIpcError } from "./desktop-state-fault";
+import type { AccountCacheAuthority } from "../auth/account-caches";
 import { type SandboxSetupBuildCalls } from "./sandbox-setup-builds";
 import type { HostOwnershipResult } from "../host-client/host-ownership";
 import type { EnvironmentTransport } from "../environment/environment-cloud";
@@ -56,6 +58,7 @@ import type {
   TraycerModelsFetchResult,
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
+  SandboxFetchResult,
   SandboxCreateFetchResult,
   SandboxListFetchResult,
   SandboxLifecycleVerbFetchResult,
@@ -219,6 +222,53 @@ export interface IDeviceDictationHost {
     readonly callbacks: DeviceDictationCallbacks;
   }): DeviceDictationSession;
 }
+
+/**
+ * The kind of screen in front of the person, as a crash report names it: one
+ * fixed word from the app's own navigation, so reports group by it. Never an
+ * id or a title. Inside a task, the kind of the tile the phone shows; `task`
+ * is a task with no tile open, and `other` a tile with no kind of its own.
+ */
+export type VisibleScreenKind =
+  | "sign_in"
+  | "onboarding"
+  | "home"
+  | "new_task"
+  | "task_history"
+  | "tracy"
+  | "settings"
+  | "sample_workspace"
+  | "notifications"
+  | "task"
+  | "chat"
+  | "canvas"
+  | "page"
+  | "document"
+  | "file"
+  | "terminal"
+  | "browser"
+  | "diff"
+  | "pull_request"
+  | "simulator"
+  | "graph"
+  | "other";
+
+/**
+ * A canvas's boards, and how many of them are live: rendered as a page
+ * rather than a placeholder, which is what a canvas costs in memory.
+ */
+export interface CanvasBoardCounts {
+  readonly boards: number;
+  readonly liveBoards: number;
+}
+
+/**
+ * The screen in front of the person (see {@link VisibleScreenKind}). A
+ * canvas carries its counts, or `null` until its editor has published them.
+ */
+export type VisibleScreen =
+  | { readonly kind: "canvas"; readonly counts: CanvasBoardCounts | null }
+  | { readonly kind: Exclude<VisibleScreenKind, "canvas"> };
 
 /**
  * Composite runner-host surface consumed by `gui-app` on standalone desktop
@@ -550,6 +600,11 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxCostFetchResult>;
+  /** One sandbox by id, a destroyed one included. Never throws. */
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult>;
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -591,6 +646,13 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * dictation. Shells with no such item take no action.
    */
   setVoiceSessionIndicator(indicator: VoiceSessionIndicator): Promise<void>;
+  /**
+   * Tells the shell which screen is in front of the person, each time it
+   * changes, so the shell's own crash reports can say what was open. The
+   * phone shells put it on every report, theirs and their native SDKs'.
+   * Shells with no crash reports of their own take no action.
+   */
+  reportVisibleScreen(screen: VisibleScreen): void;
   createSandbox(
     bearerToken: string,
     request: SandboxCreateRequest,
@@ -794,6 +856,11 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   readonly deviceFlow: IDeviceFlowHost;
 
   readonly secureStorage: ISecureStorage;
+  /**
+   * The desktop main process's authority over account caches, or `null` in a
+   * shell whose caches have one lifetime for the device.
+   */
+  readonly accountCaches: AccountCacheAuthority | null;
   readonly notifications: INotificationHost;
   readonly tray: ITrayState;
   readonly workspaceFolders: IWorkspaceFoldersHost;
@@ -2318,6 +2385,27 @@ export function shouldWipeLegacyCredentials(
 export type SignInSaveResult = "saved" | "disk-full";
 
 /**
+ * What an explicit sign-out found under the file lock.
+ * `deleted` carries the pair the lock removed. `kept` means the captured
+ * account or credential no longer matches. `absent` is an empty file.
+ */
+export type AccountCredentialDeletion =
+  | {
+      readonly kind: "deleted";
+      readonly accountId: string;
+      readonly token: string;
+      /** The removed pair's refresh token: its server session is this one. */
+      readonly refreshToken: string;
+    }
+  | {
+      readonly kind: "kept";
+      readonly credentials: StoredCredentials | null;
+      /** A pending replacement can still restore the requested sign-in. */
+      readonly blockedByPendingSignIn?: true;
+    }
+  | { readonly kind: "absent" };
+
+/**
  * Typed credential store owned by the shell, backed by the single machine-local
  * `~/.traycer/cli/<env>/credentials` file (tech plan §3). It carries the FULL
  * identity now (the host reads `user.id` from the same file to pin its owner
@@ -2340,6 +2428,8 @@ export type SignInSaveResult = "saved" | "disk-full";
  * slot and a no-op `subscribe`.
  */
 export interface ITokenStore {
+  /** The shell publishes the retirement after it removes the credentials. */
+  readonly retiresAccountsInMain?: true;
   get(): Promise<StoredCredentials | null>;
   getSignInStorageLow(): Promise<boolean>;
   subscribeSignInStorageLow(listener: (low: boolean) => void): Disposable;
@@ -2351,7 +2441,8 @@ export interface ITokenStore {
     readonly userId: string;
     readonly token: string;
   }): Promise<TokenRotateResult>;
-  delete(): Promise<void>;
+  /** Returns `kept` if the captured token or empty state no longer matches. */
+  delete(expectedToken: string | null | undefined): Promise<"kept" | void>;
   /**
    * Conditional delete for undoing a superseded sign-in's write: removes the
    * stored pair ONLY if it still holds exactly `expectedToken`, with the
@@ -2361,6 +2452,20 @@ export interface ITokenStore {
    * Rejects when the store cannot decide or the delete cannot land.
    */
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
+  /**
+   * Explicit sign-out. Compares the account and any captured credential
+   * under the same lock as the removal. The removed token is the one the
+   * locked delete actually took.
+   */
+  deleteIfAccount(
+    accountId: string,
+    expectedToken: string | null | undefined,
+  ): Promise<AccountCredentialDeletion>;
+  /** Cancels an uncommitted sign-in using the shell's locked save provenance. */
+  cancelPendingSignIn?(
+    accountId: string,
+    pendingToken: string,
+  ): Promise<AccountCredentialDeletion>;
   subscribe(listener: (change: TokenStoreChange) => void): Disposable;
   /**
    * One-time migration of the legacy per-window localStorage token pair onto the
@@ -2996,6 +3101,40 @@ export interface HostEnsureFailure {
 // `"activate"` - Force submits `activateInstalled{force}`, never a retry
 // of the consumed apply/pin.
 export type BusyContinuation = "retry-with-force" | "activate";
+
+export const HOST_LOGIN_ITEM_APPROVAL_REQUIRED = {
+  code: "E_HOST_LOGIN_ITEM_APPROVAL_REQUIRED",
+  message:
+    "Traycer's background host is registered but disabled by macOS. " +
+    "Open System Settings → General → Login Items & Extensions and turn on " +
+    'Traycer under "Allow in the Background", then click Retry.',
+} as const;
+
+export const HOST_MAINTENANCE_TARGET_CHANGED = {
+  code: "E_HOST_MAINTENANCE_TARGET_CHANGED",
+  message:
+    "This computer's host changed while that was open. Reopen Settings and try again.",
+} as const;
+
+export const HOST_MAINTENANCE_TARGET_UNVERIFIED = {
+  code: "E_HOST_MAINTENANCE_TARGET_UNVERIFIED",
+  message:
+    "This computer's host can't confirm its identity right now. Try again in a moment.",
+} as const;
+
+export function runnerHostRecoveryGuidance(error: unknown): string | null {
+  const { code } = loggableIpcError(error);
+  switch (code) {
+    case HOST_LOGIN_ITEM_APPROVAL_REQUIRED.code:
+      return HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message;
+    case HOST_MAINTENANCE_TARGET_CHANGED.code:
+      return HOST_MAINTENANCE_TARGET_CHANGED.message;
+    case HOST_MAINTENANCE_TARGET_UNVERIFIED.code:
+      return HOST_MAINTENANCE_TARGET_UNVERIFIED.message;
+    default:
+      return null;
+  }
+}
 
 // Result of an explicit restart request (`requestHostRespawn` /
 // `IHostManagement.restartHost`). `declined` is a resolved value, not an

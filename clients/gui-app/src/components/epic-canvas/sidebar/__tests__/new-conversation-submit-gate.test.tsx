@@ -391,6 +391,7 @@ vi.mock("@/lib/host", () => ({
   useHostBinding: () => null,
 }));
 vi.mock("@/lib/host/runtime", () => ({
+  useHostBinding: () => null,
   useHostClient: () => stubHostClient,
   // The create stamps `sentFromHostId` from the directory's local host at
   // submit - see `testState.getLocalHostId` for the default and the
@@ -593,6 +594,9 @@ vi.mock("@/stores/epics/canvas/store", () => ({
   },
 }));
 vi.mock("@/stores/epics/initial-chat-handoff-store", () => ({
+  // Saved, as the web always answers when the write does not throw.
+  registerInitialChatHandoff: () => true,
+  registerFirstMessageHandoff: () => true,
   useInitialChatHandoffStore: {
     getState: () => ({
       register: vi.fn(),
@@ -1253,6 +1257,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     clear: () => undefined,
     setContent: () => undefined,
     syncContent: () => undefined,
+    resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
     insertImageAttachments: () => undefined,

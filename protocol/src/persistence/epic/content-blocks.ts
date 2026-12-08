@@ -4,6 +4,7 @@ import {
 } from "@traycer/protocol/common/registry";
 import { getRecordSchema } from "@traycer/protocol/framework/index";
 import { managedCommandStatusSchema } from "@traycer/protocol/host/managed-command/unary-schemas";
+import { sandboxOsSchema } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSetupRepositorySchema } from "@traycer/protocol/host/sandbox-setup";
 import {
   userMessageSenderSchema,
@@ -1146,9 +1147,28 @@ export type ToolCallSandboxSetupProposalStamp = z.infer<
   typeof toolCallSandboxSetupProposalStampSchema
 >;
 
-export const toolCallBlockSchema = lazySchema(() =>
+export const toolCallSandboxCreatedSchema = lazySchema(() =>
+  z.object({
+    sandboxId: z.string(),
+    hostId: z.string(),
+    name: z.string(),
+    os: sandboxOsSchema,
+    cpus: z.number().positive(),
+    memoryMb: z.number().int().positive(),
+  }),
+);
+export type ToolCallSandboxCreated = z.infer<
+  typeof toolCallSandboxCreatedSchema
+>;
+
+export const toolCallBlockSchemaPreSandbox = lazySchema(() =>
   toolCallBlockSchemaPreSandboxSetupProposal.extend({
     sandboxSetupProposal: toolCallSandboxSetupProposalStampSchema.optional(),
+  }),
+);
+export const toolCallBlockSchema = lazySchema(() =>
+  toolCallBlockSchemaPreSandbox.extend({
+    sandbox: toolCallSandboxCreatedSchema.nullable().default(null),
   }),
 );
 

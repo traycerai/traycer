@@ -221,6 +221,7 @@ function toolCallBlock(input: ToolCallInput): ContentBlock {
     error: null,
     agentMessageSend: input.agentMessageSend,
     managedCommand: null,
+    sandbox: null,
     agentMessageReceipt: null,
     agentMessageDelivery: null,
     botSendReceipt: null,

@@ -1,31 +1,26 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import {
   getNegotiatedHostMethodVersion,
   getNegotiatedHostMethods,
   subscribeNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  getNegotiatedStreamMethodVersion,
+  subscribeNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import {
   hostRpcServingTierHostId,
   readProcessHostRpcTierPlan,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  readServingTierHostId,
+  useAppServingDecision,
+} from "@/lib/host/app-serving-decision";
 
-/**
- * The host whose manifest answers for `method`: the pool for a pool-only
- * method in a build that has one, since that is where the call goes whichever
- * host the caller names.
- */
-function manifestHostIdFor(
-  hostId: string | null,
-  method: string,
-): string | null {
-  return hostRpcServingTierHostId(
-    method,
-    hostId,
-    readProcessHostRpcTierPlan(),
-    null,
-  );
-}
+export type HostCapabilityMethod =
+  | string
+  | { readonly method: string; readonly environmentId: string | null };
 
 /**
  * Whether `hostId` advertised `method` in its last handshake.
@@ -49,7 +44,7 @@ function manifestHostIdFor(
  */
 export function useHostSupportsMethod(
   hostId: string | null,
-  method: string,
+  method: HostCapabilityMethod,
 ): boolean {
   return useHostMethodSupport(hostId, method) === true;
 }
@@ -73,15 +68,43 @@ export function useHostSupportsMethod(
  */
 export function useHostMethodSupport(
   hostId: string | null,
-  method: string,
+  capability: HostCapabilityMethod,
 ): boolean | null {
-  const manifestHostId = manifestHostIdFor(hostId, method);
-  return useSyncExternalStore(subscribeNegotiatedManifests, () => {
+  return useSyncExternalStore(
+    subscribeNegotiatedManifests,
+    useHostMethodSupportReader(hostId, capability),
+  );
+}
+
+/**
+ * {@link useHostMethodSupport} as a reader, for a caller that must read the
+ * answer as it stands at a later moment (an effect) rather than at render.
+ */
+export function useHostMethodSupportReader(
+  hostId: string | null,
+  capability: HostCapabilityMethod,
+): () => boolean | null {
+  const { method, environmentId } =
+    typeof capability === "string"
+      ? { method: capability, environmentId: null }
+      : capability;
+  // The peer whose manifest answers for `method`: the one the call goes to
+  // whichever host the caller names - for an account-wide method, the
+  // serving computer when it answers it, else the pool.
+  const manifestHostId = hostRpcServingTierHostId(
+    method,
+    hostId,
+    readProcessHostRpcTierPlan(),
+    null,
+    useAppServingDecision(),
+    environmentId,
+  );
+  return useCallback(() => {
     if (manifestHostId === null) return null;
     const methods = getNegotiatedHostMethods(manifestHostId);
     if (methods === null) return null;
     return methods.has(method);
-  });
+  }, [manifestHostId, method]);
 }
 
 /** Canonical schema version advertised in the host's last handshake. */
@@ -102,7 +125,20 @@ export function readHostMethodSchemaVersion(
   hostId: string | null,
   method: string,
 ): SchemaVersion | null {
-  const manifestHostId = manifestHostIdFor(hostId, method);
+  const manifestHostId = readServingTierHostId(method, hostId, null, null);
   if (manifestHostId === null) return null;
   return getNegotiatedHostMethodVersion(manifestHostId, method);
+}
+
+/**
+ * The version a `method` subscribe on `hostId` negotiates, from that host's
+ * last stream handshake; `null` before one, or when it cannot serve it.
+ */
+export function useNegotiatedStreamMethodVersion(
+  hostId: string | null,
+  method: string,
+): SchemaVersion | null {
+  return useSyncExternalStore(subscribeNegotiatedStreamVersions, () =>
+    hostId === null ? null : getNegotiatedStreamMethodVersion(hostId, method),
+  );
 }

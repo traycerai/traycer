@@ -156,42 +156,6 @@ describe("sandboxRefusalCopyFor", () => {
       }
     });
   });
-
-  describe("SANDBOX_HOST_REFUSES_CREDENTIALS", () => {
-    const HEADLINE = "Sandboxes don't take sign-ins";
-    const MESSAGE =
-      "SANDBOX_HOST_REFUSES_CREDENTIALS: sandbox host 'abc': refuses a provider key";
-
-    it("renders the no-credentials copy by its code and by its message prefix", () => {
-      const byCode = sandboxRefusalCopyFor(
-        "SANDBOX_HOST_REFUSES_CREDENTIALS",
-        MESSAGE,
-      );
-      expect(byCode?.headline).toBe(HEADLINE);
-      expect(byCode?.description).toContain("never holds your credentials");
-      expect(sandboxRefusalCopyFor(null, MESSAGE)?.headline).toBe(HEADLINE);
-    });
-
-    it("never surfaces the host's message as detail: the copy already says it", () => {
-      expect(
-        sandboxRefusalCopyFor("SANDBOX_HOST_REFUSES_CREDENTIALS", MESSAGE)
-          ?.hostDetail,
-      ).toBeNull();
-      expect(sandboxRefusalCopyFor(null, MESSAGE)?.hostDetail).toBeNull();
-    });
-  });
-
-  it("does not let one sandbox code's prefix pick another code's copy", () => {
-    expect(
-      sandboxRefusalCopyFor(null, "SANDBOX_GUEST_NOT_CONFIGURED_LATER: no"),
-    ).toBeNull();
-    expect(
-      sandboxRefusalCopyFor(
-        "SANDBOX_HOST_REFUSES_CREDENTIALS",
-        "SANDBOX_GUEST_NOT_CONFIGURED: x",
-      )?.headline,
-    ).toBe("Sandboxes don't take sign-ins");
-  });
 });
 
 describe("sandboxRefusalCopyFor brokered-egress codes", () => {

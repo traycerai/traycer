@@ -49,11 +49,12 @@ import type {
   EpicLocalProtection,
 } from "@traycer/protocol/host/epic/subscribe";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
-import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
-import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import type { EpicWriteCommandRow } from "@/lib/epic-write-command-copy";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
 import { displayTitle } from "@/lib/display-title";
+import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
 import { managedCommandTitle } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
 import {
@@ -73,6 +74,7 @@ import {
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useTerminalDisplayTitle } from "@/hooks/terminal/use-terminal-display-title";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -89,6 +91,7 @@ import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import {
   pendingTitleVisibleAutoPurge,
   useEpicCanvasStore,
@@ -103,7 +106,10 @@ import type {
   OpenEpicStoreHandle,
   SnapshotFetchError,
 } from "@/stores/epics/open-epic/store";
-import type { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
+import type {
+  HeldArtifactBody,
+  OpenEpicSessionRegistry,
+} from "@/stores/epics/open-epic/session-registry";
 import type {
   ArtifactProjection,
   ArtifactsSlice,
@@ -115,7 +121,11 @@ import type {
   TreeNode,
   TreeSlice,
 } from "@/stores/epics/open-epic/types";
-import { EMPTY_ARRAY, EMPTY_TREE_SLICE } from "@/stores/epics/open-epic/types";
+import {
+  EMPTY_ARRAY,
+  EMPTY_TREE_SLICE,
+  hasUnprovenArtifactBody,
+} from "@/stores/epics/open-epic/types";
 import { isChatPendingMove } from "@/stores/epics/open-epic/projection-helpers";
 
 // ─── Type re-exports ──────────────────────────────────────────────────────
@@ -584,16 +594,29 @@ const selectWriteCommandSummary = createSelector(
  * and never re-renders the pill.
  */
 export function useEpicSyncPillState(): EpicSyncPillState {
-  return useEpicStore(selectEpicSyncPillState);
+  const handle = useOpenEpicHandle();
+  return useStore(handle.store, (state) =>
+    selectEpicSyncPillState(state, handle.hostId === POOL_HOST_ID),
+  );
 }
 
-function selectEpicSyncPillState(s: OpenEpicState): EpicSyncPillState {
+function selectEpicSyncPillState(
+  s: OpenEpicState,
+  servedByPool: boolean,
+): EpicSyncPillState {
   return deriveEpicSyncPillState({
-    hostTransportStatus: s.hostTransportStatus,
+    servedByPool,
+    hasPendingPoolCommentWrite: servedByPool && s.poolCommentWrites.size > 0,
+    hostTransportStatus:
+      s.hostTransportStatus === "open" &&
+      hasUnprovenArtifactBody(s.artifactRooms, s.isArtifactBodyReconnecting)
+        ? "reconnecting"
+        : s.hostTransportStatus,
     cloudSyncStatus: s.cloudSyncStatus,
     hasFreshCloudSyncStatus: s.hasFreshCloudSyncStatus,
     hostDirtyState: selectHostDirtyState(s),
-    hasUnsyncedDocClassChanges: s.isDirty,
+    hasUnsyncedDocClassChanges:
+      s.isDirty || (servedByPool && s.unsyncedQueueSize > 0),
     writeCommands: selectWriteCommandSummary(s),
     hasConnectedOnce: s.hasConnectedOnce,
     // The two legs the pill used to ignore entirely. Without them the pill
@@ -616,7 +639,7 @@ export function useEpicArtifactSyncReading(): ArtifactSyncReading {
   const waitingNewArtifacts = useEpicStore(
     (s) => s.artifactSync?.waitingNewArtifacts ?? 0,
   );
-  const pillState = useEpicStore(selectEpicSyncPillState);
+  const pillState = useEpicSyncPillState();
   return { rooms, waitingNewArtifacts, pillState };
 }
 
@@ -648,7 +671,12 @@ export function useRegisteredEpicArtifactSyncReading(
   const pillState = useSyncExternalStore(
     subscribe,
     () =>
-      handle === null ? null : selectEpicSyncPillState(handle.store.getState()),
+      handle === null
+        ? null
+        : selectEpicSyncPillState(
+            handle.store.getState(),
+            handle.hostId === POOL_HOST_ID,
+          ),
     () => null,
   );
   return pillState === null ? null : { rooms, waitingNewArtifacts, pillState };
@@ -809,18 +837,28 @@ export function deriveEpicCloudFreshnessView(
 export function useEpicCloudFreshnessView(): EpicCloudFreshnessView {
   // Object-shaped select; see {@link useEpicDurabilityView}.
   return useEpicStore(
-    useShallow((s) => deriveEpicCloudFreshnessView(s.cloudFreshness ?? null)),
+    useShallow((s) => {
+      const freshness = s.cloudFreshness ?? null;
+      // The serving peer's saved-copy timestamp covers its copy only. The
+      // connection pill reports the window's still-outstanding edits.
+      return deriveEpicCloudFreshnessView(
+        s.retainedUnsyncedEdits && freshness?.state === "local-copy"
+          ? null
+          : freshness,
+      );
+    }),
   );
 }
 
-/**
- * The outstanding write commands themselves, for the surface that ACTS on them.
- *
- * The pill reads the same rows folded into counts; this is the list behind it.
- * Identity is the runtime's, so an unchanged queue re-renders nobody.
- */
-export function useEpicWriteCommands(): readonly CommandRecord<EpicWriteCommandIntent>[] {
-  return useEpicStore((s) => s.writeCommands);
+const selectWriteCommandRows = createSelector(
+  (s: OpenEpicState) => s.writeCommands,
+  (s: OpenEpicState) => s.poolReplacementReparentFailures,
+  (commands, failures): readonly EpicWriteCommandRow[] =>
+    failures.length === 0 ? commands : [...commands, ...failures],
+);
+
+export function useEpicWriteCommands(): readonly EpicWriteCommandRow[] {
+  return useEpicStore(selectWriteCommandRows);
 }
 
 /**
@@ -1140,12 +1178,18 @@ export function epicNodeRefForNodeId(
 ): EpicNodeRef | null {
   const record = epicTreeRecordForNodeId(state, nodeId, fallbackHostId);
   if (record === null || !isOpenableEpicNodeKind(record.type)) return null;
+  const chat = record.type === "chat" ? state.chats.byId[nodeId] : null;
+  const ownerUserId =
+    chat === null
+      ? undefined
+      : teamSandboxOwnerIdentity(chat.hostId, chat.userId);
   return {
     id: record.id,
     instanceId: uuidv4(),
     type: record.type,
     name: record.name,
     hostId: record.hostId,
+    ...(ownerUserId === undefined ? {} : { ownerUserId }),
   };
 }
 
@@ -1608,45 +1652,6 @@ export function useRegisteredEpicSessionHostId(epicId: string): string | null {
 }
 
 /**
- * Subscribes to the registry and to every currently-registered epic among
- * `epicIds`, re-reconciling as sessions come and go. Shared by the cross-epic
- * readers here, which differ only in what they read out of the stores they are
- * watching.
- */
-function subscribeToRegisteredEpics(
-  registry: OpenEpicSessionRegistry,
-  epicIds: readonly string[],
-  listener: () => void,
-): () => void {
-  const unsubscribeByHandle = new Map<object, () => void>();
-  const reconcileHandleSubscriptions = () => {
-    const currentHandles = new Set<object>();
-    for (const epicId of epicIds) {
-      const handle = registry.peek(epicId);
-      if (handle === null || currentHandles.has(handle)) continue;
-      currentHandles.add(handle);
-      if (!unsubscribeByHandle.has(handle)) {
-        unsubscribeByHandle.set(handle, handle.store.subscribe(listener));
-      }
-    }
-    for (const [handle, unsubscribe] of unsubscribeByHandle) {
-      if (currentHandles.has(handle)) continue;
-      unsubscribe();
-      unsubscribeByHandle.delete(handle);
-    }
-  };
-  reconcileHandleSubscriptions();
-  const unsubscribeRegistry = registry.subscribe(() => {
-    reconcileHandleSubscriptions();
-    listener();
-  });
-  return () => {
-    unsubscribeRegistry();
-    for (const unsubscribe of unsubscribeByHandle.values()) unsubscribe();
-  };
-}
-
-/**
  * Encoded per-ref tuples (`[title, hostId, userId]`, or `null`) so
  * `useSyncExternalStore` compares by value: the registry and every store
  * notify on unrelated changes, and a fresh array per notification would
@@ -1722,7 +1727,91 @@ type EpicTabDisplayTitleNode = {
   readonly type: string | undefined;
   /** The tab's bound host, for the node kinds that have one. */
   readonly hostId: string | null;
+  /** Whose chat this tab is, for a chat tab; see {@link ChatTitleOwner}. */
+  readonly titleOwner: ChatTitleOwner;
 };
+
+/**
+ * Whose chat a chat tab's titles must belong to: its saved owner tag, else the
+ * owner the expectation it was opened under names. `null` when neither is
+ * known, which gates nothing.
+ */
+export interface ChatTitleOwner {
+  readonly ownerUserId: string | null;
+  /**
+   * A tile opened by reference whose own read has not matched yet shows only
+   * its saved name: the drawn row's title.
+   */
+  readonly withheld: boolean;
+}
+
+export const NO_CHAT_TITLE_OWNER: ChatTitleOwner = {
+  ownerUserId: null,
+  withheld: false,
+};
+
+interface TitleSourceVerdict {
+  readonly show: boolean;
+  readonly save: boolean;
+}
+
+const TITLE_SOURCE_TRUSTED: TitleSourceVerdict = { show: true, save: true };
+
+/**
+ * Whether a title read for `sourceOwner` may stand for a tab of `tabOwner`.
+ * Another non-null owner is never saved into the tile's name, whatever the
+ * record list says: a namesake's record can leave before its projection row.
+ * It is hidden only where a record of that other owner under this chat id
+ * proves a second chat: a pending stand-in carries the creator's own key and a
+ * legacy document entry may carry an older key, and neither is another chat.
+ */
+function titleSourceVerdict(
+  sourceOwner: string | null,
+  tabOwner: string | null,
+  namesakeRecorded: (ownerUserId: string) => boolean,
+): TitleSourceVerdict {
+  if (sourceOwner === null || tabOwner === null || sourceOwner === tabOwner) {
+    return TITLE_SOURCE_TRUSTED;
+  }
+  return { show: !namesakeRecorded(sourceOwner), save: false };
+}
+
+/** Whether the task's record list holds a chat of `ownerUserId` under `chatId`. */
+function useNamesakeRecorded(chatId: string): (ownerUserId: string) => boolean {
+  const refs = useEpicStore((s) => s.chatRecordRefs.byKey);
+  return (ownerUserId) =>
+    Object.hasOwn(refs, chatRecordKey(ownerUserId, chatId));
+}
+
+/** The owner of the projection row a chat's live title is read from. */
+function useEpicLiveChatTitleOwner(chatId: string | null): string | null {
+  return useEpicStore((s) =>
+    chatId !== null && Object.hasOwn(s.chats.byId, chatId)
+      ? s.chats.byId[chatId].userId
+      : null,
+  );
+}
+
+/**
+ * A chat tile's own projected title, as its header reads it: `null` when the
+ * projection row is another owner's chat a record proves, so the header falls
+ * back to the session's own title.
+ */
+export function useOwnerCheckedLiveChatTitle(
+  chatId: string,
+  titleOwner: ChatTitleOwner,
+): string | null {
+  const title = useEpicLiveArtifactTitle(chatId);
+  const sourceOwner = useEpicLiveChatTitleOwner(chatId);
+  const namesakeRecorded = useNamesakeRecorded(chatId);
+  return titleSourceVerdict(
+    sourceOwner,
+    titleOwner.ownerUserId,
+    namesakeRecorded,
+  ).show
+    ? title
+    : null;
+}
 
 /**
  * Whether an Agent tab's bound host is the host its projected record names.
@@ -1748,7 +1837,7 @@ function tabMatchesProjectedHost(
 function useCloudChatTitleForAbsentRecord(
   node: EpicTabDisplayTitleNode,
   epicId: string,
-): string | null {
+): OwnedTitle | null {
   const chatRecordAbsent = useEpicStore(
     (s) => node.type === "chat" && !Object.hasOwn(s.chats.byId, node.id),
   );
@@ -1770,14 +1859,21 @@ function useCloudChatTitleForAbsentRecord(
   // hold the row to.
   const boundHostId =
     node.hostId === UNKNOWN_HOST_PLACEHOLDER ? null : node.hostId;
-  const title =
-    cloudChats.data?.chats.find(
-      (chat) =>
-        chat.identity.chatId === node.id &&
-        cloudRowIsViewersOwn(chat) &&
-        (boundHostId === null || chat.ownerHostId === boundHostId),
-    )?.title ?? null;
-  return title !== null && title.length > 0 ? title : null;
+  const row = cloudChats.data?.chats.find(
+    (chat) =>
+      chat.identity.chatId === node.id &&
+      cloudRowIsViewersOwn(chat) &&
+      (boundHostId === null || chat.ownerHostId === boundHostId),
+  );
+  return row !== undefined && row.title !== null && row.title.length > 0
+    ? { title: row.title, ownerUserId: row.identity.ownerUserId }
+    : null;
+}
+
+/** A title together with the owner of the row it was read from. */
+interface OwnedTitle {
+  readonly title: string;
+  readonly ownerUserId: string | null;
 }
 
 /** What the projection holds of a chat, as far as {@link useArmChatTitle} asks. */
@@ -1811,7 +1907,7 @@ function useArmChatTitle(
   epicId: string,
   chatId: string | null,
   boundHostId: string | null,
-): string | null {
+): OwnedTitle | null {
   const hostId = boundHostId === UNKNOWN_HOST_PLACEHOLDER ? null : boundHostId;
   const held = useEpicStore(
     useShallow((s): ArmTitleHeld => {
@@ -1846,8 +1942,15 @@ function useArmChatTitle(
       candidate.ownerHostId === hostId
     );
   });
-  const title = row?.title ?? null;
-  return title !== null && title.length > 0 ? title : null;
+  return row !== undefined && row.title !== null && row.title.length > 0
+    ? { title: row.title, ownerUserId: row.identity.ownerUserId }
+    : null;
+}
+
+/** What a tab shows, and what of it may be saved into the tile's name. */
+export interface EpicTabTitle {
+  readonly display: string;
+  readonly saveable: string;
 }
 
 /**
@@ -1882,12 +1985,16 @@ export function useEpicTabDisplayTitle(
   node: EpicTabDisplayTitleNode,
   epicId: string,
   terminalHostClient: HostClient<HostRpcRegistry> | null,
-): string {
+): EpicTabTitle {
   const projectedHostId = useEpicNodeHostId(node.id);
   const matchesProjection = tabMatchesProjectedHost(node, projectedHostId);
   const liveArtifactTitle = useEpicLiveArtifactTitle(
     matchesProjection ? node.id : null,
   );
+  const liveChatOwner = useEpicLiveChatTitleOwner(
+    matchesProjection && node.type === "chat" ? node.id : null,
+  );
+  const namesakeRecorded = useNamesakeRecorded(node.id);
   const cloudChatTitle = useCloudChatTitleForAbsentRecord(node, epicId);
   const armChatTitle = useArmChatTitle(
     epicId,
@@ -1904,14 +2011,35 @@ export function useEpicTabDisplayTitle(
     isTerminal ? node.hostId : null,
   );
   const liveManagedCommandTitle = useManagedCommandOutputTitle(node, epicId);
-  return (
-    liveArtifactTitle ??
-    cloudChatTitle ??
-    armChatTitle ??
-    liveTerminalTitle ??
-    liveManagedCommandTitle ??
-    node.name
+  if (node.titleOwner.withheld) {
+    return { display: node.name, saveable: node.name };
+  }
+  const tabOwner = node.titleOwner.ownerUserId;
+  const chatSources = [
+    { title: liveArtifactTitle, ownerUserId: liveChatOwner },
+    cloudChatTitle,
+    armChatTitle,
+  ].map((source) =>
+    source === null || source.title === null
+      ? null
+      : {
+          title: source.title,
+          verdict: titleSourceVerdict(
+            source.ownerUserId,
+            tabOwner,
+            namesakeRecorded,
+          ),
+        },
   );
+  const fallback = liveTerminalTitle ?? liveManagedCommandTitle ?? node.name;
+  return {
+    display:
+      chatSources.find((source) => source?.verdict.show === true)?.title ??
+      fallback,
+    saveable:
+      chatSources.find((source) => source?.verdict.save === true)?.title ??
+      fallback,
+  };
 }
 
 /**
@@ -1956,7 +2084,7 @@ export function useEpicLiveArtifactTitleGenerating(
     return null;
   });
   const armTitle = useArmChatTitle(epicId, artifactId, boundHostId);
-  const currentTitle = projectedTitle ?? armTitle;
+  const currentTitle = projectedTitle ?? armTitle?.title ?? null;
   const currentUpdatedAt = useEpicStore((s) => {
     if (artifactId === null) return null;
     if (Object.hasOwn(s.chats.byId, artifactId)) {
@@ -1978,6 +2106,21 @@ export function useEpicLiveArtifactTitleGenerating(
   });
 }
 
+export function useHeldEpicArtifactBody(
+  artifactId: string,
+): HeldArtifactBody | null {
+  const { epicId, userId } = useOpenEpicHandle();
+  const registry = getOpenEpicRegistry();
+  return useSyncExternalStore(
+    (listener) => registry.subscribe(listener),
+    () => {
+      const held = registry.heldArtifactBody(epicId, artifactId);
+      return held?.source.userId === userId ? held : null;
+    },
+    () => null,
+  );
+}
+
 /**
  * Returns the live `Y.XmlFragment` backing an artifact's body. The fragment
  * resolves through the artifact's assigned artifact-room doc (`artifact-body:{id}`),
@@ -1989,15 +2132,17 @@ export function useEpicLiveArtifactTitleGenerating(
  */
 export function useEpicArtifactFragment(
   artifactId: string | null,
+  heldSource: OpenEpicStoreHandle | undefined,
 ): Y.XmlFragment | null {
-  const handle = useOpenEpicHandle();
+  const active = useOpenEpicHandle();
+  const handle = heldSource ?? active;
   // Takes the lease itself. The store's accessor is a pure read - it cannot
   // materialize a cold room, because it runs inside a selector - so a caller
   // that read without pinning would sit in a loading state forever. Bundling
   // the two makes the hook correct by construction; `getArtifactFragment` on
   // the store stays the escape hatch for non-React callers, which must lease
   // explicitly (see `useEpicExportArtifacts`).
-  useEpicArtifactBodyLease(artifactId);
+  useEpicArtifactBodyLease(heldSource === undefined ? artifactId : null);
   return useStore(handle.store, (s) => {
     if (artifactId === null) return null;
     return s.getArtifactFragment(artifactId);
@@ -2017,11 +2162,13 @@ export function useEpicArtifactFragment(
  */
 export function useEpicArtifactBodyAwareness(
   artifactId: string | null,
+  heldSource: OpenEpicStoreHandle | undefined,
 ): Awareness | null {
-  const handle = useOpenEpicHandle();
+  const active = useOpenEpicHandle();
+  const handle = heldSource ?? active;
   // Same reasoning as `useEpicArtifactFragment`; lease counts are refcounted,
   // so a component using both hooks simply holds two.
-  useEpicArtifactBodyLease(artifactId);
+  useEpicArtifactBodyLease(heldSource === undefined ? artifactId : null);
   return useStore(handle.store, (s) => {
     if (artifactId === null) return null;
     return s.getArtifactBodyAwareness(artifactId);
@@ -2036,8 +2183,10 @@ export function useEpicArtifactBodyAwareness(
  */
 export function useEpicArtifactBodyAvailability(
   artifactId: string | null,
+  heldSource: OpenEpicStoreHandle | undefined,
 ): EpicArtifactRoomAvailability {
-  const handle = useOpenEpicHandle();
+  const active = useOpenEpicHandle();
+  const handle = heldSource ?? active;
   return useStore(handle.store, (s) => {
     if (artifactId === null) return "unavailable";
     return s.getArtifactBodyAvailability(artifactId);
@@ -2092,8 +2241,10 @@ export function useEpicArtifactBodySyncing(artifactId: string | null): boolean {
  */
 export function useEpicArtifactBodySubscribeAnswered(
   artifactId: string | null,
+  heldSource: OpenEpicStoreHandle | undefined,
 ): boolean {
-  const handle = useOpenEpicHandle();
+  const active = useOpenEpicHandle();
+  const handle = heldSource ?? active;
   return useStore(handle.store, (s) => {
     if (artifactId === null) return false;
     return Object.hasOwn(s.artifactRooms.stateByArtifactId, artifactId);

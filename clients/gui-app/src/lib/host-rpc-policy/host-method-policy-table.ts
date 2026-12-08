@@ -28,6 +28,9 @@ import { USAGE_SUMMARY_RESPONSE_TIMEOUT_MS } from "@/lib/usage-analytics/usage-s
 const SECOND_MS = 1_000;
 const MINUTE_MS = 60 * SECOND_MS;
 
+// The host can wait for a bound sandbox's start or resume and then poll until it settles.
+export const BOT_OPEN_RESPONSE_TIMEOUT_MS = 15 * MINUTE_MS;
+
 // Configuration reads keep their cadence only while the window is attended.
 const CONFIGURATION_READ_POLL = {
   kind: "fixed",
@@ -662,6 +665,12 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "host.accountSettings.refresh": { ...LATEST_SCHEDULING, poll: null },
+  "host.previousAccount.read": { ...LATEST_SCHEDULING, poll: null },
+  "host.previousAccount.remove": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "host.notifications.getConfig": { ...LATEST_SCHEDULING, poll: null },
   // Setting notification configuration persists user intent.
   "host.notifications.setConfig": {
@@ -989,6 +998,7 @@ export const HOST_METHOD_POLL_TABLE = {
       resetLaneIds: NO_RESET_LANES,
     }),
   },
+  "agent.resolveReference": { ...LATEST_SCHEDULING, poll: null },
   // Sending a message enqueues it in the recipient's inbox.
   "agent.sendMessage": {
     mode: "fifo",
@@ -1747,7 +1757,11 @@ export const HOST_METHOD_POLL_TABLE = {
   // Opening a bot may claim it onto this host: `fifo`, like the claim
   // itself, so two opens are never coalesced into one answer that was decided
   // before the other's claim.
-  "bot.open": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  "bot.open": {
+    mode: "fifo",
+    joinResponseTimeoutMs: BOT_OPEN_RESPONSE_TIMEOUT_MS,
+    poll: null,
+  },
   // The conversation list is a cloud list like `bot.list`. A send is a
   // mutation that mints a request: `fifo` keeps two identical sends from
   // coalescing into one message - a post, or a reply whose `threadId` names
@@ -2621,17 +2635,19 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // Asks for a read begun after the save it follows: one already sent, which
+  // the other modes may answer it with, could have begun before that save.
+  "environment.readNow": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "environment.setup.retry": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
   "environment.undo": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "host.remoteAccess.set": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

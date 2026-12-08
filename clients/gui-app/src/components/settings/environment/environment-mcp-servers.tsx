@@ -468,6 +468,7 @@ export function McpServerTools(props: {
                       item.offFor,
                     ),
                     revision: item.revision,
+                    from: null,
                   },
                   {
                     onSuccess: (result) =>
@@ -703,6 +704,7 @@ function McpOpenEditor(props: {
             item.offFor,
           ),
           revision: item.revision,
+          from: null,
         },
         {
           onSuccess: (result) => {

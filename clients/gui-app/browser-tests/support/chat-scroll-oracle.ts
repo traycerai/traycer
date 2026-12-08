@@ -102,6 +102,16 @@ export interface ChatScrollProbe {
   readonly assistantStarts: () => void;
   /** The host completes the running turn. */
   readonly finishTurn: () => void;
+  /** The host voids the index under a new epoch; the client resnapshots. */
+  readonly reindex: () => void;
+  /** The double starts a turn this client did not send and publishes a
+   *  re-index. */
+  readonly startForeignTurn: () => void;
+  /** The host completes the running turn and publishes it as a re-index. */
+  readonly finishTurnReindexed: () => void;
+  /** Resnapshots requested from now on wait for `releaseResnapshots`. */
+  readonly holdResnapshots: () => void;
+  readonly releaseResnapshots: () => void;
 }
 
 export interface ChatScrollHydration {

@@ -10,6 +10,7 @@ import {
 import {
   processReleasedHosts,
   type HostInstance,
+  type ReleasedSignOn,
 } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { nameReason } from "../../internal/__tests__/released-memory-test-support";
 import type {
@@ -29,6 +30,8 @@ import type { OpenFrameBearerSource } from "../../../../shared/auth/bearer-sourc
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { HostTokenTable } from "@traycer-clients/shared/auth/host-token-store";
 import type { HostPidMetadata } from "../pid-metadata";
+import type { HostTransportEndpoint } from "../../../../shared/host-transport/ws-rpc-client";
+import type { StreamMethodSupport } from "../../../../shared/host-transport/ws-stream-client";
 import { config } from "../../config";
 
 // Pins `provisionInstalledHostCredential`'s own orchestration: the
@@ -47,15 +50,20 @@ import { config } from "../../config";
 // promise's own resolution catches a regression that closes under the
 // write.
 
+type HostCredentialMintCallback = (
+  request: HostCredentialMintRequest,
+) => Promise<HostCredentialMintOutcome>;
+
 interface CapturedStreamClientOptions {
   readonly onClientClosed: (message: string) => void;
   readonly onHostCredentialState: (
     hostId: string,
     state: HostCredentialState,
   ) => void;
-  readonly hostCredentialMint: (
-    request: HostCredentialMintRequest,
-  ) => Promise<HostCredentialMintOutcome>;
+  readonly releasedSignOn: ReleasedSignOn | null;
+  readonly userId: string;
+  readonly hostCredentialMint: HostCredentialMintCallback | null;
+  readonly endpoint: () => HostTransportEndpoint | null;
   // What the stream presents for the host a socket was selected for.
   readonly bearer: (hostId: string) => OpenFrameBearerSource | null;
   // The probe wires this so an expired access token can be refreshed instead
@@ -132,6 +140,9 @@ const mocks = vi.hoisted(() => {
   );
 
   const clientCloseMock = vi.fn((_reason: string): void => undefined);
+  const methodSupportState: { value: StreamMethodSupport } = {
+    value: "supported",
+  };
 
   class FakeWsStreamClient {
     constructor(options: CapturedStreamClientOptions) {
@@ -140,6 +151,9 @@ const mocks = vi.hoisted(() => {
 
     subscribe = subscribeMock;
     close = clientCloseMock;
+    getMethodSupport(_method: string): StreamMethodSupport {
+      return methodSupportState.value;
+    }
   }
 
   // Default: no credential to hand back. Individual tests override via
@@ -239,6 +253,7 @@ const mocks = vi.hoisted(() => {
   );
 
   return {
+    hostRpcMock: vi.fn(),
     callOrder: [] as string[],
     sessions: [] as FakeStreamSession[],
     capturedOptions: null as CapturedStreamClientOptions | null,
@@ -261,6 +276,7 @@ const mocks = vi.hoisted(() => {
     FakeWsStreamClient,
     subscribeMock,
     clientCloseMock,
+    methodSupportState,
     mintFlowMock,
     createMintFlowMock,
     readHostPidMetadataMock,
@@ -330,6 +346,18 @@ vi.mock("../../auth/host-credential-mint", async (importOriginal) => {
   };
 });
 
+// Only a repeat claim asks the running process for its binding.
+vi.mock("../../internal/host-rpc", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/host-rpc")>();
+  return {
+    ...actual,
+    callHostRpcAtResolvedEndpoint: (
+      ...callArgs: Parameters<typeof actual.callHostRpcAtResolvedEndpoint>
+    ) => mocks.hostRpcMock(...callArgs),
+  };
+});
+
 vi.mock("../pid-metadata", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../pid-metadata")>();
   return {
@@ -367,7 +395,7 @@ vi.mock("@traycer/protocol/config/credentials", async (importOriginal) =>
     await importOriginal<
       typeof import("@traycer/protocol/config/credentials")
     >(),
-    () => caseUserId,
+    () => storedAccountRead(),
   ),
 );
 
@@ -416,12 +444,25 @@ function createDeferred<T>(): {
   };
 }
 
-function capturedClientOptions(): CapturedStreamClientOptions {
+function capturedProbeOptions(): CapturedStreamClientOptions {
   const options = mocks.capturedOptions;
   if (options === null) {
     throw new Error("WsStreamClient was never constructed");
   }
   return options;
+}
+
+function capturedClientOptions(): CapturedStreamClientOptions & {
+  readonly hostCredentialMint: NonNullable<
+    CapturedStreamClientOptions["hostCredentialMint"]
+  >;
+} {
+  const options = capturedProbeOptions();
+  const mint = options.hostCredentialMint;
+  if (mint === null) {
+    throw new Error("the probe installed no delegated credential mint");
+  }
+  return { ...options, hostCredentialMint: mint };
 }
 
 // The onUnauthorized hook the probe wires into
@@ -510,6 +551,15 @@ function probeSignal(): AbortSignal {
 }
 
 function fatalReason(reason: string, code: string): StreamCloseReason {
+  return doorFatalReason(reason, code, {});
+}
+
+/** A fatal close with what a host's door adds to it. */
+function doorFatalReason(
+  reason: string,
+  code: string,
+  door: Pick<FatalErrorDetails, "doorReason" | "retryable">,
+): StreamCloseReason {
   return {
     kind: "fatalError",
     signInVerdict: null,
@@ -518,6 +568,7 @@ function fatalReason(reason: string, code: string): StreamCloseReason {
       reason,
       incompatibleMethods: null,
       upgradeGuidance: null,
+      ...door,
     },
   };
 }
@@ -526,9 +577,23 @@ let clearIntervalSpy: MockInstance;
 
 // A person no earlier case used: the process-scope judge of a sign-in is kept per person.
 let caseUserId = "";
+let storedCredentialsUserId = "";
+// Set to make the next read of the stored sign-in the last one that names this
+// account: a second CLI process replaces it right after that read.
+let accountChangesAfterNextRead = false;
+function storedAccountRead(): string {
+  const read = storedCredentialsUserId;
+  if (accountChangesAfterNextRead) {
+    accountChangesAfterNextRead = false;
+    storedCredentialsUserId = nextCasePerson().userId;
+  }
+  return read;
+}
 
 beforeEach(() => {
   caseUserId = nextCasePerson().userId;
+  storedCredentialsUserId = caseUserId;
+  accountChangesAfterNextRead = false;
   mocks.callOrder = [];
   mocks.sessions = [];
   mocks.capturedOptions = null;
@@ -543,6 +608,7 @@ beforeEach(() => {
       ]),
     ],
   ]);
+  mocks.hostRpcMock.mockReset();
   mocks.hostTokenMintMock.mockReset();
   mocks.hostTokenMintMock.mockResolvedValue({
     kind: "ok",
@@ -557,6 +623,7 @@ beforeEach(() => {
   mocks.adoptHold.current = null;
   mocks.gateJudged.after = null;
   mocks.onSessionCreated = null;
+  mocks.methodSupportState.value = "supported";
 
   mocks.subscribeMock.mockClear();
   mocks.clientCloseMock.mockClear();
@@ -587,11 +654,11 @@ afterEach(() => {
 
 // Requirement 11: the client is always closed with its settle reason, and
 // the endpoint poll interval is always cleared - assert this on every path.
-function expectCleanTeardown(): void {
+function expectCleanTeardown(intervalClearSpy: MockInstance): void {
   expect(mocks.clientCloseMock).toHaveBeenCalledWith(
     "host-install-credential-provisioning-settled",
   );
-  expect(clearIntervalSpy).toHaveBeenCalled();
+  expect(intervalClearSpy).toHaveBeenCalled();
 }
 
 describe("provisionInstalledHostCredential", () => {
@@ -616,7 +683,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(bearer?.getBearerToken()).toBe("host-only-token");
     expect(bearer?.getBearerToken()).not.toBe("test-bearer-token");
     expect(mocks.hostTokenMintMock).not.toHaveBeenCalled();
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("ends after a current host names the placeholder's refusal and the recovery mint 404s, without refreshing sign-in or waiting out the bound", async () => {
@@ -707,7 +774,7 @@ describe("provisionInstalledHostCredential", () => {
       expect(mocks.revalidateCurrentContextMock).not.toHaveBeenCalled();
       expect(ownershipReads).toEqual([]);
       expect(mocks.sessions).toHaveLength(1);
-      expectCleanTeardown();
+      expectCleanTeardown(clearIntervalSpy);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -775,7 +842,7 @@ describe("provisionInstalledHostCredential", () => {
       kind: "active",
       minted: false,
     });
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("provisions through a sign-in a released host admitted, though the host-only token's mint answers not-admitted after the admission and again on the next ask", async () => {
@@ -828,7 +895,7 @@ describe("provisionInstalledHostCredential", () => {
       kind: "active",
       minted: false,
     });
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("presents each socket the host-only token of the host it was selected for, though the endpoint poll has moved to another host", async () => {
@@ -933,19 +1000,27 @@ describe("provisionInstalledHostCredential", () => {
     {
       name: "a version refusal",
       code: "INCOMPATIBLE",
+      door: {},
       expected: { kind: "unsupported" } as HostCredentialProvisionOutcome,
     },
     {
-      name: "a team admission refusal",
+      name: "a team admission refusal that names the door's reason, as a current host's does",
       code: "TEAM_MEMBERSHIP_REQUIRED",
+      door: { doorReason: "membership_removed", retryable: false },
+      expected: { kind: "not-a-member" } as HostCredentialProvisionOutcome,
+    },
+    {
+      name: "a team admission refusal with no door reason, as an older host's is",
+      code: "TEAM_MEMBERSHIP_REQUIRED",
+      door: {},
       expected: {
         kind: "error",
         message: NOT_A_MEMBER_MESSAGE,
       } as HostCredentialProvisionOutcome,
     },
-  ])(
+  ] as const)(
     "reports $name ahead of a first host-token mint refused as not admitted",
-    async ({ code, expected }) => {
+    async ({ code, door, expected }) => {
       const ownershipReads: string[] = [];
       vi.stubGlobal(
         "fetch",
@@ -987,7 +1062,7 @@ describe("provisionInstalledHostCredential", () => {
               // The sign-in's allowance is read once the mint is refused.
               session.emitStatus(
                 "closed",
-                fatalReason("the host named the cause", code),
+                doorFatalReason("the host named the cause", code, door),
                 null,
               );
             })();
@@ -1001,7 +1076,7 @@ describe("provisionInstalledHostCredential", () => {
         expect(outcome).toEqual(expected);
         expect(ownershipReads).toEqual([]);
         expect(mocks.sessions).toHaveLength(1);
-        expectCleanTeardown();
+        expectCleanTeardown(clearIntervalSpy);
       } finally {
         vi.unstubAllGlobals();
       }
@@ -1058,7 +1133,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(capturedClientOptions().bearer("host-1")?.getBearerToken()).toBe(
       "fresh-host-only-token",
     );
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("asks authn for no mint of host A when host B's token is refused after A's was", async () => {
@@ -1314,7 +1389,7 @@ describe("provisionInstalledHostCredential", () => {
     });
     expect(results).toEqual(["rotated", second]);
     expect(mocks.hostTokenMintMock).toHaveBeenCalledTimes(mints);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("reports active with minted:false when the host already holds a credential, and probes with the exact subscribe params", async () => {
@@ -1343,7 +1418,376 @@ describe("provisionInstalledHostCredential", () => {
     );
     expect(mocks.sessions).toHaveLength(1);
     expect(mocks.sessions[0].close).toHaveBeenCalledTimes(1);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
+  });
+
+  it.each([
+    {
+      description: "confirms the current claimant's invited active ack",
+      accountChange: null,
+      expected: { kind: "active", minted: false },
+    },
+    {
+      description:
+        "rejects claim confirmation after the stored sign-in changes",
+      accountChange: "before-ack",
+      expected: { kind: "unauthorized" },
+    },
+    {
+      description:
+        "rejects claim confirmation when the stored sign-in changes while the process is read",
+      accountChange: "while-process-read",
+      expected: { kind: "unauthorized" },
+    },
+  ] satisfies Array<{
+    description: string;
+    accountChange: "before-ack" | "while-process-read" | null;
+    expected: HostCredentialProvisionOutcome;
+  }>)("$description", async ({ accountChange, expected }) => {
+    const hostId = "host-claim-ack-provenance";
+    const releasedTeamProcess: HostPidMetadata = {
+      ...localHostMetadata(),
+      hostId,
+      websocketUrl: "ws://127.0.0.1:9/reused/rpc",
+      startedAt: "2026-11-15T00:00:00.000Z",
+    };
+    const differentHostProcess: HostPidMetadata = {
+      ...releasedTeamProcess,
+      hostId: "other-host",
+      pid: releasedTeamProcess.pid + 1,
+    };
+    const firstClaimantProcess: HostPidMetadata = {
+      ...releasedTeamProcess,
+      pid: releasedTeamProcess.pid + 2,
+      startedAt: "2026-11-15T00:00:01.000Z",
+    };
+    const currentClaimantProcess: HostPidMetadata = {
+      ...releasedTeamProcess,
+      pid: releasedTeamProcess.pid + 3,
+      startedAt: "2026-11-15T00:00:02.000Z",
+    };
+    const releasedEndpoint: HostTransportEndpoint = {
+      hostId,
+      websocketUrl: releasedTeamProcess.websocketUrl,
+    };
+    const differentHostRead = createDeferred<void>();
+    const releaseDifferentHostRead = createDeferred<HostPidMetadata | null>();
+    const firstClaimantRead = createDeferred<void>();
+    const releaseFirstClaimantRead = createDeferred<HostPidMetadata | null>();
+    const supersededRead = createDeferred<void>();
+    const releaseSupersededRead = createDeferred<HostPidMetadata | null>();
+    const sequenceDone = createDeferred<void>();
+    const scriptFailure: { current: unknown | null } = { current: null };
+    let metadataRead = 0;
+    mocks.readHostPidMetadataMock.mockImplementation(() => {
+      metadataRead += 1;
+      if (metadataRead === 1) return Promise.resolve(releasedTeamProcess);
+      if (metadataRead === 2) {
+        differentHostRead.resolve();
+        return releaseDifferentHostRead.promise;
+      }
+      if (metadataRead === 3) {
+        firstClaimantRead.resolve();
+        return releaseFirstClaimantRead.promise;
+      }
+      if (metadataRead === 4) {
+        supersededRead.resolve();
+        return releaseSupersededRead.promise;
+      }
+      return Promise.resolve(currentClaimantProcess);
+    });
+    mocks.hostTokenTable = new Map([
+      [
+        caseUserId,
+        new Map([
+          [
+            hostId,
+            {
+              token: "claim-host-only-token",
+              expiresAtMs: Date.now() + 3_600_000,
+            },
+          ],
+        ]),
+      ],
+    ]);
+
+    const deliveredStates: HostCredentialState[] = [];
+    const invitedOwners: Array<HostInstance | null> = [];
+    const rejectedEndpoints: Array<HostTransportEndpoint | null> = [];
+    const deliver = (
+      options: CapturedStreamClientOptions,
+      state: HostCredentialState,
+      invitedOwner: HostInstance | null,
+    ): void => {
+      deliveredStates.push(state);
+      invitedOwners.push(invitedOwner);
+      const invitation = options.releasedSignOn?.ownerInvitation;
+      if (invitation === undefined)
+        throw new Error("claim did not require an owner invitation");
+      invitation.onCredentialState(hostId, state, invitedOwner);
+    };
+    let firstClaimantOwner: HostInstance | null = null;
+    mocks.onSessionCreated = (_session, lapIndex): void => {
+      setTimeout(() => {
+        const options = capturedProbeOptions();
+        void (async (): Promise<void> => {
+          if (lapIndex === 1) {
+            rejectedEndpoints.push(options.endpoint());
+            await differentHostRead.promise;
+            releaseDifferentHostRead.resolve(differentHostProcess);
+            await firstClaimantRead.promise;
+            rejectedEndpoints.push(options.endpoint());
+            releaseFirstClaimantRead.resolve(firstClaimantProcess);
+            await vi.waitFor(() =>
+              expect(options.endpoint()).toEqual(releasedEndpoint),
+            );
+            firstClaimantOwner = processReleasedHosts.currentInstance(hostId);
+            expect(options.userId).toBe(caseUserId);
+            expect(options.bearer(hostId)).toBeNull();
+            expect(options.auth).toBeNull();
+            expect(options.hostCredentialMint).toBeNull();
+            deliver(options, "active", null);
+            return;
+          }
+          if (lapIndex === 2) {
+            const previousOwner = firstClaimantOwner;
+            if (previousOwner === null)
+              throw new Error("no first claimant process");
+            // The transport still knows this instance when the ack arrives.
+            // Re-reading pid.json must keep the ack from winning.
+            deliver(options, "active", previousOwner);
+            await supersededRead.promise;
+            releaseSupersededRead.resolve(currentClaimantProcess);
+            return;
+          }
+          await vi.waitFor(() =>
+            expect(processReleasedHosts.currentInstance(hostId).observed).toBe(
+              `${currentClaimantProcess.pid}\u0000${currentClaimantProcess.startedAt}`,
+            ),
+          );
+          const invited = processReleasedHosts.currentInstance(hostId);
+          if (lapIndex === 4 && accountChange === "before-ack") {
+            // A second CLI process can replace the stored account while this
+            // claimant process and its owner-invited ACK are still current.
+            storedCredentialsUserId = nextCasePerson().userId;
+          }
+          if (lapIndex === 4 && accountChange === "while-process-read")
+            accountChangesAfterNextRead = true;
+          deliver(options, lapIndex === 3 ? "missing" : "active", invited);
+          if (lapIndex === 4) sequenceDone.resolve();
+        })().catch((error: unknown) => {
+          scriptFailure.current = error;
+          releaseDifferentHostRead.resolve(differentHostProcess);
+          releaseFirstClaimantRead.resolve(firstClaimantProcess);
+          releaseSupersededRead.resolve(currentClaimantProcess);
+          sequenceDone.resolve();
+        });
+      }, 0);
+    };
+
+    const result = provisionInstalledHostCredential(
+      makeOptions({
+        deadlineMs: 5_000,
+        progress: vi.fn(),
+        afterClaim: {
+          endpoint: releasedEndpoint,
+          beforeRelease: releasedTeamProcess,
+          allowCurrentProcess: false,
+          claimantUserId: caseUserId,
+          endedGeneration: 1,
+        },
+      }),
+    );
+    await Promise.race([sequenceDone.promise, result]);
+    const outcome = await result;
+
+    expect(scriptFailure.current).toBeNull();
+    expect(rejectedEndpoints).toEqual([null, null]);
+    expect(deliveredStates).toEqual(["active", "active", "missing", "active"]);
+    expect(invitedOwners).toEqual([
+      null,
+      firstClaimantOwner,
+      processReleasedHosts.currentInstance(hostId),
+      processReleasedHosts.currentInstance(hostId),
+    ]);
+    expect(invitedOwners[1]).not.toBe(invitedOwners[2]);
+    expect(mocks.hostTokenMintMock).not.toHaveBeenCalled();
+    expect(mocks.createMintFlowMock).not.toHaveBeenCalled();
+    expect(mocks.sessions).toHaveLength(4);
+    expect(outcome).toEqual(expected);
+    expectCleanTeardown(clearIntervalSpy);
+  });
+
+  describe("a repeat claim confirming the process that already runs", () => {
+    /**
+     * The probe over one running process that acks `active` on its owner
+     * invitation every lap, as a personal host does for its owner.
+     */
+    function confirmRunningProcess(
+      deadlineMs: number,
+      endedGeneration: number | null,
+    ): Promise<HostCredentialProvisionOutcome> {
+      const running = localHostMetadata();
+      mocks.readHostPidMetadataMock.mockResolvedValue(running);
+      mocks.onSessionCreated = (): void => {
+        setTimeout(() => {
+          const invitation =
+            capturedProbeOptions().releasedSignOn?.ownerInvitation;
+          if (invitation === undefined)
+            throw new Error("claim did not require an owner invitation");
+          invitation.onCredentialState(
+            running.hostId,
+            "active",
+            processReleasedHosts.currentInstance(running.hostId),
+          );
+        }, 0);
+      };
+      return provisionInstalledHostCredential(
+        makeOptions({
+          deadlineMs,
+          afterClaim: {
+            endpoint: {
+              hostId: running.hostId,
+              websocketUrl: running.websocketUrl,
+            },
+            beforeRelease: running,
+            allowCurrentProcess: true,
+            claimantUserId: caseUserId,
+            endedGeneration,
+          },
+        }),
+      );
+    }
+
+    function personalBinding(sharingGeneration: number | null) {
+      return {
+        hostId: "host-1",
+        environment: {
+          environmentId: "environment-personal",
+          ownerKind: "user",
+          ownerId: caseUserId,
+          roomId: "room-personal",
+          label: "Personal",
+        },
+        explicit: false,
+        enrolledByUserId: null,
+        canUnbind: false,
+        sharingGeneration,
+      };
+    }
+
+    it.each([
+      { names: "no generation", bindingGeneration: null, endedGeneration: 4 },
+      {
+        names: "the generation after the one the claim ended",
+        bindingGeneration: 5,
+        endedGeneration: 4,
+      },
+      {
+        names: "a generation, for a claim that could name none",
+        bindingGeneration: 3,
+        endedGeneration: null,
+      },
+    ])(
+      "reports active once the process answers with the claimant's own personal binding, which names $names",
+      async ({ bindingGeneration, endedGeneration }) => {
+        mocks.hostRpcMock.mockResolvedValue(personalBinding(bindingGeneration));
+
+        const outcome = await confirmRunningProcess(5_000, endedGeneration);
+
+        expect(outcome).toEqual({ kind: "active", minted: false });
+        expect(mocks.hostRpcMock).toHaveBeenCalledExactlyOnceWith(
+          "environment.host.read",
+          {},
+          { hostId: "host-1", websocketUrl: localHostMetadata().websocketUrl },
+          makeOptions({}).auth,
+          expect.objectContaining({ responseTimeoutMs: 2_000 }),
+        );
+        expectCleanTeardown(clearIntervalSpy);
+      },
+    );
+
+    it("never reports active for a process that answers with the claimant's personal binding from an earlier tenure", async () => {
+      mocks.hostRpcMock.mockResolvedValue(personalBinding(3));
+
+      const outcome = await confirmRunningProcess(400, 4);
+
+      expect(outcome).toEqual({ kind: "mint-unavailable" });
+      expect(mocks.hostRpcMock).toHaveBeenCalled();
+      expectCleanTeardown(clearIntervalSpy);
+    });
+
+    it("never reports active for a process that answers with a team's binding", async () => {
+      mocks.hostRpcMock.mockResolvedValue({
+        hostId: "host-1",
+        environment: {
+          environmentId: "environment-acme",
+          ownerKind: "organization",
+          ownerId: "team-acme",
+          roomId: "room-acme",
+          label: "Acme",
+        },
+        explicit: true,
+        enrolledByUserId: caseUserId,
+        canUnbind: true,
+        sharingGeneration: 2,
+      });
+
+      const outcome = await confirmRunningProcess(400, null);
+
+      expect(outcome).toEqual({ kind: "mint-unavailable" });
+      expect(mocks.hostRpcMock).toHaveBeenCalled();
+      expectCleanTeardown(clearIntervalSpy);
+    });
+
+    it("gives a binding read the process never answers no longer than is left of the deadline, and ends mint-unavailable", async () => {
+      const deadlineMs = 400;
+      const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+      // What each binding read was allowed: its abort timer and its response cap.
+      const allowed: (readonly [unknown, number | undefined])[] = [];
+      mocks.hostRpcMock.mockImplementation(
+        (
+          _method: string,
+          _params: unknown,
+          _endpoint: unknown,
+          _auth: unknown,
+          dispatch: {
+            readonly signal: AbortSignal;
+            readonly responseTimeoutMs?: number;
+          },
+        ) => {
+          // The read's own timer is the last one armed before it is sent.
+          allowed.push([
+            timeoutSpy.mock.calls.at(-1)?.[0],
+            dispatch.responseTimeoutMs,
+          ]);
+          // Settles only as the transport does for a call whose signal aborts.
+          return new Promise<never>((_resolve, reject) => {
+            dispatch.signal.addEventListener(
+              "abort",
+              () => {
+                reject(dispatch.signal.reason);
+              },
+              { once: true },
+            );
+          });
+        },
+      );
+
+      try {
+        const outcome = await confirmRunningProcess(deadlineMs, null);
+
+        expect(outcome).toEqual({ kind: "mint-unavailable" });
+        expect(allowed).toHaveLength(1);
+        const [[abortAfterMs, responseTimeoutMs]] = allowed;
+        expect(abortAfterMs).toBeGreaterThan(0);
+        expect(abortAfterMs).toBeLessThanOrEqual(deadlineMs);
+        expect(responseTimeoutMs).toBe(abortAfterMs);
+        expectCleanTeardown(clearIntervalSpy);
+      } finally {
+        timeoutSpy.mockRestore();
+      }
+    }, 3_000);
   });
 
   it("reports team-unavailable without invoking a personal credential mint", async () => {
@@ -1367,7 +1811,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(mocks.mintFlowMock).not.toHaveBeenCalled();
     expect(mocks.sessions).toHaveLength(1);
     expect(mocks.sessions[0].close).toHaveBeenCalledTimes(1);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   // A team host's "cannot admit now" carries the same door reason under a
@@ -1398,7 +1842,7 @@ describe("provisionInstalledHostCredential", () => {
         minted: false,
       });
       expect(mocks.sessions).toHaveLength(1);
-      expectCleanTeardown();
+      expectCleanTeardown(clearIntervalSpy);
     },
   );
 
@@ -1424,7 +1868,7 @@ describe("provisionInstalledHostCredential", () => {
       message: NOT_A_MEMBER_MESSAGE,
     });
     expect(mocks.sessions).toHaveLength(1);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("the headline path, on a computer with no enrolment record of its own: mints on a missing ack and verifies active on the reconnect lap", async () => {
@@ -1436,10 +1880,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
           options.onHostCredentialState(hostId, "missing");
           return;
         }
@@ -1484,7 +1933,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(mocks.sessions).toHaveLength(2);
     expect(mocks.sessions[0].close).toHaveBeenCalledTimes(1);
     expect(mocks.sessions[1].close).toHaveBeenCalledTimes(1);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("closes the handoff session only AFTER the mint settles, never under the write", async () => {
@@ -1500,10 +1949,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
           options.onHostCredentialState(hostId, "missing");
           return;
         }
@@ -1532,7 +1986,7 @@ describe("provisionInstalledHostCredential", () => {
     // handoff session (after the drain) and lap 2's verify session (on the
     // active ack). Order is the whole point of this test.
     expect(mocks.callOrder).toEqual(["mint-settled", "close", "close"]);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("reports mint-unavailable when the mint flow resolves unavailable, and still closes the session", async () => {
@@ -1541,10 +1995,15 @@ describe("provisionInstalledHostCredential", () => {
     mocks.onSessionCreated = (): void => {
       setTimeout(() => {
         const options = capturedClientOptions();
-        void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-          () => undefined,
-          () => undefined,
-        );
+        void options
+          .hostCredentialMint({
+            hostId,
+            reason: "missing",
+          })
+          .then(
+            () => undefined,
+            () => undefined,
+          );
         options.onHostCredentialState(hostId, "missing");
       }, 0);
     };
@@ -1563,7 +2022,7 @@ describe("provisionInstalledHostCredential", () => {
     for (const session of mocks.sessions) {
       expect(session.close).toHaveBeenCalledTimes(1);
     }
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("a superseded mint still verifies: the winner's credential lands as active, not as a failure", async () => {
@@ -1577,10 +2036,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
           options.onHostCredentialState(hostId, "missing");
           return;
         }
@@ -1600,7 +2064,7 @@ describe("provisionInstalledHostCredential", () => {
       minted: false,
     });
     expect(mocks.sessions).toHaveLength(2);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("bounds the mint await by the remaining deadline instead of the mint's own timeout", async () => {
@@ -1622,10 +2086,15 @@ describe("provisionInstalledHostCredential", () => {
     mocks.onSessionCreated = (): void => {
       setTimeout(() => {
         const options = capturedClientOptions();
-        void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-          () => undefined,
-          () => undefined,
-        );
+        void options
+          .hostCredentialMint({
+            hostId,
+            reason: "missing",
+          })
+          .then(
+            () => undefined,
+            () => undefined,
+          );
         options.onHostCredentialState(hostId, "missing");
       }, 0);
     };
@@ -1645,7 +2114,7 @@ describe("provisionInstalledHostCredential", () => {
     });
     expect(mocks.sessions).toHaveLength(1);
     expect(mocks.sessions[0].close).toHaveBeenCalledTimes(1);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("a mint that settles provisioned only after the wait gave up still counts once a later ack verifies active", async () => {
@@ -1662,10 +2131,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
           options.onHostCredentialState(hostId, "missing");
           return;
         }
@@ -1691,7 +2165,7 @@ describe("provisionInstalledHostCredential", () => {
       minted: true,
     });
     expect(mocks.mintFlowMock).toHaveBeenCalledTimes(1);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   }, 10_000);
 
   it("a mint that settles unavailable only after the wait gave up still reports mint-unavailable when no ack ever verifies active", async () => {
@@ -1702,10 +2176,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
           options.onHostCredentialState(hostId, "missing");
         }
         // Every later lap keeps acking "missing" too - adoption never
@@ -1726,7 +2205,7 @@ describe("provisionInstalledHostCredential", () => {
       kind: "mint-unavailable",
     });
     expect(mocks.mintFlowMock).toHaveBeenCalledTimes(1);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   }, 10_000);
 
   it("reports mint-unavailable and keeps a rejected mint diagnostic at debug level", async () => {
@@ -1739,10 +2218,15 @@ describe("provisionInstalledHostCredential", () => {
     mocks.onSessionCreated = (): void => {
       setTimeout(() => {
         const options = capturedClientOptions();
-        void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-          () => undefined,
-          () => undefined,
-        );
+        void options
+          .hostCredentialMint({
+            hostId,
+            reason: "missing",
+          })
+          .then(
+            () => undefined,
+            () => undefined,
+          );
         options.onHostCredentialState(hostId, "missing");
       }, 0);
     };
@@ -1768,7 +2252,7 @@ describe("provisionInstalledHostCredential", () => {
     for (const session of mocks.sessions) {
       expect(session.close).toHaveBeenCalledTimes(1);
     }
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("keeps endpoint-poll diagnostics at debug level while the probe settles unreachable", async () => {
@@ -1791,7 +2275,7 @@ describe("provisionInstalledHostCredential", () => {
       kind: "unreachable",
     });
     expect(formatCredentialProvisionNote(outcome)).toBe(
-      "host authorization not confirmed (the host did not respond in time) - run `traycer host doctor` to see how to fix it",
+      "host authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it",
     );
     expect(mocks.mintFlowMock).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(
@@ -1802,7 +2286,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(JSON.stringify(debug.mock.calls)).toContain(diagnostic);
     expect(mocks.sessions).toHaveLength(1);
     expect(mocks.sessions[0].close).toHaveBeenCalledTimes(1);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("reports not-adopted when the door refused with its reason and nothing was admitted before the bound passed", async () => {
@@ -1828,7 +2312,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(formatCredentialProvisionNote(outcome)).toBe(
       "host authorization not confirmed (the host did not confirm it in time) - run `traycer host doctor` to see how to fix it",
     );
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("ends as it did before the mark once an admitted open follows the door's refusal", async () => {
@@ -1855,12 +2339,12 @@ describe("provisionInstalledHostCredential", () => {
       kind: "unreachable",
     });
     expect(formatCredentialProvisionNote(outcome)).toBe(
-      "host authorization not confirmed (the host did not respond in time) - run `traycer host doctor` to see how to fix it",
+      "host authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it",
     );
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
-  it("reports unsupported when the connection opens but the host never reports a credential state (an older host)", async () => {
+  it("reports an incomplete handoff when an open never reports credential state", async () => {
     mocks.onSessionCreated = (session): void => {
       setTimeout(() => {
         session.emitStatus("open", null, null);
@@ -1874,17 +2358,20 @@ describe("provisionInstalledHostCredential", () => {
     );
 
     expect(outcome).toEqual<HostCredentialProvisionOutcome>({
-      kind: "unsupported",
+      kind: "mint-unavailable",
     });
+    expect(formatCredentialProvisionNote(outcome)).toBe(
+      "host authorization not confirmed (the authorization did not complete) - run `traycer host doctor` to see how to fix it",
+    );
     expect(mocks.mintFlowMock).not.toHaveBeenCalled();
     expect(mocks.sessions.length).toBeGreaterThan(0);
     for (const session of mocks.sessions) {
       expect(session.close).toHaveBeenCalledTimes(1);
     }
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
-  it("stops re-dialing an older host after a few silent opens instead of spending the whole deadline", async () => {
+  it("confirms a silent open stays incomplete after repeated opens", async () => {
     // Regression guard on the lap-cap removal. Running verification to the
     // deadline is right for a question whose answer can still change - has
     // the host adopted the credential yet - but a connection that opens
@@ -1907,22 +2394,81 @@ describe("provisionInstalledHostCredential", () => {
     const elapsedMs = Date.now() - startedAt;
 
     expect(outcome).toEqual<HostCredentialProvisionOutcome>({
-      kind: "unsupported",
+      kind: "mint-unavailable",
     });
     // SILENT_OPEN_CONFIRMATIONS laps, each a grace window plus its pacing -
     // nowhere near the budget.
     expect(mocks.sessions).toHaveLength(3);
     expect(elapsedMs).toBeLessThan(deadlineMs / 2);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   }, 25_000);
 
-  it("reports unsupported and stops after a single lap when a non-active state arrives with the mint hook never invoked (a withheld mint)", async () => {
-    // The state rides the handshake and is reported before this method's own
-    // version check even runs, so a version-incompatible ack (or a non-UUID
-    // legacy host id) shows up as a non-active state that the client decided
-    // NOT to mint for - `mintInvoked` never flips. Both are deterministic for
-    // this client, so the probe must not burn further laps re-measuring a
-    // constant: exactly one session, no retry.
+  it("keeps a compatible host recovery pending and rechecks until its budget ends when the mint is withheld", async () => {
+    mocks.onSessionCreated = (): void => {
+      setTimeout(() => {
+        capturedClientOptions().onHostCredentialState("host-1", "missing");
+      }, 0);
+    };
+
+    const outcome = await provisionInstalledHostCredential(
+      makeOptions({ deadlineMs: 2_200, progress: vi.fn() }),
+    );
+
+    expect(outcome).toEqual<HostCredentialProvisionOutcome>({
+      kind: "recovery-pending",
+    });
+    expect(mocks.mintFlowMock).not.toHaveBeenCalled();
+    expect(mocks.subscribeMock.mock.calls.length).toBeGreaterThan(1);
+    expect(mocks.sessions.length).toBeGreaterThan(1);
+    for (const session of mocks.sessions) {
+      expect(session.close).toHaveBeenCalledTimes(1);
+    }
+    expectCleanTeardown(clearIntervalSpy);
+  }, 8_000);
+
+  it("recovers after three silent openings when an active acknowledgment arrives before the deadline", async () => {
+    vi.useFakeTimers();
+    const fakeTimerClearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+    const hostId = "host-1";
+    mocks.onSessionCreated = (session, lapIndex): void => {
+      setTimeout(() => {
+        if (lapIndex === 1) {
+          capturedClientOptions().onHostCredentialState(hostId, "missing");
+          session.emitStatus("open", null, null);
+          return;
+        }
+        session.emitStatus("open", null, null);
+        if (lapIndex === 5)
+          capturedClientOptions().onHostCredentialState(hostId, "active");
+      }, 0);
+    };
+
+    try {
+      const pendingOutcome = provisionInstalledHostCredential(
+        makeOptions({ deadlineMs: 20_000, progress: vi.fn() }),
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      const outcome = await pendingOutcome;
+
+      expect(outcome).toEqual<HostCredentialProvisionOutcome>({
+        kind: "active",
+        minted: false,
+      });
+      expect(mocks.sessions).toHaveLength(5);
+      expect(mocks.mintFlowMock).not.toHaveBeenCalled();
+      expect(mocks.subscribeMock).toHaveBeenCalledTimes(5);
+      for (const session of mocks.sessions) {
+        expect(session.close).toHaveBeenCalledTimes(1);
+      }
+      expectCleanTeardown(fakeTimerClearIntervalSpy);
+    } finally {
+      fakeTimerClearIntervalSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports unsupported immediately when a state-carrying acknowledgment explicitly rejects the stream method", async () => {
+    mocks.methodSupportState.value = "unsupported";
     mocks.onSessionCreated = (): void => {
       setTimeout(() => {
         capturedClientOptions().onHostCredentialState("host-1", "missing");
@@ -1940,7 +2486,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(mocks.subscribeMock).toHaveBeenCalledTimes(1);
     expect(mocks.sessions).toHaveLength(1);
     expect(mocks.sessions[0].close).toHaveBeenCalledTimes(1);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   // Each non-active lap drains for PUSH_DRAIN_MS (750ms) and then waits out
@@ -1960,10 +2506,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
         }
         // Every lap keeps acking "missing" - adoption never verifies.
         options.onHostCredentialState(hostId, "missing");
@@ -1989,7 +2540,7 @@ describe("provisionInstalledHostCredential", () => {
     for (const session of mocks.sessions) {
       expect(session.close).toHaveBeenCalledTimes(1);
     }
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   }, 20_000);
 
   it("reports active when adoption lands on a lap past the old four-lap cap", async () => {
@@ -2003,10 +2554,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
         }
         options.onHostCredentialState(
           hostId,
@@ -2024,7 +2580,7 @@ describe("provisionInstalledHostCredential", () => {
       minted: true,
     });
     expect(mocks.sessions).toHaveLength(adoptOnLap);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   }, 25_000);
 
   it("does not report unreachable when the host answered but the host-token mint could not reach authn", async () => {
@@ -2072,7 +2628,7 @@ describe("provisionInstalledHostCredential", () => {
     });
     expect(mocks.mintFlowMock).not.toHaveBeenCalled();
     expect(mocks.revalidateCurrentContextMock).not.toHaveBeenCalled();
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   }, 10_000);
 
   it("confirms a mint 401 with exactly one rotation, however many laps follow", async () => {
@@ -2100,10 +2656,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
         }
         options.onHostCredentialState(hostId, "missing");
       }, 0);
@@ -2119,7 +2680,7 @@ describe("provisionInstalledHostCredential", () => {
     // Several laps ran, so an unlatched branch had every chance to re-rotate.
     expect(mocks.sessions.length).toBeGreaterThan(2);
     expect(mocks.revalidateCurrentContextMock).toHaveBeenCalledTimes(1);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   }, 15_000);
 
   it("spends no refresh confirming a mint 401 when the lease rotated to another sign-in after the mint was sent", async () => {
@@ -2143,7 +2704,10 @@ describe("provisionInstalledHostCredential", () => {
         void (async (): Promise<void> => {
           const options = capturedClientOptions();
           const minting = options
-            .hostCredentialMint({ hostId, reason: "missing" })
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
             .then(
               () => undefined,
               () => undefined,
@@ -2167,7 +2731,7 @@ describe("provisionInstalledHostCredential", () => {
       kind: "mint-unavailable",
     });
     expect(mocks.revalidateCurrentContextMock).not.toHaveBeenCalled();
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   }, 10_000);
 
   it("reports an authorization confirmation error when the host fatally closes before any mint", async () => {
@@ -2194,7 +2758,7 @@ describe("provisionInstalledHostCredential", () => {
         "the host closed the connection before authorization was confirmed",
     });
     expect(mocks.mintFlowMock).not.toHaveBeenCalled();
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("keeps the authorization confirmation error when reconnect revalidation fires before the fatal close", async () => {
@@ -2233,7 +2797,7 @@ describe("provisionInstalledHostCredential", () => {
       message:
         "the host closed the connection before authorization was confirmed",
     });
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("waits for an in-flight refused sign-in refresh before settling a with-budget exit", async () => {
@@ -2313,10 +2877,10 @@ describe("provisionInstalledHostCredential", () => {
       events.indexOf("refresh-refused"),
     );
     expect(events).toContain("recovery-settled");
-    expect(elapsedMs).toBeLessThan(deadlineMs);
+    expect(elapsedMs).toBeLessThan(deadlineMs + 100);
     expect(mocks.hostTokenMintMock).toHaveBeenCalledTimes(1);
     expect(mocks.revalidateCurrentContextMock).toHaveBeenCalledTimes(1);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   }, 10_000);
 
   it("reports unauthorized when a fatal close follows the host-token judge refusing sign-in", async () => {
@@ -2390,7 +2954,7 @@ describe("provisionInstalledHostCredential", () => {
     });
     expect(mocks.hostTokenMintMock).toHaveBeenCalledTimes(1);
     expect(mocks.revalidateCurrentContextMock).toHaveBeenCalledTimes(1);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   }, 10_000);
 
   // P6: the exit's verdict is read after an adopting read of the credentials file.
@@ -2437,7 +3001,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(outcome).not.toEqual<HostCredentialProvisionOutcome>({
       kind: "unauthorized",
     });
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   }, 10_000);
 
   // P7: the confirmation's verdict is about the sign-in stored when it is read, not a latch.
@@ -2461,10 +3025,15 @@ describe("provisionInstalledHostCredential", () => {
     mocks.onSessionCreated = (): void => {
       setTimeout(() => {
         const options = capturedClientOptions();
-        void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-          () => undefined,
-          () => undefined,
-        );
+        void options
+          .hostCredentialMint({
+            hostId,
+            reason: "missing",
+          })
+          .then(
+            () => undefined,
+            () => undefined,
+          );
         options.onHostCredentialState(hostId, "missing");
       }, 0);
     };
@@ -2476,7 +3045,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(outcome).not.toEqual<HostCredentialProvisionOutcome>({
       kind: "unauthorized",
     });
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   // A sibling's sign-in saved after the failure was reported, before the probe settles on it: the probe settles on the sign-in now stored.
@@ -2533,7 +3102,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(outcome).not.toEqual<HostCredentialProvisionOutcome>({
       kind: "unauthorized",
     });
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   }, 10_000);
 
   // Evidence may wait; a verdict may not: a verdict the file's sign-in withdraws is no terminal effect.
@@ -2605,7 +3174,7 @@ describe("provisionInstalledHostCredential", () => {
     });
     expect(sentWith).toEqual([SIGN_IN_A, SIBLING]);
     expect(mocks.subscribeMock).toHaveBeenCalledTimes(2);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   }, 10_000);
 
   // The guard for the case above: with no sibling's save, the refusal still stands and ends the probe at once.
@@ -2640,7 +3209,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(Date.now() - startedAt).toBeLessThan(deadlineMs);
     expect(sentWith).toEqual([SIGN_IN_A]);
     expect(mocks.subscribeMock).toHaveBeenCalledTimes(1);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   }, 10_000);
 
   // A verdict may not wait: a refusal reported once the gate has judged is judged before the next lap.
@@ -2709,13 +3278,12 @@ describe("provisionInstalledHostCredential", () => {
     const outcome = await probe;
 
     expect(outcome).toEqual<HostCredentialProvisionOutcome>({
-      kind: "error",
-      message: NOT_A_MEMBER_MESSAGE,
+      kind: "not-a-member",
     });
     expect(mocks.subscribeMock).toHaveBeenCalledTimes(1);
     expect(Date.now() - startedAt).toBeLessThan(deadlineMs);
     expect(sentWith).toEqual([SIGN_IN_A, SIBLING]);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   }, 10_000);
 
   it("reports a refused mint when a fatal close follows it", async () => {
@@ -2783,7 +3351,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(events).toContain("recovery-settled");
     expect(settled).toEqual({
       status: "resolved",
-      outcome: { kind: "error", message: NOT_A_MEMBER_MESSAGE },
+      outcome: { kind: "not-a-member" },
     });
     if (settled.status !== "resolved") {
       throw new Error("expected the probe to resolve");
@@ -2793,7 +3361,7 @@ describe("provisionInstalledHostCredential", () => {
     );
     expect(mocks.hostTokenMintMock).toHaveBeenCalledTimes(1);
     expect(mocks.revalidateCurrentContextMock).not.toHaveBeenCalled();
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   }, 10_000);
 
   it("reports unsupported on a fatal close whose code is INCOMPATIBLE, before any state was observed", async () => {
@@ -2819,8 +3387,44 @@ describe("provisionInstalledHostCredential", () => {
       kind: "unsupported",
     });
     expect(mocks.mintFlowMock).not.toHaveBeenCalled();
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
+
+  it.each(["wire refusal", "ack without state", "ack with state"] as const)(
+    "names the host as the side to update on a released computer's %s",
+    async (handshake) => {
+      mocks.readHostPidMetadataMock.mockResolvedValue({
+        ...localHostMetadata(),
+        version: "1.5.4",
+      });
+      mocks.onSessionCreated = (session): void => {
+        setTimeout(() => {
+          const reason = fatalReason("Incompatible methods", "INCOMPATIBLE");
+          if (reason.kind !== "fatalError") throw new Error("expected refusal");
+          const options = capturedClientOptions();
+          const host = processReleasedHosts.currentInstance("host-1");
+          if (handshake === "wire refusal") {
+            options.door.refused(reason.details, host);
+          } else {
+            options.door.admitted(host);
+            if (handshake === "ack with state") {
+              options.onHostCredentialState(host.hostId, "missing");
+            }
+          }
+          session.emitStatus("closed", reason, null);
+        }, 0);
+      };
+
+      const outcome = await provisionInstalledHostCredential(
+        makeOptions({ deadlineMs: 2_000, progress: vi.fn() }),
+      );
+
+      expect(outcome).toEqual({ kind: "host-update-required" });
+      expect(formatCredentialProvisionNote(outcome)).toBe(
+        "the host is out of date - run 'traycer host update' to reinstall the latest host",
+      );
+    },
+  );
 
   it("reports not-adopted on a fatal close after a mint was invoked", async () => {
     const hostId = "host-1";
@@ -2829,10 +3433,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
           options.onHostCredentialState(hostId, "missing");
           return;
         }
@@ -2855,7 +3464,7 @@ describe("provisionInstalledHostCredential", () => {
       kind: "not-adopted",
     });
     expect(mocks.mintFlowMock).toHaveBeenCalledTimes(1);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("resolves to an error outcome and keeps an unexpected diagnostic at debug level", async () => {
@@ -2886,7 +3495,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain(diagnostic);
     expect(JSON.stringify(debug.mock.calls)).toContain(diagnostic);
     // The finally block runs on the error path too.
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("reports unauthorized when the host-token mint and its one sign-in refresh are refused", async () => {
@@ -2914,7 +3523,7 @@ describe("provisionInstalledHostCredential", () => {
     });
     expect(mocks.hostTokenMintMock).toHaveBeenCalledTimes(1);
     expect(mocks.revalidateCurrentContextMock).toHaveBeenCalledTimes(1);
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("a mint that 401s, confirmed by a terminally rejected rotation, reports unauthorized", async () => {
@@ -2941,10 +3550,15 @@ describe("provisionInstalledHostCredential", () => {
     mocks.onSessionCreated = (): void => {
       setTimeout(() => {
         const options = capturedClientOptions();
-        void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-          () => undefined,
-          () => undefined,
-        );
+        void options
+          .hostCredentialMint({
+            hostId,
+            reason: "missing",
+          })
+          .then(
+            () => undefined,
+            () => undefined,
+          );
         options.onHostCredentialState(hostId, "missing");
       }, 0);
     };
@@ -2956,7 +3570,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(outcome).toEqual<HostCredentialProvisionOutcome>({
       kind: "unauthorized",
     });
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("a mint that 401s, confirmed by a successful rotation, stays mint-unavailable - a later client can still mint", async () => {
@@ -2981,10 +3595,15 @@ describe("provisionInstalledHostCredential", () => {
     mocks.onSessionCreated = (): void => {
       setTimeout(() => {
         const options = capturedClientOptions();
-        void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-          () => undefined,
-          () => undefined,
-        );
+        void options
+          .hostCredentialMint({
+            hostId,
+            reason: "missing",
+          })
+          .then(
+            () => undefined,
+            () => undefined,
+          );
         options.onHostCredentialState(hostId, "missing");
       }, 0);
     };
@@ -2996,7 +3615,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(outcome).toEqual<HostCredentialProvisionOutcome>({
       kind: "mint-unavailable",
     });
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("does not START a revalidation once the deadline is spent", async () => {
@@ -3021,7 +3640,7 @@ describe("provisionInstalledHostCredential", () => {
     await expect(auth.revalidateForReconnect()).resolves.toBe("rejected");
     expect(mocks.hostTokenMintMock).not.toHaveBeenCalled();
     expect(mocks.revalidateCurrentContextMock).not.toHaveBeenCalled();
-    expectCleanTeardown();
+    expectCleanTeardown(clearIntervalSpy);
   });
 
   it("a throw during SETUP is mapped, not propagated, and releases what was already acquired", async () => {

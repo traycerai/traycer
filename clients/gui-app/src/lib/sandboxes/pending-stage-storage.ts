@@ -6,6 +6,18 @@ import {
   STORE_KEYS,
 } from "@/lib/persist/keys";
 import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
+import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
+import {
+  desktopUndeliveredSends,
+  readUndeliveredSend,
+  readUndeliveredSendAt,
+  writeUndeliveredSends,
+} from "@/lib/persist/undelivered-sends-port";
+import {
+  dispatchRetryHolds,
+  type UndeliveredSendStoreName,
+  type UndeliveredSendWrite,
+} from "@traycer-clients/shared/undelivered-sends-operations";
 
 import type { PendingStageRetryAction } from "./pending-sandbox-send-transition";
 
@@ -37,6 +49,15 @@ function retryFor(stage: Record<string, unknown>, value: unknown): boolean {
   return record(value) && value.clientRequestId === stage.clientRequestId;
 }
 
+function normalizeSavedStage(
+  stage: Record<string, unknown>,
+): Record<string, unknown> {
+  const { failure } = stage;
+  return record(failure) && failure.kind === "agent-not-offered"
+    ? { ...stage, failure: { kind: "no-provider" } }
+    : stage;
+}
+
 /**
  * Retry is a mailbox, not permission to mutate the owner's stage. Its separate
  * record survives stale stage writes and never overwrites creation progress.
@@ -46,8 +67,17 @@ function retryFor(stage: Record<string, unknown>, value: unknown): boolean {
 function createPendingRetryStorage(
   field: "bySurface" | "sends",
   matches: (item: Record<string, unknown>, retry: unknown) => boolean,
+  extraWrites: (
+    name: UndeliveredSendStoreName,
+  ) => readonly UndeliveredSendWrite[],
 ): StateStorage<void> {
-  const storage = createRecordMapStorage(field);
+  // The desktop keeps these records in main, where each is a compare-and-set.
+  const desktop = desktopUndeliveredSends();
+  const storage = desktop
+    ? createDesktopRecordMapStorage(field, extraWrites)
+    : createRecordMapStorage(field);
+  const read = (key: string): string | null =>
+    desktop ? readUndeliveredSend(key) : localStorage.getItem(key);
   return {
     getItem: (name) => {
       const snapshot: unknown = parse(storage.getItem(name));
@@ -59,8 +89,15 @@ function createPendingRetryStorage(
         return null;
       const stages: Record<string, unknown> = {};
       const records = snapshot.state[field];
-      for (const [key, stage] of Object.entries(records)) {
-        if (key.startsWith(RETRY_REGISTER_PREFIX) || !record(stage)) continue;
+      for (const [key, stored] of Object.entries(records)) {
+        if (key.startsWith(RETRY_REGISTER_PREFIX) || !record(stored)) continue;
+        let stage = stored;
+        if (field === "bySurface") stage = normalizeSavedStage(stored);
+        else if (record(stored.stopStage))
+          stage = {
+            ...stored,
+            stopStage: normalizeSavedStage(stored.stopStage),
+          };
         const retry = records[`${RETRY_REGISTER_PREFIX}${key}`];
         stages[key] = matches(stage, retry)
           ? { ...stage, retryRequest: retry }
@@ -86,7 +123,7 @@ function createPendingRetryStorage(
         records[key] = progress;
         const registerId = `${RETRY_REGISTER_PREFIX}${key}`;
         const retry: unknown = parse(
-          localStorage.getItem(recordMapStorageKey(name, registerId)),
+          read(recordMapStorageKey(name, registerId)),
         );
         if (matches(stage, retry)) records[registerId] = retry;
       }
@@ -103,29 +140,20 @@ function createPendingRetryStorage(
 }
 
 export function createPendingStageStorage(): StateStorage<void> {
-  return createPendingRetryStorage("bySurface", retryFor);
+  return createPendingRetryStorage("bySurface", retryFor, () => []);
 }
 
-/** Pending claims keep their mailbox separate from receipt/progress writes too. */
-export function createPendingSendStorage(): StateStorage<void> {
-  return createPendingRetryStorage("sends", dispatchRetryFor);
-}
-
-function dispatchRetryFor(
-  send: Record<string, unknown>,
-  value: unknown,
-): boolean {
-  const dispatch = send.dispatch;
-  return (
-    record(value) &&
-    send.userId === value.userId &&
-    send.delivery === null &&
-    send.ended !== true &&
-    record(dispatch) &&
-    record(dispatch.input) &&
-    dispatch.input.chatId === value.chatId &&
-    dispatch.input.hostId === value.hostId
-  );
+/**
+ * Pending claims keep their mailbox separate from receipt/progress writes too.
+ * On the desktop main keeps the newest `deliveredKept` delivered sends of the
+ * live store, so two windows never trim different sets.
+ */
+export function createPendingSendStorage(
+  deliveredKept: number,
+): StateStorage<void> {
+  return createPendingRetryStorage("sends", dispatchRetryHolds, (name) => [
+    { kind: "cap-delivered", name, keep: deliveredKept },
+  ]);
 }
 
 /** No writer of a Retry request can replace an immutable claim or resurrect a receipt. */
@@ -139,16 +167,27 @@ export function requestPendingDispatchRetry(input: {
   const recordKey = recordMapStorageKey(name, input.id);
   const request: PendingDispatchRetryRequest = { ...input, id: uuidv4() };
   const key = recordMapStorageKey(name, `${RETRY_REGISTER_PREFIX}${input.id}`);
+  if (desktopUndeliveredSends()) {
+    return writeRetryRequest(
+      {
+        kind: "put-retry",
+        key,
+        value: JSON.stringify(request),
+        guard: { kind: "dispatch", sendKey: recordKey },
+      },
+      request.id,
+    );
+  }
   try {
     const before: unknown = parse(localStorage.getItem(recordKey));
-    if (!record(before) || !dispatchRetryFor(before, request)) return null;
+    if (!record(before) || !dispatchRetryHolds(before, request)) return null;
     localStorage.setItem(key, JSON.stringify(request));
     const saved: unknown = parse(localStorage.getItem(key));
     const after: unknown = parse(localStorage.getItem(recordKey));
     return record(saved) &&
       saved.id === request.id &&
       record(after) &&
-      dispatchRetryFor(after, request)
+      dispatchRetryHolds(after, request)
       ? request.id
       : null;
   } catch {
@@ -166,6 +205,32 @@ export function requestPendingStageRetry(input: {
   readonly action: PendingStageRetryAction;
 }): string | null {
   const { name, surfaceKey, userId, clientRequestId, sendId } = input;
+  if (desktopUndeliveredSends()) {
+    const id = uuidv4();
+    return writeRetryRequest(
+      {
+        kind: "put-retry",
+        key: recordMapStorageKey(name, `${RETRY_REGISTER_PREFIX}${surfaceKey}`),
+        value: JSON.stringify({
+          id,
+          action: input.action,
+          userId,
+          clientRequestId,
+        } satisfies PendingStageRetryRequest),
+        guard: {
+          kind: "stage",
+          sendKey: recordMapStorageKey(
+            persistKey(STORE_KEYS.pendingSandboxSend),
+            sendId,
+          ),
+          stageKey: recordMapStorageKey(name, surfaceKey),
+          userId,
+          clientRequestId,
+        },
+      },
+      id,
+    );
+  }
   try {
     const send: unknown = parse(
       localStorage.getItem(
@@ -198,6 +263,27 @@ export function requestPendingStageRetry(input: {
     );
     localStorage.setItem(key, JSON.stringify(request));
     return request.id;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The desktop's mailbox write: main writes it only while the request it
+ * names still holds, in the same step that checks it. A request is for a
+ * record that exists now, so it takes the live clear revision: a clear in
+ * between removed that record, and the guard refuses it.
+ */
+function writeRetryRequest(
+  write: Extract<UndeliveredSendWrite, { kind: "put-retry" }>,
+  id: string,
+): string | null {
+  try {
+    const { revision } = readUndeliveredSendAt(write.guard.sendKey);
+    const result = writeUndeliveredSends([write], revision);
+    return result.kind === "written" && result.outcomes[0] === "written"
+      ? id
+      : null;
   } catch {
     return null;
   }

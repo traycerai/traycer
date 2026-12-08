@@ -1,3 +1,4 @@
+import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -82,7 +83,13 @@ function ownerResult(
 ): HostOwnershipResult {
   return {
     kind: "ok",
-    host: { hostId, owner, kind: "personal", remoteAccess: false },
+    host: {
+      hostId,
+      owner,
+      kind: "personal",
+      sharingGeneration: null,
+      environmentId: null,
+    },
   };
 }
 
@@ -159,6 +166,7 @@ async function createOwnerHarness(input: {
     authorityRegistry: null,
     requestCoordinator: null,
     selectedHostId: () => LOCAL_HOST_ID,
+    servingDecision: () => NO_SERVING_PEER_DECISION,
     connectionRegistry: {
       directory: {
         findById: (hostId) => directory.findById(hostId),
@@ -248,7 +256,7 @@ afterEach(() => {
 });
 
 describe("landing team line uses the resolved host owner", () => {
-  it("reads local ownership even while Remote access is off", async () => {
+  it("reads local ownership with no remote entry for the host", async () => {
     const harness = await createOwnerHarness({
       owner: { current: TEAM_OWNER },
       remoteEntries: [],

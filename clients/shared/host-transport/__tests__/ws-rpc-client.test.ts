@@ -1,3 +1,16 @@
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  createFakeAuthorityClock,
+  createTestAuthority,
+} from "../../host-selection/__tests__/selection-authority-harness";
+import { createInProcessSelectionAuthorityClient } from "../../host-selection/in-process-selection-authority";
+import { SelectionEvidenceKernel } from "../../host-selection/selection-evidence-kernel";
+import {
+  CONFIRMED_DEATH_REFUSAL_STREAK,
+  RETURN_TO_TARGET_STABILITY_MS,
+  silentAuthorityLog,
+} from "../../host-selection/selection-authority-engine";
+import { POOL_HOST_ID } from "../../host-client/host-directory";
 import {
   NO_TRANSPORT_EVIDENCE,
   type TransportEvidenceReporter,
@@ -8,6 +21,7 @@ import type {
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/index";
 import {
   defineFallbackMethodDegrade,
   defineFloorAwareVersionedRpcRegistry,
@@ -64,6 +78,7 @@ import { createAuthAwareMessenger } from "../auth-aware-messenger";
 import { createRetryingMessenger } from "../retrying-messenger";
 import { localShutdownRefusalSource } from "../local-shutdown-refusal";
 import {
+  CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
   UNARY_CAPABILITY_PERSISTENT_SESSION,
   UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
   type ClientFrame,
@@ -75,6 +90,18 @@ import {
   type HostOpenAckFrame,
 } from "@traycer/protocol/framework/ws-protocol";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import {
+  admitTaggedLoopbackOpen,
+  CURRENT_PACKAGED_HOST_ADMISSION_FIXTURE,
+  TAGGED_HOST_ADMISSION_FIXTURES,
+} from "@traycer-clients/shared/test-fixtures/tagged-host-admission";
+import {
+  createHostRpcTierPlan,
+  decideHostRpcDispatch,
+  HOST_UNARY_RPC_ROUTES,
+  type HostServingDecision,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import { wasUpdateRestartRefusedBeforeEntry } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
@@ -418,6 +445,7 @@ function makeReleasedUnaryRig(input: {
     doorRefusals: () => doorRefusals,
     mintAttempts: mutable.mintAttempts,
     setCurrent: mutable.setCurrent,
+    callerSignal: callerLifetime.signal,
     abortCaller: () => callerLifetime.abort(),
     start: async (responseTimeoutMs: number | undefined) => {
       const previousCount = sockets.length;
@@ -698,6 +726,7 @@ type RecordedEvidenceCall =
       readonly hostId: string;
       readonly sessionId: string;
       readonly transportKind: SelectionTransportKind;
+      readonly hostInstanceId?: string;
     }
   | {
       readonly method: "sessionLost";
@@ -710,6 +739,7 @@ type RecordedEvidenceCall =
       readonly hostId: string;
       readonly attemptId: string;
       readonly transportKind: SelectionTransportKind;
+      readonly hostInstanceId?: string;
     }
   | {
       readonly method: "reportDialRefusal";
@@ -756,6 +786,11 @@ type RecordedEvidenceCall =
       readonly hostId: string;
       readonly tombstoneId: string;
       readonly expiresAt: number | null;
+    }
+  | {
+      readonly method: "reportFinalStop";
+      readonly hostId: string;
+      readonly hostInstanceId: string;
     };
 
 /**
@@ -770,12 +805,14 @@ class RecordingEvidence implements TransportEvidenceReporter {
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
+    hostInstanceId: string | undefined,
   ): void {
     this.calls.push({
       method: "sessionEstablished",
       hostId,
       sessionId,
       transportKind,
+      ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
     });
   }
 
@@ -796,12 +833,14 @@ class RecordingEvidence implements TransportEvidenceReporter {
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
+    hostInstanceId: string | undefined,
   ): void {
     this.calls.push({
       method: "reportDialSuccess",
       hostId,
       attemptId,
       transportKind,
+      ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
     });
   }
 
@@ -902,6 +941,10 @@ class RecordingEvidence implements TransportEvidenceReporter {
       tombstoneId,
       expiresAt,
     });
+  }
+
+  reportFinalStop(hostId: string, hostInstanceId: string): void {
+    this.calls.push({ method: "reportFinalStop", hostId, hostInstanceId });
   }
 }
 
@@ -1075,6 +1118,51 @@ describe("WsRpcClient", () => {
         RELEASED_TEST_SIGN_IN,
       ]);
     });
+
+    it.each([
+      ["on its own socket", []],
+      ["on an adopted session", [UNARY_CAPABILITY_PERSISTENT_SESSION]],
+    ])(
+      "sends nothing %s for a write a Clear ended while the computer was registering",
+      async (_path, capabilities) => {
+        const rig = makeReleasedUnaryRig({
+          row: { owner: { kind: "user", id: RELEASED_TEST_USER } },
+          initialToken: null,
+          outcomes: [unavailable, unavailable],
+        });
+        let cleared = false;
+        guardHostDispatch(rig.callerSignal, () => !cleared);
+
+        const first = await rig.start(undefined);
+        const outcome = first.pending.catch((error: unknown) => error);
+        first.socket.fireMessage(
+          doorFatal(
+            "registering",
+            "This computer does not know its owner yet",
+            true,
+          ),
+        );
+        const second = await socketAfter(rig.sockets, 1);
+        await openRecordedSocket(second);
+        second.socket.fireMessage(
+          doorFatal("owner_sign_in", "sign-in invited", false),
+        );
+        const invited = await socketAfter(rig.sockets, 2);
+        await openRecordedSocket(invited);
+        const nextFrame = invited.socket.nextSend();
+        cleared = true;
+        invited.socket.fireMessage(
+          openAckWithOptionalHostEchoAndCapabilities(
+            { major: 1, minor: 0 },
+            capabilities,
+          ),
+        );
+
+        await Promise.race([outcome, nextFrame]);
+        expect(invited.sent.map(({ kind }) => kind)).toEqual(["open"]);
+        expect(await outcome).toBeInstanceOf(HostRequestAbortedError);
+      },
+    );
 
     it("returns the existing no-token error when registering lasts through a unary response deadline", async () => {
       vi.useFakeTimers();
@@ -1660,6 +1748,182 @@ describe("WsRpcClient", () => {
     }
     expect(sockets).toHaveLength(2);
   });
+
+  it.each(TAGGED_HOST_ADMISSION_FIXTURES)(
+    "loopback epoch-3 OPEN is admitted by $line only when its host-token audience matches",
+    async (hostLine) => {
+      const { factory, sockets, nextSocket } = makeFactory();
+      const identity = {
+        kind: "desktop" as const,
+        compatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
+        appVersion: "2.0.0",
+      };
+      const raw = new WsRpcClient<typeof testRegistry>({
+        clientIdentity: identity,
+        registry: testRegistry,
+        requestId: () => "req-loopback-tagged-host",
+        webSocketFactory: factory,
+        dialTimeoutMs: 1000,
+        frameTimeoutMs: 1000,
+        hostAttestationWindowMs: 0,
+        evidence: NO_TRANSPORT_EVIDENCE,
+      });
+      const client = new BoundWsRpcClient(
+        raw,
+        authorityForToken("fake-host-token"),
+      );
+      const socketCreated = nextSocket();
+      const pending = client.request("host.echo", { message: "hi" });
+      await socketCreated;
+      const recorded = sockets[0];
+      if (recorded === undefined) {
+        throw new Error("the loopback OPEN did not create a websocket");
+      }
+      const openSent = recorded.socket.nextSend();
+      recorded.socket.fireOpen();
+      await openSent;
+      const openFrame = expectOpenFrame(recorded.sent[0]);
+      expect(openFrame.clientIdentity).toEqual(identity);
+      expect(openFrame.token).toBe("fake-host-token");
+
+      const decision = admitTaggedLoopbackOpen(
+        hostLine,
+        openFrame.clientIdentity,
+        openFrame.token,
+        "host",
+      );
+      if (decision.kind === "fatal") {
+        recorded.socket.fireMessage({
+          kind: "fatalError",
+          details: decision.details,
+        });
+        recorded.socket.fireClose(4401, "unauthorized", true);
+        await expect(pending).rejects.toSatisfy((error: unknown) => {
+          return (
+            error instanceof HostRpcError &&
+            error.code === decision.details.code &&
+            error.fatalDetails?.code === decision.details.code
+          );
+        });
+        expect(recorded.sent).toHaveLength(1);
+        return;
+      }
+
+      const requestSent = recorded.socket.nextSend();
+      recorded.socket.fireMessage(
+        openAckWithOptionalHostEcho({ major: 1, minor: 0 }),
+      );
+      await requestSent;
+      const request = expectRequestFrame(recorded.sent[1]);
+      recorded.socket.fireMessage({
+        kind: "response",
+        requestId: request.requestId,
+        method: request.method,
+        schemaVersion: request.schemaVersion,
+        result: { echoed: "HI" },
+        error: null,
+      });
+      await expect(pending).resolves.toEqual({ echoed: "HI" });
+      expect(recorded.sent).toHaveLength(2);
+    },
+  );
+
+  it.each([true, false] as const)(
+    "current packaged floor 3 refuses epoch-2 desktop loopback OPEN with pool=$poolConfigured",
+    async (poolConfigured) => {
+      const { factory, sockets, nextSocket } = makeFactory();
+      const currentHost = CURRENT_PACKAGED_HOST_ADMISSION_FIXTURE;
+      const raw = new WsRpcClient<typeof testRegistry>({
+        clientIdentity: {
+          kind: "desktop",
+          compatibilityEpoch: 2,
+          appVersion: "1.5.4",
+        },
+        registry: testRegistry,
+        requestId: () => "req-loopback-epoch-2",
+        webSocketFactory: factory,
+        dialTimeoutMs: 1000,
+        frameTimeoutMs: 1000,
+        hostAttestationWindowMs: 0,
+        evidence: NO_TRANSPORT_EVIDENCE,
+      });
+      const client = new BoundWsRpcClient(
+        raw,
+        authorityForToken("fake-host-token"),
+      );
+      const socketCreated = nextSocket();
+      const pending = client.request("host.echo", { message: "hi" });
+      await socketCreated;
+      const recorded = sockets[0];
+      if (recorded === undefined) {
+        throw new Error("the loopback OPEN did not create a websocket");
+      }
+      const openSent = recorded.socket.nextSend();
+      recorded.socket.fireOpen();
+      await openSent;
+      const openFrame = expectOpenFrame(recorded.sent[0]);
+      expect(openFrame.token).toBe("fake-host-token");
+      expect(openFrame.clientIdentity).toMatchObject({
+        kind: "desktop",
+        compatibilityEpoch: 2,
+      });
+
+      const decision = admitTaggedLoopbackOpen(
+        currentHost,
+        openFrame.clientIdentity,
+        openFrame.token,
+        "host",
+      );
+      expect(decision.kind).toBe("fatal");
+      if (decision.kind !== "fatal") {
+        throw new Error("the epoch-2 loopback identity was accepted");
+      }
+      expect(decision.details.clientCompatibilityRequirement).toMatchObject({
+        minimumCompatibilityEpoch: 3,
+        observedCompatibilityEpoch: 2,
+        failure: "below-minimum",
+        observedClientKind: "desktop",
+      });
+      recorded.socket.fireMessage({
+        kind: "fatalError",
+        details: decision.details,
+      });
+      recorded.socket.fireClose(4001, "incompatible", true);
+      await expect(pending).rejects.toSatisfy((error: unknown) => {
+        return (
+          error instanceof HostRpcError &&
+          error.code === "INCOMPATIBLE" &&
+          error.fatalDetails?.clientCompatibilityRequirement
+            ?.minimumCompatibilityEpoch === 3
+        );
+      });
+      expect(recorded.sent).toHaveLength(1);
+
+      const pool = poolConfigured ? poolEntry : null;
+      const serving: HostServingDecision = {
+        servingPeer: poolConfigured ? poolEntry : null,
+        servingPeerMethods: null,
+        servingPeerEnvironmentId: null,
+      };
+      const route = HOST_UNARY_RPC_ROUTES["epic.listTasks"];
+      const dispatch = decideHostRpcDispatch(
+        "epic.listTasks",
+        route,
+        mockLocalHostEntry,
+        null,
+        createHostRpcTierPlan(pool),
+        null,
+        serving,
+        null,
+      );
+      expect(dispatch).toMatchObject({
+        kind: "dispatch",
+        entry: {
+          hostId: poolConfigured ? poolEntry.hostId : mockLocalHostEntry.hostId,
+        },
+      });
+    },
+  );
 
   it("omits only a null appVersion, never the identity or the epoch", async () => {
     const { factory, sockets } = makeFactory();
@@ -5817,6 +6081,72 @@ async function openEchoRequest(
   return { open, request };
 }
 
+describe("WsRpcClient profile refusal codes capability", () => {
+  it("lists profile.refusalCodes/1 on the persistent OPEN and on the one-shot OPEN after a legacy peer", async () => {
+    const { factory, sockets, nextSocket } = makeFactory();
+    let requestNumber = 0;
+    const client = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => `req-profile-codes-${(requestNumber += 1)}`,
+      webSocketFactory: factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+    const authority = authorityForToken("token-abc");
+    const echo = (message: string) =>
+      client.request(
+        "host.echo",
+        { message },
+        {
+          idempotencyKey: null,
+          authority,
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      );
+
+    const firstReady = nextSocket();
+    const first = echo("persistent");
+    await firstReady;
+    const firstSocket = sockets[0];
+    if (firstSocket === undefined) throw new Error("expected the first socket");
+    // A peer that does not grant a persistent session, so the next request
+    // dials a one-shot OPEN.
+    const firstOpen = await openEchoRequest(firstSocket, []);
+    expect(firstOpen.open.capabilities).toContain(
+      UNARY_CAPABILITY_PERSISTENT_SESSION,
+    );
+    expect(firstOpen.open.capabilities).toContain(
+      CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
+    );
+    firstSocket.socket.fireMessage(
+      correlatedResponse(firstOpen.request, { echoed: "PERSISTENT" }, null),
+    );
+    await first;
+
+    const secondReady = nextSocket();
+    const second = echo("one-shot");
+    await secondReady;
+    const secondSocket = sockets[1];
+    if (secondSocket === undefined)
+      throw new Error("expected the one-shot socket");
+    const secondOpen = await openEchoRequest(secondSocket, []);
+    expect(secondOpen.open.capabilities).not.toContain(
+      UNARY_CAPABILITY_PERSISTENT_SESSION,
+    );
+    expect(secondOpen.open.capabilities).toContain(
+      CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
+    );
+    secondSocket.socket.fireMessage(
+      correlatedResponse(secondOpen.request, { echoed: "ONE-SHOT" }, null),
+    );
+    await second;
+  });
+});
+
 describe("WsRpcClient local shutdown response refusals", () => {
   it.each([
     { label: "persistent", persistent: true },
@@ -6532,3 +6862,133 @@ describe("WsRpcClient negotiated-manifest publication", () => {
     await expect(pending).resolves.toEqual({ echoed: "HI" });
   });
 });
+
+it.each([
+  [false, false],
+  [true, false],
+  [true, true],
+])(
+  "returns to a departed local computer; second identified channel: %s, managed stop: %s",
+  async (withStream, managedStop) => {
+    const hostId = mockLocalHostEntry.hostId;
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: hostId,
+        hosts: [{ hostId, kind: "local", teamOwned: false, route: "relay" }],
+      },
+      initialIdentityKey: "local-rpc-return",
+      localHostEnsure: {
+        ensureReady: () =>
+          managedStop
+            ? new Promise<{ ok: true }>(() => undefined)
+            : Promise.resolve({ ok: true }),
+      },
+      poolConfigured: true,
+      clock,
+    });
+    const authorityClient = createInProcessSelectionAuthorityClient(
+      authority.engine,
+      silentAuthorityLog,
+    );
+    const kernel = new SelectionEvidenceKernel({
+      client: authorityClient,
+      now: clock.now,
+      log: silentAuthorityLog,
+    });
+    await kernel.start();
+    kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
+    const { factory, sockets } = makeFactory();
+    const rpc = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => "local-rpc-return",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1000,
+      frameTimeoutMs: 1000,
+      hostAttestationWindowMs: 0,
+      evidence: kernel,
+    });
+    const firstAbort = new AbortController();
+    const secondAbort = new AbortController();
+    const first = rpc
+      .request(
+        "host.echo",
+        { message: "hello" },
+        {
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+          idempotencyKey: null,
+          authority: {
+            ...authorityForToken("token"),
+            abortSignal: firstAbort.signal,
+          },
+        },
+      )
+      .catch(() => null);
+    try {
+      await flush();
+      expect(sockets).toHaveLength(1);
+      sockets[0].socket.fireOpen();
+      await flush();
+      expect(authority.engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId,
+      });
+      sockets[0].socket.fireClose(1006, "lost", false);
+      firstAbort.abort();
+      await first;
+      clock.advance(90_000);
+      for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK; n += 1)
+        kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws");
+      if (managedStop) kernel.reportFinalStop(hostId, "old-instance");
+      expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      const second = rpc
+        .request(
+          "host.echo",
+          { message: "hello" },
+          {
+            replayMustBeKeyed: false,
+            requiredHostMethodVersion: null,
+            idempotencyKey: null,
+            authority: {
+              ...authorityForToken("token"),
+              abortSignal: secondAbort.signal,
+            },
+          },
+        )
+        .catch(() => null);
+      await flush();
+      expect(sockets).toHaveLength(2);
+      sockets[1].socket.fireOpen();
+      await flush();
+      clock.advance(10_000);
+      if (managedStop) {
+        expect(authority.engine.snapshot().leases[0]?.status).toBe("dead");
+      }
+      if (withStream)
+        kernel.sessionEstablished(
+          hostId,
+          "identified-stream",
+          "local-ws",
+          "instance-new",
+        );
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS - (managedStop ? 1 : 10_001));
+      expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      clock.advance(1);
+      expect(authority.engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId,
+      });
+      secondAbort.abort();
+      await second;
+    } finally {
+      firstAbort.abort();
+      secondAbort.abort();
+      kernel.dispose();
+      authority.dispose();
+      authorityClient.dispose();
+    }
+  },
+);

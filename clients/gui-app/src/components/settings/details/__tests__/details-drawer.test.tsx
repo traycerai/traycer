@@ -42,6 +42,7 @@ import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentHistoryResponse } from "@traycer/protocol/host/environment/configuration-contracts";
+import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
 import type {
   EnvironmentSecretRemovalV12,
   EnvironmentSecretsListResponseV12,
@@ -346,6 +347,25 @@ describe("the drawer's reader scopes", () => {
   });
 });
 
+function cachedHostRow(
+  hostId: string,
+  kind: "personal" | "sandbox",
+  hostLabel: string,
+): EnvironmentHostRecordV12 {
+  return {
+    hostId,
+    hostLabel,
+    hostPlatform: null,
+    enrolledByUserId: null,
+    kind,
+    boundAt: null,
+    reachable: true,
+    lastReportedAt: null,
+    hasLocalRow: null,
+    applied: [],
+  };
+}
+
 describe("the drawer after a sign-in move", () => {
   it("loads the history again under the refreshed bearer", async () => {
     let reads = 0;
@@ -451,8 +471,8 @@ describe("the all-secrets drawer", () => {
       ],
       {
         hosts: [
-          { hostId: "computer-1", kind: "personal", hostLabel: "dev-box" },
-          { hostId: "sandbox-1", kind: "sandbox", hostLabel: "worker" },
+          cachedHostRow("computer-1", "personal", "dev-box"),
+          cachedHostRow("sandbox-1", "sandbox", "worker"),
         ],
       },
     );
@@ -1051,46 +1071,20 @@ describe("a history-reported unused setting", () => {
     });
   }
 
-  it("names a known harness key by its product, never by the raw key", async () => {
+  it("shows the historical host status without exposing raw settings keys", async () => {
     const harness = mountUnused("claude:ANTHROPIC_API_KEY");
     openDrawer(harness, { kind: "host_settings", key: "" }, "Settings");
 
-    const row = await screen.findByText(/not used on sandboxes/);
-    expect(row.textContent).toBe("Claude Code key · not used on sandboxes");
+    const row = await screen.findByText("Not used", { exact: false });
+    expect(row.textContent).toContain("Not used");
     expect(document.body.textContent).not.toMatch(/ANTHROPIC_API_KEY|claude:/);
   });
 
-  it("keeps an already-friendly label as it is", async () => {
-    const harness = mountUnused("Claude Code key");
-    openDrawer(harness, { kind: "host_settings", key: "" }, "Settings");
-
-    const row = await screen.findByText(/not used on sandboxes/);
-    expect(row.textContent).toBe("Claude Code key · not used on sandboxes");
-  });
-
-  it("uses a generic label for an unknown harness instead of exposing its key", async () => {
-    const harness = mountUnused("future_harness:PRIVATE_KEY");
-    openDrawer(harness, { kind: "host_settings", key: "" }, "Settings");
-
-    const row = await screen.findByText(/not used on sandboxes/);
-    expect(row.textContent).toBe("Agent key · not used on sandboxes");
-    expect(document.body.textContent).not.toMatch(/future_harness|PRIVATE_KEY/);
-  });
-
-  it("falls back to a generic key label when the host names no setting, never printing null", async () => {
-    const harness = mountUnused(null);
-    openDrawer(harness, { kind: "host_settings", key: "" }, "Settings");
-
-    const row = await screen.findByText(/not used on sandboxes/);
-    expect(row.textContent).toBe("Agent key · not used on sandboxes");
-    expect(document.body.textContent).not.toMatch(/\bnull\b/);
-  });
-
-  it("keeps the raw key in the diagnostics export for support", async () => {
+  it("keeps the historical reason without adding a provider label to diagnostics", async () => {
     const harness = mountUnused("claude:ANTHROPIC_API_KEY");
     const user = userEvent.setup();
     openDrawer(harness, { kind: "host_settings", key: "" }, "Settings");
-    await screen.findByText(/not used on sandboxes/);
+    await screen.findByText("Not used", { exact: false });
 
     await user.click(
       await screen.findByRole("tab", { name: "Export diagnostics" }),
@@ -1102,7 +1096,7 @@ describe("a history-reported unused setting", () => {
       status: {
         hosts: [
           {
-            item: "Claude Code key",
+            item: null,
             reason: "claude:ANTHROPIC_API_KEY",
           },
         ],
@@ -1322,5 +1316,43 @@ describe("a destroyed host in History", () => {
       "secret_cleanup_confirmed · host_destroyed",
     );
     expect(row.textContent).toContain("Traycer");
+  });
+});
+
+describe("the drawer and a computer with Remote access off", () => {
+  const hostState = (
+    hostId: string,
+    hostName: string,
+    state: "applied" | "not_applied",
+    remoteAccess: { enabled: boolean },
+  ) => ({
+    hostId,
+    hostName,
+    state,
+    reason: state === "applied" ? null : "permission_denied",
+    at: AT,
+    lastReportedAt: AT,
+    remoteAccess,
+  });
+
+  it("names and counts it like any other computer, and reads no hosts route for it", async () => {
+    const harness = mountTeamPage(poolSource("admin"), {
+      "environment.history": () =>
+        history({
+          hostStates: [
+            hostState("host-a", "dev-box", "applied", { enabled: true }),
+            hostState("host-c", "garage-pc", "not_applied", { enabled: false }),
+          ],
+        }),
+    });
+    openDrawer(harness, { kind: "variable", key: "FOO" }, "FOO");
+
+    expect(await screen.findByText("1 not applied on garage-pc")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open garage-pc" })).toBeTruthy();
+    expect(
+      harness.cloudRequests.filter((request) =>
+        new URL(request.url).pathname.endsWith("/hosts"),
+      ),
+    ).toEqual([]);
   });
 });

@@ -46,6 +46,7 @@ import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environm
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type {
   SandboxCreateRequest,
+  SandboxCatalogue,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -322,7 +323,7 @@ export const OCCUPIED_NEW_CHAT_CONTENT: JsonContent = {
   ],
 };
 
-export const NO_AGENT_SENTENCE = "Agents can't run on api-refactor.";
+export const NO_AGENT_SENTENCE = "Codex can't run on api-refactor.";
 
 interface FakeClient {
   readonly hostId: string;
@@ -396,6 +397,8 @@ const mocks = vi.hoisted(() => ({
   directoryRows: [] as HostDirectoryEntry[],
   /** The account's sandbox rows the ready line is read from. */
   sandboxes: [] as SandboxSummary[],
+  /** Optional catalogue answer for a bound chat's resting-sandbox send. */
+  sandboxCatalogue: null as SandboxCatalogue | null,
   authUser: null as AuthenticatedUser | null,
   /** When the list was last read (epoch ms); `0` is a read before any mount. */
   listReadAt: 0,
@@ -919,7 +922,7 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/hooks/sandboxes/use-sandbox-catalogue-query")
     >()),
-    useSandboxCatalogue: () => ({ data: null }),
+    useSandboxCatalogue: () => ({ data: mocks.sandboxCatalogue }),
   }),
 );
 
@@ -1151,7 +1154,7 @@ export const CODEX_SETUP_FAILED: HostAnswers = {
   ],
 };
 
-export const CODEX_NOT_OFFERED: HostAnswers = {
+export const CODEX_MISSING_FROM_HOST: HostAnswers = {
   harnesses: [harnessRow("claude", { available: true })],
   providers: [providerRow("claude-code", { status: "installed" })],
 };
@@ -1626,6 +1629,7 @@ beforeEach(() => {
       environmentId: PERSONAL_ENVIRONMENT_ID,
     }),
   ];
+  mocks.sandboxCatalogue = null;
   mocks.listReadAt = Date.now() + 60_000;
   mocks.listReadSentAt = null;
   mocks.refetchSandboxes.mockReset();

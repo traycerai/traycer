@@ -126,6 +126,7 @@ function renderSection(input: {
           pending: null,
           pack: null,
           targetRefusal: null,
+          acceptsCode: null,
         };
       },
     },
@@ -154,7 +155,6 @@ function renderSection(input: {
           hostId={HOST_ID}
           isSelectedHostLocal
           canAddProfile
-          credentialRefusal={null}
           onOpenCliSettings={() => undefined}
           startInReauth={false}
           failedAttempt={null}
@@ -177,6 +177,34 @@ function renderSection(input: {
 }
 
 describe("ProviderProfileScopedSection offersSignIns", () => {
+  it.each([
+    ["waiting", "Not ready yet", false],
+    ["needs-sign-in", "Needs a sign-in", true],
+  ] as const)(
+    "offers sign-in appropriately for %s",
+    async (notice, label, offered) => {
+      const row = rowProfile({
+        kind: "managed",
+        signedOut: false,
+        presence: { kind: "no-home" },
+      });
+      renderSection({
+        offers: true,
+        row: {
+          ...row,
+          personNotice: notice,
+          auth: { ...row.auth, status: "unknown" },
+        },
+        signedOut: false,
+        onHostOnly: false,
+      });
+      expect(await screen.findByText(label)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: SIGN_IN }) !== null).toBe(
+        offered,
+      );
+    },
+  );
+
   it("calls Add a profile from its button", async () => {
     const harness = renderSection({
       offers: true,

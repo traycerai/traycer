@@ -4,11 +4,13 @@ import {
   errorCode,
   writeJsonFileAtomic,
 } from "@traycer/protocol/config/credentials-fs";
+import { readCredentialsFile } from "@traycer/protocol/config/credentials";
 import { withCredentialsLock } from "@traycer/protocol/config/credentials-lock";
 import {
   cliCredentialsPath,
   type Environment,
 } from "@traycer/protocol/config/paths";
+import { readAccessTokenFamilyId } from "./jwt-exp";
 import type { HostTokenPersistence } from "./host-token-source";
 import {
   parseHostTokenFile,
@@ -41,30 +43,29 @@ export function createHostTokenFilePersistence(options: {
   readonly environment: Environment;
   readonly lockWaitMs: number;
   readonly lockPollIntervalMs: number;
-  /** Run under the lock before each change, for a check of the file it guards. */
-  readonly beforeChange?: () => Promise<void>;
-  /** A fresh credentials read under the lock, used for bulk retirement. */
-  readonly readCurrentUserId?: () => Promise<string | null>;
 }): HostTokenPersistence {
   const path = hostTokensPath(options.environment);
   const lockPath = `${cliCredentialsPath(options.environment)}.lock`;
   const update = async (
     change: (table: HostTokenTable) => HostTokenTable | Promise<HostTokenTable>,
+    signal: AbortSignal | null,
   ): Promise<HostTokenTable> => {
+    const cancelled = (): boolean => signal?.aborted === true;
     const result = await withCredentialsLock(
       {
         lockPath,
         reason: "host-tokens",
         waitMs: options.lockWaitMs,
         pollIntervalMs: options.lockPollIntervalMs,
-        signal: null,
+        signal,
       },
       async () => {
-        if (options.beforeChange !== undefined) await options.beforeChange();
         const latest = await readTable(path);
+        if (cancelled()) return latest;
         const replacement = change(latest);
         const next =
           replacement instanceof Promise ? await replacement : replacement;
+        if (cancelled()) return latest;
         if (next !== latest)
           await writeJsonFileAtomic(path, serializeHostTokenFile(next), 0o600);
         return next;
@@ -74,20 +75,31 @@ export function createHostTokenFilePersistence(options: {
       throw new Error("The credentials lock stayed busy; nothing was saved");
     return result.value;
   };
-  const readCurrentUserId = options.readCurrentUserId;
+  const writeSession = async (
+    userId: string,
+    familyId: string,
+    change: (table: HostTokenTable) => HostTokenTable,
+    signal: AbortSignal | null,
+  ) => {
+    let current = false;
+    const next = await update(async (latest) => {
+      const credentials = await readCredentialsFile(
+        cliCredentialsPath(options.environment),
+      );
+      current =
+        credentials?.user.id === userId &&
+        readAccessTokenFamilyId(credentials.token) === familyId;
+      return current ? change(latest) : latest;
+    }, signal);
+    return { table: next, current };
+  };
   return {
     load: () => readTable(path),
-    update,
-    ...(readCurrentUserId === undefined
-      ? {}
-      : {
-          updateForCurrentUser: (
-            change: (
-              table: HostTokenTable,
-              userId: string | null,
-            ) => HostTokenTable,
-          ) =>
-            update(async (latest) => change(latest, await readCurrentUserId())),
-        }),
+    update: (change) => update(change, null),
+    updateWithSignal: (change, signal) => update(change, signal),
+    writeSession: (userId, familyId, change) =>
+      writeSession(userId, familyId, change, null),
+    writeSessionWithSignal: (userId, familyId, change, signal) =>
+      writeSession(userId, familyId, change, signal),
   };
 }

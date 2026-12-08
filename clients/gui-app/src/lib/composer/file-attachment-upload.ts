@@ -1,3 +1,15 @@
+import {
+  anyAbortSignal,
+  untilAborted,
+} from "@traycer-clients/shared/auth/request-abort";
+import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  draftMirrorWriteIsCurrent,
+  draftMirrorWriteSignal,
+} from "@/lib/drafts/draft-mirror-write-lifetime";
 import { v4 as uuidv4 } from "uuid";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -309,7 +321,11 @@ export function refuseFileAttachment(
   return null;
 }
 
-type PutOutcome = "stored" | "host-outdated" | "failed";
+type PutOutcome = "stored" | "host-outdated" | "failed" | "cancelled";
+
+function fileUploadIsCurrent(signal: AbortSignal): boolean {
+  return !signal.aborted && hostDispatchIsCurrent(signal);
+}
 
 async function putFile(input: {
   readonly put: PutFileBlob;
@@ -324,27 +340,36 @@ async function putFile(input: {
 }): Promise<PutOutcome> {
   const { put, target, file, identity, signal } = input;
   try {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    signal.throwIfAborted();
+    if (!fileUploadIsCurrent(signal)) return "cancelled";
+    const bytes = new Uint8Array(
+      await untilAborted(file.arrayBuffer(), signal),
+    );
+    if (!fileUploadIsCurrent(signal)) return "cancelled";
     // Re-read, so a file whose bytes changed on disk since the pick is not
     // sent under the old digest; the host would refuse it anyway.
-    if ((await sha256Hex(bytes)) !== identity.hash) return "failed";
-    const bytesBase64 = await bytesToBase64Async(bytes);
-    signal.throwIfAborted();
-    const response = await put({
-      target,
-      request: {
-        kind: "file",
-        sha256: identity.hash,
-        bytesBase64,
-        fileName: identity.fileName,
-        mediaType: identity.mediaType,
-      },
+    const hash = await untilAborted(sha256Hex(bytes), signal);
+    if (!fileUploadIsCurrent(signal)) return "cancelled";
+    if (hash !== identity.hash) return "failed";
+    const bytesBase64 = await untilAborted(bytesToBase64Async(bytes), signal);
+    if (!fileUploadIsCurrent(signal)) return "cancelled";
+    const response = await untilAborted(
+      put({
+        target,
+        request: {
+          kind: "file",
+          sha256: identity.hash,
+          bytesBase64,
+          fileName: identity.fileName,
+          mediaType: identity.mediaType,
+        },
+        signal,
+      }),
       signal,
-    });
+    );
+    if (!fileUploadIsCurrent(signal)) return "cancelled";
     return response.ok ? "stored" : "failed";
   } catch (error: unknown) {
-    if (signal.aborted) return "failed";
+    if (!fileUploadIsCurrent(signal)) return "cancelled";
     if (
       error instanceof HostMethodVersionUnsatisfiedError ||
       isDraftsCapabilityMissing(error) ||
@@ -396,12 +421,24 @@ export async function attachFileAttachment(input: {
   readonly put: PutFileBlob;
   readonly insert: FileInsertion;
   readonly settle: FileNodeSettle;
+  readonly writeSignal?: AbortSignal;
 }): Promise<"inserted" | "over-cap" | "dropped"> {
   const { file, target, put, insert, settle } = input;
   // `crypto.subtle` digests off the JS thread; the buffer is dropped as soon
   // as the hash exists and re-read for the upload, so a queued file does not
   // hold its bytes while it waits its turn.
-  const hash = await sha256Hex(new Uint8Array(await file.arrayBuffer()));
+  const lifetime = input.writeSignal ?? draftMirrorWriteSignal();
+  if (!draftMirrorWriteIsCurrent(lifetime)) return "dropped";
+  let hash: string;
+  try {
+    const bytes = await untilAborted(file.arrayBuffer(), lifetime);
+    if (!draftMirrorWriteIsCurrent(lifetime)) return "dropped";
+    hash = await untilAborted(sha256Hex(new Uint8Array(bytes)), lifetime);
+  } catch (error: unknown) {
+    if (!draftMirrorWriteIsCurrent(lifetime)) return "dropped";
+    throw error;
+  }
+  if (!draftMirrorWriteIsCurrent(lifetime)) return "dropped";
   const attrs: ComposerFileAttachmentAttrs = {
     id: uuidv4(),
     hash,
@@ -418,6 +455,10 @@ export async function attachFileAttachment(input: {
     setUploadEntry(attrs.id, { status: "cancelled", controller });
     return placed;
   }
+  const signal = guardHostDispatch(
+    anyAbortSignal([controller.signal, lifetime]),
+    () => draftMirrorWriteIsCurrent(lifetime),
+  );
   void runSerially(async () => {
     if (readFileAttachmentUploadStatus(attrs.id) !== "uploading") return;
     const outcome = await putFile({
@@ -425,9 +466,13 @@ export async function attachFileAttachment(input: {
       target,
       file,
       identity: attrs,
-      signal: controller.signal,
+      signal,
     });
     if (readFileAttachmentUploadStatus(attrs.id) !== "uploading") return;
+    if (outcome === "cancelled") {
+      setUploadEntry(attrs.id, { status: "cancelled", controller });
+      return;
+    }
     if (outcome === "stored") {
       setUploadEntry(attrs.id, { status: "stored", controller });
       settle(attrs.id, { kind: "stored" });

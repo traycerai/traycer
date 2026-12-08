@@ -1,5 +1,7 @@
+import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { create } from "zustand";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   UNRESOLVED_PICK,
   type EnvironmentPick,
@@ -11,7 +13,9 @@ import {
  *
  * Beside `settings-host-scope-store` and independent of it: the Environment
  * dropdown picks what you edit, the Host picker what machine you look at.
- * Kept per window, as that store is, and not persisted.
+ * Kept per window, as that store is. `pick`, with the computer the window
+ * shows inside its configuration, is saved per window and per account by
+ * `SettingsEnvironmentPickPersistLifecycleBridge`, so it survives a reload.
  *
  * `pick` is the person's own choice in this window, `null` until they make
  * one. `defaultPick` is what the dropdown resolves without one (the Local row
@@ -28,7 +32,9 @@ import {
  * answer (a Host Overview following its computer, a Settings host entry)
  * counts the act that started it (`startFollow`) and writes (`followPick`)
  * only while no later act has happened, so any later act, choosing the same
- * row again included, stops it for good.
+ * row again included, stops it for good. A change of account stops every
+ * waiting write too (`endFollows`): a follow started under one sign-in never
+ * writes under another.
  */
 interface SettingsEnvironmentPickState {
   readonly pick: EnvironmentPick | null;
@@ -42,10 +48,35 @@ interface SettingsEnvironmentPickState {
   readonly startFollow: () => number;
   /** Writes only while `act` is still the newest act. */
   readonly followPick: (act: number, pick: EnvironmentPick | null) => void;
+  /** The account changed: no write waiting from before it may land. */
+  readonly endFollows: () => void;
   readonly setDefaultPick: (
     pick: EnvironmentPick,
     hostId: string | null,
   ) => void;
+}
+
+let endsFollowsOnAccountChange = false;
+
+/**
+ * A change of account ends every waiting write at the change itself, in the
+ * same turn as the auth store's write, so a follow from the outgoing account
+ * is refused even by a writer that answers before any effect of the change
+ * has run. Installed with the first follow: before one there is nothing to
+ * end.
+ */
+function endFollowsOnAccountChange(): void {
+  if (endsFollowsOnAccountChange) return;
+  endsFollowsOnAccountChange = true;
+  useAuthStore.subscribe((next, previous) => {
+    const switched =
+      next.contextMetadata?.userId !== previous.contextMetadata?.userId;
+    const signedOut =
+      next.status === "signed-out" && previous.status !== "signed-out";
+    if (switched || signedOut) {
+      useSettingsEnvironmentPickStore.getState().endFollows();
+    }
+  });
 }
 
 export const useSettingsEnvironmentPickStore =
@@ -57,19 +88,21 @@ export const useSettingsEnvironmentPickStore =
     setPick: (pick) => set((state) => ({ pick, acts: state.acts + 1 })),
     setPickUnprompted: (pick) => set({ pick }),
     startFollow: () => {
+      endFollowsOnAccountChange();
       const act = get().acts + 1;
       set({ acts: act });
       return act;
     },
     followPick: (act, pick) =>
       set((state) => (state.acts === act ? { pick } : state)),
+    endFollows: () => set((state) => ({ acts: state.acts + 1 })),
     setDefaultPick: (defaultPick, defaultHostId) =>
       set({ defaultPick, defaultHostId }),
   }));
 
 /** The configuration the Environment group shows in this window. */
 export function useEnvironmentPick(): EnvironmentPick {
-  const hostId = useEffectiveHostId();
+  const hostId = useSettingsDefaultHostId(useEffectiveHostId());
   return useSettingsEnvironmentPickStore(
     (state) =>
       state.pick ??

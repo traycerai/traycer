@@ -12,6 +12,7 @@ import {
   cloudDraftHeadReading,
   cloudDraftHeadSettled,
   cloudDraftIngestSeq,
+  captureDraftMirrorApplyLifetime,
   ingestCloudDraftSummary,
   noteCloudDraftHeadHost,
   releaseCloudDraftHeadRead,
@@ -162,7 +163,7 @@ async function ingest(
     hostId,
     summary,
     document,
-    readOwner: null,
+    readIsCurrent: captureDraftMirrorApplyLifetime(),
   });
 }
 
@@ -967,25 +968,24 @@ describe("cloudDraftHeadReading", () => {
     expect(cloudDraftHeadSettled(summary)).toBe(true);
   });
 
-  it("releases, rather than settles, a read whose apply started under another account", async () => {
+  it("leaves the current claim alone when a read from an ended account tries to apply", async () => {
     const summary = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE);
+    const readIsCurrent = captureDraftMirrorApplyLifetime();
     useAuthStore.setState({
       contextMetadata: { userId: "user-b", username: "b" },
     });
     beginCloudDraftHeadRead(summary);
     expect(cloudDraftHeadReading(summary)).toBe(true);
 
-    // The read was issued under user-a; the window now belongs to user-b.
     await ingestCloudDraftSummary({
       hostId: HOST_ID,
       summary,
       document: cloudDocument(DRAFT_ID, OWNER_HOST_ID, "landing"),
-      readOwner: "user-a",
+      readIsCurrent,
     });
 
     expect(landingIds()).toEqual([]);
-    expect(cloudDraftHeadSettled(summary)).toBe(false);
-    expect(cloudDraftHeadReading(summary)).toBe(false);
+    expect(cloudDraftHeadReading(summary)).toBe(true);
   });
 
   it("still applies and settles a read whose account matches the window's", async () => {
@@ -999,7 +999,7 @@ describe("cloudDraftHeadReading", () => {
       hostId: HOST_ID,
       summary,
       document: cloudDocument(DRAFT_ID, OWNER_HOST_ID, "landing"),
-      readOwner: "user-a",
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
     });
 
     expect(landingIds()).toEqual([DRAFT_ID]);
@@ -1242,7 +1242,7 @@ describe("noteCloudDraftHeadHost", () => {
       document: landingDocumentWithImages(DRAFT_ID, OWNER_HOST_ID, [
         IMAGE_HASH,
       ]),
-      readOwner: OWNER_USER_ID,
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
     });
   }
 
@@ -1262,7 +1262,7 @@ describe("noteCloudDraftHeadHost", () => {
       hostId: HOST_ID,
       summary,
       document: cloudDocument(DRAFT_ID, OWNER_HOST_ID, "landing"),
-      readOwner: OWNER_USER_ID,
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
     });
     expect(cloudDraftHeadSettled(summary)).toBe(true);
     const sources = countSourceChanges();
@@ -1390,7 +1390,7 @@ describe("noteCloudDraftHeadHost", () => {
     expect(sources.count()).toBe(0);
   });
 
-  it("does not mark the ingesting host when the account moves between the apply and its settlement, so the account's return still registers it", async () => {
+  it("waits for a new read to settle and register the host when the account moves during install", async () => {
     const summary = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE);
     mountSession(HOST_ID);
     await Promise.resolve();
@@ -1407,14 +1407,13 @@ describe("noteCloudDraftHeadHost", () => {
     useAuthStore.setState({
       contextMetadata: { userId: OWNER_USER_ID, username: OWNER_USER_ID },
     });
-    expect(cloudDraftHeadSettled(summary)).toBe(true);
+    expect(cloudDraftHeadSettled(summary)).toBe(false);
     const sources = countSourceChanges();
     const versionBefore = cloudDraftImageSourceVersion();
 
-    // The ingest recorded no source (the owner check returned before it), and
-    // it must not have marked HOST_ID as one either: this skip registers it.
-    noteCloudDraftHeadHost(summary, HOST_ID);
+    await ingestWithImage(HOST_ID, summary);
 
+    expect(cloudDraftHeadSettled(summary)).toBe(true);
     expect(sources.count()).toBe(1);
     expect(cloudDraftImageSourceVersion()).toBe(versionBefore + 1);
   });
@@ -1656,7 +1655,7 @@ describe("noteCloudDraftHeadHost", () => {
         hostId,
         summary,
         document: landingDocumentWithImages(DRAFT_ID, OWNER_HOST_ID, hashes),
-        readOwner: OWNER_USER_ID,
+        readIsCurrent: captureDraftMirrorApplyLifetime(),
       });
     }
 
@@ -1919,7 +1918,7 @@ describe("noteCloudDraftHeadHost", () => {
         hostId: HOST_ID,
         summary,
         document: cloudDocument(DRAFT_ID, OWNER_HOST_ID, "landing"),
-        readOwner: OWNER_USER_ID,
+        readIsCurrent: captureDraftMirrorApplyLifetime(),
       });
 
       expect(cloudDraftHeadSettled(summary)).toBe(true);

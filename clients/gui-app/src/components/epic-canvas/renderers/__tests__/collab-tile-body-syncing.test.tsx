@@ -11,6 +11,8 @@
  * means for a component tree.
  */
 import { act, cleanup, render, screen } from "@testing-library/react";
+import { Editor } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,10 +24,11 @@ import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { CollabTileBody } from "../collab-tile-body";
 
-const { editorLife, fakeEditor } = vi.hoisted(() => ({
+const { editorLife, queryHash } = vi.hoisted(() => ({
   editorLife: { mounts: 0, unmounts: 0 },
-  fakeEditor: { isEmpty: false, id: "fake-editor" },
+  queryHash: "body-syncing-query",
 }));
+let editor: Editor | null = null;
 
 const ARTIFACT_ID = "artifact-1";
 const TEST_ID = "collab-tile";
@@ -47,7 +50,7 @@ vi.mock("@tiptap/react", () => ({
 }));
 
 vi.mock("../use-collab-tile-editor", () => ({
-  useCollabTileEditor: () => fakeEditor,
+  useCollabTileEditor: () => editor,
 }));
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
@@ -81,12 +84,27 @@ vi.mock("@/editor-core", () => ({
 vi.mock("@/hooks/comments/use-activate-comment-thread", () => ({
   useActivateCommentThread: () => () => undefined,
 }));
-vi.mock("@/hooks/comments/use-epic-comment-threads", () => ({
-  useEpicCommentThreadsForClient: () => ({
-    data: undefined,
-    dataUpdatedAt: 0,
-  }),
-}));
+vi.mock("@/hooks/comments/use-epic-comment-threads", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/comments/use-epic-comment-threads")
+    >();
+  return {
+    ...actual,
+    useEpicCommentThreadsForClient: () => ({
+      data: undefined,
+      dataUpdatedAt: 0,
+    }),
+  };
+});
+vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/host/use-host-query")>();
+  return {
+    ...actual,
+    useHostQueryEntryHash: () => queryHash,
+  };
+});
 vi.mock("@/hooks/comments/use-lane-comment-threads", () => ({
   resolveArtifactCommentThreads: () => ({ threads: null }),
   useEpicLaneCommentThreads: () => null,
@@ -213,10 +231,13 @@ describe("CollabTileBody syncing strip", () => {
   beforeEach(() => {
     editorLife.mounts = 0;
     editorLife.unmounts = 0;
+    editor = new Editor({ extensions: [StarterKit], content: "<p>Notes</p>" });
   });
 
   afterEach(() => {
     cleanup();
+    editor?.destroy();
+    editor = null;
     vi.useRealTimers();
   });
 

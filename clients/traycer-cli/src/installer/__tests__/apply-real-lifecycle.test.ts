@@ -58,6 +58,19 @@ vi.mock("node:os", async (importOriginal) => {
   };
 });
 
+vi.mock("../../service/home-binding", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/home-binding")>();
+  return {
+    ...actual,
+    OS_HOME_PROBE: {
+      ...actual.OS_HOME_PROBE,
+      accountHome: () =>
+        mocks.sandboxHome || actual.OS_HOME_PROBE.accountHome(),
+    },
+  };
+});
+
 vi.mock("../../logger", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../logger")>();
   return {
@@ -404,6 +417,7 @@ describe("applyHostWithAttempt through the REAL service install lifecycle", () =
       "terminal",
       {
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -491,6 +505,7 @@ describe("applyHostWithAttempt through the REAL service install lifecycle", () =
     await expect(
       applyHostWithAttempt(fakeCapability, fakeContenderOptions, "terminal", {
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -541,6 +556,7 @@ describe("applyHostWithAttempt through the REAL service install lifecycle", () =
     await expect(
       applyHostWithAttempt(fakeCapability, fakeContenderOptions, "terminal", {
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -596,6 +612,7 @@ describe("applyHostWithAttempt through the REAL service install lifecycle", () =
     await expect(
       applyHostWithAttempt(fakeCapability, fakeContenderOptions, "terminal", {
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -665,6 +682,7 @@ describe("createBytesOnlyInstallLifecycle forwarding, through the real commit", 
         environment: ENV,
         devSlot: null,
       },
+      false,
       {
         beforeSwapCommit: async () => {
           order.push("hooks.beforeSwapCommit");
@@ -686,6 +704,7 @@ describe("createBytesOnlyInstallLifecycle forwarding, through the real commit", 
       executablePath,
       version: "2.0.0",
       runtimeVersion: null,
+      acquiredFromLocalSource: true,
       source: { kind: "local-file", value: sourceDir },
       archiveSha256: null,
       signatureVerifiedAt: new Date().toISOString(),

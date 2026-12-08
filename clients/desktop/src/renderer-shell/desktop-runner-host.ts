@@ -1,8 +1,12 @@
+import type { AccountCacheAuthority } from "@traycer-clients/shared/auth/account-caches";
 import { type SandboxSetupBuildCalls } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import type { HostTokensBridgeSurface } from "../ipc-contracts/host-token-types";
+import type { DesktopStateBridge } from "../electron-preload/desktop-state-bridge";
+import type { UndeliveredSendsBridge } from "../electron-preload/undelivered-sends-bridge";
+import type { LandingSendsBridge } from "../electron-preload/landing-sends-bridge";
 import { createDesktopHostTokenSource } from "./desktop-host-tokens";
 import type { TeamComputersResult } from "@traycer-clients/shared/host-client/team-computers";
 import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/host-client/team-computer-install";
@@ -103,6 +107,7 @@ import type {
   TraycerShellConfig,
   TraycerShellConfigSetInput,
   TraycerShellProbeResult,
+  VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
 import type {
   HostGetInstallationInfoResponse,
@@ -178,6 +183,7 @@ import type {
   TraycerModelsFetchResult,
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
+  SandboxFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
@@ -264,13 +270,12 @@ import type { BrowserViewBridge } from "@traycer-clients/shared/platform/browser
 
 /**
  * Shape of the `window.runnerHost` object installed by the Electron preload
- * bridge. The preload hands back plain structured-clone-safe values, so the
- * shape here matches the preload bridge output exactly.
+ * bridge. An older preload can omit fields added to this shape.
  */
 export interface DesktopPreloadBridge {
   readonly authnBaseUrl: string;
   readonly relayBaseUrl: string;
-  readonly poolBaseUrl: string;
+  readonly poolBaseUrl?: string;
   // Runtime redirect_uri from main (dev loopback). Empty string when the build
   // uses the compile-time custom-scheme redirect (staging/prod).
   readonly authRedirectUri: string;
@@ -327,6 +332,10 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxCostFetchResult>;
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult>;
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -531,6 +540,12 @@ export interface DesktopPreloadBridge {
   menu: DesktopMenuBridge;
   appUpdates: DesktopAppUpdatesBridge;
   globalShortcuts: DesktopGlobalShortcutsBridge;
+  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
+  desktopState: DesktopStateBridge;
+  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
+  undeliveredSends: UndeliveredSendsBridge;
+  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
+  landingSends: LandingSendsBridge;
   support: DesktopSupportBridge;
   windows: DesktopWindowsBridge;
   service: DesktopServiceBridge;
@@ -885,7 +900,15 @@ export interface DesktopMenuBridge {
   onChange(handler: () => void): {
     dispose: () => void;
   };
-  executeItem(revision: number, itemId: string): Promise<void>;
+  executeItem(
+    revision: number,
+    itemId: string,
+    modality: "mouse" | "keyboard",
+  ): Promise<void>;
+  reportMenuSession(
+    phase: "open" | "close",
+    modality: "mouse" | "keyboard",
+  ): void;
 
   readonly platform: DesktopRuntimePlatform;
   onCommand(handler: (payload: MenuCommandPayload) => void): {
@@ -983,6 +1006,8 @@ export interface DesktopWindowsBridge {
     onChange(handler: (snapshot: DesktopAuthSessionSnapshot) => void): {
       dispose: () => void;
     };
+    /** See `AuthSessionBridgeSurface.accountCaches` in the preload. */
+    readonly accountCaches: AccountCacheAuthority;
   };
 }
 
@@ -1022,6 +1047,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   readonly canCopyImages: boolean = true;
 
   readonly secureStorage: ISecureStorage;
+  readonly accountCaches: AccountCacheAuthority;
   readonly tokenStore: ITokenStore;
   readonly hostTokens: HostTokenSource;
   readonly notifications: INotificationHost;
@@ -1082,9 +1108,10 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.signInUrl = options.signInUrl;
     this.authnBaseUrl = options.bridge.authnBaseUrl;
     this.relayBaseUrl = options.bridge.relayBaseUrl;
-    this.poolBaseUrl = options.bridge.poolBaseUrl;
+    this.poolBaseUrl = options.bridge.poolBaseUrl ?? "";
     this.hasLocalHost = options.bridge.localHostCapability !== "none";
     this.windows = options.bridge.windows;
+    this.accountCaches = options.bridge.windows.authSession.accountCaches;
     this.menu = options.bridge.menu;
     this.appUpdates = options.bridge.appUpdates;
     this.globalShortcuts = options.bridge.globalShortcuts;
@@ -1510,6 +1537,13 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.getSandboxCost(bearerToken, sandboxId);
   }
 
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult> {
+    return this.bridge.getSandbox(bearerToken, sandboxId);
+  }
+
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -1543,6 +1577,11 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   setVoiceSessionIndicator(indicator: VoiceSessionIndicator): Promise<void> {
     return this.bridge.setVoiceSessionIndicator(indicator);
+  }
+
+  reportVisibleScreen(screen: VisibleScreen): void {
+    // The desktop's reports are unchanged: it names no screen.
+    void screen;
   }
 
   getTraycerModels(bearerToken: string): Promise<TraycerModelsFetchResult> {

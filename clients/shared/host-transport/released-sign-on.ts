@@ -1,3 +1,4 @@
+import type { HostCredentialState } from "@traycer/protocol/framework/stream-ws-protocol";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type {
@@ -90,6 +91,15 @@ export interface ReleasedSignOnRow {
  * local door probes a host it can present no host-only token to.
  */
 export interface ReleasedSignOn {
+  /** A local verifier takes only a current host's explicit owner invitation. */
+  readonly ownerInvitation?: {
+    /** An ack identifies the admitted process only when it followed the invitation. */
+    readonly onCredentialState: (
+      hostId: string,
+      state: HostCredentialState,
+      invitedOwner: HostInstance | null,
+    ) => void;
+  };
   /** The person's sign-in: their identity for the probe, and the credential the sign-in plans present. */
   readonly signIn: BearerSourceProvider;
   /**
@@ -533,9 +543,8 @@ export function opensReleasedWay(
 }
 
 /**
- * This machine's host may have no row yet: the app started with no cloud, or
- * authn has none for this person. Only a row known to be a team's, a
- * sandbox's or another person's is refused the sign-in.
+ * The legacy account-bearer fallback can use an unregistered local host.
+ * It refuses sandbox rows, team rows, and rows owned by another person.
  */
 export function opensReleasedWayOnThisMachine(
   row: ReleasedSignOnRow | null,

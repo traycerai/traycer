@@ -101,6 +101,9 @@ const sharedConfig = {
   format: "cjs",
   tsconfig: tsconfigPath,
   external: ["electron", "*.node", "font-list"],
+  // Its CommonJS entry is a UMD wrapper that loads its siblings through a
+  // `require` parameter, which esbuild cannot follow.
+  alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
   // Source maps are useful when the packaged app surfaces a stack trace
   // through electron-log; "external" keeps them out of app.asar.
   sourcemap: "external",

@@ -3,6 +3,8 @@ import {
   focusedPageIn,
   heldGuestIn,
   reloadFocusedPage,
+  watchMenuReloadPress,
+  type ReloadBrowserTab,
 } from "./reload-focused-page";
 import { isBrowserViewWebContents } from "../browser-view/browser-session";
 import { isFromDebugger } from "../browser-view/manager/browser-view-agent-focus";
@@ -107,6 +109,7 @@ export interface MenuControllerOptions {
     command: MenuCommandId,
     hostUpdateVersion: string | null,
   ) => boolean;
+  readonly reloadBrowserTab: ReloadBrowserTab;
   readonly checkForUpdates: () => Promise<void>;
   // Whether this instance runs the local-host lanes, whether the running host
   // is a terminal's, and when either may have changed (`none` committed this
@@ -131,6 +134,10 @@ export class MenuController {
   private readonly reloadKeyListeners = new Map<
     Electron.WebContents,
     (event: Electron.Event, input: Electron.Input) => void
+  >();
+  private readonly menuPressListeners = new Map<
+    Electron.WebContents,
+    () => void
   >();
 
   constructor(options: MenuControllerOptions) {
@@ -194,6 +201,8 @@ export class MenuController {
       if (!host.isDestroyed()) host.off("before-input-event", onKey);
     }
     this.reloadKeyListeners.clear();
+    for (const dispose of this.menuPressListeners.values()) dispose();
+    this.menuPressListeners.clear();
     this.options.tray?.setCommandHandler(null);
     Menu.setApplicationMenu(null);
   }
@@ -244,6 +253,19 @@ export class MenuController {
       },
     });
     Menu.setApplicationMenu(menu);
+    if (this.options.platform !== "darwin") {
+      for (const host of this.menuPressListeners.keys()) {
+        if (host.isDestroyed()) this.menuPressListeners.delete(host);
+      }
+      for (const record of this.options.windowRegistry.records()) {
+        const window = record.window;
+        if (!(window instanceof BrowserWindow) || window.isDestroyed())
+          continue;
+        const host = window.webContents;
+        if (!this.menuPressListeners.has(host))
+          this.menuPressListeners.set(host, watchMenuReloadPress(host));
+      }
+    }
     if (this.routesReloadKeys) {
       for (const host of this.reloadKeyListeners.keys()) {
         if (host.isDestroyed()) this.reloadKeyListeners.delete(host);
@@ -508,6 +530,7 @@ export class MenuController {
           );
           return true;
         },
+        this.options.reloadBrowserTab,
       );
       return;
     }

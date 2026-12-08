@@ -44,6 +44,14 @@ export const RPC_ERROR_CODES = [
   "signed-out-by-person",
   // Additive: an old peer narrows it to RPC_ERROR, keeping status and message.
   "removed-by-person",
+  // A profile refused for its state: missing, disabled, not ready yet, or not
+  // inheritable here. A host sends these only to a caller that lists
+  // CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1; any other caller gets the
+  // older code with the same message.
+  "PROFILE_NOT_FOUND",
+  "PROFILE_DISABLED",
+  "PROFILE_NOT_READY",
+  "PROFILE_NOT_INHERITED",
   // An Add or re-sign-in named an account the environment holds. Additive and
   // degrade-safe: old peers narrow the unknown code to RPC_ERROR, keeping
   // status and message.
@@ -77,6 +85,10 @@ export const RPC_ERROR_CODES = [
   // refusal of a write's LATER call does not prove its earlier calls did not
   // land. Same additive degrade story as E_INVALID_ARGUMENT.
   "E_CLOUD_REQUEST_REFUSED",
+  // The authoritative write did not start and no authoritative write request
+  // was sent. This is a definite refusal in the ordinary unary response.
+  // Older peers narrow the unfamiliar code to RPC_ERROR.
+  "E_WRITE_NOT_STARTED",
   // A HOME-partitioned request (`clearAll@1.1`'s `home: "local"`) arrived
   // while this host could not read local-home membership. RETRYABLE (503) and
   // deliberately NOT collapsed into a generic failure: the alternative to
@@ -126,10 +138,12 @@ export const RPC_ERROR_CODES = [
   // negotiated `unary.idempotencyKey` capability; changing it requires a new
   // capability name, never a reinterpretation of this code.
   "E_IDEMPOTENCY_CACHE_SATURATED",
-  // The original keyed unary exceeded the host's in-flight replay ceiling.
-  // The host will never dispatch the key again while that execution remains
-  // live, but it can no longer promise a committed or rejected answer to a
-  // later joiner. Clients reconcile this ambiguous outcome through echo/TTL.
+  // The authoritative write was or may have been dispatched, and its result
+  // cannot be confirmed. The peer will not dispatch the write again to find
+  // out. This includes a keyed unary that exceeds the in-flight replay
+  // ceiling. The answer implies neither a request key nor permission to
+  // replay. Clients reconcile through authoritative observation or present
+  // the outcome as uncertain.
   "E_IDEMPOTENCY_OUTCOME_UNKNOWN",
   // The original keyed unary SETTLED, and its response was too large for the
   // host to retain for replay. Distinct from E_IDEMPOTENCY_OUTCOME_UNKNOWN in
@@ -268,9 +282,8 @@ export const RPC_ERROR_CODES = [
   // before the request could be sent.
   "SANDBOX_CREDIT_SHORT",
   "SANDBOX_WAKE_FAILED",
-  // A sandbox host refuses to receive or store a user credential (profile
-  // sync, settings API keys, provider login, browser sign-ins): nothing
-  // secret lives on a sandbox outside the secrets track's broker.
+  // Current hosts raise this only when a team-delivered setting requires a
+  // host bound to the same team.
   "SANDBOX_HOST_REFUSES_CREDENTIALS",
   // The sandbox host's guest configuration (`configureGuest`) has not
   // completed: a harness spawn waited its 30 seconds for it and refused, with
@@ -283,6 +296,11 @@ export const RPC_ERROR_CODES = [
   // on that host; the agent belongs on one of the user's own hosts or a
   // sandbox.
   "PROFILE_REFUSES_AGENTS",
+  // `agent.resolveReference` could not check the text: the answer needed the
+  // cloud and the cloud could not be asked, timed out, or answered unreadably.
+  // Not "no such agent", and not a host fault: a client shows that it could
+  // not check, and may ask again.
+  "AGENT_REFERENCE_UNCHECKED",
   // ─── Sandbox secrets refusals (the egress broker) ───────────────────────
   //
   // Spelled as the broker, the gateway and the forwarder spell them on their

@@ -68,6 +68,7 @@ function unwrapUpdateHostVersionPolicyResult(
  */
 export function useUpdateHostVersionPolicy(
   hostId: string,
+  errorDisplay: "inline" | "toast",
 ): UseMutationResult<
   HostVersionPolicyResult,
   Error,
@@ -117,6 +118,10 @@ export function useUpdateHostVersionPolicy(
         queryKey: sandboxQueryKeys.list(context.auth, context.userId),
       });
     },
-    onError: (error) => toastFromAuthError(error, "Couldn't update this host."),
+    onError: (error) => {
+      if (errorDisplay === "toast") {
+        toastFromAuthError(error, "Couldn't update this host.");
+      }
+    },
   });
 }

@@ -1,3 +1,4 @@
+import { stageTakingTerminal } from "@/lib/sandboxes/staged-terminal-target";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { StagedStopFailure } from "@/components/composer/staged-sandbox-stop-failure";
 import {
@@ -232,8 +233,8 @@ export function startStagedTerminal(
   surfaceKey: string,
   start: (fresh: boolean) => void,
 ): StagedTerminalAsk {
-  const current = readStagedSandbox(surfaceKey);
-  if (current === null || current.phase === "handoff") {
+  const current = stageTakingTerminal(readStagedSandbox(surfaceKey));
+  if (current === null) {
     return { kind: "not-taken" };
   }
   if (current.failure?.kind === "settings" && current.createdHostId !== null) {
@@ -585,7 +586,6 @@ export function useSetupLineFacts(
         regionLabel: "",
         shapeLabel: "",
         smallerShapeAffordable: false,
-        offeredAgents: catalogue?.offeredAgents ?? null,
         sandboxAwake,
         sandboxStoppable,
         sandboxResting,
@@ -621,7 +621,6 @@ export function useSetupLineFacts(
           stageBalanceMc(user, configuration, teamBalanceMc),
           smallest.awakeMcPerHour,
         ),
-      offeredAgents: catalogue.offeredAgents ?? null,
       sandboxAwake,
       sandboxStoppable,
       sandboxResting,
@@ -656,7 +655,7 @@ function useSandboxGetStagedReadinessLine(
 
 /**
  * What a staged resubmit did: `true` its create went out, `false` it was
- * refused because no agent runs on the new host, `"not-sent"` it can be
+ * refused because the selected agent is unavailable, `"not-sent"` it can be
  * retried, or, while the send is still being prepared (its images read and
  * inlined), a promise of whether it reached its create.
  */

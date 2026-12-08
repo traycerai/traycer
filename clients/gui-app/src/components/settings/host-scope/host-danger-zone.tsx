@@ -3,6 +3,13 @@ import type { TraycerRemoved } from "@traycer-clients/shared/platform/runner-hos
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { toast } from "sonner";
 import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
+import { SandboxDestroyDialog } from "@/components/hosts/sandbox-confirm-dialogs";
+import {
+  sandboxCardActions,
+  SANDBOX_CARD_ACTION_LABEL,
+} from "@/components/hosts/sandbox-card-model";
+import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { Button } from "@/components/ui/button";
@@ -33,18 +40,10 @@ export function HostDangerZone(props: {
 }): ReactNode {
   const { scope } = props;
   const { hostManagement } = useRunnerHost();
-  if (scope.host === null) return null;
-  if (scope.host.isLocalMachine && hostManagement === null) return null;
-  if (!scope.host.isLocalMachine && !scope.host.registered) return null;
-  if (
-    !scope.host.isLocalMachine &&
-    scope.host.sandbox === null &&
-    isTeamOwnedHost(scope.host)
-  )
-    return null;
-  // Both removal paths stay available when the host cannot answer RPCs.
-  // Local uninstall uses the CLI bridge; remote account removal writes to the
-  // account. File edit snapshots are host RPC and now live in the Data tab.
+  const host = scope.host;
+  if (host === null) return null;
+  const removal = hostRemoval(host, hostManagement !== null);
+  if (removal === null) return null;
   return (
     <SettingsGroup
       group={HOST_OVERVIEW.definitions.dangerZone}
@@ -53,9 +52,37 @@ export function HostDangerZone(props: {
       dataTestId="host-danger-zone"
       fill={false}
     >
-      <HostRemovalRow host={scope.host} onRemoved={scope.returnToActive} />
+      <HostRemovalRow
+        host={host}
+        removal={removal}
+        onRemoved={scope.returnToActive}
+      />
     </SettingsGroup>
   );
+}
+
+type HostRemoval = "uninstall" | "remove" | SandboxSummary;
+
+/** Each removal action uses its own authority even while the host is offline. */
+function hostRemoval(
+  host: HostScopeOption,
+  localBridgeAvailable: boolean,
+): HostRemoval | null {
+  if (host.isLocalMachine) return localBridgeAvailable ? "uninstall" : null;
+  const { sandbox } = host;
+  if (sandbox === null) {
+    return host.registered && !isTeamOwnedHost(host) ? "remove" : null;
+  }
+  const { summary } = sandbox;
+  return summary !== null &&
+    sandboxCardActions(
+      sandbox.state,
+      sandbox.frozen,
+      summary.kind,
+      sandbox.teamOwned,
+    ).includes("destroy")
+    ? summary
+    : null;
 }
 
 function isTeamOwnedHost(host: HostScopeOption): boolean {
@@ -79,26 +106,21 @@ function isTeamOwnedHost(host: HostScopeOption): boolean {
  *
  * Account removal is registered-only: a directory-only host has no membership to
  * end, so the row would be a destructive control with nothing behind it.
- *
- * A sandbox is never removed here: its membership follows its lifecycle, and
- * the account refuses the removal. A short instruction points to the header
- * menu that owns sandbox destruction.
  */
 function HostRemovalRow(props: {
   readonly host: HostScopeOption;
+  readonly removal: HostRemoval;
   readonly onRemoved: () => void;
 }): ReactNode {
-  const { host } = props;
-  if (host.isLocalMachine) return <RemoveTraycerRow />;
-  if (!host.registered) return null;
-  if (host.sandbox !== null) {
+  const { host, removal } = props;
+  if (removal === "uninstall") return <RemoveTraycerRow />;
+  if (removal !== "remove") {
     return (
-      <p
-        className="px-5 py-4 text-ui-sm text-muted-foreground"
-        data-testid="settings-remove-host-sandbox-managed"
-      >
-        To destroy this sandbox, use More in the header.
-      </p>
+      <DestroySandboxRow
+        key={removal.id}
+        sandbox={removal}
+        onDestroyed={props.onRemoved}
+      />
     );
   }
   // Keyed by host id so a scope change REMOUNTS the row. Passing the new id
@@ -111,6 +133,40 @@ function HostRemovalRow(props: {
       hostName={host.name}
       onRemoved={props.onRemoved}
     />
+  );
+}
+
+function DestroySandboxRow(props: {
+  readonly sandbox: SandboxSummary;
+  readonly onDestroyed: () => void;
+}): ReactNode {
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const operation = useSandboxOperation(props.sandbox.id);
+  return (
+    <>
+      <SettingsRow
+        row={HOST_OVERVIEW.definitions.destroySandbox}
+        control={
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            disabled={
+              operation?.kind === "pending" && operation.verb === "destroy"
+            }
+            onClick={() => setConfirmOpen(true)}
+          >
+            {SANDBOX_CARD_ACTION_LABEL.destroy}
+          </Button>
+        }
+      />
+      <SandboxDestroyDialog
+        sandbox={props.sandbox}
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        onDestroyed={props.onDestroyed}
+      />
+    </>
   );
 }
 

@@ -44,6 +44,7 @@ import {
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
 import type { HostRpcRegistry } from "@/lib/host";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import {
   readStagedWorktreeIntent,
   useWorktreeIntentStagingStore,
@@ -285,14 +286,21 @@ vi.mock("@/components/ui/select", () => ({
   }) => <div data-value={props.value}>{props.children}</div>,
 }));
 
-vi.mock("@/lib/host", () => ({
-  useHostBinding: () => ({
-    directory: { selectById: mocks.selectHost },
-  }),
-  useHostClient: () => mocks.hostClient.current,
-  // The SPINE, a separate export.
-  useHostRuntimeClient: () => mocks.hostClient.current,
-}));
+vi.mock("@/lib/host", () => {
+  // What the environment status lifecycle reads, at the real directory's types.
+  const reads = {
+    findById: () => null,
+    onChange: () => ({ dispose: () => undefined }),
+  } satisfies Pick<HostDirectoryService, "findById" | "onChange">;
+  return {
+    useHostBinding: () => ({
+      directory: { selectById: mocks.selectHost, ...reads },
+    }),
+    useHostClient: () => mocks.hostClient.current,
+    // The SPINE, a separate export.
+    useHostRuntimeClient: () => mocks.hostClient.current,
+  };
+});
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => mocks.navigate,
@@ -580,7 +588,6 @@ function DelayedBranchValidationHarness() {
             editor: editorHandleForPrompt("Investigate the worktree race"),
             slashCatalog: null,
             owner: null,
-            teamSandboxHarnessBlocked: false,
             settled: null,
             toolbar: {
               ultracode: false,
@@ -1886,6 +1893,7 @@ function editorHandleForPrompt(prompt: string): ComposerPromptEditorHandle {
     clear: () => undefined,
     setContent: () => undefined,
     syncContent: () => undefined,
+    resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
     insertImageAttachments: () => undefined,

@@ -1,4 +1,10 @@
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -6,7 +12,11 @@ import {
   type RequiredHostMethodVersion,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
-import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import {
+  resolveNamedHostClient,
+  resolvePoolTierHostClient,
+} from "@/lib/host/binding-host-client";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -62,7 +72,12 @@ import {
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import {
+  captureCloudBulkClearScope,
   cloudNotificationFeedId,
+  hasConfirmedCloudEntryReadOverlay,
+  isCloudEntryClearedInOverlay,
+  type CloudBulkClearScope,
+  type CloudNotificationsState,
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
 import {
@@ -80,6 +95,7 @@ import {
   type OtherOriginPlane,
 } from "@/stores/notifications/host-copy-delta";
 import { requestCloudEntityRead } from "@/lib/notifications/cloud-entity-read-driver";
+import { NotificationCloudFeedPeerContext } from "@/lib/notifications/notification-feed-mode-context";
 import { noteNotificationFeedConfirmedWrite } from "@/lib/view-replica/notification-feed-replica";
 import {
   NOTIFICATIONS_PARTITIONED_CLEAR_ALL_MINOR,
@@ -251,9 +267,7 @@ interface HostNotificationMutationContext {
 interface CloudFeedMutationContext {
   readonly hostId: string | null;
   readonly sessionEpoch: number;
-  /** The lane's serving stretch the write went out in; see
-   * `servingSameStretch`. */
-  readonly servingGeneration: number;
+  readonly overlayEpoch: number;
   /**
    * The account the write was made as: feed versions are per account, so a
    * result that resolves after a switch is not the new account's.
@@ -281,6 +295,14 @@ interface CloudFeedBulkVariables {
   readonly observedVersion: number;
   readonly feed: NotificationFeedDispatchContext;
   readonly mutationContext: CloudFeedMutationScope;
+}
+
+interface CloudFeedMarkAllReadVariables extends CloudFeedBulkVariables {
+  readonly readAt: number;
+}
+
+interface CloudFeedClearAllVariables extends CloudFeedBulkVariables {
+  readonly bulkClearScope: CloudBulkClearScope;
 }
 
 interface HostFeedBulkVariables {
@@ -342,7 +364,43 @@ function captureOtherOriginContext(hostId: string): OtherOriginMutationContext {
   };
 }
 
+let cloudEntryReadOverlayTokenSequence = 0;
+
+function nextCloudEntryReadOverlayToken(): string {
+  cloudEntryReadOverlayTokenSequence += 1;
+  return `cloud-entry-read-${cloudEntryReadOverlayTokenSequence}`;
+}
+
+function selectFallbackCloudUnreadEntryIds(
+  cloudState: Pick<
+    CloudNotificationsState,
+    "rawSnapshot" | "rows" | "mutationOverlay"
+  >,
+): ReadonlyArray<string> {
+  const authoritativeRows =
+    cloudState.rawSnapshot !== null
+      ? cloudState.rawSnapshot.rowList
+      : Object.values(cloudState.rows);
+  return authoritativeRows
+    .filter(
+      (row): row is HostNotificationsCloudFeedRowV18 =>
+        row !== undefined &&
+        row.entry.readAt === null &&
+        !isCloudEntryClearedInOverlay(
+          row.entryId,
+          cloudState.mutationOverlay,
+        ) &&
+        !hasConfirmedCloudEntryReadOverlay(
+          row.entryId,
+          cloudState.mutationOverlay,
+        ),
+    )
+    .map((row) => row.entryId);
+}
+
 interface CloudMarkReadVariables extends CloudFeedEntryVariables {
+  readonly readAt: number;
+  readonly overlayToken: string;
   /** Null for a single-entry gesture; expansions retain the feed they began on. */
   readonly bulkFeed: NotificationFeedDispatchContext | null;
   /**
@@ -1404,6 +1462,22 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   const notificationHost = useNotificationResolveHost();
   const notificationHostId = notificationHost.hostId;
   const client = notificationHost.client;
+  // Cloud mutations address the peer that owns the open cloud stream.
+  const hostBinding = useHostBinding();
+  const cloudFeedPeerHostId = useContext(NotificationCloudFeedPeerContext);
+  const cloudFeedClient = useMemo(() => {
+    if (cloudFeedPeerHostId !== undefined) {
+      if (cloudFeedPeerHostId === null) return null;
+      return resolveNamedHostClient(hostBinding, cloudFeedPeerHostId);
+    }
+    if (
+      client !== null ||
+      hostBinding === null ||
+      readProcessHostRpcTierPlan().pool === null
+    )
+      return client;
+    return resolvePoolTierHostClient(hostBinding.hostClient);
+  }, [client, cloudFeedPeerHostId, hostBinding]);
   const queryClient = useQueryClient();
   const globalMarkAsRead = useNotificationsStore((state) => state.markAsRead);
   const globalMarkAllAsRead = useNotificationsStore(
@@ -1483,63 +1557,39 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     [isCurrentFeed],
   );
 
-  const markCloudUnavailable = (): void => {
-    useCloudNotificationsStore.getState().setConnectionState("unavailable");
-  };
-  /**
-   * Whether the lane still serves the stretch a write went out in. A refusal
-   * or error answered after the lane went down and served again describes
-   * the old stretch, so it must not take down the recovered one.
-   */
-  const servingSameStretch = (
-    context: CloudFeedMutationContext | null,
-  ): boolean =>
-    context !== null &&
-    useCloudNotificationsStore.getState().servingGeneration ===
-      context.servingGeneration;
   const captureCloudMutationContext = useCallback(
     (): CloudFeedMutationContext => ({
-      hostId: client?.getActiveHostId() ?? null,
+      hostId: cloudFeedClient?.getActiveHostId() ?? null,
       sessionEpoch: useCloudNotificationsStore.getState().sessionEpoch,
-      servingGeneration:
-        useCloudNotificationsStore.getState().servingGeneration,
+      overlayEpoch: useCloudNotificationsStore.getState().overlayEpoch,
       accountId: useAuthStore.getState().contextMetadata?.userId ?? null,
     }),
-    [client],
+    [cloudFeedClient],
   );
   const isCurrentCloudMutation = useCallback(
     (context: CloudFeedMutationContext | null): boolean =>
       context !== null &&
       liveFeedMode.current === "cloud" &&
       cloudFeedAuthorizedNow(context.accountId) &&
-      client?.getActiveHostId() === context.hostId &&
+      cloudFeedClient?.getActiveHostId() === context.hostId &&
       useCloudNotificationsStore.getState().sessionEpoch ===
         context.sessionEpoch &&
       (useAuthStore.getState().contextMetadata?.userId ?? null) ===
         context.accountId,
-    [client],
+    [cloudFeedClient],
   );
   /**
-   * Settles a cloud write's answer. A refusal takes the lane down only while
-   * the write still describes it (`isCurrentCloudMutation` and the same
-   * serving stretch). A confirmed write records its account's confirmed-write
-   * floor whatever session or relay answered it, while that account is still
-   * the live, authorized one: the floor is account-wide and versioned, so a
-   * cached feed from before the write is not shown on the next cold open.
+   * Records a confirmed cloud write's feed version as the account's floor so a
+   * cached replica from before the write is not shown on the next cold open.
+   * Write refusals (`unavailable`) never degrade the read stream's
+   * `connectionState`: mutations are stateless and the stream owns its own
+   * connectivity state.
    */
-  const handleCloudMutationResult = (
-    data: {
-      readonly status: "applied" | "unavailable";
-      readonly version: number | null;
-    },
-    context: CloudFeedMutationContext,
+  const recordCloudConfirmedWrite = (
+    version: number,
+    context: CloudFeedMutationContext | null,
   ): void => {
-    if (data.status === "unavailable") {
-      if (isCurrentCloudMutation(context) && servingSameStretch(context)) {
-        markCloudUnavailable();
-      }
-      return;
-    }
+    if (context === null) return;
     const liveAccountId =
       useAuthStore.getState().contextMetadata?.userId ?? null;
     if (
@@ -1547,7 +1597,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       context.accountId === liveAccountId &&
       cloudAuthorizedNow()
     ) {
-      noteNotificationFeedConfirmedWrite(context.accountId, data.version);
+      noteNotificationFeedConfirmedWrite(context.accountId, version);
     }
   };
   const cloudMarkRead = useHostMutation<
@@ -1556,7 +1606,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     CloudFeedMutationScope,
     CloudMarkReadVariables
   >({
-    client,
+    client: cloudFeedClient,
     method: "host.notifications.cloudFeed.markRead",
     mapVariables: (variables) => {
       if (variables.bulkFeed !== null) {
@@ -1582,20 +1632,45 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     options: {
       mutationKey: notificationsMutationKeys.cloudMarkRead(),
       onMutate: (variables) => variables.mutationContext,
-      onSuccess: (data, _variables, context) => {
-        if (context.current !== null) {
-          handleCloudMutationResult(data, context.current);
+      onSuccess: (data, variables, context) => {
+        const accountId =
+          context.current?.accountId ??
+          variables.mutationContext.originatingAccountId;
+        const overlayEpoch =
+          context.current?.overlayEpoch ??
+          useCloudNotificationsStore.getState().overlayEpoch;
+        if (data.status === "applied" && data.version !== null) {
+          useCloudNotificationsStore.getState().confirmEntryReadOverlay({
+            entryId: variables.entryId,
+            version: data.version,
+            readAt: variables.readAt,
+            token: variables.overlayToken,
+            accountId,
+            overlayEpoch,
+          });
+          recordCloudConfirmedWrite(data.version, context.current);
+          return;
         }
+        useCloudNotificationsStore.getState().dropEntryReadOverlay({
+          entryId: variables.entryId,
+          token: variables.overlayToken,
+          accountId,
+          overlayEpoch,
+        });
       },
-      onError: (error, _variables, context) => {
-        if (error instanceof NotificationFeedChangedError) return;
-        if (
-          context !== undefined &&
-          isCurrentCloudMutation(context.current) &&
-          servingSameStretch(context.current)
-        ) {
-          markCloudUnavailable();
-        }
+      onError: (_error, variables, context) => {
+        const accountId =
+          context?.current?.accountId ??
+          variables.mutationContext.originatingAccountId;
+        const overlayEpoch =
+          context?.current?.overlayEpoch ??
+          useCloudNotificationsStore.getState().overlayEpoch;
+        useCloudNotificationsStore.getState().dropEntryReadOverlay({
+          entryId: variables.entryId,
+          token: variables.overlayToken,
+          accountId,
+          overlayEpoch,
+        });
       },
     },
   });
@@ -1603,9 +1678,9 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     HostRpcRegistry,
     "host.notifications.cloudFeed.markAllRead",
     CloudFeedMutationScope,
-    CloudFeedBulkVariables
+    CloudFeedMarkAllReadVariables
   >({
-    client,
+    client: cloudFeedClient,
     method: "host.notifications.cloudFeed.markAllRead",
     mapVariables: (variables) => {
       if (
@@ -1624,32 +1699,41 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     options: {
       mutationKey: notificationsMutationKeys.cloudMarkAllRead(),
       onMutate: (variables) => variables.mutationContext,
-      onSuccess: (data, _variables, context) => {
-        if (context.current === null) return;
-        if (data.status === "applied") {
-          handleCloudMutationResult(
-            { status: "applied", version: data.version },
-            context.current,
-          );
-        } else if (data.status === "unavailable") {
-          handleCloudMutationResult(
-            { status: "unavailable", version: null },
-            context.current,
-          );
+      onSuccess: (data, variables, context) => {
+        const accountId =
+          context.current?.accountId ??
+          variables.mutationContext.originatingAccountId;
+        const overlayEpoch =
+          context.current?.overlayEpoch ??
+          useCloudNotificationsStore.getState().overlayEpoch;
+        if (data.status === "applied" && data.version !== null) {
+          useCloudNotificationsStore.getState().confirmBulkReadOverlay({
+            version: data.version,
+            readAt: variables.readAt,
+            accountId,
+            overlayEpoch,
+          });
+          recordCloudConfirmedWrite(data.version, context.current);
+          return;
         }
+        useCloudNotificationsStore.getState().dropBulkReadOverlay({
+          readAt: variables.readAt,
+          accountId,
+          overlayEpoch,
+        });
       },
-      onError: (error, _variables, context) => {
-        if (error instanceof NotificationFeedChangedError) return;
-        // This is an optional RPC. Older cloud relays still support the
-        // established per-entry write used by the compatibility fallback.
-        if (isHostUnsupportedError(error)) return;
-        if (
-          context !== undefined &&
-          isCurrentCloudMutation(context.current) &&
-          servingSameStretch(context.current)
-        ) {
-          markCloudUnavailable();
-        }
+      onError: (_error, variables, context) => {
+        const accountId =
+          context?.current?.accountId ??
+          variables.mutationContext.originatingAccountId;
+        const overlayEpoch =
+          context?.current?.overlayEpoch ??
+          useCloudNotificationsStore.getState().overlayEpoch;
+        useCloudNotificationsStore.getState().dropBulkReadOverlay({
+          readAt: variables.readAt,
+          accountId,
+          overlayEpoch,
+        });
       },
     },
   });
@@ -1659,7 +1743,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     CloudFeedMutationScope,
     CloudFeedEntryVariables
   >({
-    client,
+    client: cloudFeedClient,
     method: "host.notifications.cloudFeed.clear",
     mapVariables: (variables) => {
       if (
@@ -1678,20 +1762,21 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     options: {
       mutationKey: notificationsMutationKeys.cloudClear(),
       onMutate: (variables) => variables.mutationContext,
-      onSuccess: (data, _variables, context) => {
-        if (context.current !== null) {
-          handleCloudMutationResult(data, context.current);
-        }
-      },
-      onError: (error, _variables, context) => {
-        if (error instanceof NotificationFeedChangedError) return;
-        if (
-          context !== undefined &&
-          isCurrentCloudMutation(context.current) &&
-          servingSameStretch(context.current)
-        ) {
-          markCloudUnavailable();
-        }
+      onSuccess: (data, variables, context) => {
+        if (data.status !== "applied" || data.version === null) return;
+        const accountId =
+          context.current?.accountId ??
+          variables.mutationContext.originatingAccountId;
+        const overlayEpoch =
+          context.current?.overlayEpoch ??
+          useCloudNotificationsStore.getState().overlayEpoch;
+        useCloudNotificationsStore.getState().confirmEntryClearOverlay({
+          entryId: variables.entryId,
+          version: data.version,
+          accountId,
+          overlayEpoch,
+        });
+        recordCloudConfirmedWrite(data.version, context.current);
       },
     },
   });
@@ -1699,9 +1784,9 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     HostRpcRegistry,
     "host.notifications.cloudFeed.clearAll",
     CloudFeedMutationScope,
-    CloudFeedBulkVariables
+    CloudFeedClearAllVariables
   >({
-    client,
+    client: cloudFeedClient,
     method: "host.notifications.cloudFeed.clearAll",
     mapVariables: (variables) => {
       if (
@@ -1720,20 +1805,21 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     options: {
       mutationKey: notificationsMutationKeys.cloudClearAll(),
       onMutate: (variables) => variables.mutationContext,
-      onSuccess: (data, _variables, context) => {
-        if (context.current !== null) {
-          handleCloudMutationResult(data, context.current);
-        }
-      },
-      onError: (error, _variables, context) => {
-        if (error instanceof NotificationFeedChangedError) return;
-        if (
-          context !== undefined &&
-          isCurrentCloudMutation(context.current) &&
-          servingSameStretch(context.current)
-        ) {
-          markCloudUnavailable();
-        }
+      onSuccess: (data, variables, context) => {
+        if (data.status !== "applied" || data.version === null) return;
+        const accountId =
+          context.current?.accountId ??
+          variables.mutationContext.originatingAccountId;
+        const overlayEpoch =
+          context.current?.overlayEpoch ??
+          useCloudNotificationsStore.getState().overlayEpoch;
+        useCloudNotificationsStore.getState().confirmBulkClearOverlay({
+          scope: variables.bulkClearScope,
+          version: data.version,
+          accountId,
+          overlayEpoch,
+        });
+        recordCloudConfirmedWrite(data.version, context.current);
       },
     },
   });
@@ -1930,7 +2016,6 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   // notification host: its rows live in that host's store alone. Each write
   // re-projects that host's stream, whose next delta carries the change; the
   // local write below only shows it before then.
-  const hostBinding = useHostBinding();
   // That host's dots read its own `indicatorState` again once it leaves the
   // fork-only set (`useCloudIndicatorRows`), so each write through it
   // re-asks that cache, as the notification host's writes do, whether or not
@@ -2324,11 +2409,21 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
             !canMutateCloudEntry(parsed.sourceId, originatingAccountId)
           )
             return;
-          useCloudNotificationsStore
-            .getState()
-            .markReadLocally(target.sourceId, Date.now());
+          const readAt = Date.now();
+          const overlayToken = nextCloudEntryReadOverlayToken();
+          const cloudStore = useCloudNotificationsStore.getState();
+          cloudStore.markReadLocally(target.sourceId, readAt);
+          cloudStore.beginEntryReadOverlay({
+            entryId: target.sourceId,
+            readAt,
+            token: overlayToken,
+            accountId: originatingAccountId,
+            overlayEpoch: cloudStore.overlayEpoch,
+          });
           cloudMarkRead.mutate({
             entryId: target.sourceId,
+            readAt,
+            overlayToken,
             bulkFeed: null,
             byOccurrence: false,
             mutationContext: { originatingAccountId, current: null },
@@ -2360,12 +2455,22 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         ) {
           return "failed";
         }
-        useCloudNotificationsStore
-          .getState()
-          .markReadLocally(entryId, Date.now());
+        const readAt = Date.now();
+        const overlayToken = nextCloudEntryReadOverlayToken();
+        const cloudStore = useCloudNotificationsStore.getState();
+        cloudStore.markReadLocally(entryId, readAt);
+        cloudStore.beginEntryReadOverlay({
+          entryId,
+          readAt,
+          token: overlayToken,
+          accountId: clickAccountId,
+          overlayEpoch: cloudStore.overlayEpoch,
+        });
         try {
           const result = await cloudMarkRead.mutateAsync({
             entryId,
+            readAt,
+            overlayToken,
             bulkFeed: null,
             byOccurrence: true,
             mutationContext: {
@@ -2422,14 +2527,11 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           // deliberately leave unread.
           const cloudState = useCloudNotificationsStore.getState();
           if (cloudState.version !== cloudVersion) return;
-          const fallbackEntryIds = Object.values(cloudState.rows)
-            .filter(
-              (row): row is HostNotificationsCloudFeedRowV18 =>
-                row !== undefined && row.entry.readAt === null,
-            )
-            .map((row) => row.entryId);
+          const fallbackEntryIds =
+            selectFallbackCloudUnreadEntryIds(cloudState);
+          const readAt = Date.now();
           const fallbackContext = captureCloudMutationContext();
-          cloudState.markAllReadLocally(Date.now());
+          cloudState.markAllReadLocally(readAt);
           const fallBackToEntryMutations = async (): Promise<void> => {
             // An older cloud server cannot atomically include rows it did not
             // render, but it can preserve the released per-entry behavior for
@@ -2438,10 +2540,22 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
               if (!isCurrentCloudMutation(fallbackContext)) return;
               // Re-read per entry: this loop outlives the click by one
               // round-trip per row, which is longer than a demotion takes.
-              if (!canMutateCloudEntry(entryId, originatingAccountId)) return;
+              if (!cloudFeedAuthorizedNow(originatingAccountId)) return;
+              if (!canMutateCloudEntry(entryId, originatingAccountId)) continue;
+              const overlayToken = nextCloudEntryReadOverlayToken();
+              const currentStore = useCloudNotificationsStore.getState();
+              currentStore.beginEntryReadOverlay({
+                entryId,
+                readAt,
+                token: overlayToken,
+                accountId: originatingAccountId,
+                overlayEpoch: currentStore.overlayEpoch,
+              });
               try {
                 await cloudMarkRead.mutateAsync({
                   entryId,
+                  readAt,
+                  overlayToken,
                   bulkFeed: renderedFeed,
                   byOccurrence: false,
                   mutationContext: { originatingAccountId, current: null },
@@ -2457,6 +2571,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           void cloudMarkAllRead
             .mutateAsync({
               observedVersion: cloudVersion,
+              readAt,
               feed: renderedFeed,
               mutationContext: { originatingAccountId, current: null },
             })
@@ -2522,8 +2637,20 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
             if (!canMutateCloudEntry(entryId, originatingAccountId)) {
               throw new Error("cloud feed entry unavailable");
             }
+            const readAt = Date.now();
+            const overlayToken = nextCloudEntryReadOverlayToken();
+            const currentStore = useCloudNotificationsStore.getState();
+            currentStore.beginEntryReadOverlay({
+              entryId,
+              readAt,
+              token: overlayToken,
+              accountId: originatingAccountId,
+              overlayEpoch: currentStore.overlayEpoch,
+            });
             const result = await cloudMarkRead.mutateAsync({
               entryId,
+              readAt,
+              overlayToken,
               bulkFeed: consumptionFeed,
               byOccurrence: false,
               mutationContext: { originatingAccountId, current: null },
@@ -2623,13 +2750,17 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         }
         if (feedMode !== "cloud" || cloudVersion === null) return;
         if (!cloudFeedAuthorizedNow(originatingAccountId)) return;
+        const cloudState = useCloudNotificationsStore.getState();
+        if (cloudState.version !== cloudVersion) return;
         // Send the version of the snapshot the user is LOOKING AT, not
         // whatever the cloud head has reached by the time this lands. The
         // fan-out then covers exactly the rows on screen, and an entry that
         // arrives in between survives however many times a lost-response
         // retry replays this call.
+        const bulkClearScope = captureCloudBulkClearScope(cloudState);
         cloudClearAll.mutate({
           observedVersion: cloudVersion,
+          bulkClearScope,
           feed: renderedFeed,
           mutationContext: { originatingAccountId, current: null },
         });

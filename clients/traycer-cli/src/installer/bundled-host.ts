@@ -2,6 +2,22 @@ import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { arch as osArch, platform as osPlatform } from "node:os";
 import { dirname, join } from "node:path";
+import { configuredSupportedHostVersion } from "../host/supported-host-version";
+import { readBundledHostDescriptor } from "./bundled-descriptor";
+import type { InstallSourceArg } from "./install";
+
+export async function resolveBundledInstallSource(
+  path: string,
+): Promise<InstallSourceArg> {
+  if (configuredSupportedHostVersion() === null) {
+    return { kind: "local-file", path };
+  }
+  return {
+    kind: "bundled",
+    path,
+    descriptor: await readBundledHostDescriptor(path),
+  };
+}
 
 // Resolve a host-runtime archive packaged alongside the running CLI
 // binary. Production desktop bundles ship the host archive next to the

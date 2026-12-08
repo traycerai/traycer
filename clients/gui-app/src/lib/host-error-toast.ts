@@ -9,7 +9,10 @@ import {
 import { NEEDS_PERMISSION_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
 import { toast } from "sonner";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
-import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
+import {
+  allowsHostUpdateGuidance,
+  HOST_UPDATE_SKEW_COPY,
+} from "@/lib/host/version-skew-copy";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import {
   hostDirectoryEntryNeedsUpdate,
@@ -36,6 +39,9 @@ import {
   type EpicShareRefusal,
   type EpicSharePromotionPendingReason,
 } from "@traycer/protocol/host/epic/share-refusal";
+import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
+export { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
+export { toastHostUnknownOutcome } from "@/lib/host/host-write-notice";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
 
 /**
@@ -64,9 +70,6 @@ export function showPreSendTransportNotice(message: string): void {
  * the deduplication rather than by the wording. At most two lines per flap.
  */
 const TRANSPORT_UNKNOWN_OUTCOME_TOAST_ID = "host-transport-notice-unknown";
-
-const HOST_UNKNOWN_OUTCOME_NOTICE =
-  "No reply came back from the Traycer host, so this may or may not have gone through.";
 
 const HOST_UNKNOWN_OUTCOME_MAY_STILL_APPEAR_NOTICE =
   "No reply came back from the Traycer host, so this may or may not have gone through, and it may still appear.";
@@ -317,6 +320,26 @@ export function toastHostRefusalWithGuidance(
   );
 }
 
+/**
+ * A profile refused for its state, by the code a host sends this client. The
+ * host's sentence names the next step and no account, so it is the whole
+ * toast, with no report action: nothing is broken. No button: a toast cannot
+ * be sure Settings would show the accounts of the computer that refused.
+ * Returns whether it toasted.
+ */
+function toastedProfileRefusal(error: HostRpcError): boolean {
+  switch (error.code) {
+    case "PROFILE_NOT_FOUND":
+    case "PROFILE_DISABLED":
+    case "PROFILE_NOT_READY":
+    case "PROFILE_NOT_INHERITED":
+      toast.error(error.message);
+      return true;
+    default:
+      return false;
+  }
+}
+
 const SIMULATOR_UNAVAILABLE_GUIDANCE_PREFIX =
   /^simulator unavailable \(state=(?:off|installing|unsupported)\):\s*/;
 
@@ -351,6 +374,7 @@ export function toastFromHostError(
     transportNoticeToast(error, fallback);
     return;
   }
+  if (toastedProfileRefusal(error)) return;
   // Failed installs and hub failures carry diagnostic text and stay
   // reportable. Only the actionable states carry guidance for the person.
   if (
@@ -460,10 +484,15 @@ export function classifySendRefusal(error: unknown): SendRefusal {
       ? { kind: "setting-up" }
       : { kind: "failed" };
   }
+  if (error.code === "FORBIDDEN") {
+    const message = teamPlanRequiredToastMessage(error.message);
+    return message === null
+      ? { kind: "failed" }
+      : { kind: "actionable", message };
+  }
   if (
     isTransportClassFailure(error) ||
     staleWriteOfHostError(error) !== null ||
-    error.code === "FORBIDDEN" ||
     (error.code === "UNAUTHORIZED" && hostRefusalOf(error)?.retryable === true)
   ) {
     return { kind: "failed" };
@@ -579,14 +608,6 @@ export function toastFromHostRefusalsInBatch(
   );
 }
 
-/**
- * Says a write's answer never came back, so it may or may not have applied,
- * under the caller's `toastId`: the same sentence a lost answer gets.
- */
-export function toastHostUnknownOutcome(toastId: string): void {
-  toast(HOST_UNKNOWN_OUTCOME_NOTICE, { id: toastId });
-}
-
 /** Whether `toastFromHostError` would narrate this as a transport failure. */
 export function isHostTransportFailure(error: HostRpcError): boolean {
   return isTransportClassFailure(error);
@@ -635,6 +656,7 @@ export function toastFromHostErrorWithDetail(
     transportNoticeToast(error, fallback);
     return;
   }
+  if (toastedProfileRefusal(error)) return;
   const message = hostErrorToastMessageWithDetail(error, fallback);
   emitHostFatalErrorNotification(error, message);
   const dedupeKey = hostErrorDedupeKey(error);
@@ -772,6 +794,12 @@ export const OWNER_ACCESS_DENIED_PHRASE = "does not have owner access";
  */
 export const TEAM_PLAN_REQUIRED_PHRASE = "requires a paid team plan";
 
+export function teamPlanRequiredToastMessage(message: string): string | null {
+  return message.includes(TEAM_PLAN_REQUIRED_PHRASE)
+    ? "This team needs the Sync plan before it can share tasks."
+    : null;
+}
+
 /**
  * What an `E_HOST_UNSUPPORTED` rejection says: the active host predates the
  * method. Exported so a surface that renders the verdict inline (the
@@ -800,10 +828,10 @@ function forbiddenToastMessage(message: string): string {
   if (message.includes(OWNER_ACCESS_DENIED_PHRASE)) {
     return "Only this task's owner can do that.";
   }
-  if (message.includes(TEAM_PLAN_REQUIRED_PHRASE)) {
-    return "This team needs the Sync plan before it can share tasks.";
-  }
-  return "You don't have permission to do that.";
+  return (
+    teamPlanRequiredToastMessage(message) ??
+    "You don't have permission to do that."
+  );
 }
 
 const AGENT_BUSY_BACKGROUND_MESSAGE =
@@ -824,6 +852,8 @@ function hostErrorToastMessage(error: HostRpcError, fallback: string) {
   if (error.code === "removed-by-person") return REMOVED_PROFILE_PIN_TEXT;
   // The host refused an account its environment holds, in its own words.
   if (error.code === "environment-managed") return error.message;
+  // A save whose computer left the environment its page read: nothing was saved.
+  if (error.code === "host-left-environment") return error.message;
   if (isLastOwnerRevokeError(error.message)) {
     return "Can't revoke the only Owner. Transfer ownership first.";
   }
@@ -850,7 +880,9 @@ function hostErrorToastMessage(error: HostRpcError, fallback: string) {
   // unsupported`). This is a version gap, not a failed operation, so the copy
   // points at the fix rather than restating the operation name.
   if (error.code === "E_HOST_UNSUPPORTED") {
-    return HOST_UNSUPPORTED_MESSAGE;
+    return allowsHostUpdateGuidance(hostOfFailedCall(error))
+      ? HOST_UNSUPPORTED_MESSAGE
+      : fallback;
   }
   // BEFORE the `FORBIDDEN` arm, and that ordering is the fix -
   // `s5-status-truthfulness` instance 5. An owner's refused share used to
@@ -1003,6 +1035,12 @@ function hostErrorToastMessageWithDetail(
 ) {
   const message = hostErrorToastMessage(error, fallback);
   if (message !== fallback) return message;
+  if (
+    error.code === "E_HOST_UNSUPPORTED" &&
+    !allowsHostUpdateGuidance(hostOfFailedCall(error))
+  ) {
+    return fallback;
+  }
   const detail = summarizeHostErrorDetail(error.message);
   if (detail.length === 0 || detail === fallback) return fallback;
   return `${fallback} ${detail}`;

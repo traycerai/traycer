@@ -27,12 +27,16 @@ export function DesktopMenuButtons(props: {
   const openMenuRef = useRef("");
   const previousFocus = useRef<HTMLElement | null>(null);
   const restoreOnClose = useRef(true);
-  const { snapshot, execute } = useDesktopMenu();
+  const modality = useRef<"mouse" | "keyboard">("keyboard");
+  const selecting = useRef(false);
+  const { snapshot, execute, reportMenuSession, executeMouseReload } =
+    useDesktopMenu();
   const { refetch } = snapshot;
 
   const changeMenu = useCallback(
     (next: string) => {
       if (next !== "" && openMenuRef.current === "") {
+        reportMenuSession?.("open", modality.current);
         previousFocus.current =
           document.activeElement instanceof HTMLElement
             ? document.activeElement
@@ -40,10 +44,12 @@ export function DesktopMenuButtons(props: {
         restoreOnClose.current = true;
         void refetch();
       }
+      if (next === "" && openMenuRef.current !== "" && !selecting.current)
+        reportMenuSession?.("close", modality.current);
       openMenuRef.current = next;
       setOpenMenu(next);
     },
-    [refetch],
+    [refetch, reportMenuSession],
   );
 
   const restoreFocus = useCallback(() => {
@@ -55,6 +61,9 @@ export function DesktopMenuButtons(props: {
 
   useEffect(() => {
     if (!active) return;
+    const onKeyDownCapture = () => {
+      modality.current = "keyboard";
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Alt") {
         setMnemonicsVisible(true);
@@ -74,20 +83,29 @@ export function DesktopMenuButtons(props: {
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.key === "Alt") setMnemonicsVisible(false);
     };
+    const onPointerDown = (event: PointerEvent) => {
+      modality.current = event.pointerType === "mouse" ? "mouse" : "keyboard";
+    };
     const onBlur = () => {
       restoreOnClose.current = false;
       setMnemonicsVisible(false);
       changeMenuFromEvent("");
     };
+    window.addEventListener("keydown", onKeyDownCapture, true);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("blur", onBlur);
     return () => {
+      if (openMenuRef.current !== "")
+        reportMenuSession?.("close", modality.current);
+      window.removeEventListener("keydown", onKeyDownCapture, true);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("blur", onBlur);
     };
-  }, [active]);
+  }, [active, reportMenuSession]);
 
   if (!active) return null;
   return (
@@ -114,10 +132,25 @@ export function DesktopMenuButtons(props: {
                 refreshing={snapshot.isFetching}
                 onSelect={(itemId) => {
                   const revision = snapshot.data.revision;
+                  selecting.current = true;
                   changeMenu("");
                   restoreFocus();
                   restoreOnClose.current = false;
-                  execute.mutate({ revision, itemId });
+                  if (
+                    modality.current === "mouse" &&
+                    (itemId === "view/0" || itemId === "view/1") &&
+                    executeMouseReload !== undefined
+                  )
+                    executeMouseReload(revision, itemId);
+                  else {
+                    reportMenuSession?.("close", modality.current);
+                    execute.mutate({
+                      revision,
+                      itemId,
+                      modality: modality.current,
+                    });
+                  }
+                  selecting.current = false;
                 }}
               />
             );

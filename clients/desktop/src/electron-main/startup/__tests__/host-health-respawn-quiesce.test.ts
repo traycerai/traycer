@@ -100,13 +100,13 @@ import {
   DESKTOP_LOCK_WAIT_MS,
   HostController,
   type HostControllerHostLifecycle,
-  type HostControllerSupervisorRun,
 } from "../../host/host-controller";
 import { __resetHostRemovalStateForTest } from "../../host/host-removal-state";
 import {
   HostRecoveryDeferredError,
   respawnIfDown,
 } from "../host-health-respawn";
+import { NO_SUPERVISOR_RUN } from "../../host/__tests__/fixtures/no-supervisor-run";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
@@ -145,15 +145,6 @@ function fakeHostLifecycle(): HostControllerHostLifecycle {
     reloadSnapshotFromDisk: async () => null,
   };
 }
-
-const NO_SUPERVISOR_RUN: HostControllerSupervisorRun = {
-  readSupervisorRun: async () => ({
-    state: "not-running",
-    supervisorPid: null,
-    admittedAs: null,
-    cliVersion: null,
-  }),
-};
 
 /** A controller whose host is down: no pid record, endpoint unreachable. */
 function newDownController(): HostController {

@@ -8,6 +8,8 @@ import {
   type Mock,
 } from "vitest";
 import { userEvent } from "@testing-library/user-event";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { resetPaneActivationFocusIntentsForTests } from "@/components/epic-canvas/pane-activation";
 
 // The picker's provider-settings gear opens the settings modal through router
@@ -40,6 +42,13 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 // Profile comparison has its own focused picker integration suite. Keep this
 // broad legacy picker suite on its existing identity-row contract so its host
 // sentinels do not need to impersonate a full HostClient.
+// These picker fixtures do not connect to a host to read its environment.
+vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+  useHostEnvironmentBindings: () => ({
+    ownSettingsHostIds: [],
+    byHostId: new Map(),
+  }),
+}));
 vi.mock("@/hooks/rate-limits/use-profile-usage-comparison", () => ({
   useProfileUsageComparison: (args: {
     readonly runTargetHostId: string | null;
@@ -192,11 +201,14 @@ function providersListEnvelope(providers: readonly ProviderCliState[]) {
 
 const queryMock = vi.hoisted(() => ({
   /** The cloud catalog's Traycer models, read for a sandbox refusal only. */
-  cloudTraycerModels: undefined as ReadonlyArray<ModelOption> | undefined,
   harnesses: [] as HarnessOption[],
   catalogHarnesses: [] as CatalogHarness[],
   selectedModelsByHarness: new Map<string, ReadonlyArray<ModelOption>>(),
   selectedModelsByProfile: new Map<string, ReadonlyArray<ModelOption>>(),
+  // A browsed slot (`harness:profile`) the host refuses until the test
+  // deletes its entry; a `refetch` of the slot is recorded and re-renders the
+  // hook's caller, as a settled query does.
+  refusedModelSlots: new Map<string, Error>(),
   harnessesLoading: false,
   harnessesError: null as Error | null,
   catalogHarnessesLoading: false,
@@ -269,6 +281,7 @@ const queryMock = vi.hoisted(() => ({
       readonly subscribed: boolean;
     }>,
     modelClients: [] as Array<string | null>,
+    modelRefetches: [] as string[],
     modelProfiles: [] as Array<{
       readonly harnessId: string;
       readonly profileId?: string | null;
@@ -578,11 +591,9 @@ function catalogHarnessesForRender(): CatalogHarness[] {
   }));
 }
 
-// The picker's cloud read of Traycer's models, made only when a sandbox
-// refusal opens it.
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
   useSandboxTraycerModels: () => ({
-    data: queryMock.cloudTraycerModels,
+    data: undefined,
     error: null,
     isPending: false,
   }),
@@ -656,6 +667,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
     queryMock.calls.modelClients.push(
       client === null ? null : mockHostClientKey(client),
     );
+    const [, rerenderAfterRefetch] = useState(0);
     // See `useGuiHarnessesQueryForClient` above: a `null` client is a
     // permanently-disabled query, never a default-host fallback.
     if (client === null) {
@@ -665,6 +677,23 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
         isError: false,
         error: null,
         refetch: () => Promise.resolve({ data: undefined }),
+      };
+    }
+    const slot = `${harnessId}:${activity.profileId ?? "<ambient>"}`;
+    const refusal = activity.enabled
+      ? queryMock.refusedModelSlots.get(slot)
+      : undefined;
+    if (refusal !== undefined) {
+      return {
+        data: undefined,
+        isPending: false,
+        isError: true,
+        error: refusal,
+        refetch: () => {
+          queryMock.calls.modelRefetches.push(slot);
+          rerenderAfterRefetch((count) => count + 1);
+          return Promise.resolve({ data: undefined });
+        },
       };
     }
     const clientKey = mockHostClientKey(client);
@@ -785,6 +814,17 @@ import {
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
+import {
+  bindAccountPreferences,
+  installedAccountPreferences,
+  openDesktopPreferences,
+} from "@/lib/persist/preference-storage";
+import {
+  DesktopStateTestMain,
+  freshAccountRecords,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -797,8 +837,6 @@ import { ALL_PERMISSION_MODES } from "@traycer/protocol/persistence/epic/foundat
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { registerComposerFocus } from "@/lib/composer/composer-focus-registry";
 import { resetActiveModelPickerForTests } from "@/lib/commands/active-model-picker-registry";
-import { ComposerHostNotice } from "@/components/home/composer/composer-host-notice";
-import { sandboxAgentNotOfferedNotice } from "@/lib/sandboxes/sandbox-agent-refusal";
 import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
 const CODEX_HARNESS: HarnessOption = {
   id: "codex",
@@ -1141,7 +1179,6 @@ interface RenderPickerInput {
   readonly withServiceTier?: boolean;
   readonly withReasoning?: boolean;
   readonly disabled?: boolean;
-  readonly registerActivation?: boolean;
   readonly activityEnabled?: boolean;
   readonly createProfileHostId?: string | null;
   readonly profileAdmission?: ReadonlyMap<
@@ -1253,7 +1290,7 @@ function pickerHarnessWith(
           withServiceTier={resolvedInput.withServiceTier ?? false}
           withReasoning={resolvedInput.withReasoning ?? true}
           disabled={disabled}
-          registerActivation={resolvedInput.registerActivation ?? false}
+          registerActivation={false}
           createProfileHostId={resolvedInput.createProfileHostId ?? null}
           runTargetHostId={
             resolvedInput.runTargetHostId === undefined
@@ -1338,10 +1375,54 @@ async function openPickerByTriggerName(
   return input as HTMLInputElement;
 }
 
+function claudeProfilesForDropdown(): ProviderCliState["profiles"] {
+  return [
+    {
+      profileId: "ambient",
+      enabled: true,
+      kind: "ambient",
+      authType: "oauth",
+      label: "Terminal account",
+      auth: {
+        status: "authenticated",
+        badgeText: null,
+        label: null,
+        detail: null,
+      },
+      identity: null,
+      usageUpdatedAt: null,
+      rateLimitStatus: "unknown",
+      rateLimitLimitedScopes: null,
+      duplicateOfProfileId: null,
+      accentColor: null,
+      ambientDriftNotice: null,
+    },
+    {
+      profileId: "work-profile",
+      enabled: true,
+      kind: "managed",
+      authType: "oauth",
+      label: "Work",
+      auth: {
+        status: "authenticated",
+        badgeText: null,
+        label: null,
+        detail: null,
+      },
+      identity: null,
+      usageUpdatedAt: null,
+      rateLimitStatus: "unknown",
+      rateLimitLimitedScopes: null,
+      duplicateOfProfileId: null,
+      accentColor: null,
+      ambientDriftNotice: null,
+    },
+  ];
+}
+
 describe("<HarnessModelPicker />", () => {
   beforeEach(() => {
     installCatalog();
-    queryMock.cloudTraycerModels = undefined;
     queryMock.harnessesLoading = false;
     queryMock.harnessesError = null;
     queryMock.catalogHarnessesLoading = false;
@@ -1352,6 +1433,7 @@ describe("<HarnessModelPicker />", () => {
     queryMock.harnessesByClient = new Map();
     queryMock.modelsByClient = new Map();
     queryMock.selectedModelsByProfile = new Map();
+    queryMock.refusedModelSlots = new Map();
     queryMock.catalogHarnessesByClient = new Map();
     queryMock.unresolvedHostIds = new Set();
     queryMock.endpointAbsentHostIds = new Set();
@@ -1366,6 +1448,7 @@ describe("<HarnessModelPicker />", () => {
     queryMock.calls.models = [];
     queryMock.calls.modelClients = [];
     queryMock.calls.modelProfiles = [];
+    queryMock.calls.modelRefetches = [];
     queryMock.calls.providers = [];
     queryMock.calls.commands = [];
     queryMock.calls.ensurePack = [];
@@ -1418,7 +1501,7 @@ describe("<HarnessModelPicker />", () => {
     const openRef: RefObject<OpenForHarness | null> = { current: null };
     const harness = renderPicker({ selection, openForHarnessRef: openRef });
 
-    act(() => openRef.current?.("traycer", null));
+    act(() => openRef.current?.("traycer"));
 
     expect(
       await screen.findByRole("textbox", { name: "Search Traycer models" }),
@@ -1464,7 +1547,7 @@ describe("<HarnessModelPicker />", () => {
     const openRef: RefObject<OpenForHarness | null> = { current: null };
     const harness = renderPicker({ selection, openForHarnessRef: openRef });
 
-    act(() => openRef.current?.("claude", null));
+    act(() => openRef.current?.("claude"));
 
     expect(
       await screen.findByRole("textbox", { name: "Search Claude models" }),
@@ -1487,57 +1570,6 @@ describe("<HarnessModelPicker />", () => {
       modelSlug: "claude-work-only",
       profileId: "work-profile",
     });
-  });
-
-  it("opens a sandbox refusal's Choose a model on what sandboxes offer: Traycer's cloud models, never this host's Claude or Codex", async () => {
-    const traycer: HarnessOption = {
-      ...CLAUDE_HARNESS,
-      id: "traycer",
-      label: "Traycer",
-      modes: ["gui"],
-    };
-    const models = [
-      model({
-        harnessId: "traycer",
-        slug: "traycer-model",
-        label: "Traycer test model",
-      }),
-    ];
-    queryMock.harnesses.push(traycer);
-    // This host lists Traycer with nothing to run; the rows are the cloud's.
-    queryMock.catalogHarnesses.push(catalogHarness(traycer, []));
-    queryMock.cloudTraycerModels = models;
-    const selection: HarnessModelSelection = {
-      harnessId: "codex",
-      modelSlug: "gpt-5.5",
-      profileId: null,
-    };
-    const harness = pickerHarness({ selection, registerActivation: true });
-    render(
-      <>
-        {harness.element(false, undefined)}
-        <ComposerHostNotice
-          notice={sandboxAgentNotOfferedNotice("codex", ["traycer"], {})}
-          onDismiss={() => undefined}
-        />
-      </>,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Choose a model" }));
-
-    expect(
-      await screen.findByRole("textbox", { name: "Search Traycer models" }),
-    ).not.toBeNull();
-    const rail = screen.getByRole("tablist", { name: "Model providers" });
-    expect(within(rail).getAllByRole("tab")).toEqual([
-      within(rail).getByRole("tab", { name: /^Traycer\b/ }),
-    ]);
-    expect(
-      screen.getByRole("option", { name: /Traycer test model/ }),
-    ).not.toBeNull();
-    expect(screen.queryByRole("option", { name: /GPT-5\.5/ })).toBeNull();
-    expect(screen.queryByRole("option", { name: /Claude Opus/ })).toBeNull();
-    expect(harness.store.getState().values.selection).toEqual(selection);
   });
 
   it("shows the selected harness, effort, fast mode, profile, and shortcut in the trigger tooltip", async () => {
@@ -3821,51 +3853,6 @@ describe("<HarnessModelPicker />", () => {
   // dropdown always renders (`profilesByHarnessId`, which the strip's profile
   // list draws from, deliberately stays default-host-scoped) - only the
   // capability data feeding the create-profile gate differs per host.
-  function claudeProfilesForDropdown(): ProviderCliState["profiles"] {
-    return [
-      {
-        profileId: "ambient",
-        enabled: true,
-        kind: "ambient",
-        authType: "oauth",
-        label: "Terminal account",
-        auth: {
-          status: "authenticated",
-          badgeText: null,
-          label: null,
-          detail: null,
-        },
-        identity: null,
-        usageUpdatedAt: null,
-        rateLimitStatus: "unknown",
-        rateLimitLimitedScopes: null,
-        duplicateOfProfileId: null,
-        accentColor: null,
-        ambientDriftNotice: null,
-      },
-      {
-        profileId: "work-profile",
-        enabled: true,
-        kind: "managed",
-        authType: "oauth",
-        label: "Work",
-        auth: {
-          status: "authenticated",
-          badgeText: null,
-          label: null,
-          detail: null,
-        },
-        identity: null,
-        usageUpdatedAt: null,
-        rateLimitStatus: "unknown",
-        rateLimitLimitedScopes: null,
-        duplicateOfProfileId: null,
-        accentColor: null,
-        ambientDriftNotice: null,
-      },
-    ];
-  }
-
   it("enables the create-new-profile row from the target host's capability even when the default host lacks it (S8)", async () => {
     // Default host: no OAuth login capability - if the gate read this (the
     // pre-fix bug) the row would be wrongly disabled.
@@ -4372,6 +4359,154 @@ describe("<HarnessModelPicker />", () => {
       draft: null,
       hostId: null,
     });
+  });
+
+  function refuseWorkSlot(
+    code: "PROFILE_NOT_READY" | "E_INVALID_ARGUMENT" | "signed-out-by-person",
+    message: string,
+  ): void {
+    queryMock.providerStates = [
+      providerCliStateWithProfiles({
+        providerId: "claude-code",
+        profiles: claudeProfilesForDropdown(),
+      }),
+    ];
+    queryMock.selectedModelsByProfile.set("claude:work-profile", [
+      model({
+        harnessId: "claude",
+        slug: "claude-work-only",
+        label: "Claude Work only",
+      }),
+    ]);
+    queryMock.refusedModelSlots.set(
+      "claude:work-profile",
+      new HostRpcError({
+        code,
+        message,
+        requestId: "req-refused",
+        method: "agent.gui.listModels",
+        fatalDetails: null,
+      }),
+    );
+    renderPicker({
+      selection: {
+        harnessId: "claude",
+        modelSlug: "claude-opus-4-7",
+        profileId: "work-profile",
+      },
+      createProfileHostId: "host-b",
+    });
+  }
+
+  it.each(["PROFILE_NOT_READY", "E_INVALID_ARGUMENT"] as const)(
+    "asks the host for the browsed account's models again from Try again after %s, and lists them once it answers",
+    async (code) => {
+      const sentence =
+        "The selected provider profile is not ready yet. Try again shortly.";
+      refuseWorkSlot(code, sentence);
+
+      await openPickerByTriggerName("Select model, Work");
+      screen.getByText(sentence);
+      expect(
+        screen.queryByRole("option", { name: "Claude Work only" }),
+      ).toBeNull();
+      const refetchesBefore = queryMock.calls.modelRefetches.length;
+
+      // The host now answers the browsed slot.
+      queryMock.refusedModelSlots.delete("claude:work-profile");
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+      expect(queryMock.calls.modelRefetches.slice(refetchesBefore)).toEqual([
+        "claude:work-profile",
+      ]);
+      expect(
+        await screen.findByRole("option", { name: "Claude Work only" }),
+      ).not.toBeNull();
+      expect(screen.queryByText(sentence)).toBeNull();
+    },
+  );
+
+  it("starts the browsed account's sign-in in Settings from Sign in", async () => {
+    refuseWorkSlot("signed-out-by-person", "Needs a sign-in");
+
+    await openPickerByTriggerName("Select model, Work");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(useProvidersFocusStore.getState()).toMatchObject({
+      focusHarnessId: "claude",
+      focusHostId: "host-b",
+      focusTargetHostId: "host-b",
+      focusProfileId: "work-profile",
+      startSignIn: true,
+    });
+    expect(openSettingsMock).toHaveBeenCalledWith({
+      section: "providers",
+      resetToGeneral: false,
+      tab: null,
+      draft: null,
+      hostId: null,
+    });
+  });
+
+  it("withholds Sign in once the account's row reads waiting, before any models refetch", async () => {
+    const sentence = "Needs a sign-in";
+    const workProfiles = (notice: "waiting" | null) =>
+      claudeProfilesForDropdown().map((profile) =>
+        profile.profileId === "work-profile"
+          ? { ...profile, personNotice: notice }
+          : profile,
+      );
+    queryMock.providerStates = [
+      providerCliStateWithProfiles({
+        providerId: "claude-code",
+        profiles: workProfiles(null),
+      }),
+    ];
+    queryMock.refusedModelSlots.set(
+      "claude:work-profile",
+      new HostRpcError({
+        code: "signed-out-by-person",
+        message: sentence,
+        requestId: "req-refused",
+        method: "agent.gui.listModels",
+        fatalDetails: null,
+      }),
+    );
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    try {
+      const harness = pickerHarness({
+        selection: {
+          harnessId: "claude",
+          modelSlug: "claude-opus-4-7",
+          profileId: "work-profile",
+        },
+        createProfileHostId: "host-b",
+      });
+      const { rerender } = render(harness.element(false, undefined));
+      await openPickerByTriggerName("Select model, Work");
+      screen.getByText(sentence);
+      screen.getByRole("button", { name: "Sign in" });
+      const refetchesBefore = queryMock.calls.modelRefetches.length;
+
+      // The providers list answers again with the account waiting; the models
+      // slot is still refused and nothing has refetched it.
+      queryMock.providerStates = [
+        providerCliStateWithProfiles({
+          providerId: "claude-code",
+          profiles: workProfiles("waiting"),
+        }),
+      ];
+      rerender(harness.element(false, undefined));
+
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+      });
+      expect(screen.getByText(sentence)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
+      expect(queryMock.calls.modelRefetches.length).toBe(refetchesBefore);
+    } finally {
+      useDesktopDialogStore.setState({ reportIssueAvailable: false });
+    }
   });
 
   it("opens Settings on the concrete default host behind a following picker", async () => {
@@ -6584,6 +6719,132 @@ describe("<HarnessModelPicker />", () => {
       expect(screen.queryByRole("textbox", { name: /^Search/ })).toBeNull();
     });
   });
+});
+
+describe("a profile created from the picker on the desktop", () => {
+  const HARNESS_MEMORY_KEY = "traycer-gui-app:composer-harness-memory";
+
+  function selectAccount(main: DesktopStateTestMain, userId: string): void {
+    const email = `${userId}@example.com`;
+    main.setSignedIn(userId, email);
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId, userName: userId, email },
+      contextMetadata: { userId, username: userId },
+    });
+  }
+
+  async function savedHarnessMemory(
+    main: DesktopStateTestMain,
+    accountId: string,
+  ): Promise<unknown> {
+    await main.flush();
+    const loaded = await freshAccountRecords(main, accountId);
+    if (loaded === null) throw new Error("the load was refused");
+    return loaded.records[HARNESS_MEMORY_KEY]?.value ?? null;
+  }
+
+  beforeEach(() => {
+    installCatalog();
+    queryMock.providerStates = [
+      providerCliStateWithProfiles({
+        providerId: "claude-code",
+        profiles: claudeProfilesForDropdown(),
+      }),
+    ];
+    useComposerHarnessMemoryStore.getState().resetForTests();
+    useProviderProfileAddFlowStore.getState().close();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetNegotiatedManifests();
+    resetActiveModelPickerForTests();
+    resetPaneActivationFocusIntentsForTests();
+    bindAccountPreferences(null);
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
+    useProviderProfileAddFlowStore.getState().close();
+    localStorage.clear();
+  });
+
+  it.each([
+    { edge: "Clear in another window", shown: "claude" },
+    { edge: "Clear in another window", shown: "codex" },
+    { edge: "switch to another account", shown: "claude" },
+    { edge: "no edge", shown: "claude" },
+  ] as const)(
+    "$edge while its sign-in is open, with $shown selected",
+    async ({ edge, shown }) => {
+      const main = await DesktopStateTestMain.create();
+      try {
+        await openDesktopPreferences(main.bridge);
+        selectAccount(main, "alice");
+        const harness = pickerHarness(undefined);
+        render(
+          <AccountPreferencesGate>
+            {harness.element(false, undefined)}
+          </AccountPreferencesGate>,
+        );
+        await waitFor(() =>
+          expect(installedAccountPreferences()).toBe("alice"),
+        );
+        await openPicker();
+        fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+        fireEvent.click(
+          screen.getByRole("menuitem", { name: "Add a profile" }),
+        );
+        const created =
+          useProviderProfileAddFlowStore.getState().onProfileCreated;
+        if (created === null) throw new Error("the add-profile flow is closed");
+        act(() =>
+          harness.store.getState().setSelection({
+            harnessId: shown,
+            modelSlug: shown === "claude" ? "claude-opus-4-7" : "gpt-5.5",
+            profileId: null,
+          }),
+        );
+
+        if (edge === "Clear in another window") {
+          const other = main.openWindow("window-2");
+          await act(() => other.clear({ requestId: "clear-during-sign-in" }));
+          await waitFor(() =>
+            expect(installedAccountPreferences()).toBe("alice"),
+          );
+        } else if (edge === "switch to another account") {
+          act(() => selectAccount(main, "bob"));
+          await waitFor(() =>
+            expect(installedAccountPreferences()).toBe("bob"),
+          );
+        }
+        const before = harness.store.getState().selection;
+        const owner = edge === "switch to another account" ? "bob" : "alice";
+        act(() => created("new-profile"));
+
+        const memory = useComposerHarnessMemoryStore.getState();
+        if (edge === "no edge") {
+          expect(memory.lastExplicitProfileByHarness).toEqual({
+            claude: "new-profile",
+          });
+          expect(await savedHarnessMemory(main, owner)).toMatchObject({
+            state: { lastExplicitProfileByHarness: { claude: "new-profile" } },
+          });
+          return;
+        }
+        expect(harness.store.getState().selection).toEqual(before);
+        expect(memory.lastExplicitProfileByHarness).toEqual({});
+        expect(memory.byHost).toEqual({});
+        expect(await savedHarnessMemory(main, owner)).toBeNull();
+      } finally {
+        cleanup();
+        bindAccountPreferences(null);
+        await main.close();
+      }
+    },
+  );
 });
 
 // Fire a leader digit straight through the scope stack (the picker registers

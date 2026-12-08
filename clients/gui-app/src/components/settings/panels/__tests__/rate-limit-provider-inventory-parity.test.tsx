@@ -1,3 +1,4 @@
+import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
@@ -393,6 +394,7 @@ async function createHarness(
     authorityRegistry: null,
     requestCoordinator: null,
     selectedHostId: () => HOST_ID,
+    servingDecision: () => NO_SERVING_PEER_DECISION,
     connectionRegistry: null,
   });
   runtime.hostClient.setRequestContext(
@@ -986,6 +988,12 @@ describe("provider inventory shared by Usage and Settings", () => {
     expect(
       popover.querySelector('[data-usage-provider-id="opencode"]'),
     ).not.toBeNull();
+    // A named provider was polled, so the absence below spans a poll.
+    await waitFor(() => {
+      expect(
+        harness.rateLimitUsageRequests.some((id) => id !== undefined),
+      ).toBe(true);
+    });
     expect(harness.rateLimitUsageRequests).not.toContain("antigravity");
   });
 
@@ -1036,6 +1044,12 @@ describe("provider inventory shared by Usage and Settings", () => {
     expect(popoverProfiles.has("codex")).toBe(false);
     expect(popoverProfiles.has("qwen")).toBe(true);
     expect(popoverProfiles.has("opencode")).toBe(true);
+    // A named provider was polled, so the absence below spans a poll.
+    await waitFor(() => {
+      expect(
+        harness.rateLimitUsageRequests.some((id) => id !== undefined),
+      ).toBe(true);
+    });
     expect(harness.rateLimitUsageRequests).not.toContain("qwen");
     for (const group of htmlElements(popover, "[data-usage-provider-id]")) {
       expect(

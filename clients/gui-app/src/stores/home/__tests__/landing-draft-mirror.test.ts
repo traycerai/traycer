@@ -19,6 +19,7 @@ import {
   adoptUnadoptedLandingDraftsForHost,
   applyIncomingDraftDocument,
   bindLandingAdoptionHost,
+  captureDraftMirrorApplyLifetime,
   ingestCloudDraftSummary,
   resetDraftMirrorCoordinatorForTests,
   settleLandingAppliesForTests,
@@ -27,7 +28,7 @@ import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { pendingIngestImageHashRoots } from "@/lib/composer/pending-ingest-image-roots";
 import {
   getImageBytes,
-  putImage,
+  startImageWrite,
   releaseSession,
 } from "@/lib/composer/landing-image-store";
 import {
@@ -56,6 +57,7 @@ import { notifyDraftLocalDelete } from "@/lib/drafts/draft-local-edits";
 import { scopedPersistKey, STORE_KEYS } from "@/lib/persist";
 import {
   adoptLandingDraft,
+  applyLandingDraftDesktopProjection,
   applyLandingHostDocument,
   collectLandingDirtyWrites,
   collectUnadoptedLandingDrafts,
@@ -499,7 +501,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     // the row then names.
     const hostId = "host-hold-through-install";
     const draftId = "draft-hold-through-install";
-    const localHash = await putImage(new Uint8Array(4).fill(5));
+    const localHash = await startImageWrite().put(new Uint8Array(4).fill(5));
     // Not session-cached: that entry is a root of its own.
     releaseSession(localHash);
     const stream = controlledStream();
@@ -714,6 +716,7 @@ describe("landing draft host-mirror bookkeeping", () => {
             workspace: emptyLandingDraftWorkspaceSnapshot(),
             ...freshLandingMirrorState(),
             adoption: { state: "adopted", hostId: "host-a" },
+            origin: "own",
           },
         ],
       }));
@@ -778,6 +781,7 @@ describe("landing draft host-mirror bookkeeping", () => {
           workspace: emptyLandingDraftWorkspaceSnapshot(),
           ...freshLandingMirrorState(),
           adoption: { state: "adopted", hostId: "host-a" },
+          origin: "own",
         },
       ],
       activeDraftId: null,
@@ -796,6 +800,7 @@ describe("landing draft host-mirror bookkeeping", () => {
             workspace: emptyLandingDraftWorkspaceSnapshot(),
             ...freshLandingMirrorState(),
             adoption: { state: "adopted", hostId: "host-a" },
+            origin: "own",
           },
         ],
       }));
@@ -850,6 +855,7 @@ describe("landing draft host-mirror bookkeeping", () => {
           workspace: emptyLandingDraftWorkspaceSnapshot(),
           ...freshLandingMirrorState(),
           adoption: { state: "adopted", hostId: "host-a" },
+          origin: "own",
         },
       ],
       activeDraftId: null,
@@ -874,6 +880,7 @@ describe("landing draft host-mirror bookkeeping", () => {
             workspace: emptyLandingDraftWorkspaceSnapshot(),
             ...freshLandingMirrorState(),
             adoption: { state: "adopted", hostId: "host-a" },
+            origin: "own",
           },
         ],
       }));
@@ -940,6 +947,7 @@ describe("landing draft host-mirror bookkeeping", () => {
           workspace: emptyLandingDraftWorkspaceSnapshot(),
           ...freshLandingMirrorState(),
           adoption: { state: "adopted", hostId: "host-a" },
+          origin: "own",
           confirmedHostBlobHashes: [hash],
         },
       ],
@@ -959,6 +967,7 @@ describe("landing draft host-mirror bookkeeping", () => {
             workspace: emptyLandingDraftWorkspaceSnapshot(),
             ...freshLandingMirrorState(),
             adoption: { state: "adopted", hostId: "host-a" },
+            origin: "own",
           },
         ],
       }));
@@ -1058,6 +1067,73 @@ describe("landing draft host-mirror bookkeeping", () => {
       expect(ids).toContain(`replica-${index}`);
     }
     expect(ids).toContain("from-host-replica");
+  });
+
+  it("keeps an older own mirror while a full listing identifies the restored replicas", async () => {
+    const content = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "saved draft" }] },
+      ],
+    };
+    const own = frozenLandingHostDocument("own", 1, null);
+    const hostId = own.ownerHostId;
+    const documents = Array.from(
+      { length: MAX_LOCAL_ADOPTED_LANDING_MIRRORS + 1 },
+      (_, index) => ({
+        ...own,
+        draftId: index === 0 ? own.draftId : `replica-${index}`,
+        ownerHostId: index === 0 ? hostId : "replica-owner",
+        origin: index === 0 ? ("own" as const) : ("replica" as const),
+        lastTouchedAt: index + 1,
+        portable: { ...own.portable, content },
+      }),
+    );
+    applyLandingDraftDesktopProjection({
+      epicTabs: [],
+      activeTabId: null,
+      canvasByTabId: {},
+      activeLandingDraftId: null,
+      landingDrafts: documents.map((document) => ({
+        id: document.draftId,
+        mirrorHostId: document.ownerHostId,
+        lastTouchedAt: document.lastTouchedAt,
+        content,
+        selection: null,
+        settings: null,
+        workspace: null,
+        closed: false,
+      })),
+    });
+    const rows = () => useLandingDraftStore.getState().drafts;
+    expect(rows().map(({ origin }) => origin)).toEqual(
+      documents.map(() => null),
+    );
+    acquireDraftMirrorSession({
+      hostId,
+      client: withDraftTestRequestMethods({
+        request: (method: string) =>
+          method === "drafts.list"
+            ? Promise.resolve({
+                drafts: documents,
+                tombstones: [],
+                snapshotSeq: 1,
+              })
+            : Promise.reject(new Error(`unexpected ${method}`)),
+      }) as never,
+      streamClient: fakeDraftStreamClient(),
+      timing: undefined,
+    });
+    await vi.waitFor(() => {
+      expect(rows().filter(({ origin }) => origin === "replica")).toHaveLength(
+        MAX_LOCAL_ADOPTED_LANDING_MIRRORS,
+      );
+    });
+    expect(rows().find(({ id }) => id === own.draftId)).toMatchObject({
+      origin: "own",
+      closed: false,
+      content,
+    });
   });
 
   it("still evicts the oldest own mirror past the cap when an unrelated replica document arrives", () => {
@@ -1405,7 +1481,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     const hostId = "host-prefetch-roots";
     const stream = controlledStream();
     const localBytes = new Uint8Array([4, 4, 2, 2]).fill(7);
-    const localHash = await putImage(localBytes);
+    const localHash = await startImageWrite().put(localBytes);
     // Not session-cached: that entry is a root of its own, and this is about
     // the bytes that have nothing holding them.
     releaseSession(localHash);
@@ -1508,7 +1584,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     const missingX = "cd".repeat(32);
     const missingY = "ef".repeat(32);
     const localBytes = new Uint8Array(4).fill(9);
-    const localHash = await putImage(localBytes);
+    const localHash = await startImageWrite().put(localBytes);
     // Not session-cached: that entry is a root of its own, and this is about
     // bytes with nothing but the prefetch hold behind them.
     releaseSession(localHash);
@@ -2590,7 +2666,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     // the id is retired.
     await ingestCloudDraftSummary({
       hostId: "host-a",
-      readOwner: null,
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
       summary,
       document,
     });
@@ -2605,7 +2681,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(pendingLandingDraftDeletesForHost("host-a")).toEqual([]);
     await ingestCloudDraftSummary({
       hostId: "host-a",
-      readOwner: null,
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
       summary,
       document,
     });

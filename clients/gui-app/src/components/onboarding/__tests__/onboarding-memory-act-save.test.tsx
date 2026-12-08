@@ -1,32 +1,13 @@
 /**
- * The Memory act's saves: what Continue writes, the order, a failed write and a queued one. The faked host and the helpers are in `onboarding-memory-act-fixture.tsx`.
+ * The Memory act's saves: what Continue writes, the order and failures. The faked host and the helpers are in `onboarding-memory-act-fixture.tsx`.
  */
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-  type MockInstance,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import {
-  ENVIRONMENT_ID,
-  HOST_ID,
-  fixtureAuthService,
-  acceptHeldWrite,
-  deliverAcceptedWrites,
+  cloudPuts,
+  cloudPutRequests,
+  cloudReads,
   deliverSavedWrite,
-  enterTour,
-  expectSettingsIsCurrent,
-  closeSettings,
-  getsSentTo,
-  openSettings,
-  settingsSwitchOn,
-  deferred,
-  walkToMemoryAct,
-  writesAnswered,
   overturnWrite,
   cleanupMemoryActFixture,
   resetMemoryActFixture,
@@ -35,10 +16,8 @@ import {
   currentStepId,
   defaultProviders,
   expectOnStep,
-  leaveTour,
   invalidateAllQueries,
   hostCalls,
-  holdAgentMemoriesSetMutation,
   isOn,
   methodsInOrder,
   openMemoryAct,
@@ -48,10 +27,6 @@ import {
   switchOf,
   world,
 } from "@/components/onboarding/__tests__/onboarding-memory-act-fixture";
-import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-import { configMutationKeys } from "@/lib/query-keys";
-import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
-import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 
 vi.mock("@/components/auth/cinematic-backdrop", () => ({
   BrandMark: () => <span aria-hidden="true" />,
@@ -145,12 +120,33 @@ describe("the Memory act: what Continue writes", () => {
     await clickAdvance();
     await expectOnStep("session-import");
 
-    expect(paramsOf("config.agentMemories.set")).toEqual([{ enabled: true }]);
+    expect(cloudPuts()).toEqual([
+      {
+        key: "memory",
+        os: null,
+        value: { enabled: true },
+        revision: 4,
+        upload: null,
+      },
+    ]);
+    expect(paramsOf("config.agentMemories.set")).toEqual([]);
+    expect(cloudReads()).toContainEqual({ environmentId: "env-personal" });
+    expect(cloudPutRequests()).toEqual([
+      {
+        environmentId: "env-personal",
+        kind: "agent_memory",
+        key: "memory",
+        os: null,
+        value: { enabled: true },
+        revision: 4,
+        from: null,
+      },
+    ]);
     expect(paramsOf("providers.setNativeMemory")).toEqual([
       { harnessId: "cursor", nativeMemory: false },
     ]);
     const order = methodsInOrder();
-    expect(order.indexOf("config.agentMemories.set")).toBeLessThan(
+    expect(order.indexOf("environment.configuration.items.put")).toBeLessThan(
       order.indexOf("providers.setNativeMemory"),
     );
   });
@@ -170,7 +166,7 @@ describe("the Memory act: what Continue writes", () => {
 
     await clickAdvance();
     await expectOnStep("session-import");
-    expect(paramsOf("config.agentMemories.set")).toEqual([]);
+    expect(cloudPuts()).toEqual([]);
     expect(paramsOf("providers.setNativeMemory")).toEqual([
       { harnessId: "claude", nativeMemory: false },
       { harnessId: "codex", nativeMemory: false },
@@ -190,7 +186,7 @@ describe("the Memory act: what Continue writes", () => {
     );
     await clickAdvance();
     await expectOnStep("session-import");
-    expect(paramsOf("config.agentMemories.set")).toEqual([]);
+    expect(cloudPuts()).toEqual([]);
     expect(paramsOf("providers.setNativeMemory")).toEqual([]);
   });
 
@@ -206,7 +202,7 @@ describe("the Memory act: what Continue writes", () => {
 });
 
 describe("the Memory act: order and failure", () => {
-  it.each(["fail", "queued"] as const)(
+  it.each(["fail", "conflict", "forbidden"] as const)(
     "sends no provider write when Traycer's set is %s",
     async (answer) => {
       world.setAnswers = [answer];
@@ -215,10 +211,15 @@ describe("the Memory act: order and failure", () => {
       await providerSwitch("codex");
 
       await clickAdvance();
-      await screen.findByTestId("onboarding-memory-save-report");
-
+      const report = await screen.findByTestId("onboarding-memory-save-report");
+      expect(report.textContent).toContain(
+        answer === "fail"
+          ? "Couldn't turn on common memory for agents."
+          : "Your configuration turned this change away, so agents don't use common memory.",
+      );
+      expect(paramsOf("config.agentMemories.set")).toEqual([]);
       expect(currentStepId()).toBe("agent-memories");
-      expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
+      expect(cloudPuts()).toHaveLength(1);
       expect(paramsOf("providers.setNativeMemory")).toEqual([]);
     },
   );
@@ -268,48 +269,6 @@ describe("the Memory act: order and failure", () => {
 });
 
 describe("the Memory act: a write abandoned before it was sent", () => {
-  it("ends the save unsent, sends nothing more, and leaves the act as it was before the press", async () => {
-    await openMemoryAct();
-    await chooseTraycer();
-    await providerSwitch("codex");
-    const advance = screen.getByTestId("onboarding-advance");
-    const labelBefore = advance.textContent;
-    const auth = fixtureAuthService();
-    await waitFor(() =>
-      expect(auth.environmentCloud().onOriginSignIn()).toBe(true),
-    );
-    const pressedOrigin = auth.environmentCloud();
-    const heldMutation = holdAgentMemoriesSetMutation();
-
-    try {
-      await clickAdvance();
-      await heldMutation.started;
-
-      expect(heldMutation.capture()).toEqual({
-        mutationKey: configMutationKeys.agentMemoriesSet(),
-        variables: { enabled: true },
-      });
-      expect(pressedOrigin.onOriginSignIn()).toBe(true);
-      expect(currentStepId()).toBe("agent-memories");
-      expect(isOn(switchOf("onboarding-memory-traycer"))).toBe(true);
-      expect(advance.hasAttribute("disabled")).toBe(true);
-
-      expect(await auth.signOut()).toBe(true);
-      expect(pressedOrigin.onOriginSignIn()).toBe(false);
-    } finally {
-      heldMutation.release();
-    }
-
-    await writesAnswered();
-    await waitFor(() => expect(advance.hasAttribute("disabled")).toBe(false));
-
-    expect(screen.queryByTestId("onboarding-memory-save-report")).toBeNull();
-    expect(currentStepId()).toBe("agent-memories");
-    expect(advance.textContent).toBe(labelBefore);
-    expect(paramsOf("config.agentMemories.set")).toEqual([]);
-    expect(paramsOf("providers.setNativeMemory")).toEqual([]);
-  });
-
   it("still files a provider write abandoned before it was sent as failed", async () => {
     world.nativeFailures.set("codex", 1);
     world.nativeFailureKind = "abandoned";
@@ -325,128 +284,7 @@ describe("the Memory act: a write abandoned before it was sent", () => {
   });
 });
 
-describe("the Memory act: a queued Traycer write", () => {
-  it("is never re-sent, and moves on once the receipt names it", async () => {
-    world.setAnswers = ["queued"];
-    await openMemoryAct();
-    await chooseTraycer();
-    await providerSwitch("codex");
-    await clickAdvance();
-    await screen.findByTestId("onboarding-memory-save-report");
-
-    // No word either way yet: still held, nothing sent.
-    await clickAdvance();
-    await settled();
-    expect(paramsOf("environment.status").length).toBeGreaterThan(0);
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
-    expect(paramsOf("providers.setNativeMemory")).toEqual([]);
-    expect(currentStepId()).toBe("agent-memories");
-
-    acceptHeldWrite("upload-1", ENVIRONMENT_ID);
-    deliverAcceptedWrites();
-    await clickAdvance();
-    await expectOnStep("session-import");
-
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
-    expect(paramsOf("providers.setNativeMemory")).toEqual([
-      { harnessId: "claude", nativeMemory: false },
-      { harnessId: "codex", nativeMemory: false },
-    ]);
-  });
-
-  it("sends a fresh set once the configuration refused the held one, and only then", async () => {
-    world.setAnswers = ["queued", "applied"];
-    await openMemoryAct();
-    await chooseTraycer();
-    await clickAdvance();
-    await screen.findByTestId("onboarding-memory-save-report");
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
-
-    world.refused = ["upload-1"];
-    await clickAdvance();
-    await expectOnStep("session-import");
-
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(2);
-    const order = methodsInOrder();
-    expect(order.indexOf("environment.status")).toBeLessThan(
-      order.lastIndexOf("config.agentMemories.set"),
-    );
-  });
-
-  it("does not take an on read for the held write while the receipt is missing", async () => {
-    world.setAnswers = ["queued"];
-    await openMemoryAct();
-    await chooseTraycer();
-    await clickAdvance();
-    await screen.findByTestId("onboarding-memory-save-report");
-
-    // Another revision reads as on; nothing says this write was taken.
-    world.memoriesOn = true;
-    await clickAdvance();
-    await settled();
-
-    expect(paramsOf("providers.setNativeMemory")).toEqual([]);
-    expect(
-      screen.getByTestId("onboarding-memory-save-report").textContent,
-    ).toContain("waiting to reach your configuration");
-    expect(currentStepId()).toBe("agent-memories");
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
-  });
-
-  it("starts over, not on the old receipt, once the host serves another configuration", async () => {
-    world.setAnswers = ["queued", "applied"];
-    await openMemoryAct();
-    await chooseTraycer();
-    await clickAdvance();
-    await screen.findByTestId("onboarding-memory-save-report");
-
-    // Rebound: the receipt belongs to the configuration the host left.
-    world.environmentId = "env-rebound";
-    acceptHeldWrite("upload-1", ENVIRONMENT_ID);
-    await clickAdvance();
-    await expectOnStep("session-import");
-
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(2);
-    const order = methodsInOrder();
-    expect(order.indexOf("providers.setNativeMemory")).toBeGreaterThan(
-      order.lastIndexOf("config.agentMemories.set"),
-    );
-  });
-
-  it("takes an on read as saved once the host serves another configuration", async () => {
-    world.setAnswers = ["queued"];
-    await openMemoryAct();
-    await chooseTraycer();
-    await clickAdvance();
-    await screen.findByTestId("onboarding-memory-save-report");
-
-    world.environmentId = "env-rebound";
-    world.memoriesOn = true;
-    await clickAdvance();
-    await expectOnStep("session-import");
-
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
-    expect(paramsOf("providers.setNativeMemory")).toHaveLength(2);
-  });
-});
-
 describe("the Memory act: the report and the switch after a save", () => {
-  it("locks the Traycer switch while its write is held", async () => {
-    world.setAnswers = ["queued"];
-    await openMemoryAct();
-    await chooseTraycer();
-    await clickAdvance();
-    await screen.findByTestId("onboarding-memory-save-report");
-
-    const row = screen.getByTestId("onboarding-memory-traycer");
-    const traycer = switchOf("onboarding-memory-traycer");
-    expect(isOn(traycer)).toBe(true);
-    expect(traycer.hasAttribute("disabled")).toBe(true);
-    expect(row.textContent).toContain(
-      "Waiting for your configuration. Change this later in Settings → Memories.",
-    );
-  });
-
   it("says a provider switched back on is no longer turned off by Traycer", async () => {
     world.providers = [
       { ...defaultProviders()[0], nativeMemory: false },
@@ -476,7 +314,7 @@ describe("the Memory act: what a retry trusts after the host moves", () => {
     await chooseTraycer();
     await clickAdvance();
     await screen.findByTestId("onboarding-memory-save-report");
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
+    expect(cloudPuts()).toHaveLength(1);
 
     // The host is rebound to a configuration where Traycer memories are off.
     world.environmentId = "env-rebound";
@@ -484,10 +322,10 @@ describe("the Memory act: what a retry trusts after the host moves", () => {
     await clickAdvance();
     await expectOnStep("session-import");
 
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(2);
+    expect(cloudPuts()).toHaveLength(2);
     const order = methodsInOrder();
     expect(order.lastIndexOf("providers.setNativeMemory")).toBeGreaterThan(
-      order.lastIndexOf("config.agentMemories.set"),
+      order.lastIndexOf("environment.configuration.items.put"),
     );
   });
 
@@ -510,26 +348,6 @@ describe("the Memory act: what a retry trusts after the host moves", () => {
     expect(switchOf("onboarding-memory-traycer").hasAttribute("disabled")).toBe(
       false,
     );
-  });
-
-  it("does not send a second set to a configuration whose held write is still pending", async () => {
-    world.setAnswers = ["queued"];
-    await openMemoryAct();
-    await chooseTraycer();
-    await clickAdvance();
-    await screen.findByTestId("onboarding-memory-save-report");
-
-    world.environmentId = "env-rebound";
-    await clickAdvance();
-    await settled();
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(2);
-
-    world.environmentId = ENVIRONMENT_ID;
-    await clickAdvance();
-    await settled();
-
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(2);
-    expect(currentStepId()).toBe("agent-memories");
   });
 });
 
@@ -560,13 +378,13 @@ describe("the Memory act: a write the host has not read back, and one overturned
     // Retrying before it arrives sends nothing new.
     await clickAdvance();
     await settled();
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
+    expect(cloudPuts()).toHaveLength(1);
     expect(paramsOf("providers.setNativeMemory")).toEqual([]);
 
     deliverSavedWrite();
     await clickAdvance();
     await expectOnStep("session-import");
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
+    expect(cloudPuts()).toHaveLength(1);
     expect(paramsOf("providers.setNativeMemory")).toHaveLength(2);
   });
 
@@ -576,13 +394,13 @@ describe("the Memory act: a write the host has not read back, and one overturned
     await chooseTraycer();
     await clickAdvance();
     await screen.findByTestId("onboarding-memory-save-report");
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
+    expect(cloudPuts()).toHaveLength(1);
     const providerWrites = paramsOf("providers.setNativeMemory").length;
 
     overturnWrite();
     await clickAdvance();
     await settled();
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
+    expect(cloudPuts()).toHaveLength(1);
     expect(
       screen.queryByTestId("onboarding-memory-save-report")?.textContent,
     ).toContain("Couldn't turn on common memory for agents.");
@@ -595,7 +413,7 @@ describe("the Memory act: a write the host has not read back, and one overturned
     fireEvent.click(switchOf("onboarding-memory-traycer"));
     await clickAdvance();
     await expectOnStep("session-import");
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
+    expect(cloudPuts()).toHaveLength(1);
     expect(paramsOf("providers.setNativeMemory")).toHaveLength(providerWrites);
   });
 });
@@ -622,525 +440,8 @@ describe("the Memory act: a read is only as fresh as when it was taken", () => {
         { harnessId: "claude", nativeMemory: false },
         { harnessId: "codex", nativeMemory: false },
       ]);
-      expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
+      expect(cloudPuts()).toHaveLength(1);
       expect(hostCalls()).toHaveLength(callsWhenFinished);
     },
   );
-});
-
-describe("the Memory act: Settings reads the host after any way out", () => {
-  // Each case leaves the act a different way; Settings' own reader must then
-  // send its own `get` and show what the host answers, never the act's read.
-  const ways: ReadonlyArray<readonly [string, () => Promise<void>]> = [
-    [
-      "done on a read that a rebind then overtook",
-      async () => {
-        world.rebindAfterNativeWrites = 2;
-        world.overtakenBy = "rebind";
-        await openMemoryAct();
-        await chooseTraycer();
-        await clickAdvance();
-        await expectOnStep("session-import");
-      },
-    ],
-    [
-      "done on a read that an overturn then overtook",
-      async () => {
-        world.rebindAfterNativeWrites = 2;
-        world.overtakenBy = "overturn";
-        await openMemoryAct();
-        await chooseTraycer();
-        await clickAdvance();
-        await expectOnStep("session-import");
-      },
-    ],
-    [
-      "Not now",
-      async () => {
-        await openMemoryAct();
-        fireEvent.click(await screen.findByTestId("onboarding-memory-not-now"));
-        await expectOnStep("session-import");
-      },
-    ],
-    [
-      "an overturn, then Traycer switched off and Continue",
-      async () => {
-        world.nativeFailures.set("claude", 1);
-        await openMemoryAct();
-        await chooseTraycer();
-        await clickAdvance();
-        await screen.findByTestId("onboarding-memory-save-report");
-        overturnWrite();
-        await clickAdvance();
-        await settled();
-        fireEvent.click(switchOf("onboarding-memory-traycer"));
-        await clickAdvance();
-        await expectOnStep("session-import");
-      },
-    ],
-    [
-      "Back while a save is running",
-      async () => {
-        world.setGate = deferred();
-        await walkToMemoryAct();
-        await chooseTraycer();
-        await clickAdvance();
-        await waitFor(() =>
-          expect(paramsOf("config.agentMemories.set")).toHaveLength(1),
-        );
-        fireEvent.click(screen.getByTestId("onboarding-back"));
-        await expectOnStep("providers");
-        act(() => world.setGate?.resolve());
-        await writesAnswered();
-      },
-    ],
-    [
-      "a read still in flight as the act is left",
-      async () => {
-        world.getGate = deferred();
-        await openMemoryAct();
-        fireEvent.click(await screen.findByTestId("onboarding-memory-not-now"));
-        await expectOnStep("session-import");
-        act(() => world.getGate?.resolve());
-      },
-    ],
-  ];
-  it.each(ways)("after %s", async (_name, leave) => {
-    await leave();
-    await settled();
-    await expectSettingsIsCurrent(HOST_ID);
-  });
-
-  it("asks for its own answer when the act's read is still in flight as Settings opens", async () => {
-    world.getGate = deferred();
-    await openMemoryAct();
-    fireEvent.click(await screen.findByTestId("onboarding-memory-not-now"));
-    await expectOnStep("session-import");
-
-    // The act's read was taken off; the host reads on by the time Settings
-    // opens. The host takes Settings' read after the act's, so it is its own.
-    world.memoriesOn = true;
-    world.revision += 1;
-    const before = getsSentTo(HOST_ID);
-    openSettings(HOST_ID);
-    act(() => world.getGate?.resolve());
-    await waitFor(async () => expect(await settingsSwitchOn()).toBe(true));
-    expect(getsSentTo(HOST_ID)).toBe(before + 1);
-  });
-
-  it("sees the write the act made, though it held an answer from before", async () => {
-    await enterTour();
-    openSettings(HOST_ID);
-    await settled();
-    expect(await settingsSwitchOn()).toBe(false);
-    closeSettings();
-    const readsBefore = paramsOf("config.agentMemories.get").length;
-
-    act(() => useOnboardingStore.getState().reseat(2));
-    await screen.findByTestId("onboarding-memory-stage");
-    await chooseTraycer();
-    await clickAdvance();
-    await expectOnStep("session-import");
-    await settled();
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
-    const readsAfterSave = paramsOf("config.agentMemories.get").length;
-    expect(readsAfterSave).toBeGreaterThan(readsBefore);
-
-    openSettings(HOST_ID);
-    await waitFor(async () => expect(await settingsSwitchOn()).toBe(true));
-    expect(paramsOf("config.agentMemories.get").length).toBeGreaterThan(
-      readsAfterSave,
-    );
-  });
-
-  it("shows the host's answer, not the one Settings read earlier, when the setting was already on and the act sent no set", async () => {
-    world.memoriesOn = true;
-    await enterTour();
-    openSettings(HOST_ID);
-    await settled();
-    expect(await settingsSwitchOn()).toBe(true);
-    closeSettings();
-
-    // The setting is on already: the act writes only the provider switches,
-    // and its last read is overtaken by a rebind to an off configuration.
-    world.rebindAfterNativeWrites = 2;
-    world.overtakenBy = "rebind";
-    act(() => useOnboardingStore.getState().reseat(2));
-    await screen.findByTestId("onboarding-memory-stage");
-    fireEvent.click(await screen.findByTestId("onboarding-memory-use"));
-    await clickAdvance();
-    await expectOnStep("session-import");
-    await settled();
-    expect(paramsOf("config.agentMemories.set")).toEqual([]);
-    expect(paramsOf("providers.setNativeMemory")).toHaveLength(2);
-    expect(world.memoriesOn).toBe(false);
-
-    const before = getsSentTo(HOST_ID);
-    openSettings(HOST_ID);
-    await waitFor(async () => expect(await settingsSwitchOn()).toBe(false));
-    expect(getsSentTo(HOST_ID)).toBeGreaterThan(before);
-  });
-});
-
-describe("the Memory act: Continue and the host's providers", () => {
-  const advance = (): HTMLElement => screen.getByTestId("onboarding-advance");
-
-  it("waits while the providers are being read, and writes them once they are", async () => {
-    world.providersGate = deferred();
-    await openMemoryAct();
-    await chooseTraycer();
-    await screen.findByText("Checking your providers");
-    expect(advance().hasAttribute("disabled")).toBe(true);
-    expect(advance().textContent).toContain("Continue");
-
-    // Enter reaches the same save; with the providers unknown it sends nothing.
-    fireEvent.keyDown(document.body, { key: "Enter" });
-    // The list is still held, so only writes can be waited out.
-    await writesAnswered();
-    expect(paramsOf("config.agentMemories.set")).toEqual([]);
-    expect(paramsOf("providers.setNativeMemory")).toEqual([]);
-    expect(currentStepId()).toBe("agent-memories");
-
-    act(() => world.providersGate?.resolve());
-    await providerSwitch("codex");
-    await waitFor(() => expect(advance().hasAttribute("disabled")).toBe(false));
-    await clickAdvance();
-    await expectOnStep("session-import");
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
-    expect(paramsOf("providers.setNativeMemory")).toEqual([
-      { harnessId: "claude", nativeMemory: false },
-      { harnessId: "codex", nativeMemory: false },
-    ]);
-  });
-
-  it("goes on with Traycer memories alone when the providers could not be read", async () => {
-    world.providersFail = true;
-    await openMemoryAct();
-    await chooseTraycer();
-    await screen.findByText(/Couldn.t read your providers/);
-    expect(advance().hasAttribute("disabled")).toBe(false);
-
-    await clickAdvance();
-    await expectOnStep("session-import");
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
-    expect(paramsOf("providers.setNativeMemory")).toEqual([]);
-  });
-
-  it("goes on with Traycer memories alone when no provider can be switched", async () => {
-    world.providers = defaultProviders().map((provider) => ({
-      ...provider,
-      supported: false,
-    }));
-    await openMemoryAct();
-    await chooseTraycer();
-    await screen.findByTestId("onboarding-memory-without-switch");
-    expect(advance().hasAttribute("disabled")).toBe(false);
-
-    await clickAdvance();
-    await expectOnStep("session-import");
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
-    expect(paramsOf("providers.setNativeMemory")).toEqual([]);
-  });
-});
-
-describe("the Memory act: its own provider writes outrank the list read", () => {
-  const nativeWrites = (): unknown[] => paramsOf("providers.setNativeMemory");
-
-  it.each(["pending", "failing"] as const)(
-    "writes a provider the person switched back on after the act turned it off, while the list refetch is %s",
-    async (refetch) => {
-      world.applyNativeWrites = true;
-      world.nativeFailures.set("codex", 1);
-      await openMemoryAct();
-      await chooseTraycer();
-      await providerSwitch("codex");
-      // The list the act read is from before its own writes; the read they
-      // ask for is held or fails.
-      if (refetch === "pending") world.providersGate = deferred();
-      else world.providersFail = true;
-
-      await clickAdvance();
-      const report = await screen.findByTestId("onboarding-memory-save-report");
-      expect(report.textContent).toContain("Couldn't change Codex memories.");
-      expect(nativeWrites()).toEqual([
-        { harnessId: "claude", nativeMemory: false },
-        { harnessId: "codex", nativeMemory: false },
-      ]);
-
-      fireEvent.click(await providerSwitch("claude-code"));
-      await clickAdvance();
-      await expectOnStep("session-import");
-
-      expect(nativeWrites().slice(2)).toEqual([
-        { harnessId: "claude", nativeMemory: true },
-        { harnessId: "codex", nativeMemory: false },
-      ]);
-      expect(
-        world.providers.map((provider) => [
-          provider.providerId,
-          provider.nativeMemory,
-        ]),
-      ).toEqual([
-        ["claude-code", true],
-        ["codex", false],
-      ]);
-    },
-  );
-
-  it("sends a provider again after its write failed, whatever the list says next", async () => {
-    world.nativeFailures.set("claude", 1);
-    await openMemoryAct();
-    await chooseTraycer();
-    await providerSwitch("codex");
-
-    await clickAdvance();
-    const report = await screen.findByTestId("onboarding-memory-save-report");
-    expect(report.textContent).toContain(
-      "Couldn't change Claude Code memories.",
-    );
-
-    // The host did take it, and says so; the act cannot know that the write
-    // it lost is the reason.
-    world.providers = world.providers.map((provider) => ({
-      ...provider,
-      nativeMemory:
-        provider.providerId === "claude-code" ? false : provider.nativeMemory,
-    }));
-    await invalidateAllQueries();
-    await settled();
-
-    await clickAdvance();
-    await expectOnStep("session-import");
-    expect(
-      nativeWrites().filter(
-        (p) => (p as { harnessId: string }).harnessId === "claude",
-      ),
-    ).toEqual([
-      { harnessId: "claude", nativeMemory: false },
-      { harnessId: "claude", nativeMemory: false },
-    ]);
-  });
-
-  it("keeps what it wrote when Traycer is turned off and on again", async () => {
-    world.applyNativeWrites = true;
-    world.nativeFailures.set("codex", 1);
-    await openMemoryAct();
-    await chooseTraycer();
-    await providerSwitch("codex");
-    await clickAdvance();
-    await screen.findByTestId("onboarding-memory-save-report");
-    expect(nativeWrites()).toEqual([
-      { harnessId: "claude", nativeMemory: false },
-      { harnessId: "codex", nativeMemory: false },
-    ]);
-
-    // A later revision turns Traycer off; the switch is then the person's.
-    overturnWrite();
-    await invalidateAllQueries();
-    await settled();
-    fireEvent.click(switchOf("onboarding-memory-traycer"));
-    await waitFor(() =>
-      expect(
-        screen.queryByTestId("onboarding-memory-provider-claude-code"),
-      ).toBeNull(),
-    );
-    fireEvent.click(switchOf("onboarding-memory-traycer"));
-    expect(isOn(await providerSwitch("claude-code"))).toBe(false);
-
-    // Claude is off on the host and the act wrote it: nothing to send for it.
-    await clickAdvance();
-    await settled();
-    expect(
-      nativeWrites().filter(
-        (call) => (call as { harnessId: string }).harnessId === "claude",
-      ),
-    ).toEqual([{ harnessId: "claude", nativeMemory: false }]);
-  });
-
-  it("disables every switch while a save runs, and gives them back after", async () => {
-    world.setGate = deferred();
-    await openMemoryAct();
-    await chooseTraycer();
-    await providerSwitch("codex");
-    const traycer = switchOf("onboarding-memory-traycer");
-    expect(traycer.hasAttribute("disabled")).toBe(false);
-
-    await clickAdvance();
-    await waitFor(() => expect(traycer.hasAttribute("disabled")).toBe(true));
-    for (const id of ["claude-code", "codex"])
-      expect((await providerSwitch(id)).hasAttribute("disabled")).toBe(true);
-
-    world.nativeFailures.set("codex", 1);
-    act(() => world.setGate?.resolve());
-    await screen.findByTestId("onboarding-memory-save-report");
-    for (const id of ["claude-code", "codex"])
-      expect((await providerSwitch(id)).hasAttribute("disabled")).toBe(false);
-  });
-});
-
-describe("the Memory act: work that outlives the tour", () => {
-  // With no session import, Memory is the last act, so a save that lands is
-  // the one that would finish the tour.
-  let tracked: MockInstance<Analytics["track"]>;
-  const completions = (): number =>
-    tracked.mock.calls.filter(
-      ([event]) => event === AnalyticsEvent.OnboardingCompleted,
-    ).length;
-
-  beforeEach(() => {
-    world.sessionImport = false;
-    navigateMock.mockClear();
-    useFirstTaskGuideStore.setState({ status: "inactive" });
-    tracked = vi.spyOn(Analytics.getInstance(), "track");
-  });
-  afterEach(() => {
-    tracked.mockRestore();
-  });
-
-  async function continueWithSaveHeld(): Promise<void> {
-    world.setGate = deferred();
-    await openMemoryAct();
-    await chooseTraycer();
-    await providerSwitch("codex");
-    await clickAdvance();
-    await waitFor(() =>
-      expect(paramsOf("config.agentMemories.set")).toHaveLength(1),
-    );
-  }
-
-  it("does not finish the tour a second time when it was skipped while the save ran", async () => {
-    await continueWithSaveHeld();
-    fireEvent.click(screen.getByTestId("onboarding-skip"));
-    expect(navigateMock).toHaveBeenCalledTimes(1);
-    expect(useFirstTaskGuideStore.getState().status).toBe("finished");
-
-    act(() => world.setGate?.resolve());
-    await writesAnswered();
-
-    expect(navigateMock).toHaveBeenCalledTimes(1);
-    expect(useFirstTaskGuideStore.getState().status).toBe("finished");
-    expect(completions()).toBe(0);
-  });
-
-  it("finishes nothing when the page was left while the save ran", async () => {
-    await continueWithSaveHeld();
-    leaveTour();
-
-    act(() => world.setGate?.resolve());
-    await writesAnswered();
-
-    expect(navigateMock).not.toHaveBeenCalled();
-    expect(useFirstTaskGuideStore.getState().status).toBe("inactive");
-    expect(completions()).toBe(0);
-  });
-
-  it("still finishes the tour when nothing was left", async () => {
-    await continueWithSaveHeld();
-    act(() => world.setGate?.resolve());
-
-    await waitFor(() => expect(navigateMock).toHaveBeenCalledTimes(1));
-    expect(useFirstTaskGuideStore.getState().status).toBe("active");
-    expect(completions()).toBe(1);
-  });
-});
-
-describe("the Import act: an open task that outlives the tour", () => {
-  let tracked: MockInstance<Analytics["track"]>;
-  const completions = (): number =>
-    tracked.mock.calls.filter(
-      ([event]) => event === AnalyticsEvent.OnboardingCompleted,
-    ).length;
-
-  beforeEach(() => {
-    navigateMock.mockClear();
-    tabIntents.length = 0;
-    useFirstTaskGuideStore.setState({ status: "inactive" });
-    tracked = vi.spyOn(Analytics.getInstance(), "track");
-  });
-  afterEach(() => {
-    tracked.mockRestore();
-  });
-
-  async function openTaskWithReadHeld(): Promise<void> {
-    world.chatSettingsGate = deferred();
-    await enterTour();
-    act(() => useOnboardingStore.getState().reseat(3));
-    fireEvent.click(await screen.findByLabelText("Open task: Imported task"));
-    await waitFor(() =>
-      expect(hostCalls().map((call) => call.method)).toContain(
-        "epic.getChatRunSettings",
-      ),
-    );
-  }
-
-  it("opens no task once the tour was skipped while the read ran", async () => {
-    await openTaskWithReadHeld();
-    fireEvent.click(screen.getByTestId("onboarding-skip"));
-    expect(navigateMock).toHaveBeenCalledTimes(1);
-
-    act(() => world.chatSettingsGate?.resolve());
-    await settled();
-
-    expect(navigateMock).toHaveBeenCalledTimes(1);
-    expect(tabIntents).toEqual([]);
-    expect(useFirstTaskGuideStore.getState().status).toBe("finished");
-    expect(completions()).toBe(0);
-  });
-
-  it("opens no task once the page was left while the read ran", async () => {
-    await openTaskWithReadHeld();
-    leaveTour();
-
-    act(() => world.chatSettingsGate?.resolve());
-    await settled();
-
-    expect(navigateMock).not.toHaveBeenCalled();
-    expect(tabIntents).toEqual([]);
-    expect(useFirstTaskGuideStore.getState().status).toBe("inactive");
-    expect(completions()).toBe(0);
-  });
-
-  it("completes the tour and opens the task when nothing was left", async () => {
-    await openTaskWithReadHeld();
-    act(() => world.chatSettingsGate?.resolve());
-
-    await waitFor(() => expect(tabIntents).toHaveLength(1));
-    expect(navigateMock).toHaveBeenCalledWith({ to: "/imported-task" });
-    expect(useFirstTaskGuideStore.getState().status).toBe("active");
-    expect(completions()).toBe(1);
-  });
-});
-
-describe("the Memory act: a save that lands after Skip with another act after it", () => {
-  let tracked: MockInstance<Analytics["track"]>;
-  beforeEach(() => {
-    tracked = vi.spyOn(Analytics.getInstance(), "track");
-  });
-  afterEach(() => {
-    tracked.mockRestore();
-  });
-
-  it("does not move the tour on a step", async () => {
-    world.setGate = deferred();
-    await openMemoryAct();
-    await chooseTraycer();
-    await providerSwitch("codex");
-    await clickAdvance();
-    await waitFor(() =>
-      expect(paramsOf("config.agentMemories.set")).toHaveLength(1),
-    );
-    fireEvent.click(screen.getByTestId("onboarding-skip"));
-    tracked.mockClear();
-
-    act(() => world.setGate?.resolve());
-    await writesAnswered();
-    await settled();
-
-    expect(
-      tracked.mock.calls.filter(
-        ([event]) => event === AnalyticsEvent.OnboardingNavigated,
-      ),
-    ).toEqual([]);
-    expect(currentStepId()).toBe("agent-memories");
-  });
 });

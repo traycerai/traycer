@@ -19,6 +19,7 @@ import {
   ensureSandboxAwake,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostsViaHttp,
+  fetchSandboxViaHttp,
   fetchTraycerModelsViaHttp,
   getSandboxAutomationViaHttp,
   isSandboxAsleep,
@@ -328,7 +329,7 @@ describe("runSandboxVerbViaHttp", () => {
         null,
         VERB_TIMEOUT_MS,
       ),
-    ).toEqual({ kind: "unauthorized" });
+    ).toEqual({ kind: "unauthorized", status: 401 });
   });
 
   it.each([
@@ -928,6 +929,62 @@ describe("keepSandboxViaHttp", () => {
   });
 });
 
+describe("fetchSandboxViaHttp", () => {
+  const operation = {
+    at: 1_791_000_020_000,
+    fromState: "awake",
+    state: "destroyed",
+    cause: "burst-idle",
+    outcomeCause: "burst-idle",
+    outcomeDetail: null,
+    actor: null,
+    gesture: null,
+  };
+  const destroyed = {
+    ...SUMMARY,
+    state: "destroyed",
+    idleMinutes: 45,
+    operation,
+  };
+
+  it("reads a 200 destroyed row, operation included, from GET /api/sandboxes/:id", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { sandbox: destroyed }),
+    );
+    const result = await fetchSandboxViaHttp(BASE, BEARER, null, "sbx_1");
+    expect(result).toMatchObject({
+      kind: "ok",
+      sandbox: { state: "destroyed", idleMinutes: 45, operation },
+    });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toBe(`${BASE}/api/sandboxes/sbx_1`);
+    expect(init?.method).toBe("GET");
+  });
+
+  it("hands a 404 sandbox_not_found to the caller as a typed refusal", async () => {
+    stubFetch(async () => jsonResponse(404, { code: "sandbox_not_found" }));
+    expect(
+      await fetchSandboxViaHttp(BASE, BEARER, null, "sbx_1"),
+    ).toMatchObject({
+      kind: "refused",
+      status: 404,
+      code: "sandbox_not_found",
+    });
+  });
+
+  it("refuses an id that is not one plain path segment before any request", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { sandbox: SUMMARY }),
+    );
+    for (const id of UNSAFE_IDS) {
+      expect(await fetchSandboxViaHttp(BASE, BEARER, null, id)).toEqual(
+        INVALID_ID_RESULT,
+      );
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("fetchSandboxCostsViaHttp", () => {
   const COSTS = {
     sandboxes: [
@@ -1251,9 +1308,11 @@ describe("getSandboxAutomationViaHttp", () => {
       stubFetch(async () => jsonResponse(status, {}));
       expect(
         await getSandboxAutomationViaHttp(BASE, BEARER, null, null),
-      ).toEqual({
-        kind: "unauthorized",
-      });
+      ).toEqual(
+        status === 401
+          ? { kind: "unauthorized", status: 401 }
+          : { kind: "unauthorized" },
+      );
     }
   });
 

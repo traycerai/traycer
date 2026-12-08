@@ -19,6 +19,8 @@ import {
   type ProbeMarker,
   type ProbeSupervisorAttestation,
 } from "@traycer-clients/shared/host-lifecycle";
+import type { CliInvocation } from "../../service/cli-binary";
+import type { ServiceLabel } from "../../service/label";
 
 /*
  * T6-owned real-launchd scaffolding for the macOS annex §4 cases the
@@ -134,6 +136,18 @@ async function assertRealLaunchdReady(): Promise<void> {
 
 let cleanupTargets: readonly string[] = [];
 
+/** The service functions the registering-home row builds its job with. */
+type ScopedPlistModules = {
+  readonly buildLaunchAgentPlist: (options: {
+    readonly label: ServiceLabel;
+    readonly cli: CliInvocation;
+  }) => string;
+  readonly buildHostStartLauncherScript: (serviceLabel: string) => string;
+  readonly serviceLauncherScriptPath: (label: ServiceLabel) => string;
+};
+
+let scopedPlistModules: ScopedPlistModules | null = null;
+
 afterEach(async () => {
   for (const target of cleanupTargets) {
     await runCommand("launchctl", ["bootout", "--wait", target]).catch(
@@ -188,6 +202,19 @@ describe.skipIf(!ENABLED)(
   () => {
     beforeAll(async () => {
       await assertRealLaunchdReady();
+      // The service modules load here, before any job is registered, so no
+      // row's deadline pays for them. Not at the top of the file: the default
+      // test run collects this file and skips it.
+      const [macos, launcher, serviceLabel] = await Promise.all([
+        import("../../service/platforms/macos"),
+        import("../../service/platforms/host-start-script"),
+        import("../../service/label"),
+      ]);
+      scopedPlistModules = {
+        buildLaunchAgentPlist: macos.buildLaunchAgentPlist,
+        buildHostStartLauncherScript: launcher.buildHostStartLauncherScript,
+        serviceLauncherScriptPath: serviceLabel.serviceLauncherScriptPath,
+      };
     }, 60_000);
 
     it("M9: attests a real, still-alive scoped launchd job's pid — producer-side attestation succeeds while the job is alive", async () => {
@@ -202,6 +229,77 @@ describe.skipIf(!ENABLED)(
         },
       );
     });
+
+    // launchd's user domain hands a job the account's home, and the registering
+    // home here is a temp directory, so the marker is written only when the
+    // job runs with the HOME the plist pins. The domain itself is not touched.
+    it("a CLI-emitted scoped plist runs its job with the registering home, not the account's", async () => {
+      const registeringHome = await mkdtemp(
+        join(tmpdir(), "launchd-home-registering-"),
+      );
+      const marker = join(registeringHome, "host-used-registering-home");
+      const originalHome = process.env.HOME;
+      process.env.HOME = registeringHome;
+      let plistText = "";
+
+      try {
+        await withScopedJob(
+          {
+            sleepSeconds: "5",
+            labelArgument: "matching",
+            plistContents: async (label) => {
+              const {
+                buildLaunchAgentPlist,
+                buildHostStartLauncherScript,
+                serviceLauncherScriptPath,
+              } =
+                scopedPlistModules ??
+                fail("the suite's beforeAll did not load the service modules");
+              const scopedLabel: ServiceLabel = {
+                id: label,
+                displayName: "Traycer Host (test)",
+                environment: "test",
+                devSlot: null,
+              };
+              const cliPath = join(registeringHome, "scoped-cli.sh");
+              const launcherPath = serviceLauncherScriptPath(scopedLabel);
+              await mkdir(dirname(launcherPath), { recursive: true });
+              await writeFile(
+                cliPath,
+                `#!/bin/sh\nif [ \"$HOME\" = ${shellQuote(registeringHome)} ]; then : > ${shellQuote(marker)}; fi\nexec /bin/sleep 5\n`,
+                "utf8",
+              );
+              await chmod(cliPath, 0o700);
+              await writeFile(
+                launcherPath,
+                buildHostStartLauncherScript(label),
+                "utf8",
+              );
+              await chmod(launcherPath, 0o700);
+              plistText = buildLaunchAgentPlist({
+                label: scopedLabel,
+                cli: { command: cliPath, args: [] },
+              });
+              return plistText;
+            },
+          },
+          async () => {
+            expect(
+              plistText.includes(
+                `<key>HOME</key>\n    <string>${registeringHome}</string>`,
+              ),
+            ).toBe(true);
+            expect(
+              await waitForFile(marker, REGISTERING_HOME_MARKER_BUDGET_MS),
+            ).toBe(true);
+          },
+        );
+      } finally {
+        if (originalHome === undefined) delete process.env.HOME;
+        else process.env.HOME = originalHome;
+        await rm(registeringHome, { recursive: true, force: true });
+      }
+    }, 30_000);
 
     it.skipIf(LAYER0_MISSING)(
       "M9 (needs the internal checkout): a real label-bound supervisor consumes a real fd-3 Layer0 producer frame and leaves an attested marker for a later reconciler",
@@ -239,7 +337,7 @@ describe.skipIf(!ENABLED)(
           },
         );
       },
-      20_000,
+      LAYER0_INCUMBENT_BUDGET_MS + PROBE_MARKER_BUDGET_MS + ROW_MARGIN_MS,
     );
 
     /*
@@ -315,7 +413,7 @@ describe.skipIf(!ENABLED)(
           },
         );
       },
-      15_000,
+      LAYER0_INCUMBENT_BUDGET_MS + UNCORRELATED_MARKER_WAIT_MS + ROW_MARGIN_MS,
     );
 
     it("M9: fast decline — attestation captured while the scoped, label-bound job is alive validates after it exits; the reconciler consumes the embedded proof without re-sampling", async () => {
@@ -428,8 +526,9 @@ describe.skipIf(!ENABLED)(
             // Its previous budgets could never have run: 30 s initial / 90 s
             // maximum inside a 15 s vitest deadline, so the extension path was
             // unreachable by construction and anything slower than 15 s died
-            // on the deadline before the policy decided anything. One bound
-            // now, comfortably inside one deadline.
+            // on the deadline before the policy decided anything. The row's
+            // deadline is the supervisor-start bound plus this one plus a
+            // margin, so either wait reports its own failure.
             const readiness = await pollForEndpointReadiness({
               deadlineMs: READINESS_BUDGET_MS,
               pollIntervalMs: 500,
@@ -466,7 +565,7 @@ describe.skipIf(!ENABLED)(
           },
         );
       },
-      READINESS_BUDGET_MS + 20_000,
+      SUPERVISOR_START_BUDGET_MS + READINESS_BUDGET_MS + ROW_MARGIN_MS,
     );
 
     /*
@@ -775,6 +874,19 @@ async function waitForSupervisorStart(
 // first line of work, and a slow machine must read as slow, not as broken.
 const SUPERVISOR_START_BUDGET_MS = 60_000;
 const READINESS_BUDGET_MS = 60_000;
+// The registering-home job writes its marker within milliseconds of launchd
+// starting it.
+const REGISTERING_HOME_MARKER_BUDGET_MS = 5_000;
+const LAYER0_INCUMBENT_BUDGET_MS = 20_000;
+// A first real launch can compile the source CLI and host fixture before it
+// reaches fd 3. The probe protocol itself has its own, shorter frame deadline.
+const PROBE_MARKER_BUDGET_MS = 12_000;
+// The mismatched row expects no marker, so its wait is only long enough to
+// see one that should not be there.
+const UNCORRELATED_MARKER_WAIT_MS = 1_000;
+// Added to the sum of a row's waits for what they do not bound: bootstrap,
+// `launchctl print`, and the teardown's `bootout --wait`.
+const ROW_MARGIN_MS = 20_000;
 
 /**
  * The interpreter the scoped LaunchAgents must run, resolved to an absolute
@@ -1095,10 +1207,9 @@ setTimeout(() => process.exit(0), 500);
     await runCommand("launchctl", ["bootstrap", `gui/${uid}`, plistPath]);
     const marker = await waitForProbeMarker(
       markerPath,
-      // A first real launch can compile the source CLI/host fixture before
-      // it reaches fd 3. This remains a bounded test-only wait; the probe
-      // protocol itself has its own, shorter frame deadline.
-      options.argvLabel === "matching" ? 12_000 : 1_000,
+      options.argvLabel === "matching"
+        ? PROBE_MARKER_BUDGET_MS
+        : UNCORRELATED_MARKER_WAIT_MS,
     );
     if (marker === null && options.argvLabel === "matching") {
       const hostLog = await readFile(join(hostRoot, "host.log"), "utf8").catch(
@@ -1310,7 +1421,7 @@ setInterval(() => {}, 1 << 30);
     "utf8",
   );
   const child = spawn(bunPath, [script], { stdio: ["ignore", "pipe", "pipe"] });
-  const deadline = Date.now() + 20_000;
+  const deadline = Date.now() + LAYER0_INCUMBENT_BUDGET_MS;
   for (;;) {
     const frame = await readFile(readyPath, "utf8").catch(() => null);
     if (frame !== null) {
@@ -1371,6 +1482,7 @@ async function withScopedJob(
   options: {
     readonly sleepSeconds: string;
     readonly labelArgument: "matching" | "mismatched";
+    readonly plistContents?: (label: string) => Promise<string>;
   },
   work: (job: {
     readonly argvServiceLabel: string;
@@ -1392,19 +1504,25 @@ async function withScopedJob(
   const domain = `gui/${uid}`;
   const plistPath = join(dataDir, "job.plist");
   const supervisorPath = join(dataDir, "scoped-supervisor.sh");
-  await writeFile(supervisorPath, '#!/bin/sh\nexec /bin/sleep "$3"\n', "utf8");
-  await chmod(supervisorPath, 0o700);
-  await writeFile(
-    plistPath,
-    `<?xml version="1.0" encoding="UTF-8"?>
+  let plistText: string;
+  if (options.plistContents === undefined) {
+    await writeFile(
+      supervisorPath,
+      '#!/bin/sh\nexec /bin/sleep "$3"\n',
+      "utf8",
+    );
+    await chmod(supervisorPath, 0o700);
+    plistText = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>${label}</string>
 <key>ProgramArguments</key><array><string>${supervisorPath}</string><string>--service-label</string><string>${argvServiceLabel}</string><string>${options.sleepSeconds}</string></array>
 <key>RunAtLoad</key><true/>
-</dict></plist>`,
-    "utf8",
-  );
+</dict></plist>`;
+  } else {
+    plistText = await options.plistContents(label);
+  }
+  await writeFile(plistPath, plistText, "utf8");
   cleanupTargets = [...cleanupTargets, target];
   let bodyCompleted = false;
   try {
@@ -1440,6 +1558,15 @@ async function withScopedJob(
 
 function sleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function waitForFile(path: string, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (existsSync(path)) return true;
+    await sleep(50);
+  }
+  return existsSync(path);
 }
 
 function lockDeclinedMarker(input: {

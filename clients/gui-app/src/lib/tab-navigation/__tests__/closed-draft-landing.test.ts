@@ -17,7 +17,7 @@ import {
   tabNavigationController,
 } from "@/lib/tab-navigation";
 import { hasRestoredTabs } from "@/lib/has-restored-tabs";
-import { epicPathname } from "@/lib/routes";
+import { draftPathname, epicPathname } from "@/lib/routes";
 import {
   __resetTabSyncCoordinatorForTesting,
   installTabSyncCoordinator,
@@ -50,7 +50,11 @@ function resetStores(): void {
     systemTabs: { history: null, settings: null },
   });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  useLandingDraftStore.setState({
+    drafts: [],
+    activeDraftId: null,
+    pendingLandingDraftId: null,
+  });
   __resetTabSyncCoordinatorForTesting();
   __resetTabNavigationControllerForTesting();
 }
@@ -214,6 +218,31 @@ describe("/draft/new with retained closed drafts", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     resetStores();
+  });
+
+  it("holds a transferred draft route until main supplies the open row", () => {
+    const epic = openEpic("epic-a");
+    seedSingleTab(epic.ref);
+    const nav = makeNavigate();
+    const draftId = "moving-draft";
+    const location = {
+      pathname: draftPathname(draftId),
+      state: { __TSR_key: "moving", __TSR_index: 0 },
+      search: undefined,
+    };
+    useLandingDraftStore.setState({ pendingLandingDraftId: draftId });
+    tabNavigationController.setNavigator(nav.navigate);
+    tabNavigationController.setLocationReader(() => location);
+    tabNavigationController.synchronizeInitialLocation();
+    expect(nav.calls).toEqual([]);
+
+    useLandingDraftStore.getState().createDraftWithId(draftId, null);
+    useLandingDraftStore.setState({ pendingLandingDraftId: null });
+    tabNavigationController.synchronizeInitialLocation();
+    expect(nav.calls).toEqual([]);
+    expect(useTabsStore.getState().activeItemId).toBe(
+      tabItemId({ kind: "draft", id: draftId }),
+    );
   });
 
   it("creates exactly one fresh draft and routes to it", () => {

@@ -1,3 +1,4 @@
+import { authorComposerCommand } from "@/lib/composer/composer-authored-edit";
 import { Extension, mergeAttributes, Node as TiptapNode } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import type { EditorState } from "@tiptap/pm/state";
@@ -221,7 +222,9 @@ function suggestionForTrigger(args: {
     command: ({ editor, range, props }) => {
       const item = props as ComposerPickerItem;
       if (item.kind !== "slash") return;
-      commitSlashInsertion(editor, range, item.command, args.trigger);
+      authorComposerCommand(editor, () =>
+        commitSlashInsertion(editor, range, item.command, args.trigger),
+      );
     },
   });
 }

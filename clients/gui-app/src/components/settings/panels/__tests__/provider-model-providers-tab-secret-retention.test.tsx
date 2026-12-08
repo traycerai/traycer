@@ -61,14 +61,6 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => mockLocalHostEntry.hostId,
 }));
 
-vi.mock("@/hooks/host/use-host-credential-refusal", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/hooks/host/use-host-credential-refusal")
-    >();
-  return { ...actual, useHostCredentialRefusal: () => null };
-});
-
 vi.mock(
   "@/hooks/providers/use-model-provider-visibility",
   async (importOriginal) => {

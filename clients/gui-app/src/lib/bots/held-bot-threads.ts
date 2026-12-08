@@ -1,9 +1,14 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import {
+  notifyManager,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 import type {
   BotThreadListResponse,
   BotThreadSummary,
 } from "@traycer/protocol/host/bot/conversation-schemas";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import { movesQueryState } from "@/lib/query/subscribe-to-query-family";
 
 /** A thread the window holds, with the bot whose channel it hangs off. */
 export interface HeldBotThread {
@@ -78,9 +83,7 @@ export function subscribeToHeldBotThreads(
   onChange: () => void,
 ): () => void {
   const held = heldBotThreadsFor(queryClient);
-  const listener = (): void => {
-    onChange();
-  };
+  const listener = notifyManager.batchCalls(onChange);
   held.listeners.add(listener);
   return () => {
     held.listeners.delete(listener);
@@ -91,20 +94,15 @@ export function subscribeToHeldBotThreads(
  * One query-cache listener per client, installed with its index and kept for
  * the client's life, so no reader sees an index built before a change it did
  * not hear about: the listener drops the index inside the cache event itself,
- * before anything can read again.
+ * before anything can read again. Its readers are told through the query
+ * library's scheduler, since the event may come as a component renders.
  */
 function heldBotThreadsFor(queryClient: QueryClient): HeldBotThreads {
   const known = heldBotThreadsByClient.get(queryClient);
   if (known !== undefined) return known;
   const held: HeldBotThreads = { entries: null, listeners: new Set() };
   queryClient.getQueryCache().subscribe((event) => {
-    if (
-      event.type !== "added" &&
-      event.type !== "removed" &&
-      event.type !== "updated"
-    ) {
-      return;
-    }
+    if (!movesQueryState(event)) return;
     const queryKey: unknown = event.query.queryKey;
     if (!Array.isArray(queryKey)) return;
     if (!hostQueryKeys.matchesMethodOnAnyHost(queryKey, THREAD_LIST_METHOD)) {

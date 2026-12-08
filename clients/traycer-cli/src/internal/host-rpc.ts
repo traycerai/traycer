@@ -51,6 +51,7 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/registry";
+import { STATUS_ONLY_FLOOR_MANIFEST } from "@traycer/protocol/host/status-only-floor";
 import { getLatestContract } from "@traycer/protocol/framework/versioned-rpc";
 import type { OpenFrameBearerSource } from "../../../shared/auth/bearer-source";
 import type { RefusalAwareAuthRevalidator } from "../../../shared/auth/bearer-revalidator";
@@ -82,13 +83,16 @@ import {
 } from "../../../shared/host-transport/host-messenger";
 import {
   HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
+  isPreviousAccountMethod,
   WsRpcClient,
+  type WsRpcClientOptions,
 } from "../../../shared/host-transport/ws-rpc-client";
-import { createWhatwgWebSocketFactory } from "../../../shared/host-transport/whatwg-ws-factory";
+import { createCliWebSocketFactory } from "./cli-websocket";
 import type { IWebSocketFactory } from "../../../shared/host-transport/ws-factory";
 import {
   isProfileLifecycleRejection,
   isRemovedProfileRefusal,
+  MISSING_PROFILE_MESSAGE,
 } from "../../../shared/host-transport/profile-lifecycle-rejection";
 import { config } from "../config";
 import { createCliLogger, errorFromUnknown } from "../logger";
@@ -103,6 +107,8 @@ import {
   clientCompatibilityRecoveryHint,
   compatRecoveryHint,
   effectiveUpgradeGuidance,
+  hostFloorRefusal,
+  isHostBelowCompatibilityFloor,
 } from "../host/compat-recovery";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
 
@@ -172,6 +178,8 @@ export async function callHostRpc<
   );
 }
 
+const releasedUpdateManifest = Symbol("released update manifest");
+
 /**
  * What a call needs beyond a method and its params. Every field is stated by
  * the caller; {@link PLAIN_DISPATCH} is the ordinary unary call.
@@ -193,6 +201,7 @@ export interface HostRpcDispatch {
    */
   readonly requiredHostMethodVersion: RequiredHostMethodVersion | null;
   readonly requiredLocalHostCapability?: string;
+  readonly [releasedUpdateManifest]?: true;
   /** Aborts the call (Ctrl+C during a long-poll), or null to let it run. */
   readonly signal: AbortSignal | null;
   /**
@@ -326,6 +335,15 @@ export async function callHostRpcWithAgentCredential<
   if (credential.kind === "outside-agent-session")
     return callHostRpcWithDispatch(method, params, dispatch);
   if (credential.kind === "none") {
+    const metadata = await readHostPidMetadata(config.environment);
+    if (
+      metadata !== null &&
+      isValidLocalHostWebsocketUrl(metadata.websocketUrl) &&
+      !publishedHostProcessGone(metadata)
+    ) {
+      const floorError = hostFloorRefusal("INCOMPATIBLE", metadata.version);
+      if (floorError !== null) throw floorError;
+    }
     if (isManagedCliAuth()) throw managedSignInRefusal();
     createCliLogger(config.environment).warn(
       "Host RPC blocked: the agent session carries no capability",
@@ -422,6 +440,40 @@ export async function callHostRpcAtEndpoint<
   );
 }
 
+type HostUpdateRpcMethod =
+  | "host.status"
+  | "lifecycle.claimShutdown"
+  | "lifecycle.commitShutdown"
+  | "lifecycle.releaseShutdown";
+
+/** The legacy floor is available only to local update and activation RPCs. */
+export function callHostUpdateRpcAtEndpoint<Method extends HostUpdateRpcMethod>(
+  method: Method,
+  params: RequestOfMethod<HostRpcRegistry, Method>,
+  endpoint: HostTransportEndpoint,
+  preflight: {
+    readonly auth: HostAuth;
+    readonly dispatch: HostRpcDispatch;
+  } | null,
+): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+  if (preflight !== null) {
+    return callHostRpcAtResolvedEndpoint(
+      method,
+      params,
+      endpoint,
+      preflight.auth,
+      {
+        ...preflight.dispatch,
+        [releasedUpdateManifest]: true,
+      },
+    );
+  }
+  return callHostRpcAtExplicitEndpoint(method, params, endpoint, {
+    ...PLAIN_DISPATCH,
+    [releasedUpdateManifest]: true,
+  });
+}
+
 /** Send only on a connection whose own openAck advertises capability. */
 export async function callHostRpcAtEndpointRequiringCapability<
   Method extends keyof HostRpcRegistry & string,
@@ -462,7 +514,7 @@ export async function requireHostRpcCapabilityAtEndpoint(
     );
     const bearer = await session.tokens.hostBearerFor(endpoint.hostId, false);
     if (bearer === null) throw signedOutCliError();
-    const client = createLocalRpcClient(null, NO_RETRY_TRANSPORT_POLICY);
+    const client = createLocalRpcClient(null, NO_RETRY_TRANSPORT_POLICY, false);
     await client.requireHostCapability(
       { endpoint, bearer, abortSignal: new AbortController().signal },
       capability,
@@ -529,11 +581,11 @@ async function callHostRpcAtExplicitEndpoint<
 }
 
 /**
- * The errors that left `requestAtEndpoint` while no request frame of the call
- * had been written: an open frame at most. Only errors go in. The mark is
+ * Errors from a request path known not to have written its request frame:
+ * an open frame at most. Only errors go in. The mark is
  * positive evidence on the marked exits alone. An error that left elsewhere,
  * such as a session that could not be acquired before the call's observer
- * existed, or a pre-send abort, is not marked. An unmarked error is an unknown
+ * existed, is not necessarily marked. An unmarked error is an unknown
  * predicate result, not an outcome of the caller's: `hostRpcWroteNoRequest`
  * returning false says nothing either way about whether a request was
  * written. A caller may attest no dispatch by another route, as task create's
@@ -551,7 +603,7 @@ export function hostRpcWroteNoRequest(error: unknown): boolean {
   );
 }
 
-function markWroteNoRequest<Failure>(error: Failure): Failure {
+export function markWroteNoRequest<Failure>(error: Failure): Failure {
   if (typeof error === "object" && error !== null) wroteNoRequest.add(error);
   return error;
 }
@@ -659,6 +711,15 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
   retryPolicy: TransportRetryPolicy,
   dispatch: HostRpcDispatch,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+  const metadata = isPreviousAccountMethod(method)
+    ? await readHostPidMetadata(config.environment)
+    : null;
+  const localMaintenance = () =>
+    metadata !== null &&
+    metadata.hostId === endpoint.hostId &&
+    metadata.websocketUrl === endpoint.websocketUrl &&
+    isValidLocalHostWebsocketUrl(metadata.websocketUrl) &&
+    !publishedHostProcessGone(metadata);
   const session = await requireCliHostSession(
     auth,
     endpoint.hostId,
@@ -702,7 +763,9 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
     // One race covers the mint and the gate's verdict on it; the clock is
     // read first after it, and past the budget the call goes with what is
     // held.
-    const minted = session.tokens.mintBeforeWork(endpoint.hostId);
+    const minted = localMaintenance()
+      ? null
+      : session.tokens.mintBeforeWork(endpoint.hostId);
     const budgetMs = dispatch.responseTimeoutMs ?? FRAME_TIMEOUT_MS;
     const budgetEndsAt = Date.now() + budgetMs;
     // Never rejects: a verdict that fails is no verdict. An aborted caller
@@ -736,6 +799,14 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
         session.tokens.unaryRecovery(endpoint.hostId),
         {
           releasedSignOn: session.releasedSignOn,
+          previousAccountAuth: () => {
+            const bearer = localMaintenance()
+              ? session.releasedSignOn.signIn()
+              : null;
+            return bearer === null
+              ? null
+              : { authnBaseUrl: auth.authnBaseUrl, bearer };
+          },
           // Every later open with no usable token starts the mint through the
           // one starter, as every bearer read did before.
           hostBearerFor: (waitForMint) => {
@@ -809,6 +880,9 @@ const rejectionOfRefusal = new WeakMap<HostRpcError, SignInRejection>();
 
 /** This machine's host, reached with this CLI's host-only token. */
 interface LocalHostDoor {
+  readonly previousAccountAuth: NonNullable<
+    WsRpcClientOptions<HostRpcRegistry>["previousAccountAuth"]
+  >;
   readonly releasedSignOn: ReleasedSignOn;
   /** `CliHostTokens.hostBearerFor` of the host. */
   readonly hostBearerFor: (
@@ -827,7 +901,7 @@ interface LocalHostDoor {
  * sends to the door before sending it, and sends it as it would have.
  */
 function recordingSocketFactory(localDoor: LocalHostDoor): IWebSocketFactory {
-  const inner = createWhatwgWebSocketFactory();
+  const inner = createCliWebSocketFactory();
   return {
     create: (url, priority) => {
       const socket = inner.create(url, priority);
@@ -856,7 +930,11 @@ async function requestWithManagedHostAuth<
   dispatch: HostRpcDispatch,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
   if (!managedMethods.has(method)) throw managedSignInRefusal();
-  if (endpoint.websocketUrl === null) throw managedHostStopped();
+  if (
+    endpoint.websocketUrl === null ||
+    !isValidLocalHostWebsocketUrl(endpoint.websocketUrl)
+  )
+    throw managedHostStopped();
   const stored = await readManagedHostCredential(endpoint, dispatch.signal);
   const url = new URL(endpoint.websocketUrl);
   url.pathname = MANAGED_CLI_RPC_PATH;
@@ -909,6 +987,7 @@ async function requestWithManagedHostAuth<
 function createLocalRpcClient(
   localDoor: LocalHostDoor | null,
   retryPolicy: TransportRetryPolicy,
+  useReleasedUpdateManifest: boolean,
 ): WsRpcClient<HostRpcRegistry> {
   return new WsRpcClient<HostRpcRegistry>({
     ...(localDoor === null
@@ -922,6 +1001,7 @@ function createLocalRpcClient(
             waitForMint: boolean,
           ) => localDoor.hostBearerFor(waitForMint),
           runningHostMintFor: () => localDoor.runningMint(),
+          previousAccountAuth: localDoor.previousAccountAuth,
           doorFor: () => ({
             refused: () => undefined,
             admitted: localDoor.admitted,
@@ -957,7 +1037,7 @@ function createLocalRpcClient(
     requestId: () => randomUUID(),
     webSocketFactory:
       localDoor === null
-        ? createWhatwgWebSocketFactory()
+        ? createCliWebSocketFactory()
         : recordingSocketFactory(localDoor),
     dialTimeoutMs: DEFAULT_DIAL_TIMEOUT_MS,
     frameTimeoutMs: FRAME_TIMEOUT_MS,
@@ -966,8 +1046,15 @@ function createLocalRpcClient(
     // kernel, and nothing that could act on a failover verdict.
     evidence: NO_TRANSPORT_EVIDENCE,
     clientIdentity: CLI_CLIENT_IDENTITY,
+    ...(useReleasedUpdateManifest
+      ? { oneShotOpenManifest: STATUS_ONLY_FLOOR_MANIFEST }
+      : {}),
   });
 }
+
+// Keep version evidence with the refusal that actually ended (or preceded)
+// this request. Reading pid metadata again could describe a replacement host.
+const refusalHostVersions = new WeakMap<HostRpcError, string>();
 
 async function requestWithHostToken<
   Method extends keyof HostRpcRegistry & string,
@@ -982,12 +1069,19 @@ async function requestWithHostToken<
   dispatch: HostRpcDispatch,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
   const logger = createCliLogger(config.environment);
-  const client = createLocalRpcClient(localDoor, retryPolicy);
+  const client = createLocalRpcClient(
+    localDoor,
+    retryPolicy,
+    dispatch[releasedUpdateManifest] === true &&
+      isHostBelowCompatibilityFloor(endpoint.hostVersion),
+  );
   const messenger = createRetryingMessenger<HostRpcRegistry>(
     createAuthAwareMessenger<HostRpcRegistry>(
       client,
       recovery,
-      dispatch.reauthenticate,
+      method === "host.previousAccount.remove"
+        ? "before-request"
+        : dispatch.reauthenticate,
     ),
     retryPolicy,
   );
@@ -1035,6 +1129,10 @@ async function requestWithHostToken<
     return response;
   } catch (err) {
     const error = errorFromUnknown(err);
+    const refusal = hostRpcErrorForReporting(err);
+    if (refusal instanceof HostRpcError && endpoint.hostVersion !== undefined) {
+      refusalHostVersions.set(refusal, endpoint.hostVersion);
+    }
     logger.debug("Host RPC failed; propagating to command boundary", {
       environment: config.environment,
       method,
@@ -1096,7 +1194,11 @@ export async function resolveEndpoint(): Promise<HostTransportEndpoint> {
     hostId: metadata.hostId,
     pid: metadata.pid,
   });
-  return { hostId: metadata.hostId, websocketUrl: metadata.websocketUrl };
+  return {
+    hostId: metadata.hostId,
+    websocketUrl: metadata.websocketUrl,
+    hostVersion: metadata.version,
+  };
 }
 
 async function resolveManagedEndpoint(): Promise<HostTransportEndpoint> {
@@ -1464,6 +1566,9 @@ function mapHostRpcError(err: HostRpcError): CliError {
       exitCode: 1,
     });
   }
+  const hostVersion = refusalHostVersions.get(err);
+  const floorError = hostFloorRefusal(err.code, hostVersion);
+  if (floorError !== null) return floorError;
   // Then by class rather than by code: the transport raises its own
   // failures as `RPC_ERROR` too, so the code cannot tell "the host answered
   // with an error" from "nothing answered". The class can. A connection that
@@ -1613,18 +1718,51 @@ function mapHostRpcError(err: HostRpcError): CliError {
       exitCode: 1,
     });
   }
-  // A request that names a managed profile the host cannot use (removed, not
-  // registered, still being set up, wrong provider) is the person's own
-  // selection and expected. The host sends it as `RPC_ERROR` with a fixed
-  // message, so it is recognized by message; if the host later sends the same
-  // refusal as `E_INVALID_ARGUMENT`, the output below does not change. An
-  // account a person removed is refused with the unknown-id sentence under
-  // `removed-by-person`, and prints exactly what an unknown id prints.
+  // Released hosts send this catalog setup refusal under the generic wire
+  // code. The method and fixed reply identify it on those hosts.
+  if (
+    err.method === "agent.listHarnessModels" &&
+    err.code === "RPC_ERROR" &&
+    err.message ===
+      "Cursor needs an API key. Add one in Settings → Providers, or export CURSOR_API_KEY in your shell."
+  ) {
+    return cliError({
+      code: CLI_ERROR_CODES.PROVIDER_CREDENTIAL_REQUIRED,
+      message: err.message,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  // A request that names a managed profile the host cannot use is the
+  // person's own selection and expected. The host words it as the account's
+  // state, with no id, and names it by code (`PROFILE_*`) for this client;
+  // older hosts send `RPC_ERROR` or `E_INVALID_ARGUMENT` with a fixed message,
+  // recognized by message. An account a person removed is refused under
+  // `removed-by-person` with a sentence that names its id, so it prints the
+  // missing-profile sentence instead.
+  if (isRemovedProfileRefusal(err.code, err.message)) {
+    return cliError({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message: `traycer: ${MISSING_PROFILE_MESSAGE}`,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  if (err.code === "PROFILE_NOT_READY") {
+    return cliError({
+      code: CLI_ERROR_CODES.PROFILE_NOT_READY,
+      message: `traycer: ${err.message}`,
+      details: null,
+      exitCode: 1,
+    });
+  }
   if (
     err.code === "E_INVALID_ARGUMENT" ||
     err.code === "MESSAGE_TOO_LARGE" ||
-    isProfileLifecycleRejection(err.code, err.message) ||
-    isRemovedProfileRefusal(err.code, err.message)
+    err.code === "PROFILE_NOT_FOUND" ||
+    err.code === "PROFILE_DISABLED" ||
+    err.code === "PROFILE_NOT_INHERITED" ||
+    isProfileLifecycleRejection(err.code, err.message)
   ) {
     return cliError({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
@@ -1677,7 +1815,7 @@ function mapHostRpcError(err: HostRpcError): CliError {
     );
     return cliError({
       code: CLI_ERROR_CODES.HOST_INCOMPATIBLE,
-      message: `traycer: ${err.message} - ${epochHint ?? compatRecoveryHint(effectiveUpgradeGuidance(err.code, err.fatalDetails?.upgradeGuidance ?? null))}.`,
+      message: `traycer: ${err.message} - ${epochHint ?? compatRecoveryHint(effectiveUpgradeGuidance(err.code, err.fatalDetails?.upgradeGuidance ?? null, hostVersion))}.`,
       details: null,
       exitCode: 1,
     });

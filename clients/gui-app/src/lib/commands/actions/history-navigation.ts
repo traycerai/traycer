@@ -1,5 +1,6 @@
 import type { RouterHistory } from "@tanstack/react-router";
 import { getHistoryController } from "@/lib/persistent-history";
+import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
 import {
   findEligibleOffset,
   isHistoryEntryEligible,
@@ -325,7 +326,10 @@ function reopenClosedTilePreview(href: string): void {
     state.closedTilePayloadsByTabId[epicTab.tabId]?.[
       nestedTarget.tileInstanceId
     ];
-  if (preserved === undefined) {
+  if (
+    preserved === undefined ||
+    isTileInstanceUnrestorable(nestedTarget.tileInstanceId)
+  ) {
     return;
   }
   if (state.selfDeletedArtifactIds.has(preserved.node.id)) {

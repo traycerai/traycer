@@ -16,6 +16,7 @@ import {
   WINDOWS_SCHTASKS_END_TIMEOUT_MS,
 } from "@traycer/protocol/host/lifecycle-constants";
 import type { ShutdownClaimIntent } from "@traycer/protocol/host/lifecycle/schemas";
+import { MINIMUM_HOST_VERSION } from "@traycer/protocol/host/minimum-host-version";
 import type { UpdateMutationCapability } from "@traycer-clients/shared/host-update";
 import type { CliLockHandle } from "../../store/cli-lock";
 import type {
@@ -799,7 +800,7 @@ describe("host restart emits no progress across its longest waits (wall-clock re
     pidMetadataConfig.liveRecord = {
       pid: 987_654,
       hostId: "host-restart-progress-gaps-g4",
-      version: "1.0.0",
+      version: MINIMUM_HOST_VERSION,
       websocketUrl: "ws://127.0.0.1:57812/rpc",
       startedAt: "2026-01-01T00:00:00.000Z",
       processStartIdentity: null,

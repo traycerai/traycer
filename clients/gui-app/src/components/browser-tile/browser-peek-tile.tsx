@@ -62,11 +62,6 @@ import {
   useScreencastArmedStore,
 } from "@/stores/screencast-armed-store";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
-import { toast } from "sonner";
-import {
-  CREDENTIALED_URL_REFUSAL_DESCRIPTION,
-  credentialedUrlRefusal,
-} from "@/hooks/host/use-host-credential-refusal";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
 
 /**
@@ -459,6 +454,15 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     ],
   );
 
+  const { hasTextFocusSupport } = session;
+  // A touch viewer that follows page focus hands nothing on from the bar: an
+  // accepted address only dismisses its keyboard.
+  const blurAddress = useCallback(() => {
+    const tile = tileRef.current;
+    const focused = tile?.ownerDocument.activeElement;
+    if (focused instanceof HTMLInputElement && tile?.contains(focused))
+      focused.blur();
+  }, [tileRef]);
   // `navigationsEnded` when Enter on the start page asked for the keyboard.
   const pageFocusOwedAtEndCountRef = useRef<number | null>(null);
   const chrome = useScreencastTileChrome({
@@ -468,14 +472,6 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     initialUrl: node.initialUrl,
     disabled: client === null,
     onNavigateUrl: (url) => {
-      // A sandbox's browser is not sent a URL carrying a sign-in.
-      const refusal = credentialedUrlRefusal(hostEntry, url);
-      if (refusal !== null) {
-        toast.warning(refusal, {
-          description: CREDENTIALED_URL_REFUSAL_DESCRIPTION,
-        });
-        return false;
-      }
       session.requestNav({ kind: "navigate", url });
       return true;
     },
@@ -488,8 +484,11 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     onReload: () => {
       session.requestNav({ kind: "reload" });
     },
-    // Focusing the stream's key input arms it, as a click into the page does.
     focusPage: () => {
+      if (coarsePointer && hasTextFocusSupport()) {
+        blurAddress();
+        return;
+      }
       const keyInput = session.refs.imeInputRef.current;
       if (keyInput === null) return;
       if (keyInput.disabled) {
@@ -518,14 +517,23 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   // disabled there, and the stream briefly reports the start page again as a
   // load begins. The debt is paid once the navigation it started ends on a
   // page. It is dropped if that navigation ends back on the start page, or if
-  // the person leaves the bar first, so focus never moves under them.
+  // the person leaves the bar first, so focus never moves under them. Support
+  // is read when it is paid: Enter can come before the stream says.
   const navigationsEnded = session.navigationsEnded;
   useEffect(() => {
     const owedAt = pageFocusOwedAtEndCountRef.current;
     if (owedAt === null || owedAt === navigationsEnded) return;
     pageFocusOwedAtEndCountRef.current = null;
-    if (!showStartPage) session.refs.imeInputRef.current?.focus();
-  }, [navigationsEnded, showStartPage, session.refs]);
+    if (coarsePointer && hasTextFocusSupport()) blurAddress();
+    else if (!showStartPage) session.refs.imeInputRef.current?.focus();
+  }, [
+    navigationsEnded,
+    showStartPage,
+    session.refs,
+    hasTextFocusSupport,
+    coarsePointer,
+    blurAddress,
+  ]);
   useBrowserAddressShortcut({
     enabled: visible && !chrome.controller.disabled,
     tileRef,
@@ -608,6 +616,10 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
               acceptOnEnter={false}
               promptAnswerMaxChars={promptAnswerMaxChars}
               onRespond={session.respondToDialog}
+              onCloseAutoFocus={(event) => {
+                // The key input is the page's only by a tap's answer.
+                if (hasTextFocusSupport()) event.preventDefault();
+              }}
             />
           )}
         </div>
@@ -633,6 +645,9 @@ function ScreencastPeekSurface(props: {
       ? {}
       : screencastArmedInputAttributes(inputOwnerId)),
     autoComplete: "off",
+    // Without a hint the soft keyboard's action key can be "Next", which moves
+    // focus to the app's next field instead of sending Enter to the page.
+    enterKeyHint: "enter" as const,
     disabled: props.showStartPage,
     className: "pointer-events-none absolute left-0 top-0 size-px opacity-0",
     ...session.imeHandlers,

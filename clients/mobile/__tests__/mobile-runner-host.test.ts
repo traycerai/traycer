@@ -22,12 +22,17 @@ import type {
   SystemSuspendCause,
   TokenStoreChange,
 } from "@traycer-clients/shared/platform/runner-host";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import {
+  AUTH_ERROR_STORE_UNAVAILABLE,
+  AuthService,
+} from "@/lib/auth/auth-service";
 import { MobileRunnerHost, type FleetHostRow } from "../src/mobile-runner-host";
-import { AuthService } from "@/lib/auth/auth-service";
 import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { MobileSandboxArtifacts } from "../src/sandbox-artifacts-plugin";
+import { deleteConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   MobileVoiceAudio,
   type MicrophonePermissionState,
@@ -47,6 +52,7 @@ import {
   type PushRegistrationError,
   type PushRegistrationToken,
 } from "../src/push-registration";
+import type { PushBindingPluginSlice } from "../src/push-binding";
 
 const nativeMocks = vi.hoisted(() => ({
   browserOpen: vi.fn(),
@@ -306,6 +312,7 @@ function runnerWithPage(
     authnBaseUrl: "http://localhost:32350",
     hostLabel: "test-slot",
     relayBaseUrl: "ws://localhost:8787/attach",
+    poolBaseUrl: "",
     serverBaseUrl: "http://localhost:5010",
     sandboxControlUnavailableReason: null,
     fleetHostIds: null,
@@ -361,29 +368,34 @@ function credentialsRecord(userId: string): StoredCredentials {
   };
 }
 
+/** `SecureStoragePlugin.get` calls for the credentials item: each one a decrypt. */
+function credentialsReads(): number {
+  return nativeMocks.storageGet.mock.calls.filter(
+    ([input]) => input.key === CREDENTIALS_KEY,
+  ).length;
+}
+
 /**
- * Selection's first sign-in read is the second credentials get. The host-token
- * sign-out watch reads that key first and must not be the one gated.
+ * The phone reads its credentials item once per process start, and the
+ * sign-out watch, the selection identity seed and every writer share that one
+ * read. This gates it: parked until released as signed out, or failed.
  */
-function gateSecondCredentialsRead(
+function gateFirstCredentialsRead(
   seed: string,
-  second: "hold" | "reject",
+  first: "hold" | "reject",
 ): { releaseSignedOut: () => void } {
-  let credentialsReads = 0;
+  let gated = false;
   let finishHeldRead = (): void => {
-    throw new Error("the selection sign-in read was not held");
+    throw new Error("the credentials read was not held");
   };
   nativeMocks.storage.set(CREDENTIALS_KEY, seed);
   nativeMocks.storageGet.mockImplementation(
     async ({ key }: { readonly key: string }) => {
-      if (key !== CREDENTIALS_KEY) {
+      if (key !== CREDENTIALS_KEY || gated) {
         return { value: nativeMocks.storage.get(key) ?? "" };
       }
-      credentialsReads += 1;
-      if (credentialsReads !== 2) {
-        return { value: nativeMocks.storage.get(key) ?? "" };
-      }
-      if (second === "reject") {
+      gated = true;
+      if (first === "reject") {
         throw new Error("credentials unreadable");
       }
       return new Promise<{ readonly value: string }>((resolve) => {
@@ -410,6 +422,7 @@ function runnerWithFleet(
     authnBaseUrl: "http://localhost:32350",
     hostLabel: "test-slot",
     relayBaseUrl: "ws://localhost:8787/attach",
+    poolBaseUrl: "",
     serverBaseUrl: "http://localhost:5010",
     sandboxControlUnavailableReason: null,
     fleetHostIds,
@@ -440,6 +453,7 @@ function runnerWithSandboxReason(
     authnBaseUrl: "http://localhost:32350",
     hostLabel: "test-slot",
     relayBaseUrl: "ws://localhost:8787/attach",
+    poolBaseUrl: "",
     serverBaseUrl: "http://localhost:5010",
     sandboxControlUnavailableReason,
     fleetHostIds: null,
@@ -543,6 +557,7 @@ function runnerAround(
     authnBaseUrl: "http://localhost:32350",
     hostLabel: "test-slot",
     relayBaseUrl: "ws://localhost:8787/attach",
+    poolBaseUrl: "",
     serverBaseUrl: "http://localhost:5010",
     sandboxControlUnavailableReason: null,
     fleetHostIds: null,
@@ -621,6 +636,7 @@ function runnerWithAuthSheet(
     authnBaseUrl: "http://localhost:32350",
     hostLabel: "test-slot",
     relayBaseUrl: "ws://localhost:8787/attach",
+    poolBaseUrl: "",
     serverBaseUrl: "http://localhost:5010",
     sandboxControlUnavailableReason: null,
     fleetHostIds: null,
@@ -698,6 +714,7 @@ function runnerWithVoiceAudio(voiceAudio: MobileVoiceAudio): MobileRunnerHost {
     authnBaseUrl: "http://localhost:32350",
     hostLabel: "test-slot",
     relayBaseUrl: "ws://localhost:8787/attach",
+    poolBaseUrl: "",
     serverBaseUrl: "http://localhost:5010",
     sandboxControlUnavailableReason: null,
     fleetHostIds: null,
@@ -784,8 +801,219 @@ describe("MobileRunnerHost", () => {
     nativeMocks.browserOpen.mockResolvedValue(undefined);
   });
 
+  it("sends phone account removal with an explicit JSON body and preserves refusal", async () => {
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({}), { status: 404 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const host = runner(null);
+
+    await expect(
+      host.deregisterHostFromAccount("fake-bearer", "host-1"),
+    ).resolves.toEqual({ kind: "not-found" });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://localhost:32350/api/v3/hosts/host-1/deregister",
+      expect.objectContaining({
+        method: "POST",
+        body: "{}",
+        redirect: "manual",
+        headers: expect.objectContaining({
+          Authorization: "Bearer fake-bearer",
+          "Content-Type": "application/json",
+        }),
+      }),
+    );
+  });
+
+  it("sends environment and sandbox requests through the phone consumer", async () => {
+    const host = runner(null);
+    const sandboxFetch = vi.fn(
+      async (_input: RequestInfo | URL, init: RequestInit | undefined) => {
+        const path = String(_input);
+        if (path.endsWith("/hosts?include=binding")) {
+          return new Response(JSON.stringify({ hosts: [] }), { status: 200 });
+        }
+        if (path.endsWith("/api/sandboxes") && init?.method === "GET") {
+          return new Response(JSON.stringify({ sandboxes: [] }), {
+            status: 200,
+          });
+        }
+        if (path.endsWith("/api/sandboxes")) {
+          return new Response(
+            JSON.stringify({
+              code: "shape_not_offered",
+              reason: "cpus-out-of-range",
+            }),
+            { status: 400 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            code: "sandbox_transition_conflict",
+            reason: "transition-in-progress",
+            message: "This sandbox is already changing.",
+          }),
+          { status: 409 },
+        );
+      },
+    );
+    vi.stubGlobal("fetch", sandboxFetch);
+
+    nativeMocks.httpAnswers.push(
+      { status: 200, data: { items: [] } },
+      { status: 200, data: { deleted: true } },
+    );
+    const environmentOutcome = await deleteConfigurationMcpServer(
+      {
+        authnBaseUrl: "http://localhost:32350",
+        bearer: { kind: "cloud", getBearerToken: () => "fake-bearer" },
+        transport: host.environmentTransport,
+        onOriginSignIn: () => true,
+      },
+      {
+        environmentId: "env-1",
+        serverId: "mcp-test-server",
+      },
+    );
+    expect(environmentOutcome).toEqual({ outcome: "saved", reason: null });
+
+    await host.listTeamComputers("fake-bearer", "env-1");
+    const create = await host.createSandbox("fake-bearer", {
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+      diskMb: null,
+      region: null,
+      displayName: "phone-test",
+      idleMinutes: null,
+      burst: true,
+      createdByHostId: null,
+      createdByAgentId: null,
+      environmentId: null,
+      destroyAfterRestingMinutes: null,
+      createdByTaskId: null,
+      clientRequestId: null,
+    });
+    expect(create.kind).toBe("refused");
+    expect(create).toMatchObject({
+      kind: "refused",
+      status: 400,
+      code: "shape_not_offered",
+      reason: "cpus-out-of-range",
+    });
+    for (const verb of ["start", "stop", "resume"] as const) {
+      await expect(
+        host.runSandboxVerb("fake-bearer", "sbx_test", verb, null, 5_000),
+      ).resolves.toMatchObject({
+        kind: "refused",
+        status: 409,
+        code: "sandbox_transition_conflict",
+        reason: "transition-in-progress",
+        message: "This sandbox is already changing.",
+      });
+    }
+    expect(nativeMocks.httpRequests[1]).toMatchObject({
+      url: "http://localhost:32350/api/v3/environments/env-1/mcp-servers/mcp-test-server",
+      method: "DELETE",
+      data: {},
+      headers: {
+        Authorization: "Bearer fake-bearer",
+        "Content-Type": "application/json",
+      },
+    });
+    expect(
+      sandboxFetch.mock.calls.map(([input, init]) => ({
+        url: String(input),
+        method: init?.method,
+        body: init?.body,
+      })),
+    ).toEqual([
+      {
+        url: "http://localhost:32350/api/v3/environments/env-1/hosts?include=binding",
+        method: "GET",
+        body: undefined,
+      },
+      {
+        url: "http://localhost:5010/api/sandboxes",
+        method: "POST",
+        body: expect.any(String),
+      },
+      ...(["start", "stop", "resume"] as const).map((verb) => ({
+        url: `http://localhost:5010/api/sandboxes/sbx_test/${verb}`,
+        method: "POST",
+        body: "{}",
+      })),
+    ]);
+    for (const [, init] of sandboxFetch.mock.calls.slice(1)) {
+      expect(init?.headers).toMatchObject({
+        Authorization: "Bearer fake-bearer",
+        "Content-Type": "application/json",
+      });
+    }
+    expect(JSON.parse(String(sandboxFetch.mock.calls[1]?.[1]?.body))).toEqual({
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+      diskMb: null,
+      region: null,
+      displayName: "phone-test",
+      idleMinutes: null,
+      burst: true,
+      createdByHostId: null,
+      createdByAgentId: null,
+      environmentId: null,
+      destroyAfterRestingMinutes: null,
+      createdByTaskId: null,
+      clientRequestId: null,
+    });
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("signs out from phone storage without a desktop acknowledgment", async () => {
+    const host = runner(null);
+    const service = new AuthService({ runnerHost: host });
+    const user = createAuthenticatedUserFixture(undefined);
+    const { id, email, name } = user.user;
+    if (email === null || name === null) {
+      throw new Error("The sign-out fixture requires a name and email.");
+    }
+    try {
+      await host.tokenStore.signIn(
+        { token: "mobile-a-token", refreshToken: "mobile-a-refresh" },
+        { id, email, name },
+      );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(() =>
+          Promise.resolve(
+            new Response(JSON.stringify(user), {
+              status: 200,
+              headers: {
+                "x-traycer-user-record-version": "2.0",
+              },
+            }),
+          ),
+        ),
+      );
+      await service.start();
+
+      expect(service.getCurrentSessionSnapshot().token).toBe("mobile-a-token");
+      await expect(service.signOut()).resolves.toBe(true);
+      expect(service.getCurrentSessionSnapshot()).toMatchObject({
+        status: "signed-out",
+        token: null,
+      });
+      expect(await host.tokenStore.get()).toBeNull();
+      expect(nativeMocks.storage.has("traycer.credentials")).toBe(false);
+      expect(nativeMocks.storageRemove).toHaveBeenCalledWith({
+        key: "traycer.credentials",
+      });
+    } finally {
+      service.dispose();
+    }
   });
 
   it("sends each bot setup write through native HTTP with redirects disabled", async () => {
@@ -1003,7 +1231,7 @@ describe("MobileRunnerHost", () => {
     expect(closed).toBe(0);
 
     const signedOut = notifyWhen(host, false);
-    await host.tokenStore.delete();
+    await host.tokenStore.delete(undefined);
     await signedOut;
     expect(closed).toBe(1);
   });
@@ -1057,11 +1285,13 @@ describe("MobileRunnerHost", () => {
       },
       { id: "user-1", email: "user-1@example.com", name: "User 1" },
     );
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-      Response.json({
-        token: "access-after-rotation",
-        refreshToken: "refresh-after-rotation",
-      }),
+    const fetchMock = vi.fn<typeof fetch>(async (input) =>
+      String(input).includes("/api/v3/auth/refresh")
+        ? Response.json({
+            token: "access-after-rotation",
+            refreshToken: "refresh-after-rotation",
+          })
+        : Response.json({ hosts: [] }),
     );
     vi.stubGlobal("fetch", fetchMock);
 
@@ -1108,42 +1338,286 @@ describe("MobileRunnerHost", () => {
     expect(closed).toBe(1);
   });
 
-  it("keeps the sign-in event's user when the first stored read later resolves signed out", async () => {
-    const gate = gateSecondCredentialsRead("{}", "hold");
+  it("keeps the sign-in's user when the sign-in waits on a first stored read that resolves signed out", async () => {
+    const gate = gateFirstCredentialsRead("{}", "hold");
     const host = runnerWithFleet(() => Promise.resolve([]));
+    await vi.waitFor(() => {
+      expect(credentialsReads()).toBe(1);
+    });
 
-    await host.tokenStore.signIn(
+    const signedIn = host.tokenStore.signIn(
       { token: "bearer-user-x", refreshToken: "refresh-user-x" },
       { id: "user-x", email: "user-x@example.com", name: "user-x" },
     );
+    gate.releaseSignedOut();
+    await signedIn;
+
     await vi.waitFor(() => {
       expect(host.selectionIdentity.current().identityKey).toBe("user-x");
     });
-
-    gate.releaseSignedOut();
-    // A read started after the release takes the same path through the
-    // store, so it settles after the held read's answer has been applied.
-    await host.tokenStore.get();
-    expect(host.selectionIdentity.current().identityKey).toBe("user-x");
+    expect(credentialsReads()).toBe(1);
   });
 
   it("leaves the selection identity unknown when the first stored read fails until resume reads it", async () => {
     const userId = "user-stored";
-    gateSecondCredentialsRead(
+    gateFirstCredentialsRead(
       JSON.stringify(credentialsRecord(userId)),
       "reject",
     );
     const host = runnerWithFleet(() => Promise.resolve([]));
 
+    await expect(host.tokenStore.get()).rejects.toThrow(
+      "credentials unreadable",
+    );
     await expect(host.tokenStore.get()).resolves.toMatchObject({
       user: { id: userId },
     });
+    expect(credentialsReads()).toBe(2);
     expect(host.selectionIdentity.current().identityKey).toBeNull();
 
     fireAppPause();
     fireAppResume();
     await vi.waitFor(() => {
       expect(host.selectionIdentity.current().identityKey).toBe(userId);
+    });
+  });
+
+  describe("reading the stored credentials", () => {
+    const opened: AuthService[] = [];
+    const fixture = createAuthenticatedUserFixture(undefined);
+
+    beforeEach(() => {
+      useAuthStore.getState().setSignedOutUnclassified();
+    });
+
+    afterEach(() => {
+      for (const auth of opened.splice(0)) auth.dispose();
+      useAuthStore.getState().setSignedOut();
+    });
+
+    function storedFixtureUser(): StoredCredentials {
+      const { id, email, name } = fixture.user;
+      if (email === null || name === null) {
+        throw new Error("The fixture requires a name and email.");
+      }
+      return {
+        token: "bearer-stored",
+        refreshToken: "refresh-stored",
+        savedAt: "2026-08-05T00:00:00.000Z",
+        user: { id, email, name },
+      };
+    }
+
+    function userRecord(): Response {
+      return new Response(JSON.stringify(fixture), {
+        status: 200,
+        headers: { "x-traycer-user-record-version": "2.0" },
+      });
+    }
+
+    function authService(host: MobileRunnerHost): AuthService {
+      const auth = new AuthService({ runnerHost: host });
+      opened.push(auth);
+      return auth;
+    }
+
+    function pushBinding(): PushBindingPluginSlice {
+      return {
+        boot: vi.fn(async () => ({ bootId: "boot-1" })),
+        stageCleanup: vi.fn(async () => {}),
+        transition: vi.fn(async () => ({ applied: false, incarnation: null })),
+        providerToken: vi.fn(async () => ({ generation: 1 })),
+        mutedSet: vi.fn(async () => ({ set: [] })),
+        importMutedSet: vi.fn(async () => {}),
+        edit: vi.fn(async () => {}),
+        stampRegister: vi.fn(async () => ({ request: null })),
+        ack: vi.fn(async () => ({ reopen: false, incarnation: null })),
+      };
+    }
+
+    it("reads the credentials item once across identity, auth, fleet and push registration on a signed-in cold start", async () => {
+      const stored = storedFixtureUser();
+      nativeMocks.storage.set(CREDENTIALS_KEY, JSON.stringify(stored));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input) =>
+          String(input).includes("/api/v3/hosts")
+            ? Response.json({
+                hosts: [registryRow("a-host", "connectable", null)],
+              })
+            : userRecord(),
+        ),
+      );
+      const plugin = new FakePushPlugin();
+      const binding = pushBinding();
+      const registration = new MobilePushRegistration({
+        plugin,
+        authnBaseUrl: "http://localhost:32350",
+        platform: "ios",
+        environment: "sandbox",
+        registerToken: async () => ({ kind: "ok" }),
+        removeToken: async () => ({ kind: "ok" }),
+        binding,
+      });
+      const host = runnerAround(registration, null);
+      const auth = authService(host);
+
+      registration.start(host.tokenStore, {
+        onSystemResumed: () => ({ dispose: () => {} }),
+      });
+      await auth.start();
+      await expect(host.refreshHostFleet()).resolves.toEqual({
+        kind: "published",
+      });
+      await vi.waitFor(() => {
+        expect(host.selectionIdentity.current().identityKey).toBe(
+          stored.user.id,
+        );
+        expect(useAuthStore.getState().status).toBe("signed-in");
+        expect(binding.transition).toHaveBeenCalled();
+        expect(plugin.checkPermissions).toHaveBeenCalled();
+      });
+
+      expect(credentialsReads()).toBe(1);
+    });
+
+    it.each([
+      {
+        name: "a missing item",
+        seed: (): void => {},
+      },
+      {
+        name: "an undecryptable item",
+        seed: (): void => {
+          nativeMocks.storage.set(CREDENTIALS_KEY, "ciphertext");
+          nativeMocks.storageGet.mockRejectedValue(
+            new Error("Item with given key does not exist"),
+          );
+        },
+      },
+      {
+        name: "an empty object",
+        seed: (): void => {
+          nativeMocks.storage.set(CREDENTIALS_KEY, "{}");
+        },
+      },
+      {
+        name: "a value that is not JSON",
+        seed: (): void => {
+          nativeMocks.storage.set(CREDENTIALS_KEY, "not json");
+        },
+      },
+    ])("reads $name as signed out", async ({ seed }) => {
+      seed();
+      const host = runnerWithFleet(() => Promise.resolve([]));
+      const auth = authService(host);
+
+      await auth.start();
+
+      await expect(host.tokenStore.get()).resolves.toBeNull();
+      expect(useAuthStore.getState()).toMatchObject({
+        status: "signed-out",
+        signedOutCause: "no-credentials",
+      });
+      expect(auth.getLastError()).toBeNull();
+    });
+
+    it("reports the store unavailable when the credentials read throws, and reads storage again on the next get", async () => {
+      const stored = storedFixtureUser();
+      nativeMocks.storage.set(CREDENTIALS_KEY, JSON.stringify(stored));
+      let healthy = false;
+      nativeMocks.storageGet.mockImplementation(
+        async ({ key }: { readonly key: string }) => {
+          if (key === CREDENTIALS_KEY && !healthy) {
+            throw new Error("native store unavailable");
+          }
+          return { value: nativeMocks.storage.get(key) ?? "" };
+        },
+      );
+      const host = runnerWithFleet(() => Promise.resolve([]));
+      const auth = authService(host);
+
+      await auth.start();
+
+      expect(auth.getLastError()).toBe(AUTH_ERROR_STORE_UNAVAILABLE);
+      const readsBefore = credentialsReads();
+      healthy = true;
+      await expect(host.tokenStore.get()).resolves.toMatchObject({
+        user: { id: stored.user.id },
+      });
+      expect(credentialsReads()).toBe(readsBefore + 1);
+    });
+
+    it("keeps the session when sign-out cannot delete the item, and reads storage again on the next get", async () => {
+      const stored = storedFixtureUser();
+      nativeMocks.storage.set(CREDENTIALS_KEY, JSON.stringify(stored));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async () => userRecord()),
+      );
+      const host = runnerWithFleet(() => Promise.resolve([]));
+      const auth = authService(host);
+      await auth.start();
+      await vi.waitFor(() => {
+        expect(useAuthStore.getState().status).toBe("signed-in");
+      });
+      nativeMocks.storageRemove.mockRejectedValueOnce(
+        new Error("native store unavailable"),
+      );
+
+      await expect(auth.signOut()).resolves.toBe(false);
+
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(nativeMocks.storageRemove).toHaveBeenCalledWith({
+        key: CREDENTIALS_KEY,
+      });
+      await expect(host.tokenStore.get()).resolves.toMatchObject({
+        user: { id: stored.user.id },
+      });
+      expect(credentialsReads()).toBe(2);
+    });
+
+    it("rotates an expired session through the auth service without reading the credentials item again", async () => {
+      const stored = storedFixtureUser();
+      nativeMocks.storage.set(CREDENTIALS_KEY, JSON.stringify(stored));
+      const refreshed = {
+        token: "bearer-rotated",
+        refreshToken: "refresh-rotated",
+      };
+      let expired = false;
+      let rotated = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input) => {
+          const url = String(input);
+          if (url.includes("/api/v3/auth/refresh")) {
+            rotated = true;
+            return Response.json(refreshed);
+          }
+          if (url.includes("/api/v3/hosts")) {
+            return Response.json({ hosts: [] });
+          }
+          return expired && !rotated
+            ? new Response(null, { status: 401 })
+            : userRecord();
+        }),
+      );
+      const host = runnerWithFleet(() => Promise.resolve([]));
+      const auth = authService(host);
+      await auth.start();
+      await vi.waitFor(() => {
+        expect(useAuthStore.getState().status).toBe("signed-in");
+      });
+
+      expired = true;
+      await expect(auth.fetchAuthenticatedUser()).resolves.not.toBeNull();
+
+      expect(rotated).toBe(true);
+      await expect(host.tokenStore.get()).resolves.toMatchObject({
+        token: refreshed.token,
+        refreshToken: refreshed.refreshToken,
+      });
+      expect(credentialsReads()).toBe(1);
     });
   });
 

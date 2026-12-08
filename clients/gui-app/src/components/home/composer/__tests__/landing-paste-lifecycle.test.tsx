@@ -5,7 +5,7 @@
  * (`draftRuntimeRegistry`) + REAL landing-draft-store through the HomePage
  * mount-key boundary (pre-minted id while `activeDraftId` is null; the mount
  * key only changes when switching between existing drafts, so the null→id
- * flip does not remount the editor). Fakes only idb-keyval timing (putImage
+ * flip does not remount the editor). Fakes only idb-keyval timing (image write
  * durable write). Does NOT re-implement ingest on a bare Editor — that is
  * exactly why the store/remount defect was missed.
  */
@@ -19,6 +19,7 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStore } from "zustand/vanilla";
@@ -26,6 +27,7 @@ import type { ModelOption } from "@/components/home/data/landing-options";
 import { useState, type ComponentProps, type ReactElement } from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 import {
   buildComposerClipboardHtml,
@@ -45,6 +47,7 @@ import {
   resetLandingImageBudgetReservationsForTesting,
 } from "@/lib/composer/landing-image-budget";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   emptyLandingDraftWorkspaceSnapshot,
   freshLandingMirrorState,
@@ -208,6 +211,8 @@ vi.mock(
         instance.setContent(content, selection),
       syncContent: (content, selection) =>
         instance.syncContent(content, selection),
+      resetContent: (content, selection) =>
+        instance.resetContent(content, selection),
       insertFileAttachment: (attrs) => instance.insertFileAttachment(attrs),
       settleFileAttachment: (id, settlement) =>
         instance.settleFileAttachment(id, settlement),
@@ -577,6 +582,7 @@ import { LandingComposer } from "../landing-composer";
 let urlCounter = 0;
 
 beforeEach(async () => {
+  useSelectionAuthorityStore.getState().reset();
   URL.createObjectURL = vi.fn(() => `blob:mock/${++urlCounter}`);
   URL.revokeObjectURL = vi.fn();
   // Reinstall working idb (prior cases may have left rejecting overrides).
@@ -653,6 +659,7 @@ afterEach(() => {
   resetLandingImageBudgetReservationsForTesting();
   setLandingDraftDesktopProjectionBridge(null);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  useSelectionAuthorityStore.getState().reset();
   vi.useRealTimers();
   // Only the queue-serialization controls install a createImageBitmap
   // double; restoring it unconditionally after every test is a no-op for
@@ -687,6 +694,109 @@ function KeyedLandingComposerHarness(): ReactElement {
 }
 
 describe("landing paste lifecycle (real draft-runtime registry + keyed LandingComposer)", () => {
+  it("replaces the ordinary composer on the pool and restores its persisted draft when a computer is ready", async () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "host-test",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      savedPick: "host-test",
+      readyComputers: ["host-test"],
+    });
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    const workspace = {
+      path: "/fake/repo",
+      name: "fake-repo",
+      repoIdentifier: null,
+      hostId: "host-test",
+    };
+    useLandingDraftStore
+      .getState()
+      .addDraftResolvedFolders(draftId, [workspace]);
+
+    const view = render(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    await waitForEditorReady();
+    const editor = screen.getByRole("textbox", {
+      name: "Ask Traycer anything. @ mention for context",
+    });
+    await userEvent.type(editor, "fake landing draft");
+    await waitFor(() =>
+      expect(
+        JSON.stringify(useLandingDraftStore.getState().drafts[0]?.content),
+      ).toContain("fake landing draft"),
+    );
+    const savedBytes = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+    if (savedBytes === null) throw new Error("landing draft was not persisted");
+    const savedDraft = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId);
+    if (savedDraft === undefined) throw new Error("landing draft was lost");
+
+    act(() => {
+      authority.goCold("host-test");
+    });
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      }),
+    ).toBeNull();
+
+    view.unmount();
+    draftRuntimeRegistry.resetForTesting();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, savedBytes);
+    vi.resetModules();
+    const freshLandingDraftModule =
+      await import("@/stores/home/landing-draft-store");
+    expect(freshLandingDraftModule.useLandingDraftStore).not.toBe(
+      useLandingDraftStore,
+    );
+    await freshLandingDraftModule.useLandingDraftStore.persist.rehydrate();
+    const freshDraft = freshLandingDraftModule.useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId);
+    expect(freshDraft?.content).toEqual(savedDraft.content);
+    expect(freshDraft?.workspace.folders).toEqual([workspace.path]);
+
+    await useLandingDraftStore.persist.rehydrate();
+    const restoredView = render(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    act(() => {
+      authority.connectComputer("host-test");
+      authority.finishReturnDamping();
+    });
+    await waitForEditorReady();
+    expect(
+      useLandingDraftStore.getState().drafts[0]?.workspace.folders,
+    ).toEqual([workspace.path]);
+    expect(
+      screen.getByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      }).textContent,
+    ).toContain("fake landing draft");
+    restoredView.unmount();
+  });
+
   // Pre-mint mount identity: the null→id activeDraftId flip must not remount
   // the editor. Assert DOM node identity survives the first image-atom
   // snapshot that creates the draft (the exact seam the pre-mint fix targets).
@@ -775,19 +885,29 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
       .getState()
       .drafts.find((entry) => entry.id === draftId)?.content;
     expect(pendingContent).toBeDefined();
-    useLandingDraftStore
-      .getState()
-      .setDraftContent(draftId ?? "", pendingContent ?? emptyDoc(), null);
+    useLandingDraftStore.getState().setDraftContent(
+      draftId ?? "",
+      {
+        type: "doc",
+        content: [
+          ...(pendingContent?.content ?? []),
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Project pending paste" }],
+          },
+        ],
+      },
+      null,
+    );
     await waitFor(() => {
       expect(desktopPatches.length).toBeGreaterThan(0);
     });
-    const latestDesktop = desktopPatches.at(-1)?.landingDrafts?.[0]?.content;
+    const latestDesktop = latestProjectedContent(desktopPatches);
     expect(serializedHasStringB64(JSON.stringify(latestDesktop ?? {}))).toBe(
       false,
     );
-    expect(JSON.stringify(latestDesktop ?? {})).not.toContain(
-      "imageAttachment",
-    );
+    expect(JSON.stringify(latestDesktop)).toContain("Project pending paste");
+    expect(JSON.stringify(latestDesktop)).not.toContain("imageAttachment");
 
     // Submit stays gated while ingest is in flight (across the flip).
     await waitFor(() => {
@@ -831,7 +951,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
 
     // Desktop projection after settle is hash-only (no string b64 payload).
     await waitFor(() => {
-      const projected = desktopPatches.at(-1)?.landingDrafts?.[0]?.content;
+      const projected = latestProjectedContent(desktopPatches);
       const text = JSON.stringify(projected ?? {});
       expect(text).toContain(hash1);
       expect(text).toContain(hash2);
@@ -940,7 +1060,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     });
 
     // And nothing reached the store under its hash. `setGates` records every
-    // `putImage` that got that far, so an entry here would mean a job ran.
+    // `LandingImageWrite.put` that got that far, so an entry here would mean a job ran.
     expect(setGates.has(hash)).toBe(false);
 
     // Inline is the ACCEPTED outcome, not a rejection: the draft still sends
@@ -994,7 +1114,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     });
 
     // Desktop projection strips the pending node entirely.
-    const outbound = desktopPatches.at(-1)?.landingDrafts?.[0]?.content;
+    const outbound = latestProjectedContent(desktopPatches);
     expect(serializedHasStringB64(JSON.stringify(outbound ?? {}))).toBe(false);
     expect(JSON.stringify(outbound ?? {})).not.toContain("imageAttachment");
   });
@@ -1052,7 +1172,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
       ).toBe("true");
     });
 
-    // Remount re-entry started a new putImage flight; release it.
+    // Remount re-entry started a new image write flight; release it.
     await waitFor(() => expect(setGates.has(hash)).toBe(true));
     setGates.get(hash)?.release();
 
@@ -1813,6 +1933,19 @@ function emptyDoc(): JsonContent {
 }
 
 /** True when any image atom carries a non-null string `b64content` payload. */
+function latestProjectedContent(
+  patches: readonly DesktopPerWindowStatePatch[],
+) {
+  for (const patch of [...patches].reverse()) {
+    for (const edit of [...(patch.landingDraftEdits ?? [])].reverse()) {
+      if (edit.kind === "create") return edit.draft.content;
+      if (edit.kind === "set" && edit.fields.content !== undefined)
+        return edit.fields.content;
+    }
+  }
+  throw new Error("No draft content was projected");
+}
+
 function serializedHasStringB64(serialized: string | null): boolean {
   if (serialized === null) return false;
   // Match only real base64 payloads, not the `"b64content":null` attr that a

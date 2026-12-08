@@ -57,6 +57,7 @@ export function Harness() {
     isCorrectionSuppressed: undefined,
     resolveSuppressedEndLanding: undefined,
     isReattachSuppressed: undefined,
+    isTailOutsideList: undefined,
   });
 
   useLayoutEffect(() => {

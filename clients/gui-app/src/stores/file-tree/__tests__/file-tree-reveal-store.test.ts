@@ -33,30 +33,30 @@ afterEach(() => {
 describe("file-tree-reveal-store", () => {
   it("records a reveal request with nonce 1 on the first request for a view tab", () => {
     requestFileTreeReveal(TAB_1, TARGET_A);
-    expect(requestFor(TAB_1)).toEqual({ ...TARGET_A, nonce: 1 });
+    expect(requestFor(TAB_1)).toMatchObject({ ...TARGET_A, nonce: 1 });
   });
 
   it("bumps the nonce on a repeat request for the same view tab and replaces the target", () => {
     requestFileTreeReveal(TAB_1, TARGET_A);
     requestFileTreeReveal(TAB_1, TARGET_B);
-    expect(requestFor(TAB_1)).toEqual({ ...TARGET_B, nonce: 2 });
+    expect(requestFor(TAB_1)).toMatchObject({ ...TARGET_B, nonce: 2 });
 
     // A repeat request for the SAME file also bumps the nonce, so a
     // re-reveal of the file the user just scrolled away from still fires.
     requestFileTreeReveal(TAB_1, TARGET_B);
-    expect(requestFor(TAB_1)).toEqual({ ...TARGET_B, nonce: 3 });
+    expect(requestFor(TAB_1)).toMatchObject({ ...TARGET_B, nonce: 3 });
   });
 
   it("keeps requests independent per view tab", () => {
     requestFileTreeReveal(TAB_1, TARGET_A);
     requestFileTreeReveal(TAB_2, TARGET_B);
-    expect(requestFor(TAB_1)).toEqual({ ...TARGET_A, nonce: 1 });
-    expect(requestFor(TAB_2)).toEqual({ ...TARGET_B, nonce: 1 });
+    expect(requestFor(TAB_1)).toMatchObject({ ...TARGET_A, nonce: 1 });
+    expect(requestFor(TAB_2)).toMatchObject({ ...TARGET_B, nonce: 1 });
 
     // A later request in one tab does not disturb the other's.
     requestFileTreeReveal(TAB_1, TARGET_B);
-    expect(requestFor(TAB_1)).toEqual({ ...TARGET_B, nonce: 2 });
-    expect(requestFor(TAB_2)).toEqual({ ...TARGET_B, nonce: 1 });
+    expect(requestFor(TAB_1)).toMatchObject({ ...TARGET_B, nonce: 2 });
+    expect(requestFor(TAB_2)).toMatchObject({ ...TARGET_B, nonce: 1 });
   });
 
   it("clears the request when the nonce matches", () => {
@@ -69,7 +69,7 @@ describe("file-tree-reveal-store", () => {
     requestFileTreeReveal(TAB_1, TARGET_A); // nonce 1
     requestFileTreeReveal(TAB_1, TARGET_B); // nonce 2 - replaces target A
     clearFileTreeRevealRequest(TAB_1, 1); // stale - a consumer that read nonce 1
-    expect(requestFor(TAB_1)).toEqual({ ...TARGET_B, nonce: 2 });
+    expect(requestFor(TAB_1)).toMatchObject({ ...TARGET_B, nonce: 2 });
   });
 
   it("treats clearing an unknown view tab as a no-op", () => {

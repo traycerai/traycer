@@ -15,6 +15,7 @@ import {
   useSettingsItemExists,
   useSettingsSave,
 } from "@/hooks/environment/use-settings-save";
+import { providerStateAnswer } from "@/hooks/providers/provider-state-answer";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import {
   confirmEnvironmentProfile,
@@ -85,6 +86,12 @@ export function useRenameProviderProfileForClient(
           pressedOn,
         ),
       proposes: everyAnswerProposes,
+      answerSaved: ({ request, client: savedOn }) =>
+        providerStateAnswer(
+          savedOn,
+          request.providerId,
+          "providers.setEnabled",
+        ),
     },
     options: {
       mutationKey: providersMutationKeys.renameProfile(),

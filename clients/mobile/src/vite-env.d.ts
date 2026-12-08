@@ -34,6 +34,11 @@ interface TraycerMobileBakedConfig {
   readonly signInUrl: string;
   /** The relay's WS attach endpoint, baked the way the desktop bakes its own. */
   readonly relayBaseUrl: string;
+  /**
+   * The server pool's session endpoint, or `""` for a build with no pool:
+   * set for staging only, empty for production and the dev loop.
+   */
+  readonly poolBaseUrl: string;
   /** Device-flow display label authn shows on the sign-in approval page. */
   readonly hostLabel: string;
   /**
@@ -53,6 +58,20 @@ interface TraycerMobileBakedConfig {
    * presence in the bundle is not a leak.
    */
   readonly sentryDsn: string;
+  /**
+   * The Sentry release, `traycer-mobile@<VITE_APP_VERSION>`, or `""` when the
+   * build names no version (`scripts/sentry-upload.ts`). The page sets it
+   * explicitly, and `cap sync` hands the same name to the native SDKs, so both
+   * layers report under one release whether or not sourcemaps were uploaded.
+   */
+  readonly sentryRelease: string;
+  /**
+   * The HEAD commit of the checkout a shipped bundle was built from
+   * (`scripts/checkout-commit.ts`), or `""` for a dev build or when git cannot
+   * say. Tagged on every Sentry event, because many staging builds share one
+   * version and so one release name.
+   */
+  readonly buildCommit: string;
   /** Dev host scaffolding, or `null` in shipped (staging/production) builds. */
   readonly devHost: TraycerMobileDevHost | null;
 }

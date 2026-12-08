@@ -1,3 +1,4 @@
+import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import {
   afterAll,
   afterEach,
@@ -95,7 +96,12 @@ const MOCKS = vi.hoisted(() => ({
 // pid. This is a WHOLE-MODULE factory - every export of
 // `desktop-agent-shutdown` used by `macos.ts` must be listed here, or the
 // missing one comes back `undefined` and silently breaks the caller.
-vi.mock("../desktop-agent-shutdown", () => ({
+import { ReleasedHostShutdownIdentityError } from "../desktop-agent-shutdown";
+
+vi.mock("../desktop-agent-shutdown", async (importOriginal) => ({
+  ReleasedHostShutdownIdentityError: (
+    await importOriginal<typeof import("../desktop-agent-shutdown")>()
+  ).ReleasedHostShutdownIdentityError,
   requestCooperativeShutdown: MOCKS.requestCooperativeShutdown,
   forceStopHostProcess: MOCKS.forceStopHostProcess,
   // The `onHostAddressed` variants the stop routes call. The report itself is
@@ -176,6 +182,7 @@ vi.mock("../../../host/pid-metadata", () => ({
   // Constant rather than derived from `MOCKS.isProcessAlive`, whose call
   // counts the exit-wait tests pin; no test here asserts the report.
   publishedHostProcessGone: () => false,
+  publishedHostProcessGoneAsync: async () => false,
 }));
 
 vi.mock("../../../store/cli-lock", async (importOriginal) => {
@@ -3731,7 +3738,9 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
     it("start kickstarts the AGENT label - the job launchd can actually start", async () => {
       const { calls, controller } = stageDesktopManagedRunner();
 
-      await expect(controller.start(label)).resolves.toBeUndefined();
+      await expect(
+        controller.start(label, traycerDataRoot()),
+      ).resolves.toBeUndefined();
       expect(MOCKS.requestCooperativeShutdown).not.toHaveBeenCalled();
       expect(calls.map((c) => c.args[0])).toEqual(["print", "kickstart"]);
       expect(calls[1]?.args).toEqual(["kickstart", agentTarget]);
@@ -5067,6 +5076,44 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       expect(bootout?.args).toEqual(["bootout", agentTarget]);
     });
 
+    it.each([false, true])(
+      "only unloads the idle Desktop label when the unstamped released host is stale (healthy=%s)",
+      async (healthy) => {
+        const { calls, controller } = stageTakeoverRunner({
+          cliLabelOwned: false,
+          agentLoadedAfterBootout: false,
+          agentRunning: false,
+        });
+        MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+          kind: "read",
+          metadata: {
+            ...HOST_PID_METADATA,
+            version: "1.5.4",
+            processStartIdentity: null,
+          },
+        });
+        MOCKS.requestCooperativeShutdown.mockRejectedValue(
+          new ReleasedHostShutdownIdentityError(),
+        );
+        MOCKS.probeHostHealth.mockResolvedValue({ healthy, detail: "fixture" });
+
+        const takeover = controller.takeoverDesktopRegistration(label);
+
+        if (healthy) {
+          await expect(takeover).rejects.toMatchObject({
+            code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
+            message: expect.stringContaining("a host answered on the endpoint"),
+          });
+        } else {
+          await expect(takeover).resolves.toMatchObject({
+            kind: "took-over",
+            cooperativeStop: "no-host",
+          });
+        }
+        expect(calls.some((call) => call.args[0] === "bootout")).toBe(!healthy);
+      },
+    );
+
     // The other half of rule 2: an idle agent beside a CLI label that DOES
     // hold a process. Here the first claim IS skipped - the CLI label is
     // the one with the process, so the stand-down asks it afterwards, with
@@ -6064,10 +6111,21 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
     });
 
-    it("resolves cli-host-stopped/no-host via the idle unload path (no claim) when the CLI-label job's state is explicitly not running (state = waiting, no pid)", async () => {
+    it("unloads an idle CLI job with no claim when the unstamped 1.5.4 record is stale", async () => {
       const { calls, controller } = stageStandDownRunner({
         pid: null,
         stateLine: "waiting",
+      });
+
+      const staleHost = {
+        ...HOST_PID_METADATA,
+        version: "1.5.4",
+        processStartIdentity: null,
+      };
+      MOCKS.readHostPidMetadata.mockResolvedValue(staleHost);
+      MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+        kind: "read",
+        metadata: staleHost,
       });
 
       await expect(
@@ -6076,6 +6134,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
         kind: "cli-host-stopped",
         cooperativeStop: "no-host",
       });
+      expect(MOCKS.probeHostHealth).toHaveBeenCalledOnce();
       expect(MOCKS.requestCooperativeShutdown).not.toHaveBeenCalled();
       const bootout = calls.find((c) => c.args[0] === "bootout");
       expect(bootout?.args).toEqual([
@@ -6307,7 +6366,10 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
 
     for (const [op, expectedCalls] of [
       [() => controller.stop(label, { force: false }), ["print", "kill"]],
-      [() => controller.start(label), ["print", "print", "kickstart"]],
+      [
+        () => controller.start(label, traycerDataRoot()),
+        ["print", "print", "kickstart"],
+      ],
       [() => controller.restart(label), ["print", "print", "kickstart"]],
     ] as const) {
       calls.length = 0;
@@ -6487,7 +6549,8 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       ],
       [
         "start",
-        (controller: ServiceController) => controller.start(label),
+        (controller: ServiceController) =>
+          controller.start(label, traycerDataRoot()),
         "start",
       ],
     ] as const)(
@@ -6535,7 +6598,8 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       ],
       [
         "start",
-        (controller: ServiceController) => controller.start(label),
+        (controller: ServiceController) =>
+          controller.start(label, traycerDataRoot()),
         ["kickstart", cliTarget],
       ],
     ] as const)(
@@ -6634,7 +6698,8 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       ],
       [
         "start",
-        (controller: ServiceController) => controller.start(label),
+        (controller: ServiceController) =>
+          controller.start(label, traycerDataRoot()),
         ["kickstart", agentTarget],
       ],
     ] as const)(
@@ -8219,7 +8284,7 @@ describe("macOS controller — spawn-edge placement", () => {
     );
 
     await runWithLeaseAtServiceSpawnEdge(publish, () =>
-      controller.start(label),
+      controller.start(label, traycerDataRoot()),
     );
 
     expectEdgeImmediatelyPrecedesSpawn(

@@ -129,12 +129,6 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async () => {
 vi.mock("@/hooks/drafts/use-tab-draft-mirror", () => ({
   TabDraftMirrorMount: () => null,
 }));
-vi.mock("@/hooks/host/use-host-credential-refusal", async () => {
-  const actual = await vi.importActual<
-    typeof import("@/hooks/host/use-host-credential-refusal")
-  >("@/hooks/host/use-host-credential-refusal");
-  return { ...actual, useHostCredentialRefusal: () => null };
-});
 // The picker's cloud read of Traycer's models, made only when a sandbox
 // refusal opens it; nothing here opens one.
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
@@ -173,6 +167,13 @@ vi.mock("@/hooks/host/use-host-directory-entry", async () =>
 vi.mock("@/hooks/host/use-host-directory-list-query", async () =>
   (await import("./routing-picker-kit")).hostDirectoryListModule(),
 );
+// These picker fixtures do not connect to a host to read its environment.
+vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+  useHostEnvironmentBindings: () => ({
+    ownSettingsHostIds: [],
+    byHostId: new Map(),
+  }),
+}));
 vi.mock("@/hooks/rate-limits/use-profile-usage-comparison", async () =>
   (await import("./routing-picker-kit")).usageComparisonModule(),
 );

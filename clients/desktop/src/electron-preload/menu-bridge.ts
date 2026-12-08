@@ -1,3 +1,4 @@
+import { invokeRunnerHost } from "./runner-host-invoke";
 import { ipcRenderer } from "electron";
 import {
   RunnerHostEvent,
@@ -16,7 +17,15 @@ export interface MenuBridgeSurface {
   menu: {
     getSnapshot(): Promise<DesktopMenuSnapshot>;
     onChange(handler: () => void): Disposable;
-    executeItem(revision: number, itemId: string): Promise<void>;
+    executeItem(
+      revision: number,
+      itemId: string,
+      modality: "mouse" | "keyboard",
+    ): Promise<void>;
+    reportMenuSession(
+      phase: "open" | "close",
+      modality: "mouse" | "keyboard",
+    ): void;
     requestWindowReload(ignoreCache: boolean): Promise<void>;
     setWindowReloadDirty(dirty: boolean): void;
     setWindowReloadDialogAvailable(available: boolean): void;
@@ -42,7 +51,7 @@ export function buildMenuBridge(): MenuBridgeSurface {
     requestId: string,
     decision: WindowReloadDecision,
   ): Promise<void> => {
-    await ipcRenderer.invoke(RunnerHostInvoke.menuExecuteItem, {
+    await invokeRunnerHost(RunnerHostInvoke.menuExecuteItem, {
       kind: "windowReloadDecision",
       requestId,
       decision,
@@ -68,17 +77,49 @@ export function buildMenuBridge(): MenuBridgeSurface {
     menu: {
       platform: readDesktopRuntimePlatform(),
       getSnapshot: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.menuGetSnapshot,
         ) as Promise<DesktopMenuSnapshot>,
-      executeItem: (revision, itemId) =>
-        ipcRenderer.invoke(
+      executeItem: (revision, itemId, modality) => {
+        if (
+          modality === "mouse" &&
+          (itemId === "view/0" || itemId === "view/1")
+        ) {
+          const result: unknown = ipcRenderer.sendSync(
+            RunnerHostInvoke.menuExecuteItem,
+            { kind: "mouseMenuReload", revision, itemId },
+          );
+          if (
+            typeof result === "object" &&
+            result !== null &&
+            "ok" in result &&
+            result.ok === true
+          )
+            return Promise.resolve();
+          const message =
+            typeof result === "object" &&
+            result !== null &&
+            "error" in result &&
+            typeof result.error === "string"
+              ? result.error
+              : "This application menu action is unavailable.";
+          return Promise.reject(new Error(message));
+        }
+        return invokeRunnerHost(
           RunnerHostInvoke.menuExecuteItem,
           revision,
           itemId,
-        ) as Promise<void>,
+        ) as Promise<void>;
+      },
+      reportMenuSession: (phase, modality) => {
+        ipcRenderer.sendSync(RunnerHostInvoke.menuExecuteItem, {
+          kind: "menuSession",
+          phase,
+          modality,
+        });
+      },
       requestWindowReload: async (ignoreCache) => {
-        await ipcRenderer.invoke(RunnerHostInvoke.menuExecuteItem, {
+        await invokeRunnerHost(RunnerHostInvoke.menuExecuteItem, {
           kind: "requestWindowReload",
           ignoreCache,
         });
@@ -109,7 +150,7 @@ export function buildMenuBridge(): MenuBridgeSurface {
       onCommand: (handler) =>
         subscribe<MenuCommandPayload>(RunnerHostEvent.menuCommand, handler),
       openTopLevel: (menuId, anchorX, anchorY) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.menuOpenTopLevel,
           menuId,
           anchorX,

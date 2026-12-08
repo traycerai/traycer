@@ -5,13 +5,11 @@ import type {
   RequestOfMethod,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import {
-  hostRpcServingTierHostId,
-  readProcessHostRpcTierPlan,
-} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useSettingsSave } from "@/hooks/environment/use-settings-save";
+import { providerStateAnswer } from "@/hooks/providers/provider-state-answer";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { PROVIDER_INVALIDATIONS } from "@/hooks/providers/invalidations";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
@@ -55,6 +53,12 @@ export function useProvidersSetEnvOverride(
           pressedOn,
         ),
       proposes: everyAnswerProposes,
+      answerSaved: ({ request, client: savedOn }) =>
+        providerStateAnswer(
+          savedOn,
+          request.providerId,
+          "providers.setEnvOverride",
+        ),
     },
     options: {
       mutationKey: providersMutationKeys.setEnvOverride(),
@@ -74,12 +78,7 @@ export function useProvidersSetEnvOverride(
         for (const method of PROVIDER_INVALIDATIONS) {
           void queryClient.invalidateQueries({
             queryKey: hostQueryKeys.methodScope(
-              hostRpcServingTierHostId(
-                method,
-                hostId,
-                readProcessHostRpcTierPlan(),
-                null,
-              ),
+              readServingTierHostId(method, hostId, null, null),
               method,
             ),
           });

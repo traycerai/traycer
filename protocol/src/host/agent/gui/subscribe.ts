@@ -125,6 +125,7 @@ import {
   openChatSchema as openChatSchemaLive,
   openRuntimeEventSchema,
   openRuntimeEventSchemaPreSandboxSetupProposal,
+  openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
   openRuntimeEventSchemaPreDelivery,
   openRuntimeEventSchemaPreHtml,
@@ -174,6 +175,7 @@ import {
   chatTranscriptWindowSchemaPreMessageDelivery,
   openChatRangeResponseSchema,
   openChatRangeResponseSchemaPreSandboxSetupProposal,
+  openChatRangeResponseSchemaPreSandbox,
   openChatRangeResponseSchemaPreFeedbackOrigin,
   openChatRangeResponseSchemaPreProviderSelection,
   openChatRangeResponseSchemaPreFeedbackDraft,
@@ -189,6 +191,7 @@ import {
   openChatTranscriptWindowSchemaPreMcpApp,
   openChatTranscriptWindowSchema,
   openChatTranscriptWindowSchemaPreSandboxSetupProposal,
+  openChatTranscriptWindowSchemaPreSandbox,
   openChatTranscriptWindowSchemaPreFeedbackOrigin,
   openChatTranscriptWindowSchemaPreProviderSelection,
   openChatTranscriptWindowSchemaPreFeedbackDraft,
@@ -285,6 +288,58 @@ export const chatSubscribeOpenRequestSchemaV119 = lazySchema(() =>
 export type ChatSubscribeOpenRequestV119 = z.infer<
   typeof chatSubscribeOpenRequestSchemaV119
 >;
+
+/**
+ * What an open states it expects the chat to be (`chat.subscribe@1.49`): the
+ * owner key and, when known, the public id. A not-cloud-confirmed answer,
+ * a reference drawn from a pool row without a public id, or a saved tile
+ * with only an owner tag can send an owner-only expectation.
+ *
+ * `ownerUserId` is an account identifier: the host never logs it above DEBUG.
+ */
+export const chatOpenExpectationSchema = lazySchema(() =>
+  z.object({
+    ownerUserId: z.string().min(1),
+    publicId: z.string().min(1).nullable(),
+  }),
+);
+export type ChatOpenExpectation = z.infer<typeof chatOpenExpectationSchema>;
+
+/**
+ * `1.49` and later require an explicit nullable `expected`; `null` is an open
+ * that expects nothing, as every open before it. The serving host checks the
+ * expectation only after its visibility check passes, so a caller with no
+ * access gets `CHAT_NOT_VISIBLE` whatever it sends. Then a different owner or
+ * public id closes {@link CHAT_EXPECTATION_MISMATCH_CODE}, and a public id the
+ * host cannot prove for its chat closes
+ * {@link CHAT_EXPECTATION_UNCONFIRMED_CODE}. A peer below 1.49 (an older host,
+ * or the server pool, which does not check it) strips the key, so a client
+ * pins its first open with an expectation at this minor. Only after a 1.49
+ * peer has accepted one may a resubscribe on a peer below go without it.
+ */
+export const chatSubscribeOpenRequestSchemaV149 = lazySchema(() =>
+  chatSubscribeOpenRequestSchemaV119.extend({
+    expected: chatOpenExpectationSchema.nullable(),
+  }),
+);
+export type ChatSubscribeOpenRequestV149 = z.infer<
+  typeof chatSubscribeOpenRequestSchemaV149
+>;
+
+/** The first `chat.subscribe` minor that carries an open's expectation. */
+export const CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR = 49;
+
+/**
+ * Fatal close: the chat this host holds is not the one the open expected (its
+ * owner or its public id differs). The message echoes neither.
+ */
+export const CHAT_EXPECTATION_MISMATCH_CODE = "CHAT_EXPECTATION_MISMATCH";
+
+/**
+ * Fatal close: the open expected a public id this host could not prove for its
+ * chat, after one attempt when the cloud was reachable.
+ */
+export const CHAT_EXPECTATION_UNCONFIRMED_CODE = "CHAT_EXPECTATION_UNCONFIRMED";
 
 // Frozen action set of the RELEASED `chat.subscribe@≤1.5` lines. `actionAck`
 // echoes the action kind back, so a new action literal is a host→client
@@ -9008,6 +9063,7 @@ const openChatWindowedSnapshotSchemaV147 = lazySchema(() =>
 );
 export const openChatWindowedSnapshotSchema = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreAccountWait.extend({
+    tail: openChatTranscriptWindowSchema,
     queue: openChatQueueStateSchema,
   }),
 );
@@ -9293,6 +9349,17 @@ const openChatSubscribeWindowedServerFrameSchemaV147 = lazySchema(() =>
  * dropped it.
  */
 const openChatSubscribeWindowedServerFrameSchemaV148 = lazySchema(() =>
+  composeOpenChatWindowedServerFrameSchema({
+    snapshot: openChatWindowedSnapshotSchemaV147.extend({
+      tail: openChatTranscriptWindowSchemaPreSandbox,
+    }),
+    turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
+    range: openChatRangeResponseSchemaPreSandbox,
+    runtimeEvent: openRuntimeEventSchemaPreSandbox,
+  }),
+);
+
+const openChatSubscribeWindowedServerFrameSchemaV150 = lazySchema(() =>
   composeOpenChatWindowedServerFrameSchema({
     snapshot: openChatWindowedSnapshotSchemaV147.extend({
       tail: openChatTranscriptWindowSchema,
@@ -9611,6 +9678,29 @@ export const chatSubscribeV148 = defineStreamRpcContract({
   clientFrameSchema: chatSubscribeV147.clientFrameSchema,
 });
 
+/**
+ * 1.49: the open request's `expected` (see
+ * {@link chatSubscribeOpenRequestSchemaV149}). Frames are 1.48's. The two
+ * expectation closes are sent only in reply to an expectation, which only a
+ * client on 1.49 or later sends.
+ */
+export const chatSubscribeV149 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 49 } as const,
+  openRequestSchema: chatSubscribeOpenRequestSchemaV149,
+  serverFrameSchema: chatSubscribeV148.serverFrameSchema,
+  clientFrameSchema: chatSubscribeV148.clientFrameSchema,
+});
+
+/** 1.50 carries the host's block for a sandbox the agent created. */
+export const chatSubscribeV150 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 50 } as const,
+  openRequestSchema: chatSubscribeV149.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV150,
+  clientFrameSchema: chatSubscribeV149.clientFrameSchema,
+});
+
 const chatSubscribeCommonServerFrameSchemasV141 =
   buildChatSubscribeCommonServerFrameSchemas({
     message: userMessageSchema,
@@ -9648,6 +9738,6 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
     ...chatSubscribeCommonServerFrameSchemasV141,
-    blockDeltaServerFrameSchema(runtimeEventSchemaPreSandboxSetupProposal),
+    blockDeltaServerFrameSchema(runtimeEventSchema),
   ]),
 );

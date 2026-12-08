@@ -23,8 +23,12 @@ import * as Y from "yjs";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
 import { EpicSidebarCloudChatRow } from "@/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row";
@@ -33,11 +37,18 @@ import {
   type ChatTreeMessageHits,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
+  type OpenStoreForTestOptions,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { writeFieldKey } from "@/stores/epics/open-epic/write-field-key";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { openPoolWriteAdoptionFixture } from "@/stores/epics/open-epic/test-support/pool-write-adoption-fixture";
 import {
   getPaneScopedDndId,
   getSidebarNodeDragId,
@@ -112,24 +123,11 @@ vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
 }));
 
 vi.mock(
-  "@/hooks/notifications/use-host-notification-indicators-query",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/hooks/notifications/use-host-notification-indicators-query")
-      >();
-    const { EMPTY_INDICATOR_STATE_RESPONSE } =
-      await import("@/stores/notifications/notification-indicator-state");
-    const frozen = {
-      data: EMPTY_INDICATOR_STATE_RESPONSE,
-      copy: { kind: "released" as const },
-      isPending: false,
-      isFetching: false,
-      error: null,
-      refetch: (): Promise<void> => Promise.resolve(),
-    } as const;
-    return { ...actual, useHostNotificationIndicators: () => frozen };
-  },
+  "@/hooks/notifications/use-fleet-notification-indicators",
+  async (importOriginal) =>
+    (await import("./chat-tree-host-mocks")).notificationIndicatorsMock(
+      importOriginal,
+    ),
 );
 
 vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => {
@@ -303,6 +301,7 @@ const TAB_ID = "tab-first-use";
 const USER_ID = "user-1";
 const ROW_A = "chat-a";
 const ROW_B = "chat-b";
+const REGISTRY_AGENT_ROW = "registry-chat-a";
 const TITLE_A = "Alpha chat";
 const TITLE_B = "Beta chat";
 const POINTER = { clientX: 142, clientY: 87 } as const;
@@ -405,6 +404,28 @@ function chatEntryOnHost(
   return entry;
 }
 
+function registryAgentRow(hostId: string): ChatRecordSummaryV17 {
+  return {
+    chatId: REGISTRY_AGENT_ROW,
+    ownerUserId: USER_ID,
+    originHostId: hostId,
+    title: "Registry agent",
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 1,
+    updatedAt: 2,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: "claude",
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    evicted: false,
+    pendingMove: false,
+  };
+}
+
 function seedDoc(): Uint8Array {
   const donor = new Y.Doc();
   const epic = donor.getMap<unknown>("epic");
@@ -449,7 +470,10 @@ function seedArtifactDoc(ticketStatus: number): Uint8Array {
   return Y.encodeStateAsUpdate(donor);
 }
 
-function openSeededStore(seed: Uint8Array): OpenedStoreForTest {
+function openSeededStore(
+  seed: Uint8Array,
+  writeCommand: OpenStoreForTestOptions["writeCommand"],
+): OpenedStoreForTest {
   const captured: { value: EpicStreamCallbacks | null } = { value: null };
   const factory: EpicStreamClientFactory = (_id, callbacks) => {
     captured.value = callbacks;
@@ -466,19 +490,27 @@ function openSeededStore(seed: Uint8Array): OpenedStoreForTest {
     epicId: EPIC_ID,
     userId: USER_ID,
     factories: { streamClientFactory: factory, laneSelection: null },
-    writeCommand: null,
+    writeCommand,
   });
   if (captured.value === null) throw new Error("factory not invoked");
+  if (writeCommand !== null)
+    captured.value.onConnectionStatus("open", null, true, null);
   captured.value.onSnapshot(makeMeta(), seed);
   return handle;
 }
 
 function createSession(): OpenedStoreForTest {
-  return openSeededStore(seedDoc());
+  return openSeededStore(seedDoc(), null);
 }
 
 function createArtifactSession(ticketStatus: number): OpenedStoreForTest {
-  return openSeededStore(seedArtifactDoc(ticketStatus));
+  return openSeededStore(seedArtifactDoc(ticketStatus), null);
+}
+
+function createArtifactSessionWithWriter(
+  writeCommand: OpenStoreForTestOptions["writeCommand"],
+): OpenedStoreForTest {
+  return openSeededStore(seedArtifactDoc(0), writeCommand);
 }
 
 const ROW_C = "chat-c";
@@ -649,7 +681,7 @@ function renderTreeWithMessageHits(
 }
 
 function renderMixedOwnersTree(): void {
-  const handle = openSeededStore(seedMixedOwnersDoc());
+  const handle = openSeededStore(seedMixedOwnersDoc(), null);
   opened.push(handle);
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -690,8 +722,13 @@ function renderTreeInSelectionMode(): HTMLElement {
 }
 
 function renderArtifactTree(ticketStatus: number): HTMLElement {
-  const handle = createArtifactSession(ticketStatus);
-  opened.push(handle);
+  return renderArtifactTreeWithSession(createArtifactSession(ticketStatus));
+}
+
+function renderArtifactTreeWithSession(
+  handle: OpenedStoreForTest,
+): HTMLElement {
+  if (!opened.includes(handle)) opened.push(handle);
   render(
     <QueryClientProvider client={new QueryClient()}>
       <EpicSessionContext.Provider value={handle}>
@@ -753,6 +790,7 @@ afterEach(() => {
   taskHostsMount.view = { kind: "none" };
   resetOverlayMounted();
   useNewConversationModalOpenStore.getState().close();
+  useSelectionAuthorityStore.getState().reset();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -1269,6 +1307,64 @@ describe("sidebar row first-use overlays", () => {
     await user.pointer([{ keys: "[/MouseLeft]", target: row }]);
   });
 
+  it("blocks a registry-agent drag from the pool until its named owner is ready", async () => {
+    const started: string[] = [];
+    const handle = createSession();
+    opened.push(handle);
+    handle.store
+      .getState()
+      .applyChatRecords([registryAgentRow("host-agent")], null);
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "host-agent",
+          kind: "remote",
+          teamOwned: true,
+          route: "relay" as const,
+        },
+      ],
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EpicSessionContext.Provider value={handle}>
+          <DndContext
+            onDragStart={(event) => {
+              started.push(String(event.active.id));
+            }}
+          >
+            <ChatTreePanelBody
+              epicId={EPIC_ID}
+              tabId={TAB_ID}
+              messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
+            />
+          </DndContext>
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+    const row = screen.getByTestId(`epic-sidebar-item-${REGISTRY_AGENT_ROW}`);
+    const dragId = getPaneScopedDndId(
+      TAB_ID,
+      getSidebarNodeDragId(REGISTRY_AGENT_ROW),
+    );
+    const user = userEvent.setup();
+    await user.pointer([
+      { keys: "[MouseLeft>]", target: row, coords: { x: 10, y: 10 } },
+      { coords: { x: 40, y: 12 } },
+    ]);
+    expect(started).not.toContain(dragId);
+    await user.pointer([{ keys: "[/MouseLeft]", target: row }]);
+
+    act(() => {
+      authority.connectComputer("host-agent");
+    });
+    await user.pointer([
+      { keys: "[MouseLeft>]", target: row, coords: { x: 10, y: 10 } },
+      { coords: { x: 40, y: 12 } },
+    ]);
+    expect(started).toContain(dragId);
+    await user.pointer([{ keys: "[/MouseLeft]", target: row }]);
+  });
+
   it("mounts no overlay roots on a never-touched artifact row", () => {
     renderArtifactTree(0);
     expect(screen.getByTestId(`epic-sidebar-item-${ART_A}`)).toBeTruthy();
@@ -1289,6 +1385,52 @@ describe("sidebar row first-use overlays", () => {
     expect(screen.queryByTestId(`epic-sidebar-rename-${ART_B}`)).toBeNull();
   });
 
+  it("keeps occupied artifact Rename visible-disabled while its sibling can still enter rename", async () => {
+    const handle = createArtifactSessionWithWriter(
+      () => new Promise<{ readonly hostId: string }>(() => undefined),
+    );
+    const submission = handle.store.getState().submitWriteCommand({
+      kind: "rename-artifact",
+      artifactId: ART_A,
+      title: "Busy artifact title",
+    });
+    if (submission === "busy")
+      throw new Error("the artifact fixture's initial rename was refused");
+    const commandId = await submission;
+    if (commandId === null)
+      throw new Error("expected artifact rename admission");
+    await act(async () => {
+      await handle.flush();
+    });
+    const busyKey = writeFieldKey("rename", ART_A);
+    expect(handle.store.getState().occupiedWriteFields[busyKey]).toBe(true);
+
+    renderArtifactTreeWithSession(handle);
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId(`epic-sidebar-more-${ART_A}`));
+    const occupiedRename = await screen.findByTestId(
+      `epic-sidebar-rename-${ART_A}`,
+    );
+    expect(occupiedRename.hasAttribute("data-disabled")).toBe(true);
+    expect(occupiedRename.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.keyDown(occupiedRename, { key: "Enter", code: "Enter" });
+    expect(
+      screen.queryByTestId(`epic-sidebar-rename-input-${ART_A}`),
+    ).toBeNull();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await user.click(screen.getByTestId(`epic-sidebar-more-${ART_B}`));
+    const siblingRename = await screen.findByTestId(
+      `epic-sidebar-rename-${ART_B}`,
+    );
+    expect(siblingRename.hasAttribute("data-disabled")).toBe(false);
+    await user.click(siblingRename);
+    expect(
+      await screen.findByTestId(`epic-sidebar-rename-input-${ART_B}`),
+    ).toBeTruthy();
+  });
+
   it("opens the artifact add-child menu on the first click of a never-touched add button", async () => {
     const user = userEvent.setup();
     renderArtifactTree(0);
@@ -1300,6 +1442,123 @@ describe("sidebar row first-use overlays", () => {
     expect(screen.getByRole("menu")).toBeTruthy();
     expect(overlayMounted.dropdownMenu).toBe(1);
     expect(screen.queryByTestId(`epic-sidebar-add-spec-${ART_B}`)).toBeNull();
+  });
+
+  it("submits the delete witness for a pool parent with an optimistically moved child", async () => {
+    const predecessorReply = Promise.withResolvers<{
+      readonly hostId: string;
+    }>();
+    const predecessorStarted = Promise.withResolvers<void>();
+    let predecessorId = "";
+    let deleteId = "";
+    const fixture = openPoolWriteAdoptionFixture({
+      epoch: "artifact-tree-confirmation",
+      epicId: EPIC_ID,
+      userId: USER_ID,
+      artifactIds: [ART_A, ART_B, "ticket-c"],
+      initialParents: { "ticket-c": ART_A },
+      write: (commandId, intent) => {
+        if (
+          intent.kind === "reparent-artifact" &&
+          intent.artifactId === "ticket-c"
+        ) {
+          predecessorId = commandId;
+          predecessorStarted.resolve();
+          return predecessorReply.promise;
+        }
+        return Promise.resolve({ hostId: POOL_HOST_ID });
+      },
+    });
+    opened.push(fixture.handle);
+    handleHostIds.set(fixture.handle, POOL_HOST_ID);
+    useAuthStore.getState().setSignedIn(
+      {
+        userId: USER_ID,
+        userName: "Test viewer",
+        email: "viewer@example.com",
+      },
+      { userId: USER_ID, username: "test-viewer" },
+      [],
+    );
+
+    try {
+      const moveSubmission = fixture.handle.store
+        .getState()
+        .submitWriteCommand({
+          kind: "reparent-artifact",
+          artifactId: "ticket-c",
+          parentId: ART_B,
+        });
+      if (moveSubmission === "busy")
+        throw new Error("the fixture unexpectedly occupied its child move");
+      predecessorId = (await moveSubmission) ?? "";
+      if (predecessorId.length === 0)
+        throw new Error("the fixture refused its child move");
+      await predecessorStarted.promise;
+      await waitFor(() => {
+        expect(
+          fixture.handle.store.getState().artifacts.byId["ticket-c"]?.parentId,
+        ).toBe(ART_B);
+      });
+
+      const row = renderArtifactTreeWithSession(fixture.handle);
+      const chevron = row.firstElementChild;
+      if (!(chevron instanceof HTMLElement))
+        throw new Error("the parent row did not render its tree chevron");
+      fireEvent.click(chevron);
+      expect(screen.getByTestId("epic-sidebar-item-ticket-c")).toBeTruthy();
+      const user = userEvent.setup();
+      await user.click(screen.getByTestId(`epic-sidebar-more-${ART_B}`));
+      await user.click(screen.getByTestId(`epic-sidebar-delete-${ART_B}`));
+      expect(
+        await screen.findByTestId("confirm-destructive-dialog"),
+      ).toBeTruthy();
+      await user.click(screen.getByTestId("confirm-action"));
+
+      let submittedDelete = fixture.handle.store
+        .getState()
+        .writeCommands.find(
+          (command) => command.intent.kind === "delete-artifact",
+        );
+      await waitFor(() => {
+        submittedDelete = fixture.handle.store
+          .getState()
+          .writeCommands.find(
+            (command) => command.intent.kind === "delete-artifact",
+          );
+        expect(submittedDelete).toBeDefined();
+      });
+      if (
+        submittedDelete === undefined ||
+        submittedDelete.intent.kind !== "delete-artifact"
+      ) {
+        throw new Error("the confirmed delete was not submitted locally");
+      }
+      deleteId = submittedDelete.commandId;
+      expect(submittedDelete.intent.confirmedWitness).toEqual({
+        kind: "delete-artifact",
+        taskId: EPIC_ID,
+        artifact: { id: ART_B, kind: "spec", createdAt: 10 },
+        parentId: null,
+        descendants: [
+          {
+            artifact: { id: "ticket-c", kind: "spec", createdAt: 10 },
+            parentId: ART_B,
+          },
+        ],
+      });
+
+      predecessorReply.resolve({ hostId: POOL_HOST_ID });
+      const [moveOutcome, deleteOutcome] = await Promise.all([
+        fixture.handle.store.getState().waitForWriteCommand(predecessorId),
+        fixture.handle.store.getState().waitForWriteCommand(deleteId),
+      ]);
+      expect(moveOutcome.state).toBe("committed");
+      expect(deleteOutcome.state).toBe("committed");
+    } finally {
+      predecessorReply.resolve({ hostId: POOL_HOST_ID });
+      useAuthStore.getState().setSignedOut();
+    }
   });
 
   it("opens the artifact add-child menu on the first Enter of a focused add button", async () => {

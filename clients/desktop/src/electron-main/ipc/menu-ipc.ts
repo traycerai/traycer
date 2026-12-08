@@ -7,6 +7,7 @@ import {
 import {
   readApplicationMenuSnapshot,
   executeApplicationMenuItem,
+  resolveMouseMenuReload,
 } from "../menu/application-menu-snapshot";
 import { BrowserWindow, Menu } from "electron";
 import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
@@ -16,6 +17,11 @@ import {
 } from "../../ipc-contracts/window-types";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
 import { cssPixelsToWindowDips } from "../windows/css-pixel-scale";
+import {
+  reportMenuReloadSession,
+  takeMenuReloadTarget,
+  reloadMenuPage,
+} from "../menu/reload-focused-page";
 
 /**
  * Renderer menubars reuse Electron's canonical menu definitions and actions.
@@ -25,6 +31,56 @@ export function registerMenuIpc(bridge: RunnerIpcBridge): void {
   // Record the document verdict and UI availability as independent facts.
   bridge.handleSync(RunnerHostInvoke.menuExecuteItem, (event, fact) => {
     if (typeof fact === "object" && fact !== null && "kind" in fact) {
+      if (
+        fact.kind === "mouseMenuReload" &&
+        "revision" in fact &&
+        typeof fact.revision === "number" &&
+        Number.isSafeInteger(fact.revision) &&
+        "itemId" in fact &&
+        typeof fact.itemId === "string"
+      ) {
+        try {
+          const { window, ignoreCache } = resolveMouseMenuReload(
+            event.sender,
+            fact.revision,
+            fact.itemId,
+          );
+          const target = takeMenuReloadTarget(event.sender);
+          const windowId = bridge.resolveSenderWindowId(event);
+          reloadMenuPage(
+            window,
+            ignoreCache,
+            (owner, cache) => {
+              if (windowId === null) return false;
+              requestWindowReload(owner, windowId, cache);
+              return true;
+            },
+            (webContentsId, cache) =>
+              bridge.reloadBrowserTab(webContentsId, cache),
+            target,
+          );
+          return { ok: true };
+        } catch (error) {
+          reportMenuReloadSession(event.sender, "close", "mouse");
+          return {
+            ok: false,
+            error:
+              error instanceof Error
+                ? error.message
+                : "This application menu action is unavailable.",
+          };
+        }
+      }
+      if (
+        fact.kind === "menuSession" &&
+        "phase" in fact &&
+        (fact.phase === "open" || fact.phase === "close") &&
+        "modality" in fact &&
+        (fact.modality === "mouse" || fact.modality === "keyboard")
+      ) {
+        reportMenuReloadSession(event.sender, fact.phase, fact.modality);
+        return null;
+      }
       if (
         fact.kind === "windowReloadDirty" &&
         "dirty" in fact &&

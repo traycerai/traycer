@@ -1,3 +1,4 @@
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { EpicPlainTerminalCreateOwner } from "@/components/epic-canvas/epic-plain-terminal-create-owner";
 import { EpicPlainTerminalTombstoneReconciler } from "@/components/epic-canvas/epic-plain-terminal-tombstone-reconciler";
@@ -5,6 +6,7 @@ import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { useInitialChatHandoff } from "@/components/epic-canvas/hooks/use-initial-chat-handoff";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
+import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
 import { NewTerminalStagedHandoff } from "@/components/epic-canvas/sidebar/new-terminal-staged-handoff";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
@@ -16,6 +18,7 @@ export interface EpicRouteSessionBodyProps {
   readonly active: boolean;
   readonly focusedAt: number | undefined;
   readonly focusArtifactId: string | undefined;
+  readonly focusAgentPublicId: string | undefined;
   readonly focusThreadId: string | undefined;
   readonly focusPaneId: string | undefined;
   readonly focusTileInstanceId: string | undefined;
@@ -63,8 +66,11 @@ function EpicRouteSessionEffects(props: EpicRouteSessionBodyProps) {
   const parked = useEpicParked(props.epicId);
   return (
     <>
-      {parked ? null : <EpicRecordSyncEffects epicId={props.epicId} />}
-      {props.active ? <EpicRouteActiveEffects {...props} /> : null}
+      {parked ? (
+        props.active && <EpicRouteActiveEffects {...props} poolChats={null} />
+      ) : (
+        <EpicRecordSyncEffects {...props} />
+      )}
       {/* Outside the `active` gate: a staged sandbox's send started in this
           tab finishes though the tab goes to the background. The modal host
           shows the modal only while the tab is active. */}
@@ -78,24 +84,47 @@ function EpicRouteSessionEffects(props: EpicRouteSessionBodyProps) {
   );
 }
 
-function EpicRecordSyncEffects(props: { readonly epicId: string }) {
+function EpicRecordSyncEffects(props: EpicRouteSessionBodyProps) {
   // Deliberately OUTSIDE the `props.active` gate: the record table backs the
   // sidebar tree and every open tile of this session, which keep rendering
   // while another tab is in front. A background epic that stopped hearing about
   // its own chats would lose the rows again the moment it was swept.
-  useEpicSyncChatRecords(props.epicId);
-  return null;
+  const poolChats = useEpicSyncChatRecords(props.epicId);
+  return props.active ? (
+    <EpicRouteActiveEffects {...props} poolChats={poolChats} />
+  ) : null;
 }
 
-function EpicRouteActiveEffects(props: EpicRouteSessionBodyProps) {
+function EpicRouteActiveEffects(
+  props: EpicRouteSessionBodyProps & {
+    readonly poolChats: readonly CloudChatSummary[] | null;
+  },
+) {
   useEpicRouteSynchronization({
     epicId: props.epicId,
     tabId: props.tabId,
     focusedAt: props.focusedAt,
     focusArtifactId: props.focusArtifactId,
+    focusAgentPublicId: props.focusAgentPublicId,
     focusThreadId: props.focusThreadId,
     focusPaneId: props.focusPaneId,
     focusTileInstanceId: props.focusTileInstanceId,
+    poolChats: props.poolChats,
   });
-  return <EpicMigrationModal tabId={props.tabId} />;
+  // Asks about an agent the route names by public id; a bare id wins.
+  const agentPublicId =
+    props.focusArtifactId === undefined ? props.focusAgentPublicId : undefined;
+  return (
+    <>
+      {agentPublicId === undefined ? null : (
+        <AgentFocusRequestEffects
+          epicId={props.epicId}
+          tabId={props.tabId}
+          publicId={agentPublicId}
+          focusedAt={props.focusedAt}
+        />
+      )}
+      <EpicMigrationModal tabId={props.tabId} />
+    </>
+  );
 }

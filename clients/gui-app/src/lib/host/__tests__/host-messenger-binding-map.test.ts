@@ -9,6 +9,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
+  type CreatePoolTransportOptions,
   type CreateRemoteTransportOptions,
   type IRemoteSession,
 } from "@traycer-clients/shared/host-transport/remote/index";
@@ -18,11 +19,20 @@ import {
 } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { inertHostTokenSource } from "../../../../__tests__/create-fake-runner-host";
+import { getWindowLineageId } from "../window-lineage";
 import { buildRuntimeHostMessenger } from "../host-messenger";
 
 const mocks = vi.hoisted(() => ({
   createRemoteHostTransport: vi.fn(),
-  createPoolHostTransport: vi.fn(),
+  createPoolHostTransport:
+    vi.fn<
+      (
+        options: CreatePoolTransportOptions<
+          HostRpcRegistry,
+          HostStreamRpcRegistry
+        >,
+      ) => unknown
+    >(),
 }));
 
 vi.mock(
@@ -67,6 +77,9 @@ function countingSession(label: string): CountingSession {
       throw new Error("not exercised by this test");
     }),
     subscribeWithParamsProvider: vi.fn(() => {
+      throw new Error("not exercised by this test");
+    }),
+    subscribeWithParamsProviderAtVersion: vi.fn(() => {
       throw new Error("not exercised by this test");
     }),
     notifyBearerRotated: vi.fn(),
@@ -239,6 +252,14 @@ function harness() {
   };
 }
 
+function parseLineage(value: string): { id: string; number: number } {
+  const separator = value.lastIndexOf(".");
+  return {
+    id: value.slice(0, separator),
+    number: Number(value.slice(separator + 1)),
+  };
+}
+
 function sessionFor(
   sessions: readonly CountingSession[],
   label: string,
@@ -255,6 +276,28 @@ afterEach(() => {
 });
 
 describe("RuntimeHostMessenger binding map", () => {
+  it("sends the page's own number on a computer's OPEN, and a higher one on each OPEN to the pool", async () => {
+    const h = harness();
+
+    await h.request(poolEntry);
+    await h.request(h.physicalHost());
+
+    expect(mocks.createPoolHostTransport).toHaveBeenCalledTimes(1);
+    const poolSource =
+      mocks.createPoolHostTransport.mock.calls.at(0)?.[0].windowLineageId;
+    if (poolSource === undefined)
+      throw new Error("expected pool window lineage");
+    const first = parseLineage(poolSource());
+    const second = parseLineage(poolSource());
+    expect(first.id).toBe(second.id);
+    expect(second.number).toBeGreaterThan(first.number);
+    expect(`${first.id}.${first.number}`).toBe(getWindowLineageId());
+
+    expect(h.opened).toHaveLength(1);
+    expect(h.opened.at(0)?.windowLineageId?.()).toBe(getWindowLineageId());
+    h.dispose();
+  });
+
   it("holds a sandbox session and a pool session and alternating requests close neither", async () => {
     const h = harness();
     for (let round = 0; round < 3; round += 1) {

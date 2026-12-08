@@ -4,6 +4,7 @@ import {
   type MutationResult,
 } from "@traycer/protocol/config/credentials-mutation";
 import { refreshOnceAbortable } from "../../../shared/auth/auth-validation";
+import { readAccessTokenFamilyId } from "../../../shared/auth/jwt-exp";
 import type {
   BearerLease,
   OpenFrameBearerSource,
@@ -136,7 +137,7 @@ export function createStoreBackedRevalidator(args: {
     /**
      * Adopts into the lease the sign-in the credentials file holds now, read
      * through the store's own read (which includes this process's
-     * commit-failed overlay), when it is this person's: "the stored sign-in"
+     * commit-failed overlay), when it is this session's: "the stored sign-in"
      * is the file's, not this process's memory. Adopting reads are the
      * lease's one writer and run one at a time: a caller that arrives while
      * a read runs is answered by a read that started after it arrived, so
@@ -159,12 +160,14 @@ export function createStoreBackedRevalidator(args: {
         // Changed during the read by a writer outside this path: read again,
         // so the snapshot installed is one taken after that change.
         if (lease.getBearerToken() !== before) continue;
-        // No file, another person's, or the lease's own: the lease stands, so
-        // a signed-out file never sends a retry on a sign-in nobody holds.
+        // A returned sign-in may be for the same person. Only a rotation
+        // within this lease's family can replace its bearer.
         if (
           stored !== null &&
           stored.user.id === lease.identity.userId &&
-          stored.token !== before
+          stored.token !== before &&
+          readAccessTokenFamilyId(stored.token) ===
+            readAccessTokenFamilyId(before)
         )
           lease.rotate(stored.token);
         return;
@@ -244,6 +247,16 @@ export function createStoreBackedRevalidator(args: {
               outcome: "network-error",
               installed: null,
               refused: null,
+              accepted,
+            };
+          if (
+            readAccessTokenFamilyId(result.credentials.token) !==
+            readAccessTokenFamilyId(current)
+          )
+            return {
+              outcome: "rejected",
+              installed: null,
+              refused: current,
               accepted,
             };
           // The lease takes the result through the adopting read, its one

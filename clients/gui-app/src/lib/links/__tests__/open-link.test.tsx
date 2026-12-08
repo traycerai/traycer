@@ -603,39 +603,10 @@ function remoteEntry(kind: "personal" | "sandbox"): HostDirectoryEntry {
   );
 }
 
-describe("useOpenLink on a host that does not take sign-ins", () => {
+describe("useOpenLink on a remote host", () => {
   const CREDENTIALED = "https://alice:token@example.test/docs";
 
-  it("opens nothing for a credentialed URL on a sandbox host, and says why", () => {
-    harness.entries.set(HOST_ID, remoteEntry("sandbox"));
-    const { current: openLink } = renderOpenLink();
-
-    void openLink(CREDENTIALED, "markdown", null);
-
-    expect(openTab).not.toHaveBeenCalled();
-    expect(harness.intents).toEqual([]);
-    expect(harness.navigated).toEqual([]);
-    expect(toastWarning).toHaveBeenCalledTimes(1);
-    expect(toastWarning.mock.lastCall).toMatchObject([
-      "Sandboxes don't take sign-ins",
-      { description: "Remove the sign-in from this URL to open it here." },
-    ]);
-  });
-
-  it("offers the OS browser as the refusal's action, and only the user's click takes it", () => {
-    harness.entries.set(HOST_ID, remoteEntry("sandbox"));
-    const { current: openLink } = renderOpenLink();
-
-    void openLink(CREDENTIALED, "markdown", null);
-
-    expect(harness.bridged).toEqual([]);
-    const action = toastWarning.mock.lastCall?.[1]?.action;
-    expect(action?.label).toBe("Open in browser");
-    action?.onClick();
-    expect(harness.bridged).toEqual([CREDENTIALED]);
-  });
-
-  it("does not navigate a sandbox tab already showing that page on another fragment", () => {
+  it("navigates a sandbox tab already showing that page on another fragment", () => {
     harness.entries.set(HOST_ID, remoteEntry("sandbox"));
     harness.sessions = liveSessions([
       session([
@@ -654,21 +625,19 @@ describe("useOpenLink on a host that does not take sign-ins", () => {
       null,
     );
 
-    expect(harness.navigated).toEqual([]);
-    expect(harness.intents).toEqual([]);
+    expect(harness.navigated).toHaveLength(1);
+    expect(harness.intents).toHaveLength(1);
     expect(openTab).not.toHaveBeenCalled();
-    expect(toastWarning).toHaveBeenCalledTimes(1);
   });
 
-  it("opens a plain URL on a sandbox host as usual", async () => {
+  it("opens a URL carrying a sign-in on a sandbox host", async () => {
     harness.entries.set(HOST_ID, remoteEntry("sandbox"));
     const { current: openLink } = renderOpenLink();
 
-    void openLink(DOCS_URL, "markdown", null);
+    void openLink(CREDENTIALED, "markdown", null);
 
     await waitFor(() => expect(harness.intents).toHaveLength(1));
-    expect(openTab).toHaveBeenCalledWith(null, DOCS_URL);
-    expect(toastWarning).not.toHaveBeenCalled();
+    expect(openTab).toHaveBeenCalledWith(null, CREDENTIALED);
   });
 
   it("passes the same credentialed URL through on a personal host", async () => {
@@ -736,7 +705,7 @@ describe("useOpenLink on the open host", () => {
     });
   });
 
-  it("refuses a credentialed URL on a sandbox open host though the tile's host is personal", () => {
+  it("opens the sign-in URL on the sandbox selected for the browser", async () => {
     harness.entries.set(HOST_ID, remoteEntry("personal"));
     harness.entries.set(
       OPEN_HOST_ID,
@@ -750,10 +719,12 @@ describe("useOpenLink on the open host", () => {
 
     void openLink("https://alice:token@example.test/docs", "markdown", null);
 
-    expect(openTabOnOpenHost).not.toHaveBeenCalled();
+    expect(openTabOnOpenHost).toHaveBeenCalledWith(
+      null,
+      "https://alice:token@example.test/docs",
+    );
     expect(openTab).not.toHaveBeenCalled();
-    expect(harness.intents).toEqual([]);
-    expect(toastWarning).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(harness.intents).toHaveLength(1));
   });
 });
 

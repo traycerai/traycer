@@ -87,23 +87,27 @@ describe("useWorktreeOwnerMetadata", () => {
     // the walk would return nothing for it, and it is that silent nothing -
     // falling through to the entry's null `branch` - that rendered "No branch".
     // The one host listing first; the listing does not name this binding's
-    // worktree, so it is then read by selection.
-    expect(fixture.calls("worktree.listAllForHost")).toEqual([
-      {
-        includeActivity: false,
-        activityPaths: null,
-        cursor: null,
-        limit: null,
-        forceRefresh: false,
-      },
-      {
-        includeActivity: true,
-        activityPaths: [WORKTREE_PATH],
-        cursor: null,
-        limit: null,
-        forceRefresh: false,
-      },
-    ]);
+    // worktree, so it is then read by selection. That read leaves through the
+    // enrichment batcher's window, which can still be open when the plain
+    // folder's answer lands, so the assertion waits for the call itself.
+    await waitFor(() => {
+      expect(fixture.calls("worktree.listAllForHost")).toEqual([
+        {
+          includeActivity: false,
+          activityPaths: null,
+          cursor: null,
+          limit: null,
+          forceRefresh: false,
+        },
+        {
+          includeActivity: true,
+          activityPaths: [WORKTREE_PATH],
+          cursor: null,
+          limit: null,
+          forceRefresh: false,
+        },
+      ]);
+    });
     expect(fixture.calls("worktree.listByWorkspacePaths")).toEqual([
       { workspacePaths: [PLAIN_FOLDER], scriptRefs: [], forceRefresh: false },
     ]);

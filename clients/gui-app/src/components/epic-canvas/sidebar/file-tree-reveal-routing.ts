@@ -25,7 +25,7 @@ export type FileTreeRevealRoutingStep =
   | { readonly kind: "ready" };
 
 export interface FileTreeRevealRoutingInput {
-  readonly request: FileTreeRevealRequest;
+  readonly request: Pick<FileTreeRevealRequest, "hostId" | "workspacePath">;
   /** Where the panel acts: the pin while it can serve, else `effective`. */
   readonly resolvedHostId: string | null;
   /** The stored pin, which survives its host's death. */

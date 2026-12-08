@@ -46,8 +46,14 @@ import {
 type ExternalActionAdapter = {
   readonly kinds: ReadonlySet<ExternalAction["kind"]>;
   readonly observe: (action: ExternalAction) => Promise<ObjectFingerprint>;
-  readonly apply: (action: ExternalAction) => Promise<void>;
-  readonly invert: (action: ExternalAction) => Promise<void>;
+  readonly apply: (
+    action: ExternalAction,
+    roots: readonly string[],
+  ) => Promise<void>;
+  readonly invert: (
+    action: ExternalAction,
+    roots: readonly string[],
+  ) => Promise<void>;
 };
 
 const ADAPTERS: Readonly<Record<string, ExternalActionAdapter>> = {
@@ -174,6 +180,7 @@ const UNDONE: ReadonlySet<ExternalAction["state"]> = new Set([
  *   current image.
  */
 export async function reconcileExternalAction(
+  roots: readonly string[],
   action: ExternalAction,
   direction: "forward" | "inverse",
   ledger: readonly ExternalAction[],
@@ -295,8 +302,8 @@ export async function reconcileExternalAction(
     case "apply":
     case "invert": {
       try {
-        if (decision === "apply") await adapter.apply(action);
-        else await adapter.invert(action);
+        if (decision === "apply") await adapter.apply(action, roots);
+        else await adapter.invert(action, roots);
       } catch (cause) {
         if (isExternalActionConflictError(cause)) {
           return conflict(action, cause.object, cause.message);

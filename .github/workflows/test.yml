@@ -51,6 +51,9 @@ env:
 
 jobs:
   bootstrap-proof:
+    permissions:
+      contents: read
+      id-token: write
     name: cold bootstrap (${{ matrix.platform }}, ${{ matrix.origin }})
     if: >-
       (github.event_name != 'pull_request'
@@ -87,6 +90,11 @@ jobs:
           MIRROR_BASE_URL: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
         run: |
           if [ "$ORIGIN" = mirror ]; then test -n "$MIRROR_BASE_URL"; fi
+      - name: Authenticate the private tools mirror for the outage check
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'traycerai/traycer' && github.ref == 'refs/heads/main' && matrix.origin == 'mirror'
+        uses: ./.github/actions/staging-ci-tools-reader
+        with:
+          mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
       - name: Empty caches and blackhole GitHub before mirror acquisition
         id: ci_cold
         shell: bash
@@ -250,6 +258,9 @@ jobs:
           if-no-files-found: ignore
 
   test:
+    permissions:
+      contents: read
+      id-token: write
     name: ${{ matrix.name }}
     # A team PR into `main`, `integration/*` or `land/*` skips this job: the
     # merge to `main` runs it once. A fork PR, a bot PR and a PR into any
@@ -408,6 +419,11 @@ jobs:
       - name: Fetch the host-v1.1.5 tag the schema oracle regenerates from
         if: matrix.project == '@traycer/protocol'
         run: git fetch --depth=1 origin tag host-v1.1.5
+      - name: Authenticate the private tools mirror for the outage check
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'traycerai/traycer' && github.ref == 'refs/heads/main' && inputs.blackhole_github
+        uses: ./.github/actions/staging-ci-tools-reader
+        with:
+          mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
       - name: Prepare cold tools and optional GitHub blackhole
         id: ci_cold
         if: inputs.cold || inputs.blackhole_github
@@ -678,6 +694,9 @@ jobs:
   # `bun.lock` bump is exactly a change that could reintroduce this while
   # touching no CLI file. A gate that skips on the riskiest diffs is not a gate.
   test-windows-cli-exit:
+    permissions:
+      contents: read
+      id-token: write
     name: test (cli win32 SEA exit code)
     # A team PR into `main`, `integration/*` or `land/*` skips this job: the
     # merge to `main` runs it once. A fork PR, a bot PR and a PR into any
@@ -692,6 +711,11 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
+      - name: Authenticate the private tools mirror for the outage check
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'traycerai/traycer' && github.ref == 'refs/heads/main' && inputs.blackhole_github
+        uses: ./.github/actions/staging-ci-tools-reader
+        with:
+          mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
       - name: Prepare cold tools and optional GitHub blackhole
         id: ci_cold
         if: inputs.cold || inputs.blackhole_github
@@ -749,6 +773,9 @@ jobs:
       - name: Update-recovery reader, real Windows open flags
         working-directory: clients/traycer-cli
         run: bunx vitest run src/host/__tests__/update-recovery-evidence-flag-fallback-real-platform.test.ts
+      - name: Data folder migration, real Windows links
+        working-directory: clients/traycer-cli
+        run: bunx vitest run src/data-migration/engine/__tests__/copy-engine.test.ts
       # The only Windows run of the settings lock (`config.json.lock`) against
       # the real filesystem: the lock's create, a peer's release and the
       # rename over `config.json`, with several processes changing settings
@@ -831,9 +858,8 @@ jobs:
       # and every script the pack runs; the pack copies a README out of it, so
       # not even Markdown there is free), the release-target stamp those
       # scripts read (`clients/scripts/`), `@traycer-clients/shared` and the
-      # parts of `@traycer/protocol` the darwin-only files import (not that
-      # package's own tests, which no file here runs), the Electron
-      # and electron-builder pins and everything else that can move them
+      # protocol and GUI preference modules the darwin-only files import,
+      # the Electron and electron-builder pins and everything that can move them
       # (`package.json`, `bun.lock`), the one patch in the pack's own toolchain
       # (`app-builder-lib`), and this workflow.
       # `clients/desktop/scripts/__tests__/macos-ci-job.test.ts` holds the
@@ -843,8 +869,8 @@ jobs:
       # old path and its new one, so a file moved out of a listed path still
       # counts.
       #
-      # The rest of `protocol/`, `clients/gui-app/` and the other patches are
-      # deliberately absent. The pack bundles them, and the only thing this job
+      # Add only imports of the named tests when extending the protocol and
+      # GUI patterns. The pack bundles the other sources, and the only thing this job
       # asserts about them is that the bundle builds; the `build` lane of
       # `pre-commit.yml` builds the desktop app on Linux whenever one of them
       # changes, so a bundle that no longer builds is caught there. The rest of
@@ -879,7 +905,30 @@ jobs:
             /^protocol\/.*\/__tests__\// { next }
             /^clients\/desktop\// || /^clients\/scripts\// ||
             /^clients\/shared\// ||
+            /^clients\/gui-app\/src\/components\/home\/host-workspace-selector\/worktree-intent-merge\.ts$/ ||
+            /^clients\/gui-app\/src\/lib\/(bounded-record|context-usage-rows|order-merge|provider-ordering|rate-limit-providers|theme-presets)\.ts$/ ||
+            /^clients\/gui-app\/src\/lib\/(editor\/prosemirror-json|providers\/provider-ambient-auth|workspace\/workspace-file-list-tree|worktree\/(removed-worktree-refs|resolve-primary-path))\.ts$/ ||
+            /^clients\/gui-app\/src\/lib\/layout\/(arrangement-persist|layout-arrangement|layout-presets|layout-values(-persist)?|rail)\.ts$/ ||
+            /^clients\/gui-app\/src\/lib\/persist\/(apply-(account-|device-)?preference-operation|device-preference-lists|layout-record-versions|persist-options|preference-migrations)\.ts$/ ||
+            /^clients\/gui-app\/src\/lib\/themes\/(builtin-palettes|theme-definition|theme-library(-operations)?)\.ts$/ ||
+            /^clients\/gui-app\/src\/stores\/(composer\/composer-(harness-memory|run-settings)|epics\/(git-panel|left-panel|pr-panel)|layout\/layout|onboarding\/onboarding|workspace\/workspace-folders|worktree\/worktree-intent-(memory|staging))-persisted\.ts$/ ||
+            /^clients\/gui-app\/src\/stores\/(file-tree\/file-tree-expansion|onboarding\/setup-guides|settings\/(feature-announcements|share-on-x-nudge)-record|workspace\/workspace-folders-operations)\.ts$/ ||
             /^protocol\/src\/(auth|config|framework)\// ||
+            /^protocol\/src\/common\/_internal\/schemas\.ts$/ ||
+            /^protocol\/src\/common\/(opencode-line|registry|schemas|workspace-association)\.ts$/ ||
+            /^protocol\/src\/persistence\/chat-sync\/(json|version)\.ts$/ ||
+            /^protocol\/src\/persistence\/chat-transcript\/(event-metadata|interview-answerability|locate-row|provider-auth-failure|row-context|row-skeleton|setup-interruption)\.ts$/ ||
+            /^protocol\/src\/persistence\/chat-transcript\/skeleton-resume\.ts$/ ||
+            /^protocol\/src\/persistence\/epic\/(artifacts|chat-events|chat|checkpoint-manifests|content-blocks|foundation|images)\.ts$/ ||
+            /^protocol\/src\/persistence\/epic\/(markdown-revision|messages|open-harness-records|role-claims|schemas|senders|tui-agents)\.ts$/ ||
+            /^protocol\/src\/host\/agent\/gui\/(agent-runtime|message-delivery|open-harness-pre-mcp-app|open-harness-wire|subscribe-windowed|subscribe)\.ts$/ ||
+            /^protocol\/src\/host\/agent\/shared\.ts$/ ||
+            /^protocol\/src\/host\/auto-mode\/contracts\.ts$/ ||
+            /^protocol\/src\/host\/bot\/(colors|schemas)\.ts$/ ||
+            /^protocol\/src\/host\/managed-command\/unary-schemas\.ts$/ ||
+            /^protocol\/src\/host\/rate-limit\/(contracts|index|schemas|semantics)\.ts$/ ||
+            /^protocol\/src\/host\/(agent-session-state|frozen-line-projection|host-status|last-known-connectivity|port-forward|provider-(credential-home-schemas|ids|native-schemas|profile-inheritance|schemas)|released-executable-write-grant|sandbox-(control|secrets|setup)|slack-app|worktree-schemas)\.ts$/ ||
+            /^protocol\/src\/host-transport\/remote\/rpc-types\.ts$/ ||
             /^protocol\/src\/host\/(browser\/|lifecycle|resource-scope|version-order)/ ||
             /^protocol\/utils\/text\// ||
             /^patches\/app-builder-lib@/ ||
@@ -913,6 +962,9 @@ jobs:
   # request; a failed `macos-packaging-changes` skips it too, and that
   # failure is itself a red check on the pull request.
   test-macos-packaging:
+    permissions:
+      contents: read
+      id-token: write
     name: test (desktop darwin + packaging)
     needs: macos-packaging-changes
     # A team PR into `main`, `integration/*` or `land/*` skips this job: the
@@ -931,6 +983,11 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
+      - name: Authenticate the private tools mirror for the outage check
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'traycerai/traycer' && github.ref == 'refs/heads/main' && inputs.blackhole_github
+        uses: ./.github/actions/staging-ci-tools-reader
+        with:
+          mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
       - name: Prepare cold tools and optional GitHub blackhole
         id: ci_cold
         if: inputs.cold || inputs.blackhole_github

@@ -18,8 +18,13 @@ import type {
 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
-import type { ChatsSlice, HeldChatRecordRow } from "../types";
-import { EMPTY_CHATS_SLICE } from "../types";
+import type {
+  ChatProjection,
+  ChatsSlice,
+  HeldChatRecordRow,
+  RecordStandIns,
+} from "../types";
+import { EMPTY_CHATS_SLICE, EMPTY_RECORD_STAND_INS } from "../types";
 import {
   chatRecordsSlice,
   chatSlicesEq,
@@ -37,6 +42,10 @@ import {
   type RecordTable,
 } from "./record-table";
 import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
+import {
+  createProvisionalRecordRows,
+  type ProvisionalEntry,
+} from "./provisional-record-rows";
 
 /**
  * What a mutation the table now backs needs to hear, and when.
@@ -111,7 +120,40 @@ export interface ChatRecordTable {
   beginPendingCreation(
     pending: PendingChatCreation,
   ): ChatRecordPublication | null;
+  /**
+   * Retains creations another session of this epic was holding, as that
+   * session retained them: same owner, same `createdAt`. Each passes the same
+   * gates a begin does, so a chat this table has seen retracted or deleted is
+   * not carried back into view.
+   */
+  carryPendingCreations(
+    creations: readonly RetainedChatCreation[],
+  ): ChatRecordPublication | null;
+  /** The creations this table still holds open, read at a session swap. */
+  retainedCreations(): readonly RetainedChatCreation[];
+  /** Whether any creation is held open. */
+  holdsPendingCreations(): boolean;
   clearPendingCreation(chatId: string): ChatRecordPublication | null;
+  /**
+   * Holds the chats a session this one replaced in place was showing, until
+   * this table's first list answer - see `provisional-record-rows.ts`. Each is
+   * shown with no host and an unknown home, so opening it binds to this session
+   * and every write on it stays closed, and is held with the host it was shown
+   * on there. Not held: a pending creation the replaced session was showing
+   * (those come only through the ordered creation carry), or a chat this table
+   * has seen retracted, deleted on that host, or dropped.
+   */
+  carryProvisionalRows(
+    chats: ChatsSlice,
+    standIns: RecordStandIns,
+  ): ChatRecordPublication | null;
+  /** The chat half of the rows this table shows that are not records. */
+  standIns(): Pick<
+    RecordStandIns,
+    "pendingChatIds" | "provisionalChatSourceHosts"
+  >;
+  /** Drops every provisional row: the list read failed. */
+  retireProvisionalRows(): ChatRecordPublication | null;
   /**
    * Retires the stand-in for a chat a PUBLISHED cloud row now serves, on the
    * row's `(chatId, ownerHostId)`. `null` when no stand-in matched.
@@ -188,19 +230,65 @@ function recordKey(ownerUserId: string, chatId: string): string {
  * and reaching for `origin` here would waive nothing while silently comparing
  * write authority.
  *
- * The stale-replica trap that motivated the twin's key cannot be reached
- * through this one: every inbox replica is stamped `docResident: false` by that
- * resolver, so both sides being `true` already means both are local rows.
+ * ## 3. Same-revision creator provenance
  *
- * SNAPSHOT-ONLY, like the twin's, and load-bearing for both clauses. The
- * revision test is what stops an answer already in flight from clobbering a row
- * a later delta advanced (`record-table.ts` says so at the fence), and a delta
- * arriving out of order is not a fresher read of anything.
+ * For one viewer, an equal-revision `own` stamp is monotonic: list minor 1.9
+ * adds the saved creator fact that older list/stream versions report as
+ * `foreign`. A later legacy answer cannot revoke that fact. Account changes
+ * demote retained rows before merging the next viewer's answer, and a higher
+ * revision follows the ordinary revision ordering.
+ *
+ * Equal-revision creator changes keep the own stamp and admit a known home.
+ * A confirmed point read can also carry archive facts through the existing
+ * unknown-home waiver. Snapshot archive changes follow revision ordering.
  */
+function isSameRevisionCreatorOwnershipChange(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): boolean {
+  return (
+    candidate.revision === held.revision &&
+    candidate.originHostId === held.originHostId &&
+    candidate.ownerUserId.startsWith("env_") &&
+    candidate.origin !== held.origin
+  );
+}
+
+function preserveEqualRevisionCreatorOwnership(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow | null,
+): HeldChatRecordRow {
+  if (held === null || !isSameRevisionCreatorOwnershipChange(candidate, held)) {
+    return candidate;
+  }
+  return {
+    ...held,
+    origin: "own",
+    docResident: held.docResident ?? candidate.docResident,
+  };
+}
+
+function preserveEqualRevisionCreatorPointRead(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow | null,
+): HeldChatRecordRow {
+  const preserved = preserveEqualRevisionCreatorOwnership(candidate, held);
+  return held !== null &&
+    held.docResident === null &&
+    isSameRevisionCreatorOwnershipChange(candidate, held)
+    ? {
+        ...preserved,
+        archived: candidate.archived,
+        archivedAt: candidate.archivedAt,
+      }
+    : preserved;
+}
+
 function chatRowSupersedesOnSnapshot(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow,
 ): boolean {
+  if (isSameRevisionCreatorOwnershipChange(candidate, held)) return true;
   if (held.docResident === null) return true;
   if (held.docResident && candidate.docResident === true) return true;
   return candidate.revision > held.revision;
@@ -216,6 +304,17 @@ export function createChatRecordTable(
     readonly originHostId: string;
     readonly chatId: string;
   }): string => sessionKeyOf([row.ownerUserId, row.originHostId, row.chatId]);
+  /**
+   * Confirmed deletions by `(originHostId, chatId)`, the scope a deletion
+   * sweeps stand-ins at: a stand-in is filed under the viewer who created it,
+   * the deletion under the row's authoritative owner, and a host mints its chat
+   * ids, so the pair names the one chat whoever either is filed under.
+   */
+  const confirmedDeletionsOnHost = new Set<string>();
+  const hostChatKey = (originHostId: string, chatId: string): string =>
+    sessionKeyOf([originHostId, chatId]);
+  /** The same deletions by chat alone: all a row with no known host can be checked against. */
+  const confirmedDeletedChatIds = new Set<string>();
 
   /**
    * Locally initiated creations with no record back yet, keyed like the record
@@ -231,6 +330,55 @@ export function createChatRecordTable(
    * ordering rules are untouched and the union happens at publish.
    */
   const pendingCreations = new Map<string, RetainedChatCreation>();
+  const provisional = createProvisionalRecordRows<
+    ChatProjection,
+    string | null
+  >();
+  let shownStandIns: Pick<
+    RecordStandIns,
+    "pendingChatIds" | "provisionalChatSourceHosts"
+  > = EMPTY_RECORD_STAND_INS;
+  let publishedStandIns = shownStandIns;
+  /** Keeps `shownStandIns` by reference while what it says does not change. */
+  const noteShownStandIns = (
+    records: ChatsSlice,
+    withPending: ChatsSlice,
+    shownProvisional: readonly ProvisionalEntry<
+      ChatProjection,
+      string | null
+    >[],
+  ): void => {
+    const pendingChatIds =
+      withPending === records
+        ? EMPTY_RECORD_STAND_INS.pendingChatIds
+        : withPending.allIds.filter((id) => !Object.hasOwn(records.byId, id));
+    const sourceHosts: Record<string, string | null> = {};
+    for (const entry of shownProvisional)
+      sourceHosts[entry.row.id] = entry.source;
+    const previous = shownStandIns;
+    const samePending =
+      previous.pendingChatIds.length === pendingChatIds.length &&
+      previous.pendingChatIds.every((id, i) => pendingChatIds[i] === id);
+    const previousHosts = previous.provisionalChatSourceHosts;
+    const sameHosts =
+      Object.keys(previousHosts).length === shownProvisional.length &&
+      shownProvisional.every(
+        (entry) =>
+          Object.hasOwn(previousHosts, entry.row.id) &&
+          previousHosts[entry.row.id] === entry.source,
+      );
+    if (samePending && sameHosts) return;
+    let provisionalChatSourceHosts = sourceHosts;
+    if (sameHosts) provisionalChatSourceHosts = previousHosts;
+    else if (shownProvisional.length === 0) {
+      provisionalChatSourceHosts =
+        EMPTY_RECORD_STAND_INS.provisionalChatSourceHosts;
+    }
+    shownStandIns = {
+      pendingChatIds: samePending ? previous.pendingChatIds : pendingChatIds,
+      provisionalChatSourceHosts,
+    };
+  };
 
   /**
    * The identity this table's rows were answered for, and the only one the
@@ -243,6 +391,7 @@ export function createChatRecordTable(
    * with a profile signed in.
    */
   let answeredForViewer: string | null = null;
+  let applyingViewerChange = false;
   const stampIfUnanswered = (): void => {
     if (answeredForViewer === null) answeredForViewer = getCurrentUserId();
   };
@@ -282,6 +431,7 @@ export function createChatRecordTable(
    * same chat.
    */
   const expirePendingCreationForRecord = (record: HeldChatRecordRow): void => {
+    provisional.drop(record.chatId);
     pendingCreations.delete(recordKey(record.ownerUserId, record.chatId));
     if (record.origin !== "own") return;
     dropPendingCreationsOnHost(record.chatId, record.originHostId);
@@ -366,7 +516,12 @@ export function createChatRecordTable(
           currentUserId,
           answeredForViewer,
         ),
-      supersedesOnSnapshot: chatRowSupersedesOnSnapshot,
+      supersedesOnSnapshot: (candidate, held) =>
+        (applyingViewerChange &&
+          candidate.revision === held.revision &&
+          candidate.originHostId === held.originHostId &&
+          candidate.origin !== held.origin) ||
+        chatRowSupersedesOnSnapshot(candidate, held),
       /**
        * The bare guard, and deliberately NOT the snapshot rule - the twin
        * shares one function across both paths and this plane must not. Neither
@@ -375,7 +530,8 @@ export function createChatRecordTable(
        * See {@link chatRowSupersedesOnSnapshot}'s closing section.
        */
       supersedesOnUpsert: (candidate, held) =>
-        candidate.revision > held.revision,
+        candidate.revision > held.revision ||
+        isSameRevisionCreatorOwnershipChange(candidate, held),
       recency: {
         // The patch addresses the same owner-scoped identity the rows are
         // keyed by - `id` on the wire is this plane's `chatId`.
@@ -402,11 +558,21 @@ export function createChatRecordTable(
        * its pending stand-in.
        */
       buildSlice: (visibleRows, currentUserId) => {
-        const next = unionPendingChatCreations(
-          chatRecordsSlice(visibleRows, currentUserId, answeredForViewer),
+        const records = chatRecordsSlice(
+          visibleRows,
+          currentUserId,
+          answeredForViewer,
+        );
+        const withPending = unionPendingChatCreations(
+          records,
           pendingCreations.values(),
           currentUserId,
         );
+        const { slice: next, shown } = provisional.union(
+          withPending,
+          currentUserId,
+        );
+        noteShownStandIns(records, withPending, shown);
         return next.allIds.length === 0 ? EMPTY_CHATS_SLICE : next;
       },
       slicesEq: chatSlicesEq,
@@ -424,8 +590,11 @@ export function createChatRecordTable(
       onUpsertAdmitted: expirePendingCreationForRecord,
       // A retraction outranks a creation this client is still holding open:
       // removal is terminal and absorbing, and an optimistic row is the weakest
-      // claim there is.
-      onRemoval: dropPendingCreationsForChat,
+      // claim there is. A provisional row is weaker still.
+      onRemoval: (chatId) => {
+        const droppedProvisional = provisional.drop(chatId);
+        return dropPendingCreationsForChat(chatId) || droppedProvisional;
+      },
     },
   );
 
@@ -437,11 +606,50 @@ export function createChatRecordTable(
       > | null;
     } | null,
   ): ChatRecordPublication | null {
-    if (publication === null) return null;
+    // Which rows are stand-ins can move while the slice compares equal: a
+    // creation retired into an identical record row. That move is published on
+    // its own, so no later swap carries from a stale `recordStandIns`.
+    if (publication === null) {
+      if (shownStandIns === publishedStandIns) return null;
+      publishedStandIns = shownStandIns;
+      return { chatRecords: table.current(), chatRetractions: null };
+    }
+    publishedStandIns = shownStandIns;
     return {
       chatRecords: publication.slice,
       chatRetractions: publication.retractions,
     };
+  }
+
+  /** Holds `retained` unless a gate refuses it or its key is already held. */
+  function retainCreation(retained: RetainedChatCreation): boolean {
+    const { pending, ownerUserId } = retained;
+    // A chat this session has already seen retracted cannot be created back
+    // into view - the same absorbing rule the record paths apply.
+    if (table.isRetracted(pending.chatId)) return false;
+    if (
+      confirmedDeletionsOnHost.has(hostChatKey(pending.hostId, pending.chatId))
+    )
+      return false;
+    // NOT gated on whether a served row for this chat is already held. It can
+    // be - the owning host pushes its record the moment it commits, so a
+    // delta can beat the create's own answer - and retaining anyway is
+    // deliberate: the union shadows the stand-in for as long as the real row
+    // is there, and a stale list answer that clear-and-replaces that row (one
+    // issued before the chat existed, landing after) would otherwise leave
+    // NEITHER, which is the exact disappearance this registry exists to
+    // prevent. The redundant entry costs one map slot and is retired by the
+    // next answer carrying the row - which since revision gating means the
+    // next SNAPSHOT. `applyTouches` deliberately does not call `onRowServed`
+    // (a patch is not an answer about the row's existence; the `unchanged`
+    // arm carries no rows at all), so a quiet tick retires nothing and a
+    // gated poll can leave the stand-in in place for a long time. Benign,
+    // and for the reason above: the union shadows it behind the real row for
+    // as long as that row is held, and `onRemoval` still drops it.
+    const key = recordKey(ownerUserId, pending.chatId);
+    if (pendingCreations.has(key)) return false;
+    pendingCreations.set(key, retained);
+    return true;
   }
 
   return {
@@ -454,11 +662,27 @@ export function createChatRecordTable(
     // The list states the home for every row it carries, so the answer is
     // authoritative and the held row takes it verbatim.
     applyRecords: (records, issuedAtSeq) => {
-      answeredForViewer = getCurrentUserId();
-      return published(
+      const nextViewer = getCurrentUserId();
+      applyingViewerChange = answeredForViewer !== nextViewer;
+      if (applyingViewerChange) {
+        table.mapRetainedRows((row) =>
+          row.origin === "own" && row.ownerUserId !== nextViewer
+            ? { ...row, origin: "foreign" }
+            : row,
+        );
+      }
+      answeredForViewer = nextViewer;
+      // The answer the provisional rows stood in for.
+      provisional.retire();
+      const result = published(
         table.applySnapshot(
           records.flatMap<HeldChatRecordRow>((record) => {
-            if (!confirmedDeletions.has(identityKey(record))) return [record];
+            if (!confirmedDeletions.has(identityKey(record))) {
+              const held = table.retainedRow(
+                recordKey(record.ownerUserId, record.chatId),
+              );
+              return [preserveEqualRevisionCreatorOwnership(record, held)];
+            }
             const held = table.retainedRow(
               recordKey(record.ownerUserId, record.chatId),
             );
@@ -470,6 +694,8 @@ export function createChatRecordTable(
           issuedAtSeq,
         ),
       );
+      applyingViewerChange = false;
+      return result;
     },
 
     applyTouches: (patches) => {
@@ -491,14 +717,31 @@ export function createChatRecordTable(
             return published(table.republish());
           }
         }
-        return published(table.applyPointRead(mutation.record));
+        return published(
+          table.applyPointRead(
+            preserveEqualRevisionCreatorPointRead(mutation.record, held),
+          ),
+        );
       }
       confirmedDeletions.add(identityKey(mutation));
+      confirmedDeletionsOnHost.add(
+        hostChatKey(mutation.originHostId, mutation.chatId),
+      );
+      confirmedDeletedChatIds.add(mutation.chatId);
       const key = recordKey(mutation.ownerUserId, mutation.chatId);
       // By `(chatId, host)` rather than by `key`: the removal is filed under the
       // row's owner, and a stand-in for an environment-owned chat is filed
       // under the viewer who created it (see `expirePendingCreationForRecord`).
       dropPendingCreationsOnHost(mutation.chatId, mutation.originHostId);
+      // A same-id chat on another host is another chat; a later carry is
+      // checked against this deletion by its source host.
+      const shown = provisional.peek(mutation.chatId);
+      if (
+        shown !== undefined &&
+        (shown.source === null || shown.source === mutation.originHostId)
+      ) {
+        provisional.drop(mutation.chatId);
+      }
       const held = table.retainedRow(key);
       if (held !== null && held.originHostId === mutation.originHostId) {
         return published(table.removeRow(key));
@@ -541,10 +784,10 @@ export function createChatRecordTable(
       const heldHome = held === null ? null : held.docResident;
       return published(
         table.applyUpsert(
-          {
-            ...delta.record,
-            docResident: heldHome,
-          },
+          preserveEqualRevisionCreatorOwnership(
+            { ...delta.record, docResident: heldHome },
+            held,
+          ),
           // A chat this table has never held, and the stream row cannot state
           // a home. So this apply INTRODUCES a row whose home is unknown, and
           // `routeChatWrite` reads that as "unavailable" - rename, archive,
@@ -566,9 +809,6 @@ export function createChatRecordTable(
     },
 
     beginPendingCreation(pending) {
-      // A chat this session has already seen retracted cannot be created back
-      // into view - the same absorbing rule the record paths apply.
-      if (table.isRetracted(pending.chatId)) return null;
       // No signed-in user means no identity to retain this under, and an
       // unattributed stand-in is worse than none: it could be retired by a
       // stranger's same-id row, or rendered to whoever signs in next. The chat
@@ -580,45 +820,76 @@ export function createChatRecordTable(
       // change while the create was in flight would otherwise file a chat
       // authorized as user A under user B - visible to B, and unretirable by
       // A's real record when it arrives under its actual owner.
-      const ownerUserId = pending.ownerUserId;
-      if (ownerUserId === null) return null;
+      if (pending.ownerUserId === null) return null;
       if (
-        confirmedDeletions.has(
-          identityKey({
-            ownerUserId,
-            originHostId: pending.hostId,
-            chatId: pending.chatId,
-          }),
-        )
-      )
+        !retainCreation({
+          pending,
+          ownerUserId: pending.ownerUserId,
+          createdAt: now(),
+        })
+      ) {
         return null;
-      // NOT gated on whether a served row for this chat is already held. It can
-      // be - the owning host pushes its record the moment it commits, so a
-      // delta can beat the create's own answer - and retaining anyway is
-      // deliberate: the union shadows the stand-in for as long as the real row
-      // is there, and a stale list answer that clear-and-replaces that row (one
-      // issued before the chat existed, landing after) would otherwise leave
-      // NEITHER, which is the exact disappearance this registry exists to
-      // prevent. The redundant entry costs one map slot and is retired by the
-      // next answer carrying the row - which since revision gating means the
-      // next SNAPSHOT. `applyTouches` deliberately does not call `onRowServed`
-      // (a patch is not an answer about the row's existence; the `unchanged`
-      // arm carries no rows at all), so a quiet tick retires nothing and a
-      // gated poll can leave the stand-in in place for a long time. Benign,
-      // and for the reason above: the union shadows it behind the real row for
-      // as long as that row is held, and `onRemoval` still drops it.
-      const key = recordKey(ownerUserId, pending.chatId);
-      if (pendingCreations.has(key)) return null;
-      pendingCreations.set(key, {
-        pending,
-        ownerUserId,
-        createdAt: now(),
-      });
+      }
       return published(table.republish());
     },
 
+    carryPendingCreations(creations) {
+      let retained = false;
+      for (const creation of creations) {
+        if (retainCreation(creation)) retained = true;
+      }
+      return retained ? published(table.republish()) : null;
+    },
+
+    retainedCreations: () => Array.from(pendingCreations.values()),
+
+    holdsPendingCreations: () => pendingCreations.size > 0,
+
     clearPendingCreation(chatId) {
-      if (!dropPendingCreationsForChat(chatId)) return null;
+      // The create failed: no later carry may show it either.
+      const droppedProvisional = provisional.drop(chatId);
+      if (!dropPendingCreationsForChat(chatId) && !droppedProvisional) {
+        return null;
+      }
+      return published(table.republish());
+    },
+
+    carryProvisionalRows(chats, standIns) {
+      const viewerUserId = getCurrentUserId();
+      if (viewerUserId === null) return null;
+      const pending = new Set(standIns.pendingChatIds);
+      const entries: ProvisionalEntry<ChatProjection, string | null>[] = [];
+      for (const id of chats.allIds) {
+        if (pending.has(id) || table.isRetracted(id)) continue;
+        const row = chats.byId[id];
+        // A row the replaced session itself held provisionally keeps the host
+        // it was first shown on.
+        const sourceHostId = Object.hasOwn(
+          standIns.provisionalChatSourceHosts,
+          id,
+        )
+          ? standIns.provisionalChatSourceHosts[id]
+          : row.hostId;
+        if (
+          sourceHostId === null
+            ? confirmedDeletedChatIds.has(id)
+            : confirmedDeletionsOnHost.has(hostChatKey(sourceHostId, id))
+        ) {
+          continue;
+        }
+        entries.push({
+          row: { ...row, hostId: null, docResident: null },
+          source: sourceHostId,
+        });
+      }
+      const carried = provisional.carry(entries, viewerUserId);
+      return carried ? published(table.republish()) : null;
+    },
+
+    standIns: () => shownStandIns,
+
+    retireProvisionalRows() {
+      if (!provisional.retire()) return null;
       return published(table.republish());
     },
 

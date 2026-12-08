@@ -196,4 +196,42 @@ describe("withLocalBotStream host authority", () => {
       `[timing] bot-host reasonless-refusal settled-at=${performance.now().toFixed(1)} session-ready-at=${hostSessionReadyAt.toFixed(1)} fetch-at=${hostTokenFetchAt === null ? "none" : hostTokenFetchAt.toFixed(1)} elapsed-from-start=${(performance.now() - startedAt).toFixed(1)}ms`,
     );
   });
+
+  it("reports the host update when a 1.5.4 bot stream blames the CLI", async () => {
+    state.resolveEndpoint.mockResolvedValueOnce({
+      hostId: "host-1",
+      websocketUrl: "ws://127.0.0.1:9999/rpc",
+      hostVersion: "1.5.4",
+    });
+    const pending = withLocalBotStream(
+      null,
+      NO_LIMIT,
+      NO_REFUSAL,
+      async (client) => {
+        const read = readBotSnapshot(client, "bot-1", FIRST_DIAL);
+        state.status?.("closed", {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "INCOMPATIBLE",
+            reason: "Incompatible methods",
+            incompatibleMethods: null,
+            upgradeGuidance: {
+              hostShouldUpgrade: false,
+              clientShouldUpgrade: true,
+            },
+            retryable: false,
+          },
+        });
+        return read;
+      },
+    );
+
+    await expect(pending).rejects.toMatchObject({
+      code: "E_HOST_INCOMPATIBLE",
+      message:
+        "traycer: the host is out of date - run 'traycer host update' to reinstall the latest host.",
+      exitCode: 1,
+    });
+  });
 });

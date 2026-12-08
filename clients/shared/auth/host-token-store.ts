@@ -29,9 +29,30 @@ export interface HostTokenChange {
   readonly replaced: string | null;
 }
 
-interface HostTokenFileV1 {
-  readonly version: 1;
-  readonly users: Readonly<
+export function hostTokenSessionKey(userId: string, familyId: string): string {
+  return JSON.stringify([userId, familyId]);
+}
+
+export function hostTokenSessionUser(key: string): string | null {
+  try {
+    const parts: unknown = JSON.parse(key);
+    return Array.isArray(parts) &&
+      parts.length === 2 &&
+      typeof parts[0] === "string" &&
+      parts[0].length > 0 &&
+      typeof parts[1] === "string" &&
+      parts[1].length > 0 &&
+      hostTokenSessionKey(parts[0], parts[1]) === key
+      ? parts[0]
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+interface HostTokenFileV2 {
+  readonly version: 2;
+  readonly sessions: Readonly<
     Record<
       string,
       Readonly<
@@ -48,11 +69,16 @@ export function parseHostTokenFile(
   const table = new Map<string, Map<string, HostToken>>();
   if (raw === null || typeof raw !== "object") return table;
   const version: unknown = Reflect.get(raw, "version");
-  const users: unknown = Reflect.get(raw, "users");
-  if (version !== 1 || users === null || typeof users !== "object")
+  const sessions: unknown = Reflect.get(raw, "sessions");
+  if (version !== 2 || sessions === null || typeof sessions !== "object")
     return table;
-  for (const [userId, hosts] of Object.entries(users)) {
-    if (hosts === null || typeof hosts !== "object") continue;
+  for (const [session, hosts] of Object.entries(sessions)) {
+    if (
+      hostTokenSessionUser(session) === null ||
+      hosts === null ||
+      typeof hosts !== "object"
+    )
+      continue;
     const forUser = new Map<string, HostToken>();
     for (const [hostId, entry] of Object.entries(hosts)) {
       if (entry === null || typeof entry !== "object") continue;
@@ -67,25 +93,25 @@ export function parseHostTokenFile(
         continue;
       forUser.set(hostId, { token, expiresAtMs: expiresAt });
     }
-    if (forUser.size > 0) table.set(userId, forUser);
+    if (forUser.size > 0) table.set(session, forUser);
   }
   return table;
 }
 
-export function serializeHostTokenFile(table: HostTokenTable): HostTokenFileV1 {
-  const users: Record<
+export function serializeHostTokenFile(table: HostTokenTable): HostTokenFileV2 {
+  const sessions: Record<
     string,
     Record<string, { readonly token: string; readonly expiresAt: number }>
   > = {};
-  for (const [userId, hosts] of table) {
-    if (hosts.size === 0) continue;
+  for (const [session, hosts] of table) {
+    if (hosts.size === 0 || hostTokenSessionUser(session) === null) continue;
     const forUser: Record<
       string,
       { readonly token: string; readonly expiresAt: number }
     > = {};
     for (const [hostId, entry] of hosts)
       forUser[hostId] = { token: entry.token, expiresAt: entry.expiresAtMs };
-    users[userId] = forUser;
+    sessions[session] = forUser;
   }
-  return { version: 1, users };
+  return { version: 2, sessions };
 }

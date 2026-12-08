@@ -1,6 +1,7 @@
 import {
   queryOptions,
   useQuery,
+  type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
@@ -81,9 +82,35 @@ export function useSandboxReadsEnabled(): boolean {
  * "none are burst".
  */
 export function useSandboxList(): UseQueryResult<SandboxListResponse | null> {
+  return useQuery(useSignedInSandboxList());
+}
+
+/** The list query of the window's signed-in person. */
+function useSignedInSandboxList() {
   const binding = useHostBinding();
   const auth = binding === null ? null : binding.auth;
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const enabled = useSandboxReadsEnabled();
-  return useQuery(sandboxListQueryOptions(auth, userId, enabled));
+  return sandboxListQueryOptions(auth, userId, enabled);
+}
+
+/**
+ * {@link useSandboxList} read through `select`. A caller that reads only
+ * `data` re-renders when the selected value changes. The list itself is a
+ * new object on every tick, so `select` needs to reuse equal results.
+ */
+export function useSandboxListSelection<T>(
+  select: (list: SandboxListResponse | null) => T,
+  refetchInterval: UseQueryOptions<
+    SandboxListResponse | null,
+    Error,
+    T
+  >["refetchInterval"],
+): UseQueryResult<T> {
+  return useQuery({
+    ...useSignedInSandboxList(),
+    select,
+    refetchInterval,
+    refetchIntervalInBackground: false,
+  });
 }

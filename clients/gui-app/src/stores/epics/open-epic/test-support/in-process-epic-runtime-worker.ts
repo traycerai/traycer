@@ -61,6 +61,8 @@ export interface InProcessEpicRuntimeWorker {
   composedRuntime(): EpicReplicaRuntime | null;
   /** Deliver everything queued on the pipe, and everything that causes. */
   flush(): Promise<void>;
+  /** Deliver the oldest queued frame alone; false when none was queued. */
+  deliverNext(): Promise<boolean>;
   /**
    * Change delivery for every frame from here on.
    *
@@ -118,6 +120,7 @@ function createInProcessWorker(
     }),
     composedRuntime: () => composed(),
     flush: () => pair.flush(),
+    deliverNext: () => pair.deliverNext(),
     setDelivery: (next) => {
       pair.setDelivery(next);
     },

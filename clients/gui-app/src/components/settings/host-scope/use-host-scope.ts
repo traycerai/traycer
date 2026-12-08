@@ -1,4 +1,9 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import {
+  useSettingsDefaultHostCapture,
+  useSettingsDefaultHostId,
+} from "@/components/settings/settings-default-host";
+import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { HostIdentityGetResponse } from "@traycer/protocol/host/identity/schemas";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { hostMaintenanceMutationKeys } from "@/lib/query-keys";
@@ -32,11 +37,16 @@ import {
   useHostOptions,
   type HostOptions,
 } from "@/components/settings/host-scope/use-host-options";
-import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import {
+  useSettingsHostScopeStore,
+  type SettingsHostSelection,
+} from "@/stores/settings/settings-host-scope-store";
 import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
 import { useSettingsHostEntry } from "@/components/settings/host-scope/use-settings-host-entry";
 import {
+  configurationOf,
   environmentPickValue,
+  leavesWithConfiguration,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import {
@@ -52,7 +62,10 @@ import {
   transientClientEntry,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
-import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
+import {
+  wakeSandboxOnPick,
+  wakeSandboxOnPickWithNotice,
+} from "@/lib/sandboxes/sandbox-wake";
 import {
   hostOptionCanActivate,
   TEAM_HOST_ACTIVATE_REASON,
@@ -125,6 +138,13 @@ export interface HostScope {
   readonly listsFailed: boolean;
   /** Re-request both host lists after a failure. */
   readonly retryLists: () => void;
+  /**
+   * Settings' scope lists one configuration's computers, so it answers whether
+   * the account's own lists name a registered host: a configuration this app
+   * shows no computer of is no empty account. Every other scope lists the
+   * account's own hosts, where an empty list is an empty account: false.
+   */
+  readonly accountHasRegisteredHost: boolean;
   /** Retry a failed status read while a Settings host entry stays pending. */
   readonly retryEntryStatus: (() => void) | null;
   /** Reference "now" for relative timestamps; ticks once a minute. */
@@ -170,6 +190,8 @@ export interface SettingsHostScope extends HostScope {
    * to place it (`hostRowDemotion`): no environment is known to run it.
    */
   readonly shownFromRow: boolean;
+  /** The account's own lists have answered, and their newest read did not fail. */
+  readonly accountListsAnswered: boolean;
 }
 
 /**
@@ -193,7 +215,6 @@ export function useHostScope(): SettingsHostScope {
   const environmentPicked = useSettingsEnvironmentPickStore(
     (s) => s.pick !== null,
   );
-  const selectHost = useSettingsHostScopeStore((s) => s.selectHost);
   const entry = useSettingsHostEntry();
   const configurationPicked = pick.kind === "personal" || pick.kind === "team";
   const membership = useHostsRunningConfiguration(
@@ -211,20 +232,31 @@ export function useHostScope(): SettingsHostScope {
     );
     return options.hosts.filter((host) => memberIds.has(host.hostId));
   }, [ready, pick, membership.hosts, options.hosts]);
+  const held = heldForConfirmation({
+    selection,
+    pick,
+    membershipReady: ready,
+    memberIds: membership.hosts.map((host) => host.hostId),
+    options,
+  });
   const retryLists = (): void => {
     options.retryLists();
     membership.retry();
     entry.retry();
   };
-  const mainOptions = settingsMainOptions({
-    options,
-    members,
-    pendingHostId,
-    ready,
-    membershipState,
-    entryFailed: entry.failed,
-    retryLists,
-  });
+  const mainOptions = heldOptions(
+    settingsMainOptions({
+      options,
+      members,
+      pendingHostId,
+      ready,
+      membershipState,
+      entryFailed: entry.failed,
+      retryLists,
+    }),
+    held,
+    membership.readFailed,
+  );
   const waited = findHostOption(
     options.hosts,
     settingsWaitedHostId({
@@ -280,13 +312,13 @@ export function useHostScope(): SettingsHostScope {
         return;
       }
       if (hostId === null) {
-        selectHost(pick, null);
+        chooseHost(pick, null);
         return;
       }
       const host = findHostOption(hosts, hostId);
-      if (host !== null) selectHost(pick, { hostId, name: host.name });
+      if (host !== null) chooseHost(pick, { hostId, name: host.name });
     },
-    [pick, selectHost, hosts, fromRow, pendingHostId, pendingAct],
+    [pick, hosts, fromRow, pendingHostId, pendingAct],
   );
   const scope = useHostScopeWithOptions(
     {
@@ -308,13 +340,76 @@ export function useHostScope(): SettingsHostScope {
     activeHost: findHostOption(options.hosts, options.activeHostId),
     vanishedSelection:
       scope.vanishedHostId !== null && selection !== null
-        ? { name: selection.name, forget: () => selectHost(pick, null) }
+        ? { name: selection.name, forget: () => chooseHost(pick, null) }
         : null,
     shownFromRow: fromRow !== null,
+    ...accountFacts(options),
+  };
+}
+
+/** What the account's own lists say, whichever configuration is picked. */
+function accountFacts(
+  options: HostOptions,
+): Pick<
+  SettingsHostScope,
+  "accountHasRegisteredHost" | "accountListsAnswered"
+> {
+  return {
+    accountHasRegisteredHost: options.hosts.some((host) => host.registered),
+    accountListsAnswered: !options.isLoading && !options.listsFailed,
   };
 }
 
 const NO_HOSTS: readonly HostScopeOption[] = [];
+
+/**
+ * Whether the chosen computer waits to be confirmed gone: on a configuration
+ * it leaves with (a team), its list or the account's lists no longer name it.
+ * Until `EnvironmentPickUpkeep` drops the choice on a fresh answer, or a fresh
+ * answer names it again, the page holds rather than show another computer in
+ * its place or say "<name> is no longer here."
+ */
+function heldForConfirmation(input: {
+  readonly selection: SettingsHostSelection | null;
+  readonly pick: EnvironmentPick;
+  readonly membershipReady: boolean;
+  readonly memberIds: readonly string[];
+  readonly options: HostOptions;
+}): boolean {
+  const { selection, options } = input;
+  const configuration = configurationOf(input.pick);
+  if (
+    selection === null ||
+    configuration === null ||
+    !leavesWithConfiguration(configuration) ||
+    !input.membershipReady
+  )
+    return false;
+  const leftAccount =
+    options.listsResolved &&
+    !options.listsFailed &&
+    findHostOption(options.hosts, selection.hostId) === null;
+  return !input.memberIds.includes(selection.hostId) || leftAccount;
+}
+
+/**
+ * Main's lists while the choice is held: no computer to show, waiting on the
+ * list's answer, or the list's failure with its Retry once a read fails.
+ */
+function heldOptions(
+  main: HostOptions,
+  held: boolean,
+  readFailed: boolean,
+): HostOptions {
+  if (!held) return main;
+  return {
+    ...main,
+    hosts: NO_HOSTS,
+    listsResolved: false,
+    listsFailed: main.listsFailed || readFailed,
+    isLoading: !readFailed,
+  };
+}
 
 /** Main's lists: the members, and a wait while a named entry is pending. */
 function settingsMainOptions(input: {
@@ -386,7 +481,20 @@ function settingsRowWrite(input: {
   }
   if (hostId === input.fromRow.hostId) return;
   const host = findHostOption(input.hosts, hostId);
-  if (host !== null) store.selectHost(input.pick, { hostId, name: host.name });
+  if (host !== null) chooseHost(input.pick, { hostId, name: host.name });
+}
+
+/**
+ * The person's choice of computer inside the configuration: their newest act,
+ * so a write that waited from before it (an Accept, a named open) does not
+ * land over it.
+ */
+function chooseHost(
+  pick: EnvironmentPick,
+  host: SettingsHostSelection | null,
+): void {
+  useSettingsEnvironmentPickStore.getState().endFollows();
+  useSettingsHostScopeStore.getState().selectHost(pick, host);
 }
 
 /**
@@ -438,9 +546,7 @@ function settingsWaitedHostId(input: {
  * host: the active host, and no host while the lists have not listed it,
  * never another computer in its place. Environment pages
  * read through the host the Environment dropdown names: a Local row's
- * computer, and the window's own host for Personal when that host runs it.
- * A team, and Personal on a window whose host does not run it, read the
- * cloud instead (`PersonalPageFrame`).
+ * computer. A team and Personal read the cloud instead (`PersonalPageFrame`).
  */
 export const WINDOW_HOST_SELECTION: HostScopeSelection = {
   scopedHostId: null,
@@ -464,6 +570,23 @@ export function usePersonalHostScope(): HostScope {
       offlineReadsAway: localHostId !== null,
     }),
     [localHostId],
+  );
+  return useHostScopeFor(selection);
+}
+
+/**
+ * One named computer, for a surface nothing on it can re-point. A remote
+ * computer the account lists offline reads as away, as a Local pick's does.
+ */
+export function useNamedHostScope(hostId: string): HostScope {
+  const selection = useMemo(
+    (): HostScopeSelection => ({
+      scopedHostId: hostId,
+      setScopedHostId: noScopedHostWrite,
+      defaultsToFirstHost: false,
+      offlineReadsAway: true,
+    }),
+    [hostId],
   );
   return useHostScopeFor(selection);
 }
@@ -494,7 +617,10 @@ function useHostScopeWithOptions(
   const runnerHost = useRunnerHost();
   const { hosts, activeHostId, listsResolved, listsFailed, nowMs } = options;
 
-  const { scopedHostId, setScopedHostId, defaultsToFirstHost } = selection;
+  const { setScopedHostId, defaultsToFirstHost } = selection;
+  const pageHostId = useSettingsDefaultHostId(null);
+  const captureDefaultHost = useSettingsDefaultHostCapture();
+  const scopedHostId = selection.scopedHostId ?? pageHostId;
   const { makeActive, isActivating } = useMakeActiveHost(hosts);
 
   // Still loading is not the same as gone, and a list that FAILED cannot prove
@@ -522,6 +648,10 @@ function useHostScopeWithOptions(
   );
 
   const host = resolved.host;
+  useEffect(() => {
+    if (selection.scopedHostId === null && host !== null)
+      captureDefaultHost?.(host.hostId);
+  }, [captureDefaultHost, host, selection.scopedHostId]);
   const isFollowing =
     resolved.vanishedHostId === null &&
     host !== null &&
@@ -616,6 +746,7 @@ function useHostScopeWithOptions(
     isLoading: options.isLoading,
     listsFailed,
     retryLists: options.retryLists,
+    accountHasRegisteredHost: false,
     retryEntryStatus: null,
     nowMs,
   };
@@ -635,7 +766,24 @@ function useHostScopeWithOptions(
  * picks in one React batch still see it) and cleared when the write settles;
  * `requestActivate` never rejects, so it always does.
  */
-const pendingActivations = new WeakMap<SelectionAuthorityClient, string>();
+interface PendingActivation {
+  readonly hostId: string;
+  readonly notice: ActivationWakeNotice | null;
+}
+
+const pendingActivations = new WeakMap<
+  SelectionAuthorityClient,
+  PendingActivation
+>();
+
+function activeActivationHost(
+  authority: SelectionAuthorityClient,
+): string | null {
+  const pending = pendingActivations.get(authority);
+  return pending === undefined || pending.notice?.current() === false
+    ? null
+    : pending.hostId;
+}
 const pendingActivationListeners = new Set<() => void>();
 
 function notifyPendingActivation(): void {
@@ -656,8 +804,20 @@ function subscribePendingActivation(listener: () => void): () => void {
  * `activatingHostId` is the write in flight from ANY surface, so every caller
  * can hold its controls while one is running.
  */
+export type ActivationOutcome = "saved" | "declined" | "reported";
+
+interface ActivationWakeNotice {
+  readonly current: () => boolean;
+  readonly report: (show: () => void) => void;
+}
+
 export function useMakeActiveHost(hosts: readonly HostScopeOption[]): {
   readonly makeActive: (hostId: string) => Promise<boolean>;
+  readonly makeActiveWithWakeNotice: (
+    option: HostScopeOption,
+    report: (show: () => void) => void,
+    current: () => boolean,
+  ) => Promise<ActivationOutcome>;
   readonly isActivating: boolean;
   readonly activatingHostId: string | null;
 } {
@@ -680,40 +840,69 @@ export function useMakeActiveHost(hosts: readonly HostScopeOption[]): {
   });
   const activatingHostId = useSyncExternalStore(
     subscribePendingActivation,
-    () => pendingActivations.get(authority) ?? null,
+    () => activeActivationHost(authority),
   );
-  const makeActive = useCallback(
-    (hostId: string) => {
-      if (pendingActivations.has(authority)) return Promise.resolve(false);
-      const option = findHostOption(hosts, hostId);
+  const activate = useCallback(
+    async (
+      hostId: string,
+      option: HostScopeOption | null,
+      notice: ActivationWakeNotice | null,
+    ): Promise<ActivationOutcome> => {
+      if (
+        notice?.current() === false ||
+        activeActivationHost(authority) !== null
+      )
+        return "declined";
       // Defence for every caller, not only the Overview that hides the
       // button: a management-only row is never made the window's host.
       if (option !== null && !hostOptionCanActivate(option)) {
         appLogger.debug("[host-scope] activate refused: management-only host", {
           hostId,
         });
-        return Promise.resolve(false);
+        return "declined";
       }
-      pendingActivations.set(authority, hostId);
+      const pending = { hostId, notice };
+      pendingActivations.set(authority, pending);
       notifyPendingActivation();
-      const activation =
-        option?.connectable && option.entry?.kind === "local"
-          ? requestLocalHostActivation(
-              authority,
-              hostClient,
-              option,
-              probeLocalHost,
-            )
-          : requestActivate(authority, hostId, option);
-      return activation.finally(() => {
-        pendingActivations.delete(authority);
-        notifyPendingActivation();
-      });
+      try {
+        if (
+          notice === null &&
+          option?.connectable &&
+          option.entry?.kind === "local"
+        ) {
+          return await requestLocalHostActivation(
+            authority,
+            hostClient,
+            option,
+            probeLocalHost,
+          );
+        }
+        return await requestActivation(authority, hostId, option, notice);
+      } finally {
+        if (pendingActivations.get(authority) === pending) {
+          pendingActivations.delete(authority);
+          notifyPendingActivation();
+        }
+      }
     },
-    [authority, hostClient, hosts, probeLocalHost],
+    [authority, hostClient, probeLocalHost],
+  );
+  const makeActive = useCallback(
+    async (hostId: string) =>
+      (await activate(hostId, findHostOption(hosts, hostId), null)) === "saved",
+    [activate, hosts],
+  );
+  const makeActiveWithWakeNotice = useCallback(
+    (
+      option: HostScopeOption,
+      report: (show: () => void) => void,
+      current: () => boolean,
+    ) => activate(option.hostId, option, { current, report }),
+    [activate],
   );
   return {
     makeActive,
+    makeActiveWithWakeNotice,
     isActivating: activatingHostId !== null,
     activatingHostId,
   };
@@ -731,15 +920,15 @@ async function requestLocalHostActivation(
   client: HostClient<HostRpcRegistry>,
   option: HostScopeOption,
   probe: (option: HostScopeOption) => Promise<HostIdentityGetResponse>,
-): Promise<boolean> {
+): Promise<ActivationOutcome> {
   const context = client.getRequestContext();
-  if (context === null || option.entry === null) return false;
+  if (context === null || option.entry === null) return "declined";
   try {
     await probe(option);
   } catch {
     // A different account must not inherit this account's refusal or pick.
     if (context.abortSignal.aborted || client.getRequestContext() !== context)
-      return false;
+      return "declined";
     showLocalHostActivationFailure(option.hostId, option.name, () => {
       if (
         !context.abortSignal.aborted &&
@@ -747,11 +936,11 @@ async function requestLocalHostActivation(
       )
         useSignOutConfirmStore.getState().setOpen(true);
     });
-    return false;
+    return "reported";
   }
   if (context.abortSignal.aborted || client.getRequestContext() !== context)
-    return false;
-  return requestActivate(authority, option.hostId, option);
+    return "declined";
+  return requestActivation(authority, option.hostId, option, null);
 }
 
 function showLocalHostActivationFailure(
@@ -801,35 +990,51 @@ export async function requestActivate(
   hostId: string,
   option: HostScopeOption | null,
 ): Promise<boolean> {
+  return (await requestActivation(authority, hostId, option, null)) === "saved";
+}
+
+async function requestActivation(
+  authority: SelectionAuthorityClient,
+  hostId: string,
+  option: HostScopeOption | null,
+  notice: ActivationWakeNotice | null,
+): Promise<ActivationOutcome> {
+  const current = notice === null ? () => true : notice.current;
+  if (!current()) return "declined";
   let result: ActivateResult;
   try {
     result = await authority.activate(hostId);
   } catch (error: unknown) {
+    if (!current()) return "declined";
     // Like an unreadable answer, a failed call leaves the outcome unknown.
     // `unrecognized` makes no claim about which machine is active.
     appLogger.warn("[host-scope] activate request failed", {
       hostId,
-      error: String(error),
+      error: loggableIpcError(error),
     });
     toast.error(
       activateRefusalMessage("unrecognized", option?.name ?? "that machine"),
     );
-    return false;
+    return "reported";
   }
+  if (!current()) return "declined";
   if (result.ok) {
     // Preferred is intent, not liveness: a sleeping sandbox is now preferred,
     // so it is woken, and derivation serves a fallback until it is up.
-    if (option !== null) wakeSandboxOnPick(option, null);
+    if (option !== null) {
+      if (notice === null) wakeSandboxOnPick(option, null);
+      else wakeSandboxOnPickWithNotice(option, notice.report, notice.current);
+    }
     Analytics.getInstance().track(AnalyticsEvent.HostSelected, {
       source: "direct_ui",
       host_kind: option?.isLocalMachine === true ? "local" : "remote",
     });
-    return true;
+    return "saved";
   }
   toast.error(
     activateRefusalMessage(result.reason, option?.name ?? "that machine"),
   );
-  return false;
+  return "reported";
 }
 
 /**

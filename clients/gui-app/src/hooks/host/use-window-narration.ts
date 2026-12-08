@@ -1,3 +1,4 @@
+import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import { useMemo, useState } from "react";
 import {
@@ -16,6 +17,8 @@ import {
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useServingPeerHostId } from "@/lib/host/serving-decision";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useHostClaim } from "@/hooks/host/use-host-claim";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
@@ -57,6 +60,10 @@ export function useWindowNarration(): WindowNarrationReading {
     (state) => state.targetHostId,
   );
   const leases = useHostLeases();
+  const servedByPool = useServingPeerHostId() === POOL_HOST_ID;
+  const noPeerPresentation = useSelectionAuthorityStore(
+    (state) => state.noPeerPresentation,
+  );
   const updateCandidate = useHostDirectoryEntry(
     effectiveHostId ?? targetHostId,
   );
@@ -77,6 +84,9 @@ export function useWindowNarration(): WindowNarrationReading {
   // this arm is about and the grace would collapse in the state it exists for.
   const localHostId = useReactiveLocalHostId();
   const doorState = useHostDoorState(effectiveHostId ?? targetHostId);
+  const previousAccount = useHostPreviousAccount(
+    attached ? (effectiveHostId ?? targetHostId) : null,
+  );
   const hostClaim = useHostClaim(effectiveHostId ?? targetHostId, doorState);
   // WHETHER DISCOVERY HAS ANSWERED, which the authority's own projection
   // cannot say: its leases are a map over the fleet it has been given, so an
@@ -109,6 +119,7 @@ export function useWindowNarration(): WindowNarrationReading {
   return useMemo<WindowNarrationReading>(() => {
     if (
       attached &&
+      !servedByPool &&
       updateCandidate !== null &&
       hostDirectoryEntryNeedsUpdate(updateCandidate, MINIMUM_HOST_VERSION)
     ) {
@@ -139,7 +150,10 @@ export function useWindowNarration(): WindowNarrationReading {
       discoveryConcluded,
       localHostId,
       doorState,
+      previousAccount,
       hostClaim,
+      servedByPool,
+      noPeerPresentation,
     };
     return {
       narration: deriveWindowNarration(input),
@@ -155,7 +169,10 @@ export function useWindowNarration(): WindowNarrationReading {
     localHostExpected,
     localHostId,
     doorState,
+    previousAccount,
     hostClaim,
+    noPeerPresentation,
+    servedByPool,
     targetHostId,
     updateCandidate,
   ]);

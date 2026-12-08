@@ -51,7 +51,7 @@ interface UseScreencastTileChromeArgs {
   readonly onBack: () => void;
   readonly onForward: () => void;
   readonly onReload: () => void;
-  /** Hand the keyboard to the streamed page, as a click into it does. */
+  /** Apply the viewer's focus policy after a successful address submit. */
   readonly focusPage: () => void;
 }
 
@@ -139,9 +139,7 @@ export function useScreencastTileChrome(
         addressValue,
         useSettingsStore.getState().browserSearchEngine,
       );
-      // Enter hands the keyboard to the page, as in Chrome: the next key
-      // scrolls or types there instead of replacing the address. A refused
-      // address keeps the caret, to be corrected.
+      // A refused address keeps the caret available for correction.
       if (navigateToUrl(url)) focusPage();
     },
     onAddressChange: draft.onAddressChange,

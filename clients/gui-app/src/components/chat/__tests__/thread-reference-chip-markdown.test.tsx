@@ -8,7 +8,11 @@
  */
 import { StrictMode, type ReactNode } from "react";
 import { act, cleanup, render, within } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BOT_ID,
@@ -21,13 +25,13 @@ import {
   holdThreads,
   threadSummary,
 } from "@/components/chat/__tests__/thread-reference-chip-support";
+import {
+  disposeOpenEpicListings,
+  openEpicListing,
+} from "@/components/chat/__tests__/agent-reference-chip-support";
 import { TextSegment } from "@/components/chat/segments/text-segment";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import {
-  EpicSessionContext,
-  handleHostIds,
-} from "@/lib/registries/epic-session-registry";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 
 // No host behind the markdown: a token that is no held thread reaches the
 // task chip, which keeps it as written without one.
@@ -63,6 +67,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  disposeOpenEpicListings();
 });
 
 function Providers(props: { readonly children: ReactNode }): ReactNode {
@@ -89,8 +94,7 @@ function renderMarkdown(markdown: string): HTMLElement {
 
 /** An open epic behind the markdown, none of whose agents the token names. */
 function renderInOpenEpic(markdown: string): HTMLElement {
-  const handle = {} as OpenEpicStoreHandle;
-  handleHostIds.set(handle, HOST_ID);
+  const handle = openEpicListing({ chats: [] });
   return render(
     <EpicSessionContext value={handle}>
       <TextSegment
@@ -222,11 +226,14 @@ describe("a thread id in a message", () => {
     expect(chips(container)).toHaveLength(1);
   });
 
-  it("draws a thread that arrives in the window after the message did", () => {
+  it("draws a thread that arrives in the window after the message did", async () => {
     const container = renderMarkdown(THREAD_ID);
     expect(chips(container)).toHaveLength(0);
 
-    act(() => holdOne(THREAD_ID));
+    await act(async () => {
+      holdOne(THREAD_ID);
+      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+    });
 
     expect(chips(container)).toHaveLength(1);
   });
@@ -242,7 +249,7 @@ describe("a thread id in a message", () => {
     expect(chipOf(container, THREAD_ID).textContent).toBe("thread");
   });
 
-  it("reads the window's thread lists once for all the ids in a message, and once more per change to them", () => {
+  it("reads the window's thread lists once for all the ids in a message, and once more per change to them", async () => {
     const scansAfterRender = (tokenCount: number): (() => number) => {
       queryClient = new QueryClient();
       holdOne(UNRELATED_THREAD_ID);
@@ -261,11 +268,12 @@ describe("a thread id in a message", () => {
     expect(scansForOne).toBeGreaterThan(0);
     expect(twenty()).toBe(scansForOne);
 
-    act(() => {
+    await act(async () => {
       holdThreads(queryClient, [threadSummary(UNRELATED_THREAD_ID, EXCERPT)], {
         botId: OTHER_BOT_ID,
         hostId: HOST_ID,
       });
+      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
     });
 
     expect(twenty()).toBe(scansForOne * 2);

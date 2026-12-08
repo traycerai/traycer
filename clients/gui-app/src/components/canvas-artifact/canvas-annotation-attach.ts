@@ -10,7 +10,7 @@ import {
   createComposerImagePreparationSession,
   prepareComposerImageBytesOrRefuse,
 } from "@/lib/composer/composer-image-preparation";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
   useCanvasSelectionStore,
@@ -169,6 +169,7 @@ export async function prepareCanvasAnnotationCrop(
   crop: ImageBytes | null,
 ): Promise<CanvasAnnotationRecord> {
   if (crop === null) return record;
+  const write = startImageWrite();
   const prepared = await prepareComposerImageBytesOrRefuse(
     createComposerImagePreparationSession(),
     crop,
@@ -177,6 +178,6 @@ export async function prepareCanvasAnnotationCrop(
   );
   if (prepared.kind === "refused")
     throw new Error("The selected region could not be attached.");
-  const imageHash = await putImage(prepared.image.bytes);
+  const imageHash = await write.put(prepared.image.bytes);
   return { ...record, imageHash, imageFileName: prepared.image.fileName };
 }

@@ -35,10 +35,6 @@ const hostState = vi.hoisted(
 const authServiceStub = vi.hoisted(() => ({
   recordSignInRequest: vi.fn(() => Promise.resolve({ kind: "failed" })),
 }));
-
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => null,
-}));
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => HOST_ID,
 }));

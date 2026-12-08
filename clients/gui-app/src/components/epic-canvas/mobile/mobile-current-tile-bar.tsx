@@ -1,3 +1,4 @@
+import { useChatTitleOwner } from "@/lib/chats/chat-open-expectations";
 import type { ReactNode } from "react";
 import { TabIcon } from "@/components/epic-canvas/canvas/tab-strip";
 import {
@@ -161,12 +162,20 @@ function MobileCurrentTileBarBody(
     isTerminal && terminalTabUsesLegacyReads(terminalControl)
       ? resolvedHostClient
       : null;
+  const titleOwner = useChatTitleOwner(
+    tile.type === "chat"
+      ? { epicId, chatId: tile.id, hostId: tile.hostId }
+      : null,
+    tile.instanceId,
+    tile.type === "chat" ? tile.ownerUserId : undefined,
+  );
   const fallbackDisplayTitle = useEpicTabDisplayTitle(
     {
       id: tile.id,
       name: tile.name,
       type: tile.type,
       hostId: tile.hostId,
+      titleOwner,
     },
     epicId,
     terminalHostClient,
@@ -178,7 +187,7 @@ function MobileCurrentTileBarBody(
   );
   const displayTitle =
     browserPresentation?.title ??
-    terminalTabDisplayTitle(terminalControl, fallbackDisplayTitle);
+    terminalTabDisplayTitle(terminalControl, fallbackDisplayTitle.display);
 
   // A chat is the one tile kind whose own stream can be away while its content
   // stays on screen with nothing said about it. Terminals already overlay

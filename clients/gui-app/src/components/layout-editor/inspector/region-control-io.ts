@@ -18,7 +18,7 @@ import {
  * `ControlSpec<K>.key` is `keyof LayoutValues[K] & string` for the region's
  * OWN `K`, which - as `RegionRowFacts`'s comment on `layout-regions.ts`
  * already states - cannot survive a walk over every region: `keyof` of a
- * union of the twenty-six regions' value shapes collapses to the one field
+ * union of the twenty-seven regions' value shapes collapses to the one field
  * they all share (`shown`). Reading a section's rows generically off a plain
  * `RegionId` is exactly what keeps the grammar renderer un-written-per-region
  * (L-08), so this module reads and writes the dynamic key with `Reflect`

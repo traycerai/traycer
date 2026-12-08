@@ -1,9 +1,9 @@
-import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { useEpicCommentRoomAvailability } from "@/lib/epic-selectors";
 
 export function useFrameCommentsEnabled(): boolean {
-  const client = useTabHostClient();
+  const client = useEpicSessionHostClient();
   const version = useHostNegotiatedMethodVersion(
     client,
     "epic.createCommentThread",

@@ -1,4 +1,3 @@
-import { REMOTE_ACCESS_OFF_FATAL_CODE } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -9,7 +8,10 @@ import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { useEpicRequestFreshSnapshot } from "@/lib/epic-selectors";
 import { getClientAppVersion } from "@/lib/app-version";
-import { describeVersionSkew } from "@/lib/host/version-skew-copy";
+import {
+  allowsHostUpdateGuidance,
+  describeVersionSkew,
+} from "@/lib/host/version-skew-copy";
 import { useServerClockSkew } from "@/lib/clock/use-server-clock-skew";
 import {
   clockCanMakeValidBearersLookExpired,
@@ -27,6 +29,7 @@ interface SnapshotErrorBannerProps {
 export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
   const requestFreshSnapshot = useEpicRequestFreshSnapshot();
   const clock = useServerClockSkew();
+  const sessionHostId = useEpicSessionHostId();
   // Direction-aware copy only for a genuine INCOMPATIBLE close — every
   // other fatal code keeps its plain message.
   const skew =
@@ -53,7 +56,12 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
   const clockOffsetMs = clockCanMakeValidBearersLookExpired(clock)
     ? clock.offsetMs
     : null;
-  const title = errorTitle(clockOffsetMs, skew?.title ?? null);
+  const skewTitle =
+    skew?.direction === "host-outdated" &&
+    !allowsHostUpdateGuidance(sessionHostId)
+      ? null
+      : (skew?.title ?? null);
+  const title = errorTitle(clockOffsetMs, skewTitle);
   return (
     <div
       className={cn(
@@ -79,19 +87,15 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
           <LocalStoreRepair error={props.error} />
         ) : null}
         <div className="flex flex-wrap justify-center gap-2">
-          {/* Remote access to that computer is off: a retry is refused
-              until it is turned back on there, so none is offered. */}
-          {props.error.code === REMOTE_ACCESS_OFF_FATAL_CODE ? null : (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="snapshot-error-retry"
-              onClick={() => requestFreshSnapshot()}
-            >
-              Retry
-            </Button>
-          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="snapshot-error-retry"
+            onClick={() => requestFreshSnapshot()}
+          >
+            Retry
+          </Button>
           <ReportIssueAction
             context={createReportIssueContext({
               title: "Failed to load epic",
