@@ -162,6 +162,12 @@ describe("remote-partition-store", () => {
     expect(
       await readFile(join(electronState.userDataDir, aside[0] ?? ""), "utf8"),
     ).toBe(damagedText);
+    // The recovered row is on disk at once, so a restart before any other
+    // write still finds it.
+    const recovered = JSON.parse(await readFile(indexPath, "utf8")) as {
+      readonly entries: ReadonlyArray<{ readonly partition: string }>;
+    };
+    expect(recovered.entries.map((entry) => entry.partition)).toEqual([pA]);
 
     // The next write keeps the recovered row beside the new one.
     const pB = remotePartitionFor("user-a", "host-3");
@@ -196,42 +202,81 @@ describe("remote-partition-store", () => {
     ).toHaveLength(2);
   });
 
-  it("clears a persisted partition directory no index row names when a reset selects it, and nothing else on disk", async () => {
+  it("clears the partition directories a damaged index lost the rows of at the first removal that takes them all, across a restart, and never again", async () => {
+    const indexPath = browserRemotePartitionsFilePath();
     const partitionsDir = join(electronState.userDataDir, "Partitions");
     const tracked = remotePartitionFor("user-a", "host-1");
-    const untracked = remotePartitionFor("user-lost", "host-lost");
+    const lost = remotePartitionFor("user-lost", "host-lost");
     for (const name of [
       tracked.slice("persist:".length),
-      untracked.slice("persist:".length),
+      lost.slice("persist:".length),
       "traycer-remote-mem-0123456789abcdef0123456789abcdef",
       "some-other-partition",
     ]) {
       await mkdir(join(partitionsDir, name), { recursive: true });
     }
-    await recordRemotePartition({
-      userId: "user-a",
-      hostId: "host-1",
-      partition: tracked,
-    });
-
-    // An account change keeps the current account's rows; a directory no
-    // row names has no known account, so it goes.
-    await removeRemotePartitions((entry) => entry.userId !== "user-a");
-    expect(electronState.storageClears).toEqual([untracked]);
+    // The second row no longer parses, so `lost` is on disk with no row.
+    await writeFile(
+      indexPath,
+      JSON.stringify({
+        entries: [
+          { userId: "user-a", hostId: "host-1", partition: tracked },
+          { userId: "user-lost", hostId: "host-lost", partition: 7 },
+        ],
+      }),
+    );
+    await initRemotePartitionStore(indexPath);
     expect(remotePartitionsOfUser("user-a")).toEqual([tracked]);
 
-    // A removal of one named partition leaves an untracked one alone.
-    electronState.storageClears.length = 0;
+    // A removal of one named partition leaves the lost one alone, and the
+    // sweep stays owed, across a restart too.
     await removeRemotePartitions(
       (entry) => entry.partition === remotePartitionFor("user-a", "host-9"),
     );
     expect(electronState.storageClears).toEqual([]);
+    await initRemotePartitionStore(indexPath);
+    expect(remotePartitionsOfUser("user-a")).toEqual([tracked]);
 
-    // A reset of everything takes both, and never an unrelated directory.
+    // An account change keeps the current account's rows; a directory no
+    // row names has no known account, so it goes, and nothing unrelated.
+    await removeRemotePartitions((entry) => entry.userId !== "user-a");
+    expect(electronState.storageClears).toEqual([lost]);
+    expect(remotePartitionsOfUser("user-a")).toEqual([tracked]);
+
+    // Settled: the emptied directory is not cleared again, in this run or
+    // the next, and the damaged index is still kept.
+    electronState.storageClears.length = 0;
+    await removeRemotePartitions((entry) => entry.userId !== "user-a");
+    expect(electronState.storageClears).toEqual([]);
+    await initRemotePartitionStore(indexPath);
     await removeRemotePartitions(() => true);
-    expect([...electronState.storageClears].sort()).toEqual(
-      [tracked, untracked].sort(),
-    );
+    expect(electronState.storageClears).toEqual([tracked]);
+    expect(
+      (await readdir(electronState.userDataDir)).filter((name) =>
+        name.startsWith("browser-remote-partitions.json.damaged-"),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("never clears again the directory a removed partition leaves behind when no damaged index owes a sweep", async () => {
+    const partitionsDir = join(electronState.userDataDir, "Partitions");
+    const removedEarlier = remotePartitionFor("user-a", "host-1");
+    await mkdir(join(partitionsDir, removedEarlier.slice("persist:".length)), {
+      recursive: true,
+    });
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: removedEarlier,
+    });
+    await removeRemotePartitions(() => true);
+    expect(electronState.storageClears).toEqual([removedEarlier]);
+
+    // Every later account check and reset finds its directory still there.
+    electronState.storageClears.length = 0;
+    await removeRemotePartitions((entry) => entry.userId !== "user-a");
+    await removeRemotePartitions(() => true);
+    expect(electronState.storageClears).toEqual([]);
   });
 
   it("removes only the departing account's partitions and index rows while leaving another account's partition untouched", async () => {

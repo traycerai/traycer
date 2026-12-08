@@ -1,7 +1,7 @@
 import { app, session } from "electron";
 import { createHash } from "node:crypto";
 import { readdir, readFile, rename } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import {
   browserCookieKeySchema,
@@ -33,6 +33,10 @@ import { cookieKeyId } from "../storage/browser-storage-state";
  * found to be removed by nothing else.
  */
 const REMOTE_PARTITION_FILE_NAME = "browser-remote-partitions.json";
+/** A damaged index is kept beside the index as `<index>.damaged-<ms>`. */
+const DAMAGED_INDEX_INFIX = ".damaged-";
+/** Appended to a kept damaged index once the partitions it lost are swept. */
+const SWEPT_SUFFIX = ".swept";
 const PERSISTED_PREFIX = "persist:traycer-remote-";
 const IN_MEMORY_PREFIX = "traycer-remote-mem-";
 const REMOTE_ISOLATED_PARTITION_PREFIX = `${IN_MEMORY_PREFIX}isolated-`;
@@ -101,6 +105,12 @@ const inMemory = new Map<string, RemotePartitionEntry>();
 let beforeRemove: (partition: string) => Promise<void> = async () => {};
 /** One index change at a time, so concurrent writes and removals never clobber each other. */
 let storeChain: Promise<void> = Promise.resolve();
+/**
+ * Set while a damaged index may have left partitions on disk that no row
+ * names: from this run's load, or from a kept damaged index an earlier run
+ * did not sweep for. See {@link removeRemotePartitions}.
+ */
+let owedSweep: { readonly indexPath: string } | null = null;
 
 export function browserRemotePartitionsFilePath(): string {
   return join(app.getPath("userData"), REMOTE_PARTITION_FILE_NAME);
@@ -111,9 +121,10 @@ export function browserRemotePartitionsFilePath(): string {
  *
  * Every row that still reads is kept. An index that cannot be read whole (a
  * read error, broken JSON, a row that no longer parses) is moved aside
- * before anything can write over it, and the partitions its lost rows named
- * are left on disk untracked: the next removal finds them by their
- * directories (see {@link removeRemotePartitions}).
+ * before anything can write over it, and the rows recovered from it are
+ * written to a new one at once. The partitions its lost rows named are left
+ * on disk untracked, and a sweep for them is owed until a removal clears
+ * them all (see {@link removeRemotePartitions}), across restarts.
  */
 export async function initRemotePartitionStore(
   filePath: string,
@@ -125,7 +136,19 @@ export async function initRemotePartitionStore(
   );
   const read = await readIndexRows(filePath);
   persisted = read.entries;
-  if (read.damaged) await setDamagedIndexAside(filePath);
+  if (read.damaged && (await setDamagedIndexAside(filePath))) {
+    try {
+      await store.saveStrict({ entries: [...persisted] });
+    } catch (error) {
+      log.warn("[remote-network] recovered partition index not written", {
+        error: describeLogError(error),
+      });
+    }
+  }
+  owedSweep =
+    read.damaged || (await unsweptDamagedIndexes(filePath)).length > 0
+      ? { indexPath: filePath }
+      : null;
 }
 
 async function readIndexRows(filePath: string): Promise<{
@@ -169,14 +192,50 @@ async function readIndexRows(filePath: string): Promise<{
   return { entries, damaged: dropped > 0 };
 }
 
-/** Keeps the damaged index for diagnosis; the next write starts a new one. */
-async function setDamagedIndexAside(filePath: string): Promise<void> {
+/** Keeps the damaged index for diagnosis; answers whether it was moved. */
+async function setDamagedIndexAside(filePath: string): Promise<boolean> {
   try {
-    await rename(filePath, `${filePath}.damaged-${Date.now()}`);
+    await rename(filePath, `${filePath}${DAMAGED_INDEX_INFIX}${Date.now()}`);
+    return true;
   } catch (error) {
     log.warn("[remote-network] damaged partition index not set aside", {
       error: describeLogError(error),
     });
+    return false;
+  }
+}
+
+/** The kept damaged indexes whose lost partitions have not been swept. */
+async function unsweptDamagedIndexes(
+  indexPath: string,
+): Promise<readonly string[]> {
+  const directory = dirname(indexPath);
+  const prefix = `${basename(indexPath)}${DAMAGED_INDEX_INFIX}`;
+  let names: string[];
+  try {
+    names = await readdir(directory);
+  } catch (error) {
+    log.warn("[remote-network] partition index directory unreadable", {
+      error: describeLogError(error),
+    });
+    return [];
+  }
+  return names
+    .filter((name) => name.startsWith(prefix) && !name.endsWith(SWEPT_SUFFIX))
+    .map((name) => join(directory, name));
+}
+
+/** Nothing a damaged index lost is left on disk: no sweep is owed, now or after a restart. */
+async function settleOwedSweep(indexPath: string): Promise<void> {
+  owedSweep = null;
+  for (const path of await unsweptDamagedIndexes(indexPath)) {
+    try {
+      await rename(path, `${path}${SWEPT_SUFFIX}`);
+    } catch (error) {
+      log.warn("[remote-network] damaged partition index not marked swept", {
+        error: describeLogError(error),
+      });
+    }
   }
 }
 
@@ -573,11 +632,13 @@ export function flushPendingRemotePartitionWriteBack(
  * first (the hook), then its storage, then its index row, which is on disk
  * when this resolves.
  *
- * A persisted partition's directory that no row names (its row was lost
- * with a damaged index) is offered to `select` too, as a row whose account
- * and computer are unknown (both empty). So a reset of everything, or of
- * every account but one, clears it rather than reporting it gone while its
- * logins stay on disk.
+ * While a damaged index owes a sweep (see {@link initRemotePartitionStore}),
+ * each persisted partition directory no row names is offered to `select`
+ * too, as a row whose account and computer are unknown (both empty). So a
+ * reset of everything, or of every account but one, clears what the lost
+ * rows named rather than reporting it gone while its logins stay on disk.
+ * The first removal that clears every such directory settles the sweep;
+ * after it, the emptied directory a removal leaves behind is never offered.
  *
  * Every selected partition is attempted, whatever the ones before it did, and
  * the first failure is re-thrown at the end; a partition whose clear failed
@@ -592,12 +653,13 @@ export function removeRemotePartitions(
 async function removeNow(
   select: (entry: RemotePartitionEntry) => boolean,
 ): Promise<void> {
+  const sweep = owedSweep;
+  const untracked = sweep === null ? [] : await untrackedPersistedPartitions();
   const chosen = [
     ...persisted,
     ...inMemory.values(),
-    ...(await untrackedPersistedPartitions()),
+    ...(untracked ?? []),
   ].filter(select);
-  if (chosen.length === 0) return;
   let failure: { readonly error: unknown } | null = null;
   const removed = new Set<string>();
   for (const entry of chosen) {
@@ -624,25 +686,34 @@ async function removeNow(
     await store.saveStrict({ entries: next });
     persisted = next;
   }
-  log.info("[remote-network] removed remote partitions", {
-    partitions: [...removed],
-  });
+  if (
+    sweep !== null &&
+    untracked !== null &&
+    untracked.every((entry) => removed.has(entry.partition))
+  ) {
+    await settleOwedSweep(sweep.indexPath);
+  }
+  if (chosen.length > 0) {
+    log.info("[remote-network] removed remote partitions", {
+      partitions: [...removed],
+    });
+  }
   if (failure !== null) throw failure.error;
 }
 
+/** `null` when the directories cannot be listed, so no sweep is settled blind. */
 async function untrackedPersistedPartitions(): Promise<
-  readonly RemotePartitionEntry[]
+  readonly RemotePartitionEntry[] | null
 > {
   let names: string[];
   try {
     names = await readdir(join(app.getPath("userData"), "Partitions"));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      log.warn("[remote-network] partition directories unreadable", {
-        error: describeLogError(error),
-      });
-    }
-    return [];
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    log.warn("[remote-network] partition directories unreadable", {
+      error: describeLogError(error),
+    });
+    return null;
   }
   const tracked = new Set(persisted.map((entry) => entry.partition));
   return names
