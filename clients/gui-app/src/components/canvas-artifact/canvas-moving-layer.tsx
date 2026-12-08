@@ -37,6 +37,16 @@ interface CanvasMovingLayerProps {
  * In the app's page it leaves a see-through box of its own size (the hole),
  * and the canvas page shows the same content in the same place on screen.
  * The controls drawn over the canvas stay in the app's page, above it.
+ *
+ * Two things about the installed app are relied on, and a change to either
+ * needs work here first. Its canvases are view-only, so nothing in the moving
+ * layer takes text: the checks around the canvas that ask whether a key, a
+ * press or a paste belongs to a field compare with this page's `Element`, and
+ * do not know a field of the canvas page. And it has no Expand control, so no
+ * canvas is raised over another: a canvas behind a raised dialog keeps its
+ * whole stage for the app's page (`unreachable`), which would take the touches
+ * of a canvas raised over it, and every box holding a hole stops painting its
+ * fill, the raised panel's header included.
  */
 export function CanvasMovingLayer({
   className,

@@ -135,8 +135,8 @@ test("a toast over the canvas claims its card, not its close button's reach abov
     .poll(async () =>
       page.evaluate(
         ({ x, y }) =>
-          document.elementFromPoint(x, y)?.closest("[data-close-button]") !==
-          null,
+          (document.elementFromPoint(x, y)?.closest("[data-close-button]") ??
+            null) !== null,
         await aboveTheCard(),
       ),
     )
