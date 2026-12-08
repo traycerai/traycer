@@ -35,6 +35,7 @@ import {
   CLIENT_CAPABILITY_FINAL_STOP,
   CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
   CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
+  CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1,
 } from "@traycer/protocol/framework/ws-protocol";
 import {
   defineStreamRpcContract,
@@ -9723,6 +9724,128 @@ describe("RemoteSession per-stream retryable FATAL recovery", () => {
     },
     TEST_BUDGET_MS,
   );
+
+  async function measureCapacityFatalReopenDelays(
+    fatals: readonly FatalErrorDetails[],
+    signal: AbortSignal,
+  ): Promise<number[]> {
+    const finishNoise = beginFakeNoiseClock();
+    const jitterPin = vi.spyOn(Math, "random").mockReturnValue(1);
+    const relay = new FakeRelayHost();
+    relay.streamManifest = buildStreamManifest(
+      cursorStreamRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const lease = new MutableBearerLease("valid-token", "user-1");
+    const session = new RemoteSession({
+      ...buildSessionOptions(relay, lease, null),
+      streamRegistry: cursorStreamRegistry,
+    });
+    const stream = session.subscribe("cursor.subscribe", { cursor: null });
+    if (!signalsBackoff(stream)) {
+      throw new Error("expected RemoteSession stream to signal backoff");
+    }
+    let framesDelivered = 0;
+    stream.onServerFrame(() => {
+      framesDelivered += 1;
+    });
+    let backoffs = 0;
+    stream.onBackoffEntered(() => {
+      backoffs += 1;
+    });
+    const settleUntil = async (condition: () => boolean): Promise<void> => {
+      while (!condition()) {
+        signal.throwIfAborted();
+        await advanceNoiseClock(0);
+      }
+    };
+    try {
+      await settleUntil(() => relay.subscribeStreamIds.length === 1);
+      const delays: number[] = [];
+      for (const fatal of fatals) {
+        const streamId =
+          relay.subscribeStreamIds[relay.subscribeStreamIds.length - 1];
+        const expectedFrames = framesDelivered + 1;
+        await relay.sendStreamFrame(
+          streamId,
+          { kind: "snapshot", hasBinaryPayload: false },
+          null,
+          QosClass.INTERACTIVE,
+        );
+        await settleUntil(() => framesDelivered === expectedFrames);
+
+        const expectedBackoffs = backoffs + 1;
+        const expectedSubscribes = relay.subscribeStreamIds.length + 1;
+        await relay.sendStreamFatal(streamId, fatal);
+        await settleUntil(() => backoffs === expectedBackoffs);
+
+        const armedAt = Date.now();
+        while (relay.subscribeStreamIds.length < expectedSubscribes) {
+          signal.throwIfAborted();
+          await advanceNoiseClock(50);
+        }
+        delays.push(Date.now() - armedAt);
+      }
+      expect(relay.errors).toEqual([]);
+      return delays;
+    } finally {
+      stream.close();
+      session.close();
+      jitterPin.mockRestore();
+      await finishNoise();
+    }
+  }
+
+  const CAPACITY_FATAL: FatalErrorDetails = {
+    code: "EPIC_NOT_FOUND",
+    reason: "pool replica at capacity",
+    retryable: true,
+    taskUnavailable: "capacity",
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+  };
+
+  it(
+    "climbs the per-stream reopen backoff across consecutive capacity fatals even when frames arrive in between",
+    async ({ signal }) => {
+      const delays = await measureCapacityFatalReopenDelays(
+        [CAPACITY_FATAL, CAPACITY_FATAL, CAPACITY_FATAL],
+        signal,
+      );
+
+      expect(delays).toEqual([
+        RECONNECT_INITIAL_BACKOFF_MS,
+        RECONNECT_INITIAL_BACKOFF_MS * 2,
+        RECONNECT_INITIAL_BACKOFF_MS * 4,
+      ]);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "resets the capacity backoff climb when a non-capacity retryable fatal lands in between",
+    async ({ signal }) => {
+      const nonCapacityFatal: FatalErrorDetails = {
+        code: "EPIC_INIT_FAILED",
+        reason: "cloud unreachable while opening",
+        retryable: true,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      };
+      const delays = await measureCapacityFatalReopenDelays(
+        [CAPACITY_FATAL, CAPACITY_FATAL, nonCapacityFatal, CAPACITY_FATAL],
+        signal,
+      );
+
+      expect(delays).toEqual([
+        RECONNECT_INITIAL_BACKOFF_MS,
+        RECONNECT_INITIAL_BACKOFF_MS * 2,
+        RECONNECT_INITIAL_BACKOFF_MS,
+        RECONNECT_INITIAL_BACKOFF_MS,
+      ]);
+    },
+    TEST_BUDGET_MS,
+  );
 });
 
 /**
@@ -11901,6 +12024,30 @@ describe("RemoteSession profile refusal codes declaration", () => {
           lists
             ? expect.arrayContaining(code)
             : expect.not.arrayContaining(code),
+        );
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+});
+
+describe("RemoteSession task unavailable capability declaration", () => {
+  it(
+    "omits the capability from OPEN when readsTaskUnavailable is absent",
+    async () => {
+      const relay = new FakeRelayHost();
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const session = new RemoteSession(
+        buildSessionOptions(relay, lease, null),
+      );
+      try {
+        session.start();
+        await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+
+        expect(relay.openCapabilities[0]).toEqual(
+          expect.not.arrayContaining([CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1]),
         );
       } finally {
         session.close();

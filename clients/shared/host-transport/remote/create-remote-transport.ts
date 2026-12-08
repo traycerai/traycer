@@ -713,6 +713,12 @@ export interface CreatePoolTransportOptions<
   readonly windowLineageId?: () => string;
   /** See {@link CreateRemoteTransportOptions.proactiveWakeEligible}. */
   readonly proactiveWakeEligible: boolean;
+  /**
+   * `RemoteSessionOptions.readsTaskUnavailable`. Required: the pool's answer
+   * to a task it cannot open depends on it, and the first builder of the
+   * shared session sets it for every consumer.
+   */
+  readonly readsTaskUnavailable: boolean;
 }
 
 /**
@@ -772,6 +778,7 @@ export function createPoolHostTransport<
         cloudAuthorized,
         // A pool host is a sandbox, never a personal computer nobody is signed in on.
         showsNobodySignedIn: false,
+        readsTaskUnavailable: options.readsTaskUnavailable,
         auth: options.auth,
         clock: options.clock,
         rpcRegistry: options.rpcRegistry,
