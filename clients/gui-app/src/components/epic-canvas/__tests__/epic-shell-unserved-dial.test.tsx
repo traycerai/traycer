@@ -61,6 +61,24 @@ describe("the pool dial an unserved card waits on", () => {
     expect(endpoint.sockets.length).toBe(socketsAtSwitch);
   });
 
+  it("stops dialing for a hidden task when the account changes", async () => {
+    const { attempts, hide } = await servedTasksLoseTheirPoolFloor(
+      POOL_KEEPS_MISSING_THE_FLOOR,
+      NO_COMPUTERS,
+      [FIRST_TASK],
+    );
+    await advance(1_500);
+    expect(attempts.count).toBeGreaterThan(0);
+    act(() => hide());
+    act(() => {
+      signOut();
+      signInAs("another-test-user");
+    });
+    const attemptsAtSwitch = attempts.count;
+    await advance(120_000);
+    expect(attempts.count).toBe(attemptsAtSwitch);
+  });
+
   it("makes one dial per rung however many cards wait", async () => {
     const { attempts } = await servedTasksLoseTheirPoolFloor(
       POOL_KEEPS_MISSING_THE_FLOOR,

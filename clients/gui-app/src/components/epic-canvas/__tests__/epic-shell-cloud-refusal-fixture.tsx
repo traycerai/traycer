@@ -55,6 +55,8 @@ export const NO_COMPUTERS: FleetOptions = { computers: [], savedPick: null };
 export interface TaskOnController {
   readonly presentation: () => EpicSessionPresentationState;
   readonly presentationKind: () => string;
+  /** Detaches the task's surface, as hiding its tab does. */
+  readonly hide: () => void;
   /** Every presentation kind the tab has shown, in order, repeats collapsed. */
   readonly kindsSeen: readonly string[];
 }
@@ -104,7 +106,7 @@ export function openPoolTaskOnShell(
   };
   const openTask = ({ epicId, tabId }: TaskIds): TaskOnController => {
     openTestEpicTab(tabId, epicId, "");
-    controller.attachSurface(epicId, tabId);
+    const detachSurface = controller.attachSurface(epicId, tabId);
     const kindsSeen: string[] = [];
     const presentation = (): EpicSessionPresentationState =>
       controller.readTabSnapshot(epicId, tabId).presentation;
@@ -115,7 +117,12 @@ export function openPoolTaskOnShell(
     };
     noteKind();
     controller.subscribe(noteKind);
-    return { presentation, presentationKind: readKind, kindsSeen };
+    return {
+      presentation,
+      presentationKind: readKind,
+      hide: detachSurface,
+      kindsSeen,
+    };
   };
   return {
     ...openTask(FIRST_TASK),
