@@ -1174,6 +1174,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
               accountContext={{
                 state: provider,
                 selectedProfileId: null,
+                removedProfiles: [],
                 onSelectedProfileIdChange: () => undefined,
                 onAddProfile: null,
                 canAddProfile: false,
@@ -1242,6 +1243,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
               accountContext={{
                 state: provider,
                 selectedProfileId: null,
+                removedProfiles: [],
                 onSelectedProfileIdChange: () => undefined,
                 onAddProfile: null,
                 canAddProfile: false,
@@ -1285,6 +1287,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     const ctx = {
       state: antigravityProviderState([]),
       selectedProfileId: null,
+      removedProfiles: [],
       onSelectedProfileIdChange: () => undefined,
       onAddProfile: null,
       canAddProfile: false,
@@ -1504,6 +1507,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     const accountContext = {
       state: provider,
       selectedProfileId: "ag-cli",
+      removedProfiles: [],
       onSelectedProfileIdChange: () => undefined,
       onAddProfile: null,
       canAddProfile: false,
@@ -1609,6 +1613,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       return {
         state,
         selectedProfileId: null,
+        removedProfiles: [],
         onSelectedProfileIdChange: () => undefined,
         onAddProfile: null,
         canAddProfile: false,
@@ -2082,6 +2087,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     const accountContext = {
       state: provider,
       selectedProfileId: "ag-cli",
+      removedProfiles: [],
       onSelectedProfileIdChange: () => undefined,
       onAddProfile: null,
       canAddProfile: false,

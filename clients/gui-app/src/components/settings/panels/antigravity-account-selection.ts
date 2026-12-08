@@ -4,18 +4,18 @@ import type {
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import {
-  removedProfilesForProvider,
   resolveProfilePin,
   type ProfilePinResolution,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
-import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 
 export const ANTIGRAVITY_TERMINAL_SHARED_SCOPE_NOTICE =
   "Changes to this Terminal account edit ~/.gemini and also reach your other agy sessions.";
 
 export interface AntigravityAccountTabContext {
   readonly state: ProviderCliState;
+  /** The provider's removed profiles, from the list the panel already reads. */
+  readonly removedProfiles: readonly RemovedProviderProfile[];
   readonly selectedProfileId: string | null;
   readonly onSelectedProfileIdChange: (profileId: string | null) => void;
   readonly onAddProfile: (() => void) | null;
@@ -35,20 +35,6 @@ export interface AntigravityAccountSelection {
   readonly selectedProfile: ProviderProfile | null;
   readonly account: ProviderNativeAccountSelector | null;
   readonly isTerminalSharedScope: boolean;
-}
-
-/**
- * Whether two resolved accounts are the same one; `null` is an accountless
- * provider's. A dialog opened for one account closes when the tab re-resolves
- * to another, so its write never reaches an account it was not opened for.
- */
-export function sameAntigravityAccount(
-  a: ProviderNativeAccountSelector | null,
-  b: ProviderNativeAccountSelector | null,
-): boolean {
-  if (a === null || b === null) return a === b;
-  if (a.kind === "terminal" || b.kind === "terminal") return a.kind === b.kind;
-  return a.profileId === b.profileId;
 }
 
 function accountSelectorForProfile(
@@ -106,21 +92,32 @@ export function resolveAntigravityAccountSelection(args: {
   };
 }
 
-export function useAntigravityAccountSelection(
+/**
+ * The account an Antigravity native tab acts on; `null` for an accountless
+ * provider's tab, which reads nothing to answer it.
+ */
+export function antigravityAccountSelectionFor(
   context: AntigravityAccountTabContext | null,
 ): AntigravityAccountSelection | null {
-  const providersList = useProvidersList({
-    enabled: context !== null,
-    subscribed: true,
-  }).data;
   if (context === null) return null;
-  const removedProfiles = removedProfilesForProvider(
-    providersList,
-    context.state.providerId,
-  );
   return resolveAntigravityAccountSelection({
     profiles: context.state.profiles,
-    removedProfiles,
+    removedProfiles: context.removedProfiles,
     selectedProfileId: context.selectedProfileId,
   });
+}
+
+/**
+ * The identity of the account a tab acts on. A tab keys its account-owned
+ * body by it, so a re-resolve to another account remounts the body: a dialog
+ * opened for the first account closes, and its write never reaches the other.
+ */
+export function antigravityAccountKey(
+  context: AntigravityAccountTabContext | null,
+): string {
+  const account = antigravityAccountSelectionFor(context)?.account ?? null;
+  if (account === null) return "none";
+  return account.kind === "terminal"
+    ? "terminal"
+    : `managed:${account.profileId}`;
 }

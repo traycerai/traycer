@@ -20,7 +20,6 @@ import {
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
 import type {
-  ProviderNativeAccountSelector,
   ProviderNativeScope,
   ProviderSkill,
   ProviderSkillsCapabilities,
@@ -95,8 +94,8 @@ import { useConfigurationName } from "@/components/settings/environment/team-pic
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 import { AntigravityAccountScopeBar } from "./antigravity-account-scope-bar";
 import {
-  sameAntigravityAccount,
-  useAntigravityAccountSelection,
+  antigravityAccountKey,
+  antigravityAccountSelectionFor,
   type AntigravityAccountTabContext,
 } from "./antigravity-account-selection";
 
@@ -124,6 +123,7 @@ export function ProviderSkillsTab({
   }
   return (
     <ProviderSkillsTabBody
+      key={antigravityAccountKey(accountContext)}
       providerId={state.providerId}
       providerLabel={PROVIDER_DISPLAY_NAMES[state.providerId]}
       caps={caps}
@@ -144,7 +144,7 @@ function ProviderSkillsTabBody({
   readonly caps: ProviderSkillsCapabilities;
   readonly accountContext: AntigravityAccountTabContext | null;
 }): ReactNode {
-  const accountSelection = useAntigravityAccountSelection(accountContext);
+  const accountSelection = antigravityAccountSelectionFor(accountContext);
   const requiresAccount = providerId === "antigravity";
   const activeAccount = accountSelection?.account ?? null;
   const accountReady = !requiresAccount || activeAccount !== null;
@@ -215,23 +215,6 @@ function ProviderSkillsTabBody({
   const [hiddenSources, setHiddenSources] = useState<
     ReadonlySet<ProviderSkillSourceBadge>
   >(() => new Set());
-  // The account the open composer and skill dialogs were opened for. They
-  // close together when the tab re-resolves to another account, so a skill
-  // read from one account is never edited, updated or removed in the other.
-  const [dialogAccount, setDialogAccount] = useState<{
-    readonly account: ProviderNativeAccountSelector | null;
-  } | null>(null);
-  if (
-    dialogAccount !== null &&
-    !sameAntigravityAccount(dialogAccount.account, activeAccount)
-  ) {
-    setDialogAccount(null);
-    setComposerOpen(false);
-    setOpenSkill(null);
-    setRemoveTarget(null);
-    setUpdateConfirm(null);
-    setDetailError(null);
-  }
 
   const skills = listQuery.data?.skills ?? EMPTY_SKILLS;
   const sourceFilterActive = hiddenSources.size > 0;
@@ -329,13 +312,7 @@ function ProviderSkillsTabBody({
   }, [browseForWorkspace, setScope, setWorkspaceRoot]);
 
   function openComposer(): void {
-    setDialogAccount({ account: activeAccount });
     setComposerOpen(true);
-  }
-
-  function openSkillDialog(skill: ProviderSkill): void {
-    setDialogAccount({ account: activeAccount });
-    setOpenSkill(skill);
   }
 
   function onEdit(
@@ -727,7 +704,7 @@ function ProviderSkillsTabBody({
         canAuthor={canAuthorHere}
         disabled={isMutating}
         onOpenComposer={openComposer}
-        onOpenSkill={openSkillDialog}
+        onOpenSkill={setOpenSkill}
       />
 
       {renderDialogs()}

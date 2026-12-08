@@ -1651,6 +1651,7 @@ function ProviderDetail({
   const openAddProfile = (): void => setAddProfileOpen(true);
   const profileTab: ProviderProfileTabProps = {
     profileRecordsEnvironmentId,
+    removedProfiles,
     hostId,
     isSelectedHostLocal,
     canAddProfile,
@@ -1882,6 +1883,7 @@ function ProviderDetail({
 // it.
 interface ProviderProfileTabProps {
   readonly profileRecordsEnvironmentId: string | undefined;
+  readonly removedProfiles: readonly RemovedProviderProfile[];
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
   readonly canAddProfile: boolean;
@@ -1938,6 +1940,7 @@ function buildAntigravityAccountContext(
   }
   return {
     state,
+    removedProfiles: profileTab.removedProfiles,
     selectedProfileId: profileTab.selectedProfileId,
     onSelectedProfileIdChange: profileTab.onSelectedProfileIdChange,
     onAddProfile: profileTab.onAddProfile,

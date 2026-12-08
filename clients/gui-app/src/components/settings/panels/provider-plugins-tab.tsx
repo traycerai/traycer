@@ -40,8 +40,8 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import { isProviderNativeRpcError } from "@/hooks/providers/native-response-map";
 import { AntigravityAccountScopeBar } from "./antigravity-account-scope-bar";
 import {
-  sameAntigravityAccount,
-  useAntigravityAccountSelection,
+  antigravityAccountKey,
+  antigravityAccountSelectionFor,
   type AntigravityAccountTabContext,
 } from "./antigravity-account-selection";
 
@@ -84,6 +84,7 @@ export function ProviderPluginsTab({
 
   return (
     <ProviderPluginsTabBody
+      key={antigravityAccountKey(accountContext)}
       providerId={state.providerId}
       caps={caps}
       accountContext={accountContext}
@@ -216,7 +217,7 @@ function ProviderPluginsTabBody({
   readonly caps: ProviderPluginsCapabilities;
   readonly accountContext: AntigravityAccountTabContext | null;
 }): ReactNode {
-  const accountSelection = useAntigravityAccountSelection(accountContext);
+  const accountSelection = antigravityAccountSelectionFor(accountContext);
   const requiresAccount = providerId === "antigravity";
   const activeAccount = accountSelection?.account ?? null;
   const accountReady = !requiresAccount || activeAccount !== null;
@@ -247,33 +248,14 @@ function ProviderPluginsTabBody({
   const mutate = useProvidersPluginsMutate();
 
   const [sourceDraft, setSourceDraft] = useState("");
-  // The Add panel and the Remove confirmation keep the account they were
-  // opened for, and close when the tab re-resolves to another, so a plugin
-  // id read from one account is never sent to the other.
-  const [addAccount, setAddAccount] = useState<{
-    readonly account: ProviderNativeAccountSelector | null;
-  } | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const [reloadHint, setReloadHint] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [removeTarget, setRemoveTarget] = useState<{
-    readonly plugin: ProviderPlugin;
-    readonly account: ProviderNativeAccountSelector | null;
-  } | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<ProviderPlugin | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-
-  const addOpen =
-    addAccount !== null &&
-    sameAntigravityAccount(addAccount.account, activeAccount);
-  if (addAccount !== null && !addOpen) setAddAccount(null);
-  const removeBound =
-    removeTarget !== null &&
-    sameAntigravityAccount(removeTarget.account, activeAccount)
-      ? removeTarget
-      : null;
-  if (removeTarget !== null && removeBound === null) setRemoveTarget(null);
 
   const plugins = listQuery.data?.plugins ?? EMPTY_PLUGINS;
   const filteredPlugins = useMemo(
@@ -283,7 +265,7 @@ function ProviderPluginsTabBody({
   const pluginSearchActive = isProviderListSearchActive(searchQuery);
   const isMutating = pendingIds.size > 0 || mutate.isPending;
   const removeDialogPending =
-    removeBound !== null && pendingIds.has(removeBound.plugin.id);
+    removeTarget !== null && pendingIds.has(removeTarget.id);
 
   const sessionNotice = sessionNoticeFor(caps);
   const accountUnsupported =
@@ -319,12 +301,8 @@ function ProviderPluginsTabBody({
     });
   }, []);
 
-  const runMutationOn = useCallback(
-    (
-      account: ProviderNativeAccountSelector | null,
-      mutation: ProvidersPluginsMutateAction,
-      trackId: string | null,
-    ): void => {
+  const runMutation = useCallback(
+    (mutation: ProvidersPluginsMutateAction, trackId: string | null): void => {
       setLocalError(null);
       if (trackId !== null) markPending(trackId, true);
       mutate.mutate(
@@ -332,7 +310,7 @@ function ProviderPluginsTabBody({
           providerId,
           scope: effectiveScope,
           workspaceRoot: listWorkspaceRoot,
-          account,
+          account: activeAccount,
           mutation,
           // This surface renders the failure inline via `setLocalError` below,
           // so the hook's global toast would double-report the same error.
@@ -343,7 +321,7 @@ function ProviderPluginsTabBody({
             if (trackId !== null) markPending(trackId, false);
             setReloadHint(true);
             setSourceDraft("");
-            setAddAccount(null);
+            setAddOpen(false);
             setRemoveTarget(null);
           },
           onError: (err) => {
@@ -353,13 +331,14 @@ function ProviderPluginsTabBody({
         },
       );
     },
-    [effectiveScope, listWorkspaceRoot, markPending, mutate, providerId],
-  );
-  const runMutation = useCallback(
-    (mutation: ProvidersPluginsMutateAction, trackId: string | null): void => {
-      runMutationOn(activeAccount, mutation, trackId);
-    },
-    [activeAccount, runMutationOn],
+    [
+      activeAccount,
+      effectiveScope,
+      listWorkspaceRoot,
+      markPending,
+      mutate,
+      providerId,
+    ],
   );
 
   const listLoading =
@@ -401,7 +380,7 @@ function ProviderPluginsTabBody({
         onScopeChange={setScope}
         onWorkspaceRootChange={setWorkspaceRoot}
         onToggleAdd={() => {
-          setAddAccount(addOpen ? null : { account: activeAccount });
+          setAddOpen((v) => !v);
         }}
       />
 
@@ -443,32 +422,29 @@ function ProviderPluginsTabBody({
         effectiveScope={effectiveScope}
         pendingIds={pendingIds}
         runMutation={runMutation}
-        onRequestRemove={(plugin) => {
-          setRemoveTarget({ plugin, account: activeAccount });
-        }}
+        onRequestRemove={setRemoveTarget}
       />
 
       <ConfirmDestructiveDialog
         blockedReason={null}
-        open={removeBound !== null}
+        open={removeTarget !== null}
         onOpenChange={(open) => {
           if (!open) setRemoveTarget(null);
         }}
         title="Remove plugin"
         description={
-          removeBound === null
+          removeTarget === null
             ? ""
-            : `Remove “${removeBound.plugin.name}” from this provider?`
+            : `Remove “${removeTarget.name}” from this provider?`
         }
         cascadeSummary={null}
         actionLabel="Remove"
         isPending={removeDialogPending}
         onConfirm={() => {
-          if (removeBound === null) return;
-          runMutationOn(
-            removeBound.account,
-            { action: "remove", id: removeBound.plugin.id },
-            removeBound.plugin.id,
+          if (removeTarget === null) return;
+          runMutation(
+            { action: "remove", id: removeTarget.id },
+            removeTarget.id,
           );
         }}
       />
