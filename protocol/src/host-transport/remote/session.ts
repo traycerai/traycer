@@ -1171,6 +1171,11 @@ interface ActiveConnection {
   relinkDials: number;
   /** The claim dial that owns the relink, or `null` between dials. */
   activeClaimDial: number | null;
+  /**
+   * This relink has outlasted `RESUME_HOLD_MS`: a stream that has not opened
+   * stops waiting on it. See {@link RemoteSession.armOpeningBudget}.
+   */
+  openingBudgetSpent: boolean;
   /** Readiness is being held through a detach; see `RESUME_MASK_MS`. */
   masked: boolean;
   /** When the mask ends; read when a cancelled exchange falls back to it. */
@@ -1575,6 +1580,7 @@ export class RemoteSession<
   private resumedEdges = 0;
   private maskTimer: TimerHandle | null = null;
   private holdTimer: TimerHandle | null = null;
+  private openingBudgetTimer: TimerHandle | null = null;
   private resumeAckTimer: TimerHandle | null = null;
   private reauthTimer: TimerHandle | null = null;
   private standingTimer: TimerHandle | null = null;
@@ -3019,11 +3025,13 @@ export class RemoteSession<
     // `handleConnectionLost` funnel, which observes the host's own plane.
     this.reportEvidenceOutcome(this.dialAttemptId(generation), "indeterminate");
     const retryCause = provision.retryCause ?? null;
-    if (this.connection?.relinking === true) {
+    const connection = this.connection;
+    if (connection?.relinking === true) {
       // The session is still held, and the claim that follows either
       // continues its subscriptions or rebuilds, which turns them itself.
+      const continuity = connection.openingBudgetSpent ? null : "held";
       for (const stream of this.subscriptions.values()) {
-        stream.notifyRetrying(retryCause);
+        stream.notifyRetrying(retryCause, continuity);
       }
     } else {
       this.markStreamsReconnecting(retryCause);
@@ -3287,6 +3295,7 @@ export class RemoteSession<
       relinking: false,
       relinkDials: 0,
       activeClaimDial: null,
+      openingBudgetSpent: false,
       masked: false,
       maskDeadlineAt: 0,
       detachedAt: null,
@@ -5923,6 +5932,7 @@ export class RemoteSession<
     this.clearStableResetTimer();
     this.cancelResumeExchange(connection);
     this.holdForHostBack(connection);
+    this.armOpeningBudget(connection);
     this.redialAfterLoss(
       generation,
       `${this.dialAttemptId(generation)}-lost`,
@@ -5930,6 +5940,31 @@ export class RemoteSession<
       provenance,
       "admitted-loss",
     );
+  }
+
+  /**
+   * The bound on a relink for a stream that has not opened. A relink arms no
+   * hold, and its claim mints may keep failing (signed out, an authn outage)
+   * with nothing else ending it, so whatever waits on such a stream's first
+   * frame (a tunnel's `accept`, a started cleanup's summary) would wait with
+   * no bound. Past `RESUME_HOLD_MS` those streams hear a plain `reconnecting`
+   * instead (see `LogicalStream.notifyRetrying`). Streams that have opened
+   * keep waiting on the claim: a resume continues them, and a rebuild turns
+   * them itself.
+   */
+  private armOpeningBudget(connection: ActiveConnection): void {
+    this.clearOpeningBudgetTimer();
+    connection.openingBudgetSpent = false;
+    this.openingBudgetTimer = setTimeout(() => {
+      this.openingBudgetTimer = null;
+      if (this.connection !== connection || !connection.relinking) {
+        return;
+      }
+      connection.openingBudgetSpent = true;
+      for (const stream of this.subscriptions.values()) {
+        stream.notifyRetrying(null, null);
+      }
+    }, RESUME_HOLD_MS);
   }
 
   /** Gives a leg up without giving the session up; see the close code. */
@@ -6012,6 +6047,7 @@ export class RemoteSession<
     resumeKey: string | null,
   ): void {
     this.clearPhaseTimer();
+    this.clearOpeningBudgetTimer();
     connection.relinking = false;
     connection.activeClaimDial = null;
     connection.legAttached = true;
@@ -8052,6 +8088,7 @@ export class RemoteSession<
     this.clearStandingTimer();
     this.clearMaskTimer();
     this.clearHoldTimer();
+    this.clearOpeningBudgetTimer();
     this.clearResumeAckTimer();
     // A drop from ANY other cause - a relay close, a `host_attached` rebuild,
     // a person's Retry - leaves no silence timer to fire against the next
@@ -8190,6 +8227,13 @@ export class RemoteSession<
     }
   }
 
+  private clearOpeningBudgetTimer(): void {
+    if (this.openingBudgetTimer !== null) {
+      clearTimeout(this.openingBudgetTimer);
+      this.openingBudgetTimer = null;
+    }
+  }
+
   private clearHoldTimer(): void {
     if (this.holdTimer !== null) {
       clearTimeout(this.holdTimer);
@@ -8315,6 +8359,7 @@ export class RemoteSession<
     this.clearStandingTimer();
     this.clearMaskTimer();
     this.clearHoldTimer();
+    this.clearOpeningBudgetTimer();
     this.clearResumeAckTimer();
     this.clearStableResetTimer();
     this.clearRestoreStallTimer();
