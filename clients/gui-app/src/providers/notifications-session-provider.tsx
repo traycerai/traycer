@@ -27,6 +27,7 @@ import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import {
   openNotificationsStream,
   useNotificationsStore,
+  type NotificationsStreamClientFactory,
 } from "@/stores/notifications/notifications-store";
 import {
   markAgentActivityReconnecting,
@@ -109,7 +110,7 @@ import {
 } from "@/lib/notifications";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import type {
-  HostNotificationCloudEntryV28,
+  HostNotificationCloudEntryV29,
   HostNotificationsEntityRef,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -607,7 +608,7 @@ function NotificationsSessionBody(
   const recordCompletions = useCallback(
     (
       inputs: ReadonlyArray<{
-        readonly entry: HostNotificationCloudEntryV28;
+        readonly entry: HostNotificationCloudEntryV29;
         readonly originHostId: string;
         readonly semanticId: string;
       }>,
@@ -1455,6 +1456,41 @@ function NotificationsSessionBody(
     ],
   );
 
+  // Hosts that move collaboration notifications onto the cloud feed stop
+  // advertising `notifications.subscribe`. Skip opening the legacy room stream
+  // when the serving host declares it unsupported, and dispose it if that
+  // capability settles after the initial open.
+  const legacyNotificationsRoomSupport = useStreamMethodSupportFor(
+    servingStreamClient,
+    "notifications.subscribe",
+  );
+  const opensLegacyNotificationsRoom =
+    getNotificationsStreamFactoryOverride() !== null ||
+    legacyNotificationsRoomSupport !== "unsupported";
+
+  useEffect(() => {
+    if (opensLegacyNotificationsRoom || disposerRef.current === null) return;
+    disposerRef.current();
+    disposerRef.current = null;
+    useNotificationsStore.getState().reset();
+  }, [opensLegacyNotificationsRoom]);
+
+  const openLegacyNotificationsRoom = useCallback(
+    (
+      reconnect: HostConnectionLease["reconnect"],
+      createNotificationsStream: NotificationsStreamClientFactory,
+      onAuthError: (() => void) | null,
+    ): void => {
+      if (!opensLegacyNotificationsRoom) return;
+      disposerRef.current = openNotificationsStream(
+        reconnect,
+        createNotificationsStream,
+        onAuthError,
+      );
+    },
+    [opensLegacyNotificationsRoom],
+  );
+
   const openForCurrentUser = useCallback(
     (settledFeedMode: NotificationFeedMode, cloudAuthorized: boolean): void => {
       const openedAccountId =
@@ -1541,11 +1577,10 @@ function NotificationsSessionBody(
         openedAccountId !== null &&
         cloudFeedStreamClient !== null
       ) {
-        // The cloud feed owns host/agent rows only. Collaboration events are
-        // still written to the per-user Notifications room, so cloud mode must
-        // keep that replica live alongside the relay or sharing notifications
-        // disappear after the mode-transition reset below.
-        disposerRef.current = openNotificationsStream(
+        // Legacy hosts still deliver collaboration events on the per-user
+        // Notifications room, so keep that replica live alongside the cloud
+        // feed whenever the serving host still advertises `notifications.subscribe`.
+        openLegacyNotificationsRoom(
           reconnect,
           createNotificationsStream,
           onAuthError,
@@ -1583,7 +1618,7 @@ function NotificationsSessionBody(
       // account's server-side collaboration data, not this machine's - which is
       // why `tearDownCloudLanes` closes this exact ref on a verdict loss.
       if (settledFeedMode === "local" && cloudAuthorized) {
-        disposerRef.current = openNotificationsStream(
+        openLegacyNotificationsRoom(
           reconnect,
           createNotificationsStream,
           onAuthError,
@@ -1627,6 +1662,7 @@ function NotificationsSessionBody(
     },
     [
       servingStreamClient,
+      openLegacyNotificationsRoom,
       cloudFeedStreamClient,
       cloudFeedPeerHostId,
       openCloudOnly,
