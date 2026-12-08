@@ -188,8 +188,11 @@ function SandboxTileOverlayLayer(props: {
   const frozenCause = frozenCauseFor(useSandboxHostPayer(props.hostId));
   const removal =
     summary === null ? null : sandboxFrozenClock(summary.frozenAt);
-  // A tile overlaid while asleep stays mounted when its sandbox freezes; the
-  // observer refetches the cost list on that change, so the amount follows.
+  // Every overlay reads the cost list, not only a frozen one: a tile overlaid
+  // while asleep stays mounted when its sandbox freezes, and the observer
+  // refetches the list on that change, so the amount follows. The price: an
+  // asleep or moving tile keeps the list's minute poll running while any
+  // sandbox accrues, even where nothing else on screen reads it.
   useSandboxCostsObserver();
   const costs = useSandboxCosts();
   const keptFilesMc = sandboxKeptFilesMc(
