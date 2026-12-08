@@ -6,6 +6,7 @@ import type { ChatReplicaReadResponse } from "@traycer/protocol/host/epic/chat-r
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 export type ChatReplicaReadResult =
   | ChatReplicaReadResponse
@@ -83,7 +84,7 @@ export function useChatReplicaRead(
       staleTime: (query) =>
         query.state.data?.outcome.status === "identity-mismatch" ? 0 : Infinity,
       retry: (failureCount, error) =>
-        error.code !== "E_HOST_UNSUPPORTED" && failureCount < 2,
+        !isUnservedMethodCode(error.code) && failureCount < 2,
     },
   });
 }

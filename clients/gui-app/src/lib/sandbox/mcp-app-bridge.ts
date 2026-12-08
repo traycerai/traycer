@@ -11,6 +11,7 @@ import type {
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import type { McpAppRpc } from "@/lib/sandbox/mcp-app-rpc";
 import { MAX_EMBEDDED_DOWNLOAD_BYTES } from "@/lib/sandbox/download-limits";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 export { MAX_EMBEDDED_DOWNLOAD_BYTES } from "@/lib/sandbox/download-limits";
 
@@ -319,7 +320,7 @@ export function createMcpAppRequestHandler(
     } catch (error) {
       ensureLive();
       handlers.onReachability(
-        error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED"
+        error instanceof HostRpcError && isUnservedMethodCode(error.code)
           ? "unsupported"
           : "offline",
       );
