@@ -76,6 +76,8 @@ const SURFACE = composerSurfaceKey("window-test");
 
 const boundary = vi.hoisted(() => ({
   binding: { current: null as FakeSandboxBinding | null },
+  /** Whether the person is a team's Admin; `null` reads it as the app does. */
+  billingAdmin: null as boolean | null,
 }));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -83,6 +85,19 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () => boundary.binding.current,
   useAuthService: () => boundary.binding.current?.auth,
 }));
+vi.mock("@/hooks/sandboxes/use-team-billing-admin", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-team-billing-admin")
+    >();
+  return {
+    ...actual,
+    useTeamBillingAdmin: (teamId: string | null) =>
+      boundary.billingAdmin === null
+        ? actual.useTeamBillingAdmin(teamId)
+        : teamId !== null && boundary.billingAdmin,
+  };
+});
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-composer",
 }));
@@ -133,6 +148,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
   const binding = createFakeSandboxBinding();
   boundary.binding.current = binding;
+  boundary.billingAdmin = null;
   auth = binding.auth;
   savedItems = [];
   itemReads.mockReset();
@@ -358,17 +374,25 @@ function tagsOf(sandboxId: string): (string | null)[] {
     .map((tag) => tag.textContent);
 }
 
-/** Presses a card button and answers its confirmation. */
+/** Presses a card button and answers its confirmation, where it asks one. */
 async function confirmOnCard(
-  verb: "suspend" | "stop" | "destroy",
+  verb: "suspend" | "stop" | "resume" | "start" | "destroy",
   sandboxId: string,
 ): Promise<void> {
-  const label = { suspend: "Suspend", stop: "Stop", destroy: "Destroy" }[verb];
+  const label = {
+    suspend: "Suspend",
+    stop: "Stop",
+    resume: "Resume",
+    start: "Start",
+    destroy: "Destroy",
+  }[verb];
   await userEvent.click(
     await region(sandboxId).findByRole("button", {
       name: `${label} ${sandboxId}`,
     }),
   );
+  // A wake acts at once, as Settings' does.
+  if (verb === "resume" || verb === "start") return;
   const dialog = await screen.findByRole("dialog", {
     name: `${label} ${sandboxId}?`,
   });
@@ -439,7 +463,7 @@ describe("the sandbox card of a create call", () => {
     ]);
   });
 
-  it("offers Open, then Suspend or Stop, then Destroy, as each sandbox allows", async () => {
+  it("offers Open, then Suspend, Stop, Resume or Start, then Destroy, as each sandbox allows", async () => {
     const cases: ReadonlyArray<{
       readonly id: string;
       readonly overrides: Partial<SandboxSummary>;
@@ -473,11 +497,21 @@ describe("the sandbox card of a create call", () => {
       {
         id: "sbx-suspended",
         overrides: { state: "suspended" },
-        offered: ["Open", "Destroy"],
+        offered: ["Open", "Resume", "Destroy"],
+      },
+      {
+        id: "sbx-burst-suspended",
+        overrides: { state: "suspended", burst: true },
+        offered: ["Open", "Resume", "Destroy"],
       },
       {
         id: "sbx-stopped",
         overrides: { state: "stopped" },
+        offered: ["Open", "Start", "Destroy"],
+      },
+      {
+        id: "sbx-frozen-suspended",
+        overrides: { state: "suspended", frozen: true },
         offered: ["Open", "Destroy"],
       },
       {
@@ -521,8 +555,13 @@ describe("the sandbox card of a create call", () => {
     );
     await screen.findByRole("button", { name: "Open sbx-awake" });
 
-    expect(cases.map(({ id }) => buttonsOf(id))).toEqual(
-      cases.map(({ id, offered }) => offered.map((label) => `${label} ${id}`)),
+    // An out-of-credits row's owner is known once the person's teams answer.
+    await waitFor(() =>
+      expect(cases.map(({ id }) => buttonsOf(id))).toEqual(
+        cases.map(({ id, offered }) =>
+          offered.map((label) => `${label} ${id}`),
+        ),
+      ),
     );
   });
 
@@ -776,11 +815,16 @@ describe("the sandbox card of a create call", () => {
     expect(auth.runSandboxVerb).not.toHaveBeenCalled();
   });
 
-  it.each([{ verb: "suspend" }, { verb: "destroy" }] as const)(
-    "holds Suspend and Destroy, and leaves Open, while a $verb is in flight",
-    async ({ verb }) => {
+  it.each([
+    { verb: "suspend", state: "awake", second: "suspend" },
+    { verb: "destroy", state: "awake", second: "suspend" },
+    { verb: "resume", state: "suspended", second: "resume" },
+    { verb: "start", state: "stopped", second: "start" },
+  ] as const)(
+    "holds every verb, and leaves Open, while a $verb of a $state sandbox is in flight",
+    async ({ verb, state, second }) => {
       const sandboxId = "sbx-in-flight";
-      serveList([row(sandboxId, {})]);
+      serveList([row(sandboxId, { state })]);
       auth.runSandboxVerb.mockImplementation(
         () => new Promise(() => undefined),
       );
@@ -791,7 +835,7 @@ describe("the sandbox card of a create call", () => {
 
       await confirmOnCard(verb, sandboxId);
 
-      const buttons = ["open", "suspend", "destroy"].map((action) => {
+      const buttons = ["open", second, "destroy"].map((action) => {
         const button = region(sandboxId).getByTestId(
           `sandbox-status-row-${action}`,
         );
@@ -804,9 +848,12 @@ describe("the sandbox card of a create call", () => {
       });
       expect(buttons).toEqual([
         { action: "open", disabled: false, spinning: false },
-        { action: "suspend", disabled: true, spinning: verb === "suspend" },
+        { action: second, disabled: true, spinning: verb === second },
         { action: "destroy", disabled: true, spinning: verb === "destroy" },
       ]);
+      expect(auth.runSandboxVerb.mock.calls.map(([, sent]) => sent)).toEqual(
+        verb === "destroy" ? [] : [verb],
+      );
     },
   );
 
@@ -887,25 +934,35 @@ describe("the sandbox card of a create call", () => {
     },
   );
 
-  it("lets a read-only surface open information and withholds Suspend and Destroy", async () => {
-    serveList([row("sbx-readonly", {}), row("sbx-writable", {})]);
+  it("lets a read-only surface open information and withholds every verb", async () => {
+    const readOnly = ["awake", "suspended", "stopped"] as const;
+    serveList([
+      ...readOnly.map((state) => row(`sbx-readonly-${state}`, { state })),
+      row("sbx-writable", {}),
+    ]);
     mount(
       <>
         <ChatStatusReadOnlyContext value>
-          <CreateCallRegion sandboxId="sbx-readonly" />
+          {readOnly.map((state) => (
+            <CreateCallRegion key={state} sandboxId={`sbx-readonly-${state}`} />
+          ))}
         </ChatStatusReadOnlyContext>
         <CreateCallRegion sandboxId="sbx-writable" />
       </>,
     );
     await screen.findByRole("button", { name: "Open sbx-writable" });
 
-    expect(statesOf("sbx-readonly")).toEqual(["Awake"]);
-    expect(buttonsOf("sbx-readonly")).toEqual(["Open sbx-readonly"]);
+    expect(statesOf("sbx-readonly-awake")).toEqual(["Awake"]);
+    expect(readOnly.map((state) => buttonsOf(`sbx-readonly-${state}`))).toEqual(
+      readOnly.map((state) => [`Open sbx-readonly-${state}`]),
+    );
   });
 
   it.each([
     { verb: "suspend", overrides: {} },
     { verb: "stop", overrides: { guestConfigured: false } },
+    { verb: "resume", overrides: { state: "suspended" } },
+    { verb: "start", overrides: { state: "stopped" } },
     { verb: "destroy", overrides: {} },
   ] as const)(
     "shows a failed $verb, with its Retry and Details, on no card that only shows",
@@ -950,34 +1007,35 @@ describe("the sandbox card of a create call", () => {
     },
   );
 
-  it.each([{ verb: "suspend" }, { verb: "destroy" }] as const)(
-    "retries a failed $verb as a $verb",
-    async ({ verb }) => {
-      const sandboxId = "sbx-retry";
-      serveList([row(sandboxId, {})]);
-      const offline = { kind: "network-error", detail: "offline" } as const;
-      auth.runSandboxVerb.mockResolvedValueOnce(offline);
-      auth.destroySandbox.mockResolvedValueOnce(offline);
-      mount(<CreateCallRegion sandboxId={sandboxId} />);
-      await confirmOnCard(verb, sandboxId);
+  it.each([
+    { verb: "suspend", state: "awake" },
+    { verb: "resume", state: "suspended" },
+    { verb: "destroy", state: "awake" },
+  ] as const)("retries a failed $verb as a $verb", async ({ verb, state }) => {
+    const sandboxId = "sbx-retry";
+    serveList([row(sandboxId, { state })]);
+    const offline = { kind: "network-error", detail: "offline" } as const;
+    auth.runSandboxVerb.mockResolvedValueOnce(offline);
+    auth.destroySandbox.mockResolvedValueOnce(offline);
+    mount(<CreateCallRegion sandboxId={sandboxId} />);
+    await confirmOnCard(verb, sandboxId);
 
-      await userEvent.click(
-        await region(sandboxId).findByRole("button", { name: "Retry" }),
-      );
+    await userEvent.click(
+      await region(sandboxId).findByRole("button", { name: "Retry" }),
+    );
 
-      await waitFor(() =>
-        expect(region(sandboxId).queryByRole("alert")).toBeNull(),
-      );
-      expect({
-        suspends: auth.runSandboxVerb.mock.calls.map(([, sent]) => sent),
-        destroys: auth.destroySandbox.mock.calls.map(([id]) => id),
-      }).toEqual(
-        verb === "suspend"
-          ? { suspends: ["suspend", "suspend"], destroys: [] }
-          : { suspends: [], destroys: [sandboxId, sandboxId] },
-      );
-    },
-  );
+    await waitFor(() =>
+      expect(region(sandboxId).queryByRole("alert")).toBeNull(),
+    );
+    expect({
+      verbs: auth.runSandboxVerb.mock.calls.map(([, sent]) => sent),
+      destroys: auth.destroySandbox.mock.calls.map(([id]) => id),
+    }).toEqual(
+      verb === "destroy"
+        ? { verbs: [], destroys: [sandboxId, sandboxId] }
+        : { verbs: [verb, verb], destroys: [] },
+    );
+  });
 
   it("says a guarded Destroy skipped a sandbox that woke, on no card that only shows", async () => {
     const sandboxId = "sbx-destroy-skipped";
@@ -1028,11 +1086,52 @@ describe("the sandbox card of a create call", () => {
     await screen.findByRole("button", { name: "Open sbx-funded" });
 
     expect(statesOf("sbx-frozen")).toEqual(["Suspended", "Out of credits"]);
-    expect(buttonsOf("sbx-frozen")).toEqual([
-      "Open sbx-frozen",
-      "Destroy sbx-frozen",
-    ]);
+    // Personal's: Settings offers Add credits there, not Resume.
+    await waitFor(() =>
+      expect(buttonsOf("sbx-frozen")).toEqual([
+        "Open sbx-frozen",
+        "Destroy sbx-frozen",
+      ]),
+    );
   });
+
+  it.each([
+    { role: "admin", offered: ["Open", "Destroy"] },
+    { role: "member", offered: ["Open", "Resume", "Destroy"] },
+  ] as const)(
+    "offers Resume on a team's out-of-credits sandbox as Settings does to its $role",
+    async ({ role, offered }) => {
+      const sandboxId = "sbx-team-frozen";
+      boundary.billingAdmin = role === "admin";
+      Object.assign(auth, {
+        fetchAuthenticatedUser: () =>
+          Promise.resolve(
+            createAuthenticatedUserFixture({
+              teamSubscriptions: [teamSubscription(100)],
+            }),
+          ),
+      });
+      auth.getTeamEnvironment.mockResolvedValue({
+        kind: "ok",
+        environmentId: TEAM_ENV,
+      });
+      serveList([
+        row(sandboxId, {
+          state: "suspended",
+          frozen: true,
+          environmentId: TEAM_ENV,
+        }),
+      ]);
+      mount(<CreateCallRegion sandboxId={sandboxId} />);
+      await screen.findByRole("button", { name: `Open ${sandboxId}` });
+
+      await waitFor(() =>
+        expect(buttonsOf(sandboxId)).toEqual(
+          offered.map((label) => `${label} ${sandboxId}`),
+        ),
+      );
+    },
+  );
 
   it("tags the idle period only while the idle clock runs", async () => {
     const states = ["awake", "suspended", "stopped", "failed"] as const;
