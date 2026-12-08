@@ -11,6 +11,8 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { STUB_ANNOTATION_ELEMENT } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
+import { PaneFocusProbeContext } from "@/components/epic-tabs/pane-visibility-context";
+import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
 import {
   buildQuoteBlockquote,
   appendQuoteToDraft,
@@ -25,6 +27,7 @@ import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 afterEach(() => {
   cleanup();
   useComposerDraftStore.setState({ drafts: {} });
+  resetPrimaryFocusCoordinatorForTests();
 });
 
 function doc(text: string): JsonContent {
@@ -263,6 +266,7 @@ describe("useChatComposerDraft bridge", () => {
 
 interface QuoteFocusHarnessProps {
   readonly taskId: string;
+  readonly isActive: boolean;
   readonly editorRef: { current: ComposerPromptEditorHandle | null };
   readonly selectionRef: {
     current: { readonly from: number; readonly to: number } | null;
@@ -277,6 +281,7 @@ function QuoteFocusHarness(props: QuoteFocusHarnessProps) {
       hostId="host-1"
       editorRef={props.editorRef}
       selectionRef={props.selectionRef}
+      isActive={props.isActive}
       onReady={null}
     />
   );
@@ -322,11 +327,13 @@ describe("appendQuoteToDraft + useChatComposerDraft integration", () => {
       <>
         <QuoteFocusHarness
           taskId={taskId}
+          isActive={false}
           editorRef={editorRefA}
           selectionRef={selectionRefA}
         />
         <QuoteFocusHarness
           taskId={taskId}
+          isActive={false}
           editorRef={editorRefB}
           selectionRef={selectionRefB}
         />
@@ -382,6 +389,7 @@ describe("appendQuoteToDraft + useChatComposerDraft integration", () => {
     render(
       <QuoteFocusHarness
         taskId={taskId}
+        isActive
         editorRef={editorRef}
         selectionRef={selectionRef}
       />,
@@ -389,6 +397,17 @@ describe("appendQuoteToDraft + useChatComposerDraft integration", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+
+    const editorDom = document.querySelector<HTMLElement>(
+      "[data-composer-editor]",
+    );
+    expect(editorDom).not.toBeNull();
+    if (editorDom === null) throw new Error("editor element missing");
+    editorDom.blur();
+    expect(document.activeElement).not.toBe(editorDom);
 
     const quote = buildQuoteBlockquote({ text: "quoted", fenceLanguage: null });
     act(() => {
@@ -417,8 +436,6 @@ describe("appendQuoteToDraft + useChatComposerDraft integration", () => {
       content: [quote, { type: "paragraph" }],
     });
 
-    const editorDom = document.querySelector("[data-composer-editor]");
-    expect(editorDom).not.toBeNull();
     expect(document.activeElement).toBe(editorDom);
 
     const expectedEnd = docEndPosition(finalContent);
@@ -426,6 +443,105 @@ describe("appendQuoteToDraft + useChatComposerDraft integration", () => {
       from: expectedEnd,
       to: expectedEnd,
     });
+  });
+
+  it("does not steal focus from the active split composer when an unfocused split composer syncs, clears, or resets its draft", async () => {
+    const chatA = "split-chat-a";
+    const chatB = "split-chat-b";
+    const editorRefA: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const editorRefB: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const selectionRefA: {
+      current: { readonly from: number; readonly to: number } | null;
+    } = { current: null };
+    const selectionRefB: {
+      current: { readonly from: number; readonly to: number } | null;
+    } = { current: null };
+
+    render(
+      <>
+        <PaneFocusProbeContext.Provider value={() => true}>
+          <QuoteFocusHarness
+            taskId={chatA}
+            isActive
+            editorRef={editorRefA}
+            selectionRef={selectionRefA}
+          />
+        </PaneFocusProbeContext.Provider>
+        <PaneFocusProbeContext.Provider value={() => false}>
+          <QuoteFocusHarness
+            taskId={chatB}
+            isActive={false}
+            editorRef={editorRefB}
+            selectionRef={selectionRefB}
+          />
+        </PaneFocusProbeContext.Provider>
+      </>,
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+
+    const handleA = editorRefA.current;
+    const handleB = editorRefB.current;
+    expect(handleA).not.toBeNull();
+    expect(handleB).not.toBeNull();
+    if (handleA === null || handleB === null) {
+      throw new Error("editor handle missing");
+    }
+
+    act(() => {
+      handleA.focus();
+    });
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+
+    const editorDoms = screen.getAllByRole("textbox", { name: "test" });
+    expect(editorDoms).toHaveLength(2);
+    expect(document.activeElement).toBe(editorDoms[0]);
+
+    const flushFrame = async (): Promise<void> => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await act(async () => {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      });
+    };
+
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(epic1Chat(chatB), doc("background restore"), null);
+    });
+    await flushFrame();
+
+    expect(handleB.getJSON()).toEqual(doc("background restore"));
+    expect(selectionRefB.current).toEqual({ from: 19, to: 19 });
+    expect(document.activeElement).toBe(editorDoms[0]);
+
+    act(() => {
+      handleB.clear();
+    });
+    await flushFrame();
+
+    expect(handleB.getJSON()).toEqual(EMPTY_DOC);
+    expect(document.activeElement).toBe(editorDoms[0]);
+
+    act(() => {
+      handleB.resetContent(doc("rehydrated"), null);
+    });
+    await flushFrame();
+
+    expect(handleB.getJSON()).toEqual(doc("rehydrated"));
+    expect(document.activeElement).toBe(editorDoms[0]);
   });
 });
 

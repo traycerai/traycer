@@ -183,9 +183,9 @@ const EMPTY_PROFILES_BY_HARNESS_ID: ReadonlyMap<
  *
  * Beyond its fields, a non-null embedding also means the picker draws no
  * tooltip around the face (the face is the surface's), and that closing the
- * panel leaves focus to Radix, which returns it to the face: the composer's
- * close hand-off (`focusActiveComposer()`) falls back to any registered
- * composer, which from inside Settings would pull a chat tab to the front.
+ * panel leaves focus to Radix, which returns it to the face instead of running
+ * the composer's close hand-off (`focusRegisteredActiveComposer()`), which
+ * could pull an active chat composer to the front.
  *
  * Pass a stable object: the picker is memoized and its commit callbacks
  * depend on these fields.

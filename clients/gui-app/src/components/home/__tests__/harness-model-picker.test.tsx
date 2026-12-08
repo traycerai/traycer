@@ -5563,6 +5563,42 @@ describe("<HarnessModelPicker />", () => {
       }
     });
 
+    it("does not fall back to an unfocused split partner on Esc when no composer is active", async () => {
+      const partnerFocus = vi.fn();
+      const partner = document.createElement("textarea");
+      document.body.append(partner);
+      const unregister = registerComposerFocus(
+        "inactive-split-partner",
+        {
+          focus: (isCurrent) => {
+            partnerFocus();
+            if (isCurrent()) partner.focus();
+          },
+          containsActiveElement: (activeElement) => activeElement === partner,
+          isEligible: () => partner.isConnected,
+        },
+        false,
+        () => false,
+      );
+
+      try {
+        renderPicker(undefined);
+        const composerInput = await openPicker();
+        fireEvent.keyDown(composerInput, { key: "Escape" });
+        await waitFor(() => {
+          expect(
+            screen.queryByRole("dialog", { name: "Select model" }),
+          ).toBeNull();
+        });
+        expect(partnerFocus).not.toHaveBeenCalled();
+        expect(document.activeElement).not.toBe(partner);
+      } finally {
+        unregister();
+        partner.remove();
+        resetPrimaryFocusCoordinatorForTests();
+      }
+    });
+
     it("marks no model row when selectionMarked is false, and marks the selection when true", async () => {
       const unmarked = judgeEmbedding({
         selectionMarked: false,
