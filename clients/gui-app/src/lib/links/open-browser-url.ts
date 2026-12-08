@@ -1,6 +1,9 @@
 import { useCallback } from "react";
 import { toast } from "sonner";
-import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
+import type {
+  BrowserOpenedTab,
+  BrowserSessionInfo,
+} from "@traycer/protocol/host/browser/contracts";
 import { browserSessionsRefusal } from "@traycer-clients/shared/platform/browser-view";
 import {
   useMaybeBrowserOpenSessionsSnapshot,
@@ -11,6 +14,10 @@ import {
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { electronTabBinding } from "@/lib/browser-view/sessions/electron-tab-directory";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
+import { parseHttpUrl } from "@/lib/browser-view/browser-tab-display";
+import { loopbackAddressOf } from "@/lib/browser-view/open-on-phone/loopback-page";
+import { openBrowserTabFromSessions } from "@/lib/browser-view/tiles/pending-browser-tab";
+import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { useOpenExternalLink } from "@/lib/links/open-external-link";
 import {
   hashOf,
@@ -44,6 +51,13 @@ interface MatchedTab {
  * this canvas tab goes to (`useBrowserOpenHost`): the Browsers panel's pin,
  * else this machine's own host, else the host of the tile the link is in.
  *
+ * A loopback URL ({@link isLoopbackUrl}) skips that choice and opens on the
+ * host of the tile the link is in - the computer the chat, terminal or
+ * artifact runs on - because `localhost` there names that computer and no
+ * other. It opens the way "New browser on" that computer does
+ * ({@link openBrowserTabFromSessions}): a real tab when that host draws its
+ * tabs on this desktop, streamed otherwise.
+ *
  * A tab already showing the same page is focused instead of opening a second
  * one - that is what keeps repeated link clicks from stacking tabs and splits.
  * Only that host's tabs are matched: a tab showing the page on another
@@ -53,7 +67,9 @@ interface MatchedTab {
  * A failure NEVER falls out to the OS browser on its own (A5). The user gets
  * the reason and an explicit "Open in browser" action, because silently
  * sending a link somewhere else is indistinguishable from the setting not
- * working.
+ * working - except for a loopback page on another computer
+ * ({@link useIsRemoteLoopbackUrl}), which this machine's browser would load
+ * from its own port, so that toast offers nothing.
  */
 export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
   // Read at CLICK time, not subscribed: this hook is mounted by every link
@@ -63,11 +79,19 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
   const snapshot = useMaybeBrowserSessionsSnapshot();
   const { openTile } = useEpicTileNavigation();
   const { mutateAsync: openExternal } = useOpenExternalLink();
+  const isRemoteLoopback = useIsRemoteLoopbackUrl();
 
   return useCallback(
     (input: OpenBrowserUrlInput): void => {
-      const sessions = sessionsOf(openSnapshot) ?? sessionsOf(snapshot);
+      const loopback = isLoopbackUrl(input.url);
+      const sessions = loopback
+        ? sessionsOf(snapshot)
+        : (sessionsOf(openSnapshot) ?? sessionsOf(snapshot));
       const failed = (reason: string): void => {
+        if (isRemoteLoopback(input.url)) {
+          toast.error(reason);
+          return;
+        }
         toast.error(reason, {
           action: {
             label: "Open in browser",
@@ -125,7 +149,7 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
         return;
       }
 
-      openTabOnce(sessions, hostId, input)
+      openTabOnce(sessions, hostId, input, loopback)
         .then(open)
         .catch((cause: unknown) => {
           failed(
@@ -135,7 +159,7 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
           );
         });
     },
-    [openExternal, openTile, openSnapshot, snapshot],
+    [isRemoteLoopback, openExternal, openTile, openSnapshot, snapshot],
   );
 }
 
@@ -157,17 +181,22 @@ function openTabOnce(
   sessions: BrowserSessionsState,
   hostId: string,
   input: OpenBrowserUrlInput,
+  loopback: boolean,
 ): Promise<{ readonly sessionId: string; readonly tabId: string }> {
+  const send = (): Promise<BrowserOpenedTab> =>
+    loopback
+      ? openBrowserTabFromSessions(sessions, null, input.url)
+      : sessions.openTab(null, input.url);
   const pageKey = samePageKey(input.url);
   // Middle-click means "another one" (B4), so it never joins and never
   // registers - the next plain click must not be answered with its tab.
   if (input.modifiers.middle || pageKey === null) {
-    return sessions.openTab(null, input.url);
+    return send();
   }
   const key = `${hostId}\u0000${pageKey}`;
   const joined = openTabsInFlight.get(key);
   if (joined !== undefined) return joined;
-  const request = sessions.openTab(null, input.url);
+  const request = send();
   openTabsInFlight.set(key, request);
   const forget = (): void => {
     if (openTabsInFlight.get(key) === request) openTabsInFlight.delete(key);
@@ -176,6 +205,38 @@ function openTabOnce(
   // the cleanup does not float a second unhandled copy of the caller's error.
   void request.then(forget, forget);
   return request;
+}
+
+/**
+ * Whether `url` is an http(s) page on a loopback address - `localhost` (or a
+ * `*.localhost` name), `127.0.0.1` or `[::1]`, on any port or path: a page
+ * only the computer the link came from can serve.
+ */
+function isLoopbackUrl(url: string): boolean {
+  const parsed = parseHttpUrl(url);
+  return parsed !== null && loopbackAddressOf(parsed.hostname) !== null;
+}
+
+/**
+ * Reads, at click time, whether `url` is a loopback page on another computer:
+ * the one the surface it was clicked in runs on (this subtree's sessions
+ * host) when that is not this machine - which on the phone and the web, with
+ * no host of their own, is every computer. This machine's browser would load
+ * its own port for such a page.
+ */
+export function useIsRemoteLoopbackUrl(): (url: string) => boolean {
+  const snapshot = useMaybeBrowserSessionsSnapshot();
+  return useCallback(
+    (url: string): boolean => {
+      const hostId = sessionsOf(snapshot)?.hostId ?? null;
+      return (
+        hostId !== null &&
+        hostId !== readLocalHostIdSnapshot() &&
+        isLoopbackUrl(url)
+      );
+    },
+    [snapshot],
+  );
 }
 
 /**
