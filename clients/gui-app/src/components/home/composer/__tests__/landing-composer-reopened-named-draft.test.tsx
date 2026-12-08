@@ -193,6 +193,41 @@ describe("a draft named for an away Mac on Traycer cloud", () => {
     expect(host.poolCreateSandbox).toHaveBeenCalledOnce();
   });
 
+  it("keeps the draft named for the Mac while the sandbox it started is still being created", async () => {
+    mountTestSelectionAuthority({ hosts: [] });
+    host.poolCreateSandbox.mockReturnValue(new Promise(() => undefined));
+    mountFromDrafts("mac-reopened-creating");
+
+    fireEvent.click(screen.getByRole("button", { name: "Reopen from Drafts" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Start a sandbox" }),
+    );
+    await waitFor(() => expect(host.poolCreateSandbox).toHaveBeenCalledOnce());
+
+    expect(namedHostOf("mac-reopened-creating")).toBe(MAC_ID);
+    expect(composerPlacedHostId()).toBe(MAC_ID);
+  });
+
+  it("keeps the draft named for the Mac when the sandbox start fails", async () => {
+    mountTestSelectionAuthority({ hosts: [] });
+    host.poolCreateSandbox.mockResolvedValue({
+      kind: "network-error",
+      detail: "offline",
+    });
+    mountFromDrafts("mac-reopened-failed");
+
+    fireEvent.click(screen.getByRole("button", { name: "Reopen from Drafts" }));
+    const start = await screen.findByRole("button", {
+      name: "Start a sandbox",
+    });
+    await userEvent.click(start);
+    await waitFor(() => expect(host.poolCreateSandbox).toHaveBeenCalledOnce());
+    await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+
+    expect(namedHostOf("mac-reopened-failed")).toBe(MAC_ID);
+    expect(screen.getByRole("button", { name: "Start a sandbox" })).toBe(start);
+  });
+
   it("releases the draft from the Mac on Connect a computer, so the computer that connects takes it", async () => {
     const authority = mountTestSelectionAuthority({ hosts: [] });
     mountFromDrafts("mac-reopened-connect");

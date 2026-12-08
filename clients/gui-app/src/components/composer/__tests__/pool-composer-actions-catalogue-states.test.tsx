@@ -31,11 +31,15 @@ const harness = vi.hoisted(() => ({
   getTeamEnvironment:
     vi.fn<(teamId: string) => Promise<TeamEnvironmentFetchResult>>(),
   toastError: vi.fn(),
+  signInEra: 0,
 }));
 
 vi.mock("@/lib/host", () => {
   const auth = {
-    environmentCloud: () => ({ onOriginSignIn: () => true }),
+    environmentCloud: () => {
+      const era = harness.signInEra;
+      return { onOriginSignIn: () => harness.signInEra === era };
+    },
     getSandboxCatalogue: harness.getSandboxCatalogue,
     createSandbox: harness.createSandbox,
     getTeamEnvironment: harness.getTeamEnvironment,
@@ -142,6 +146,7 @@ beforeEach(() => {
     environmentId: "team-env",
   });
   harness.toastError.mockReset();
+  harness.signInEra = 0;
   act(() =>
     useAuthStore.setState({
       status: "signed-in",
@@ -248,4 +253,55 @@ describe("PoolComposerActions while the sandbox catalogue has not answered", () 
       ),
     );
   });
+
+  it.each([
+    {
+      via: "the Start a sandbox button",
+      press: () => fireEvent.click(startButton()),
+    },
+    {
+      via: "a chevron row",
+      press: async () => {
+        fireEvent.pointerDown(
+          screen.getByRole("button", { name: "Host: none selected" }),
+          { button: 0 },
+        );
+        fireEvent.click(
+          (
+            await screen.findAllByRole("menuitem", {
+              name: new RegExp(SIZES_NOT_LOADED),
+            })
+          )[1],
+        );
+      },
+    },
+  ])(
+    "creates nothing when the sign-in changes while $via re-reads the catalogue",
+    async ({ press }) => {
+      harness.getSandboxCatalogue.mockResolvedValue(UNREACHABLE);
+      await failedCatalogue();
+      const reread = Promise.withResolvers<SandboxCatalogueFetchResult>();
+      harness.getSandboxCatalogue.mockReturnValue(reread.promise);
+      const reads = harness.getSandboxCatalogue.mock.calls.length;
+      await press();
+      await waitFor(() =>
+        expect(harness.getSandboxCatalogue.mock.calls.length).toBeGreaterThan(
+          reads,
+        ),
+      );
+
+      await act(async () => {
+        harness.signInEra += 1;
+        reread.resolve(OFFERED);
+        await reread.promise;
+      });
+
+      await waitFor(() =>
+        expect(startButton().getAttribute("aria-busy")).toBe("false"),
+      );
+      expect(harness.createSandbox).not.toHaveBeenCalled();
+      expect(harness.getTeamEnvironment).not.toHaveBeenCalled();
+      expect(harness.toastError).not.toHaveBeenCalled();
+    },
+  );
 });
