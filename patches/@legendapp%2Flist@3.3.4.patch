@@ -500,7 +500,7 @@ index ea03488..48fd59e 100644
 +        }
 +        // A detached record can hold its row through a width reflow, but
 +        // cannot represent content replaced by a load in this measurement.
-+        const reflowed = priorEdge.cross !== void 0 && !edgeAnchor.measuredCrossUnverified && edgeAnchor.measuredCross !== void 0 && priorEdge.cross !== edgeAnchor.measuredCross;
++        const reflowed = priorEdge.cross !== void 0 && !edgeAnchor.measuredCrossUnverified && edgeAnchor.measuredCross !== void 0 && Math.abs(priorEdge.cross - edgeAnchor.measuredCross) > 0.5;
 +        const replaced = state.itemTypeChangedInBatch.has(edgeAnchor.key);
 +        if (edgeAnchorShift !== void 0 || (reflowed && !replaced && claimStaleEdgeAnchorRow(ctx, edgeAnchor, priorEdge.extent))) {
 +          targetId = edgeAnchor.key;
@@ -1098,8 +1098,8 @@ index ea03488..48fd59e 100644
 +    if (measuredCross !== void 0) {
 +      edgeAnchor.measuredCross = measuredCross;
 +      edgeAnchor.measuredCrossUnverified = false;
-+    } else if (measuredExtent !== previousEdgeExtent) {
-+      // Retain the last verified width without pairing it to a different extent.
++    } else {
++      // Retain the last verified width for reference, but invalidate the pair.
 +      edgeAnchor.measuredCrossUnverified = true;
 +    }
 +    edgeAnchor.measuredExtent = measuredExtent;
@@ -2281,7 +2281,7 @@ index c96345b..5b1b72d 100644
 +        }
 +        // A detached record can hold its row through a width reflow, but
 +        // cannot represent content replaced by a load in this measurement.
-+        const reflowed = priorEdge.cross !== void 0 && !edgeAnchor.measuredCrossUnverified && edgeAnchor.measuredCross !== void 0 && priorEdge.cross !== edgeAnchor.measuredCross;
++        const reflowed = priorEdge.cross !== void 0 && !edgeAnchor.measuredCrossUnverified && edgeAnchor.measuredCross !== void 0 && Math.abs(priorEdge.cross - edgeAnchor.measuredCross) > 0.5;
 +        const replaced = state.itemTypeChangedInBatch.has(edgeAnchor.key);
 +        if (edgeAnchorShift !== void 0 || (reflowed && !replaced && claimStaleEdgeAnchorRow(ctx, edgeAnchor, priorEdge.extent))) {
 +          targetId = edgeAnchor.key;
@@ -2879,8 +2879,8 @@ index c96345b..5b1b72d 100644
 +    if (measuredCross !== void 0) {
 +      edgeAnchor.measuredCross = measuredCross;
 +      edgeAnchor.measuredCrossUnverified = false;
-+    } else if (measuredExtent !== previousEdgeExtent) {
-+      // Retain the last verified width without pairing it to a different extent.
++    } else {
++      // Retain the last verified width for reference, but invalidate the pair.
 +      edgeAnchor.measuredCrossUnverified = true;
 +    }
 +    edgeAnchor.measuredExtent = measuredExtent;
@@ -4249,7 +4249,7 @@ index ea03488..0f16aa0 100644
 +        }
 +        // A detached record can hold its row through a width reflow, but
 +        // cannot represent content replaced by a load in this measurement.
-+        const reflowed = priorEdge.cross !== void 0 && !edgeAnchor.measuredCrossUnverified && edgeAnchor.measuredCross !== void 0 && priorEdge.cross !== edgeAnchor.measuredCross;
++        const reflowed = priorEdge.cross !== void 0 && !edgeAnchor.measuredCrossUnverified && edgeAnchor.measuredCross !== void 0 && Math.abs(priorEdge.cross - edgeAnchor.measuredCross) > 0.5;
 +        const replaced = state.itemTypeChangedInBatch.has(edgeAnchor.key);
 +        if (edgeAnchorShift !== void 0 || (reflowed && !replaced && claimStaleEdgeAnchorRow(ctx, edgeAnchor, priorEdge.extent))) {
 +          targetId = edgeAnchor.key;
@@ -4994,8 +4994,8 @@ index ea03488..0f16aa0 100644
 +    if (measuredCross !== void 0) {
 +      edgeAnchor.measuredCross = measuredCross;
 +      edgeAnchor.measuredCrossUnverified = false;
-+    } else if (measuredExtent !== previousEdgeExtent) {
-+      // Retain the last verified width without pairing it to a different extent.
++    } else {
++      // Retain the last verified width for reference, but invalidate the pair.
 +      edgeAnchor.measuredCrossUnverified = true;
 +    }
 +    edgeAnchor.measuredExtent = measuredExtent;
@@ -6305,7 +6305,7 @@ index c96345b..61fc247 100644
 +        }
 +        // A detached record can hold its row through a width reflow, but
 +        // cannot represent content replaced by a load in this measurement.
-+        const reflowed = priorEdge.cross !== void 0 && !edgeAnchor.measuredCrossUnverified && edgeAnchor.measuredCross !== void 0 && priorEdge.cross !== edgeAnchor.measuredCross;
++        const reflowed = priorEdge.cross !== void 0 && !edgeAnchor.measuredCrossUnverified && edgeAnchor.measuredCross !== void 0 && Math.abs(priorEdge.cross - edgeAnchor.measuredCross) > 0.5;
 +        const replaced = state.itemTypeChangedInBatch.has(edgeAnchor.key);
 +        if (edgeAnchorShift !== void 0 || (reflowed && !replaced && claimStaleEdgeAnchorRow(ctx, edgeAnchor, priorEdge.extent))) {
 +          targetId = edgeAnchor.key;
@@ -7050,8 +7050,8 @@ index c96345b..61fc247 100644
 +    if (measuredCross !== void 0) {
 +      edgeAnchor.measuredCross = measuredCross;
 +      edgeAnchor.measuredCrossUnverified = false;
-+    } else if (measuredExtent !== previousEdgeExtent) {
-+      // Retain the last verified width without pairing it to a different extent.
++    } else {
++      // Retain the last verified width for reference, but invalidate the pair.
 +      edgeAnchor.measuredCrossUnverified = true;
 +    }
 +    edgeAnchor.measuredExtent = measuredExtent;

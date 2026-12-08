@@ -992,9 +992,13 @@ describe("@legendapp/list web patch", () => {
       expect(edgeAnchor.measuredCross).toBe(900);
     });
 
-    it.each([true, false])(
-      `${file} checks observer layout units before retaining width evidence (verified: %s)`,
-      (verified) => {
+    it.each([
+      { verified: true, height: 200.25 },
+      { verified: false, height: 200.25 },
+      { verified: false, height: 240 },
+    ])(
+      `${file} checks observer layout units before retaining width evidence ($verified, height $height)`,
+      ({ verified, height }) => {
         const source = readFileSync(join(packageDir, file), "utf8");
         const { apply, observe } = loadApplyItemSize(source);
         const edgeAnchor = {
@@ -1035,12 +1039,12 @@ describe("@legendapp/list web patch", () => {
         observe({
           containerId: 0,
           ctx,
-          rectangle: { width: 599.75, height: 200.25 },
+          rectangle: { width: 599.75, height },
           state: { itemKey: "edge", horizontal: false },
           ref: {
             current: {
               offsetWidth: 600,
-              offsetHeight: verified ? 200 : 220,
+              offsetHeight: verified ? 200 : height + 20,
               getBoundingClientRect: () =>
                 DOMRect.fromRect({ width: 480, height: 160.2 }),
             },
@@ -1077,6 +1081,22 @@ describe("@legendapp/list web patch", () => {
         sameWidth: true,
       },
       {
+        change:
+          "a detached loaded row with a width difference within tolerance",
+        detached: true,
+        adjustment: 80,
+        fractional: false,
+        priorCross: 899.5,
+      },
+      {
+        change:
+          "a detached loaded row with a width difference beyond tolerance",
+        detached: true,
+        adjustment: 30,
+        fractional: false,
+        priorCross: 899.25,
+      },
+      {
         change: "fractional detached extent",
         detached: true,
         adjustment: 30,
@@ -1090,7 +1110,14 @@ describe("@legendapp/list web patch", () => {
       },
     ])(
       `${file} preserves the expected anchor after $change`,
-      ({ detached, adjustment, fractional, typeChanged, sameWidth }) => {
+      ({
+        detached,
+        adjustment,
+        fractional,
+        typeChanged,
+        sameWidth,
+        priorCross,
+      }) => {
         const source = readFileSync(join(packageDir, file), "utf8");
         const { prepare, adjustments } = loadPrepareEdgePass(source);
         const row = document.createElement("div");
@@ -1121,7 +1148,10 @@ describe("@legendapp/list web patch", () => {
           remeasuredKeys: fractional
             ? undefined
             : new Map([
-                ["edge", { extent: 100, cross: sameWidth ? 900 : 600 }],
+                [
+                  "edge",
+                  { extent: 100, cross: priorCross ?? (sameWidth ? 900 : 600) },
+                ],
               ]),
           itemTypeChangedInBatch: new Set(typeChanged ? ["edge"] : []),
           sizesKnown: new Map([["edge", 80]]),
