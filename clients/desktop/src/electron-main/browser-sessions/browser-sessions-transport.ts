@@ -564,15 +564,13 @@ export function openRemoteTunnelSession(
   session.start();
   return {
     isReady: () => session.isReady(),
-    isHostAttached: () => session.isHostAttached?.() ?? session.isReady(),
+    isHostAttached: () => session.isHostAttached(),
     isClosed: () => session.isClosed(),
     tunnelSupport: () =>
       session.getMethodSupport(LOOPBACK_SESSION_TUNNEL_OPEN_METHOD),
     openTunnelStream: (request) =>
       session.subscribe(LOOPBACK_SESSION_TUNNEL_OPEN_METHOD, request),
-    onReady: (listener) =>
-      session.subscribeHostAttached?.(listener) ??
-      session.subscribeAvailabilityRecovered(listener),
+    onReady: (listener) => session.subscribeHostAttached(listener),
     onSupportChange: (listener) => session.subscribeMethodSupport(listener),
     onClosed: (listener) =>
       session.onClosed(() => {

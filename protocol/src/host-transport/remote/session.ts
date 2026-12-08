@@ -976,18 +976,17 @@ export interface IRemoteSession<
    * consumer about to open something NEW that would rather wait for the host
    * than lose it at the mask's end reads this one.
    *
-   * Optional, like {@link observeRelayPark}: a session with no resume mask
-   * may leave it out, and `isReady()` is then the same answer.
+   * Required, so a wrapper cannot leave it out and silently fall back to
+   * `isReady()`. A session with no resume mask answers as `isReady()` does.
    */
-  isHostAttached?(): boolean;
+  isHostAttached(): boolean;
   /**
    * Every edge where {@link isHostAttached} turns true: each ready boundary,
    * and each completed resume, the one inside the mask included. That last
    * one is no availability evidence (nothing was lost to anyone above), so
-   * `subscribeAvailabilityRecovered` does not report it; this does. Optional
-   * with {@link isHostAttached}.
+   * `subscribeAvailabilityRecovered` does not report it; this does.
    */
-  subscribeHostAttached?(listener: () => void): () => void;
+  subscribeHostAttached(listener: () => void): () => void;
   /**
    * The stream method's compatibility against the manifest from this
    * connection's most recent `openAck`. Until that acknowledgement arrives,

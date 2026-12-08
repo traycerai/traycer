@@ -221,6 +221,8 @@ function readySession(): FakeSession {
     onClosed: () => () => undefined,
     subscribeAvailabilityRecovered: () => () => undefined,
     subscribeReadinessLost: () => () => undefined,
+    isHostAttached: () => true,
+    subscribeHostAttached: () => () => undefined,
     // The gate under test never negotiates a method; these answer inert
     // defaults so the fake satisfies the session interface.
     getMethodSupport: () => "supported",

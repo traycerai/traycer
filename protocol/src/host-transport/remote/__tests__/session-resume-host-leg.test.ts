@@ -1570,6 +1570,44 @@ describe("RemoteSession host-leg resume", () => {
       expect(fixture.recovered).toHaveBeenCalledTimes(1);
     });
 
+    it("fires host-attached once at the first ready boundary, right after the availability edge", async () => {
+      const fixture = await openFixture(LIVE, false);
+      const { session } = fixture;
+      expect(session.isHostAttached()).toBe(false);
+      const recoveredAtEdge: number[] = [];
+      session.subscribeHostAttached(() => {
+        recoveredAtEdge.push(fixture.recovered.mock.calls.length);
+      });
+
+      await until(() => session.isReady());
+      expect(session.isHostAttached()).toBe(true);
+      expect(recoveredAtEdge).toEqual([1]);
+      expect(fixture.recovered).toHaveBeenCalledTimes(1);
+    });
+
+    it("fires host-attached once at the ready boundary of a rebuild, right after the availability edge", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { host, session } = fixture;
+      const recoveredAtEdge: number[] = [];
+      session.subscribeHostAttached(() => {
+        recoveredAtEdge.push(fixture.recovered.mock.calls.length);
+      });
+
+      // Past the hold the host has discarded its side: the way back is a
+      // rebuild, a fresh connection that reaches its own ready boundary.
+      host.detach();
+      await step(RESUME_HOLD_MS);
+      expect(session.isReady()).toBe(false);
+      host.attach();
+      await advanceUntil(() => host.connections.length === 2, 10_000);
+      await advanceUntil(() => session.isReady(), 10_000);
+
+      expect(host.resumes).toEqual([]);
+      expect(session.isHostAttached()).toBe(true);
+      expect(recoveredAtEdge).toEqual([1]);
+      expect(fixture.recovered).toHaveBeenCalledTimes(1);
+    });
+
     it("turns streams reconnecting exactly when the hold passes, with no host_attached, and a later host_attached rebuilds without a RESUME", async () => {
       const fixture = await readyFixture(LIVE);
       const { host, session } = fixture;
