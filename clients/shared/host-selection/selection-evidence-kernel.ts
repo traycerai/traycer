@@ -71,6 +71,7 @@ import {
   WAKE_SETTLE_MS,
   type AuthorityLog,
 } from "./selection-authority-engine";
+import { clockOffset, sleptSince, takeSleepGap } from "./sleep-gap";
 import { type TransportEvidenceReporter } from "./transport-evidence";
 
 /**
@@ -221,6 +222,16 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
   private readonly settlingHosts = new Set<string>();
   private readonly held: HeldReport[] = [];
   private cancelSettle: (() => void) | null = null;
+  /**
+   * A sleep can also be read off the clocks (`sleep-gap.ts`), for a window
+   * nothing tells of it. Then the platform's own report of the same sleep may
+   * still arrive, late: a suspend reported within the settle of an inferred
+   * wake is held here (as the clock offset when it came) and decided at its
+   * resume. No sleep between the two, and the pair is the inferred sleep's
+   * report, so it starts no second settle.
+   */
+  private inferredWakeAt: number | null = null;
+  private deferredSuspendOffset: number | null = null;
 
   private current: SelectionKernelSnapshot = DETACHED_SNAPSHOT;
   /**
@@ -268,6 +279,8 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
       return Promise.resolve({ ok: false, kind: "superseded" });
     }
     this.started = true;
+    // The baseline a later sleep is read against (`sleep-gap.ts`).
+    takeSleepGap();
     const client = this.options.client;
     this.subscriptions.push(
       client.onSelectionChanged((event) => {
@@ -327,14 +340,20 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
 
   /**
    * The window went to sleep: see {@link asleep}. A settle still running
-   * stops; what it holds waits for the next wake.
+   * stops; what it holds waits for the next wake. One reported within the
+   * settle of an inferred wake waits for its resume (see
+   * {@link inferredWakeAt}).
    */
   noteSuspended(): void {
-    if (this.asleep) return;
-    this.asleep = true;
-    this.sleeps += 1;
-    this.cancelSettle?.();
-    this.cancelSettle = null;
+    if (this.asleep || this.deferredSuspendOffset !== null) return;
+    if (
+      this.inferredWakeAt !== null &&
+      performance.now() - this.inferredWakeAt < WAKE_SETTLE_MS
+    ) {
+      this.deferredSuspendOffset = clockOffset();
+      return;
+    }
+    this.fallAsleep();
   }
 
   /**
@@ -343,7 +362,42 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
    * after the wake can count against a host.
    */
   noteResumed(): void {
+    const deferred = this.deferredSuspendOffset;
+    if (deferred !== null) {
+      this.deferredSuspendOffset = null;
+      // No sleep since that suspend: the pair reports the sleep already settled.
+      if (!sleptSince(deferred)) return;
+      this.fallAsleep();
+    }
     if (!this.asleep) return;
+    takeSleepGap();
+    this.wake();
+  }
+
+  private fallAsleep(): void {
+    takeSleepGap();
+    this.inferredWakeAt = null;
+    this.asleep = true;
+    this.sleeps += 1;
+    this.cancelSettle?.();
+    this.cancelSettle = null;
+  }
+
+  /**
+   * A sleep the clocks show and nothing reported (see `sleep-gap.ts`): the
+   * window sleeps and wakes at once, before the report that found it is
+   * handled, so the hosts it had sessions with settle.
+   */
+  private inferSleep(): void {
+    if (this.asleep || takeSleepGap() === null) return;
+    // A suspend waiting for its resume announced this very sleep.
+    this.deferredSuspendOffset = null;
+    this.fallAsleep();
+    this.wake();
+    this.inferredWakeAt = performance.now();
+  }
+
+  private wake(): void {
     this.asleep = false;
     for (const session of this.sessions.values()) {
       if (session.sleepsBeforeOpen < this.sleeps)
@@ -388,7 +442,9 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     hostInstanceId: string | null | undefined,
   ): void {
     // A session opening is the window awake, whether or not the wake signal
-    // arrived: a missed one must not leave every later failure inert.
+    // arrived: a missed one must not leave every later failure inert. A sleep
+    // nothing reported is found first, so this session opens after it.
+    this.inferSleep();
     this.noteResumed();
     const announcement = {
       hostId,
@@ -418,13 +474,15 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
 
   /**
    * A loss seen asleep, or of a host that still settles, waits for the settle:
-   * the session it ends was opened before the sleep.
+   * the session it ends was opened before the sleep. A sleep nothing reported
+   * is found first, while the session still counts, so its host settles.
    */
   sessionLost(
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
   ): void {
+    this.inferSleep();
     this.sessions.delete(sessionId);
     if (this.asleep || this.settlingHosts.has(hostId)) {
       this.settlingHosts.add(hostId);
@@ -589,6 +647,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     const inert = (): void => {
       this.reportDial(hostId, attemptId, transportKind, "indeterminate");
     };
+    this.inferSleep();
     if (this.asleep) {
       inert();
       return;
