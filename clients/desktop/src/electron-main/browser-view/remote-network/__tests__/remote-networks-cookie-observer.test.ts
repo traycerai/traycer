@@ -297,6 +297,8 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     readonly online: () => boolean;
     readonly onPortOpen: (hostId: string, port: FakeTunnelSessionPort) => void;
     readonly closeGuests?: (partitionSession: object) => Promise<void>;
+    /** Every delta offered to the home, online or not. */
+    readonly offered?: RemotePartitionObservedDelta[];
   }): RemoteNetworks {
     const networks = new RemoteNetworks({
       userId: options.userId,
@@ -312,6 +314,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       closeGuests: options.closeGuests ?? (async () => undefined),
       lookup: async () => [],
       onPartitionDelta: (event) => {
+        options.offered?.push(event);
         if (!options.online()) return false;
         options.delivered.push(event);
         return true;
@@ -545,6 +548,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       ],
     ]);
     const delivered: RemotePartitionObservedDelta[] = [];
+    const offered: RemotePartitionObservedDelta[] = [];
     let isOnline = false;
     const networks = makeNetworks({
       userId: () => "user-a",
@@ -552,6 +556,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       delivered,
       online: () => isOnline,
       onPortOpen: () => undefined,
+      offered,
     });
 
     const answer = await networks.ensure("home-1");
@@ -569,6 +574,8 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       path: "/",
     });
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+    // Never offered at all, not merely refused because the home is offline.
+    expect(offered).toEqual([]);
     expect(delivered).toEqual([]);
 
     // Pass grace window, then remove a session cookie while offline.
@@ -624,6 +631,9 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
 
     expect(delivered).toHaveLength(1);
     expect(delivered[0]?.delta.domain).toBe("retry.test");
+    expect(offered.map((event) => event.delta.domain)).not.toContain(
+      "seed.test",
+    );
   });
 
   it("emits unsuppressed removals on clearSiteInTab and clearRemoteSiteForUser (including cold persisted entries and session cookies)", async () => {
