@@ -50,7 +50,10 @@ import {
   focusBrowserGuestOnceShown,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { resolveTileOverlay } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
-import type { TileOverlaySurface } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
+import type {
+  TileOverlaySurface,
+  TileOverlayView,
+} from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type {
   BrowserViewNativeTabStatusChange,
   BrowserViewStatus,
@@ -684,11 +687,14 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
   }, [bindSurface, bindingId, registrationId, showStartPage, tileKey, visible]);
 
   const remoteComputerName = useRemoteBrowserComputerName(hostId);
-  const overlay = resolveTileOverlay(
-    effectiveStatus,
-    surfaceReady,
-    navigationStalled,
-    reading.documentCommitted,
+  const overlay = withCertificateCard(
+    certificateError !== null,
+    resolveTileOverlay(
+      effectiveStatus,
+      surfaceReady,
+      navigationStalled,
+      reading.documentCommitted,
+    ),
   );
 
   return (
@@ -775,6 +781,20 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
       </BrowserViewportFrame>
     </div>
   );
+}
+
+/**
+ * A certificate error arrives as a `dead` status and as its own card, which
+ * names the error and carries Proceed. The card is the whole surface for it:
+ * the tile's overlay is neither drawn nor in the way while the card is up, or
+ * its dead surface would sit over the card.
+ */
+function withCertificateCard(
+  certificateCardShown: boolean,
+  overlay: TileOverlayView,
+): TileOverlayView {
+  if (!certificateCardShown) return overlay;
+  return { visible: false, blocking: false, surface: "loading" };
 }
 
 /**

@@ -945,6 +945,55 @@ describe("ElectronTabSurface", () => {
     expect(browserGuestOverlay("registration-1")?.contains(proceed)).toBe(true);
   });
 
+  it("shows a certificate error as its card alone, with no dead-tab surface over it", async () => {
+    const bridge = state.bridge;
+    if (bridge === null) throw new Error("bridge missing");
+    mountGuestForTile();
+    state.certificateError = {
+      viewTabId: "view-tab-1",
+      paneId: "pane-1",
+      tileInstanceId: NODE.instanceId,
+      pageSessionId: "page-session-1",
+      certificateErrorId: "certificate-1",
+      url: "https://self-signed.example/",
+      hostname: "self-signed.example",
+      error: "net::ERR_CERT_AUTHORITY_INVALID",
+      fingerprint: "AB:CD",
+      subject: "self-signed.example",
+      issuer: "self-signed.example",
+    };
+    renderTile(createRecordingBinding());
+    expect(await waitForGuestState("presented")).toBe("presented");
+
+    // Main reports the tab `dead` for the same error it sends the card for.
+    act(() => {
+      bridge.emitStatus({
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        registrationId: "registration-1",
+        url: "https://example.com/",
+        title: null,
+        status: "dead",
+        reason: "Certificate error",
+        canGoBack: false,
+        canGoForward: false,
+        zoomPercent: 100,
+        navigationAttempt: 1,
+      });
+    });
+
+    expect(
+      screen.getByRole("button", { name: "Proceed for this origin" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("Browser tab unavailable")).toBeNull();
+    // The tile's own overlay is not drawn and leaves the pointer to the card.
+    const layer = screen.getByText("Loading").closest("[aria-hidden]");
+    expect(layer?.getAttribute("aria-hidden")).toBe("true");
+    expect(layer?.classList.contains("opacity-0")).toBe(true);
+    expect(layer?.classList.contains("pointer-events-none")).toBe(true);
+  });
+
   it("re-attaches when a hidden tile comes back", async () => {
     const binding = createRecordingBinding();
     const view = renderTile(binding);
