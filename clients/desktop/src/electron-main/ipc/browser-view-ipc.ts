@@ -454,6 +454,11 @@ export function registerBrowserViewIpc(
     },
     onDownloadChange: onBrowserViewDownloadChange,
     onCertificateError: onBrowserViewCertificateError,
+    // Reached only by a person's Reload, address or reopened task, never by
+    // the crash itself, so a page that keeps crashing cannot loop.
+    onCrashedGuestReplaced: (capability) => {
+      sessions.reportGuestsClosed([capability], "replaced");
+    },
     onWindowChange: (listener) => {
       bridge.windowRegistry.on("change", listener);
       return () => {
