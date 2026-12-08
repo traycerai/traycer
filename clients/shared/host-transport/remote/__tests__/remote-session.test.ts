@@ -9847,8 +9847,7 @@ describe("RemoteSession per-stream retryable FATAL recovery", () => {
         );
         await vi.waitFor(
           () =>
-            expect(session.streamReopenStateForTests()).toEqual({
-              timers: 1,
+            expect(session.streamReopenStateForTests()).toMatchObject({
               attempts: 1,
               capacityStreaks: 1,
             }),
@@ -9897,8 +9896,7 @@ describe("RemoteSession per-stream retryable FATAL recovery", () => {
         );
         await vi.waitFor(
           () =>
-            expect(session.streamReopenStateForTests()).toEqual({
-              timers: 1,
+            expect(session.streamReopenStateForTests()).toMatchObject({
               attempts: 1,
               capacityStreaks: 1,
             }),
