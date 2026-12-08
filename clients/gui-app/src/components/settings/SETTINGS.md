@@ -3975,11 +3975,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       composer offers "Every provider", and a shared row keeps Edit and Remove. A
       host that answers refuses those writes (`unsupported_scope` for a
       create or import, `unsupported_action` for an edit, update or remove),
-      so the composer offers "<provider> only" and the served environment, and a
+      so the composer offers "<provider> only", and a
       row directly in a `.agents/skills` folder (`isSharedFolderSkill`) keeps its
       Shared badge without Edit or Remove. A folder under the served root the
-      room has not captured remains editable. The environment option is offered
-      for import and hands its source to `EnvironmentSkillImportDialog`.
+      room has not captured remains editable.
   - **Model Providers is the visual layer of `opencode auth login`**
     (`provider-model-providers-tab.tsx` +
     `provider-model-provider-connect-dialog.tsx`): the UPSTREAM LLM credentials

@@ -14,7 +14,6 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProviderSkillComposerDialog } from "@/components/settings/panels/provider-skill-composer-dialog";
 import type {
-  ServedSkillEnvironment,
   SkillAudience,
   SkillAuthoring,
 } from "@/components/settings/panels/provider-skill-composer-model";
@@ -78,19 +77,12 @@ function inspectData(
   };
 }
 
-const PERSONAL: ServedSkillEnvironment = {
-  environmentId: "env_me",
-  name: "Personal",
-  team: false,
-};
-
 function renderDialog(
   overrides: Partial<{
     authoring: SkillAuthoring;
     listScope: ProviderNativeScope;
     providerRoot: string | null;
     audiences: readonly SkillAudience[];
-    environment: ServedSkillEnvironment;
     pending: boolean;
   }>,
 ) {
@@ -100,7 +92,6 @@ function renderDialog(
     >();
   onMutate.mockResolvedValue({ kind: "skills", skills: [] });
   const onClose = vi.fn<() => void>();
-  const onEnvironmentImport = vi.fn<(source: string) => void>();
   render(
     <ProviderSkillComposerDialog
       providerLabel="Codex"
@@ -110,14 +101,12 @@ function renderDialog(
         overrides.providerRoot === undefined ? null : overrides.providerRoot
       }
       audiences={overrides.audiences ?? ["shared", "provider"]}
-      environment={overrides.environment ?? PERSONAL}
-      onEnvironmentImport={onEnvironmentImport}
       pending={overrides.pending ?? false}
       onMutate={onMutate}
       onClose={onClose}
     />,
   );
-  return { onMutate, onClose, onEnvironmentImport };
+  return { onMutate, onClose };
 }
 
 function fillSource(value: string): void {
@@ -580,53 +569,6 @@ describe("<ProviderSkillComposerDialog />", () => {
       action: "inspect",
       source: "owner/repo",
       scope: "global",
-    });
-  });
-
-  describe("on a host that runs environments", () => {
-    const ENVIRONMENT_HOST: readonly SkillAudience[] = [
-      "provider",
-      "environment",
-    ];
-
-    it("offers the provider's own folder, selected, and the served environment by name, and no Every provider", () => {
-      renderDialog({ authoring: BOTH, audiences: ENVIRONMENT_HOST });
-
-      const own = screen.getByLabelText<HTMLInputElement>(/Codex only/);
-      expect(own.checked).toBe(true);
-      expect(screen.getByLabelText<HTMLInputElement>(/^Personal/).checked).toBe(
-        false,
-      );
-      expect(screen.queryByLabelText(/Every provider/)).toBeNull();
-    });
-
-    it("hands an import's source to the environment's import, without reading it here", async () => {
-      const user = userEvent.setup();
-      const { onMutate, onEnvironmentImport } = renderDialog({
-        authoring: BOTH,
-        audiences: ENVIRONMENT_HOST,
-      });
-
-      await user.click(screen.getByLabelText(/^Personal/));
-      fillSource(" owner/repo ");
-      await user.click(screen.getByRole("button", { name: "Add skill" }));
-
-      expect(onEnvironmentImport).toHaveBeenCalledWith("owner/repo");
-      expect(onMutate).not.toHaveBeenCalled();
-    });
-
-    it("names a team the host serves and says whose hosts its skills reach", () => {
-      renderDialog({
-        authoring: BOTH,
-        audiences: ENVIRONMENT_HOST,
-        environment: { environmentId: "env_acme", name: "Acme", team: true },
-      });
-
-      const choice = screen.getByLabelText<HTMLInputElement>(/^Acme/);
-      expect(choice.closest("label")?.textContent).toContain(
-        "every member's hosts",
-      );
-      expect(screen.queryByLabelText(/^Personal/)).toBeNull();
     });
   });
 

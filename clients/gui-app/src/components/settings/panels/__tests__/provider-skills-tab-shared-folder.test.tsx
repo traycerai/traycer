@@ -240,47 +240,6 @@ describe("a shared folder's skill on a host that runs environments", () => {
     expect(dialog.getByRole("button", { name: "Edit" })).toBeDefined();
     expect(dialog.getByRole("button", { name: "Remove" })).toBeDefined();
   });
-
-  it("carries an import's source from the composer to the environment's import", () => {
-    render(<ProviderSkillsTab state={state()} />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Add skill" }));
-    fireEvent.click(screen.getByLabelText(/^Personal/));
-    fireEvent.change(screen.getByLabelText("Skill source"), {
-      target: { value: "owner/repo" },
-    });
-    fireEvent.click(
-      within(screen.getByRole("dialog")).getByRole("button", {
-        name: "Add skill",
-      }),
-    );
-
-    expect(screen.getByTestId("environment-import")).toBeDefined();
-    expect(shared.importDialogs).toContain("owner/repo");
-    expect(shared.importTargets).toContainEqual({ kind: "personal" });
-    expect(screen.queryByLabelText(/^Personal/)).toBeNull();
-  });
-
-  it("imports into the team a team-bound host serves", () => {
-    shared.served = { environmentId: "env_acme", name: "Acme", team: true };
-    render(<ProviderSkillsTab state={state()} />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Add skill" }));
-    fireEvent.click(screen.getByLabelText(/^Acme/));
-    fireEvent.change(screen.getByLabelText("Skill source"), {
-      target: { value: "owner/repo" },
-    });
-    fireEvent.click(
-      within(screen.getByRole("dialog")).getByRole("button", {
-        name: "Add skill",
-      }),
-    );
-
-    expect(shared.importTargets).toContainEqual({
-      kind: "team",
-      environmentId: "env_acme",
-    });
-  });
 });
 
 describe("a shared folder's skill on a host from before environments", () => {

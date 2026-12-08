@@ -185,36 +185,5 @@ export function useEnvironmentSkillHostMutations(
     onSuccess: (_result, request) =>
       invalidateConfigurationReads(queries, request.environmentId, SKILL_READS),
   });
-  const importSkills = useHostScopedMutationForClient(client, {
-    method: "environment.configuration.skills.import",
-    mutationKey: environmentMutationKeys.configurationSkillsImport(),
-    errorMessage: "Couldn't import from this source.",
-    invalidateMethods: ["providers.list"],
-    prepareRequest: (request) => {
-      cloudVerdictPreflight("environment.configuration.skills.import")();
-      return Promise.resolve(request);
-    },
-    onSuccess: (result, request) => {
-      if (result.outcome === "installed")
-        invalidateConfigurationReads(
-          queries,
-          request.environmentId,
-          SKILL_READS,
-        );
-    },
-  });
-  // A check of every skill's source, whose answer the state read shows.
-  const checkUpdates = useHostScopedMutationForClient(client, {
-    method: "environment.configuration.skills.state",
-    mutationKey: environmentMutationKeys.configurationSkillsCheckUpdates(),
-    errorMessage: "Couldn't check for updates.",
-    invalidateMethods: [],
-    prepareRequest: (request) => {
-      cloudVerdictPreflight("environment.configuration.skills.state")();
-      return Promise.resolve(request);
-    },
-    onSuccess: (_result, request) =>
-      invalidateConfigurationReads(queries, request.environmentId, SKILL_READS),
-  });
-  return { update, restoreBundled, importSkills, checkUpdates };
+  return { update, restoreBundled };
 }

@@ -89,8 +89,6 @@ import {
   useConfigurationSource,
   useCanEditConfiguration,
 } from "@/components/settings/environment/configuration-source";
-import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
-import { EnvironmentSkillImportDialog } from "@/components/settings/environment/environment-skill-import-dialog";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 
@@ -249,13 +247,11 @@ function ProviderSkillsTabBody({
   const environment = useSkillEnvironmentRoute();
   const audiences = skillAudiences({
     hostRunsEnvironments: environment.hostRunsEnvironments,
-    environmentAvailable: environment.served !== null,
     canProviderScope: skillProviderScopeVisible({
       effectiveScope,
       createScopes: caps.actionScopes.create,
       importScopes: caps.actionScopes.import,
     }),
-    effectiveScope,
   });
   const {
     personal: openSkillPersonal,
@@ -269,11 +265,6 @@ function ProviderSkillsTabBody({
     scope: effectiveScope,
     hostRunsEnvironments: environment.hostRunsEnvironments,
   });
-  // The source a composer handed to the environment's import.
-  const [environmentImport, setEnvironmentImport] = useState<string | null>(
-    null,
-  );
-
   const handleBrowse = useCallback(() => {
     void browseForWorkspace()
       .then((path) => {
@@ -461,41 +452,13 @@ function ProviderSkillsTabBody({
             listScope={effectiveScope}
             providerRoot={providerRoot}
             audiences={audiences}
-            environment={environment.served}
             pending={composerPending}
             onMutate={onComposerMutate}
-            onEnvironmentImport={(from) => {
-              setComposerOpen(false);
-              setEnvironmentImport(from);
-            }}
             onClose={() => {
               setComposerOpen(false);
             }}
           />
         ) : null}
-
-        {environmentImport === null || environment.served === null ? null : (
-          <ConfigurationSourceBoundary
-            target={
-              environment.served.team
-                ? {
-                    kind: "team",
-                    environmentId: environment.served.environmentId,
-                  }
-                : { kind: "personal" }
-            }
-            section={null}
-          >
-            <EnvironmentSkillImportDialog
-              hostClient={environment.hostClient}
-              searchable={false}
-              initialSource={environmentImport}
-              onClose={() => {
-                setEnvironmentImport(null);
-              }}
-            />
-          </ConfigurationSourceBoundary>
-        )}
 
         {openSkill === null ? null : (
           <ProviderSkillDetailDialog
@@ -510,11 +473,7 @@ function ProviderSkillsTabBody({
                     reason:
                       environment.hostRunsEnvironments === null
                         ? HOST_NOT_KNOWN_REASON
-                        : sharedFolderReadOnlyReason(
-                            effectiveScope === "global"
-                              ? (environment.served?.name ?? null)
-                              : null,
-                          ),
+                        : sharedFolderReadOnlyReason(),
                   }
                 : skillRemovability({
                     removeScopes: allowed.removeScopes,

@@ -60,10 +60,8 @@ import { useConfigurationName } from "./mcp-servers-model";
 import {
   AUTO_UPDATE_LABEL,
   BUILT_IN_SKILL_LINE,
-  CHECK_SKILL_UPDATES_LABEL,
   DELETED_BUILT_INS_HEADING,
   EVOLVE_LABEL,
-  IMPORT_SKILL_LABEL,
   READ_ONLY_EDIT_REFUSAL,
   skillRemovedLine,
   REMOVE_SKILL_LABEL,
@@ -85,7 +83,6 @@ import {
   skillPageLine,
   skillSourceLine,
   skillSourcePhrase,
-  skillUpstreamLine,
   skillWriteRefusal,
   skillsCardHeading,
   skillsReadFailed,
@@ -101,7 +98,6 @@ import { TeamSkills } from "./team-skills";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import { TeamViewingHostPicker } from "./team-viewing-host-picker";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
-import { EnvironmentSkillImportDialog } from "./environment-skill-import-dialog";
 import {
   typedWriteIssue,
   type ConfigurationWriteIssue,
@@ -166,14 +162,6 @@ function useServedSkills() {
     viewingHostId,
     "environment.configuration.skills.restoreBundled",
   );
-  const importable = useHostSupportsMethod(
-    viewingHostId,
-    "environment.configuration.skills.import",
-  );
-  const searchable = useHostSupportsMethod(
-    viewingHostId,
-    "environment.configuration.skills.search",
-  );
   // What only the serving host knows (an update available, the built-ins
   // it can restore), read beside the room's list: a pool knows neither.
   const stateReadable = useHostSupportsMethod(
@@ -192,9 +180,6 @@ function useServedSkills() {
     listVersion,
     query,
     state: state.data,
-    stateReadable,
-    importable,
-    searchable,
     switchesAvailable: switchesVersion !== null && switchesVersion !== false,
     removable,
     policiesSettable,
@@ -290,22 +275,10 @@ function EnvironmentSkills(props: {
   const { skills, revision } = query.data;
   // An editor checks sources and imports on the viewing host, which only a
   // picked host offers.
-  const checkable: boolean = canEdit && hosted && served.stateReadable;
-  const importable: boolean = hosted && served.importable;
   const list =
     props.providerId === null ? (
       <SkillsPageList
-        addControl={
-          canEdit ? (
-            <AddSkill
-              importable={importable}
-              searchable={served.searchable}
-              hostClient={served.scope.client}
-            />
-          ) : null
-        }
         listed={withServedState(query.data, served.state)}
-        checkable={checkable}
         canEdit={canEdit}
         canRemove={canRemove}
         switchesAvailable={served.switchesAvailable}
@@ -353,43 +326,6 @@ function SkillsReading(props: { readonly name: string }): ReactNode {
       <MutedAgentSpinner />
       {skillsReading(props.name)}
     </p>
-  );
-}
-
-/**
- * The import control under the list opens the source sheet.
- */
-function AddSkill(props: {
-  readonly importable: boolean;
-  /** The import offers a search of the public skills directory. */
-  readonly searchable: boolean;
-  readonly hostClient: HostClient<HostRpcRegistry> | null;
-}): ReactNode {
-  const [importing, setImporting] = useState(false);
-  const importAction = props.importable ? (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      onClick={() => setImporting(true)}
-    >
-      {IMPORT_SKILL_LABEL}
-    </Button>
-  ) : null;
-  return (
-    <>
-      <div className="flex max-w-full flex-wrap items-center gap-2">
-        {importAction}
-      </div>
-      {importing ? (
-        <EnvironmentSkillImportDialog
-          hostClient={props.hostClient}
-          searchable={props.searchable}
-          initialSource=""
-          onClose={() => setImporting(false)}
-        />
-      ) : null}
-    </>
   );
 }
 
@@ -476,11 +412,8 @@ function policyNeedsConfirm(
 }
 
 function SkillsPageList(props: {
-  /** Source import, under the list. `null` when adding is closed. */
-  readonly addControl: ReactNode;
   readonly listed: ListedSkills;
   /** The viewing host checks each skill's source again on asking. */
-  readonly checkable: boolean;
   /** May change the configuration's skills: their policies included. */
   readonly canEdit: boolean;
   /** May remove one: `canEdit` on a serving tier that removes skills. */
@@ -502,8 +435,9 @@ function SkillsPageList(props: {
   const name = useConfigurationName();
   const readClient = useConfigurationReadClient();
   const { remove, setPolicy } = useEnvironmentSkillMutations(readClient);
-  const { update, restoreBundled, checkUpdates } =
-    useEnvironmentSkillHostMutations(props.hostClient);
+  const { update, restoreBundled } = useEnvironmentSkillHostMutations(
+    props.hostClient,
+  );
   // The open detail follows its row in the list as it is read again: its
   // version and Update now, after an update or anyone else's change.
   const [openName, setOpenName] = useState<string | null>(null);
@@ -651,30 +585,15 @@ function SkillsPageList(props: {
   };
 
   const canUpdate = (skill: EnvironmentSkillV11): boolean =>
-    props.canEdit && props.hosted && props.updatable && skill.updateAvailable;
+    props.canEdit &&
+    props.hosted &&
+    props.updatable &&
+    skill.origin === "bundled" &&
+    skill.updateAvailable;
 
-  const checkAction =
-    props.checkable && skills.some((skill) => skill.upstream !== null) ? (
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={checkUpdates.isPending}
-        onClick={() => {
-          if (source.kind !== "pool") return;
-          checkUpdates.mutate({
-            environmentId: source.environmentId,
-            refresh: true,
-          });
-        }}
-      >
-        {CHECK_SKILL_UPDATES_LABEL}
-        {checkUpdates.isPending ? <MutedAgentSpinner /> : null}
-      </Button>
-    ) : null;
   return (
     <SkillsPage>
-      <SkillsListHeading skillCount={skills.length} check={checkAction} />
+      <SkillsListHeading skillCount={skills.length} />
       {skills.length === 0 ? (
         <p className="text-ui-sm text-muted-foreground">{noSkillsLine(name)}</p>
       ) : (
@@ -703,14 +622,6 @@ function SkillsPageList(props: {
                         <Badge variant="info">{SKILL_UPDATE_AVAILABLE}</Badge>
                       ) : null}
                     </div>
-                    {skill.upstream === null ? null : (
-                      <div className="wrap-anywhere text-ui-xs text-muted-foreground">
-                        {skillUpstreamLine(
-                          skill.upstream.source,
-                          skill.upstream.ref,
-                        )}
-                      </div>
-                    )}
                     {skill.description === null ? null : (
                       <div className="wrap-anywhere text-ui-xs text-muted-foreground">
                         {skill.description}
@@ -831,7 +742,6 @@ function SkillsPageList(props: {
           </CollapsibleContent>
         </Collapsible>
       )}
-      {props.addControl}
       {removing === null ? null : (
         <RemoveSkillDialog
           skill={removing}
@@ -904,15 +814,11 @@ function SkillsPageList(props: {
   );
 }
 
-function SkillsListHeading(props: {
-  readonly skillCount: number;
-  readonly check: ReactNode;
-}): ReactNode {
-  if (props.skillCount === 0 && props.check === null) return null;
+function SkillsListHeading(props: { readonly skillCount: number }): ReactNode {
+  if (props.skillCount === 0) return null;
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-ui-sm font-medium">Skills</h2>
-      {props.check}
     </div>
   );
 }
@@ -1004,7 +910,7 @@ function policyOptions(skill: EnvironmentSkillV11): ReadonlyArray<{
   readonly value: EnvironmentSkillPolicy;
   readonly label: string;
 }> {
-  const follows = skill.origin === "bundled" || skill.upstream !== null;
+  const follows = skill.origin === "bundled";
   return (["auto-update", "evolve", "frozen"] as const)
     .filter((policy) => follows || policy !== "auto-update")
     .map((policy) => ({ value: policy, label: SKILL_POLICY_LABELS[policy] }));
@@ -1096,11 +1002,8 @@ function editable(canEdit: boolean, skill: EnvironmentSkillV11): boolean {
 
 /** Where a skill's version comes from, as the detail's Source row says it. */
 function skillOriginLine(skill: EnvironmentSkillV11): string | null {
-  let from: string;
-  if (skill.upstream !== null) from = `Imported from ${skill.upstream.source}`;
-  else if (skill.origin === "bundled") from = "Built-in";
-  else return null;
-  return skill.version === null ? from : `${from} · ${skill.version}`;
+  if (skill.origin !== "bundled") return null;
+  return skill.version === null ? "Built-in" : `Built-in · ${skill.version}`;
 }
 
 /**
