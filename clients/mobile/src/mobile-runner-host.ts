@@ -749,6 +749,17 @@ export class MobileRunnerHost implements IRunnerHost {
       poolConfigured: this.poolBaseUrl.length > 0,
     });
     this.selectionAuthority = this.selectionAuthorityMount.client;
+    // In a browser, another tab of the app that picks a computer writes the
+    // same key; this tab's engine reads it again. A phone has one web view,
+    // so no such event comes.
+    window.addEventListener("storage", (event) => {
+      const { identityKey } = this.selectionIdentity.current();
+      if (
+        identityKey !== null &&
+        (event.key === null || event.key === preferredHostKey(identityKey))
+      )
+        this.selectionAuthorityMount.engine.reloadPreferredHost();
+    });
     // The identity port follows the token store: the stored credential IS the
     // phone's signed-in identity (there is no separate auth-session process).
     // The generation advances only when the USER changes - `syncSelectionId`
