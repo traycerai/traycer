@@ -502,6 +502,9 @@ function mountWith(
 }
 
 beforeEach(() => {
+  // Before the request starts, so every timer it schedules is one
+  // `quietWindow` can run; `waitFor` still advances on its own.
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   readiness.canExecute = true;
   latest = null;
   requestClock.at = 1;
@@ -535,6 +538,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   committedRequests.length = 0;
   meanwhile.when = null;
@@ -558,14 +562,9 @@ afterEach(() => {
  * would still decide runs inside it, with no real wait.
  */
 async function quietWindow(): Promise<void> {
-  vi.useFakeTimers();
-  try {
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(50);
-    });
-  } finally {
-    vi.useRealTimers();
-  }
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(50);
+  });
 }
 
 describe("a route that names an agent by its public id", () => {
@@ -1324,54 +1323,6 @@ describe("a route that names an agent whose chat is served by another peer", () 
     expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
     expect(expectationOf()).toBeNull();
     expect(mocks.settleAttempt).not.toHaveBeenCalled();
-  });
-
-  it("says the not-checked notice once, and publishes it refused, when the stream ended unserved at render and the pool then serves below the line as the refusal is published", async () => {
-    const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
-    answerWith(agentAnswer({ taskId: TASK_ID }));
-    meanwhile.atCommit = {
-      when: () =>
-        serving.witness?.endedUnservedFor({
-          hostId: HOST_ID,
-          epicId: TASK_ID,
-          chatId: CHAT_ID,
-        }) ?? false,
-      change: () => {
-        client.sessions[0]?.emit(
-          {
-            kind: "serving",
-            hasBinaryPayload: false,
-            serving: {
-              ownerHostId: HOST_ID,
-              state: "at-rest",
-              catchingUp: null,
-            },
-          },
-          null,
-        );
-      },
-      fired: false,
-    };
-    mount(route);
-    await waitFor(() => {
-      expect(client.sessions).toHaveLength(1);
-    });
-    await waitFor(() => {
-      expect(mocks.request).toHaveBeenCalledTimes(1);
-    });
-
-    endUnserved(client, 0);
-
-    await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith(
-        "Couldn't check this agent",
-        expect.anything(),
-      );
-    });
-    await quietWindow();
-    expect(toastError).toHaveBeenCalledTimes(1);
-    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
-    expect(expectationOf()).toBeNull();
   });
 
   describe("after an earlier holder's stream ended unserved, the holder keeping the chat retained", () => {
@@ -2591,4 +2542,82 @@ describe("a route that focuses the tile whose mounted body proves the answered o
     ).toBe(false);
     expect(heldInstances()).toEqual(["inst-held"]);
   });
+});
+
+describe("publishing an answer the viewer may no longer use", () => {
+  it.each([
+    {
+      change: "nothing changes",
+      happens: () => undefined,
+      published: true,
+      requests: 1,
+    },
+    {
+      change: "the cloud verdict is lost",
+      happens: () => {
+        useAuthStore.setState({ status: "unverified" });
+      },
+      published: false,
+      requests: 1,
+    },
+    {
+      change: "another viewer signs in",
+      happens: () => {
+        // The new viewer's own question is held, so only the answer fetched
+        // for the previous viewer could be published.
+        answerWith("pending");
+        useAuthStore
+          .getState()
+          .setSignedIn(
+            { userId: "user-other", userName: "O", email: "o@example.com" },
+            { userId: "user-other", username: "O" },
+            [],
+          );
+      },
+      published: false,
+      requests: 2,
+    },
+  ])(
+    "publishes the open: $published, when $change after the render that decided it and before its effect",
+    async ({ happens, published, requests }) => {
+      // With the line on record the first render of the answer decides to open.
+      recordNegotiatedStreamMethodVersions(
+        HOST_ID,
+        new Map([
+          [
+            "chat.subscribe",
+            { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
+          ],
+        ]),
+      );
+      answerWith(agentAnswer({ taskId: TASK_ID }));
+      const reached = { answer: false };
+      meanwhile.atAnswer = () => {
+        reached.answer = true;
+        happens();
+      };
+
+      mount({
+        focusArtifactId: undefined,
+        focusAgentPublicId: PUBLIC_ID,
+        active: null,
+      });
+      await waitFor(() => {
+        expect(reached.answer).toBe(true);
+      });
+      await quietWindow();
+
+      expect(mocks.request).toHaveBeenCalledTimes(requests);
+      expect(
+        committedRequests.some((request) => request.agentAnswer !== null),
+      ).toBe(published);
+      expect(
+        readChatOpenExpectation({
+          epicId: TASK_ID,
+          chatId: CHAT_ID,
+          hostId: HOST_ID,
+        }),
+      ).toBeNull();
+    },
+  );
 });

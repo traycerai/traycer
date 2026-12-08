@@ -718,6 +718,7 @@ describe("an incoming desktop layout and the desktop write queue", () => {
         await desktop.bridge.flush();
 
         expect(desktop.savedInstances(TAB)).toContain("inst-ordinary");
+        expect(desktop.savedInstances(TAB)).toContain("inst-bystander");
         expect(desktop.savedInstances(TAB)).not.toContain(B);
         expect(desktop.saved().landingDrafts).toEqual([]);
         expect(desktop.saved().activeLandingDraftId).toBeNull();
@@ -868,6 +869,34 @@ describe("filing an open beside a tile tagged with another owner", () => {
     expect(
       installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1").kind,
     ).toBe("filed");
+  });
+});
+
+describe("an incoming layout holding a retired tile that no pane lists", () => {
+  it("publishes no ref for it", () => {
+    openB();
+    fileB(false);
+    useEpicCanvasStore.getState().openTileInTab(TAB, chatTile(A, OWNER_A));
+    expect(openChatInstances()).toEqual([A]);
+
+    useEpicCanvasStore.setState((state) => {
+      const canvas = state.canvasByTabId[TAB];
+      if (canvas === undefined) throw new Error("no canvas");
+      return {
+        canvasByTabId: {
+          ...state.canvasByTabId,
+          [TAB]: {
+            ...canvas,
+            tilesByInstanceId: {
+              ...canvas.tilesByInstanceId,
+              [B]: chatTile(B, null),
+            },
+          },
+        },
+      };
+    });
+
+    expect(openChatInstances()).toEqual([A]);
   });
 });
 

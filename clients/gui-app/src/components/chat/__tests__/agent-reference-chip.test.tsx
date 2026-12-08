@@ -121,6 +121,7 @@ import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-reco
 import { AgentRolesEnabledContext } from "@/hooks/runner/use-runner-feature-settings-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import type { TilePlacement } from "@/stores/epics/canvas/actions";
 import {
@@ -900,11 +901,10 @@ describe("a click with the open's tab holding a tile at the chip's address", () 
 
     fireEvent.click(chip);
 
+    // The open and any notice of it are one synchronous step, so the click is
+    // decided once the open is seen.
     await waitFor(() => {
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
-    });
-    await act(async () => {
-      await Promise.resolve();
     });
     expect(toastError).not.toHaveBeenCalled();
     expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
@@ -1077,6 +1077,14 @@ describe("an open that states no expectation of its own, with an expectation hel
     );
   }
 
+  /** The tile on show in the one pane `tabId` holds. */
+  function activeTileOf(tabId: string): string | null {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas === undefined) return null;
+    const panes = collectPanes(canvas.root);
+    return panes.length === 1 ? panes[0].activeTabId : null;
+  }
+
   function expectNotChecked(
     before: CanvasSnapshot,
     held: ChatOpenExpectationEntry,
@@ -1172,6 +1180,9 @@ describe("an open that states no expectation of its own, with an expectation hel
         await waitFor(() => {
           expect(mocks.openTile).toHaveBeenCalledTimes(1);
         });
+        await waitFor(() => {
+          expect(activeTileOf("tab-open")).toBe("inst-b");
+        });
         expect(canvasNow()).not.toEqual(before);
         expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual(["inst-b"]);
         expect(tilesOf("tab-open")).toEqual(["inst-b", "inst-other"]);
@@ -1221,12 +1232,14 @@ describe("an open that states no expectation of its own, with an expectation hel
       answerAsB();
       renderMarkdown(listedAsB(), `Ask ${PUBLIC_B} now.`);
       const chip = await chipOfChatA();
+      expect(activeTileOf("tab-open")).toBe("inst-other");
 
       fireEvent.click(chip);
 
       await waitFor(() => {
-        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+        expect(activeTileOf("tab-open")).toBe("inst-b");
       });
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
       expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual(["inst-b"]);
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
       expect(toastError).not.toHaveBeenCalled();
@@ -1340,6 +1353,54 @@ describe("an open that states no expectation of its own, with an expectation hel
       });
       expectRefusedBesideA(before);
     });
+  });
+});
+
+describe("a click with the task's header closed and an expectation held at the address", () => {
+  async function clickHolding(
+    publicId: string,
+  ): Promise<ChatOpenExpectationEntry> {
+    answerWithPublicId();
+    servingChatSubscribe(CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR, HOST_ID);
+    useEpicCanvasStore.getState().closeTab("tab-open");
+    installChatOpenExpectation(
+      addressOf(CHAT_A_ID),
+      { ownerUserId: OWNER_KEY, publicId },
+      publicId,
+    );
+    const held = readChatOpenExpectation(addressOf(CHAT_A_ID));
+    if (held === null) throw new Error("the expectation was not filed");
+    expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(
+      "tab-open",
+    );
+    const handle = openEpicListing({ chats: [CHAT_A] });
+    statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
+    renderMarkdown(handle, `Ask ${PUBLIC_A} now.`);
+    fireEvent.click(await chipOfChatA());
+    return held;
+  }
+
+  it("leaves the header closed when the held expectation names another public id", async () => {
+    const held = await clickHolding("agt-public-2");
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    });
+    expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(
+      "tab-open",
+    );
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toEqual(held);
+  });
+
+  it("reveals the header when the held expectation agrees", async () => {
+    await clickHolding(PUBLIC_A);
+
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
+    expect(useEpicCanvasStore.getState().openTabOrder).toContain("tab-open");
+    expect(toastError).not.toHaveBeenCalled();
   });
 });
 
@@ -2028,7 +2089,7 @@ describe("whether the host can be asked is decided before the click", () => {
     expect(mocks.request).not.toHaveBeenCalled();
   });
 
-  describe("when the session peer's handshake states no agent.resolveReference, with only the pool reachable", () => {
+  describe("when the session peer's handshake states no agent.resolveReference", () => {
     it("is not checked, opening nothing and asking nothing, for the old lookup's winner when a tile of another owner holds the address", async () => {
       holdChatTile("owner-key-other");
       renderMarkdown(
@@ -2414,7 +2475,9 @@ async function clickWithAndHold(
   answerWithPublicId();
   const held = holdReCheck();
   const view = renderMarkdown(handle, `Ask ${text} now.`);
-  fireEvent.click(await chipOfChatA(), init);
+  const chip = await chipOfChatA();
+  if (init.button === undefined) fireEvent.click(chip, init);
+  else auxclick(chip, init.button);
   await waitFor(() => {
     expect(resolveCalls(mocks.request)).toBe(1);
   });
@@ -4212,13 +4275,13 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
         if (placed)
           readAtPlacement.push(readChatOpenExpectation(addressOf(CHAT_A_ID)));
       });
+      onTestFinished(stopWatching);
       const chat = await crossHostChatAtRest();
       const click = await clickAndHold(chat.handle, CHAT_A_ID, AT_THE_LINE);
       await answered(chat.client, click);
       await waitFor(() => {
         expect(mocks.openTile).toHaveBeenCalledTimes(1);
       });
-      stopWatching();
 
       const instanceId = expectNewTileInTheActiveTab();
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toEqual(held);
@@ -4263,6 +4326,9 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
         const instances = chatInstancesOnCanvas(CHAT_A_ID);
         expect(instances).toHaveLength(2);
         expect(instances).toContain("instance-in-the-other-tab");
+        expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
+          modifiers: { middle: "button" in init && init.button === 1 },
+        });
         expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toEqual(held);
         expect(toastError).not.toHaveBeenCalled();
       },
@@ -4811,6 +4877,53 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       await waitFor(() => {
         expect(mocks.openTile).toHaveBeenCalledTimes(1);
       });
+    });
+
+    it("focuses the agent's proven tile that appeared during an attempt that records no line", async () => {
+      const client = serveChat(AT_THE_LINE - 1);
+      resetNegotiatedStreamVersions();
+      const gate = Promise.withResolvers<void>();
+      mocks.settleAttempt.mockImplementation(async () => {
+        await gate.promise;
+        return "settled";
+      });
+      await clickWinner(client);
+      state(client, "live");
+      await waitFor(() => {
+        expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      });
+
+      const activeTile = (): string | null => {
+        const canvas = useEpicCanvasStore.getState().canvasByTabId["tab-open"];
+        return canvas === undefined
+          ? null
+          : collectPanes(canvas.root)[0].activeTabId;
+      };
+      holdChatTile(OWNER_KEY);
+      act(() => {
+        useEpicCanvasStore.getState().openTileInTab(
+          "tab-open",
+          makeOpenableNodeRef({
+            id: "spec-over-the-chat",
+            instanceId: "inst-over-the-chat",
+            type: "spec",
+            name: "Spec",
+            hostId: HOST_ID,
+          }),
+        );
+      });
+      expect(activeTile()).toBe("inst-over-the-chat");
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+
+      await waitFor(() => {
+        expect(activeTile()).toBe("inst-held");
+      });
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual(["inst-held"]);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
     });
 
     it("says it could not check, and opens nothing, when the chat moves to the pool while the attempt runs, whatever line the attempt records for the first peer", async () => {

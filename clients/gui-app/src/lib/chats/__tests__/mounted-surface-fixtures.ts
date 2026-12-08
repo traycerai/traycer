@@ -153,6 +153,7 @@ export function mountLiveSurface(args: {
     });
   }
   mountUnder(token);
+  let unmounted = false;
   const stopFollowing = subscribeChatOpenExpectations(() => {
     const next = heldToken();
     if (next === token) return;
@@ -163,11 +164,12 @@ export function mountLiveSurface(args: {
       mountUnder(next);
     } catch {
       queueMicrotask(() => {
-        if (token === next) mountUnder(next);
+        if (!unmounted && token === next) mountUnder(next);
       });
     }
   });
   const unmount = (): void => {
+    unmounted = true;
     stopFollowing();
     view?.unmount();
     view = null;

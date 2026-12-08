@@ -973,10 +973,8 @@ let browserPersistenceHydrating = false;
 let desktopProjectionBridge: DesktopPerWindowProjectionBridge | null = null;
 let applyingDesktopProjection = false;
 // Declared before the store is created: its first hydration may merge.
-let canvasWriteRule: {
-  readonly rule: CanvasWriteRule;
-  readonly retired: Set<string>;
-} | null = null;
+let canvasWriteRule: CanvasWriteRule | null = null;
+const retiredChatTileInstances = new Set<string>();
 /** The ruling a hydration merged in, run once the hydration is published. */
 let hydrationRulingOwed: (() => void) | null = null;
 /** Told of every chat tile a by-reference placement created under its token. */
@@ -1195,22 +1193,6 @@ function withoutClosedTilePayloadsByTabIds(
  */
 const MAX_CLOSED_TILE_PAYLOADS_PER_TAB = 20;
 
-/** Adds `ref` as the newest payload. Cap only after the canvas ruling. */
-function withClosedTilePayload(
-  forTab: Readonly<Record<string, ClosedTilePayload | undefined>>,
-  ref: EpicCanvasTileRef,
-  pendingCreate: boolean,
-): Readonly<Record<string, ClosedTilePayload | undefined>> {
-  const withoutDuplicate = Object.entries(forTab).filter(
-    ([instanceId]) => instanceId !== ref.instanceId,
-  );
-  const entries = [
-    ...withoutDuplicate,
-    [ref.instanceId, { node: ref, pendingCreate }] as const,
-  ];
-  return Object.fromEntries(entries);
-}
-
 function capClosedTilePayloads<T extends Partial<EpicCanvasStore>>(
   previous: EpicCanvasStore,
   next: T,
@@ -1321,12 +1303,20 @@ function captureClosedTilePayloads(
       : [],
   );
   if (removed.length === 0) return state.closedTilePayloadsByTabId;
-  const nextForTab = removed.reduce(
-    (forTab, ref) =>
-      withClosedTilePayload(forTab, ref, pendingCreateForClosedRef(state, ref)),
-    state.closedTilePayloadsByTabId[tabId] ?? {},
+  const payloads = new Map(
+    Object.entries(state.closedTilePayloadsByTabId[tabId] ?? {}),
   );
-  return { ...state.closedTilePayloadsByTabId, [tabId]: nextForTab };
+  for (const ref of removed) {
+    payloads.delete(ref.instanceId);
+    payloads.set(ref.instanceId, {
+      node: ref,
+      pendingCreate: pendingCreateForClosedRef(state, ref),
+    });
+  }
+  return {
+    ...state.closedTilePayloadsByTabId,
+    [tabId]: Object.fromEntries(payloads),
+  };
 }
 
 function clearClosedTilePendingCreate(
@@ -1688,6 +1678,23 @@ function withoutRetiredMembers(
       next = closed;
       closed = withMembersClosedInOnePane(next, tabId, members);
     }
+    const canvas = next.canvasByTabId[tabId];
+    if (canvas !== undefined) {
+      const tiles = Object.entries(canvas.tilesByInstanceId);
+      const remaining = tiles.filter(([id]) => !members.has(id));
+      if (remaining.length !== tiles.length) {
+        next = {
+          ...next,
+          canvasByTabId: {
+            ...next.canvasByTabId,
+            [tabId]: {
+              ...canvas,
+              tilesByInstanceId: Object.fromEntries(remaining),
+            },
+          },
+        };
+      }
+    }
     const payloads = next.closedTilePayloadsByTabId[tabId];
     if (
       payloads === undefined ||
@@ -1916,7 +1923,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           readonly node: EpicCanvasTileRef;
           readonly authority: ChatPlacementAuthority | undefined;
         },
-      ): TilePlacement => {
+      ): Omit<PlacedFocusTarget, "target"> => {
         const { node, authority } = input;
         const before = canvasForExistingTab(get(), tabId);
         // When the target pane's
@@ -1960,7 +1967,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               : []),
           ]);
         }
-        const { placement } = placeInTabCanvas(
+        const placed = placeInTabCanvas(
           tabId,
           (canvas) =>
             placeAtPaneEdge(canvas, targetPaneId, position, {
@@ -1976,7 +1983,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             target: analyticsTarget,
           });
         }
-        return placement;
+        return placed;
       };
       return {
         tabsById: {},
@@ -2530,7 +2537,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           { preview, authority },
         ) => {
           const before = canvasForExistingTab(get(), tabId);
-          const { placement } = placeInTabCanvas(
+          const placed = placeInTabCanvas(
             tabId,
             (canvas) => placeTile(canvas, node, preview, null),
             authority,
@@ -2539,10 +2546,10 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           if (before !== canvas) trackOpenedCanvasTile(node, source);
           return {
             target:
-              placement.kind === "authority-refused"
+              placed.placement.kind === "authority-refused"
                 ? null
                 : currentNestedFocusTargetForTab(get(), tabId),
-            placement,
+            ...placed,
           };
         },
 
@@ -2721,7 +2728,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           const before = canvasForExistingTab(get(), tabId);
           const targetPane =
             before === null ? null : findPaneById(before.root, paneId);
-          const { placement } = placeInTabCanvas(
+          const placed = placeInTabCanvas(
             tabId,
             (canvas) => placeTileInPane(canvas, paneId, ref, options),
             options.authority,
@@ -2730,11 +2737,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           if (before !== canvas) trackOpenedCanvasTile(ref, options.source);
           if (
             options.mode === "background" ||
-            placement.kind === "authority-refused"
+            placed.placement.kind === "authority-refused"
           )
-            return { target: null, placement };
+            return { target: null, ...placed };
           const after = currentNestedFocusTargetForTab(get(), tabId);
-          return { target: targetPane === null ? null : after, placement };
+          return { target: targetPane === null ? null : after, ...placed };
         },
 
         ensureEmptyPaneInTab: (tabId) => {
@@ -3100,13 +3107,13 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           splitPaneNode(tabId, targetPaneId, position, {
             node,
             authority: undefined,
-          }),
+          }).placement,
 
         placeSplitPaneWithNode: (tabId, targetPaneId, position, input) => {
           const before = canvasForExistingTab(get(), tabId);
-          const placement = splitPaneNode(tabId, targetPaneId, position, input);
+          const placed = splitPaneNode(tabId, targetPaneId, position, input);
           const after = canvasForExistingTab(get(), tabId);
-          return { target: changedCanvasFocusTarget(before, after), placement };
+          return { target: changedCanvasFocusTarget(before, after), ...placed };
         },
 
         prepareSplitPaneWithNodeFocusTarget: (
@@ -3300,7 +3307,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           flushChatTabViewportHandoff(
             emptiedPaneHandoffTargets(before, epicId, members),
           );
-          members.forEach((id) => canvasWriteRule?.retired.add(id));
+          markRetiredChatTileInstances(members);
           try {
             set((state) => withoutRetiredMembers(state, epicId, members));
           } finally {
@@ -4166,11 +4173,18 @@ export function tagMatchedChatTile(input: {
  * snapshot, a hydration, a tab's epic identity), to `rule` before it is
  * published. One rule: the chat open expectations'.
  */
-export function ruleCanvasWritesWith(
-  rule: CanvasWriteRule,
-  retired: Set<string>,
+export function ruleCanvasWritesWith(rule: CanvasWriteRule): void {
+  canvasWriteRule = rule;
+}
+
+export function markRetiredChatTileInstances(
+  instances: Iterable<string>,
 ): void {
-  canvasWriteRule = { rule, retired };
+  for (const id of instances) retiredChatTileInstances.add(id);
+}
+
+export function __resetRetiredChatTileInstancesForTests(): void {
+  retiredChatTileInstances.clear();
 }
 
 function canvasVisibilityChanged(
@@ -4215,18 +4229,18 @@ function ruledCanvasWrite(
   }
   let filtered: EpicCanvasStore | null = null;
   if (
-    canvasWriteRule.retired.size > 0 &&
+    retiredChatTileInstances.size > 0 &&
     placement.canvasByTabId !== state.canvasByTabId
   ) {
     const incoming = { ...state, ...resolved };
     const withoutRetired = withoutRetiredMembers(
       incoming,
       null,
-      canvasWriteRule.retired,
+      retiredChatTileInstances,
     );
     if (withoutRetired !== incoming) filtered = withoutRetired;
   }
-  const ruling = canvasWriteRule.rule(state, filtered ?? placement, receipt);
+  const ruling = canvasWriteRule(state, filtered ?? placement, receipt);
   if (ruling === "refused") return ruling;
   if (ruling === null) {
     return filtered === null

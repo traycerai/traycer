@@ -17,6 +17,8 @@ import {
   type TilePlacement,
 } from "@/stores/epics/canvas/actions";
 import {
+  __resetRetiredChatTileInstancesForTests,
+  markRetiredChatTileInstances,
   noteCreatedChatPlacementsWith,
   ruleCanvasWritesWith,
   useEpicCanvasStore,
@@ -82,7 +84,6 @@ export interface ChatOpenAddress {
 const entries = new Map<string, ChatOpenExpectationEntry>();
 // Desktop layout writes do not acknowledge a particular canvas revision to
 // this store. Keep retired, never-reused instance IDs for this renderer.
-const retiredInstances = new Set<string>();
 /** Admitted instance IDs at each held address, including unchecked history. */
 const instancesUnder = new Map<string, Set<string>>();
 /** Closed headers retain admission provenance without supplying surface proof. */
@@ -721,7 +722,7 @@ function forfeitOnForeignArrival(
     forgetEntry(plan.key);
     dropped = true;
     if (forfeit) forfeited.push(plan.entry.token);
-    for (const id of retiring) retiredInstances.add(id);
+    markRetiredChatTileInstances(retiring);
     if (retiring.size > 0) {
       retire.push({ epicId: plan.epicId, members: retiring });
     }
@@ -746,7 +747,7 @@ let watchingCanvas = false;
 function watchCanvasOnce(): void {
   if (watchingCanvas) return;
   watchingCanvas = true;
-  ruleCanvasWritesWith(forfeitOnForeignArrival, retiredInstances);
+  ruleCanvasWritesWith(forfeitOnForeignArrival);
   noteCreatedChatPlacementsWith(recordCreatedPlacement);
 }
 
@@ -817,7 +818,7 @@ export function retireUnmatchedChatOpenInstance(
   if (held?.token !== token || admitted?.has(instanceId) !== true) return null;
   if (confirmedFor(key, held, instanceId)) return null;
   const remaining = new Set([...admitted].filter((id) => id !== instanceId));
-  retiredInstances.add(instanceId);
+  markRetiredChatTileInstances([instanceId]);
   if (remaining.size === 0) {
     forgetEntry(key);
     notify();
@@ -1032,7 +1033,7 @@ export function __resetChatOpenExpectationsForTests(): void {
   entries.clear();
   instancesUnder.clear();
   hiddenAdmissions.clear();
-  retiredInstances.clear();
+  __resetRetiredChatTileInstancesForTests();
   matchedUnder.clear();
   createdUnder.clear();
   ownerlessReferenceTiles.clear();
