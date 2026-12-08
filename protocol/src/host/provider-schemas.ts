@@ -1739,7 +1739,7 @@ export type AntigravityLoginMethod = z.infer<
   typeof antigravityLoginMethodSchema
 >;
 
-/** Frozen 10.11..10.15 read projection, before per-profile `antigravityAuthMethod`. */
+/** Frozen 10.11..10.17 read projection, before 10.18 added per-profile `antigravityAuthMethod`. */
 const providerProfileProjectionObjectSchemaV1015 = lazySchema(() =>
   providerProfileProjectionObjectSchemaV1010.extend({
     // The ids of its folded duplicates, so a chat, bot or interview pinned to one finds it.
