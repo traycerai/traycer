@@ -928,7 +928,10 @@ jobs:
             /^protocol\/src\/host\/managed-command\/unary-schemas\.ts$/ ||
             /^protocol\/src\/host\/rate-limit\/(contracts|index|schemas|semantics)\.ts$/ ||
             /^protocol\/src\/host\/(agent-session-state|frozen-line-projection|host-status|last-known-connectivity|port-forward|provider-(credential-home-schemas|ids|native-schemas|profile-inheritance|schemas)|released-executable-write-grant|sandbox-(control|secrets|setup)|slack-app|worktree-schemas)\.ts$/ ||
-            /^protocol\/src\/host-transport\/remote\/rpc-types\.ts$/ ||
+            /^protocol\/src\/host-transport\/(chunking|mux)\.ts$/ ||
+            /^protocol\/src\/host-transport\/remote\/(logical-stream|rpc-types|tunnel-client|tunnel-stream)\.ts$/ ||
+            /^protocol\/src\/host\/agent\/gui\/unary-schemas\.ts$/ ||
+            /^protocol\/src\/host\/(loopback-tunnel|tunnel-stream)\.ts$/ ||
             /^protocol\/src\/host\/(browser\/|lifecycle|resource-scope|version-order)/ ||
             /^protocol\/utils\/text\// ||
             /^patches\/app-builder-lib@/ ||
