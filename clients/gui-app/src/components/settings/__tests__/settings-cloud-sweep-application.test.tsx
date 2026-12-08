@@ -39,4 +39,4 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (original) => ({
   useCloudChatViewerId: () => "user-me",
 }));
 
-describeSweep("Application", ["guide", "app"]);
+describeSweep("Application", ["guide", "app"], null);

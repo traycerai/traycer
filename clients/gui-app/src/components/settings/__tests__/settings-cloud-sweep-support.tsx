@@ -247,9 +247,12 @@ export function registerSweepHarness(): void {
 export function describeSweep(
   title: string,
   groups: readonly SettingsSectionGroupId[],
+  only: readonly SettingsSectionId[] | null,
 ): void {
-  const sections = visibleSettingsSections().filter((section) =>
-    groups.includes(section.group),
+  const sections = visibleSettingsSections().filter(
+    (section) =>
+      groups.includes(section.group) &&
+      (only === null || only.includes(section.id)),
   );
   const groupOf = new Map(SETTINGS_SECTIONS.map((s) => [s.id, s.group]));
   const scoped = groups.includes("personal") || groups.includes("host");
