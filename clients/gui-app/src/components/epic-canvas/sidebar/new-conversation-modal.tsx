@@ -1082,6 +1082,7 @@ export function NewConversationModalBody(props: NewConversationModalBodyProps) {
           epicId={epicId}
           surfaceKey={newConversationSurfaceKey(epicId)}
           releaseNamedHost={props.releaseNamedHost}
+          releaseNamedHostOnConnect={props.releaseNamedHost ?? null}
           place={(selectedHostId) => {
             const tabs = useEpicCanvasStore.getState();
             if (

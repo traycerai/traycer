@@ -77,8 +77,17 @@ interface PoolComposerActionsProps {
   readonly place: (hostId: string) => void;
   readonly watchPlacement: HandoffOwnerWatch | null;
   readonly originatingChatHostId?: string;
-  /** Release a caller-named placement only when this gesture can act. */
+  /**
+   * Releases a caller-named placement as a sandbox start claims this surface,
+   * only when that start can act.
+   */
   readonly releaseNamedHost?: () => boolean;
+  /**
+   * Runs as "Connect a computer" opens Add a computer; `false` leaves it
+   * closed. A caller-named placement released here lets the computer that
+   * connects take the surface.
+   */
+  readonly releaseNamedHostOnConnect: (() => boolean) | null;
 }
 
 type PoolSandboxAuth = HostRuntimeBinding<HostRpcRegistry>["auth"];
@@ -166,7 +175,7 @@ export function PoolComposerActions(
     <div className="flex flex-wrap items-center gap-2">
       {binding !== null ? <StartSandbox {...props} binding={binding} /> : null}
       <ConnectComputerAction
-        beforeOpen={props.releaseNamedHost ?? null}
+        beforeOpen={props.releaseNamedHostOnConnect}
         size="default"
       />
     </div>
