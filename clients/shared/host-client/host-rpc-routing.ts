@@ -370,7 +370,8 @@ export function decideHostRpcDispatch(
       // computer to send this to, the same answer as one naming the cloud.
       if (
         target === null
-          ? serving.servingPeer !== null &&
+          ? plan.pool !== null &&
+            serving.servingPeer !== null &&
             isPoolHostDirectoryEntry(serving.servingPeer)
           : isPoolHostDirectoryEntry(target)
       ) {

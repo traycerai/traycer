@@ -522,7 +522,10 @@ export function installBotThreadsViewCaseLifecycle(): void {
     });
     useBotTabLandingStore.setState({ byBotId: {} });
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-    useSelectionAuthorityStore.setState({ effectiveHostId: "host-1" });
+    useSelectionAuthorityStore.setState({
+      effectiveHostId: "host-1",
+      servingPeer: { kind: "computer", hostId: "host-1" },
+    });
     useTracySurfaceStore.setState({
       open: false,
       hostId: null,

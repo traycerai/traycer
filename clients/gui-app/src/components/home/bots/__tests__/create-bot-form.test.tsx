@@ -100,6 +100,7 @@ vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => mocks.state.effectiveHostId,
+  useDerivedEffectiveHostId: () => mocks.state.effectiveHostId,
 }));
 vi.mock("@/hooks/host/use-hosts-advertising-method", () => ({
   useHostsAdvertisingMethod: (
@@ -395,7 +396,10 @@ beforeEach(() => {
   );
   // The window's host: where a surface this form opens is bound, whichever
   // host the bot was created through.
-  useSelectionAuthorityStore.setState({ effectiveHostId: EFFECTIVE });
+  useSelectionAuthorityStore.setState({
+    effectiveHostId: EFFECTIVE,
+    servingPeer: { kind: "computer", hostId: EFFECTIVE },
+  });
   useTracySurfaceStore.setState({
     open: false,
     hostId: null,

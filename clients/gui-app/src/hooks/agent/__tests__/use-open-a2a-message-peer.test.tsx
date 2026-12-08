@@ -70,7 +70,10 @@ describe("useOpenA2AMessagePeer", () => {
       }
       return true;
     });
-    useSelectionAuthorityStore.setState({ effectiveHostId: "host-window" });
+    useSelectionAuthorityStore.setState({
+      effectiveHostId: "host-window",
+      servingPeer: { kind: "computer", hostId: "host-window" },
+    });
     useTracySurfaceStore.setState({
       open: false,
       hostId: null,

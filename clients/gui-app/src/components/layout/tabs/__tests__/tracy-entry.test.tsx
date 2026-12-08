@@ -224,6 +224,7 @@ vi.mock(
 );
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-a",
+  useDerivedEffectiveHostId: () => "host-a",
 }));
 vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
   ...(await importOriginal<
@@ -430,7 +431,10 @@ function resetStores(): void {
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useTracySurfaceStore.setState(useTracySurfaceStore.getInitialState(), true);
   // The window's host, which a surface the entry opens is bound to.
-  useSelectionAuthorityStore.setState({ effectiveHostId: "host-a" });
+  useSelectionAuthorityStore.setState({
+    effectiveHostId: "host-a",
+    servingPeer: { kind: "computer", hostId: "host-a" },
+  });
   useSettingsStore.setState({ showTracy: true });
   useSideTabStripStore.setState({
     widthPx: 240,

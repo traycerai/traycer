@@ -34,6 +34,7 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => mocks.state.effectiveHostId,
+  useDerivedEffectiveHostId: () => mocks.state.effectiveHostId,
 }));
 vi.mock("@/hooks/bots/use-bot-subscription", () => ({
   useBotSubscriptionForHost: () => ({
@@ -204,7 +205,10 @@ function openSurfaceOn(hostId: string): void {
 /** The window's host, as the row's hook and the opener each read it. */
 function setEffectiveHost(hostId: string | null): void {
   mocks.state.effectiveHostId = hostId;
-  useSelectionAuthorityStore.setState({ effectiveHostId: hostId });
+  useSelectionAuthorityStore.setState({
+    effectiveHostId: hostId,
+    servingPeer: hostId === null ? null : { kind: "computer", hostId },
+  });
 }
 
 beforeEach(() => {

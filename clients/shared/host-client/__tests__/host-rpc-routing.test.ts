@@ -574,7 +574,9 @@ describe("decideHostRpcDispatch", () => {
                 case "sender-host":
                   if (
                     target === poolEntry ||
-                    (target === null && servingCase.peer === poolEntry)
+                    (target === null &&
+                      plan.pool !== null &&
+                      servingCase.peer === poolEntry)
                   ) {
                     expected = {
                       kind: "refuse",

@@ -733,6 +733,7 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
       });
       useSelectionAuthorityStore.setState({
         effectiveHostId: "active-host-1",
+        servingPeer: { kind: "computer", hostId: "active-host-1" },
       });
     });
 
