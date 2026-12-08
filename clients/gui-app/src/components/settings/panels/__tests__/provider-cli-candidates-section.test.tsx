@@ -254,6 +254,7 @@ function providerState(args: {
   readonly advisory?: ProviderAdvisory | null;
   readonly nextRunBinary?: ProviderNextRunBinary | null;
   readonly packId?: string | null;
+  readonly antigravityCliPicker?: boolean;
   readonly managedVersions?: ProviderManagedVersions | null;
   readonly managedVersionsUnavailable?: ProviderCliState["managedVersionsUnavailable"];
 }): ProviderCliState {
@@ -300,6 +301,9 @@ function providerState(args: {
       ? { nextRunBinary: args.nextRunBinary }
       : {}),
     ...(args.packId !== undefined ? { packId: args.packId } : {}),
+    ...(args.antigravityCliPicker !== undefined
+      ? { antigravityCliPicker: args.antigravityCliPicker }
+      : {}),
     ...(args.managedVersions !== undefined
       ? { managedVersions: args.managedVersions }
       : {}),
@@ -2093,6 +2097,7 @@ describe("ProviderCliCandidatesSection: Antigravity CLI picker (negotiated floor
     renderSection(
       providerState({
         providerId: "antigravity",
+        antigravityCliPicker: true,
         packId: "antigravity-cli",
         selected: { kind: "bundled" },
         candidates: [bundledCandidate({ available: true, version: "1.5.23" })],
@@ -2137,6 +2142,7 @@ describe("ProviderCliCandidatesSection: Antigravity CLI picker (negotiated floor
     renderSection(
       providerState({
         providerId: "antigravity",
+        antigravityCliPicker: true,
         packId: "antigravity-cli",
         selected: { kind: "bundled" },
         candidates: [bundledCandidate({ available: false })],
@@ -2156,26 +2162,82 @@ describe("ProviderCliCandidatesSection: Antigravity CLI picker (negotiated floor
     });
   });
 
-  it("exposes the minimum-version tooltip for an unavailable 1.5.22 Antigravity candidate", () => {
-    renderSection(
-      providerState({
-        providerId: "antigravity",
-        packId: "antigravity-cli",
-        selected: { kind: "bundled" },
-        candidates: [
-          bundledCandidate({ available: true, version: "1.5.23" }),
-          pathCandidate({
-            path: "/usr/local/bin/agy",
-            version: "1.5.22",
-            available: false,
-          }),
-        ],
-      }),
+  function pickerTable(
+    antigravityCliPicker: boolean,
+    candidates: readonly ProviderCliCandidate[],
+  ): ProviderCliState {
+    return providerState({
+      providerId: "antigravity",
+      antigravityCliPicker,
+      packId: null,
+      selected: { kind: "bundled" },
+      candidates,
+      managedInstallState: {
+        status: "error",
+        reason: "network",
+        message: "offline",
+        retryAtMs: null,
+      },
+    });
+  }
+
+  it("keeps a team host with no packId on the server table: Add held, Retry without a pack", () => {
+    renderSection(pickerTable(false, [bundledCandidate({ available: false })]));
+
+    const button = screen.getByRole("button", { name: "Add custom path" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(tooltipTextNear(button)).toBe(
+      "Custom CLI paths aren't available on a team computer.",
     );
 
-    const versionNode = screen.getByText("v1.5.22");
-    expect(tooltipTextNear(versionNode)).toBe(
-      "Needs agy 1.5.23 or later. Run `agy update`.",
-    );
+    screen.getByRole("button", { name: "Retry" }).click();
+    expect(mocks.ensurePackMutate).toHaveBeenCalledTimes(1);
+    expect(mocks.ensurePackMutate.mock.calls[0]).toStrictEqual([
+      { providerId: "antigravity" },
+    ]);
   });
+
+  it("keeps a personal host with no packId on the CLI picker: Add enabled, Retry names antigravity-cli", () => {
+    renderSection(pickerTable(true, [bundledCandidate({ available: false })]));
+
+    const button = screen.getByRole("button", { name: "Add custom path" });
+    expect(button.hasAttribute("aria-disabled")).toBe(false);
+    expect(button.hasAttribute("disabled")).toBe(false);
+
+    screen.getByRole("button", { name: "Retry" }).click();
+    expect(mocks.ensurePackMutate).toHaveBeenCalledWith({
+      providerId: "antigravity",
+      pack: "antigravity-cli",
+    });
+  });
+
+  it.each([
+    ["path", "1.5.22", "Needs agy 1.5.23 or later. Run `agy update`."],
+    ["custom", "1.5.22", "Needs agy 1.5.23 or later. Run `agy update`."],
+    ["path", "1.5.23", null],
+    ["custom", "1.6.0", null],
+    ["bundled", "1.5.22", null],
+  ] as const)(
+    "explains an unavailable %s candidate at %s with %s",
+    (kind, version, reason) => {
+      renderSection(
+        providerState({
+          providerId: "antigravity",
+          antigravityCliPicker: true,
+          packId: "antigravity-cli",
+          selected: { kind: "bundled" },
+          candidates: [
+            pathCandidate({
+              kind,
+              path: "/usr/local/bin/agy",
+              version,
+              available: false,
+            }),
+          ],
+        }),
+      );
+
+      expect(tooltipTextNear(screen.getByText(`v${version}`))).toBe(reason);
+    },
+  );
 });

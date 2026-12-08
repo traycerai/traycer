@@ -1708,6 +1708,7 @@ import {
   providersListResponseSchemaV1012Preimage,
   providersListResponseSchemaV1013Preimage,
   providersListResponseSchemaV1014Preimage,
+  providersListResponseSchemaV1015Preimage,
   providersListResponseSchemaV80,
   providersListResponseSchemaV90,
   providersListResponseSchemaV91,
@@ -3433,7 +3434,7 @@ export const providersListV1015 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 10, minor: 15 } as const,
   requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchema,
+  responseSchema: providersListResponseSchemaV1015Preimage,
 });
 export const providersListUpgradeV1014ToV1015 = defineUpgradePath<
   typeof providersListV1014,
@@ -3446,11 +3447,10 @@ export const providersListUpgradeV1014ToV1015 = defineUpgradePath<
 });
 
 /**
- * `providers.list@10.16`: semantic minor with 10.15's request and response.
- * A personal host projects Antigravity's `agy` CLI picker state
- * (`antigravity-cli` pack, PATH `agy`, custom `agy` paths) to callers that
- * satisfy {@link ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS}, while older
- * callers and team hosts continue to receive the legacy `agy_acp_server` table.
+ * `providers.list@10.16`: carries `antigravityCliPicker` on the Antigravity row
+ * (`true` when the host projects the `agy` CLI picker table, `false` when it
+ * projects the `agy_acp_server` table, e.g. on a team computer even when
+ * `packId` is `null`).
  */
 export const providersListV1016 = defineRpcContract({
   method: "providers.list",
@@ -15128,7 +15128,7 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
  * it, so the slot keeps every exact contract and bridge.
  */
 type ProvidersListMajor10 = {
-  readonly latestMinor: 15;
+  readonly latestMinor: 16;
   readonly versions: {
     readonly 0: {
       readonly contract: typeof providersListV100;

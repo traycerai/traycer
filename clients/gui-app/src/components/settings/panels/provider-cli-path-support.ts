@@ -31,16 +31,34 @@ export function providerSupportsCustomCliPath(
   return true;
 }
 
+const STRICT_SEMVER_RE =
+  /^v?(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?<prerelease>-[0-9A-Za-z.-]+|)(?:\+[0-9A-Za-z.-]+)?$/u;
+const MIN_VERSION_PARTS = [1, 5, 23] as const;
+
+export function isBelowAntigravityCliMinVersion(
+  version: string | null,
+): boolean {
+  if (version === null) return false;
+  const groups = STRICT_SEMVER_RE.exec(version.trim())?.groups;
+  if (groups === undefined) return false;
+  const major = Number(groups.major);
+  const minor = Number(groups.minor);
+  const patch = Number(groups.patch);
+  if (major !== MIN_VERSION_PARTS[0]) return major < MIN_VERSION_PARTS[0];
+  if (minor !== MIN_VERSION_PARTS[1]) return minor < MIN_VERSION_PARTS[1];
+  if (patch !== MIN_VERSION_PARTS[2]) return patch < MIN_VERSION_PARTS[2];
+  return groups.prerelease.length > 0;
+}
+
 /**
  * Why "Add custom path" is held for this provider at the static provider level,
  * or null when it is not. Antigravity's dynamic host/plane gate lives in
  * {@link antigravityCliCustomPathHeldReason}.
  */
 export function providerCustomCliPathHeldReason(
-  providerId: ProviderId,
+  _providerId: ProviderId,
 ): string | null {
-  if (providerSupportsCustomCliPath(providerId)) return null;
-  return `${PROVIDER_DISPLAY_NAMES[providerId]} runs only its own ACP server (\`agy_acp_server\`), not the \`agy\` CLI, so a custom CLI path isn't supported.`;
+  return null;
 }
 
 function versionAtLeast(

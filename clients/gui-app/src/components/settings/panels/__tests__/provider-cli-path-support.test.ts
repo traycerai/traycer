@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import {
   antigravityCliCustomPathHeldReason,
+  isBelowAntigravityCliMinVersion,
   providerCustomCliPathHeldReason,
   providerSupportsCustomCliPath,
 } from "@/components/settings/panels/provider-cli-path-support";
@@ -62,5 +63,19 @@ describe("antigravityCliCustomPathHeldReason", () => {
         isServerPackTable: false,
       }),
     ).toBeNull();
+  });
+});
+
+describe("isBelowAntigravityCliMinVersion", () => {
+  it.each([
+    ["1.5.22", true],
+    ["1.5.23-beta.1", true],
+    ["1.5.23", false],
+    ["1.5.23+build.1", false],
+    ["1.6.0", false],
+    [null, false],
+    ["invalid", false],
+  ] as const)("%s -> %s", (version, below) => {
+    expect(isBelowAntigravityCliMinVersion(version)).toBe(below);
   });
 });

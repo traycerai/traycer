@@ -3,6 +3,7 @@ import {
   providersEnsurePackRequestSchema,
   providersEnsurePackResponseSchema,
   providersListResponseSchema,
+  providersListResponseSchemaV1015Preimage,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS,
@@ -197,4 +198,46 @@ describe("providers.ensurePack@1.1", () => {
       line.versions[1].upgradeFromPreviousVersion.upgradeResponse(v10Response),
     ).toEqual({ managedInstallState: { status: "absent" } });
   });
+});
+
+describe("antigravityCliPicker row flag", () => {
+  it.each([true, false])(
+    "keeps %s on the live list and strips it from the frozen line below",
+    (antigravityCliPicker) => {
+      const response = {
+        providers: [
+          {
+            providerId: "antigravity",
+            enabled: true,
+            disabledBy: null,
+            selected: { kind: "bundled" },
+            candidates: [],
+            auth: {
+              status: "unknown",
+              badgeText: null,
+              label: null,
+              detail: null,
+            },
+            authPending: false,
+            checkedAt: null,
+            apiKey: { supported: false, configured: false, source: null },
+            terminalAgentArgs: "",
+            envOverrides: [],
+            loginCapability: null,
+            profiles: [],
+            antigravityCliPicker,
+          },
+        ],
+        native: null,
+      };
+
+      expect(
+        providersListResponseSchema.parse(response).providers[0]
+          .antigravityCliPicker,
+      ).toBe(antigravityCliPicker);
+      expect(
+        providersListResponseSchemaV1015Preimage.parse(response).providers[0],
+      ).not.toHaveProperty("antigravityCliPicker");
+    },
+  );
 });

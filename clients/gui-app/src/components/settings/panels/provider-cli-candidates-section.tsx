@@ -47,6 +47,7 @@ import { ProviderPackVersionManagerPanel } from "./provider-pack-version-manager
 import {
   ANTIGRAVITY_CLI_MIN_VERSION,
   antigravityCliCustomPathHeldReason,
+  isBelowAntigravityCliMinVersion,
   providerCustomCliPathHeldReason,
   useAntigravityCliPickerSupport,
 } from "./provider-cli-path-support";
@@ -566,7 +567,7 @@ function resolveCliPickerCapabilities(
 } {
   const providerId = state.providerId;
   const isServerPackTable =
-    providerId === "antigravity" && state.packId === "antigravity";
+    providerId === "antigravity" && state.antigravityCliPicker !== true;
   const antigravityCliActive =
     providerId === "antigravity" && hostSupportsCliPicker && !isServerPackTable;
   const customPathHeldReason =
@@ -624,7 +625,10 @@ export function ProviderCliCandidatesSection({
     customPathHeldReason,
     customPathSupported,
     retryPackRequest,
-  } = resolveCliPickerCapabilities(state, useAntigravityCliPickerSupport(hostId));
+  } = resolveCliPickerCapabilities(
+    state,
+    useAntigravityCliPickerSupport(hostId),
+  );
   const effectiveAdding = adding && customPathSupported;
   const setSelectionMovesChats = providersSetSelectionMovesChats(
     useHostMethodSchemaVersion(hostId, "providers.setSelection"),
@@ -1204,8 +1208,9 @@ function CandidateRow({
         unavailable={presentation.unavailable}
         unavailableReason={
           antigravityCliActive &&
+          candidate.kind !== "bundled" &&
           presentation.unavailable &&
-          candidate.version !== null
+          isBelowAntigravityCliMinVersion(candidate.version)
             ? `Needs agy ${ANTIGRAVITY_CLI_MIN_VERSION} or later. Run \`agy update\`.`
             : null
         }

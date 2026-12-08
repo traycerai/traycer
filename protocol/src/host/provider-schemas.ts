@@ -2291,11 +2291,20 @@ const providerCliStateSchemaV1012Preimage = lazySchema(() =>
   }),
 );
 /** List-only record routing; absent means the computer reports legacy key custody. */
-export const providerCliStateSchema = lazySchema(() =>
+export const providerCliStateSchemaV1015Preimage = lazySchema(() =>
   providerCliStateSchemaV1012Preimage.extend({
     apiKey: providerApiKeyStateSchema.extend({
       recordEnvironmentId: z.string().min(1).nullable().optional(),
     }),
+  }),
+);
+export const providerCliStateSchema = lazySchema(() =>
+  providerCliStateSchemaV1015Preimage.extend({
+    // True when this row projects Antigravity's `agy` CLI picker table
+    // (`antigravity-cli` pack, PATH `agy`, custom `agy` paths) rather than the
+    // legacy `agy_acp_server` table (`false`, e.g. on a team computer even when
+    // `packId` is `null`); absent on older hosts and on every other provider row.
+    antigravityCliPicker: z.boolean().optional(),
   }),
 );
 export type ProviderCliState = z.infer<typeof providerCliStateSchema>;
@@ -2823,7 +2832,7 @@ export const providersListResponseSchemaV1012Preimage = lazySchema(() =>
 export const providersListResponseSchemaV1013Preimage = lazySchema(() =>
   providersListResponseSchemaV1012Preimage.extend({
     providers: z.array(
-      providerCliStateSchema.extend({
+      providerCliStateSchemaV1015Preimage.extend({
         usageReporting: z.boolean().optional(),
         profiles: z.array(providerProfileProjectionSchema).catch([]),
       }),
@@ -2896,12 +2905,22 @@ export type ProvidersListEnvironmentItems = z.infer<
 >;
 
 /**
- * Carries, on a full list (`native: null`), the environment item each act edits.
- * Absent from an older computer and on a native poll.
+ * Frozen 10.15 list: carries, on a full list (`native: null`), the environment
+ * item each act edits, before 10.16 added `antigravityCliPicker` on the row.
  */
-export const providersListResponseSchema = lazySchema(() =>
+export const providersListResponseSchemaV1015Preimage = lazySchema(() =>
   providersListResponseSchemaV1014Preimage.extend({
     environmentItems: providersListEnvironmentItemsSchema.optional(),
+  }),
+);
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1015Preimage.extend({
+    providers: z.array(
+      providerCliStateSchema.extend({
+        usageReporting: z.boolean().optional(),
+        profiles: z.array(providerProfileProjectionSchema).catch([]),
+      }),
+    ),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
