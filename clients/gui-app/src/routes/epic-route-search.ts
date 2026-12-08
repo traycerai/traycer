@@ -1,6 +1,7 @@
 export interface EpicFocusSearch {
   readonly focusedAt: number | undefined;
   readonly focusArtifactId: string | undefined;
+  readonly focusAgentPublicId: string | undefined;
   readonly focusThreadId: string | undefined;
   readonly migrationSource: "phase" | undefined;
   readonly focusPaneId: string | undefined;
@@ -13,6 +14,7 @@ export function normalizeEpicFocusSearch(
   return {
     focusedAt: normalizeFocusedAt(search.focusedAt),
     focusArtifactId: normalizeString(search.focusArtifactId),
+    focusAgentPublicId: normalizeString(search.focusAgentPublicId),
     focusThreadId: normalizeString(search.focusThreadId),
     migrationSource: normalizeMigrationSource(search.migrationSource),
     focusPaneId: normalizeString(search.focusPaneId),

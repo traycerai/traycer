@@ -1,9 +1,13 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import {
   getNegotiatedHostMethodVersion,
   getNegotiatedHostMethods,
   subscribeNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  getNegotiatedStreamMethodVersion,
+  subscribeNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import {
   hostRpcServingTierHostId,
@@ -66,6 +70,20 @@ export function useHostMethodSupport(
   hostId: string | null,
   capability: HostCapabilityMethod,
 ): boolean | null {
+  return useSyncExternalStore(
+    subscribeNegotiatedManifests,
+    useHostMethodSupportReader(hostId, capability),
+  );
+}
+
+/**
+ * {@link useHostMethodSupport} as a reader, for a caller that must read the
+ * answer as it stands at a later moment (an effect) rather than at render.
+ */
+export function useHostMethodSupportReader(
+  hostId: string | null,
+  capability: HostCapabilityMethod,
+): () => boolean | null {
   const { method, environmentId } =
     typeof capability === "string"
       ? { method: capability, environmentId: null }
@@ -81,12 +99,12 @@ export function useHostMethodSupport(
     useAppServingDecision(),
     environmentId,
   );
-  return useSyncExternalStore(subscribeNegotiatedManifests, () => {
+  return useCallback(() => {
     if (manifestHostId === null) return null;
     const methods = getNegotiatedHostMethods(manifestHostId);
     if (methods === null) return null;
     return methods.has(method);
-  });
+  }, [manifestHostId, method]);
 }
 
 /** Canonical schema version advertised in the host's last handshake. */
@@ -110,4 +128,17 @@ export function readHostMethodSchemaVersion(
   const manifestHostId = readServingTierHostId(method, hostId, null, null);
   if (manifestHostId === null) return null;
   return getNegotiatedHostMethodVersion(manifestHostId, method);
+}
+
+/**
+ * The version a `method` subscribe on `hostId` negotiates, from that host's
+ * last stream handshake; `null` before one, or when it cannot serve it.
+ */
+export function useNegotiatedStreamMethodVersion(
+  hostId: string | null,
+  method: string,
+): SchemaVersion | null {
+  return useSyncExternalStore(subscribeNegotiatedStreamVersions, () =>
+    hostId === null ? null : getNegotiatedStreamMethodVersion(hostId, method),
+  );
 }

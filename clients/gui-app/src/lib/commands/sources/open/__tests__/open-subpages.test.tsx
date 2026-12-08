@@ -943,6 +943,7 @@ function renderItems(
 
 const poolServingWitness: RetainingChatServingWitness = {
   verdictFor: () => "unknown",
+  endedUnservedFor: () => false,
   subscribe: () => () => undefined,
   retain: () => () => undefined,
   reopen: () => undefined,

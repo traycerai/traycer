@@ -697,6 +697,7 @@ export class WsStreamClient<
     );
   }
 
+  /** Subscribe at the negotiated version, which must be at least the given line. */
   subscribeWithParamsProviderAtVersion<Method extends keyof Registry & string>(
     method: Method,
     schemaVersion: SchemaVersion,

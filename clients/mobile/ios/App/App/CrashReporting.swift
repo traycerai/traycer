@@ -1,5 +1,6 @@
 import Foundation
 import Sentry
+import UIKit
 
 /// Native crash reporting: Sentry's Apple SDK, started from `AppDelegate`
 /// before the bridge or the page exist, beside the page's own
@@ -14,21 +15,48 @@ import Sentry
 /// Errors only, and nothing about the account or the person leaves the phone:
 /// `beforeSend` rebuilds every event from the allow-list in `project`, so a
 /// field this file does not name is never sent, whatever the SDK attaches.
-/// App runs are counted by the page, so the SDK keeps no sessions.
+/// The page's own context reaches every native report through
+/// `CrashContextPlugin`: its `screen` tag, its screen context, its `browser`
+/// context and its trail. App runs are counted by the page, so the SDK keeps
+/// no sessions: each of the SDK's sessions carries its installation id, an
+/// id stable per install.
 enum CrashReporting {
-    /// The one message a native event may carry: a web view's content process
-    /// ended (`reportWebContentProcessEnded`).
+    /// The one message a native event may carry, a web view's content process
+    /// ended (`reportWebContentProcessEnded`), and the start of what the
+    /// report finally says: the screen, and whether it was in the background.
     static let webContentProcessEndedMessage = "Web view content process ended"
-    /// Groups every such report as one issue. Its stack is only the callback
-    /// that saw the process go, and without symbols Sentry would group it by
-    /// bare addresses, alongside unrelated native reports.
-    static let webContentProcessEndedFingerprint = ["web-view-content-process-ended"]
+    private static let webContentProcessEndedFingerprintStart = ["web-view-content-process-ended", "ios"]
 
     /// The web view whose content process ended, as the `webview` tag says it.
     enum WebView: String {
         case main
         case hostPage = "host_page"
     }
+
+    /// The screen kind a report names when the page set none: before the page
+    /// loaded, after it was lost, or for the host page's own web view.
+    private static let unknownScreen = "unknown"
+    private static let hostPageScreen = "host_page"
+
+    /// The `app_state` tag of a web view report: the background rule's answer.
+    private enum AppState: String {
+        case inUse = "in_use"
+        case background
+    }
+
+    /// When the app last came back from the background; main thread only.
+    private static var lastReturnFromBackground: Date?
+    /// When the main page last called `CrashContextPlugin`: its content
+    /// process was alive then. Set on Capacitor's plugin queue, read on the
+    /// main thread.
+    private static var lastPageCall: Date?
+    private static let lastPageCallLock = NSLock()
+    private static var returnObserver: NSObjectProtocol?
+    /// How long after the app's return from the background the end of a page
+    /// process still counts as one in the background. iOS delivers the end of
+    /// a process it reclaimed while the app was suspended only once the app
+    /// is back: 3.5 s after its return in the report of 7 Dec.
+    private static let backgroundReturnWindow: TimeInterval = 10
 
     private struct Settings {
         let dsn: String
@@ -94,17 +122,71 @@ enum CrashReporting {
             options.beforeBreadcrumb = { breadcrumb in projectBreadcrumb(breadcrumb) }
             options.beforeSend = { event in project(event) }
         }
+        returnObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            lastReturnFromBackground = Date()
+        }
     }
 
     /// One report when a web view's content process ends: the page the person
-    /// had open is lost and reloaded, so it is an error. The caller then
-    /// recovers exactly as it did before.
+    /// had open is lost and reloaded, so it is an error. It names the screen
+    /// that was open and whether the process ended in the background, and is
+    /// grouped by both (`project`). The caller then recovers exactly as it did
+    /// before. Called on the main thread, as WebKit calls its delegate.
     static func reportWebContentProcessEnded(_ webView: WebView) {
+        let appState = endedInBackground(webView, now: Date()) ? AppState.background : .inUse
         SentrySDK.capture(message: webContentProcessEndedMessage) { scope in
+            let pageScreen = (scope.serialize()["tags"] as? [String: String])?["screen"]
+            let screen = webView == .hostPage ? hostPageScreen : pageScreen ?? unknownScreen
+            if webView == .hostPage {
+                // The main page's counts and engine describe the page under
+                // the host page, not the one that ended. Its trail stays: it is
+                // what the person did before opening the host page.
+                scope.removeContext(key: screenContextName)
+                scope.removeContext(key: "browser")
+            }
             scope.setLevel(.error)
-            scope.setFingerprint(webContentProcessEndedFingerprint)
             scope.setTag(value: webView.rawValue, key: "webview")
+            scope.setTag(value: screen, key: "screen")
+            scope.setTag(value: appState.rawValue, key: "app_state")
         }
+        if webView == .main {
+            // The page that set them is gone; the reloaded page sets its own.
+            SentrySDK.configureScope { scope in
+                scope.removeTag(key: "screen")
+                scope.removeContext(key: screenContextName)
+            }
+        }
+    }
+
+    /// The page has called `CrashContextPlugin`: a sign its content process is
+    /// alive.
+    static func notePageCall() {
+        lastPageCallLock.lock()
+        lastPageCall = Date()
+        lastPageCallLock.unlock()
+    }
+
+    /// The background rule: a page process counts as ended in the background
+    /// when its end is reported while the app is in the background, or within
+    /// `backgroundReturnWindow` of the app's return from the background unless
+    /// the main page has called the native side since that return, which shows
+    /// its process was alive after it; so an end in use within that window
+    /// before the page has called (and any such end of the host page, which
+    /// never calls) reads as ended in the background.
+    private static func endedInBackground(_ webView: WebView, now: Date) -> Bool {
+        if UIApplication.shared.applicationState == .background { return true }
+        guard let lastReturnFromBackground,
+              now.timeIntervalSince(lastReturnFromBackground) <= backgroundReturnWindow
+        else { return false }
+        guard webView == .main else { return true }
+        lastPageCallLock.lock()
+        let pageCalledSinceReturn = lastPageCall.map { $0 > lastReturnFromBackground } ?? false
+        lastPageCallLock.unlock()
+        return !pageCalledSinceReturn
     }
 
     private static func readSettings() -> Settings? {
@@ -127,13 +209,27 @@ enum CrashReporting {
 
     // MARK: - The closed projection
 
-    private static let keptTags: Set<String> = ["commit", "webview"]
     /// The page's approved fields, plus the memory readings that explain a
     /// crash or a hang.
     private static let keptContexts: [String: [String]] = [
         "device": ["model", "manufacturer", "simulator", "memory_size", "free_memory", "usable_memory"],
         "os": ["name", "version"],
         "app": ["app_identifier", "app_version", "app_build", "app_memory"],
+    ]
+    /// The page's screen context: counts that explain memory use.
+    private static let screenContextName = "screen_details"
+    /// The one screen kind the page gives counts (`approveVisibleScreen` in
+    /// `src/sentry.ts`).
+    private static let countedScreen = "canvas"
+    /// The contexts the page forwards, kept by shape: numbers, flags and short
+    /// fixed strings (`isFixedText`). `device`, `os` and `app` are the SDK's own.
+    private static let forwardedContexts: Set<String> = ["browser", screenContextName]
+    /// The trail categories the page records, `PAGE_BREADCRUMB_CATEGORIES` in
+    /// `src/report-egress.ts`; change both together. The SDK records none of
+    /// them, so an entry in one came through `CrashContextPlugin`, already
+    /// cut by the page's own `beforeBreadcrumb`, and is kept whole.
+    private static let pageBreadcrumbCategories: Set<String> = [
+        "console", "fetch", "xhr", "navigation", "ui.click", "ui.input", "sentry.event",
     ]
     /// The app states sentry-cocoa 9.36.1 records in an `app.lifecycle` entry.
     private static let appStates: Set<String> = ["foreground", "active", "inactive", "background"]
@@ -156,13 +252,21 @@ enum CrashReporting {
     static func project(_ event: Event) -> Event {
         // Kept as they are: event id, timestamp, level, platform, release and
         // environment.
-        let isWebContentReport = event.message?.formatted == webContentProcessEndedMessage
-        event.message = isWebContentReport
-            ? SentryMessage(formatted: webContentProcessEndedMessage)
-            : nil
-        // The SDK sets no fingerprint of its own, so the only one that leaves
-        // is the web view report's fixed one.
-        event.fingerprint = isWebContentReport ? webContentProcessEndedFingerprint : nil
+        let tags = projectTags(event.tags)
+        event.tags = tags.isEmpty ? nil : tags
+        if event.message?.formatted == webContentProcessEndedMessage {
+            // The SDK sets no fingerprint of its own, so the only one that
+            // leaves is the web view report's, built here, with its message,
+            // from its own checked tags: one issue per screen and state.
+            let screen = tags["screen"] ?? unknownScreen
+            let appState = tags["app_state"] ?? AppState.inUse.rawValue
+            let inBackground = appState == AppState.background.rawValue ? " (in background)" : ""
+            event.message = SentryMessage(formatted: "\(webContentProcessEndedMessage): \(screen)\(inBackground)")
+            event.fingerprint = webContentProcessEndedFingerprintStart + [screen, appState]
+        } else {
+            event.message = nil
+            event.fingerprint = nil
+        }
         event.error = nil
         event.startTimestamp = nil
         event.logger = nil
@@ -173,9 +277,8 @@ enum CrashReporting {
         event.modules = nil
         event.user = nil
         event.request = nil
-        event.tags = event.tags?.filter { keptTags.contains($0.key) }
         event.sdk = projectSdk(event.sdk)
-        event.context = projectContexts(event.context)
+        event.context = projectContexts(event.context, screen: tags["screen"])
         event.exceptions = event.exceptions?.map(projectException)
         event.threads = event.threads?.map(projectThread)
         event.stacktrace = event.stacktrace.map(projectStacktrace)
@@ -188,9 +291,9 @@ enum CrashReporting {
     /// A watchdog-termination report carries the ended run's breadcrumbs,
     /// read back from disk, in a list of its own that the SDK keeps off its
     /// public interface (`SentryEvent.serializedBreadcrumbs`) and appends to
-    /// `breadcrumbs` when it serializes the event. They passed
-    /// `projectBreadcrumb` when they were recorded; they pass the same schema
-    /// again here and are written anew from what it kept.
+    /// `breadcrumbs` when it serializes the event. They pass the same
+    /// allow-list as the live trail: the page's entries whole, lifecycle
+    /// entries written anew from what the schema kept.
     private static func projectPersistedBreadcrumbs(of event: Event) {
         let key = "serializedBreadcrumbs"
         guard event.responds(to: NSSelectorFromString(key)),
@@ -202,8 +305,11 @@ enum CrashReporting {
     }
 
     private static func projectPersistedBreadcrumb(_ source: [String: Any]) -> [String: Any]? {
-        guard let category = source["category"] as? String,
-              let kept = lifecycleBreadcrumb(
+        guard let category = source["category"] as? String else { return nil }
+        if pageBreadcrumbCategories.contains(category) {
+            return source.filter { persistedBreadcrumbKeys.contains($0.key) }
+        }
+        guard let kept = lifecycleBreadcrumb(
                   category: category,
                   isInfo: source["level"] as? String == "info",
                   type: source["type"] as? String,
@@ -230,7 +336,30 @@ enum CrashReporting {
         return kept
     }
 
-    private static func projectContexts(_ contexts: [String: [String: Any]]?) -> [String: [String: Any]]? {
+    /// `commit`, set at start and again by the page; the page's `screen`, a
+    /// fixed word; the web view report's `webview` and `app_state`, fixed
+    /// values. Any other tag, or one of these in another shape, is dropped.
+    private static func projectTags(_ tags: [String: String]?) -> [String: String] {
+        var kept: [String: String] = [:]
+        if let commit = tags?["commit"] {
+            kept["commit"] = commit
+        }
+        if let screen = tags?["screen"], isFixedWord(screen) {
+            kept["screen"] = screen
+        }
+        if let webView = tags?["webview"], WebView(rawValue: webView) != nil {
+            kept["webview"] = webView
+        }
+        if let appState = tags?["app_state"], AppState(rawValue: appState) != nil {
+            kept["app_state"] = appState
+        }
+        return kept
+    }
+
+    /// The SDK saves tags and contexts to disk separately, so a report read
+    /// back after a crash can pair one screen's tag with another's counts:
+    /// `screen_details` is kept only beside a `canvas` screen tag.
+    private static func projectContexts(_ contexts: [String: [String: Any]]?, screen: String?) -> [String: [String: Any]]? {
         guard let contexts else { return nil }
         var kept: [String: [String: Any]] = [:]
         for (name, keys) in keptContexts {
@@ -243,7 +372,27 @@ enum CrashReporting {
                 kept[name] = values
             }
         }
+        for name in forwardedContexts {
+            guard let context = contexts[name], name != screenContextName || screen == countedScreen else { continue }
+            let values = context.filter { _, value in
+                value is NSNumber || (value as? String).map(isFixedText) == true
+            }
+            if !values.isEmpty {
+                kept[name] = values
+            }
+        }
         return kept
+    }
+
+    /// A screen kind: one lowercase word, as the page's closed list has them.
+    private static func isFixedWord(_ value: String) -> Bool {
+        value.range(of: "^[a-z][a-z0-9_]{0,39}$", options: .regularExpression) != nil
+    }
+
+    /// A short fixed string, such as a name or a version: no spaces, slashes,
+    /// colons or `@`, so neither a sentence, a URL nor an address passes.
+    private static func isFixedText(_ value: String) -> Bool {
+        value.range(of: "^[A-Za-z0-9._-]{1,64}$", options: .regularExpression) != nil
     }
 
     /// Type, the crash's own wording with any email address masked, module,
@@ -310,8 +459,25 @@ enum CrashReporting {
         return image
     }
 
-    /// App and screen lifecycle only, written anew from what the schema kept.
+    /// The fields a breadcrumb has when the SDK writes it out.
+    private static let persistedBreadcrumbKeys: Set<String> = [
+        "category", "level", "timestamp", "type", "message", "data", "origin",
+    ]
+
+    /// The page's trail entries whole; otherwise app and screen lifecycle
+    /// only, written anew from what the schema kept.
     static func projectBreadcrumb(_ source: Breadcrumb) -> Breadcrumb? {
+        if pageBreadcrumbCategories.contains(source.category) {
+            let breadcrumb = Breadcrumb(level: source.level, category: source.category)
+            breadcrumb.timestamp = source.timestamp
+            breadcrumb.type = source.type
+            breadcrumb.message = source.message
+            breadcrumb.origin = source.origin
+            for (key, value) in source.data ?? [:] {
+                breadcrumb.setData(value: value, key: key)
+            }
+            return breadcrumb
+        }
         guard let kept = lifecycleBreadcrumb(
             category: source.category,
             isInfo: source.level == .info,

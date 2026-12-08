@@ -49,6 +49,8 @@ import {
 } from "@/hooks/auth/use-shell-local-plane-admission";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { VisibleScreenPublisher } from "@/components/layout/bridges/visible-screen-publisher";
+import { standaloneScreenOf } from "@/lib/visible-screen";
 
 export function RootComponent() {
   const authStatus = useAuthStore((state) => state.status);
@@ -121,6 +123,12 @@ export function RootComponent() {
       <HostLifecycleAnalyticsBridge />
       <NotificationEmissionController />
       <AppIconBadgePublisher />
+      <VisibleScreenPublisher
+        standalone={standaloneScreenOf(
+          showOnboarding || isOnboardingRoute,
+          admission.admitted,
+        )}
+      />
       <DeliveredNotificationsFeedTrigger />
       {/* This is the permanent route -> layout authority. It must observe
           commits while HostReadyGate swaps its children; only materialization

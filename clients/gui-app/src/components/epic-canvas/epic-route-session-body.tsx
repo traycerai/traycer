@@ -6,6 +6,7 @@ import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { useInitialChatHandoff } from "@/components/epic-canvas/hooks/use-initial-chat-handoff";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
+import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
 import { NewTerminalStagedHandoff } from "@/components/epic-canvas/sidebar/new-terminal-staged-handoff";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
@@ -17,6 +18,7 @@ export interface EpicRouteSessionBodyProps {
   readonly active: boolean;
   readonly focusedAt: number | undefined;
   readonly focusArtifactId: string | undefined;
+  readonly focusAgentPublicId: string | undefined;
   readonly focusThreadId: string | undefined;
   readonly focusPaneId: string | undefined;
   readonly focusTileInstanceId: string | undefined;
@@ -103,10 +105,26 @@ function EpicRouteActiveEffects(
     tabId: props.tabId,
     focusedAt: props.focusedAt,
     focusArtifactId: props.focusArtifactId,
+    focusAgentPublicId: props.focusAgentPublicId,
     focusThreadId: props.focusThreadId,
     focusPaneId: props.focusPaneId,
     focusTileInstanceId: props.focusTileInstanceId,
     poolChats: props.poolChats,
   });
-  return <EpicMigrationModal tabId={props.tabId} />;
+  // Asks about an agent the route names by public id; a bare id wins.
+  const agentPublicId =
+    props.focusArtifactId === undefined ? props.focusAgentPublicId : undefined;
+  return (
+    <>
+      {agentPublicId === undefined ? null : (
+        <AgentFocusRequestEffects
+          epicId={props.epicId}
+          tabId={props.tabId}
+          publicId={agentPublicId}
+          focusedAt={props.focusedAt}
+        />
+      )}
+      <EpicMigrationModal tabId={props.tabId} />
+    </>
+  );
 }
