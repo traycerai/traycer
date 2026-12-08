@@ -48,6 +48,7 @@ export const HOST_ARTIFACT_DOCUMENT_NODES: Readonly<
       alt: null,
       attachmentHash: null,
       mediaType: null,
+      pasteId: null,
     },
   },
   heading: { inline: false, atom: false, attributes: { level: null } },

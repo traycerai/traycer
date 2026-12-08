@@ -22,8 +22,20 @@ import {
 import {
   mountEpicSession,
   openLoadedEpicSession,
+  replaceMountedEpicSession,
 } from "@/lib/registries/test-support/epic-session-swap-test-support";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import {
+  defaultTestEpicSessionEnvironment,
+  installTestEpicSessionEnvironment,
+  openTestEpicTab,
+} from "@/lib/registries/test-support/epic-session-controller-test-support";
+import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ArtifactBodyResidentLease } from "@/stores/epics/open-epic/store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   finishOwedArtifactImage,
@@ -56,7 +68,9 @@ interface FakeServer {
   /** What this server answers a Prepare with. */
   prepare: () => PrepareArtifactImageResponse;
   /** What this server answers a commit with. */
-  commit: () => CommitArtifactImageResponse;
+  commit: () =>
+    | CommitArtifactImageResponse
+    | Promise<CommitArtifactImageResponse>;
 }
 
 function fakeServer(isServing: () => boolean): FakeServer {
@@ -156,7 +170,14 @@ function owedImage(pasteId: string): OwedArtifactImage {
  * waits for the task to be served, which `serve` makes true.
  */
 function sessionWithBody(initialBody: ReadonlyArray<Y.XmlElement>) {
-  const handle: OpenedStoreForTest = openLoadedEpicSession(EPIC_ID);
+  return serveBodyOn(openLoadedEpicSession(EPIC_ID), initialBody);
+}
+
+/** `handle`'s artifact body, served from a document of the test's own. */
+function serveBodyOn<Handle extends OpenEpicStoreHandle>(
+  handle: Handle,
+  initialBody: ReadonlyArray<Y.XmlElement>,
+) {
   const body = new Y.Doc().getXmlFragment("artifact-body");
   body.insert(0, [...initialBody]);
   const state = handle.store.getState;
@@ -187,7 +208,7 @@ afterEach(() => {
 });
 
 /** Makes `handle` the session that serves the task with `server`. */
-function serve(handle: OpenedStoreForTest, server: FakeServer): void {
+function serve(handle: OpenEpicStoreHandle, server: FakeServer): void {
   handleHostClients.set(handle, server.client);
   handle.store.setState({
     hostTransportStatus: "open",
@@ -220,7 +241,7 @@ describe("finishOwedArtifactImage", () => {
     openedHandles.push(handle);
     mountEpicSession(handle);
 
-    const finished = finishOwedArtifactImage(owedImage("paste-1"));
+    const finished = finishOwedArtifactImage(owedImage("paste-1"), true);
     serving = true;
     serve(handle, server);
 
@@ -249,9 +270,9 @@ describe("finishOwedArtifactImage", () => {
     mountEpicSession(handle);
     serve(handle, server);
 
-    await expect(finishOwedArtifactImage(owedImage("paste-1"))).resolves.toBe(
-      "refused",
-    );
+    await expect(
+      finishOwedArtifactImage(owedImage("paste-1"), true),
+    ).resolves.toBe("refused");
 
     expect(pasteIdsInBody(body)).toEqual([null]);
     expect(reportableErrorToast).toHaveBeenCalledTimes(1);
@@ -262,19 +283,94 @@ describe("finishOwedArtifactImage", () => {
     );
   });
 
-  it("settles as removed, and prepares nothing, when the person deleted the node", async () => {
+  it("settles as removed, and prepares nothing, when no image with its src is left in the body", async () => {
     const server = fakeServer(() => true);
-    const { handle } = sessionWithBody([imageElement(null)]);
+    const { handle } = sessionWithBody([]);
     openedHandles.push(handle);
     mountEpicSession(handle);
     serve(handle, server);
 
-    await expect(finishOwedArtifactImage(owedImage("paste-1"))).resolves.toBe(
-      "removed",
-    );
+    await expect(
+      finishOwedArtifactImage(owedImage("paste-1"), true),
+    ).resolves.toBe("removed");
 
     expect(server.calls).toEqual([]);
     expect(reportableErrorToast).not.toHaveBeenCalled();
+  });
+
+  it("a writer drops pasteId from the pending image; the owner still commits the bytes", async () => {
+    const server = fakeServer(() => true);
+    const { handle, body } = sessionWithBody([imageElement(null)]);
+    openedHandles.push(handle);
+    mountEpicSession(handle);
+    serve(handle, server);
+
+    await expect(
+      finishOwedArtifactImage(owedImage("paste-1"), true),
+    ).resolves.toBe("committed");
+
+    expect(server.calls.map((call) => call.method)).toEqual([
+      "prepare",
+      "commit",
+    ]);
+    expect(pasteIdsInBody(body)).toEqual([null]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+  });
+
+  it("a second move starts during the owner's Finish; the successor ends with the bytes committed and no pasteId", async () => {
+    const commitStarted = Promise.withResolvers<void>();
+    const firstCommit = Promise.withResolvers<CommitArtifactImageResponse>();
+    const first = fakeServer(() => true);
+    first.commit = () => {
+      commitStarted.resolve();
+      return firstCommit.promise;
+    };
+    const second = fakeServer(() => true);
+    const outgoing = sessionWithBody([imageElement("paste-1")]);
+    const successor = sessionWithBody([imageElement("paste-1")]);
+    openedHandles.push(outgoing.handle, successor.handle);
+    mountEpicSession(outgoing.handle);
+    serve(outgoing.handle, first);
+    serve(successor.handle, second);
+
+    const finished = finishOwedArtifactImage(owedImage("paste-1"), true);
+    await commitStarted.promise;
+    replaceMountedEpicSession(outgoing.handle, successor.handle);
+    firstCommit.resolve(artifactImageFinishResponseFixtures.commit.committed);
+
+    await expect(finished).resolves.toBe("committed");
+    expect(second.calls.map((call) => call.method)).toEqual([
+      "prepare",
+      "commit",
+    ]);
+    expect(pasteIdsInBody(successor.body)).toEqual([null]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+  });
+
+  it("a hand-over with retryLost false rolls back after one more unknown-operation, the second answer in all", async () => {
+    const server = fakeServer(() => true);
+    server.commit = () =>
+      artifactImageFinishResponseFixtures.commit.unknownOperation;
+    const { handle, body } = sessionWithBody([imageElement("paste-1")]);
+    openedHandles.push(handle);
+    mountEpicSession(handle);
+    serve(handle, server);
+
+    await expect(
+      finishOwedArtifactImage(owedImage("paste-1"), false),
+    ).resolves.toBe("refused");
+
+    expect(server.calls.map((call) => call.method)).toEqual([
+      "prepare",
+      "commit",
+    ]);
+    expect(pasteIdsInBody(body)).toEqual([]);
+    expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+    expect(reportableErrorToast).toHaveBeenCalledWith(
+      TODAYS_MESSAGE,
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it("refuses, removes the node and shows today's message when the server twice no longer holds the operation with no move between", async () => {
@@ -286,9 +382,9 @@ describe("finishOwedArtifactImage", () => {
     mountEpicSession(handle);
     serve(handle, server);
 
-    await expect(finishOwedArtifactImage(owedImage("paste-1"))).resolves.toBe(
-      "refused",
-    );
+    await expect(
+      finishOwedArtifactImage(owedImage("paste-1"), true),
+    ).resolves.toBe("refused");
 
     expect(
       server.calls.filter((call) => call.method === "prepare"),
@@ -315,9 +411,68 @@ describe("finishOwedArtifactImage", () => {
         seen.push(`settled:${image.pasteId}:${outcome}`),
     });
 
-    await finishOwedArtifactImage(owedImage("paste-1"));
+    await finishOwedArtifactImage(owedImage("paste-1"), true);
     stop();
 
     expect(seen).toEqual(["owed:paste-1", "settled:paste-1:committed"]);
+  });
+});
+
+describe("an image owed after the surface that held its session is evicted", () => {
+  afterEach(() => {
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
+  });
+
+  it("is committed on the session the controller keeps warm, and stays", async () => {
+    resetFakeDurableStreamTransports();
+    const server = fakeServer(() => true);
+    installTestEpicSessionEnvironment({
+      ...defaultTestEpicSessionEnvironment(),
+      resolveHostClient: () => server.client,
+    });
+    mountTestSelectionAuthority({
+      hosts: [
+        { hostId: "host-a", kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      savedPick: "host-a",
+      readyComputers: ["host-a"],
+      pool: "disabled",
+    });
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: "alice", userName: "alice", email: "alice" },
+      contextMetadata: { userId: "alice", username: "alice" },
+    });
+    openTestEpicTab("tab-owed-image", EPIC_ID, "Named");
+    setEpicSurfaceVisibility(EPIC_ID, "tab-owed-image", true);
+    const detach = getEpicSessionController().attachSurface(
+      EPIC_ID,
+      "tab-owed-image",
+    );
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("the controller opened no session");
+    const { body } = serveBodyOn(handle, [imageElement("paste-1")]);
+    serve(handle, server);
+    // The tab strip evicts the surface: the session is warm, with no demand.
+    setEpicSurfaceVisibility(EPIC_ID, "tab-owed-image", false);
+    detach();
+    expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).toBe(handle);
+
+    await expect(
+      finishOwedArtifactImage(
+        { ...owedImage("paste-1"), userId: "alice" },
+        true,
+      ),
+    ).resolves.toBe("committed");
+
+    expect(server.calls.map((call) => call.method)).toEqual([
+      "prepare",
+      "commit",
+    ]);
+    expect(pasteIdsInBody(body)).toEqual([null]);
   });
 });

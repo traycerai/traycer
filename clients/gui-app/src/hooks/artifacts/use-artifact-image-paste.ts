@@ -1,4 +1,10 @@
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import type { Editor } from "@tiptap/core";
 import type { Transaction } from "@tiptap/pm/state";
 import { Mapping } from "@tiptap/pm/transform";
@@ -312,6 +318,31 @@ function removeArtifactImage(
   editor.view.dispatch(editor.state.tr.delete(position, position + 1));
 }
 
+/** Images whose first commit their tile gave up to the owner when it closed. */
+const handedOverImages = new WeakSet<PreparedArtifactImage>();
+
+function handOverToOwner(
+  epicId: string,
+  artifactId: string,
+  image: PreparedArtifactImage,
+  retryLost: boolean,
+): void {
+  void finishOwedArtifactImage(
+    {
+      epicId,
+      artifactId,
+      userId: image.userId,
+      pasteId: image.pasteId,
+      bytes: image.bytes,
+      src: image.src,
+      alt: image.alt,
+      attachmentHash: image.attachmentHash,
+      mediaType: image.mediaType,
+    },
+    retryLost,
+  );
+}
+
 /** The editor an image may enter now, or null while it may not. */
 function admittedBody(state: LiveImageState): Editor | null {
   const { editor } = state;
@@ -413,6 +444,20 @@ export function useArtifactImagePaste(
   useLayoutEffect(() => {
     live.current = { editor, client, hostId, canInsert, operations };
   });
+  const inFlight = useRef(new Set<PreparedArtifactImage>());
+  // A tile that closes while an image's first commit runs here hands it to
+  // the owner, so neither a refusal nor the commit is left to an editor that
+  // is gone.
+  useEffect(() => {
+    const images = inFlight.current;
+    return () => {
+      for (const image of images) {
+        handedOverImages.add(image);
+        handOverToOwner(epicId, artifactId, image, true);
+      }
+      images.clear();
+    };
+  }, [artifactId, epicId]);
   const admission = useRef({ ready: false, epoch: 0 });
   const readinessWaiters = useRef(new Set<() => void>());
   const updateAdmission = useCallback(() => {
@@ -606,22 +651,6 @@ export function useArtifactImagePaste(
           };
         }
       };
-      // The node stays where it was pasted while the task moves, and the
-      // image no longer depends on this tile: closing or evicting it neither
-      // aborts nor removes it.
-      const handOver = (image: PreparedArtifactImage): void => {
-        void finishOwedArtifactImage({
-          epicId,
-          artifactId,
-          userId: image.userId,
-          pasteId: image.pasteId,
-          bytes: image.bytes,
-          src: image.src,
-          alt: image.alt,
-          attachmentHash: image.attachmentHash,
-          mediaType: image.mediaType,
-        });
-      };
       return {
         convert: async (
           files,
@@ -673,6 +702,11 @@ export function useArtifactImagePaste(
             await abortUninserted;
             return;
           }
+          // While their first commit runs here, closing the tile hands these
+          // to the owner, which then settles them instead of this tile.
+          for (const image of accepted) inFlight.current.add(image);
+          const ownedHere = (image: PreparedArtifactImage): boolean =>
+            !handedOverImages.has(image);
           // Insertion and settlement start in the same turn. Register the
           // dependent commit and any rollback before a seal can be requested.
           const outcomes = await runEpicWrite(async () => {
@@ -680,22 +714,36 @@ export function useArtifactImagePaste(
             const settled = await Promise.all(accepted.map(commitImage));
             settled.forEach((outcome, index) => {
               const image = accepted[index];
+              if (!ownedHere(image)) return;
               if (outcome.kind === "refused") rollBack(image);
               if (outcome.kind === "committed") clearPasteId(image);
             });
             return settled;
-          }).finally(() => releaseImageSettlement(accepted[0]));
+          }).finally(() => {
+            for (const image of accepted) inFlight.current.delete(image);
+            releaseImageSettlement(accepted[0]);
+          });
           // The settlement is released first: a move waits for it before it
           // carries the body, and these images wait for the move.
           outcomes.forEach((outcome, index) => {
-            if (outcome.kind === "moved" || outcome.kind === "lost")
-              handOver(accepted[index]);
+            const image = accepted[index];
+            if (
+              ownedHere(image) &&
+              (outcome.kind === "moved" || outcome.kind === "lost")
+            )
+              handOverToOwner(
+                epicId,
+                artifactId,
+                image,
+                outcome.kind === "moved",
+              );
           });
           const failure = outcomes.find(
             (
               outcome,
+              index,
             ): outcome is Extract<ImageCommitOutcome, { kind: "refused" }> =>
-              outcome.kind === "refused",
+              outcome.kind === "refused" && ownedHere(accepted[index]),
           );
           if (failure !== undefined) throw failure.error;
         },

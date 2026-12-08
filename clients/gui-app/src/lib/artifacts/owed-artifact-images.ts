@@ -31,7 +31,10 @@ import {
   rollbackAdmittedBodyWrite,
   runEpicWrite,
 } from "@/lib/windows/unsynced-exit-fence";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 
 /**
  * The image node attribute naming one pasted image until its bytes are
@@ -154,89 +157,153 @@ interface ServingSession {
   readonly client: NonNullable<ArtifactImageClient>;
 }
 
-type ServingVerdict = ServingSession | "gone" | null;
-
-function servingVerdict(
-  handle: OpenEpicStoreHandle | null,
-  image: OwedArtifactImage,
-): ServingVerdict {
-  if (handle === null || handle.userId !== image.userId) return null;
-  const state = handle.store.getState();
-  if (
+function artifactGone(state: OpenEpicState, image: OwedArtifactImage): boolean {
+  return (
     state.epicDeleted !== null ||
     Object.hasOwn(state.deletedArtifacts.byId, image.artifactId)
-  )
-    return "gone";
-  const kind = Object.hasOwn(state.artifacts.byId, image.artifactId)
-    ? state.artifacts.byId[image.artifactId].kind
-    : null;
+  );
+}
+
+/** A session of this account on the task, with a client that can write. */
+function sessionVerdict(
+  handle: OpenEpicStoreHandle | null,
+  image: OwedArtifactImage,
+): ServingSession | "gone" | null {
+  if (handle === null || handle.userId !== image.userId) return null;
+  const state = handle.store.getState();
+  if (artifactGone(state, image)) return "gone";
   const client = getEpicSessionHandleHostClient(handle);
   if (
-    kind === null ||
     client === null ||
-    serverBodyStatus(handle, state, image.artifactId, kind) !== "ready" ||
-    !isEditableRole(state.permissionRole) ||
-    state.artifactRooms.readOnlyByArtifactId?.[image.artifactId] === true
+    state.hostTransportStatus !== "open" ||
+    !Object.hasOwn(state.artifacts.byId, image.artifactId) ||
+    !isEditableRole(state.permissionRole)
   )
     return null;
   return { handle, client };
 }
 
-/** Settles on the next change to the registry, the controller or `handle`. */
-function nextSessionChange(handle: OpenEpicStoreHandle): Promise<void> {
-  return new Promise((resolve) => {
-    const stops: Array<() => void> = [];
-    const changed = (): void => {
-      for (const stop of stops) stop();
-      resolve();
-    };
-    stops.push(
-      getOpenEpicRegistry().subscribe(changed),
-      getEpicSessionController().subscribe(changed),
-      handle.store.subscribe(changed),
-    );
-  });
+function stillServes(
+  serving: ServingSession,
+  image: OwedArtifactImage,
+): boolean {
+  return (
+    getOpenEpicRegistry().peek(image.epicId) === serving.handle &&
+    getEpicSessionHandleHostClient(serving.handle) === serving.client
+  );
+}
+
+/** Whether the held body can take this write on that session now. */
+function bodyVerdict(
+  serving: ServingSession,
+  image: OwedArtifactImage,
+): "writable" | "moved" | "gone" | null {
+  if (!stillServes(serving, image)) return "moved";
+  const state = serving.handle.store.getState();
+  if (artifactGone(state, image)) return "gone";
+  if (!Object.hasOwn(state.artifacts.byId, image.artifactId)) return null;
+  const kind = state.artifacts.byId[image.artifactId].kind;
+  return serverBodyStatus(serving.handle, state, image.artifactId, kind) ===
+    "ready" &&
+    isEditableRole(state.permissionRole) &&
+    state.artifactRooms.readOnlyByArtifactId?.[image.artifactId] !== true
+    ? "writable"
+    : null;
 }
 
 /**
- * Settles on the edge where a session of this account can write the body,
- * reading the registry, the session controller and that session's store. No
- * timer: the image waits for as long as no server holds the task.
+ * Settles with `evaluate`'s first non-null answer, read now and again on every
+ * change to the registry, the session controller or the session `watched`
+ * names. No timer: an image waits for as long as nothing can take it.
  */
-function untilServing(
-  image: OwedArtifactImage,
-): Promise<ServingSession | "gone"> {
+function untilAnswer<T>(
+  evaluate: () => T | null,
+  watched: () => OpenEpicStoreHandle | null,
+): Promise<T> {
   return new Promise((resolve) => {
-    const registry = getOpenEpicRegistry();
-    let watched: OpenEpicStoreHandle | null = null;
+    let store: OpenEpicStoreHandle | null = null;
     let stopStore = (): void => undefined;
     let stopRegistry = (): void => undefined;
     let stopController = (): void => undefined;
     let settled = false;
     const check = (): void => {
       if (settled) return;
-      const handle = registry.peek(image.epicId);
-      if (handle !== watched) {
+      const handle = watched();
+      if (handle !== store) {
         stopStore();
-        watched = handle;
+        store = handle;
         stopStore =
           handle === null ? () => undefined : handle.store.subscribe(check);
       }
-      const verdict = servingVerdict(handle, image);
-      if (verdict === null) return;
+      const answer = evaluate();
+      if (answer === null) return;
       settled = true;
       stopStore();
       stopRegistry();
       stopController();
-      resolve(verdict);
+      resolve(answer);
     };
-    stopRegistry = registry.subscribe(check);
+    stopRegistry = getOpenEpicRegistry().subscribe(check);
     stopController = getEpicSessionController().subscribe(check);
     check();
   });
 }
 
+/** Settles on the next change to the registry, the controller or `handle`. */
+function nextSessionChange(handle: OpenEpicStoreHandle): Promise<void> {
+  let changed = false;
+  return untilAnswer(
+    () => {
+      if (!changed) {
+        changed = true;
+        return null;
+      }
+      return true;
+    },
+    () => handle,
+  ).then(() => undefined);
+}
+
+function holdsImage(
+  fragment: Y.XmlFragment,
+  image: OwedArtifactImage,
+): boolean {
+  return artifactImageElements(fragment).some(
+    (element) => element.getAttribute("src") === image.src,
+  );
+}
+
 type RoundOutcome = OwedArtifactImageOutcome | "moved" | "lost";
+
+/**
+ * Whether a pool Finish whose answer was lost applied: the bytes are there if
+ * it did. Read through the requester that sent Finish, for its own account.
+ */
+async function poolHoldsBytes(
+  client: NonNullable<ArtifactImageClient>,
+  image: OwedArtifactImage,
+  cause: unknown,
+): Promise<boolean> {
+  if (
+    client.getActiveHostId() !== POOL_HOST_ID ||
+    !(cause instanceof HostRpcError) ||
+    hostWriteFailureOutcome(cause, POOL_HOST_ID) !== "unknown" ||
+    image.userId === null ||
+    client.getRequestContextUserId() !== image.userId ||
+    !authorizesCloudCapability(useAuthStore.getState().status)
+  )
+    return false;
+  return client
+    .request("epic.fetchArtifactAttachment", {
+      epicId: image.epicId,
+      artifactId: image.artifactId,
+      hash: image.attachmentHash,
+    })
+    .then(
+      (response) => response.ok,
+      () => false,
+    );
+}
 
 async function commitRound(
   image: OwedArtifactImage,
@@ -245,9 +312,7 @@ async function commitRound(
 ): Promise<{ readonly outcome: RoundOutcome; readonly error: unknown }> {
   const { client } = serving;
   const request = { epicId: image.epicId, artifactId: image.artifactId };
-  const moved = (): boolean =>
-    getOpenEpicRegistry().peek(image.epicId) !== serving.handle ||
-    getEpicSessionHandleHostClient(serving.handle) !== client;
+  const moved = (): boolean => !stillServes(serving, image);
   // A failure belongs to the move, not to the image, when the task has left
   // the server that answered, or its transport failed.
   const movedFrom = (cause: unknown): boolean =>
@@ -268,39 +333,24 @@ async function commitRound(
     await commitArtifactImageWithRetry((attempt) =>
       operations.commit(client, request, preparation.operationId, attempt),
     );
-    return { outcome: "committed", error: null };
+    // A commit that landed after the task left answers for a server that no
+    // longer holds the body: the next one takes the bytes too.
+    return { outcome: moved() ? "moved" : "committed", error: null };
   } catch (cause) {
     if (moved()) return { outcome: "moved", error: cause };
     if (cause instanceof ArtifactImageOperationUnknownError)
       return { outcome: "lost", error: cause };
     if (movedFrom(cause)) {
-      if (
-        client.getActiveHostId() === POOL_HOST_ID &&
-        cause instanceof HostRpcError &&
-        hostWriteFailureOutcome(cause, POOL_HOST_ID) === "unknown" &&
-        image.userId !== null &&
-        client.getRequestContextUserId() === image.userId &&
-        authorizesCloudCapability(useAuthStore.getState().status)
-      ) {
-        // The answer was lost; the bytes are there if that server applied it.
-        const verified = await client
-          .request("epic.fetchArtifactAttachment", {
-            ...request,
-            hash: image.attachmentHash,
-          })
-          .then(
-            (response) => response.ok,
-            () => false,
-          );
-        if (verified) return { outcome: "committed", error: null };
-      }
-      return { outcome: "moved", error: cause };
+      const verified = await poolHoldsBytes(client, image, cause);
+      return verified && !moved()
+        ? { outcome: "committed", error: null }
+        : { outcome: "moved", error: cause };
     }
     void operations
       .abort(client, request, preparation.operationId)
       .catch(() => {});
-    // Retries ran out because the node is gone, not because it was refused.
-    if (findArtifactImageByPasteId(fragment, image.pasteId) === null)
+    // Retries ran out because the image is gone, not because it was refused.
+    if (!holdsImage(fragment, image))
       return { outcome: "removed", error: null };
     return { outcome: "refused", error: cause };
   }
@@ -311,27 +361,39 @@ async function commitRound(
  * task once one can take it, independent of any tile: closing or evicting the
  * tile that pasted it neither aborts nor removes it.
  *
- * Each round holds the body, prepares the kept bytes on the serving client and
- * commits them. `src` depends only on the bytes, so the commit changes no
- * document. A move restarts the round on the next server. Only a refusal by
- * the server that holds the task removes the node, by its `pasteId`, and shows
- * today's message.
+ * Each round holds the body itself, waits until that session can write it,
+ * prepares the kept bytes on the serving client and commits them. `src`
+ * depends only on the bytes, so the commit changes no document. A move,
+ * including one that starts while a commit is in flight, restarts the round
+ * on the next server. Only a refusal by the server that holds the task
+ * removes the node, aimed by its `pasteId`, and shows today's message. The
+ * image is settled as removed only when no image with its `src` is left, since
+ * a writer that does not keep `pasteId` may have dropped it.
+ *
+ * `retryLost`: whether one `unknown-operation` with no move between may still
+ * prepare again; false when the caller's own commit already got one.
  */
 export async function finishOwedArtifactImage(
   image: OwedArtifactImage,
+  retryLost: boolean,
 ): Promise<OwedArtifactImageOutcome> {
   for (const observer of observers) observer.owed(image);
-  const outcome = await settleOwedArtifactImage(image);
+  const outcome = await settleOwedArtifactImage(image, retryLost);
   for (const observer of observers) observer.settled(image, outcome);
   return outcome;
 }
 
 async function settleOwedArtifactImage(
   image: OwedArtifactImage,
+  retryLost: boolean,
 ): Promise<OwedArtifactImageOutcome> {
-  let mayRetryLost = true;
+  let mayRetryLost = retryLost;
   for (;;) {
-    const serving = await untilServing(image);
+    const registry = getOpenEpicRegistry();
+    const serving = await untilAnswer(
+      () => sessionVerdict(registry.peek(image.epicId), image),
+      () => registry.peek(image.epicId),
+    );
     if (serving === "gone") return "removed";
     let hold: ArtifactBodyHold;
     try {
@@ -340,9 +402,16 @@ async function settleOwedArtifactImage(
       await nextSessionChange(serving.handle);
       continue;
     }
+    let outcome: RoundOutcome;
+    let error: unknown = null;
     try {
-      if (findArtifactImageByPasteId(hold.fragment, image.pasteId) === null)
-        return "removed";
+      const body = await untilAnswer(
+        () => bodyVerdict(serving, image),
+        () => serving.handle,
+      );
+      if (body === "gone") return "removed";
+      if (body === "moved") continue;
+      if (!holdsImage(hold.fragment, image)) return "removed";
       const fragment = hold.fragment;
       const round = await runEpicWrite(async () => {
         const result = await commitRound(image, serving, fragment);
@@ -357,33 +426,32 @@ async function settleOwedArtifactImage(
           });
         return result;
       });
-      switch (round.outcome) {
-        case "committed":
-        case "removed":
-          return round.outcome;
-        case "refused":
-          reportArtifactImageFailure(round.error);
-          return "refused";
-        case "lost":
-          if (!mayRetryLost) {
-            reportArtifactImageFailure(round.error);
-            return "refused";
-          }
-          mayRetryLost = false;
-          continue;
-        case "moved":
-          mayRetryLost = true;
-          break;
-      }
+      outcome = round.outcome;
+      error = round.error;
     } finally {
       hold.release();
     }
-    // A failure with the same session still serving waits for something to
-    // change rather than sending again at once.
-    if (
-      getOpenEpicRegistry().peek(image.epicId) === serving.handle &&
-      getEpicSessionHandleHostClient(serving.handle) === serving.client
-    )
-      await nextSessionChange(serving.handle);
+    switch (outcome) {
+      case "committed":
+      case "removed":
+        return outcome;
+      case "refused":
+        reportArtifactImageFailure(error);
+        return "refused";
+      case "lost":
+        if (!mayRetryLost) {
+          reportArtifactImageFailure(error);
+          return "refused";
+        }
+        mayRetryLost = false;
+        continue;
+      case "moved":
+        mayRetryLost = true;
+        // The same session still serving waits for something to change
+        // rather than sending again at once.
+        if (stillServes(serving, image))
+          await nextSessionChange(serving.handle);
+        continue;
+    }
   }
 }

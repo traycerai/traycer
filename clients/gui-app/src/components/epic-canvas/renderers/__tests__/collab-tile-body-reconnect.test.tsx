@@ -3014,6 +3014,84 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         expect(reportableErrorToast).not.toHaveBeenCalled();
       });
 
+      it("a tile's lost hands over with retryLost false; one more unknown-operation rolls back", async () => {
+        const m = await mountMovable(plainSeed());
+        imageOperations.commit.mockResolvedValue({
+          status: "unknown-operation",
+        });
+
+        m.pasteImage();
+
+        await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
+        expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+        expect(reportableErrorToast).toHaveBeenCalledWith(
+          "Couldn't add the image to this artifact.",
+          expect.anything(),
+          expect.anything(),
+        );
+        // The tile's own answer and the owner's: two in all, not three.
+        expect(imageOperations.commit).toHaveBeenCalledTimes(2);
+        expect(images(m.editor)).toEqual([]);
+      });
+
+      /**
+       * The tile's first commit is in flight when the tile closes. The owner
+       * then settles the image with commits of its own, which `later` answers.
+       */
+      async function closeTheTileMidFinish(
+        first: (held: Deferred<unknown>) => void,
+        later: () => Promise<unknown>,
+      ) {
+        const m = await mountMovable(plainSeed());
+        const held = deferred<unknown>();
+        let commits = 0;
+        imageOperations.commit.mockImplementation(() => {
+          commits += 1;
+          return commits === 1 ? held.promise : later();
+        });
+        m.pasteImage();
+        await waitFor(() => expect(commits).toBe(1));
+        m.view.unmount();
+        first(held);
+        return m;
+      }
+
+      it("closing the tile mid-Finish leaves no pasteId behind when the commit lands", async () => {
+        const m = await closeTheTileMidFinish(
+          (held) => held.resolve({ committed: true }),
+          () => Promise.resolve({ committed: true }),
+        );
+
+        await waitFor(() =>
+          expect(sessionImages(m).map((image) => image.pasteId)).toEqual([
+            null,
+          ]),
+        );
+        expect(reportableErrorToast).not.toHaveBeenCalled();
+      });
+
+      it("closing the tile mid-Finish removes a refused node", async () => {
+        const refusal = HostRpcError.fromWireEnvelope(
+          { code: "E_READ_ONLY", message: "This artifact is read-only." },
+          "finish-image-refused",
+          "epic.finishArtifactImage",
+        );
+        markTargetAnswer(refusal);
+        const m = await closeTheTileMidFinish(
+          (held) => held.resolve(Promise.reject(refusal)),
+          () => Promise.reject(refusal),
+        );
+
+        await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
+        expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+        expect(reportableErrorToast).toHaveBeenCalledWith(
+          "Couldn't add the image to this artifact.",
+          expect.anything(),
+          expect.anything(),
+        );
+        expect(sessionImages(m)).toEqual([]);
+      });
+
       it("a refusal after a move removes only the new node; the same image committed earlier elsewhere in the document stays", async () => {
         const m = await mountMovable(seedWithCommittedImage());
         const refusal = HostRpcError.fromWireEnvelope(

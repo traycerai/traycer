@@ -81,8 +81,10 @@ const reportableErrorToast = vi.hoisted(() => vi.fn());
 // here the hand-over is the observable.
 const finishOwedArtifactImage = vi.hoisted(() =>
   vi.fn(
-    (_image: OwedArtifactImage): Promise<OwedArtifactImageOutcome> =>
-      new Promise(() => undefined),
+    (
+      _image: OwedArtifactImage,
+      _retryLost: boolean,
+    ): Promise<OwedArtifactImageOutcome> => new Promise(() => undefined),
   ),
 );
 const resolveDroppedFilePaths = vi.hoisted(() =>
@@ -673,7 +675,7 @@ describe("useArtifactImagePaste", () => {
     editor.destroy();
   });
 
-  it("keeps a surviving sibling unsettled after the origin editor closes until Finish rolls back", async () => {
+  it("keeps a surviving sibling unsettled after the origin editor closes until Finish answers, and hands the image to its owner", async () => {
     let rejectFinish: (error: Error) => void = () => {
       throw new Error("Finish was not started");
     };
@@ -686,7 +688,7 @@ describe("useArtifactImagePaste", () => {
     const ydoc = new Y.Doc();
     const origin = makeEditorForDoc(ydoc);
     const sibling = makeEditorForDoc(ydoc);
-    const siblingSettled = vi.fn(() => expect(countImages(sibling)).toBe(0));
+    const siblingSettled = vi.fn(() => expect(countImages(sibling)).toBe(1));
     const unsubscribe = subscribeArtifactImageSettlement(
       sibling,
       siblingSettled,
@@ -712,13 +714,20 @@ describe("useArtifactImagePaste", () => {
     });
     hook.unmount();
     act(() => origin.destroy());
+    // Closing the tile hands the image to its owner, which settles it.
+    expect(finishOwedArtifactImage).toHaveBeenCalledTimes(1);
+    expect(finishOwedArtifactImage).toHaveBeenCalledWith(
+      expect.objectContaining({ epicId: "epic-1", artifactId: "artifact-1" }),
+      true,
+    );
     expect(artifactImagesSettled(sibling)).toBe(false);
     expect(siblingSettled).not.toHaveBeenCalled();
 
     act(() => rejectFinish(new Error("synthetic failure")));
     await waitFor(() => expect(artifactImagesSettled(sibling)).toBe(true));
     expect(siblingSettled).toHaveBeenCalledTimes(1);
-    expect(countImages(sibling)).toBe(0);
+    // The tile no longer rolls the image back: the owner owns it.
+    expect(countImages(sibling)).toBe(1);
     unsubscribe();
     sibling.destroy();
   });
@@ -1451,7 +1460,9 @@ describe("useArtifactImagePaste", () => {
     await waitFor(() => {
       expect(finishOwedArtifactImage).toHaveBeenCalledTimes(1);
     });
-    const owed = finishOwedArtifactImage.mock.calls[0][0];
+    const [owed, retryLost] = finishOwedArtifactImage.mock.calls[0];
+    // A lost operation with no move is not a move: the owner gets no retry.
+    expect(retryLost).toBe(false);
     expect(owed).toMatchObject({
       epicId: "epic-1",
       artifactId: "artifact-1",
