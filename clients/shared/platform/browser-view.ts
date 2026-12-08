@@ -323,6 +323,13 @@ export type BrowserViewViewportPresetId =
 
 export type BrowserViewStatus = "loading" | "ready" | "dead";
 
+/**
+ * The `dead` reason main reports for a tab whose load stopped at a
+ * certificate error. The tile shows that error's card only while the tab's
+ * status still says this.
+ */
+export const BROWSER_VIEW_CERTIFICATE_ERROR_REASON = "Certificate error";
+
 export interface BrowserViewNativeTabStatusChange extends BrowserViewNativeTabCapability {
   readonly url: string;
   readonly title: string | null;

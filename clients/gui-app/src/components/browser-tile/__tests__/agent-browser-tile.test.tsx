@@ -43,6 +43,7 @@ import type { UseElectronTabChromeArgs } from "@/components/epic-canvas/renderer
 import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
+import { BROWSER_VIEW_CERTIFICATE_ERROR_REASON } from "@traycer-clients/shared/platform/browser-view";
 import type {
   BrowserViewCertificateErrorChange,
   BrowserViewDownloadChange,
@@ -922,22 +923,17 @@ describe("ElectronTabSurface", () => {
   });
 
   it("draws a certificate warning over its page, not under it", async () => {
+    const bridge = state.bridge;
+    if (bridge === null) throw new Error("bridge missing");
     mountGuestForTile();
-    state.certificateError = {
-      viewTabId: "view-tab-1",
-      paneId: "pane-1",
-      tileInstanceId: NODE.instanceId,
-      pageSessionId: "page-session-1",
-      certificateErrorId: "certificate-1",
-      url: "https://self-signed.example/",
-      hostname: "self-signed.example",
-      error: "net::ERR_CERT_AUTHORITY_INVALID",
-      fingerprint: "AB:CD",
-      subject: "self-signed.example",
-      issuer: "self-signed.example",
-    };
+    state.certificateError = certificateErrorFixture();
     renderTile(createRecordingBinding());
     expect(await waitForGuestState("presented")).toBe("presented");
+    act(() => {
+      bridge.emitStatus(
+        tabStatus("dead", BROWSER_VIEW_CERTIFICATE_ERROR_REASON, 1),
+      );
+    });
 
     const proceed = screen.getByRole("button", {
       name: "Proceed for this origin",
@@ -949,38 +945,15 @@ describe("ElectronTabSurface", () => {
     const bridge = state.bridge;
     if (bridge === null) throw new Error("bridge missing");
     mountGuestForTile();
-    state.certificateError = {
-      viewTabId: "view-tab-1",
-      paneId: "pane-1",
-      tileInstanceId: NODE.instanceId,
-      pageSessionId: "page-session-1",
-      certificateErrorId: "certificate-1",
-      url: "https://self-signed.example/",
-      hostname: "self-signed.example",
-      error: "net::ERR_CERT_AUTHORITY_INVALID",
-      fingerprint: "AB:CD",
-      subject: "self-signed.example",
-      issuer: "self-signed.example",
-    };
+    state.certificateError = certificateErrorFixture();
     renderTile(createRecordingBinding());
     expect(await waitForGuestState("presented")).toBe("presented");
 
     // Main reports the tab `dead` for the same error it sends the card for.
     act(() => {
-      bridge.emitStatus({
-        hostId: "host-1",
-        sessionId: "session-1",
-        tabId: "tab-1",
-        registrationId: "registration-1",
-        url: "https://example.com/",
-        title: null,
-        status: "dead",
-        reason: "Certificate error",
-        canGoBack: false,
-        canGoForward: false,
-        zoomPercent: 100,
-        navigationAttempt: 1,
-      });
+      bridge.emitStatus(
+        tabStatus("dead", BROWSER_VIEW_CERTIFICATE_ERROR_REASON, 1),
+      );
     });
 
     expect(
@@ -992,6 +965,44 @@ describe("ElectronTabSurface", () => {
     expect(layer?.getAttribute("aria-hidden")).toBe("true");
     expect(layer?.classList.contains("opacity-0")).toBe(true);
     expect(layer?.classList.contains("pointer-events-none")).toBe(true);
+  });
+
+  it("drops a certificate card once the tab moves on without the tile, so a later crash shows", async () => {
+    const bridge = state.bridge;
+    if (bridge === null) throw new Error("bridge missing");
+    mountGuestForTile();
+    // The card stays set in the chrome: only the tile's own controls clear it.
+    state.certificateError = certificateErrorFixture();
+    renderTile(createRecordingBinding());
+    expect(await waitForGuestState("presented")).toBe("presented");
+    act(() => {
+      bridge.emitStatus(
+        tabStatus("dead", BROWSER_VIEW_CERTIFICATE_ERROR_REASON, 1),
+      );
+    });
+    expect(
+      screen.queryByRole("button", { name: "Proceed for this origin" }),
+    ).not.toBeNull();
+
+    // An agent drives the tab elsewhere: a load, then a committed page.
+    act(() => {
+      bridge.emitStatus(tabStatus("loading", null, 2));
+    });
+    act(() => {
+      bridge.emitStatus(tabStatus("ready", null, 2));
+    });
+    expect(
+      screen.queryByRole("button", { name: "Proceed for this origin" }),
+    ).toBeNull();
+
+    act(() => {
+      bridge.emitStatus(tabStatus("dead", "native guest crashed", 2));
+    });
+    expect(screen.getByText("Browser tab unavailable")).toBeTruthy();
+    expect(screen.getByText("native guest crashed")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Proceed for this origin" }),
+    ).toBeNull();
   });
 
   it("re-attaches when a hidden tile comes back", async () => {
@@ -2478,3 +2489,42 @@ describe("settleMatchesLatch", () => {
     expect(settleMatchesLatch("about:blank", "about:config")).toBe(false);
   });
 });
+
+/** A certificate error the card is drawn for, as main sends it. */
+function certificateErrorFixture(): BrowserViewCertificateErrorChange {
+  return {
+    viewTabId: "view-tab-1",
+    paneId: "pane-1",
+    tileInstanceId: NODE.instanceId,
+    pageSessionId: "page-session-1",
+    certificateErrorId: "certificate-1",
+    url: "https://self-signed.example/",
+    hostname: "self-signed.example",
+    error: "net::ERR_CERT_AUTHORITY_INVALID",
+    fingerprint: "AB:CD",
+    subject: "self-signed.example",
+    issuer: "self-signed.example",
+  };
+}
+
+/** A status report for this suite's tab, from main. */
+function tabStatus(
+  status: "loading" | "ready" | "dead",
+  reason: string | null,
+  navigationAttempt: number,
+): NativeStatusChange {
+  return {
+    hostId: "host-1",
+    sessionId: "session-1",
+    tabId: "tab-1",
+    registrationId: "registration-1",
+    url: "https://example.com/",
+    title: null,
+    status,
+    reason,
+    canGoBack: false,
+    canGoForward: false,
+    zoomPercent: 100,
+    navigationAttempt,
+  };
+}

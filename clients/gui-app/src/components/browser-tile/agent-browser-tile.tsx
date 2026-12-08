@@ -54,7 +54,9 @@ import type {
   TileOverlaySurface,
   TileOverlayView,
 } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
+import { BROWSER_VIEW_CERTIFICATE_ERROR_REASON } from "@traycer-clients/shared/platform/browser-view";
 import type {
+  BrowserViewCertificateErrorChange,
   BrowserViewNativeTabStatusChange,
   BrowserViewStatus,
   BrowserViewViewportPresetId,
@@ -687,8 +689,13 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
   }, [bindSurface, bindingId, registrationId, showStartPage, tileKey, visible]);
 
   const remoteComputerName = useRemoteBrowserComputerName(hostId);
+  const shownCertificateError = reportedCertificateError(
+    certificateError,
+    effectiveStatus,
+    effectiveStatusReason,
+  );
   const overlay = withCertificateCard(
-    certificateError !== null,
+    shownCertificateError !== null,
     resolveTileOverlay(
       effectiveStatus,
       surfaceReady,
@@ -773,7 +780,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
         />
         <OverGuestPage registrationId={registrationId}>
           <BrowserTileCertificateInterstitial
-            certificateError={certificateError}
+            certificateError={shownCertificateError}
             proceeding={certificateProceeding}
             onProceed={proceedCertificate}
           />
@@ -781,6 +788,23 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
       </BrowserViewportFrame>
     </div>
   );
+}
+
+/**
+ * The certificate card, while the tab's status still reports its error. Main
+ * leaves that status only through another one - a navigation that commits, a
+ * new load, a crash - whoever drove the tab, so a card the tile's own
+ * controls never cleared stops showing then, and cannot hide a later dead
+ * surface.
+ */
+function reportedCertificateError(
+  certificateError: BrowserViewCertificateErrorChange | null,
+  status: BrowserViewStatus,
+  reason: string | null,
+): BrowserViewCertificateErrorChange | null {
+  if (status !== "dead") return null;
+  if (reason !== BROWSER_VIEW_CERTIFICATE_ERROR_REASON) return null;
+  return certificateError;
 }
 
 /**
