@@ -47,8 +47,8 @@ import type { ChatProjection } from "./types";
 /**
  * Whether one chat mutation may be sent.
  *
- * Two members, not three. There is deliberately no "write it to the doc" arm -
- * see the module doc for why that would be the worse failure.
+ * There is deliberately no "write it to the doc" arm - see the module doc for
+ * why that would be the worse failure.
  */
 export type ChatWriteRoute =
   /** Addressable: send the registry-backed RPC. */
@@ -57,7 +57,13 @@ export type ChatWriteRoute =
    * Not addressable on this host yet. The affordance is DISABLED with copy that
    * says so; nothing is sent and nothing is written locally.
    */
-  | "unavailable";
+  | "unavailable"
+  /**
+   * The computer the write would be sent to cannot take it now (on Traycer
+   * cloud, not ready; on a computer, known to be down). The affordance is
+   * shown DISABLED, with no copy of its own; nothing is sent.
+   */
+  | "computer-needed";
 
 /**
  * Product copy for the disabled arm. Here rather than at four call sites so the

@@ -11,6 +11,7 @@ import {
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 import { useTaskWorktreeMetadataForClient } from "@/hooks/worktree/use-task-worktree-metadata-query";
 import {
   computeTaskMergeRollup,
@@ -94,16 +95,26 @@ function EpicSweepActionBody(props: {
   // for: agents ran on another machine, this host owns nothing, and the only
   // route to those worktrees was greyed out. The second clause is the fleet-
   // shaped question, answered from records already in hand.
-  const canSweep = entries.length > 0 || hasNodesOnOtherHosts;
+  //
+  // On Traycer cloud a sweep has no computer to run on: the census goes to
+  // the session's host, which is the cloud, and every agent reads as "on
+  // another host". The icon stays, disabled, with no tooltip.
+  const servedByCloud = useServedByCloud();
+  const canSweep =
+    !servedByCloud && (entries.length > 0 || hasNodesOnOtherHosts);
 
   return (
     <>
       <TooltipWrapper
-        label={sweepAffordanceTooltip({
-          entryCount: entries.length,
-          rollupLabel: taskMergeRollupLabel(rollup),
-          hasNodesOnOtherHosts,
-        })}
+        label={
+          servedByCloud
+            ? null
+            : sweepAffordanceTooltip({
+                entryCount: entries.length,
+                rollupLabel: taskMergeRollupLabel(rollup),
+                hasNodesOnOtherHosts,
+              })
+        }
         side="bottom"
         sideOffset={undefined}
         align="end"
@@ -113,7 +124,11 @@ function EpicSweepActionBody(props: {
           variant="muted"
           size="icon-xs"
           aria-disabled={canSweep ? undefined : true}
-          aria-label={canSweep ? "Sweep worktrees" : "No worktrees to sweep"}
+          aria-label={
+            canSweep || servedByCloud
+              ? "Sweep worktrees"
+              : "No worktrees to sweep"
+          }
           // Only claimed when the button can actually open the dialog -
           // announcing a popup that cannot appear misdescribes it to AT.
           aria-haspopup={canSweep ? "dialog" : undefined}

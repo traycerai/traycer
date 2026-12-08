@@ -38,6 +38,13 @@ import {
   type ChatWriteRoute,
 } from "@/stores/epics/open-epic/chat-write-routing";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { readRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
+import { readHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
+import {
+  subscribeRecordWriteRouting,
+  type OwnerGoneRecordWriteMethod,
+} from "@/lib/host/owner-gone-write-routing";
 
 /**
  * The route for one row's registry-backed chat mutations.
@@ -141,8 +148,44 @@ function useChatsById(): Readonly<Record<string, ChatProjection>> {
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 
+/** A chat write a row's control sends. */
+export type ChatWriteMethod = "epic.renameChat" | OwnerGoneRecordWriteMethod;
+
 /**
- * {@link resolveChatWriteRoute} against the live epic session.
+ * Where `method` for `chat` would be sent: rename to the record's owner (the
+ * session's host for a row naming none, as the row's mutation does), archive
+ * and delete to that host or, while it cannot serve, a live stand-in that
+ * takes the write (`useEpicRecordLifecycleMutationClient`).
+ */
+function chatWriteTarget(
+  chat: ChatProjection | undefined,
+  method: ChatWriteMethod,
+  sessionHostId: string | null,
+): string | null {
+  const ownerHostId = chat?.hostId ?? sessionHostId;
+  return method === "epic.renameChat"
+    ? ownerHostId
+    : readRecordWriteServingHostId(ownerHostId, method, sessionHostId);
+}
+
+function subscribeChatWriteRoute(
+  handle: OpenEpicStoreHandle | null,
+  onStoreChange: () => void,
+): () => void {
+  const stopStore =
+    handle === null ? () => {} : handle.store.subscribe(onStoreChange);
+  const stopRouting = subscribeRecordWriteRouting(onStoreChange);
+  return () => {
+    stopStore();
+    stopRouting();
+  };
+}
+
+/**
+ * {@link resolveChatWriteRoute} against the live epic session, for one of the
+ * row's chat writes: `"computer-needed"` when the computer that write would be
+ * sent to cannot take it ({@link readHostCannotTakeWrite}), so the control is shown
+ * disabled instead of sending to a computer that cannot answer.
  *
  * Returns a plain string union, so an unchanged verdict is `Object.is`-equal
  * and re-renders nobody.
@@ -158,32 +201,38 @@ function useChatsById(): Readonly<Record<string, ChatProjection>> {
  * The derivation is inside `getSnapshot` now, so what this row subscribes to IS
  * its answer. `getSnapshot` must stay pure and must keep returning a primitive:
  * `useSyncExternalStore` compares snapshots with `Object.is` and would loop on
- * a freshly-allocated object.
+ * a freshly-allocated object. It also reads the fleet and the hosts' manifests,
+ * which decide the target and its readiness, so it subscribes to them too.
  */
 export function useChatWriteRoute(
   isChatRow: boolean,
   nodeId: string,
+  method: ChatWriteMethod,
 ): ChatWriteRoute {
   const sessionHostId = useEpicSessionHostId();
   const handle = useMaybeOpenEpicHandle();
   const subscribe = useCallback(
     (onStoreChange: () => void): (() => void) =>
-      handle === null ? () => {} : handle.store.subscribe(onStoreChange),
+      subscribeChatWriteRoute(handle, onStoreChange),
     [handle],
   );
-  const getSnapshot = useCallback(
-    (): ChatWriteRoute =>
-      resolveChatWriteRoute({
-        chatsById:
-          handle === null
-            ? EMPTY_CHATS_BY_ID
-            : handle.store.getState().chats.byId,
-        isChatRow,
-        nodeId,
-        sessionHostId,
-      }),
-    [handle, isChatRow, nodeId, sessionHostId],
-  );
+  const getSnapshot = useCallback((): ChatWriteRoute => {
+    const chatsById =
+      handle === null ? EMPTY_CHATS_BY_ID : handle.store.getState().chats.byId;
+    const route = resolveChatWriteRoute({
+      chatsById,
+      isChatRow,
+      nodeId,
+      sessionHostId,
+    });
+    if (!isChatRow || route !== "registry-rpc") return route;
+    const chat = Object.hasOwn(chatsById, nodeId)
+      ? chatsById[nodeId]
+      : undefined;
+    return readHostCannotTakeWrite(chatWriteTarget(chat, method, sessionHostId))
+      ? "computer-needed"
+      : route;
+  }, [handle, isChatRow, method, nodeId, sessionHostId]);
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 

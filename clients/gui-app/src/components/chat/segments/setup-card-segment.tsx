@@ -7,6 +7,8 @@ import {
   X,
 } from "lucide-react";
 import { useContext, useMemo, useState } from "react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
   WorktreeBindingOwnerKind,
   WorktreeFolderIntent,
@@ -28,6 +30,7 @@ import {
   type EpicTerminalRefOverrides,
 } from "@/components/epic-canvas/renderers/chat-tile-focus-terminal";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
 import { useTerminalListFor } from "@/hooks/terminal/use-terminal-list-for-query";
 import { useWorktreeRetrySetupFor } from "@/hooks/worktree/use-worktree-retry-setup-mutation";
 import { useWorktreeCreateForClient } from "@/hooks/worktree/use-worktree-create-mutation";
@@ -158,6 +161,7 @@ export function SetupCardSegment(props: {
   // `useFocusEpicTerminalSession` already scopes to the tab host.
   const focusTerminal = useFocusEpicTerminalSession(viewTabId);
   const tabClient = useTabHostClient();
+  const retryBlocked = useRetryBlocked(tabClient);
   const retrySetup = useWorktreeRetrySetupFor(tabClient);
   const worktreeCreate = useWorktreeCreateForClient(tabClient);
   const terminalList = useTerminalListFor(tabClient, {
@@ -308,6 +312,7 @@ export function SetupCardSegment(props: {
     livenessFor,
     onRetry: handleRetry,
     retryPending: retrySetup.isPending || worktreeCreate.isPending,
+    retryBlocked,
     tabReady,
     active: isActive,
   };
@@ -424,6 +429,8 @@ interface SharedHandlers {
   readonly livenessFor: (sessionId: string | null) => TerminalLiveness;
   readonly onRetry: (workspace: SetupCardWorkspace) => void;
   readonly retryPending: boolean;
+  /** The tab's computer cannot take a retry now: Retry is shown disabled. */
+  readonly retryBlocked: boolean;
   /** Tab host client resolved - gates the `tabClient`-routed Retry. */
   readonly tabReady: boolean;
   /** True only for the live lifecycle window (drives the active-only affordances). */
@@ -446,6 +453,7 @@ function WorkspaceSetupDetail(
     livenessFor,
     onRetry,
     retryPending,
+    retryBlocked,
     tabReady,
     active,
   } = props;
@@ -460,6 +468,7 @@ function WorkspaceSetupDetail(
     tabReady ? (
       <RetryButton
         pending={retryPending}
+        blocked={retryBlocked}
         onRetry={() => onRetry(entry)}
         label={provisionFailed ? "Retry creation" : "Retry setup"}
       />
@@ -646,8 +655,20 @@ function OpenTerminalButton(props: {
   );
 }
 
+/**
+ * The tab's computer cannot take a retry now (on Traycer cloud, not ready; on
+ * a computer, known to be down): Retry is shown disabled rather than sending
+ * a retry nothing receives.
+ */
+function useRetryBlocked(
+  tabClient: HostClient<HostRpcRegistry> | null,
+): boolean {
+  return useHostCannotTakeWrite(tabClient?.getActiveHostId() ?? null);
+}
+
 function RetryButton(props: {
   readonly pending: boolean;
+  readonly blocked: boolean;
   readonly onRetry: () => void;
   readonly label: "Retry creation" | "Retry setup";
 }) {
@@ -656,7 +677,7 @@ function RetryButton(props: {
       type="button"
       variant="destructive-ghost"
       size="xs"
-      disabled={props.pending}
+      disabled={props.pending || props.blocked}
       onClick={props.onRetry}
       data-testid="setup-card-retry"
     >

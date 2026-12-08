@@ -1199,7 +1199,7 @@ vi.mock(
 vi.mock("@/hooks/epic/use-chat-sharing-support", () => ({
   SET_CLOUD_CHAT_VISIBILITY_METHOD: "epic.setCloudChatVisibility",
   SET_CHAT_SHARING_DEFAULT_METHOD: "epic.setChatSharingDefault",
-  useCloudChatVisibilitySupported: () => false,
+  useCloudChatVisibilitySupport: () => "hidden",
   useChatSharingDefaultSupported: () => false,
 }));
 
