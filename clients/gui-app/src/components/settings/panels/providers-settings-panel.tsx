@@ -12,8 +12,14 @@ import {
 import type { UseQueryResult } from "@tanstack/react-query";
 import {
   PROVIDER_DISPLAY_NAMES,
+  stripAntigravityNativeCapabilitiesForPreV1016,
   type ProviderCliState,
 } from "@traycer/protocol/host/provider-schemas";
+import {
+  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+} from "@traycer/protocol/host";
+import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   HostRpcError,
@@ -53,6 +59,7 @@ import { useProvidersSetEnabled } from "@/hooks/providers/use-providers-set-enab
 import { useProvidersSettingsFileStatus } from "@/hooks/providers/use-providers-settings-file-status-query";
 import {
   useHostMethodSchemaVersion,
+  useHostMethodSupport,
   useHostSupportsMethod,
 } from "@/hooks/host/use-host-supports-method";
 import { catalogLineKnowsAutoMode } from "@/components/home/data/landing-options";
@@ -91,6 +98,7 @@ import { ProviderMcpTab } from "./provider-mcp-tab";
 import { ProviderModelProvidersTab } from "./provider-model-providers-tab";
 import { ProviderPluginsTab } from "./provider-plugins-tab";
 import { ProviderSkillsTab } from "./provider-skills-tab";
+import type { AntigravityAccountTabContext } from "./antigravity-account-selection";
 import { resolveRateLimitFetchEligibility } from "@/lib/rate-limit-providers";
 import {
   AddProviderProfileDialog,
@@ -717,6 +725,8 @@ function ProvidersPanelBody({
   const view = useContext(ProvidersPanelViewContext);
   const { canReset, wholeFileUnreadable, unreadableProviderIds } =
     useProviderSettingsFileResets(hostId);
+  const antigravityAccountTabsAllowed =
+    useAntigravityAccountTabsAllowed(hostId);
   const signInWaiting = useSignInWaitingOnHost(hostId);
   const signInHolds = useProvidersPageSignInHolds();
   if (query.isPending) {
@@ -869,11 +879,16 @@ function ProvidersPanelBody({
       </div>
     );
   }
+  const hostProviders = antigravityAccountTabsAllowed
+    ? list.providers
+    : list.providers.map((state) =>
+        stripAntigravityNativeCapabilitiesForPreV1016(state),
+      );
   // On MCP servers and Skills, only the providers that have that tab: the
   // permissions tab is never one of them, so its gate does not matter here.
   const providers =
     view === "providers"
-      ? list.providers.map((state) =>
+      ? hostProviders.map((state) =>
           state.profiles.some(
             (profile) =>
               profile.kind === "managed" &&
@@ -887,7 +902,7 @@ function ProvidersPanelBody({
               }
             : state,
         )
-      : list.providers.filter(
+      : hostProviders.filter(
           (state) => viewTabs(state, false, view).length > 0,
         );
   if (providers.length === 0) {
@@ -953,6 +968,35 @@ function listKeptForSignIn(
 }
 
 const NO_UNREADABLE_PROVIDER_IDS: readonly string[] = [];
+
+function useAntigravityAccountTabsAllowed(hostId: string | null): boolean {
+  const listVersion = useHostMethodSchemaVersion(hostId, "providers.list");
+  const mutateVersion = useHostMethodSchemaVersion(
+    hostId,
+    "providers.nativeMutate",
+  );
+  const mutateSupport = useHostMethodSupport(hostId, "providers.nativeMutate");
+  if (mutateSupport === false) return false;
+  if (
+    listVersion !== null &&
+    !negotiatedVersionMeetsRequirement(
+      listVersion,
+      ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+    )
+  ) {
+    return false;
+  }
+  if (
+    mutateVersion !== null &&
+    !negotiatedVersionMeetsRequirement(
+      mutateVersion,
+      ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
 
 /**
  * Which of the two settings-file resets the scoped host offers, and the status
@@ -1945,6 +1989,26 @@ function ProviderUsageCredentialsNote(props: {
   return <CredentialsManagedInAccountOr>{null}</CredentialsManagedInAccountOr>;
 }
 
+function buildAntigravityAccountContext(
+  state: ProviderCliState,
+  profileTab: ProviderProfileTabProps,
+): AntigravityAccountTabContext | null {
+  if (state.providerId !== "antigravity") {
+    return null;
+  }
+  return {
+    state,
+    selectedProfileId: profileTab.selectedProfileId,
+    onSelectedProfileIdChange: profileTab.onSelectedProfileIdChange,
+    onAddProfile: profileTab.onAddProfile,
+    canAddProfile: profileTab.canAddProfile,
+    addProfileDisabledReason: profileTab.credentialRefusal,
+    profileEnablementAvailable: profileTab.profileEnablementAvailable,
+    profileEnablementPending: profileTab.profileEnablementPending,
+    onSetProfileEnabled: profileTab.onSetProfileEnabled,
+  };
+}
+
 function ProviderTabBody({
   tab,
   state,
@@ -1966,6 +2030,10 @@ function ProviderTabBody({
   readonly onApiKeyDraftChange: (draft: string) => void;
   readonly onActiveTabChange: (tab: ProviderTabKey) => void;
 }): ReactNode {
+  const antigravityAccountContext = buildAntigravityAccountContext(
+    state,
+    profileTab,
+  );
   switch (tab) {
     case "general":
       return (
@@ -2057,7 +2125,12 @@ function ProviderTabBody({
         </div>
       );
     case "mcp":
-      return <ProviderMcpTabBody state={state} />;
+      return (
+        <ProviderMcpTabBody
+          state={state}
+          accountContext={antigravityAccountContext}
+        />
+      );
     case "modelProviders": {
       const modelProviders = state.nativeCapabilities.modelProviders;
       if (modelProviders === null) {
@@ -2088,9 +2161,19 @@ function ProviderTabBody({
       );
     }
     case "plugins":
-      return <ProviderPluginsTab state={state} />;
+      return (
+        <ProviderPluginsTab
+          state={state}
+          accountContext={antigravityAccountContext}
+        />
+      );
     case "skills":
-      return <ProviderSkillsTabBody state={state} />;
+      return (
+        <ProviderSkillsTabBody
+          state={state}
+          accountContext={antigravityAccountContext}
+        />
+      );
   }
 }
 
@@ -2101,8 +2184,9 @@ function ProviderTabBody({
  */
 function ProviderMcpTabBody(props: {
   readonly state: ProviderCliState;
+  readonly accountContext: AntigravityAccountTabContext | null;
 }): ReactNode {
-  const { state } = props;
+  const { state, accountContext } = props;
   const personal = useEnvironmentPick().kind === "personal";
   const mcp = state.nativeCapabilities.mcp;
   if (mcp === null) {
@@ -2124,6 +2208,7 @@ function ProviderMcpTabBody(props: {
       providerId={state.providerId}
       capabilities={mcp}
       providerLabel={PROVIDER_DISPLAY_NAMES[state.providerId]}
+      accountContext={accountContext}
       // An old host omits the key entirely; `?? true` matches the schema's
       // own `.catch(true)` - assume resolved, show no notice - so a host
       // that cannot report this never accuses a provider of a missing
@@ -2136,6 +2221,7 @@ function ProviderMcpTabBody(props: {
 /** The Skills tab: Personal's skills for this provider, or a Local row's own. */
 function ProviderSkillsTabBody(props: {
   readonly state: ProviderCliState;
+  readonly accountContext: AntigravityAccountTabContext | null;
 }): ReactNode {
   const personal = useEnvironmentPick().kind === "personal";
   if (personal)
@@ -2144,7 +2230,12 @@ function ProviderSkillsTabBody(props: {
         <EnvironmentProviderSkillsTab providerId={props.state.providerId} />
       </ConfigurationSourceBoundary>
     );
-  return <ProviderSkillsTab state={props.state} />;
+  return (
+    <ProviderSkillsTab
+      state={props.state}
+      accountContext={props.accountContext}
+    />
+  );
 }
 
 function ProviderTabPlaceholder({

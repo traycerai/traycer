@@ -3,7 +3,7 @@ import {
   providersEnsurePackRequestSchema,
   providersEnsurePackResponseSchema,
   providersListResponseSchema,
-  providersListResponseSchemaV1015Preimage,
+  providersListResponseSchemaV1016Preimage,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS,
@@ -19,6 +19,7 @@ import {
   providersEnsurePackV11,
   providersListV1015,
   providersListV1016,
+  providersListV1017,
   providersRemoveCustomPathV21,
   providersRemoveCustomPathV22,
   providersSetSelectionV23,
@@ -35,7 +36,7 @@ describe("ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS", () => {
       PROVIDERS_ENSURE_PACK_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION,
     ]);
     expect(ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS).toEqual([
-      { method: "providers.list", version: { major: 10, minor: 16 } },
+      { method: "providers.list", version: { major: 10, minor: 17 } },
       { method: "providers.setSelection", version: { major: 2, minor: 4 } },
       { method: "providers.addCustomPath", version: { major: 2, minor: 2 } },
       { method: "providers.removeCustomPath", version: { major: 2, minor: 2 } },
@@ -44,26 +45,26 @@ describe("ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS", () => {
   });
 });
 
-describe("providers.list@10.16", () => {
-  it("registers 10.16 as the latest minor and upgrades cleanly from 10.15", () => {
+describe("providers.list@10.17", () => {
+  it("registers 10.17 as the latest minor and upgrades cleanly from 10.16", () => {
     const line = hostRpcRegistry["providers.list"][10];
-    expect(line.latestMinor).toBe(16);
-    expect(providersListV1016.schemaVersion).toEqual({
+    expect(line.latestMinor).toBe(17);
+    expect(providersListV1017.schemaVersion).toEqual({
       major: 10,
-      minor: 16,
+      minor: 17,
     });
-    expect(providersListV1016.responseSchema).toBe(providersListResponseSchema);
+    expect(providersListV1017.responseSchema).toBe(providersListResponseSchema);
 
     const request = { forceAuthRefresh: false, native: null };
     const upgradedReq =
-      line.versions[16].upgradeFromPreviousVersion.upgradeRequest(
-        providersListV1015.requestSchema.parse(request),
+      line.versions[17].upgradeFromPreviousVersion.upgradeRequest(
+        providersListV1016.requestSchema.parse(request),
       );
     expect(upgradedReq).toEqual(request);
 
-    const response = providersListV1015.responseSchema.parse({ providers: [] });
+    const response = providersListV1016.responseSchema.parse({ providers: [] });
     expect(
-      line.versions[16].upgradeFromPreviousVersion.upgradeResponse(response),
+      line.versions[17].upgradeFromPreviousVersion.upgradeResponse(response),
     ).toEqual(response);
   });
 });
@@ -236,7 +237,7 @@ describe("antigravityCliPicker row flag", () => {
           .antigravityCliPicker,
       ).toBe(antigravityCliPicker);
       expect(
-        providersListResponseSchemaV1015Preimage.parse(response).providers[0],
+        providersListResponseSchemaV1016Preimage.parse(response).providers[0],
       ).not.toHaveProperty("antigravityCliPicker");
     },
   );

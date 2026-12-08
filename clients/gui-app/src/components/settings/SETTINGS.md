@@ -3207,7 +3207,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   (shown by its real absolute path), and any custom paths the user added
   (deletable). The radio picks the active binary; "Add custom path" reveals an
   inline input with a live `--version` probe. For Antigravity, personal hosts
-  satisfying `ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS` (`providers.list@10.16`,
+  satisfying `ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS` (`providers.list@10.17`,
   `providers.setSelection@2.4`, `providers.addCustomPath@2.2`,
   `providers.removeCustomPath@2.2`, `providers.ensurePack@1.1`) manage the `agy`
   CLI (`antigravity-cli` pack, PATH `agy`, and verified custom `agy >= 1.5.23`
@@ -8353,6 +8353,15 @@ construction, not by assumption:
 The settings surface is a real local settings shell; every row is wired into
 runtime behavior. The previously-inert Language, Speed, Show in menu bar, and
 Default workspace mode rows were removed.
+
+- **Antigravity per-account native tabs (`antigravity-account-scope-bar.tsx`)**:
+  Local Antigravity `MCP`, `Plugins`, and `Skills` tabs carry an explicit
+  account selector (`{ kind: "terminal" }` vs `{ kind: "managed", profileId }`)
+  synchronized with `ProviderDetail`'s `selectedProfileId`, disclose shared
+  `~/.gemini` writes when the Terminal account is selected, render `Skills`
+  read-only when the selected account uses the legacy server runtime, and gate
+  tab visibility + pre-send dispatch on `providers.list@10.16` and
+  `providers.nativeMutate@1.6`.
 
 ## Maintenance Note
 

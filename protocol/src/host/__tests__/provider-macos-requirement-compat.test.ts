@@ -24,6 +24,7 @@ import {
   providersListResponseSchemaV1013Preimage,
   providersListResponseSchemaV1014Preimage,
   providersListResponseSchemaV1015Preimage,
+  providersListResponseSchemaV1016Preimage,
   providersUsePackVersionResponseSchema,
 } from "@traycer/protocol/host/provider-schemas";
 
@@ -73,9 +74,9 @@ const MACOS_INELIGIBLE = {
 } as const;
 
 describe("providers.list@10.2 carries macosRequirement", () => {
-  it("keeps list@10.2 registered below the 10.16 head", () => {
+  it("keeps list@10.2 registered below the 10.17 head", () => {
     const entry = hostRpcRegistry["providers.list"][10];
-    expect(entry.latestMinor).toBe(16);
+    expect(entry.latestMinor).toBe(17);
     expect(entry.versions[2].contract.schemaVersion).toEqual({
       major: 10,
       minor: 2,
@@ -160,7 +161,7 @@ describe("providers.list@10.2 carries macosRequirement", () => {
     expect(echo).not.toHaveProperty("macosRequirement");
   });
 
-  it("binds 10.1 through 10.15 to their own preimages and 10.16 to the live response", () => {
+  it("binds 10.1 through 10.16 to their own preimages and 10.17 to the live response", () => {
     const line = hostRpcRegistry["providers.list"][10];
     const frozen = [
       [1, providersListResponseSchemaV101Preimage],
@@ -178,13 +179,14 @@ describe("providers.list@10.2 carries macosRequirement", () => {
       [13, providersListResponseSchemaV1013Preimage],
       [14, providersListResponseSchemaV1014Preimage],
       [15, providersListResponseSchemaV1015Preimage],
+      [16, providersListResponseSchemaV1016Preimage],
     ] as const;
     for (const [minor, schema] of frozen) {
       expect(line.versions[minor].contract.responseSchema, `10.${minor}`).toBe(
         schema,
       );
     }
-    expect(line.versions[16].contract.responseSchema).toBe(
+    expect(line.versions[17].contract.responseSchema).toBe(
       providersListResponseSchema,
     );
   });
