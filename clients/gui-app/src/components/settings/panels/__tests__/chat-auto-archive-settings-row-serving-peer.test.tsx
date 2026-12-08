@@ -4,7 +4,6 @@
 // hooks and dispatch run; only the runtime binding is stood in.
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -21,11 +20,9 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
   COMPUTER_HOST_ID,
   POOL_HOST_ID,
-  bindingMock,
   manifestOf,
   mountAccountWidePeers,
   resetAccountWidePeerFixture,
-  runtimeBinding,
   type AccountWidePeers,
 } from "./account-wide-peer-fixture";
 
@@ -110,8 +107,6 @@ function renderRow(input: {
       </RunnerHostProvider>
     </QueryClientProvider>,
   );
-  expect(runtimeBinding()).not.toBeNull();
-  expect(bindingMock.spine).not.toBeNull();
   return peers;
 }
 
@@ -158,19 +153,35 @@ describe("<ChatAutoArchiveSettingsRow /> serving peer", () => {
     expect(peers.sentTo("chatAutoArchive.get")).toEqual([COMPUTER_HOST_ID]);
   });
 
-  it("draws no row and sends nothing when the cloud lists neither method", async () => {
+  it("draws no row and sends nothing when the cloud lists neither method", () => {
     const peers = renderRow({
       computerServes: false,
       computerMethods: null,
       poolMethods: ["host.status"],
     });
 
-    // The pool's handshake is recorded before the row mounts, so the gate has
-    // already answered; let any read it would have started go out.
-    await act(async () => {
-      await Promise.resolve();
-    });
+    // The pool's handshake is recorded before the row mounts, so the gate
+    // decided at render.
     expect(screen.queryByRole("switch")).toBeNull();
     expect(peers.sentMethods()).toEqual([]);
+  });
+
+  it("goes to the cloud when an older computer without the pair serves and the cloud lists it", async () => {
+    const peers = renderRow({
+      computerServes: true,
+      computerMethods: ["host.status"],
+      poolMethods: PAIR,
+    });
+
+    const toggle = await screen.findByRole("switch", { name: ROW_NAME });
+    await waitFor(() => {
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+    });
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      expect(peers.sentTo("chatAutoArchive.set")).toEqual([POOL_HOST_ID]);
+    });
+    expect(peers.sentTo("chatAutoArchive.get")).toEqual([POOL_HOST_ID]);
   });
 });

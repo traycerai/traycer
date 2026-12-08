@@ -5,6 +5,7 @@
 // negotiated manifest. The caller's test file supplies the `vi.mock`s that
 // stand in for the runtime binding (`bindingMock`).
 import { QueryClient } from "@tanstack/react-query";
+import { vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   POOL_HOST_ID,
@@ -60,6 +61,11 @@ export interface AccountWidePeers {
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   /** The host id of each call of `method`, in order. */
   readonly sentTo: (method: string) => string[];
+  /**
+   * How many times `method` was asked of the spine, before routing: a call the
+   * router refuses never reaches the messenger, so `sentTo` cannot see it.
+   */
+  readonly askedFor: (method: string) => number;
   /** Every method sent, to any peer. */
   readonly sentMethods: () => string[];
 }
@@ -111,6 +117,9 @@ export function mountAccountWidePeers(
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
+  // Every `requestFor*` variant funnels into `requestForWithOptions`, ahead of
+  // the router's refusal.
+  const asks = vi.spyOn(spine, "requestForWithOptions");
   bindingMock.spine = spine;
   bindingMock.addressableHostId = options.computerServes
     ? COMPUTER_HOST_ID
@@ -126,6 +135,8 @@ export function mountAccountWidePeers(
       messenger.calls
         .filter((call) => call.method === method)
         .map((call) => call.authority.endpoint.hostId),
+    askedFor: (method) =>
+      asks.mock.calls.filter((args) => args[1] === method).length,
     sentMethods: () => messenger.calls.map((call) => call.method),
   };
 }

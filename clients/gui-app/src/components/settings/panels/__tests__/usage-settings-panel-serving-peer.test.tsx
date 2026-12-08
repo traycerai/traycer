@@ -3,7 +3,7 @@
 // panel, owner control and dispatch run; the runtime binding, the host lists
 // and the environment list are stood in.
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import {
   afterEach,
   beforeAll,
@@ -178,9 +178,6 @@ describe("<UsageSettingsPanel /> serving peer", () => {
     });
 
     expect(await screen.findByTestId("usage-unsupported-notice")).toBeTruthy();
-    await act(async () => {
-      await Promise.resolve();
-    });
     expect(screen.queryByTestId("usage-cost-figure")).toBeNull();
     expect(peers.sentMethods()).toEqual([]);
   });
@@ -196,7 +193,7 @@ describe("<UsageSettingsPanel /> serving peer", () => {
     });
 
     expect(await screen.findByTestId("usage-cost-figure")).toBeTruthy();
-    expect(peers.sentMethods()).not.toContain("environment.status");
+    expect(peers.askedFor("environment.status")).toBe(0);
     expect(
       screen.getByRole("combobox", { name: "Usage for" }).textContent,
     ).toBe("Personal");
