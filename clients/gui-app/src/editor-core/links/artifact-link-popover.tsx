@@ -4,12 +4,17 @@ import {
   readEditorOverlayAnchor,
 } from "@/editor-core/editor-overlay-scope";
 import { EditorOverlayPortal } from "@/editor-core/editor-overlay-portal";
+import { artifactCollaborationRebindKey } from "@/editor-core/artifact-collaboration-rebind";
+import {
+  registerCollaborationAnchor,
+  translatedCollaborationAnchor,
+} from "@/editor-core/translate-collaboration-anchor";
 import { getMarkRange, type Editor, type Range } from "@tiptap/core";
 import type { Mark } from "@tiptap/pm/model";
 import { TextSelection, type Transaction } from "@tiptap/pm/state";
-import { relativePositionToAbsolutePosition } from "@tiptap/y-tiptap";
 import {
   editorAbsoluteToRelativePosition,
+  editorRelativeToAbsolutePosition,
   editorYjsBinding,
 } from "@/editor-core/yjs-editor-positions";
 import {
@@ -90,7 +95,6 @@ interface LinkTargetBase {
   readonly range: Range;
   readonly href: string;
   readonly text: string;
-  readonly identityText: string;
   readonly attrs: Readonly<Record<string, unknown>>;
   readonly anchor: VirtualElement;
   readonly yBookmark: YRangeBookmark | null;
@@ -277,27 +281,24 @@ function createYBookmark(
 function resolveYBookmark(
   editor: Editor,
   bookmark: YRangeBookmark,
+  fallback: { readonly range: Range; readonly anchor: number },
 ): ResolvedYBookmark | null {
   const binding = editorYjsBinding(editor);
   if (binding === null) return null;
-  const { doc, type, mapping } = binding;
-  const from = relativePositionToAbsolutePosition(
-    doc,
-    type,
+  const from = editorRelativeToAbsolutePosition(
     bookmark.from,
-    mapping,
+    binding,
+    fallback.range.from,
   );
-  const to = relativePositionToAbsolutePosition(
-    doc,
-    type,
+  const to = editorRelativeToAbsolutePosition(
     bookmark.to,
-    mapping,
+    binding,
+    fallback.range.to,
   );
-  const anchor = relativePositionToAbsolutePosition(
-    doc,
-    type,
+  const anchor = editorRelativeToAbsolutePosition(
     bookmark.anchor,
-    mapping,
+    binding,
+    fallback.anchor,
   );
   if (from === null || to === null || anchor === null || from >= to) {
     return null;
@@ -337,7 +338,6 @@ function linkTargetAtPosition(
     range,
     href,
     text: editor.state.doc.textBetween(range.from, range.to),
-    identityText: editor.state.doc.textBetween(range.from, range.to),
     attrs: mark.attrs,
     anchor: rangeAnchor(
       editor,
@@ -413,18 +413,18 @@ function refreshEditTarget(
   const href = typeof mark?.attrs.href === "string" ? mark.attrs.href : "";
   if (mark === null || href.length === 0) return null;
   const mappedText = editor.state.doc.textBetween(from, to);
-  const absorbedAtBoundary =
-    mappedText !== target.identityText &&
-    (mappedText.startsWith(target.identityText) ||
-      mappedText.endsWith(target.identityText));
-  if (absorbedAtBoundary) return null;
+  // A same-link insertion can expand both the bookmark and the mark together.
+  if (
+    mappedText !== target.text &&
+    (mappedText.startsWith(target.text) || mappedText.endsWith(target.text))
+  )
+    return null;
   return {
     ...target,
     range: mappedRange,
     href,
     attrs: mark.attrs,
     text: mappedText,
-    identityText: mappedText,
     anchorDocPosition: mappedAnchor,
     anchor: rangeAnchor(
       editor,
@@ -435,15 +435,46 @@ function refreshEditTarget(
   };
 }
 
+function refreshReboundTarget(
+  editor: Editor,
+  target: LinkTarget,
+  transaction: Transaction,
+  anchors: { readonly key: symbol; readonly appended: readonly Transaction[] },
+): LinkTarget | null {
+  const range = translatedCollaborationAnchor(
+    transaction,
+    anchors.key,
+    anchors.appended,
+  );
+  if (range === null) return null;
+  let mappedAnchor = transaction.mapping.map(target.anchorDocPosition, 1);
+  for (const appended of anchors.appended)
+    mappedAnchor = appended.mapping.map(mappedAnchor, 1);
+  const anchor = clampToRange(mappedAnchor, range);
+  const refreshed =
+    target.mode === "create"
+      ? refreshCreateTarget(editor, target, range, anchor)
+      : refreshEditTarget(editor, target, range, anchor);
+  return refreshed === null
+    ? null
+    : { ...refreshed, yBookmark: createYBookmark(editor, range, anchor) };
+}
+
 function refreshMappedTarget(
   editor: Editor,
   target: LinkTarget,
   transaction: Transaction,
+  anchors: { readonly key: symbol; readonly appended: readonly Transaction[] },
 ): LinkTarget | null {
+  if (transaction.getMeta(artifactCollaborationRebindKey) !== undefined)
+    return refreshReboundTarget(editor, target, transaction, anchors);
   const yResolved =
     target.yBookmark === null
       ? null
-      : resolveYBookmark(editor, target.yBookmark);
+      : resolveYBookmark(editor, target.yBookmark, {
+          range: target.range,
+          anchor: target.anchorDocPosition,
+        });
   if (target.yBookmark !== null && yResolved === null) return null;
   const mappedFrom =
     yResolved?.range.from ?? transaction.mapping.map(target.range.from, 1);
@@ -463,7 +494,7 @@ function refreshMappedTarget(
 
 /**
  * Moves the anchor to `position` (the caret's new spot, still within
- * `target.range`) without touching `href`/`text`/`identityText` or any of
+ * `target.range`) without touching `href`/`text` or any of
  * the dirty-edit-field bookkeeping the caller owns - unlike `open`, this
  * must not reset an in-progress edit just because the caret moved to a
  * different visual fragment of the same wrapped link.
@@ -514,7 +545,6 @@ function createTargetFromSelection(editor: Editor): LinkTarget | null {
     range,
     href: "",
     text: editor.state.doc.textBetween(from, to),
-    identityText: editor.state.doc.textBetween(from, to),
     attrs: {},
     anchor: rangeAnchor(
       editor,
@@ -657,7 +687,18 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
   const [target, setTargetState] = useState<LinkTarget | null>(null);
   const [href, setHref] = useState("");
   const [displayText, setDisplayText] = useState("");
+  const [anchorKey] = useState(() => Symbol());
   const targetRef = useRef<LinkTarget | null>(null);
+  useEffect(
+    () =>
+      registerCollaborationAnchor(editor, anchorKey, () => {
+        const current = targetRef.current;
+        return current === null
+          ? null
+          : { range: current.range, relative: current.yBookmark };
+      }),
+    [editor, anchorKey],
+  );
   const hrefDirtyRef = useRef(false);
   // Render into the pane's portal host so this kept-mounted link editor (its
   // typed URL/title survive focus changes) hides with the pane instead of
@@ -1127,12 +1168,21 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
   );
 
   const syncTransaction = useEffectEvent(
-    ({ transaction }: { readonly transaction: Transaction }): void => {
+    ({
+      transaction,
+      appendedTransactions,
+    }: {
+      readonly transaction: Transaction;
+      readonly appendedTransactions?: readonly Transaction[];
+    }): void => {
       cancelShow();
       if (transaction.docChanged) expectedCaretPositionRef.current = null;
       const current = targetRef.current;
       if (current === null) return;
-      const refreshed = refreshMappedTarget(editor, current, transaction);
+      const refreshed = refreshMappedTarget(editor, current, transaction, {
+        key: anchorKey,
+        appended: appendedTransactions ?? [],
+      });
       if (refreshed === null) {
         close();
         return;

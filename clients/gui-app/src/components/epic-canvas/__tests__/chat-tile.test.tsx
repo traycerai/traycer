@@ -8638,7 +8638,7 @@ describe("<ChatTile />", () => {
     },
   );
 
-  it("offers Open on created sandboxes to owners and viewers, with Suspend and Destroy available only to the owner", async () => {
+  it("offers Open on created sandboxes to owners and viewers, with Suspend, Resume, Start and Destroy available only to the owner", async () => {
     // The binding carries the sandbox verbs a Suspend is sent through. Its list
     // read has to answer, or a row reads as kept from before a failed one.
     poolChatRoutingTestState.directoryEnabled = true;
@@ -8693,8 +8693,12 @@ describe("<ChatTile />", () => {
     type Offered = Record<(typeof states)[number], string[]>;
     const ownerActions: Offered = {
       awake: ["Open box-awake", "Suspend box-awake", "Destroy box-awake"],
-      suspended: ["Open box-suspended", "Destroy box-suspended"],
-      stopped: ["Open box-stopped", "Destroy box-stopped"],
+      suspended: [
+        "Open box-suspended",
+        "Resume box-suspended",
+        "Destroy box-suspended",
+      ],
+      stopped: ["Open box-stopped", "Start box-stopped", "Destroy box-stopped"],
       failed: ["Open box-failed", "Destroy box-failed"],
     };
     /** The cards come in call order; the dock's rows, made together, by id. */
@@ -8752,7 +8756,13 @@ describe("<ChatTile />", () => {
     await waitFor(() =>
       expectOffered({
         ...ownerActions,
-        awake: ["Open box-awake", "Destroy box-awake", "Retry", "Details"],
+        awake: [
+          "Open box-awake",
+          "Resume box-awake",
+          "Destroy box-awake",
+          "Retry",
+          "Details",
+        ],
       }),
     );
     await listAnswers(listed);

@@ -1,11 +1,7 @@
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { ArtifactPublishedSeqDemand } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { ReturnPauseLifecycle } from "./return-pause-lifecycle";
 import { appLogger } from "@/lib/logger";
-import { judgeSuccessorBody } from "@/stores/epics/open-epic/runtime/judge-successor-body";
-import {
-  noteProvedBodySource,
-  type BodySuccession,
-} from "@/stores/epics/open-epic/runtime/worker/proved-body-sources";
+import { canReturnAtPosition } from "@/stores/epics/open-epic/runtime/judge-successor-body";
 import { isEpicSessionHandleDead } from "@/stores/epics/open-epic/session-registry";
 import type {
   BodySendingPause,
@@ -92,17 +88,17 @@ export interface EpicSessionReturnWait {
  * that stays out of reach is given up after a time.
  */
 export function createEpicSessionReturnWait({
+  lifecycle,
   outgoing,
   successor,
-  successorHostId,
   needsCloud,
   poolServes,
   computerTooOld,
   onChange,
 }: {
+  readonly lifecycle: ReturnPauseLifecycle;
   readonly outgoing: OpenEpicStoreHandle;
   readonly successor: OpenEpicStoreHandle;
-  readonly successorHostId: string;
   /** Whether a computer without the cloud is no place to move to. */
   readonly needsCloud: boolean;
   /**
@@ -124,7 +120,6 @@ export function createEpicSessionReturnWait({
   let missed: MissedTry | null = null;
   let poolAwayTimer: number | null = null;
   let poolGivenUp = false;
-  let proved: readonly BodySuccession[] = [];
 
   /**
    * On a microtask: the outgoing session reports from inside its own edit and
@@ -140,6 +135,10 @@ export function createEpicSessionReturnWait({
   }
 
   const subscriptions = [
+    lifecycle.subscribe(() => {
+      if (lifecycle.canPause()) noteChange();
+      else sendAgain("the window is leaving or suspended");
+    }),
     outgoing.store.subscribe(noteChange),
     outgoing.observeBodyDelivery?.(noteChange),
     outgoing.onMountedBodiesChanged?.(noteChange),
@@ -342,65 +341,16 @@ export function createEpicSessionReturnWait({
   }
 
   /**
-   * The same for everything the pool's copy has, other people's words
-   * included.
-   */
-  function wholePosition(artifactId: string): number | null {
-    const stated = readSeq(outgoing, artifactId);
-    const confirmed = outgoing.readBodyDelivery?.(artifactId).confirmed ?? null;
-    if (confirmed === null) return stated;
-    return confirmed.publishedSeq === null
-      ? null
-      : Math.max(confirmed.publishedSeq, stated ?? 0);
-  }
-
-  /**
    * Only two positions show whether a copy has taken in an edit. Where one is
    * missing there is nothing to wait for: the window moves once the pool has
    * answered, and what it confirmed is settled after the move.
    */
   function computerHolds(artifactId: string, position: number | null): boolean {
-    const publishedSeq = readSeq(successor, artifactId);
-    return (
-      judgeSuccessorBody({
-        artifactId,
-        onChain: true,
-        confirmed:
-          position === null || publishedSeq === null
-            ? null
-            : { hostId: POOL_HOST_ID, publishedSeq: position, body: null },
-        successor: {
-          hostId: successorHostId,
-          documentMinor:
-            successor.documentStreamMinor?.(artifactId) ?? "unknown",
-          publishedSeq,
-          body: null,
-        },
-      }) === "holds"
+    return canReturnAtPosition(
+      successor.documentStreamMinor?.(artifactId) ?? "unknown",
+      position,
+      readSeq(successor, artifactId),
     );
-  }
-
-  /**
-   * The documents whose copy on the computer has everything the pool's copy
-   * has. What this window types last is placed against that, and a later copy
-   * can not always show it.
-   */
-  function provedSuccessions(): BodySuccession[] {
-    const guidOf = (handle: OpenEpicStoreHandle, artifactId: string) =>
-      handle.store.getState().artifactRooms.docGuidByArtifactId?.[artifactId];
-    return [...documents.keys()].flatMap((artifactId) => {
-      const position = wholePosition(artifactId);
-      const sourceDocGuid = guidOf(outgoing, artifactId);
-      const successorDocGuid = guidOf(successor, artifactId);
-      return position !== null &&
-        readSeq(successor, artifactId) !== null &&
-        computerServes(artifactId) &&
-        sourceDocGuid !== undefined &&
-        successorDocGuid !== undefined &&
-        computerHolds(artifactId, position)
-        ? [{ source: outgoing, artifactId, sourceDocGuid, successorDocGuid }]
-        : [];
-    });
   }
 
   /**
@@ -461,6 +411,7 @@ export function createEpicSessionReturnWait({
   // ── The pause ─────────────────────────────────────────────────────────────
 
   function startPause(): void {
+    if (!lifecycle.canPause()) return;
     const pause = outgoing.pauseBodySending?.();
     if (pause === undefined) return;
     void pause.settled.then(noteChange);
@@ -620,7 +571,6 @@ export function createEpicSessionReturnWait({
       sendAgain("the computer is too old for a document");
       return false;
     }
-    proved = [];
     if (!poolServes()) return true;
     const open = openDocuments();
     holdOpenDocuments(open);
@@ -637,7 +587,6 @@ export function createEpicSessionReturnWait({
       involved.every(poolAnswered) &&
       documentsBehind().length === 0
     ) {
-      proved = provedSuccessions();
       return true;
     }
     tryPause(obstacleToMove(served, involved), involved);
@@ -680,8 +629,6 @@ export function createEpicSessionReturnWait({
     moved(): void {
       if (ended) return;
       closePause("moved");
-      for (const succession of proved)
-        noteProvedBodySource(succession, "by-word");
       finish();
     },
   };

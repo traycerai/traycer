@@ -31,6 +31,7 @@ import {
 const KEYBOARD_STEP_RATIO = 0.05;
 
 interface SplitResizeHandleProps {
+  readonly inert?: boolean;
   readonly groupId: string;
   /** Index of the child BEFORE this handle within the group. */
   readonly index: number;
@@ -156,6 +157,7 @@ export function SplitResizeHandle(props: SplitResizeHandleProps) {
   return (
     <div
       {...sliderProps}
+      inert={props.inert}
       aria-valuenow={Math.round(fraction * 100)}
       aria-valuemin={0}
       aria-valuemax={100}

@@ -48,6 +48,8 @@ export interface ArtifactQuotePopoverProps {
   readonly onSendToNewChat: (snapshot: ArtifactQuoteSnapshot) => void;
   /** Every exit: a pick, Escape, or a click outside the menu. */
   readonly onDone: () => void;
+  readonly canAct?: () => boolean;
+  readonly inert?: boolean;
 }
 
 /**
@@ -70,9 +72,11 @@ export interface ArtifactQuotePopoverProps {
  * back as `onOpenChange(false)`, which is the one exit path.
  */
 export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
-  const { editor, snapshot, onDone, onSendToChat, onSendToNewChat } = props;
+  const { editor, snapshot, onDone, onSendToChat, onSendToNewChat, canAct } =
+    props;
   const floatingRef = useRef<HTMLDivElement | null>(null);
   const [range, setRange] = useState({ from: snapshot.from, to: snapshot.to });
+  const rangeRef = useRef(range);
   const paneContainer = usePanePortalContainer();
   const attachment = useEditorOverlayAttachment(editor);
   const [positionedEditor, setPositionedEditor] = useState<Editor | null>(null);
@@ -82,15 +86,24 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
   // would otherwise be sent from nowhere in particular. Re-subscribed per
   // remap so the handler always maps from the range it last produced.
   const handleTransaction = useEffectEvent(
-    (event: { transaction: Transaction }) => {
+    (event: {
+      transaction: Transaction;
+      appendedTransactions?: readonly Transaction[];
+    }) => {
       if (!event.transaction.docChanged) return;
-      const from = event.transaction.mapping.map(range.from, 1);
-      const to = event.transaction.mapping.map(range.to, -1);
+      const current = rangeRef.current;
+      let from = event.transaction.mapping.map(current.from, 1);
+      let to = event.transaction.mapping.map(current.to, -1);
+      for (const appended of event.appendedTransactions ?? []) {
+        from = appended.mapping.map(from, 1);
+        to = appended.mapping.map(to, -1);
+      }
       if (from >= to) {
         onDone();
         return;
       }
-      if (from === range.from && to === range.to) return;
+      if (from === current.from && to === current.to) return;
+      rangeRef.current = { from, to };
       setRange({ from, to });
     },
   );
@@ -101,7 +114,6 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
       ),
     [editor],
   );
-
   const dismissPicker = useEffectEvent(onDone);
   useLayoutEffect(() => onEditorOverlayDetach(editor, dismissPicker), [editor]);
 
@@ -140,21 +152,23 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
 
   const onOpenChange = useCallback(
     (open: boolean) => {
-      if (!open) onDone();
+      if (!open && canAct?.() !== false) onDone();
     },
-    [onDone],
+    [onDone, canAct],
   );
   const selectChat = useCallback(
     (chatId: string) => {
+      if (canAct?.() === false) return;
       onSendToChat(chatId, snapshot);
       onDone();
     },
-    [onDone, onSendToChat, snapshot],
+    [onDone, onSendToChat, snapshot, canAct],
   );
   const selectNewChat = useCallback(() => {
+    if (canAct?.() === false) return;
     onSendToNewChat(snapshot);
     onDone();
-  }, [onDone, onSendToNewChat, snapshot]);
+  }, [onDone, onSendToNewChat, snapshot, canAct]);
 
   if (typeof document === "undefined") return null;
 
@@ -165,6 +179,7 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
     >
       <div
         ref={floatingRef}
+        inert={props.inert}
         data-slot="artifact-quote-popover"
         data-browser-overlay="artifact-quote-popover"
         className="absolute top-0 left-0 z-50"
@@ -176,6 +191,7 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
             onSelectChat={selectChat}
             onSelectNewChat={selectNewChat}
             onOpenChange={onOpenChange}
+            inert={props.inert}
           />
         ) : null}
       </div>
@@ -195,6 +211,7 @@ function ArtifactQuoteTargets(props: {
   readonly onSelectChat: (chatId: string) => void;
   readonly onSelectNewChat: () => void;
   readonly onOpenChange: (open: boolean) => void;
+  readonly inert: boolean | undefined;
 }) {
   const handle = useOpenEpicHandle();
   const chats = useStore(handle.store, (state) => state.chats);
@@ -222,6 +239,7 @@ function ArtifactQuoteTargets(props: {
   return (
     <ChatTargetMenu
       targets={targets}
+      inert={props.inert}
       onSelectChat={props.onSelectChat}
       onSelectNewChat={props.onSelectNewChat}
       open

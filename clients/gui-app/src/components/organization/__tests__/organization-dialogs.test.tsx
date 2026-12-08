@@ -20,6 +20,8 @@ import type {
 } from "@traycer/protocol/host/organization/schemas";
 import type { OrganizationDialog } from "@/components/organization/organization-dialogs";
 import { OrganizationDialogHost } from "@/components/organization/organization-dialogs";
+import { OrganizationContext } from "@/hooks/organization/organization-context";
+import { useHostClient } from "@/lib/host";
 import { captureOrganizationDialogOpener } from "@/components/organization/organization-dialog-focus";
 import {
   DropdownMenu,
@@ -35,7 +37,8 @@ import {
 } from "@/components/ui/context-menu";
 
 const state = vi.hoisted(() => {
-  const view: OrganizationView = {
+  const viewListeners = new Set<() => void>();
+  let currentView: OrganizationView = {
     catalog: [],
     groups: { version: "0", groups: [], memberships: [] },
     appearances: [{ taskId: "task-1", version: "0", color: null, icon: null }],
@@ -52,8 +55,11 @@ const state = vi.hoisted(() => {
   const organization = {
     supported: true,
     userId: "user-1",
-    readView: () => view,
-    subscribeView: () => () => undefined,
+    readView: () => currentView,
+    subscribeView: (listener: () => void) => {
+      viewListeners.add(listener);
+      return () => viewListeners.delete(listener);
+    },
     register: vi.fn((_key: string, _taskIds: readonly string[]) => () => {
       return undefined;
     }),
@@ -65,7 +71,20 @@ const state = vi.hoisted(() => {
     readonly userId: string;
     readonly displayName: string;
   }> = [];
-  return { command, collaboratorRows, organization, view };
+  return {
+    command,
+    collaboratorRows,
+    organization,
+    get view() {
+      return currentView;
+    },
+    poolWithoutComputer: false,
+    liveViewHooks: false,
+    publishView: () => {
+      currentView = { ...currentView };
+      for (const listener of viewListeners) listener();
+    },
+  };
 });
 
 const queryClient = new QueryClient({
@@ -85,14 +104,33 @@ vi.mock("@/hooks/organization/organization-context", async (load) => {
     await load<typeof import("@/hooks/organization/organization-context")>();
   const { organizationViewHookOverrides } =
     await import("@/__tests__/organization-view-source");
+  const overrides = organizationViewHookOverrides(
+    () => state.organization.readView(),
+    actual.taskOrganization,
+  );
   return {
     ...actual,
     useOrganization: () => state.organization,
     useOrganizationTasks: () => state.organization,
-    ...organizationViewHookOverrides(
-      () => state.organization.readView(),
-      actual.taskOrganization,
-    ),
+    useOrganizationView<T>(
+      select: (view: OrganizationView | undefined) => T,
+      equal: (a: T, b: T) => boolean,
+    ) {
+      return state.liveViewHooks
+        ? actual.useOrganizationView(select, equal)
+        : overrides.useOrganizationView(select, equal);
+    },
+    useTaskOrganization: (
+      taskId: string,
+      fallback: Parameters<typeof actual.useTaskOrganization>[1],
+    ) =>
+      state.liveViewHooks
+        ? actual.useTaskOrganization(taskId, fallback)
+        : overrides.useTaskOrganization(taskId, fallback),
+    useOrganizationTaskSlices: () =>
+      state.liveViewHooks
+        ? actual.useOrganizationTaskSlices()
+        : overrides.useOrganizationTaskSlices(),
   };
 });
 
@@ -124,6 +162,10 @@ vi.mock("@/lib/host", () => ({
   useHostClient: () => ({}),
 }));
 
+vi.mock("@/lib/host/serving-decision", () => ({
+  usePoolWithoutComputer: () => state.poolWithoutComputer,
+}));
+
 vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
   useEpicCollaboratorsQuery: () => ({
     data: { flatRows: state.collaboratorRows },
@@ -144,11 +186,24 @@ function resetOrganization(): void {
     { taskId: "task-1", version: "0", color: null, icon: null },
   ];
   state.view.taskLabels = {};
+  state.poolWithoutComputer = false;
+  state.liveViewHooks = false;
   state.collaboratorRows.length = 0;
 }
 
 function renderDialog(dialog: OrganizationDialog) {
   return render(<OrganizationDialogHost dialog={dialog} onClose={vi.fn()} />);
+}
+
+function OrganizationContextHarness(props: { readonly children: ReactNode }) {
+  const client = useHostClient();
+  return (
+    <OrganizationContext.Provider
+      value={{ ...state.organization, client, hostSupport: null }}
+    >
+      {props.children}
+    </OrganizationContext.Provider>
+  );
 }
 
 function FocusHarness(props: { readonly initialDialog: OrganizationDialog }) {
@@ -257,6 +312,78 @@ afterEach(() => {
 });
 
 describe("organization dialogs", () => {
+  it("keeps pool fallback read-only until task label state arrives, then allows assignment edits", async () => {
+    state.poolWithoutComputer = true;
+    state.liveViewHooks = true;
+    const dialog: OrganizationDialog = {
+      kind: "labels",
+      taskId: "task-1",
+      canEdit: false,
+      poolFallback: true,
+    };
+    render(
+      <OrganizationContextHarness>
+        <OrganizationDialogHost dialog={dialog} onClose={vi.fn()} />
+      </OrganizationContextHarness>,
+    );
+    expect(
+      screen.queryByRole("button", { name: /Remove .* from task/ }),
+    ).toBeNull();
+
+    state.view.taskLabels = { "task-1": { labels: [], removed: [] } };
+    state.view.catalog = [
+      label({ ownerId: "user-1", labelId: "label-1", name: "Urgent" }),
+    ];
+    act(() => state.publishView());
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          "Labels are visible to everyone with access to this task.",
+        ),
+      ).toBeTruthy(),
+    );
+    expect(
+      screen.getByText(
+        "Labels are visible to everyone with access to this task.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Create label" })).toBeTruthy();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("checkbox", { name: "Urgent" }));
+    await waitFor(() =>
+      expect(state.command).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "labels" }),
+      ),
+    );
+  });
+
+  it("keeps present task labels read-only when a computer is serving", () => {
+    state.view.taskLabels = { "task-1": { labels: [], removed: [] } };
+    state.poolWithoutComputer = false;
+    renderDialog({
+      kind: "labels",
+      taskId: "task-1",
+      canEdit: false,
+      poolFallback: true,
+    });
+    expect(
+      screen.getByText("You can inspect labels and copy them to your catalog."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("keeps a non-tab labels dialog read-only while the pool serves", () => {
+    state.view.taskLabels = { "task-1": { labels: [], removed: [] } };
+    state.poolWithoutComputer = true;
+    renderDialog({ kind: "labels", taskId: "task-1", canEdit: false });
+    expect(
+      screen.getByText("You can inspect labels and copy them to your catalog."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
   it("restores focus to a persistent dropdown trigger after its item opens a dialog", async () => {
     const user = userEvent.setup();
     render(<DropdownFocusHarness />);

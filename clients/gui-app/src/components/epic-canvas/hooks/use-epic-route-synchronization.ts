@@ -40,6 +40,8 @@ import type {
 } from "@/stores/epics/canvas/types";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
+import { useHeldArtifactRecordIds } from "@/components/epic-canvas/hooks/use-held-artifact-record-ids";
+import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import {
   MANUAL_TILE_OPEN,
   openTileExistingInstanceId,
@@ -187,6 +189,7 @@ export function useEpicRouteSynchronization(
   const snapshotLoaded = useEpicSnapshotLoaded();
   const persistedFocus = useEpicLastFocusedArtifactId();
   const records = useEpicArtifactRecords();
+  const heldRecordIds = useHeldArtifactRecordIds(snapshotLoaded);
   const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
   // Same-host counterpart of the cross-host cloud fallback:
   // `epic.listCloudChats` already excludes anything this host's
@@ -929,11 +932,9 @@ export function useEpicRouteSynchronization(
   // on that ignorance.
   //
   // Only the chat verdict is withheld, though, not the sweep. Artifacts are
-  // doc-shared, so absence from the projection is evidence
-  // of deletion whatever the cloud list can or cannot say - and an unverified
-  // user deleting a record
-  // in a local-homed epic used to leave its tile open and stale until a
-  // verdict returned. The sweep therefore runs for an unauthorized session
+  // doc-shared; an absent artifact outside a body hold can be closed without
+  // consulting the cloud list. This keeps local deletion working for an
+  // unverified user. The sweep runs for an unauthorized session
   // with chat absence marked NON-authoritative: `isTileRefRecordLive` keeps
   // every record-less chat on that flag alone, and the cloud-known set is
   // empty by construction. An authorized session whose list has not answered
@@ -980,6 +981,14 @@ export function useEpicRouteSynchronization(
       isCloudKnown,
       recordListAuthorizesChatAbsence: chatAbsenceAuthoritative,
     };
+    const keepsTile = (tile: EpicCanvasTileRef) =>
+      (isMarkdownArtifactKind(tile.type) && heldRecordIds.has(tile.id)) ||
+      isTileRefRecordLive(
+        tile,
+        pendingCreateArtifactIds,
+        recordContext,
+        activeHostId,
+      );
     const pendingClosedInstances = new Set(
       Object.values(useEpicCanvasStore.getState().closedTilePayloadsByTabId)
         .flatMap((payloads) => Object.entries(payloads ?? {}))
@@ -994,27 +1003,13 @@ export function useEpicRouteSynchronization(
       (tile, ownerEpicId) =>
         ownerEpicId === epicId &&
         !pendingClosedInstances.has(tile.instanceId) &&
-        !isTileRefRecordLive(
-          tile,
-          pendingCreateArtifactIds,
-          recordContext,
-          activeHostId,
-        ),
+        !keepsTile(tile),
     );
     for (const pane of collectPanes(canvas.root)) {
       for (const instanceId of pane.tabInstanceIds) {
         const tab = canvas.tilesByInstanceId[instanceId];
         if (tab === undefined) continue;
-        if (
-          isTileRefRecordLive(
-            tab,
-            pendingCreateArtifactIds,
-            recordContext,
-            activeHostId,
-          )
-        ) {
-          continue;
-        }
+        if (keepsTile(tab)) continue;
         closeCanvasTab(tabId, pane.id, tab.instanceId);
       }
     }
@@ -1024,6 +1019,7 @@ export function useEpicRouteSynchronization(
     chatAbsenceAuthoritative,
     canvas,
     records,
+    heldRecordIds,
     cloudChats.data,
     pendingCreateArtifactIds,
     activeHostId,

@@ -1,0 +1,323 @@
+import { Editor } from "@tiptap/core";
+import { TextSelection } from "@tiptap/pm/state";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { Awareness } from "y-protocols/awareness";
+import * as Y from "yjs";
+import { buildArtifactExtensions } from "../extensions/build-artifact-extensions";
+import { prepareCollaborationTransaction } from "../test-support/prepare-collaboration-transaction";
+import { setArtifactEditorEditable } from "../editor-editability";
+import { createArtifactEditorFindAdapter } from "@/components/epic-canvas/tile-find/artifact-editor-find-adapter";
+import {
+  applyArtifactFindSearch,
+  getArtifactFindState,
+  setArtifactFindCurrent,
+} from "../extensions/artifact-find-extension";
+
+function body(text: string) {
+  const doc = new Y.Doc();
+  const fragment = doc.getXmlFragment("default");
+  const paragraph = new Y.XmlElement("paragraph");
+  const content = new Y.XmlText();
+  content.insert(0, text);
+  paragraph.insert(0, [content]);
+  fragment.insert(0, [paragraph]);
+  return { doc, fragment, awareness: new Awareness(doc) };
+}
+
+describe("prepared collaboration state", () => {
+  it("projects an empty successor without writing it and accepts the first key", () => {
+    const outgoing = body("outgoing");
+    const doc = new Y.Doc();
+    const successor = {
+      doc,
+      fragment: doc.getXmlFragment("default"),
+      awareness: new Awareness(doc),
+    };
+    const user = { name: "Synthetic", color: "#112233" };
+    const editor = new Editor({
+      extensions: buildArtifactExtensions({
+        ...outgoing,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    let updates = 0;
+    doc.on("update", () => {
+      updates += 1;
+    });
+    const prepared = prepareCollaborationTransaction(editor, successor, user);
+    if (prepared === null) throw new Error("Expected prepared state");
+    editor.view.dispatch(prepared.transaction);
+    expect(updates).toBe(0);
+    expect(editor.state.doc.childCount).toBe(1);
+    editor.commands.insertContent("x");
+    expect(successor.fragment.toJSON()).toContain("x");
+    editor.destroy();
+    outgoing.awareness.destroy();
+    successor.awareness.destroy();
+    outgoing.doc.destroy();
+    doc.destroy();
+  });
+  it("installs with one transaction and sends the first edit and undo to the successor", () => {
+    const outgoing = body("Alpha one");
+    const successor = body("Alpha two");
+    const user = { name: "Synthetic", color: "#112233" };
+    const editor = new Editor({
+      extensions: buildArtifactExtensions({
+        ...outgoing,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    editor.commands.setTextSelection(4);
+    applyArtifactFindSearch(
+      editor,
+      { requestId: 7, query: "Alpha", matchCase: true },
+      1,
+    );
+    const view = editor.view;
+    const root = view.dom;
+    const outgoingBefore = JSON.stringify(outgoing.fragment.toJSON());
+    const successorBefore = JSON.stringify(successor.fragment.toJSON());
+    const prepared = prepareCollaborationTransaction(editor, successor, user);
+    expect(prepared).not.toBeNull();
+    if (prepared === null) throw new Error("Expected prepared state");
+    let dispatches = 0;
+    const dispatch = view.dispatch.bind(view);
+    view.dispatch = (transaction) => {
+      dispatches += 1;
+      dispatch(transaction);
+    };
+    view.dispatch(prepared.transaction);
+    expect(dispatches).toBe(1);
+    expect(editor.view).toBe(view);
+    expect(view.dom).toBe(root);
+    expect(view.state.doc.textContent).toBe("Alpha two");
+    expect(view.state.selection.from).toBe(4);
+    expect(getArtifactFindState(editor)).toMatchObject({
+      requestId: 7,
+      query: "Alpha",
+      currentIndex: 0,
+    });
+    expect(JSON.stringify(outgoing.fragment.toJSON())).toBe(outgoingBefore);
+    expect(JSON.stringify(successor.fragment.toJSON())).toBe(successorBefore);
+    view.dispatch(view.state.tr.insertText("!"));
+    expect(JSON.stringify(successor.fragment.toJSON())).toContain("Alp!ha two");
+    editor.commands.undo();
+    expect(JSON.stringify(successor.fragment.toJSON())).toBe(successorBefore);
+    expect(JSON.stringify(outgoing.fragment.toJSON())).toBe(outgoingBefore);
+    expect(successor.awareness.getLocalState()?.user).toEqual(user);
+    editor.destroy();
+    outgoing.awareness.destroy();
+    successor.awareness.destroy();
+    outgoing.doc.destroy();
+    successor.doc.destroy();
+  });
+
+  it("does not normalize adjacent successor Yjs text while preparing", () => {
+    const first = body("Alpha");
+    const second = body("Alpha");
+    const paragraph = second.fragment.get(0);
+    if (!(paragraph instanceof Y.XmlElement))
+      throw new Error("Expected paragraph");
+    const tail = new Y.XmlText();
+    tail.insert(0, " beta");
+    paragraph.insert(1, [tail]);
+    const user = { name: "Synthetic", color: "#112233" };
+    const editor = new Editor({
+      extensions: buildArtifactExtensions({
+        ...first,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    const before = Y.encodeStateAsUpdate(second.doc);
+    let updates = 0;
+    second.doc.on("update", () => {
+      updates += 1;
+    });
+    const prepared = prepareCollaborationTransaction(editor, second, user);
+    if (prepared === null) throw new Error("Expected prepared state");
+    expect(updates).toBe(0);
+    expect(Y.encodeStateAsUpdate(second.doc)).toEqual(before);
+    expect(paragraph.length).toBe(2);
+    expect(prepared.transaction.doc.textContent).toBe("Alpha beta");
+    editor.view.dispatch(prepared.transaction);
+    expect(updates).toBe(0);
+    editor.view.dispatch(editor.state.tr.insertText("!", 6));
+    expect(editor.state.doc.textContent).toBe("Alpha! beta");
+    editor.destroy();
+    first.awareness.destroy();
+    second.awareness.destroy();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+
+  it("does not write the new tree through the retiring sync view during a reentrant selection transaction", () => {
+    const first = body("Alpha one");
+    const second = body("Alpha two");
+    const user = { name: "Synthetic", color: "#112233" };
+    const editor = new Editor({
+      extensions: buildArtifactExtensions({
+        ...first,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    const before = Y.encodeStateAsUpdate(first.doc);
+    first.awareness.setLocalStateField("cursor", { anchor: null, head: null });
+    let reentries = 0;
+    const reenter = () => {
+      reentries += 1;
+      editor.view.dispatch(
+        editor.state.tr.setMeta("syntheticSelectionRefresh", true),
+      );
+    };
+    first.awareness.on("update", reenter);
+    const prepared = prepareCollaborationTransaction(editor, second, user);
+    if (prepared === null) throw new Error("Expected prepared state");
+    editor.view.dispatch(prepared.transaction);
+    first.awareness.off("update", reenter);
+    expect(reentries).toBeGreaterThan(0);
+    expect(Y.encodeStateAsUpdate(first.doc)).toEqual(before);
+    expect(editor.state.doc.textContent).toBe("Alpha two");
+    editor.destroy();
+    first.awareness.destroy();
+    second.awareness.destroy();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+
+  it("recomputes find highlights and preserves the current match across inserted text", () => {
+    const first = body("red alpha blue alpha");
+    const second = body("prefix red alpha blue alpha");
+    const user = { name: "Synthetic", color: "#112233" };
+    const editor = new Editor({
+      extensions: buildArtifactExtensions({
+        ...first,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    applyArtifactFindSearch(
+      editor,
+      { requestId: 8, query: "alpha", matchCase: true },
+      null,
+    );
+    setArtifactFindCurrent(editor, 1);
+    const prepared = prepareCollaborationTransaction(editor, second, user);
+    if (prepared === null) throw new Error("Expected prepared state");
+    editor.view.dispatch(prepared.transaction);
+
+    const find = getArtifactFindState(editor);
+    expect(find.matches).toHaveLength(2);
+    expect(find.currentIndex).toBe(1);
+    expect(find.decorations.find()).toHaveLength(2);
+    expect(find.matches[1].from).toBe(23);
+    editor.destroy();
+    first.awareness.destroy();
+    second.awareness.destroy();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+
+  it("carries selection direction and stored marks to the new document", () => {
+    const first = body("red alpha blue");
+    const second = body("prefix red alpha blue");
+    const user = { name: "Synthetic", color: "#112233" };
+    const editor = new Editor({
+      extensions: buildArtifactExtensions({
+        ...first,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    editor.view.dispatch(
+      editor.state.tr.setSelection(
+        TextSelection.create(editor.state.doc, 10, 5),
+      ),
+    );
+    const range = prepareCollaborationTransaction(editor, second, user);
+    if (range === null) throw new Error("Expected prepared range");
+    expect(range.transaction.selection.anchor).toBe(17);
+    expect(range.transaction.selection.head).toBe(12);
+    range.dispose();
+    editor.view.dispatch(
+      editor.state.tr
+        .setSelection(TextSelection.create(editor.state.doc, 5))
+        .setStoredMarks([editor.schema.marks.bold.create()]),
+    );
+    const caret = prepareCollaborationTransaction(editor, second, user);
+    if (caret === null) throw new Error("Expected prepared caret");
+    expect(caret.transaction.selection.head).toBe(12);
+    expect(caret.transaction.storedMarks).toEqual([
+      editor.schema.marks.bold.create(),
+    ]);
+    editor.view.dispatch(caret.transaction);
+    editor.commands.insertContent("x");
+    expect(editor.state.doc.nodeAt(12)?.marks).toContainEqual(
+      editor.schema.marks.bold.create(),
+    );
+    caret.dispose();
+    editor.destroy();
+    first.awareness.destroy();
+    second.awareness.destroy();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+
+  it("keeps find replace capability tied to editability", () => {
+    const first = body("alpha");
+    const second = body("alpha alpha");
+    const user = { name: "Synthetic", color: "#112233" };
+    const element = document.createElement("div");
+    document.body.append(element);
+    onTestFinished(() => element.remove());
+    const editor = new Editor({
+      element,
+      extensions: buildArtifactExtensions({
+        ...first,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    const adapter = createArtifactEditorFindAdapter({
+      editor,
+      tileInstanceId: "synthetic-tile",
+      tileKind: "spec",
+      activeUnitId: "synthetic-artifact",
+    });
+    const unsubscribe = adapter.subscribe(() => {});
+    void adapter.search({ requestId: 1, query: "alpha", matchCase: true });
+    expect(adapter.getSnapshot().total).toBe(1);
+    const prepared = prepareCollaborationTransaction(editor, second, user);
+    if (prepared === null) throw new Error("Expected prepared state");
+    editor.view.dispatch(prepared.transaction);
+    expect(adapter.getSnapshot().total).toBe(1);
+    expect(adapter.getSnapshot().capabilities.has("replace")).toBe(true);
+    setArtifactEditorEditable(editor, false);
+    expect(adapter.getSnapshot().capabilities.has("replace")).toBe(false);
+    setArtifactEditorEditable(editor, true);
+    expect(adapter.getSnapshot().capabilities.has("replace")).toBe(true);
+    unsubscribe();
+    editor.destroy();
+    first.awareness.destroy();
+    second.awareness.destroy();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+});
