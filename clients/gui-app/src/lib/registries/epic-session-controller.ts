@@ -1481,10 +1481,12 @@ function createEpicSessionController(): EpicSessionController {
    * the same deadline, since an unbounded skeleton is the defect - and fail
    * once the authority IS attached and still names no host.
    *
-   * An attached authority that says a server may still come back
-   * (`noPeerPresentation: "connecting"`, its own bounded budget) does not fail
-   * an entry that shows a session: the session stays, typeable, behind
-   * `establishing`, and fails when the authority says `offline`.
+   * An entry that shows a session never fails for a gap the authority itself
+   * presents (`noPeerPresentation`, Traycer cloud builds): the window's own
+   * card says it, "connecting" and then "offline", with Retry, and closes when
+   * a server answers. The session stays behind `establishing`, so the canvas
+   * is never inert and the focused editor keeps its keys. With no Traycer
+   * cloud the authority presents nothing, and the gap fails as before.
    */
   function syncGapPresentation(
     entry: ControllerEntry,
@@ -1495,13 +1497,13 @@ function createEpicSessionController(): EpicSessionController {
     // tab has nobody to show a gap to, and N restored tabs must not arm N
     // deadlines at boot.
     const wantsSession = inputs.mounted || !entry.suspended;
-    const peerMayReturn =
+    const windowPresentsGap =
       authorityAttached &&
-      inputs.noPeerPresentation === "connecting" &&
+      inputs.noPeerPresentation !== null &&
       entry.session !== null;
     const key =
       wantsSession && ownershipClaimed && targetHostId === null
-        ? `${authorityAttached ? 1 : 0}:${peerMayReturn ? 1 : 0}:${entry.retryGeneration}`
+        ? `${authorityAttached ? 1 : 0}:${windowPresentsGap ? 1 : 0}:${entry.retryGeneration}`
         : null;
     if (key === entry.gapKey) return;
     cancelGapDeadline(entry);
@@ -1510,7 +1512,7 @@ function createEpicSessionController(): EpicSessionController {
     const presentGap = (): void => {
       present(entry, "failed", null);
     };
-    if (peerMayReturn) {
+    if (windowPresentsGap) {
       present(entry, "establishing", null);
       return;
     }

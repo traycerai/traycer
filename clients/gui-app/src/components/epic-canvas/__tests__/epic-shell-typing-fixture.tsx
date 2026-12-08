@@ -11,7 +11,7 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Editor } from "@tiptap/core";
+import { editorOf } from "@/__tests__/tiptap-editor-of";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { expect, onTestFinished, vi } from "vitest";
@@ -53,6 +53,7 @@ import { openTestEpicTab } from "@/lib/registries/test-support/epic-session-cont
 import { tapRuntimeWorkerFatals } from "@/lib/registries/test-support/runtime-worker-fatal-tap";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { HOST_STARTING_BUDGET_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
@@ -107,20 +108,6 @@ const router: KeybindingRouter = {
   canGoBack: () => false,
   canGoForward: () => false,
 };
-
-/** The real document editor's element: it carries its Tiptap editor. */
-function isEditorElement(
-  element: HTMLElement,
-): element is HTMLElement & { readonly editor: Editor } {
-  return "editor" in element && element.editor instanceof Editor;
-}
-
-/** The Tiptap editor behind the real document editor's element. */
-function editorOf(element: HTMLElement): Editor {
-  if (!isEditorElement(element))
-    throw new Error("Expected the real document editor's element");
-  return element.editor;
-}
 
 /** What the surface needs of a task: its tab and the controller that serves it. */
 type SessionTarget = Pick<WaitRig, "epicId" | "tabId" | "controller">;
@@ -726,6 +713,7 @@ const OPEN_TAB_ID = "tab-slow-open";
 function mountScriptedTab(options: {
   readonly hosts: readonly string[];
   readonly savedPick: string | null;
+  readonly pool: "ready" | "offline" | "disabled";
 }) {
   installShellFakeTimers();
   useAuthStore.setState({
@@ -750,7 +738,7 @@ function mountScriptedTab(options: {
     })),
     savedPick: options.savedPick,
     readyComputers: options.hosts,
-    pool: options.hosts.length === 0 ? "ready" : "disabled",
+    pool: options.pool,
   });
   openTestEpicTab(OPEN_TAB_ID, OPEN_EPIC_ID, "Slow task");
   controller.attachSurface(OPEN_EPIC_ID, OPEN_TAB_ID);
@@ -784,6 +772,7 @@ export async function exerciseFirstOpenAnswersLate(): Promise<void> {
   const { controller, registry, spy, render, advance } = mountScriptedTab({
     hosts: [],
     savedPick: null,
+    pool: "ready",
   });
   const result = render();
   await waitFor(() => expect(spy.sessions).toHaveLength(1));
@@ -822,15 +811,15 @@ function computerCopyOf(artifactId: string, clientId: number): Y.Doc {
 }
 
 /**
- * The window shows computer A with one document open, A's runtime dies and
- * the selection moves to computer B, which answers at 20 s. The person types
- * at 16 s, while A is dead and B has not answered. The wait rig only models
- * one computer, so the two computers are scripted here: each has its own copy
- * of the document and its own body lane.
+ * The real shell over a tab that shows computer A, with one document open in
+ * the real editor and A's body lane served from A's own copy.
  */
-export async function exerciseMoveToSlowComputer(): Promise<void> {
-  const { controller, registry, spy, fatals, authority, render, advance } =
-    mountScriptedTab({ hosts: ["host-a", "host-b"], savedPick: "host-a" });
+async function mountDocumentOnComputerA(
+  hosts: readonly string[],
+  pool: "ready" | "offline" | "disabled",
+) {
+  const tab = mountScriptedTab({ hosts, savedPick: "host-a", pool });
+  const { spy, registry, authority, advance } = tab;
   const artifactId = "spec-slow-move";
   const documentTile = {
     type: "spec" as const,
@@ -856,7 +845,7 @@ export async function exerciseMoveToSlowComputer(): Promise<void> {
     openTabOrder: [OPEN_TAB_ID],
     activeTabId: OPEN_TAB_ID,
   });
-  const result = render();
+  const result = tab.render();
   await waitFor(() => expect(spy.sessions).toHaveLength(1));
   const sessionA = spy.sessions.at(0);
   assertTestFixture(sessionA, "expected computer A's session");
@@ -889,6 +878,29 @@ export async function exerciseMoveToSlowComputer(): Promise<void> {
   act(() => {
     authority.advance(0);
   });
+  return { ...tab, result, artifactId, laneA, copyA, editor, outgoing };
+}
+
+/**
+ * The window shows computer A with one document open, A's runtime dies and
+ * the selection moves to computer B, which answers at 20 s. The person types
+ * at 16 s, while A is dead and B has not answered. The wait rig only models
+ * one computer, so the two computers are scripted here: each has its own copy
+ * of the document and its own body lane.
+ */
+export async function exerciseMoveToSlowComputer(): Promise<void> {
+  const {
+    controller,
+    registry,
+    spy,
+    fatals,
+    authority,
+    advance,
+    result,
+    artifactId,
+    editor,
+    outgoing,
+  } = await mountDocumentOnComputerA(["host-a", "host-b"], "disabled");
 
   await act(async () => {
     await authority.activate("host-b");
@@ -967,4 +979,106 @@ export async function exerciseMoveToSlowComputer(): Promise<void> {
     `${WAIT_RIG_BASE_TEXT} w16`,
   ]);
   expect(editor().textContent).toBe(`${WAIT_RIG_BASE_TEXT} w16`);
+}
+
+/**
+ * The window is on computer A with a document open and its editor focused. A
+ * stops, no computer serves and the pool is configured but blocked, so the
+ * authority reads `connecting` and then `offline` with no serving peer. The
+ * task stays usable at every step: nothing is inert, no failure card shows,
+ * the editor keeps focus and keys keep landing. A returns and takes the word.
+ */
+export async function exerciseNoHostAvailable(): Promise<void> {
+  const {
+    controller,
+    registry,
+    spy,
+    authority,
+    advance,
+    result,
+    artifactId,
+    editor,
+    outgoing,
+    laneA,
+    copyA,
+  } = await mountDocumentOnComputerA(["host-a"], "offline");
+  const held = editor();
+  const instance = editorOf(held);
+  await act(async () => {
+    held.focus();
+    instance.commands.focus("end");
+    instance.commands.insertContent(" k1");
+    await Promise.resolve();
+  });
+  expect(held.textContent).toBe(`${WAIT_RIG_BASE_TEXT} k1`);
+  expect(held.contains(document.activeElement), "focused before").toBe(true);
+
+  const expectUsable = (label: string): void => {
+    expect(result.queryByTestId("epic-repoint-failure"), label).toBeNull();
+    const canvas = result.container.querySelector(
+      "[data-epic-repoint-read-only]",
+    );
+    expect(canvas, `${label}: canvas gate`).not.toBeNull();
+    expect(canvas?.closest("[inert]"), `${label}: inert`).toBeNull();
+    expect(editor(), `${label}: same editor`).toBe(held);
+    expect(held.contains(document.activeElement), `${label}: focus`).toBe(true);
+    expect(registry.peek(OPEN_EPIC_ID), `${label}: session`).toBe(outgoing);
+  };
+
+  act(() => {
+    authority.goCold("host-a");
+  });
+  expect(authority.snapshot().noPeerPresentation).toBe("connecting");
+  await advance(1);
+  expectUsable("connecting");
+  expect(
+    controller.readTabSnapshot(OPEN_EPIC_ID, OPEN_TAB_ID).presentation,
+  ).toMatchObject({ kind: "establishing", targetHostId: null });
+
+  act(() => {
+    authority.advance(HOST_STARTING_BUDGET_MS);
+  });
+  expect(authority.snapshot().noPeerPresentation).toBe("offline");
+  await advance(1);
+  expectUsable("offline");
+  expect(
+    controller.readTabSnapshot(OPEN_EPIC_ID, OPEN_TAB_ID).presentation,
+  ).toMatchObject({ kind: "establishing", targetHostId: null });
+
+  await act(async () => {
+    instance.commands.insertContent(" k2");
+    await Promise.resolve();
+  });
+  expect(held.textContent).toBe(`${WAIT_RIG_BASE_TEXT} k1 k2`);
+  expectUsable("typed offline");
+
+  act(() => {
+    authority.connectComputer("host-a");
+  });
+  await advance(1_000);
+  // The same session serves again: it is the one holding the words, so no
+  // other session is opened, and A takes in every write its lane was sent.
+  expect(registry.peek(OPEN_EPIC_ID)).toBe(outgoing);
+  expect(spy.sessions).toHaveLength(1);
+  for (let pass = 0; pass < 10; pass += 1) {
+    await advance(10);
+    const taken = laneA.updates.splice(0);
+    if (taken.length === 0 && pass > 2) break;
+    for (const { update } of taken) Y.applyUpdate(copyA, update);
+    if (taken.length > 0)
+      act(() => {
+        deliverPositionedDocAck(laneA, "computer-a-epoch", {
+          docGuid: "computer-a-guid",
+          coverageStateVectorBase64: encodeDocStateVectorBase64(copyA),
+          publishedSeq: undefined,
+        });
+      });
+  }
+  expect(
+    controller.readTabSnapshot(OPEN_EPIC_ID, OPEN_TAB_ID).presentation,
+  ).toMatchObject({ kind: "ready", targetHostId: "host-a" });
+  expect(documentParagraphs(artifactId, copyA)).toEqual([
+    `${WAIT_RIG_BASE_TEXT} k1 k2`,
+  ]);
+  expect(editor().textContent).toBe(`${WAIT_RIG_BASE_TEXT} k1 k2`);
 }
