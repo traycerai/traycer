@@ -30,6 +30,7 @@ import {
 } from "@/editor-core/editor-input-drain";
 import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
 import { flushEditorDOM } from "@/editor-core/flush-editor-dom";
+import { writeUnboundInput } from "@/editor-core/write-unbound-input";
 import { holdEditorPresence } from "@/editor-core/awareness/editor-presence";
 import { readEditorSelection } from "@/editor-core/read-editor-selection";
 import { readArtifactDocument } from "@/editor-core/read-artifact-document";
@@ -123,6 +124,15 @@ function publishFocusedCursor(
   binding.awareness.setLocalStateField("cursor", { anchor, head });
 }
 
+function reportEditorFault(message: string): void {
+  captureReportIssueError({
+    error: new Error(message),
+    componentStack: null,
+    errorCode: null,
+    sourceAction: "Canvas tile",
+  });
+}
+
 function rebuildEditor(
   editor: Editor,
   prepared: PreparedCollaborationTransaction | null,
@@ -130,13 +140,7 @@ function rebuildEditor(
   reportFault: boolean,
 ): void {
   try {
-    if (reportFault)
-      captureReportIssueError({
-        error: new Error("Editor installation failed"),
-        componentStack: null,
-        errorCode: null,
-        sourceAction: "Canvas tile",
-      });
+    if (reportFault) reportEditorFault("Editor installation failed");
   } finally {
     try {
       editor.destroy();
@@ -148,6 +152,64 @@ function rebuildEditor(
       }
     }
   }
+}
+
+/** A rebuild after a failed install, held while a word is being composed. */
+interface HeldRebuild {
+  /** The composition ended: rebuild the editor on the successor. */
+  readonly run: () => void;
+  /** The editor is going away before the composition ended. */
+  readonly discard: () => void;
+}
+
+/**
+ * Holds `rebuild` until the composition ends, because rebuilding replaces the
+ * view and would end the word. A failed install can leave the editor with no
+ * live collaboration binding; what is typed until then reaches no document,
+ * so it is written to the successor before the rebuild, or when the hold is
+ * discarded.
+ */
+function holdRebuild(
+  editor: Editor,
+  successor: CollaborationBinding,
+  prepared: PreparedCollaborationTransaction,
+  rebuild: () => void,
+): HeldRebuild {
+  const unboundSince =
+    editorYjsBinding(editor)?.prosemirrorView === editor.view
+      ? null
+      : editor.state.doc;
+  // A destroyed editor still holds its last state, so its words are carried.
+  const carryTyped = () => {
+    try {
+      if (!editor.isDestroyed) flushEditorDOM(editor.view);
+      if (unboundSince !== null)
+        writeUnboundInput(
+          successor,
+          unboundSince.type.schema,
+          unboundSince,
+          editor.state.doc,
+        );
+    } catch {
+      reportEditorFault(
+        "Typed words could not be carried after a failed install",
+      );
+    }
+  };
+  return {
+    run: () => {
+      carryTyped();
+      rebuild();
+    },
+    discard: () => {
+      carryTyped();
+      try {
+        prepared.dispose();
+      } finally {
+        reportEditorFault("Editor installation failed");
+      }
+    },
+  };
 }
 
 function createEditorCallbackBridge(initial: {
@@ -275,11 +337,7 @@ export function useCollabTileEditor(
   const [fallbackBinding, setFallbackBinding] =
     useState<CollaborationBinding | null>(null);
   const composing = useRef(false);
-  /**
-   * A rebuild held until the composition ends: it replaces the view, which
-   * would end the word being composed.
-   */
-  const rebuildAfterComposition = useRef<(() => void) | null>(null);
+  const heldRebuild = useRef<HeldRebuild | null>(null);
   const inputSettledListeners = useRef(new Set<() => void>());
   if (
     fallbackBinding !== null &&
@@ -360,11 +418,10 @@ export function useCollabTileEditor(
       queueMicrotask(() => {
         wakeQueued = false;
         if (editor.isDestroyed) return;
-        const rebuild = rebuildAfterComposition.current;
-        if (rebuild !== null && !composing.current && !editor.view.composing) {
-          rebuildAfterComposition.current = null;
-          flushEditorDOM(editor.view);
-          rebuild();
+        const held = heldRebuild.current;
+        if (held !== null && !composing.current && !editor.view.composing) {
+          heldRebuild.current = null;
+          held.run();
           return;
         }
         for (const listener of inputSettledListeners.current) listener();
@@ -399,21 +456,22 @@ export function useCollabTileEditor(
       editor.off("transaction", transaction);
       stopChildChanges();
       composing.current = false;
-      rebuildAfterComposition.current = null;
+      const held = heldRebuild.current;
+      heldRebuild.current = null;
+      held?.discard();
     };
   }, [editor]);
 
-  // The in-place install keeps the view, so it does not wait for a
-  // composition to end: ProseMirror keeps a composition that the install's
-  // transaction does not touch. An editor waiting to be rebuilt takes none.
+  // The in-place install keeps the view, so a swap that leaves the document
+  // as it is does not wait for a composition to end: ProseMirror keeps a
+  // composition that a transaction does not touch. A swap that changes the
+  // document could touch the word being composed, so it waits for the word.
+  // An editor waiting to be rebuilt takes no install.
   const prepareInstall = useCallback(
     (binding: CollaborationBinding): PreparedEditorInstall | null => {
-      if (
-        editor === null ||
-        editor.isDestroyed ||
-        rebuildAfterComposition.current !== null
-      )
+      if (editor === null || editor.isDestroyed || heldRebuild.current !== null)
         return null;
+      const composingWord = () => composing.current || editor.view.composing;
       let mutations = 0;
       let installBaseline = 0;
       let structuralChange = false;
@@ -489,6 +547,11 @@ export function useCollabTileEditor(
         stopObserving();
         return null;
       }
+      if (composingWord() && initial.transaction.docChanged) {
+        stopObserving();
+        initial.dispose();
+        return null;
+      }
       let prepared = initial;
       const outgoingBinding = editorYjsBinding(editor);
       const outgoingFragment = outgoingBinding?.type;
@@ -519,6 +582,8 @@ export function useCollabTileEditor(
                   throw new Error("Cannot refresh successor projection");
                 prepared.dispose();
                 prepared = refreshed;
+                if (composingWord() && prepared.transaction.docChanged)
+                  throw new Error("Successor changed during a composition");
               }
               focusHandover?.capture(editor);
               captureCollaborationAnchors(editor, prepared.transaction);
@@ -573,7 +638,12 @@ export function useCollabTileEditor(
               true,
             );
           if (composing.current || editor.view.composing)
-            rebuildAfterComposition.current = rebuild;
+            heldRebuild.current = holdRebuild(
+              editor,
+              binding,
+              prepared,
+              rebuild,
+            );
           else rebuild();
         },
       };

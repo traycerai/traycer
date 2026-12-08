@@ -1,7 +1,8 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/core";
 import { Plugin, type Transaction } from "@tiptap/pm/state";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 import { Awareness } from "y-protocols/awareness";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
@@ -11,6 +12,16 @@ import {
   useCollabTileEditor,
   type EditorHandoff,
 } from "../use-collab-tile-editor";
+
+const captureReportIssueError = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/report-issue-error-capture", () => ({
+  captureReportIssueError,
+}));
+
+afterEach(() => {
+  captureReportIssueError.mockClear();
+  vi.restoreAllMocks();
+});
 
 function body(text: string) {
   const doc = new Y.Doc();
@@ -115,6 +126,66 @@ async function openEditor(
   return { editor, handoff, hook };
 }
 
+function insertPeerText(binding: CollaborationBinding): void {
+  const paragraph = binding.fragment.get(0);
+  const text = paragraph instanceof Y.XmlElement ? paragraph.get(0) : undefined;
+  if (!(text instanceof Y.XmlText)) throw new Error("Expected text");
+  text.insert(0, "Peer ");
+}
+
+/** Compose `olde`, drain, and copy the outgoing document as it now is. */
+function composeAndCopy(
+  editor: Editor,
+  handoff: EditorHandoff,
+  outgoing: CollaborationBinding,
+  peerEdit: boolean,
+): CollaborationBinding {
+  act(() => {
+    startComposition(editor);
+    composeText(editor, "olde");
+  });
+  act(() => {
+    expect(handoff.drain()).toBe(true);
+  });
+  const candidate = copyOf(outgoing);
+  if (peerEdit) insertPeerText(candidate);
+  return candidate;
+}
+
+/**
+ * Compose `olde`, drain, and run an install that throws after the outgoing
+ * binding is gone and before the new one mounts: a foreign write when the
+ * editor's presence moves to the successor. The editor is left composing, with
+ * the failed install's fallback already reported to it.
+ */
+async function failUnboundInstallWhileComposing() {
+  const outgoing = body("old");
+  const opened = await openEditor(outgoing, "none");
+  const { editor, handoff } = opened;
+  const candidate = composeAndCopy(editor, handoff, outgoing, false);
+  const sibling = candidate.doc.getText("sibling");
+  const proposal = handoff.prepareInstall(candidate);
+  if (proposal === null) throw new Error("Expected preparation");
+  candidate.awareness.on("change", () => {
+    if (sibling.length === 0)
+      candidate.doc.transact(
+        () => sibling.insert(0, "foreign"),
+        ySyncPluginKey,
+      );
+  });
+  act(() => {
+    let fault: unknown;
+    try {
+      proposal.install();
+    } catch (error) {
+      fault = error;
+    }
+    expect(fault).toEqual(new Error("Binding changed during handoff"));
+    proposal.fallback(fault);
+  });
+  return { ...opened, outgoing, candidate };
+}
+
 describe("transactional editor handoff", () => {
   it("refreshes the second prepared editor after the first normalizes the shared successor", async () => {
     const firstBody = body("old first");
@@ -196,7 +267,7 @@ describe("transactional editor handoff", () => {
     const outgoing = body("old");
     const { editor, handoff, hook } = await openEditor(outgoing, "none");
     const view = editor.view;
-    const successor = { doc: null as Y.Doc | null };
+    let successorDoc: Y.Doc | null = null;
     try {
       act(() => {
         startComposition(editor);
@@ -208,7 +279,7 @@ describe("transactional editor handoff", () => {
       });
       expect(outgoing.fragment.toJSON()).toBe("<paragraph>olde</paragraph>");
       const candidate = copyOf(outgoing);
-      successor.doc = candidate.doc;
+      successorDoc = candidate.doc;
       const proposal = handoff.prepareInstall(candidate);
       if (proposal === null) throw new Error("Expected preparation");
       act(() => proposal.install());
@@ -227,7 +298,7 @@ describe("transactional editor handoff", () => {
     } finally {
       hook.unmount();
       outgoing.doc.destroy();
-      successor.doc?.destroy();
+      successorDoc?.destroy();
     }
   });
 
@@ -265,6 +336,166 @@ describe("transactional editor handoff", () => {
       hook.unmount();
       outgoing.doc.destroy();
       successor.doc.destroy();
+    }
+  });
+
+  it("discards a held rebuild at unmount: frees the successor's undo manager and reports the fault", async () => {
+    const outgoing = body("old");
+    const { editor, handoff, hook } = await openEditor(outgoing, "none");
+    const destroyUndo = vi.spyOn(Y.UndoManager.prototype, "destroy");
+    const candidate = composeAndCopy(editor, handoff, outgoing, false);
+    const sibling = candidate.doc.getText("sibling");
+    try {
+      const proposal = handoff.prepareInstall(candidate);
+      if (proposal === null) throw new Error("Expected preparation");
+      editor.on("beforeTransaction", ({ transaction }) => {
+        if (
+          readCollaborationRebind(transaction) !== undefined &&
+          sibling.length === 0
+        )
+          candidate.doc.transact(
+            () => sibling.insert(0, "foreign"),
+            ySyncPluginKey,
+          );
+      });
+      act(() => {
+        let fault: unknown;
+        try {
+          proposal.install();
+        } catch (error) {
+          fault = error;
+        }
+        expect(fault).toEqual(new Error("Binding changed during handoff"));
+        proposal.fallback(fault);
+      });
+      expect(editor.isDestroyed).toBe(false);
+      expect(editor.view.composing).toBe(true);
+      expect(captureReportIssueError).not.toHaveBeenCalled();
+      expect(
+        destroyUndo.mock.contexts.filter(
+          (manager) =>
+            manager instanceof Y.UndoManager && manager.doc === candidate.doc,
+        ),
+      ).toHaveLength(0);
+      hook.unmount();
+      expect(
+        destroyUndo.mock.contexts.filter(
+          (manager) =>
+            manager instanceof Y.UndoManager && manager.doc === candidate.doc,
+        ),
+      ).toHaveLength(1);
+      expect(captureReportIssueError).toHaveBeenCalledTimes(1);
+      expect(captureReportIssueError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          error: new Error("Editor installation failed"),
+        }),
+      );
+    } finally {
+      hook.unmount();
+      outgoing.doc.destroy();
+      candidate.doc.destroy();
+    }
+  });
+
+  it("writes keys typed after an unbound failed install into the rebuilt document once", async () => {
+    const fixture = await failUnboundInstallWhileComposing();
+    const { editor, hook, outgoing, candidate } = fixture;
+    try {
+      expect(editor.isDestroyed).toBe(false);
+      expect(editor.view.composing).toBe(true);
+      expect(editorYjsBinding(editor)?.prosemirrorView).toBeFalsy();
+      act(() => composeText(editor, "olden"));
+      act(() => composeText(editor, "oldens"));
+      expect(candidate.fragment.toJSON()).toBe("<paragraph>olde</paragraph>");
+      act(() => endComposition(editor, "oldens"));
+      await waitFor(() => expect(hook.result.current).not.toBe(editor));
+      await waitFor(() =>
+        expect(hook.result.current?.state.doc.textContent).toBe("oldens"),
+      );
+      expect(candidate.fragment.toJSON()).toBe("<paragraph>oldens</paragraph>");
+    } finally {
+      hook.unmount();
+      outgoing.doc.destroy();
+      candidate.doc.destroy();
+    }
+  });
+
+  it("keeps keys typed after an unbound failed install when the editor unmounts mid-composition", async () => {
+    const { editor, hook, outgoing, candidate } =
+      await failUnboundInstallWhileComposing();
+    try {
+      expect(editorYjsBinding(editor)?.prosemirrorView).toBeFalsy();
+      act(() => composeText(editor, "olden"));
+      expect(candidate.fragment.toJSON()).toBe("<paragraph>olde</paragraph>");
+      hook.unmount();
+      expect(candidate.fragment.toJSON()).toBe("<paragraph>olden</paragraph>");
+    } finally {
+      hook.unmount();
+      outgoing.doc.destroy();
+      candidate.doc.destroy();
+    }
+  });
+
+  it("holds a document-changing swap until the word ends, then installs it once", async () => {
+    const outgoing = body("old");
+    const { editor, handoff, hook } = await openEditor(outgoing, "none");
+    const candidate = composeAndCopy(editor, handoff, outgoing, true);
+    try {
+      expect(handoff.prepareInstall(candidate)).toBeNull();
+      const settled = new Promise<void>((resolve) => {
+        const stop = handoff.onInputSettled(() => {
+          stop();
+          resolve();
+        });
+      });
+      act(() => endComposition(editor, "olde"));
+      await settled;
+      const proposal = handoff.prepareInstall(candidate);
+      if (proposal === null) throw new Error("Expected preparation");
+      act(() => proposal.install());
+      expect(editor.isDestroyed).toBe(false);
+      expect(editor.state.doc.textContent).toBe("Peer olde");
+      expect(candidate.fragment.toJSON()).toBe(
+        "<paragraph>Peer olde</paragraph>",
+      );
+    } finally {
+      hook.unmount();
+      outgoing.doc.destroy();
+      candidate.doc.destroy();
+    }
+  });
+
+  it("does not install a refresh that changes the document during a composition", async () => {
+    const outgoing = body("old");
+    const { editor, handoff, hook } = await openEditor(outgoing, "none");
+    const candidate = composeAndCopy(editor, handoff, outgoing, false);
+    try {
+      const proposal = handoff.prepareInstall(candidate);
+      if (proposal === null) throw new Error("Expected preparation");
+      insertPeerText(candidate);
+      act(() => {
+        let fault: unknown;
+        try {
+          proposal.install();
+        } catch (error) {
+          fault = error;
+        }
+        expect(fault).toEqual(
+          new Error("Successor changed during a composition"),
+        );
+        proposal.fallback(fault);
+      });
+      expect(editor.isDestroyed).toBe(false);
+      expect(editor.view.composing).toBe(true);
+      act(() => endComposition(editor, "olde"));
+      await waitFor(() => expect(hook.result.current).not.toBe(editor));
+      await waitFor(() =>
+        expect(hook.result.current?.state.doc.textContent).toBe("Peer olde"),
+      );
+    } finally {
+      hook.unmount();
+      outgoing.doc.destroy();
+      candidate.doc.destroy();
     }
   });
 
