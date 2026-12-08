@@ -14833,8 +14833,13 @@ function resumedSendMatches(
     if (ordinal !== undefined && skeleton[ordinal]?.role === "user")
       return true;
   }
-  return state.messages.some(
-    (message) => message.role === "user" && message.messageId === messageId,
+  return (
+    state.messages.some(
+      (message) => message.role === "user" && message.messageId === messageId,
+    ) ||
+    state.queue.items.some(
+      (item) => item.kind === "prompt" && item.messageId === messageId,
+    )
   );
 }
 

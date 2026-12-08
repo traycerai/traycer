@@ -4986,6 +4986,8 @@ export class DesktopStateService {
       return null;
     const slot = admitAuthoredDraftEdit(edit, current);
     if (slot === null) return null;
+    if (slot.draftId !== edit.draftId)
+      this.takenDraftAddresses.set(edit.draftId, address);
     this.admittedDraftEdits.set(writer, edit.sequence);
     this.installDraftTakeSlot(address, slot);
     return slot;
