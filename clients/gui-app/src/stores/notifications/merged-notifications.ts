@@ -74,7 +74,9 @@ import {
 import {
   captureCloudBulkClearScope,
   cloudNotificationFeedId,
+  isCloudEntryClearedInOverlay,
   type CloudBulkClearScope,
+  type CloudNotificationsState,
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
 import {
@@ -361,8 +363,41 @@ function captureOtherOriginContext(hostId: string): OtherOriginMutationContext {
   };
 }
 
+let cloudEntryReadOverlayTokenSequence = 0;
+
+function nextCloudEntryReadOverlayToken(): string {
+  cloudEntryReadOverlayTokenSequence += 1;
+  return `cloud-entry-read-${cloudEntryReadOverlayTokenSequence}`;
+}
+
+function selectFallbackCloudUnreadEntryIds(
+  cloudState: Pick<
+    CloudNotificationsState,
+    "rawSnapshot" | "rows" | "mutationOverlay"
+  >,
+): ReadonlyArray<string> {
+  const authoritativeRows =
+    cloudState.rawSnapshot !== null
+      ? cloudState.rawSnapshot.rowList
+      : Object.values(cloudState.rows);
+  return authoritativeRows
+    .filter(
+      (row): row is HostNotificationsCloudFeedRowV18 =>
+        row !== undefined &&
+        row.entry.readAt === null &&
+        !isCloudEntryClearedInOverlay(
+          row.entryId,
+          cloudState.mutationOverlay,
+        ) &&
+        (cloudState.mutationOverlay.entryReads[row.entryId]?.confirmed ??
+          null) === null,
+    )
+    .map((row) => row.entryId);
+}
+
 interface CloudMarkReadVariables extends CloudFeedEntryVariables {
   readonly readAt: number;
+  readonly overlayToken: string;
   /** Null for a single-entry gesture; expansions retain the feed they began on. */
   readonly bulkFeed: NotificationFeedDispatchContext | null;
   /**
@@ -1606,6 +1641,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
             entryId: variables.entryId,
             version: data.version,
             readAt: variables.readAt,
+            token: variables.overlayToken,
             accountId,
             overlayEpoch,
           });
@@ -1614,6 +1650,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         }
         useCloudNotificationsStore.getState().dropEntryReadOverlay({
           entryId: variables.entryId,
+          token: variables.overlayToken,
           accountId,
           overlayEpoch,
         });
@@ -1627,6 +1664,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           useCloudNotificationsStore.getState().overlayEpoch;
         useCloudNotificationsStore.getState().dropEntryReadOverlay({
           entryId: variables.entryId,
+          token: variables.overlayToken,
           accountId,
           overlayEpoch,
         });
@@ -2369,12 +2407,20 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           )
             return;
           const readAt = Date.now();
-          useCloudNotificationsStore
-            .getState()
-            .markReadLocally(target.sourceId, readAt);
+          const overlayToken = nextCloudEntryReadOverlayToken();
+          const cloudStore = useCloudNotificationsStore.getState();
+          cloudStore.markReadLocally(target.sourceId, readAt);
+          cloudStore.beginEntryReadOverlay({
+            entryId: target.sourceId,
+            readAt,
+            token: overlayToken,
+            accountId: originatingAccountId,
+            overlayEpoch: cloudStore.overlayEpoch,
+          });
           cloudMarkRead.mutate({
             entryId: target.sourceId,
             readAt,
+            overlayToken,
             bulkFeed: null,
             byOccurrence: false,
             mutationContext: { originatingAccountId, current: null },
@@ -2407,11 +2453,21 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           return "failed";
         }
         const readAt = Date.now();
-        useCloudNotificationsStore.getState().markReadLocally(entryId, readAt);
+        const overlayToken = nextCloudEntryReadOverlayToken();
+        const cloudStore = useCloudNotificationsStore.getState();
+        cloudStore.markReadLocally(entryId, readAt);
+        cloudStore.beginEntryReadOverlay({
+          entryId,
+          readAt,
+          token: overlayToken,
+          accountId: clickAccountId,
+          overlayEpoch: cloudStore.overlayEpoch,
+        });
         try {
           const result = await cloudMarkRead.mutateAsync({
             entryId,
             readAt,
+            overlayToken,
             bulkFeed: null,
             byOccurrence: true,
             mutationContext: {
@@ -2468,12 +2524,8 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           // deliberately leave unread.
           const cloudState = useCloudNotificationsStore.getState();
           if (cloudState.version !== cloudVersion) return;
-          const fallbackEntryIds = Object.values(cloudState.rows)
-            .filter(
-              (row): row is HostNotificationsCloudFeedRowV18 =>
-                row !== undefined && row.entry.readAt === null,
-            )
-            .map((row) => row.entryId);
+          const fallbackEntryIds =
+            selectFallbackCloudUnreadEntryIds(cloudState);
           const readAt = Date.now();
           const fallbackContext = captureCloudMutationContext();
           cloudState.markAllReadLocally(readAt);
@@ -2485,11 +2537,22 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
               if (!isCurrentCloudMutation(fallbackContext)) return;
               // Re-read per entry: this loop outlives the click by one
               // round-trip per row, which is longer than a demotion takes.
-              if (!canMutateCloudEntry(entryId, originatingAccountId)) return;
+              if (!cloudFeedAuthorizedNow(originatingAccountId)) return;
+              if (!canMutateCloudEntry(entryId, originatingAccountId)) continue;
+              const overlayToken = nextCloudEntryReadOverlayToken();
+              const currentStore = useCloudNotificationsStore.getState();
+              currentStore.beginEntryReadOverlay({
+                entryId,
+                readAt,
+                token: overlayToken,
+                accountId: originatingAccountId,
+                overlayEpoch: currentStore.overlayEpoch,
+              });
               try {
                 await cloudMarkRead.mutateAsync({
                   entryId,
                   readAt,
+                  overlayToken,
                   bulkFeed: renderedFeed,
                   byOccurrence: false,
                   mutationContext: { originatingAccountId, current: null },
@@ -2571,9 +2634,20 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
             if (!canMutateCloudEntry(entryId, originatingAccountId)) {
               throw new Error("cloud feed entry unavailable");
             }
+            const readAt = Date.now();
+            const overlayToken = nextCloudEntryReadOverlayToken();
+            const currentStore = useCloudNotificationsStore.getState();
+            currentStore.beginEntryReadOverlay({
+              entryId,
+              readAt,
+              token: overlayToken,
+              accountId: originatingAccountId,
+              overlayEpoch: currentStore.overlayEpoch,
+            });
             const result = await cloudMarkRead.mutateAsync({
               entryId,
-              readAt: Date.now(),
+              readAt,
+              overlayToken,
               bulkFeed: consumptionFeed,
               byOccurrence: false,
               mutationContext: { originatingAccountId, current: null },
@@ -2673,14 +2747,14 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         }
         if (feedMode !== "cloud" || cloudVersion === null) return;
         if (!cloudFeedAuthorizedNow(originatingAccountId)) return;
+        const cloudState = useCloudNotificationsStore.getState();
+        if (cloudState.version !== cloudVersion) return;
         // Send the version of the snapshot the user is LOOKING AT, not
         // whatever the cloud head has reached by the time this lands. The
         // fan-out then covers exactly the rows on screen, and an entry that
         // arrives in between survives however many times a lost-response
         // retry replays this call.
-        const bulkClearScope = captureCloudBulkClearScope(
-          useCloudNotificationsStore.getState(),
-        );
+        const bulkClearScope = captureCloudBulkClearScope(cloudState);
         cloudClearAll.mutate({
           observedVersion: cloudVersion,
           bulkClearScope,

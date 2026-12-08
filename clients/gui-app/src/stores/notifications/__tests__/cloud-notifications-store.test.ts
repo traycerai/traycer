@@ -1256,6 +1256,7 @@ describe("cloud notifications store", () => {
         entryId: "entry-a",
         version: 12,
         readAt: 100,
+        token: null,
         accountId: null,
         overlayEpoch: useCloudNotificationsStore.getState().overlayEpoch,
       });
@@ -1309,6 +1310,7 @@ describe("cloud notifications store", () => {
       const overlayEpoch = useCloudNotificationsStore.getState().overlayEpoch;
       store.dropEntryReadOverlay({
         entryId: "entry-a",
+        token: null,
         accountId: null,
         overlayEpoch,
       });
@@ -1334,11 +1336,13 @@ describe("cloud notifications store", () => {
         entryId: "entry-a",
         version: 15,
         readAt: 200,
+        token: null,
         accountId: null,
         overlayEpoch,
       });
       store.dropEntryReadOverlay({
         entryId: "entry-a",
+        token: null,
         accountId: null,
         overlayEpoch,
       });
@@ -1440,8 +1444,9 @@ describe("cloud notifications store", () => {
         null,
         onSnapshot,
       );
-      // Lagging peer emits v11 still containing entry-a -> stays hidden and
-      // onSnapshot receives overlaid rows.
+      // Lagging peer emits v11 still containing entry-a -> stays hidden in the
+      // projected store, while onSnapshot receives unprojected server rows so
+      // cold-start replicas never persist in-memory overlays under version 11.
       clientA2.sessions[0].emitServerFrame({
         kind: "snapshot",
         hasBinaryPayload: false,
@@ -1451,7 +1456,14 @@ describe("cloud notifications store", () => {
         summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
       });
       expect(useCloudNotificationsStore.getState().rows).toEqual({});
-      expect(onSnapshot).toHaveBeenCalledWith({ rows: [], arrivals: [] });
+      expect(
+        useCloudNotificationsStore.getState().rawSnapshot?.summary,
+      ).toEqual({
+        totalCount: 1,
+        unreadCount: 1,
+        attentionCount: 1,
+      });
+      expect(onSnapshot).toHaveBeenCalledWith({ rows: [rowA], arrivals: [] });
 
       // Switching to user-b resets the overlay cleanly.
       const clientB = new ControlledWsStreamClient();
@@ -1503,7 +1515,99 @@ describe("cloud notifications store", () => {
       });
       expect(useCloudNotificationsStore.getState().rows).toEqual({});
 
+      // Hard TTL: even when no new snapshot arrives, advancing past the TTL
+      // prunes the expired overlay and reprojects the last accepted snapshot.
       vi.advanceTimersByTime(CLOUD_MUTATION_OVERLAY_TTL_MS);
+      expect(
+        useCloudNotificationsStore.getState().rows[
+          cloudNotificationFeedId("entry-a")
+        ]?.entryId,
+      ).toBe("entry-a");
+      expect(useCloudNotificationsStore.getState().summary).toEqual({
+        totalCount: 1,
+        unreadCount: 1,
+        attentionCount: 1,
+      });
+      expect(
+        useCloudNotificationsStore.getState().mutationOverlay.bulkClears,
+      ).toEqual([]);
+
+      // A subsequent pre-clear snapshot at v11 must not re-report entry-a as a
+      // brand-new arrival just because it had been hidden while the clear lived.
+      const arrivals = store.applySnapshot({
+        rows: [rowA],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 11,
+      });
+      expect(arrivals).toEqual([]);
+    });
+
+    it("does not report an expired clear as a new arrival when a later snapshot arrives before the timer", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(2_000_000);
+      const store = useCloudNotificationsStore.getState();
+      const rowA = cloudFailureRow("entry-a", 10);
+      store.applySnapshot({
+        rows: [rowA],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 10,
+      });
+      store.confirmEntryClearOverlay({
+        entryId: "entry-a",
+        version: 15,
+        accountId: null,
+        overlayEpoch: useCloudNotificationsStore.getState().overlayEpoch,
+      });
+      expect(useCloudNotificationsStore.getState().rows).toEqual({});
+
+      // Jump system time past TTL without running timers, then apply v11.
+      vi.setSystemTime(2_000_000 + CLOUD_MUTATION_OVERLAY_TTL_MS + 1);
+      const arrivals = store.applySnapshot({
+        rows: [rowA],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 11,
+      });
+      expect(arrivals).toEqual([]);
+      expect(
+        useCloudNotificationsStore.getState().rows[
+          cloudNotificationFeedId("entry-a")
+        ]?.entryId,
+      ).toBe("entry-a");
+    });
+
+    it("settles overlapping entry read requests independently by token", () => {
+      const store = useCloudNotificationsStore.getState();
+      const rowA = cloudFailureRow("entry-a", 10);
+      store.applySnapshot({
+        rows: [rowA],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 10,
+      });
+      const overlayEpoch = useCloudNotificationsStore.getState().overlayEpoch;
+
+      store.markReadLocally("entry-a", 100);
+      store.beginEntryReadOverlay({
+        entryId: "entry-a",
+        readAt: 100,
+        token: "manual-1",
+        accountId: null,
+        overlayEpoch,
+      });
+      store.beginEntryReadOverlay({
+        entryId: "entry-a",
+        readAt: 120,
+        token: "activation-2",
+        accountId: null,
+        overlayEpoch,
+      });
+
+      // Manual read fails first; activation's pending overlay must remain active.
+      store.dropEntryReadOverlay({
+        entryId: "entry-a",
+        token: "manual-1",
+        accountId: null,
+        overlayEpoch,
+      });
       store.applySnapshot({
         rows: [rowA],
         summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
@@ -1512,11 +1616,80 @@ describe("cloud notifications store", () => {
       expect(
         useCloudNotificationsStore.getState().rows[
           cloudNotificationFeedId("entry-a")
-        ]?.entryId,
-      ).toBe("entry-a");
+        ]?.entry.readAt,
+      ).toBe(120);
+
+      // Once activation also fails, the next snapshot reconciles back to unread.
+      store.dropEntryReadOverlay({
+        entryId: "entry-a",
+        token: "activation-2",
+        accountId: null,
+        overlayEpoch,
+      });
+      store.applySnapshot({
+        rows: [rowA],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 12,
+      });
+      expect(
+        useCloudNotificationsStore.getState().rows[
+          cloudNotificationFeedId("entry-a")
+        ]?.entry.readAt,
+      ).toBeNull();
+    });
+
+    it("deduplicates equivalent clear-all scopes and reprojects from rawSnapshot without double-subtracting off-window counts", () => {
+      const store = useCloudNotificationsStore.getState();
+      const rowA = cloudFailureRow("entry-a", 10);
+      store.applySnapshot({
+        rows: [rowA],
+        // 1 visible (A) + 1 off-window (X).
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+        version: 10,
+      });
+      const overlayEpoch = useCloudNotificationsStore.getState().overlayEpoch;
+      const scope = captureCloudBulkClearScope(
+        useCloudNotificationsStore.getState(),
+      );
+
+      // Before either clear confirms, a newer off-window item Y arrives at v11.
+      store.applySnapshot({
+        rows: [rowA],
+        summary: { totalCount: 3, unreadCount: 3, attentionCount: 3 },
+        version: 11,
+      });
+
+      store.confirmBulkClearOverlay({
+        scope,
+        version: 14,
+        accountId: null,
+        overlayEpoch,
+      });
+      expect(useCloudNotificationsStore.getState().summary).toEqual({
+        totalCount: 1,
+        unreadCount: 1,
+        attentionCount: 1,
+      });
+
+      // Second confirmation of the same captured scope must NOT subtract X again.
+      store.confirmBulkClearOverlay({
+        scope,
+        version: 15,
+        accountId: null,
+        overlayEpoch,
+      });
+      expect(useCloudNotificationsStore.getState().summary).toEqual({
+        totalCount: 1,
+        unreadCount: 1,
+        attentionCount: 1,
+      });
       expect(
         useCloudNotificationsStore.getState().mutationOverlay.bulkClears,
-      ).toEqual([]);
+      ).toHaveLength(1);
+      expect(
+        useCloudNotificationsStore.getState().mutationOverlay.bulkClears[0]
+          ?.floor,
+      ).toBe(15);
     });
   });
 });

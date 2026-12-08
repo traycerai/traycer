@@ -1379,7 +1379,7 @@ function NotificationsSessionBody(
               servingHostId: cloudFeedPeerHostId,
               page: {
                 rows,
-                summary: accepted.summary,
+                summary: accepted.rawSnapshot?.summary ?? accepted.summary,
                 cloudFeedVersion: cloudClient.getMethodSchemaVersion(
                   "host.notifications.cloudFeed.subscribe",
                 ),

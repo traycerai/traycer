@@ -2633,4 +2633,110 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
       attentionCount: 0,
     });
   });
+
+  it("refuses cloud clearAll when the store version advanced past the rendered closure", () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-a", 1, null)],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+      version: 10,
+    });
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+    const staleClearAll = result.current.clearAll;
+
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [cloudDone("entry-a", 1, null), cloudDone("entry-b", 2, null)],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 0 },
+        version: 11,
+      });
+    });
+
+    act(() => {
+      staleClearAll();
+    });
+
+    expect(
+      hostRequestMock.mock.calls.filter(
+        ([method]) => method === "host.notifications.cloudFeed.clearAll",
+      ),
+    ).toEqual([]);
+  });
+
+  it("keeps pending individual reads eligible for unsupported markAllRead fallback and continues past a removed row", async () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    const firstManualRead: { resolve: ((value: unknown) => void) | null } = {
+      resolve: null,
+    };
+    const markReadCalls: string[] = [];
+    hostRequestMock.mockImplementation((method: string, params: unknown) => {
+      if (method === "host.notifications.cloudFeed.markAllRead") {
+        return Promise.resolve({ status: "unsupported", version: null });
+      }
+      if (method === "host.notifications.cloudFeed.markRead") {
+        const entryId =
+          typeof params === "object" &&
+          params !== null &&
+          "entryId" in params &&
+          typeof params.entryId === "string"
+            ? params.entryId
+            : "";
+        markReadCalls.push(entryId);
+        if (markReadCalls.length === 1 && entryId === "entry-a") {
+          return new Promise((resolve) => {
+            firstManualRead.resolve = resolve;
+          });
+        }
+        if (entryId === "entry-a") {
+          // Simulate entry-b disappearing before its fallback turn.
+          useCloudNotificationsStore.getState().applySnapshot({
+            rows: [
+              cloudDone("entry-a", 1, null),
+              cloudDone("entry-c", 3, null),
+            ],
+            summary: { totalCount: 2, unreadCount: 2, attentionCount: 0 },
+            version: 11,
+          });
+        }
+        return Promise.resolve({ status: "applied", version: 12 });
+      }
+      return defaultHostRequest(method);
+    });
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [
+        cloudDone("entry-a", 1, null),
+        cloudDone("entry-b", 2, null),
+        cloudDone("entry-c", 3, null),
+      ],
+      summary: { totalCount: 3, unreadCount: 3, attentionCount: 0 },
+      version: 10,
+    });
+
+    const { result } = renderHook(
+      () => ({
+        actions: useMergedNotificationsActions(),
+        rowA: useMergedNotificationRow(cloudNotificationFeedId("entry-a")),
+      }),
+      { wrapper: createWrapper() },
+    );
+    const rowA = result.current.rowA;
+    if (rowA === null) throw new Error("expected entry-a");
+
+    // Start an in-flight manual read on entry-a, then click markAllAsRead.
+    act(() => {
+      result.current.actions.markAsRead(rowA);
+      result.current.actions.markAllAsRead();
+    });
+
+    // Fallback must still cover entry-a (pending, unconfirmed), skip entry-b
+    // once it disappears, and continue to entry-c.
+    await waitFor(() => {
+      expect(markReadCalls).toEqual(["entry-a", "entry-a", "entry-c"]);
+    });
+    firstManualRead.resolve?.({ status: "unavailable", version: null });
+  });
 });

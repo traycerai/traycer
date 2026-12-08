@@ -3,6 +3,7 @@ import type {
   IStreamSession,
   StreamCloseReason,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
+import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import {
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV18,
@@ -63,11 +64,34 @@ export type CloudNotificationsConnectionState =
  */
 export const CLOUD_MUTATION_OVERLAY_TTL_MS = 60_000;
 
+export interface CloudPendingEntryRead {
+  readonly token: string;
+  readonly readAt: number;
+  readonly expiresAt: number;
+}
+
+export interface CloudConfirmedEntryRead {
+  readonly readAt: number;
+  readonly floor: number;
+  readonly expiresAt: number;
+}
+
 export interface CloudEntryReadOverlay {
   readonly readAt: number;
-  /** Feed version returned by `applied`, or `null` while in flight. */
+  /** Feed version returned by `applied`, or `null` while only pending reads exist. */
   readonly floor: number | null;
   readonly expiresAt: number;
+  readonly confirmed: CloudConfirmedEntryRead | null;
+  readonly pending: ReadonlyArray<CloudPendingEntryRead>;
+}
+
+export interface CloudNotificationsRawSnapshot {
+  readonly rows: Readonly<
+    Partial<Record<string, HostNotificationsCloudFeedRowV18>>
+  >;
+  readonly rowList: ReadonlyArray<HostNotificationsCloudFeedRowV18>;
+  readonly summary: HostNotificationsCloudFeedSummary;
+  readonly version: number;
 }
 
 export interface CloudEntryClearOverlay {
@@ -131,6 +155,11 @@ export interface CloudNotificationsState {
     Partial<Record<string, HostNotificationsCloudFeedRowV18>>
   >;
   readonly summary: HostNotificationsCloudFeedSummary | null;
+  /** Last accepted unprojected server snapshot (kept rows + kept summary), kept
+   * separate from `rows`/`summary` so overlay TTL expiry, confirmation
+   * reprojection, arrival detection, and cold-start replica writes use server
+   * truth rather than projected display state. */
+  readonly rawSnapshot: CloudNotificationsRawSnapshot | null;
   /** The cloud's per-user change sequence, as of the last snapshot. This is
    * what a bulk mutation names as the feed the user was looking at. */
   readonly version: number | null;
@@ -263,19 +292,30 @@ export interface CloudNotificationsState {
    * in-flight and apply its optimistic marker in a single write, so no
    * subscriber can observe the new rows before the claim is visible. */
   beginEntityRead(entryIds: ReadonlyArray<string>, readAt: number): void;
+  /** Registers a request-scoped in-flight entry read overlay so overlapping
+   * reads settle independently by token. */
+  beginEntryReadOverlay(input: {
+    readonly entryId: string;
+    readonly readAt: number;
+    readonly token: string;
+    readonly accountId: string | null;
+    readonly overlayEpoch: number;
+  }): void;
   /** Pins an entry read overlay to the confirmed merge version until a
    * snapshot at or above that version arrives. */
   confirmEntryReadOverlay(input: {
     readonly entryId: string;
     readonly version: number;
     readonly readAt: number;
+    readonly token: string | null;
     readonly accountId: string | null;
     readonly overlayEpoch: number;
   }): void;
-  /** Drops an in-flight (`floor: null`) entry read overlay on failure so the
-   * next snapshot reconciles honestly; never drops a confirmed floor. */
+  /** Drops only the matching in-flight entry read token on failure so
+   * overlapping pending reads and confirmed floors stay intact. */
   dropEntryReadOverlay(input: {
     readonly entryId: string;
+    readonly token: string | null;
     readonly accountId: string | null;
     readonly overlayEpoch: number;
   }): void;
@@ -527,13 +567,274 @@ function visibleSummaryCounts(
   return { total, unread, attention };
 }
 
+const LOCAL_ENTRY_READ_TOKEN = "local";
+const ENTITY_READ_TOKEN = "entity-read";
+
+function rowsRecordFromList(
+  rowList: ReadonlyArray<HostNotificationsCloudFeedRowV18>,
+): Partial<Record<string, HostNotificationsCloudFeedRowV18>> {
+  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV18>> = {};
+  for (const row of rowList) {
+    rows[rowKey(row)] = row;
+  }
+  return rows;
+}
+
+function buildEntryReadOverlay(
+  confirmed: CloudConfirmedEntryRead | null,
+  pending: ReadonlyArray<CloudPendingEntryRead>,
+): CloudEntryReadOverlay | null {
+  if (confirmed === null && pending.length === 0) return null;
+  let readAt = confirmed?.readAt ?? Number.POSITIVE_INFINITY;
+  let expiresAt = confirmed?.expiresAt ?? 0;
+  for (const item of pending) {
+    if (item.readAt < readAt) readAt = item.readAt;
+    if (item.expiresAt > expiresAt) expiresAt = item.expiresAt;
+  }
+  return {
+    readAt,
+    floor: confirmed !== null ? confirmed.floor : null,
+    expiresAt,
+    confirmed,
+    pending,
+  };
+}
+
+function upsertPendingEntryRead(
+  existing: CloudEntryReadOverlay | undefined,
+  pendingRead: CloudPendingEntryRead,
+  replaceLocal: boolean,
+): CloudEntryReadOverlay {
+  const basePending = existing?.pending ?? [];
+  const nextPending: CloudPendingEntryRead[] = [];
+  for (const item of basePending) {
+    if (item.token === pendingRead.token) continue;
+    if (replaceLocal && item.token === LOCAL_ENTRY_READ_TOKEN) continue;
+    nextPending.push(item);
+  }
+  nextPending.push(pendingRead);
+  const built = buildEntryReadOverlay(existing?.confirmed ?? null, nextPending);
+  if (built === null) {
+    return {
+      readAt: pendingRead.readAt,
+      floor: null,
+      expiresAt: pendingRead.expiresAt,
+      confirmed: null,
+      pending: [pendingRead],
+    };
+  }
+  return built;
+}
+
+function removePendingEntryRead(
+  existing: CloudEntryReadOverlay | undefined,
+  token: string,
+): CloudEntryReadOverlay | null {
+  if (existing === undefined) return null;
+  const nextPending = existing.pending.filter((item) => item.token !== token);
+  if (nextPending.length === existing.pending.length) return existing;
+  return buildEntryReadOverlay(existing.confirmed, nextPending);
+}
+
+function withEntryReadOverlay(
+  baseOverlay: CloudMutationOverlay,
+  entryId: string,
+  nextEntryRead: CloudEntryReadOverlay | null,
+): CloudMutationOverlay {
+  const entryReads = { ...baseOverlay.entryReads };
+  if (nextEntryRead === null) {
+    delete entryReads[entryId];
+  } else {
+    entryReads[entryId] = nextEntryRead;
+  }
+  return { ...baseOverlay, entryReads };
+}
+
+function confirmEntryReadInOverlay(input: {
+  readonly baseOverlay: CloudMutationOverlay;
+  readonly entryId: string;
+  readonly version: number;
+  readonly readAt: number;
+  readonly token: string | null;
+  readonly currentVersion: number | null;
+  readonly now: number;
+}): {
+  readonly overlay: CloudMutationOverlay;
+  readonly effectiveReadAt: number | null;
+} {
+  const existing = input.baseOverlay.entryReads[input.entryId];
+  const existingConfirmed = existing?.confirmed ?? null;
+  const tokenToDrop = input.token ?? LOCAL_ENTRY_READ_TOKEN;
+  const remainingPending = (existing?.pending ?? []).filter(
+    (item) =>
+      item.token !== tokenToDrop && item.token !== LOCAL_ENTRY_READ_TOKEN,
+  );
+  if (input.currentVersion !== null && input.currentVersion >= input.version) {
+    const retainedConfirmed =
+      existingConfirmed !== null &&
+      existingConfirmed.floor > input.currentVersion
+        ? existingConfirmed
+        : null;
+    return {
+      overlay: withEntryReadOverlay(
+        input.baseOverlay,
+        input.entryId,
+        buildEntryReadOverlay(retainedConfirmed, remainingPending),
+      ),
+      effectiveReadAt: null,
+    };
+  }
+  const effectiveReadAt = Math.min(
+    existing?.readAt ?? input.readAt,
+    input.readAt,
+  );
+  const floor =
+    existingConfirmed !== null
+      ? Math.max(existingConfirmed.floor, input.version)
+      : input.version;
+  return {
+    overlay: withEntryReadOverlay(
+      input.baseOverlay,
+      input.entryId,
+      buildEntryReadOverlay(
+        {
+          readAt: effectiveReadAt,
+          floor,
+          expiresAt: input.now + CLOUD_MUTATION_OVERLAY_TTL_MS,
+        },
+        remainingPending,
+      ),
+    ),
+    effectiveReadAt,
+  };
+}
+
+function sameStringSet(
+  a: ReadonlySet<string>,
+  b: ReadonlySet<string>,
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const id of a) {
+    if (!b.has(id)) return false;
+  }
+  return true;
+}
+
+function sameBulkClearScope(
+  a: CloudBulkClearScope,
+  b: CloudBulkClearScope,
+): boolean {
+  return (
+    a.coveredOffWindowTotal === b.coveredOffWindowTotal &&
+    a.coveredOffWindowUnread === b.coveredOffWindowUnread &&
+    a.coveredOffWindowAttention === b.coveredOffWindowAttention &&
+    sameStringSet(a.coveredEntryIds, b.coveredEntryIds)
+  );
+}
+
+function mergeBulkClearOverlay(
+  bulkClears: ReadonlyArray<CloudBulkClearOverlay>,
+  scope: CloudBulkClearScope,
+  version: number,
+  expiresAt: number,
+): ReadonlyArray<CloudBulkClearOverlay> {
+  const duplicateIndex = bulkClears.findIndex((existing) =>
+    sameBulkClearScope(existing, scope),
+  );
+  if (duplicateIndex === -1) {
+    return [...bulkClears, { ...scope, floor: version, expiresAt }];
+  }
+  return bulkClears.map((existing, index) =>
+    index === duplicateIndex
+      ? {
+          ...existing,
+          floor: Math.max(existing.floor, version),
+          expiresAt: Math.max(existing.expiresAt, expiresAt),
+        }
+      : existing,
+  );
+}
+
+function applyBulkClearWithoutRawSnapshot(
+  currentRows: CloudNotificationsState["rows"],
+  currentSummary: HostNotificationsCloudFeedSummary | null,
+  scope: CloudBulkClearScope,
+): {
+  readonly rows: Partial<Record<string, HostNotificationsCloudFeedRowV18>>;
+  readonly summary: HostNotificationsCloudFeedSummary | null;
+} {
+  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV18>> = {};
+  let removedTotal = 0;
+  let removedUnread = 0;
+  let removedAttention = 0;
+  let remainingVisibleTotal = 0;
+  let remainingVisibleUnread = 0;
+  let remainingVisibleAttention = 0;
+  for (const [key, row] of Object.entries(currentRows)) {
+    if (row === undefined) continue;
+    const counted = notificationSummaryContribution(
+      row.entry,
+      EVERY_SEVERITY_COUNTED,
+    );
+    if (scope.coveredEntryIds.has(row.entryId)) {
+      removedTotal += 1;
+      removedUnread += counted.unread;
+      removedAttention += counted.attention;
+      continue;
+    }
+    rows[key] = row;
+    remainingVisibleTotal += 1;
+    remainingVisibleUnread += counted.unread;
+    remainingVisibleAttention += counted.attention;
+  }
+  if (currentSummary === null) return { rows, summary: null };
+  const totalCount = Math.max(
+    remainingVisibleTotal,
+    currentSummary.totalCount - removedTotal - scope.coveredOffWindowTotal,
+  );
+  const unreadCount = Math.min(
+    totalCount,
+    Math.max(
+      remainingVisibleUnread,
+      currentSummary.unreadCount - removedUnread - scope.coveredOffWindowUnread,
+    ),
+  );
+  const attentionCount = Math.min(
+    unreadCount,
+    Math.max(
+      remainingVisibleAttention,
+      currentSummary.attentionCount -
+        removedAttention -
+        scope.coveredOffWindowAttention,
+    ),
+  );
+  return { rows, summary: { totalCount, unreadCount, attentionCount } };
+}
+
+/** Whether `entryId` is hidden by a confirmed entry or bulk clear overlay. */
+export function isCloudEntryClearedInOverlay(
+  entryId: string,
+  overlay: CloudMutationOverlay,
+): boolean {
+  return (
+    overlay.entryClears[entryId] !== undefined ||
+    overlay.bulkClears.some((bulk) => bulk.coveredEntryIds.has(entryId))
+  );
+}
+
 /** Captures the visible rows and off-window summary counts covered by a
- * bulk `clearAll` gesture at dispatch time. */
+ * bulk `clearAll` gesture at dispatch time, using the authoritative raw
+ * snapshot when present so intermediate optimistic overlays do not skew it. */
 export function captureCloudBulkClearScope(
-  state: Pick<CloudNotificationsState, "rows" | "summary">,
+  state: Pick<CloudNotificationsState, "rows" | "summary" | "rawSnapshot">,
 ): CloudBulkClearScope {
+  const rowList =
+    state.rawSnapshot !== null
+      ? state.rawSnapshot.rowList
+      : Object.values(state.rows);
+  const summary =
+    state.rawSnapshot !== null ? state.rawSnapshot.summary : state.summary;
   const coveredEntryIds = new Set<string>();
-  const rowList = Object.values(state.rows);
   for (const row of rowList) {
     if (row !== undefined) coveredEntryIds.add(row.entryId);
   }
@@ -541,17 +842,13 @@ export function captureCloudBulkClearScope(
   return {
     coveredEntryIds,
     coveredOffWindowTotal:
-      state.summary === null
-        ? 0
-        : Math.max(0, state.summary.totalCount - visible.total),
+      summary === null ? 0 : Math.max(0, summary.totalCount - visible.total),
     coveredOffWindowUnread:
-      state.summary === null
-        ? 0
-        : Math.max(0, state.summary.unreadCount - visible.unread),
+      summary === null ? 0 : Math.max(0, summary.unreadCount - visible.unread),
     coveredOffWindowAttention:
-      state.summary === null
+      summary === null
         ? 0
-        : Math.max(0, state.summary.attentionCount - visible.attention),
+        : Math.max(0, summary.attentionCount - visible.attention),
   };
 }
 
@@ -592,41 +889,129 @@ function isOverlayEmpty(overlay: CloudMutationOverlay): boolean {
   );
 }
 
+function isBelowFloor(
+  floor: number | null,
+  snapshotVersion: number | null,
+): boolean {
+  return floor === null || snapshotVersion === null || snapshotVersion < floor;
+}
+
+function pruneEntryReadOverlays(
+  entryReads: CloudMutationOverlay["entryReads"],
+  snapshotVersion: number | null,
+  now: number,
+): {
+  readonly value: Partial<Record<string, CloudEntryReadOverlay>>;
+  readonly changed: boolean;
+} {
+  let changed = false;
+  const next: Partial<Record<string, CloudEntryReadOverlay>> = {};
+  for (const [entryId, item] of Object.entries(entryReads)) {
+    if (item === undefined) continue;
+    const nextPending = item.pending.filter(
+      (pending) => pending.expiresAt > now,
+    );
+    const nextConfirmed =
+      item.confirmed !== null &&
+      item.confirmed.expiresAt > now &&
+      isBelowFloor(item.confirmed.floor, snapshotVersion)
+        ? item.confirmed
+        : null;
+    if (
+      nextPending.length === item.pending.length &&
+      nextConfirmed === item.confirmed
+    ) {
+      next[entryId] = item;
+      continue;
+    }
+    changed = true;
+    const rebuilt = buildEntryReadOverlay(nextConfirmed, nextPending);
+    if (rebuilt !== null) next[entryId] = rebuilt;
+  }
+  return { value: next, changed };
+}
+
+function pruneEntryClearOverlays(
+  entryClears: CloudMutationOverlay["entryClears"],
+  snapshotVersion: number | null,
+  now: number,
+): {
+  readonly value: Partial<Record<string, CloudEntryClearOverlay>>;
+  readonly changed: boolean;
+} {
+  let changed = false;
+  const next: Partial<Record<string, CloudEntryClearOverlay>> = {};
+  for (const [entryId, item] of Object.entries(entryClears)) {
+    if (item === undefined) continue;
+    if (item.expiresAt <= now || !isBelowFloor(item.floor, snapshotVersion)) {
+      changed = true;
+      continue;
+    }
+    next[entryId] = item;
+  }
+  return { value: next, changed };
+}
+
 function pruneMutationOverlay(
   overlay: CloudMutationOverlay,
-  snapshotVersion: number,
+  snapshotVersion: number | null,
   now: number,
 ): CloudMutationOverlay {
   if (isOverlayEmpty(overlay)) return overlay;
-  const entryReads: Partial<Record<string, CloudEntryReadOverlay>> = {};
-  for (const [entryId, item] of Object.entries(overlay.entryReads)) {
-    if (item === undefined) continue;
-    if (item.expiresAt <= now) continue;
-    if (item.floor !== null && snapshotVersion >= item.floor) continue;
-    entryReads[entryId] = item;
-  }
-  const entryClears: Partial<Record<string, CloudEntryClearOverlay>> = {};
-  for (const [entryId, item] of Object.entries(overlay.entryClears)) {
-    if (item === undefined) continue;
-    if (item.expiresAt <= now) continue;
-    if (snapshotVersion >= item.floor) continue;
-    entryClears[entryId] = item;
-  }
+  const entryReads = pruneEntryReadOverlays(
+    overlay.entryReads,
+    snapshotVersion,
+    now,
+  );
+  const entryClears = pruneEntryClearOverlays(
+    overlay.entryClears,
+    snapshotVersion,
+    now,
+  );
   const bulkReads = overlay.bulkReads.filter(
-    (item) =>
-      item.expiresAt > now &&
-      (item.floor === null || snapshotVersion < item.floor),
+    (item) => item.expiresAt > now && isBelowFloor(item.floor, snapshotVersion),
   );
   const bulkClears = overlay.bulkClears.filter(
-    (item) => item.expiresAt > now && snapshotVersion < item.floor,
+    (item) => item.expiresAt > now && isBelowFloor(item.floor, snapshotVersion),
   );
+  const changed =
+    entryReads.changed ||
+    entryClears.changed ||
+    bulkReads.length !== overlay.bulkReads.length ||
+    bulkClears.length !== overlay.bulkClears.length;
+  if (!changed) return overlay;
   return {
     accountId: overlay.accountId,
-    entryReads,
-    entryClears,
+    entryReads: entryReads.value,
+    entryClears: entryClears.value,
     bulkReads,
     bulkClears,
   };
+}
+
+function soonestOverlayExpiry(overlay: CloudMutationOverlay): number | null {
+  let soonest = Number.POSITIVE_INFINITY;
+  for (const item of Object.values(overlay.entryReads)) {
+    if (item === undefined) continue;
+    if (item.confirmed !== null && item.confirmed.expiresAt < soonest) {
+      soonest = item.confirmed.expiresAt;
+    }
+    for (const pending of item.pending) {
+      if (pending.expiresAt < soonest) soonest = pending.expiresAt;
+    }
+  }
+  for (const item of Object.values(overlay.entryClears)) {
+    if (item !== undefined && item.expiresAt < soonest) {
+      soonest = item.expiresAt;
+    }
+  }
+  for (const item of overlay.bulkReads) {
+    if (item.expiresAt < soonest) soonest = item.expiresAt;
+  }
+  for (const item of overlay.bulkClears) {
+    if (item.expiresAt < soonest) soonest = item.expiresAt;
+  }
+  return Number.isFinite(soonest) ? soonest : null;
 }
 
 function resolveOverlayReadAt(
@@ -759,6 +1144,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
   (set, get) => ({
     rows: {},
     summary: null,
+    rawSnapshot: null,
     version: null,
     copyVersion: null,
     connectionState: "unavailable",
@@ -863,23 +1249,36 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           input.version,
           now,
         );
+        const rawSnapshot: CloudNotificationsRawSnapshot = {
+          rows: rowsRecordFromList(kept.rows),
+          rowList: kept.rows,
+          summary: kept.summary,
+          version: input.version,
+        };
         const projected = projectSnapshotWithOverlay(
           kept.rows,
           kept.summary,
           activeOverlay,
         );
+        const previousRawRows = state.rawSnapshot?.rows;
         const rows: Partial<Record<string, HostNotificationsCloudFeedRowV18>> =
           {};
         for (const row of projected.rows) {
           const key = rowKey(row);
           rows[key] = row;
-          if (state.hasSnapshot && state.rows[key] === undefined) {
+          if (
+            state.hasSnapshot &&
+            (previousRawRows === undefined
+              ? state.rows[key] === undefined
+              : previousRawRows[key] === undefined)
+          ) {
             arrivals.push(row);
           }
         }
         return {
           rows,
           summary: projected.summary,
+          rawSnapshot,
           mutationOverlay: activeOverlay,
           version: input.version,
           copyVersion: input.version,
@@ -928,20 +1327,29 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           state.accountId,
         );
         const existingOverlay = baseOverlay.entryReads[entryId];
-        const nextOverlay: CloudMutationOverlay =
-          existingOverlay !== undefined && existingOverlay.floor !== null
-            ? baseOverlay
-            : {
-                ...baseOverlay,
-                entryReads: {
-                  ...baseOverlay.entryReads,
-                  [entryId]: {
+        const hasTrackedRead =
+          existingOverlay !== undefined &&
+          (existingOverlay.confirmed !== null ||
+            existingOverlay.pending.some(
+              (item) => item.token !== LOCAL_ENTRY_READ_TOKEN,
+            ));
+        const nextOverlay: CloudMutationOverlay = hasTrackedRead
+          ? baseOverlay
+          : {
+              ...baseOverlay,
+              entryReads: {
+                ...baseOverlay.entryReads,
+                [entryId]: upsertPendingEntryRead(
+                  existingOverlay,
+                  {
+                    token: LOCAL_ENTRY_READ_TOKEN,
                     readAt,
-                    floor: null,
                     expiresAt: Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS,
                   },
-                },
-              };
+                  false,
+                ),
+              },
+            };
         const key = cloudNotificationFeedId(entryId);
         const row = state.rows[key];
         if (row === undefined || row.entry.readAt !== null) {
@@ -975,9 +1383,19 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           state.mutationOverlay,
           state.accountId,
         );
-        const rowList = Object.values(state.rows);
-        const visible = visibleSummaryCounts(rowList);
+        const scopeRows =
+          state.rawSnapshot !== null
+            ? state.rawSnapshot.rowList
+            : Object.values(state.rows);
+        const scopeSummary =
+          state.rawSnapshot !== null
+            ? state.rawSnapshot.summary
+            : state.summary;
+        const visible = visibleSummaryCounts(scopeRows);
         const coveredEntryIds = new Set<string>();
+        for (const row of scopeRows) {
+          if (row !== undefined) coveredEntryIds.add(row.entryId);
+        }
         const rows = { ...state.rows };
         for (const [key, row] of Object.entries(rows)) {
           if (row === undefined) continue;
@@ -989,13 +1407,13 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           readAt,
           coveredEntryIds,
           coveredOffWindowUnread:
-            state.summary === null
+            scopeSummary === null
               ? 0
-              : Math.max(0, state.summary.unreadCount - visible.unread),
+              : Math.max(0, scopeSummary.unreadCount - visible.unread),
           coveredOffWindowAttention:
-            state.summary === null
+            scopeSummary === null
               ? 0
-              : Math.max(0, state.summary.attentionCount - visible.attention),
+              : Math.max(0, scopeSummary.attentionCount - visible.attention),
           floor: null,
           expiresAt: Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS,
         };
@@ -1032,10 +1450,11 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
             attempts: retries[entryId]?.attempts ?? 0,
             nextEligibleAt: Number.POSITIVE_INFINITY,
           };
-          const existingOverlay = entryReads[entryId];
-          if (existingOverlay === undefined || existingOverlay.floor === null) {
-            entryReads[entryId] = { readAt, floor: null, expiresAt };
-          }
+          entryReads[entryId] = upsertPendingEntryRead(
+            entryReads[entryId],
+            { token: ENTITY_READ_TOKEN, readAt, expiresAt },
+            false,
+          );
           const key = cloudNotificationFeedId(entryId);
           const row = rows[key];
           if (row === undefined || row.entry.readAt !== null) continue;
@@ -1060,10 +1479,10 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
                 },
         };
       }),
-    confirmEntryReadOverlay: ({
+    beginEntryReadOverlay: ({
       entryId,
-      version,
       readAt,
+      token,
       accountId,
       overlayEpoch,
     }) =>
@@ -1078,29 +1497,53 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           state.mutationOverlay,
           state.accountId,
         );
-        const existing = baseOverlay.entryReads[entryId];
-        if (state.version !== null && state.version >= version) {
-          if (existing === undefined || existing.floor !== null) return state;
-          const entryReads = { ...baseOverlay.entryReads };
-          delete entryReads[entryId];
-          return { mutationOverlay: { ...baseOverlay, entryReads } };
-        }
-        const effectiveReadAt = existing?.readAt ?? readAt;
-        const floor =
-          existing?.floor !== undefined && existing.floor !== null
-            ? Math.max(existing.floor, version)
-            : version;
-        const nextOverlay: CloudMutationOverlay = {
-          ...baseOverlay,
-          entryReads: {
-            ...baseOverlay.entryReads,
-            [entryId]: {
-              readAt: effectiveReadAt,
-              floor,
-              expiresAt: Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS,
+        const expiresAt = Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS;
+        return {
+          mutationOverlay: {
+            ...baseOverlay,
+            entryReads: {
+              ...baseOverlay.entryReads,
+              [entryId]: upsertPendingEntryRead(
+                baseOverlay.entryReads[entryId],
+                { token, readAt, expiresAt },
+                true,
+              ),
             },
           },
         };
+      }),
+    confirmEntryReadOverlay: ({
+      entryId,
+      version,
+      readAt,
+      token,
+      accountId,
+      overlayEpoch,
+    }) =>
+      set((state) => {
+        if (
+          state.overlayEpoch !== overlayEpoch ||
+          !accountMatchesStore(state.accountId, accountId)
+        ) {
+          return state;
+        }
+        const baseOverlay = overlayBaseForAccount(
+          state.mutationOverlay,
+          state.accountId,
+        );
+        const { overlay: nextOverlay, effectiveReadAt } =
+          confirmEntryReadInOverlay({
+            baseOverlay,
+            entryId,
+            version,
+            readAt,
+            token,
+            currentVersion: state.version,
+            now: Date.now(),
+          });
+        if (effectiveReadAt === null) {
+          return { mutationOverlay: nextOverlay };
+        }
         const key = cloudNotificationFeedId(entryId);
         const row = state.rows[key];
         if (row === undefined || row.entry.readAt !== null) {
@@ -1129,7 +1572,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
                 },
         };
       }),
-    dropEntryReadOverlay: ({ entryId, accountId, overlayEpoch }) =>
+    dropEntryReadOverlay: ({ entryId, token, accountId, overlayEpoch }) =>
       set((state) => {
         if (
           state.overlayEpoch !== overlayEpoch ||
@@ -1138,9 +1581,16 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           return state;
         }
         const existing = state.mutationOverlay.entryReads[entryId];
-        if (existing === undefined || existing.floor !== null) return state;
+        if (existing === undefined) return state;
+        const tokenToDrop = token ?? LOCAL_ENTRY_READ_TOKEN;
+        const nextEntryRead = removePendingEntryRead(existing, tokenToDrop);
+        if (nextEntryRead === existing) return state;
         const entryReads = { ...state.mutationOverlay.entryReads };
-        delete entryReads[entryId];
+        if (nextEntryRead === null) {
+          delete entryReads[entryId];
+        } else {
+          entryReads[entryId] = nextEntryRead;
+        }
         return {
           mutationOverlay: { ...state.mutationOverlay, entryReads },
         };
@@ -1171,6 +1621,18 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
             },
           },
         };
+        if (state.rawSnapshot !== null) {
+          const projected = projectSnapshotWithOverlay(
+            state.rawSnapshot.rowList,
+            state.rawSnapshot.summary,
+            nextOverlay,
+          );
+          return {
+            rows: rowsRecordFromList(projected.rows),
+            summary: projected.summary,
+            mutationOverlay: nextOverlay,
+          };
+        }
         const key = cloudNotificationFeedId(entryId);
         const row = state.rows[key];
         if (row === undefined) return { mutationOverlay: nextOverlay };
@@ -1259,71 +1721,29 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           state.mutationOverlay,
           state.accountId,
         );
-        const bulkClear: CloudBulkClearOverlay = {
-          ...scope,
-          floor: version,
-          expiresAt: Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS,
-        };
         const nextOverlay: CloudMutationOverlay = {
           ...baseOverlay,
-          bulkClears: [...baseOverlay.bulkClears, bulkClear],
+          bulkClears: mergeBulkClearOverlay(
+            baseOverlay.bulkClears,
+            scope,
+            version,
+            Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS,
+          ),
         };
-        const rows: Partial<Record<string, HostNotificationsCloudFeedRowV18>> =
-          {};
-        let removedTotal = 0;
-        let removedUnread = 0;
-        let removedAttention = 0;
-        let remainingVisibleTotal = 0;
-        let remainingVisibleUnread = 0;
-        let remainingVisibleAttention = 0;
-        for (const [key, row] of Object.entries(state.rows)) {
-          if (row === undefined) continue;
-          const counted = notificationSummaryContribution(
-            row.entry,
-            EVERY_SEVERITY_COUNTED,
+        if (state.rawSnapshot !== null) {
+          const projected = projectSnapshotWithOverlay(
+            state.rawSnapshot.rowList,
+            state.rawSnapshot.summary,
+            nextOverlay,
           );
-          if (scope.coveredEntryIds.has(row.entryId)) {
-            removedTotal += 1;
-            removedUnread += counted.unread;
-            removedAttention += counted.attention;
-            continue;
-          }
-          rows[key] = row;
-          remainingVisibleTotal += 1;
-          remainingVisibleUnread += counted.unread;
-          remainingVisibleAttention += counted.attention;
-        }
-        let nextSummary = state.summary;
-        if (state.summary !== null) {
-          const totalCount = Math.max(
-            remainingVisibleTotal,
-            state.summary.totalCount -
-              removedTotal -
-              scope.coveredOffWindowTotal,
-          );
-          const unreadCount = Math.min(
-            totalCount,
-            Math.max(
-              remainingVisibleUnread,
-              state.summary.unreadCount -
-                removedUnread -
-                scope.coveredOffWindowUnread,
-            ),
-          );
-          const attentionCount = Math.min(
-            unreadCount,
-            Math.max(
-              remainingVisibleAttention,
-              state.summary.attentionCount -
-                removedAttention -
-                scope.coveredOffWindowAttention,
-            ),
-          );
-          nextSummary = { totalCount, unreadCount, attentionCount };
+          return {
+            rows: rowsRecordFromList(projected.rows),
+            summary: projected.summary,
+            mutationOverlay: nextOverlay,
+          };
         }
         return {
-          rows,
-          summary: nextSummary,
+          ...applyBulkClearWithoutRawSnapshot(state.rows, state.summary, scope),
           mutationOverlay: nextOverlay,
         };
       }),
@@ -1333,18 +1753,54 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         delete retries[entryId];
         const succeeded = new Set(state.entityReadSucceeded);
         succeeded.add(entryId);
-        return { entityReadRetries: retries, entityReadSucceeded: succeeded };
+        const existingOverlay = state.mutationOverlay.entryReads[entryId];
+        const nextEntryRead = removePendingEntryRead(
+          existingOverlay,
+          ENTITY_READ_TOKEN,
+        );
+        if (nextEntryRead === existingOverlay) {
+          return { entityReadRetries: retries, entityReadSucceeded: succeeded };
+        }
+        const entryReads = { ...state.mutationOverlay.entryReads };
+        if (nextEntryRead === null) {
+          delete entryReads[entryId];
+        } else {
+          entryReads[entryId] = nextEntryRead;
+        }
+        return {
+          entityReadRetries: retries,
+          entityReadSucceeded: succeeded,
+          mutationOverlay: { ...state.mutationOverlay, entryReads },
+        };
       }),
     recordEntityReadFailure: (entryId, nextEligibleAt) =>
-      set((state) => ({
-        entityReadRetries: {
+      set((state) => {
+        const entityReadRetries = {
           ...state.entityReadRetries,
           [entryId]: {
             attempts: (state.entityReadRetries[entryId]?.attempts ?? 0) + 1,
             nextEligibleAt,
           },
-        },
-      })),
+        };
+        const existingOverlay = state.mutationOverlay.entryReads[entryId];
+        const nextEntryRead = removePendingEntryRead(
+          existingOverlay,
+          ENTITY_READ_TOKEN,
+        );
+        if (nextEntryRead === existingOverlay) {
+          return { entityReadRetries };
+        }
+        const entryReads = { ...state.mutationOverlay.entryReads };
+        if (nextEntryRead === null) {
+          delete entryReads[entryId];
+        } else {
+          entryReads[entryId] = nextEntryRead;
+        }
+        return {
+          entityReadRetries,
+          mutationOverlay: { ...state.mutationOverlay, entryReads },
+        };
+      }),
     clearEntityReadRetries: (entryIds) =>
       set((state) => {
         if (entryIds.length === 0) return state;
@@ -1367,6 +1823,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
       set((state) => ({
         rows: {},
         summary: null,
+        rawSnapshot: null,
         version: null,
         copyVersion: null,
         connectionState: "unavailable",
@@ -1385,8 +1842,72 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
   }),
 );
 
+let overlayExpiryTimer: TimerHandle | null = null;
+let overlayExpiryTargetAt: number | null = null;
+
+function expireMutationOverlays(): void {
+  const now = Date.now();
+  useCloudNotificationsStore.setState((state) => {
+    if (isOverlayEmpty(state.mutationOverlay)) return state;
+    const activeOverlay = pruneMutationOverlay(
+      state.mutationOverlay,
+      state.version,
+      now,
+    );
+    if (activeOverlay === state.mutationOverlay) return state;
+    if (state.rawSnapshot === null) {
+      return { mutationOverlay: activeOverlay };
+    }
+    const projected = projectSnapshotWithOverlay(
+      state.rawSnapshot.rowList,
+      state.rawSnapshot.summary,
+      activeOverlay,
+    );
+    return {
+      rows: rowsRecordFromList(projected.rows),
+      summary: projected.summary,
+      mutationOverlay: activeOverlay,
+    };
+  });
+  syncOverlayExpiryTimer(
+    useCloudNotificationsStore.getState().mutationOverlay,
+    Date.now(),
+  );
+}
+
+function syncOverlayExpiryTimer(
+  overlay: CloudMutationOverlay,
+  now: number,
+): void {
+  const soonest = soonestOverlayExpiry(overlay);
+  if (soonest === null) {
+    if (overlayExpiryTimer !== null) {
+      globalThis.clearTimeout(overlayExpiryTimer);
+      overlayExpiryTimer = null;
+      overlayExpiryTargetAt = null;
+    }
+    return;
+  }
+  if (overlayExpiryTimer !== null && overlayExpiryTargetAt === soonest) {
+    return;
+  }
+  if (overlayExpiryTimer !== null) {
+    globalThis.clearTimeout(overlayExpiryTimer);
+  }
+  overlayExpiryTargetAt = soonest;
+  const delayMs = Math.max(0, soonest - now);
+  overlayExpiryTimer = globalThis.setTimeout(() => {
+    overlayExpiryTimer = null;
+    overlayExpiryTargetAt = null;
+    expireMutationOverlays();
+  }, delayMs);
+}
+
 let servingGenerationSequence = 0;
 useCloudNotificationsStore.subscribe((state, previous) => {
+  if (state.mutationOverlay !== previous.mutationOverlay) {
+    syncOverlayExpiryTimer(state.mutationOverlay, Date.now());
+  }
   if (selectCloudLaneServing(state) && !selectCloudLaneServing(previous)) {
     servingGenerationSequence += 1;
     useCloudNotificationsStore.setState({
@@ -1484,11 +2005,14 @@ export function openCloudNotificationsStream(
               .getState()
               .setConnectionState("reconnecting");
           }
-          const acceptedRows = Object.values(
-            useCloudNotificationsStore.getState().rows,
-          ).filter(
-            (row): row is HostNotificationsCloudFeedRowV18 => row !== undefined,
-          );
+          const acceptedState = useCloudNotificationsStore.getState();
+          const acceptedRows =
+            acceptedState.rawSnapshot !== null
+              ? acceptedState.rawSnapshot.rowList
+              : Object.values(acceptedState.rows).filter(
+                  (row): row is HostNotificationsCloudFeedRowV18 =>
+                    row !== undefined,
+                );
           onSnapshot?.({ rows: acceptedRows, arrivals });
           reopenScheduler.resetBackoff();
           return;
