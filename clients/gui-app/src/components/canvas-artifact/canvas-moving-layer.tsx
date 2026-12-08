@@ -155,6 +155,27 @@ function InCanvasPage({
 }
 
 const HOLE_ATTRIBUTE = "data-canvas-hole";
+const HOLDS_HOLE_ATTRIBUTE = "data-holds-canvas-hole";
+
+/**
+ * Marks every box of the app's page that holds a hole on show, so that each
+ * stops painting a fill (`canvas-moving-layer.css`) and the canvas page shows
+ * through. The boxes are marked here rather than matched with `:has()`: on
+ * every element, that is weighed again across the document whenever anything
+ * in it changes. Marks that already stand are not written again, so a
+ * measurement that changes nothing wakes no observer.
+ */
+function markBoxesHoldingHoles(): void {
+  const holding = new Set<Element>();
+  for (const hole of document.querySelectorAll(`[${HOLE_ATTRIBUTE}]`))
+    for (let box = hole.parentElement; box !== null; box = box.parentElement)
+      holding.add(box);
+  for (const marked of document.querySelectorAll(`[${HOLDS_HOLE_ATTRIBUTE}]`))
+    if (!holding.has(marked)) marked.removeAttribute(HOLDS_HOLE_ATTRIBUTE);
+  for (const box of holding)
+    if (!box.hasAttribute(HOLDS_HOLE_ATTRIBUTE))
+      box.setAttribute(HOLDS_HOLE_ATTRIBUTE, "");
+}
 
 /**
  * Keeps a box in the canvas page over the hole, and tells the page where its
@@ -220,6 +241,7 @@ function placeInCanvasPage(
     const own = hole.getBoundingClientRect();
     const visible = shown && box.width > 0 && box.height > 0;
     hole.toggleAttribute(HOLE_ATTRIBUTE, visible);
+    markBoxesHoldingHoles();
     clip.style.display = visible ? "block" : "none";
     if (visible) {
       const overflow = window.getComputedStyle(stage);
@@ -331,6 +353,7 @@ function placeInCanvasPage(
       unwatch?.();
       unwatch = null;
       hole.removeAttribute(HOLE_ATTRIBUTE);
+      markBoxesHoldingHoles();
       lease.show(null);
       unregister();
       clip.remove();
