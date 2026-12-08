@@ -131,6 +131,135 @@ function loadFlushItemSizeUpdates(source: string): {
   };
 }
 
+/** Runs the installed measurement entry point with its surrounding scheduling
+ * and averaging boundaries stubbed; sizesKnown still changes between reports. */
+function loadApplyItemSize(
+  source: string,
+): (ctx: unknown, key: string, height: number) => void {
+  const body = sliceFunction(source, "applyItemSize");
+  const factory: unknown = runInNewContext(`(function (updateOneItemSize) {
+    const isItemSizeOscillating = () => false;
+    const updateOtherAxisSizeIfNeeded = () => {};
+    const roundSize = (size) => size;
+    ${body}
+    return applyItemSize;
+  })`);
+  if (typeof factory !== "function") throw new Error("no factory");
+  const apply: unknown = Reflect.apply(factory, undefined, [
+    (
+      ctx: { state: { sizesKnown: Map<string, number> } },
+      key: string,
+      size: { height: number },
+    ) => {
+      const before = ctx.state.sizesKnown.get(key);
+      ctx.state.sizesKnown.set(key, size.height);
+      return size.height - (before ?? 0);
+    },
+  ]);
+  if (typeof apply !== "function") throw new Error("no applyItemSize");
+  return (ctx, key, height) => {
+    Reflect.apply(apply, undefined, [
+      ctx,
+      key,
+      { height, width: 300 },
+      undefined,
+    ]);
+  };
+}
+
+/** Runs the actual pass selection and observes its resulting adjustment. */
+function loadPrepareEdgePass(source: string): {
+  prepare: (ctx: unknown) => (() => void) | undefined;
+  adjustments: number[];
+} {
+  const stale = source.includes("function claimStaleEdgeAnchorRow(")
+    ? sliceFunction(source, "claimStaleEdgeAnchorRow")
+    : "function claimStaleEdgeAnchorRow() { return false; }";
+  const body = [
+    "edgeAnchorHead",
+    "getEdgeAnchorRowRect",
+    "claimEdgeAnchorRow",
+    "measureEdgeAnchorShift",
+    "prepareMVCP",
+  ]
+    .map((name) => sliceFunction(source, name))
+    .join("\n");
+  const factory: unknown = runInNewContext(`(function (adjustments) {
+    const resolveAnchorLock = () => undefined;
+    const commandHoldingScroller = () => undefined;
+    const getContentSize = () => 10000;
+    const updateAnchorLock = () => {};
+    const shouldQueueNativeMVCPAdjust = () => false;
+    const MVCP_POSITION_EPSILON = 0;
+    const requestAdjust = (ctx, value) => adjustments.push(value);
+    const requestEdgeAnchorRetake = () => {};
+    ${stale}
+    ${body}
+    return prepareMVCP;
+  })`);
+  if (typeof factory !== "function") throw new Error("no factory");
+  const adjustments: number[] = [];
+  const prepare: unknown = Reflect.apply(factory, undefined, [adjustments]);
+  if (typeof prepare !== "function") throw new Error("no prepareMVCP");
+  return {
+    adjustments,
+    prepare: (ctx) => {
+      const pass: unknown = Reflect.apply(prepare, undefined, [ctx, false]);
+      if (typeof pass !== "function") return undefined;
+      return () => {
+        Reflect.apply(pass, undefined, []);
+      };
+    },
+  };
+}
+
+/** Drives the installed re-take scheduler, observing its record operation. */
+function loadRetakeScheduler(source: string): {
+  request: (ctx: unknown, anchor: unknown) => void;
+  reset: (ctx: unknown) => void;
+  calls: unknown[];
+} {
+  const body = [
+    "clearEdgeAnchorRetake",
+    "scheduleEdgeAnchorRetake",
+    "requestEdgeAnchorRetake",
+    "invalidateEdgeAnchorRetake",
+    "checkResetContainers",
+  ]
+    .filter((name) => source.includes(`function ${name}(`))
+    .map((name) => sliceFunction(source, name))
+    .join("\n");
+  const factory: unknown = runInNewContext(`(function (calls) {
+    const deferredSizePassWaits = (state) => state.sizePending;
+    const commandHoldingScroller = (ctx) => ctx.state.command;
+    const peek$ = (ctx) => ctx.state.publishedTop;
+    const recordEdgeAnchor = (ctx, anchor) => calls.push(anchor);
+    const invalidateContainerFixedItemSizes = () => {};
+    const calculateItemsInView = () => {};
+    const checkThresholds = () => {};
+    ${body}
+    return [requestEdgeAnchorRetake, checkResetContainers];
+  })`);
+  if (typeof factory !== "function") throw new Error("no factory");
+  const calls: unknown[] = [];
+  const handlers: unknown = Reflect.apply(factory, undefined, [calls]);
+  if (!Array.isArray(handlers)) throw new Error("no edge anchor handlers");
+  const request: unknown = handlers[0];
+  const reset: unknown = handlers[1];
+  if (typeof request !== "function" || typeof reset !== "function") {
+    throw new Error("missing edge anchor handler");
+  }
+  return {
+    calls,
+    request: (ctx, anchor) => {
+      Reflect.apply(request, undefined, [ctx, anchor]);
+    },
+    reset: (ctx) => {
+      Reflect.apply(reset, undefined, [ctx, [], { didColumnsChange: true }]);
+    },
+  };
+}
+
 interface AnnouncedMove {
   readonly from: number;
   readonly fromEnd: number;
@@ -698,6 +827,189 @@ describe("@legendapp/list web patch", () => {
     "react-native.web.js",
     "react-native.web.mjs",
   ]) {
+    it(`${file} keeps the first known size across measurements before layout`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const apply = loadApplyItemSize(source);
+      const state = {
+        sizesKnown: new Map([["k", 0]]),
+        remeasuredKeys: undefined as Map<string, number> | undefined,
+        indexByKey: new Map([["k", 0]]),
+        containerItemKeys: new Map<string, number>(),
+        didContainersLayout: true,
+        startBuffered: 0,
+        endBuffered: 1,
+        props: { data: [{}], horizontal: false },
+      };
+      const ctx = { state };
+      apply(ctx, "k", 20);
+      apply(ctx, "k", 40);
+      expect(Array.from(state.remeasuredKeys ?? [])).toEqual([["k", 0]]);
+    });
+
+    it.each([
+      { change: "detached element", detached: true, adjustment: 30 },
+      {
+        change: "changed text in the same element",
+        detached: false,
+        adjustment: 80,
+      },
+    ])(
+      `${file} preserves the expected anchor after $change`,
+      ({ detached, adjustment }) => {
+        const source = readFileSync(join(packageDir, file), "utf8");
+        const { prepare, adjustments } = loadPrepareEdgePass(source);
+        const row = document.createElement("div");
+        const oldNode = document.createElement("span");
+        if (!detached) {
+          oldNode.textContent = "replacement text";
+          row.append(oldNode);
+          document.body.append(row);
+        }
+        const scroller = document.createElement("div");
+        row.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: 90, height: 200 });
+        scroller.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: 100, height: 400 });
+        const state = {
+          idsInView: ["next"],
+          positions: [0, 200],
+          props: {
+            data: ["edge", "next"],
+            maintainVisibleContentPosition: { data: true, size: true },
+          },
+          indexByKey: new Map([
+            ["edge", 0],
+            ["next", 1],
+          ]),
+          containerItemKeys: new Map([["edge", 1]]),
+          refScroller: { current: { getScrollableNode: () => scroller } },
+          remeasuredKeys: new Map([["edge", 100]]),
+          edgeAnchor: {
+            key: "edge",
+            node: oldNode,
+            head: "old",
+            rowSize: detached ? 1 : 100,
+            offset: 0,
+          },
+          didContainersLayout: true,
+          scroll: 100,
+          scrollLength: 400,
+        };
+        const ctx = { state, viewRefs: new Map([[1, { current: row }]]) };
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        state.positions[0] += 30;
+        state.positions[1] += 80;
+        pass?.();
+        row.remove();
+        expect(adjustments).toEqual([adjustment]);
+        expect(state.remeasuredKeys).toBeUndefined();
+      },
+    );
+
+    it(`${file} retries a re-take only after its layout and scroll gates clear`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { request, reset, calls } = loadRetakeScheduler(source);
+      const anchor = { key: "edge", cross: 300, retakeInvalidated: false };
+      const row = document.createElement("div");
+      row.style.top = "100px";
+      const scroller = document.createElement("div");
+      scroller.scrollTop = 200;
+      let renderedWidth = 300;
+      scroller.getBoundingClientRect = () =>
+        new DOMRect(0, 0, renderedWidth, 400);
+      const frames: Array<() => void> = [];
+      const state = {
+        edgeAnchor: anchor,
+        edgeAnchorRetake: undefined as
+          | { anchor: typeof anchor; cross: number }
+          | undefined,
+        otherAxisSize: 300,
+        props: {},
+        sizes: new Map(),
+        sizesKnown: new Map(),
+        measuredItemTypeByKey: new Map(),
+        averageSizes: {},
+        averagedSizeByKey: new Map(),
+        indexByKey: new Map([["edge", 0]]),
+        containerItemKeys: new Map([["edge", 1]]),
+        refScroller: { current: { getScrollableNode: () => scroller } },
+        mvcpAnchorLock: undefined as object | undefined,
+        sizePending: false,
+        command: undefined as object | undefined,
+        scroll: 200,
+        publishedTop: 100,
+        scheduledWork: {
+          has: () => false,
+          frame: (callback: () => void) => {
+            frames.push(callback);
+          },
+          cancel: () => {},
+        },
+      };
+      const ctx = { state, viewRefs: new Map([[1, { current: row }]]) };
+      for (const blocked of [
+        "lock",
+        "size",
+        "command",
+        "top",
+        "scroll",
+      ] as const) {
+        state.mvcpAnchorLock = blocked === "lock" ? {} : undefined;
+        state.sizePending = blocked === "size";
+        state.command = blocked === "command" ? {} : undefined;
+        state.publishedTop = blocked === "top" ? 101 : 100;
+        state.scroll = blocked === "scroll" ? 202 : 200;
+        request(ctx, anchor);
+        const attempt = frames.shift();
+        expect(attempt).toBeDefined();
+        attempt?.();
+        expect(calls).toEqual([]);
+        expect(state.edgeAnchorRetake).toBeDefined();
+        expect(frames).toEqual([]);
+      }
+      state.scroll = 201;
+      request(ctx, anchor);
+      const attempt = frames.shift();
+      expect(attempt).toBeDefined();
+      attempt?.();
+      expect(calls).toEqual([anchor]);
+
+      const beforeResize = { ...anchor };
+      state.edgeAnchor = beforeResize;
+      state.edgeAnchorRetake = undefined;
+      request(ctx, beforeResize);
+      renderedWidth = 200;
+      frames.shift()?.();
+      expect(state.otherAxisSize).toBe(300);
+      const resizeResult = {
+        recorded: calls.length - 1,
+        invalidated: beforeResize.retakeInvalidated,
+        pending: state.edgeAnchorRetake,
+      };
+
+      const beforeReset = { ...anchor };
+      state.edgeAnchor = beforeReset;
+      renderedWidth = 300;
+      state.edgeAnchorRetake = undefined;
+      const recordsBeforeReset = calls.length;
+      request(ctx, beforeReset);
+      expect(state.edgeAnchorRetake).toBeDefined();
+      reset(ctx);
+      frames.shift()?.();
+      const resetResult = {
+        recorded: calls.length - recordsBeforeReset,
+        invalidated: beforeReset.retakeInvalidated,
+        pending: state.edgeAnchorRetake,
+      };
+      expect({ resizeResult, resetResult }).toEqual({
+        resizeResult: { recorded: 0, invalidated: true, pending: undefined },
+        resetResult: { recorded: 0, invalidated: true, pending: undefined },
+      });
+      request(ctx, beforeReset);
+      expect(frames).toEqual([]);
+    });
+
     it(`${file} writes the scroll adjustment as an absolute offset`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(
