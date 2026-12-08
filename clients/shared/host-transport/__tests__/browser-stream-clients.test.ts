@@ -1579,6 +1579,11 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
       hasBinaryPayload: false,
       ...releasePayload,
     };
+    const guestClosedFrame: BrowserSessionsClientFrame = {
+      kind: "electronTabGuestClosed",
+      hasBinaryPayload: false,
+      ...releasePayload,
+    };
     const reopenFrame: BrowserSessionsClientFrame = {
       kind: "reopenTabHere",
       hasBinaryPayload: false,
@@ -1678,6 +1683,7 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     stream25.sendClientFrame(deltaFrame);
     stream25.sendClientFrame(forgetFrame);
     stream25.sendClientFrame(releaseFlushedFrame);
+    stream25.sendClientFrame(guestClosedFrame);
     expect(sockets25[0].textSent).toHaveLength(sentBefore25);
 
     stream25.sendClientFrame(reopenFrame);
@@ -1719,6 +1725,7 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     expect(stream26.sendRemotePartitionReleaseFlushed(releasePayload)).toBe(
       true,
     );
+    stream26.sendClientFrame(guestClosedFrame);
     stream26.sendClientFrame(reopenFrame);
 
     expect(sockets26[0].textSent.slice(sentBefore26).map(parseSent)).toEqual([
@@ -1726,6 +1733,7 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
       deltaFrame,
       forgetFrame,
       releaseFlushedFrame,
+      guestClosedFrame,
       reopenFrame,
     ]);
 

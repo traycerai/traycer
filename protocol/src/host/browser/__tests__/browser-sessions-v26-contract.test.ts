@@ -74,6 +74,13 @@ const v26ClientFrames = [
     tabId: "browser-tab-1",
     registrationId: "registration-1",
   },
+  {
+    kind: "electronTabGuestClosed",
+    hasBinaryPayload: false,
+    sessionId: "browser-session-1",
+    tabId: "browser-tab-1",
+    registrationId: "registration-1",
+  },
 ] as const;
 
 const forgetApplied = {
@@ -179,6 +186,14 @@ describe("browser.sessions@2.6 contract", () => {
     expect(
       browserSessionsClientFrameSchema.safeParse({
         kind: "remotePartitionReleaseFlushed",
+        hasBinaryPayload: false,
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+      }).success,
+    ).toBe(false);
+    expect(
+      browserSessionsClientFrameSchema.safeParse({
+        kind: "electronTabGuestClosed",
         hasBinaryPayload: false,
         sessionId: "browser-session-1",
         tabId: "browser-tab-1",

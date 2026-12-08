@@ -2148,6 +2148,27 @@ const browserSessionsClientFrameV26Arms = [
       })
       .strict(),
   ),
+  lazySchema(() =>
+    z
+      .object({
+        // The desktop destroyed this guest itself while the route holding its
+        // binding stays up, and the person still wants the tab where it was:
+        // the jar it lived in was switched or wiped (the saved-logins toggle,
+        // Forget saved logins, a desktop-state reset, or its remote partition
+        // removed for the account still signed in). Sent once that jar is in
+        // place, so a create the home sends next lands in it; for a guest
+        // destroyed before its `electronTabAccepted` landed, sent in answer to
+        // that accept. The desktop has retired the birth. Honoured only from
+        // the subscriber holding this exact binding: the home retires it,
+        // sends no release, and places the tab again.
+        kind: z.literal("electronTabGuestClosed"),
+        ...textFrameFields,
+        sessionId: z.string(),
+        tabId: z.string(),
+        registrationId: z.string(),
+      })
+      .strict(),
+  ),
 ] as const;
 
 /** The live `browser.sessions` client line, `@2.6`. */
@@ -2211,6 +2232,7 @@ export const BROWSER_SESSIONS_V26_CLIENT_FRAME_KINDS = [
   "remotePartitionCookiesDelta",
   "forgetRemotePartitionCookies",
   "remotePartitionReleaseFlushed",
+  "electronTabGuestClosed",
 ] as const satisfies readonly BrowserSessionsClientFrame["kind"][];
 
 /** The server frame kinds `@2.6` added; a 2.5 or older peer is sent none of them. */
@@ -2303,6 +2325,7 @@ export function projectBrowserSessionsClientFrameToV25(
     case "remotePartitionCookiesDelta":
     case "forgetRemotePartitionCookies":
     case "remotePartitionReleaseFlushed":
+    case "electronTabGuestClosed":
       return null;
     default:
       return frame;
@@ -2646,8 +2669,10 @@ export const browserSessionsV25 = defineStreamRpcContract({
 /**
  * Per-account remote-partition cookie write-back (`remotePartitionCookiesSnapshot`,
  * `remotePartitionCookiesDelta`, `forgetRemotePartitionCookies` and its answer
- * `remotePartitionForgetApplied`) and the release-flush answer that orders a
- * reopen after it (`remotePartitionReleaseFlushed`).
+ * `remotePartitionForgetApplied`), the release-flush answer that orders a
+ * reopen after it (`remotePartitionReleaseFlushed`), and the report of a guest
+ * the desktop closed itself for a jar it switched or wiped
+ * (`electronTabGuestClosed`).
  */
 export const browserSessionsV26 = defineStreamRpcContract({
   method: "browser.sessions",

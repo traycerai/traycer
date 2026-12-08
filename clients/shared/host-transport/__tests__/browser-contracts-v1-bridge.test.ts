@@ -445,6 +445,13 @@ describe("browser-contracts-v1-bridge", () => {
         tabId: "browser-tab-1",
         registrationId: "registration-1",
       },
+      {
+        kind: "electronTabGuestClosed",
+        hasBinaryPayload: false,
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        registrationId: "registration-1",
+      },
     ] as const;
 
     for (const frame of v26Frames) {
