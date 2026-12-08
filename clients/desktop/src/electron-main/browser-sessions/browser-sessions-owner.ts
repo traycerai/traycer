@@ -9,6 +9,7 @@ import type {
   BrowserSessionsUxClientFrame,
   BrowserSessionsUxServerFrame,
   BrowserStorageCookie,
+  ElectronTabGuestClosedReason,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_COOKIES,
@@ -555,6 +556,24 @@ export class BrowserSessionsRegistry {
   notifyNativeTabClosed(capability: BrowserViewNativeTabCapability): void {
     for (const stream of this.streams.values()) {
       stream.notifyNativeTabClosed(capability);
+    }
+  }
+
+  /**
+   * Tells each guest's home that this desktop destroyed it, and why: for a
+   * jar it switched or wiped, once that jar is in place, so the home places
+   * the tab again (`replaced`), or for a task no longer editable in its
+   * window, so it does not (`closedHere`). Only the stream holding the
+   * guest's birth sends anything.
+   */
+  reportGuestsClosed(
+    capabilities: readonly BrowserViewNativeTabCapability[],
+    reason: ElectronTabGuestClosedReason,
+  ): void {
+    for (const capability of capabilities) {
+      for (const stream of this.streams.values()) {
+        stream.reportGuestClosed(capability, reason);
+      }
     }
   }
 
@@ -1193,6 +1212,14 @@ class BrowserSessionsStream {
   notifyNativeTabClosed(capability: BrowserViewNativeTabCapability): void {
     if (this.hostId !== capability.hostId) return;
     this.electronTabs?.retireClosedPrimaryRegistration(capability);
+  }
+
+  reportGuestClosed(
+    capability: BrowserViewNativeTabCapability,
+    reason: ElectronTabGuestClosedReason,
+  ): void {
+    if (this.hostId !== capability.hostId) return;
+    this.electronTabs?.reportGuestClosed(capability, reason);
   }
 
   isBufferingRemotePartitionAttach(): boolean {

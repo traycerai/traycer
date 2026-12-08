@@ -414,8 +414,11 @@ describe("RemoteNetworks", () => {
     expect(conn.head).toBe("HTTP/1.1 200 Connection Established");
 
     await networks.removePartition(ansA.partition);
+    // Its account is still the signed-in one: the person still wants those
+    // tabs, so their homes are told once the partition is wiped.
     expect(closeGuests).toHaveBeenCalledWith(
       ensureBrowserViewSessionForPartition(ansA.partition),
+      true,
     );
     await conn.closed;
     expect(networks.answerChallenge(makeProxyChallenge(portA))).toBeNull();
@@ -437,6 +440,14 @@ describe("RemoteNetworks", () => {
     currentUser = null;
     networks.endNetworksExcept(currentUser);
     expect(networks.answerChallenge(makeProxyChallenge(portB))).toBe("cancel");
+
+    // Removed once its account is signed out: nobody here wants those tabs
+    // placed again, so their homes are not told.
+    await networks.removePartition(ansB.partition);
+    expect(closeGuests).toHaveBeenLastCalledWith(
+      ensureBrowserViewSessionForPartition(ansB.partition),
+      false,
+    );
   });
 
   it("enforces mode A (direct non-loopback) and mode B (home-only refusal) while keeping local loopback silent", async () => {
@@ -1116,6 +1127,7 @@ describe("RemoteNetworks", () => {
   });
 
   it("tears down an isolated partition and listener on release and holds re-ensure behind the release barrier", async () => {
+    const closeGuests = vi.fn(async () => undefined);
     const row = makeRemoteEntry({
       hostId: "host-a",
       label: "Personal A",
@@ -1135,7 +1147,7 @@ describe("RemoteNetworks", () => {
         sessionsOpened += 1;
         return new FakeTunnelSessionPort(true, "supported");
       },
-      closeGuests: async () => undefined,
+      closeGuests,
       lookup: async () => [],
       onPartitionDelta: () => false,
     });
@@ -1162,6 +1174,12 @@ describe("RemoteNetworks", () => {
 
     const releasing = networks.releaseIsolatedPartition(iso1.partition);
     await clearStarted.promise;
+    // Released after its last tab closed: whatever it closes is nobody's to
+    // place again, and no wiped hook follows to report it.
+    expect(closeGuests).toHaveBeenCalledWith(
+      ensureBrowserViewSessionForPartition(iso1.partition),
+      false,
+    );
     expect(networks.answerChallenge(makeProxyChallenge(isoPort1))).toBeNull();
 
     const realConnect = state.realConnect;

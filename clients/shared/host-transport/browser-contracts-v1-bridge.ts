@@ -87,6 +87,7 @@ type PassedThroughClientFrameKind = Exclude<
   | "remotePartitionCookiesDelta"
   | "forgetRemotePartitionCookies"
   | "remotePartitionReleaseFlushed"
+  | "electronTabGuestClosed"
 >;
 
 /**
@@ -297,6 +298,7 @@ export function projectBrowserSessionsClientFrameToV10(
     case "remotePartitionCookiesDelta":
     case "forgetRemotePartitionCookies":
     case "remotePartitionReleaseFlushed":
+    case "electronTabGuestClosed":
       return { kind: "ignored" };
     case "setViewport":
     case "attachTab":

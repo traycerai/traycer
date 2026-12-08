@@ -103,6 +103,7 @@ const inMemory = new Map<string, RemotePartitionEntry>();
  * partition when its storage goes.
  */
 let beforeRemove: (partition: string) => Promise<void> = async () => {};
+let afterWipe: () => void = () => {};
 /** One index change at a time, so concurrent writes and removals never clobber each other. */
 let storeChain: Promise<void> = Promise.resolve();
 /**
@@ -243,6 +244,14 @@ export function setRemotePartitionRemovalHook(
   hook: (partition: string) => Promise<void>,
 ): void {
   beforeRemove = hook;
+}
+
+/**
+ * Runs once a removal has attempted every partition it chose, before its index
+ * write: each wiped partition's data is gone by then, whatever another one did.
+ */
+export function setRemotePartitionsWipedHook(hook: () => void): void {
+  afterWipe = hook;
 }
 
 export function isRemotePartition(partition: string): boolean {
@@ -676,6 +685,13 @@ async function removeNow(
         error: describeLogError(error),
       });
     }
+  }
+  try {
+    afterWipe();
+  } catch (error) {
+    log.warn("[remote-network] partition wipe follow-up failed", {
+      error: describeLogError(error),
+    });
   }
   for (const partition of removed) inMemory.delete(partition);
   const next = persisted.filter((entry) => !removed.has(entry.partition));

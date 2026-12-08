@@ -240,7 +240,8 @@ export class BrowserSessionsStreamClient {
       (frame.kind === "remotePartitionCookiesSnapshot" ||
         frame.kind === "remotePartitionCookiesDelta" ||
         frame.kind === "forgetRemotePartitionCookies" ||
-        frame.kind === "remotePartitionReleaseFlushed") &&
+        frame.kind === "remotePartitionReleaseFlushed" ||
+        frame.kind === "electronTabGuestClosed") &&
       !this.supportsRemotePartitionCookieWriteBack()
     )
       return;

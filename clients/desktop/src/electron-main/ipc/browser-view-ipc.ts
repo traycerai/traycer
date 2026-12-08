@@ -138,6 +138,7 @@ import {
   recordPendingRemotePartitionRemovals,
   removeRemotePartitions,
   setRemotePartitionRemovalHook,
+  setRemotePartitionsWipedHook,
 } from "../browser-view/remote-network/remote-partition-store";
 import {
   createBrowserSessionsHostDirectory,
@@ -146,6 +147,7 @@ import {
   type BrowserSessionsTransportDeps,
 } from "../browser-sessions/browser-sessions-transport";
 import type {
+  BrowserViewNativeTabCapability,
   LoginImportResult,
   LoginImportScan,
   LoginImportSource,
@@ -357,7 +359,10 @@ export function registerBrowserViewIpc(
           // after a failed clear would let the next capture upload to the host
           // the very localStorage it just shredded its slice for.
           primaryProfileSnapshots.reset();
-          await manager.recreateNativeTabsOnCurrentPartition();
+          sessions.reportGuestsClosed(
+            await manager.recreateNativeTabsOnCurrentPartition(),
+            "replaced",
+          );
           // Surfaced only once the tiles are back, and surfaced at all so the
           // caller is not told the logins are gone when a jar still holds them.
           if (failure !== null) throw failure.error;
@@ -569,6 +574,12 @@ export function registerBrowserViewIpc(
         BROWSER_VIEW_PARTITION,
       );
       const isPrimaryDurable = webContents.session === primaryDurableSession;
+      // Saving off puts a real tab on a throwaway jar - the ephemeral primary
+      // one, or an in-memory remote partition - and the person was told its
+      // tabs reload signed out. The home's seed would sign them back in, so
+      // none lands there. A sign-in on the page itself still does, for as
+      // long as the jar lives.
+      if (!isPrimaryDurable && !isBrowserSavedLoginsEnabled()) return null;
       const networks = remoteNetworks;
       const isObservedRemote =
         !isPrimaryDurable &&
@@ -1011,6 +1022,13 @@ export function registerBrowserViewIpc(
   );
 
   /**
+   * Real tabs closed with their partition for the account still signed in,
+   * which the person still wants: their homes are told once the removal has
+   * wiped the partition, so the tab each home places again is born on the jar
+   * that is current then, never into the one being wiped.
+   */
+  const guestsClosedForWipe: BrowserViewNativeTabCapability[] = [];
+  /**
    * The real tabs' tunnel network: one listener and credential per remote
    * partition, each connection a stream on main's own session to that
    * computer, opened for main's verified account and main's directory row.
@@ -1020,8 +1038,10 @@ export function registerBrowserViewIpc(
     directory: browserSessionsDirectory,
     openSession: (target, userId) =>
       openRemoteTunnelSession(target, userId, transportDepsFor(target.hostId)),
-    closeGuests: (partitionSession) =>
-      manager.closeGuestsInSession(partitionSession),
+    closeGuests: async (partitionSession, stillWanted) => {
+      const closed = await manager.closeGuestsInSession(partitionSession);
+      if (stillWanted) guestsClosedForWipe.push(...closed);
+    },
     lookup: (host) => lookupHost(host, { all: true, verbatim: true }),
     onPartitionDelta: ({ userId, hostId, delta }) =>
       sessions.sendRemotePartitionCookiesDelta(userId, hostId, delta),
@@ -1030,6 +1050,10 @@ export function registerBrowserViewIpc(
   setRemotePartitionRemovalHook((partition) =>
     createdRemoteNetworks.removePartition(partition),
   );
+  setRemotePartitionsWipedHook(() => {
+    const closed = guestsClosedForWipe.splice(0);
+    if (closed.length > 0) sessions.reportGuestsClosed(closed, "replaced");
+  });
   /**
    * A network belongs to main's verified account: any other state ends it.
    * The data and main's relay sessions go only on a real departure - a
@@ -1063,9 +1087,14 @@ export function registerBrowserViewIpc(
     async (event, payload) => {
       const windowId = readSenderWindowId(bridge, event);
       const { epicId } = browserViewIpcPayload.realTabsTask.parse(payload);
-      await manager.closeRealTabs(
-        windowId,
-        sessions.liveTabsOfEpic(windowId, epicId),
+      // Closed for good in this window, where the task is no longer editable:
+      // their homes must not place them here again.
+      sessions.reportGuestsClosed(
+        await manager.closeRealTabs(
+          windowId,
+          sessions.liveTabsOfEpic(windowId, epicId),
+        ),
+        "closedHere",
       );
     },
   );
@@ -1426,6 +1455,16 @@ export function registerBrowserViewIpc(
         () => setBrowserSavedLoginsEnabled(enabled),
         BARRIER_ACTION_TIMEOUT_MS,
       );
+      // Open the target jar first, so the recreated guests attach to an
+      // already-hardened session. The pref has flipped, so a real tab's home
+      // places it again on the partition the pref names now; telling the
+      // homes before the removal below means none of them reopens a tab that
+      // removal would close a second time.
+      ensureBrowserViewSession(PRIMARY_PROFILE_REQUEST);
+      sessions.reportGuestsClosed(
+        await manager.recreateNativeTabsOnCurrentPartition(),
+        "replaced",
+      );
       // Off means nothing of a real tab on disk either, as for the primary
       // profile's new tabs: every persisted remote partition goes now.
       if (!isBrowserSavedLoginsEnabled()) {
@@ -1433,10 +1472,6 @@ export function registerBrowserViewIpc(
           entry.partition.startsWith("persist:"),
         );
       }
-      // Open the target jar first, so the recreated guests attach to an
-      // already-hardened session.
-      ensureBrowserViewSession(PRIMARY_PROFILE_REQUEST);
-      await manager.recreateNativeTabsOnCurrentPartition();
       return settled;
     },
   );

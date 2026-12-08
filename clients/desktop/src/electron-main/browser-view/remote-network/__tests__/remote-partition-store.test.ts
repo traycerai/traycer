@@ -77,6 +77,7 @@ import {
   remotePartitionsOfUser,
   removeRemotePartitions,
   setRemotePartitionRemovalHook,
+  setRemotePartitionsWipedHook,
   type PendingRemotePartitionWriteBack,
 } from "../remote-partition-store";
 
@@ -90,6 +91,7 @@ describe("remote-partition-store", () => {
     electronState.deferClearPartition = null;
     electronState.releaseClear = null;
     setRemotePartitionRemovalHook(async () => undefined);
+    setRemotePartitionsWipedHook(() => undefined);
     await initBrowserSavedLogins(
       join(electronState.userDataDir, "logins.json"),
     );
@@ -98,6 +100,7 @@ describe("remote-partition-store", () => {
 
   afterEach(async () => {
     setRemotePartitionRemovalHook(async () => undefined);
+    setRemotePartitionsWipedHook(() => undefined);
     electronState.deferClearPartition = null;
     await removeRemotePartitions(() => true);
     await rm(electronState.userDataDir, { recursive: true, force: true });
@@ -310,6 +313,37 @@ describe("remote-partition-store", () => {
       await readFile(browserRemotePartitionsFilePath(), "utf8"),
     ) as { readonly entries: ReadonlyArray<{ readonly userId: string }> };
     expect(onDisk.entries.map((e) => e.userId)).toEqual(["user-b"]);
+  });
+
+  it("runs the wiped hook once every chosen partition was attempted, after the clears and whatever one of them did", async () => {
+    const pA = remotePartitionFor("user-a", "host-1");
+    const pB = remotePartitionFor("user-a", "host-2");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: pA,
+    });
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-2",
+      partition: pB,
+    });
+    setRemotePartitionRemovalHook(async (partition) => {
+      if (partition === pB) throw new Error("guests did not close");
+    });
+    const clearsWhenWiped: string[][] = [];
+    setRemotePartitionsWipedHook(() => {
+      clearsWhenWiped.push([...electronState.storageClears]);
+    });
+
+    await expect(removeRemotePartitions(() => true)).rejects.toThrow(
+      "guests did not close",
+    );
+
+    // Once, with A's data already cleared: a tab its home places again is
+    // born after the wipe, never into the jar being wiped. B's failure does
+    // not keep the hook from running.
+    expect(clearsWhenWiped).toEqual([[pA]]);
   });
 
   it("removes all remote partitions and flushes the index before resolving without touching the primary jar", async () => {

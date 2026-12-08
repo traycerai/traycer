@@ -860,9 +860,7 @@ function ElectronTabSurfaceStatus(props: ElectronTabSurfaceStatusProps) {
   if (props.surface === "dead") {
     return (
       <>
-        <div className="text-ui-base font-medium">
-          Agent browser unavailable
-        </div>
+        <div className="text-ui-base font-medium">Browser tab unavailable</div>
         <ElectronTabSurfaceReason reason={props.reason} hostId={props.hostId} />
       </>
     );

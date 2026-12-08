@@ -64,6 +64,28 @@ const state = vi.hoisted(() => ({
     readonly url: string;
   }>,
   primaryObservedUrls: [] as string[],
+  /** The guests the manager double answers as closed, per partition session. */
+  guestsBySession: new Map<object, readonly BrowserViewNativeTabCapability[]>(),
+  /** What the next `recreateNativeTabsOnCurrentPartition` answers. */
+  recreated: [] as BrowserViewNativeTabCapability[],
+  /**
+   * Partitions whose removal closes guests, and whether their account is still
+   * the signed-in one - what `RemoteNetworks.removePartition` hands
+   * `closeGuests` (its own unit test pins how it decides).
+   */
+  guestPartitions: new Map<string, boolean>(),
+  remoteDeps: null as {
+    readonly closeGuests: (
+      partitionSession: object,
+      accountSignedIn: boolean,
+    ) => Promise<void>;
+  } | null,
+  /** Each `reportGuestsClosed`, with every partition's wipe count as it ran. */
+  reported: [] as Array<{
+    readonly capabilities: readonly BrowserViewNativeTabCapability[];
+    readonly reason: string;
+    readonly wipes: ReadonlyMap<string, number>;
+  }>,
 }));
 
 function getOrCreateSession(partition: string): FakeSession {
@@ -173,11 +195,16 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
     async closeRealTabs(
       windowId: string,
       tabs: readonly BrowserViewNativeTabCapability[],
-    ): Promise<void> {
+    ): Promise<readonly BrowserViewNativeTabCapability[]> {
       state.closeRealTabsCalls.push({ windowId, tabs });
+      return tabs;
     }
 
-    async closeGuestsInSession(): Promise<void> {}
+    async closeGuestsInSession(
+      partitionSession: object,
+    ): Promise<readonly BrowserViewNativeTabCapability[]> {
+      return state.guestsBySession.get(partitionSession) ?? [];
+    }
 
     canTrustCertificateError(): boolean {
       return false;
@@ -185,7 +212,11 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
 
     clearCertificateError(): void {}
 
-    async recreateNativeTabsOnCurrentPartition(): Promise<void> {}
+    async recreateNativeTabsOnCurrentPartition(): Promise<
+      readonly BrowserViewNativeTabCapability[]
+    > {
+      return state.recreated.splice(0);
+    }
 
     dispose(): void {}
   },
@@ -238,6 +269,21 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
     }
     sendForgetRemotePartitionCookies(): boolean {
       return false;
+    }
+    reportGuestsClosed(
+      capabilities: readonly BrowserViewNativeTabCapability[],
+      reason: string,
+    ): void {
+      state.reported.push({
+        capabilities: [...capabilities],
+        reason,
+        wipes: new Map(
+          [...state.sessions].map(([partition, fake]) => [
+            partition,
+            fake.clearStorageDataCalls,
+          ]),
+        ),
+      });
     }
     dispose(): void {}
   },
@@ -309,6 +355,28 @@ vi.mock(
         typeof import("../../browser-view/remote-network/remote-networks")
       >();
     class SpyRemoteNetworks extends actual.RemoteNetworks {
+      constructor(
+        deps: ConstructorParameters<typeof actual.RemoteNetworks>[0],
+      ) {
+        super(deps);
+        state.remoteDeps = {
+          // The fake partition sessions stand in for Electron's.
+          closeGuests: (partitionSession, accountSignedIn) =>
+            deps.closeGuests(partitionSession as never, accountSignedIn),
+        };
+      }
+
+      override async removePartition(partition: string): Promise<void> {
+        const accountSignedIn = state.guestPartitions.get(partition);
+        if (accountSignedIn !== undefined && state.remoteDeps !== null) {
+          await state.remoteDeps.closeGuests(
+            getOrCreateSession(partition),
+            accountSignedIn,
+          );
+        }
+        await super.removePartition(partition);
+      }
+
       override endNetworksExcept(userId: string | null): void {
         state.endNetworksExceptCalls.push(userId);
         super.endNetworksExcept(userId);
@@ -478,6 +546,11 @@ describe("remote-network IPC wiring", () => {
     state.remoteSessions.clear();
     state.visitedOriginNotes.length = 0;
     state.primaryObservedUrls.length = 0;
+    state.guestsBySession.clear();
+    state.recreated.length = 0;
+    state.guestPartitions.clear();
+    state.remoteDeps = null;
+    state.reported.length = 0;
     await initBrowserSavedLogins(join(state.userDataDir, "logins.json"));
     await initRemotePartitionStore(browserRemotePartitionsFilePath());
   });
@@ -522,6 +595,13 @@ describe("remote-network IPC wiring", () => {
     expect(state.closeRealTabsCalls).toEqual([
       { windowId: "window-1", tabs: [taskATabInWindow1] },
     ]);
+    // Closed for good in this window: its home must not place it here again.
+    expect(
+      state.reported.map(({ capabilities, reason }) => ({
+        capabilities,
+        reason,
+      })),
+    ).toEqual([{ capabilities: [taskATabInWindow1], reason: "closedHere" }]);
     expect(state.endNetworksExceptCalls).toHaveLength(0);
   });
 
@@ -677,6 +757,132 @@ describe("remote-network IPC wiring", () => {
     expect(onDisk.entries.map((e) => e.userId)).toEqual(["user-b"]);
   });
 
+  function guest(
+    hostId: string,
+    tabId: string,
+  ): BrowserViewNativeTabCapability {
+    return {
+      hostId,
+      sessionId: `session-${tabId}`,
+      tabId,
+      registrationId: `registration-${tabId}`,
+    };
+  }
+
+  /**
+   * Every guest reported closed, in report order: each must appear once, and
+   * every one of them replaced - its home places it again.
+   */
+  function reportedGuests(): readonly BrowserViewNativeTabCapability[] {
+    expect(
+      state.reported.filter((report) => report.reason !== "replaced"),
+    ).toEqual([]);
+    return state.reported.flatMap((report) => report.capabilities);
+  }
+
+  it("tells the homes of every guest the saved-logins toggle closed, once the jar each is placed on next is in place", async () => {
+    const bridge = makeBridge({
+      userId: "user-a",
+      token: "tok-a",
+      verified: true,
+    });
+    registerBrowserViewIpc(bridge as never);
+    disposers.push(...bridge.disposeFns);
+    const setSavedLogins = bridge.handlers.get(
+      RunnerHostInvoke.browserViewSaveLoginsSet,
+    );
+    if (setSavedLogins === undefined) throw new Error("missing toggle");
+    const persisted = remotePartitionFor("user-a", "host-1");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: persisted,
+    });
+
+    // A tab of this computer's own host and an accepted real tab are
+    // recreated. A real tab its home had not accepted yet is still on the
+    // persisted partition, and closes with it.
+    const local = guest("local-host", "local-tab");
+    const real = guest("host-1", "real-tab");
+    const unaccepted = guest("host-1", "unaccepted-tab");
+    state.recreated.push(local, real);
+    state.guestPartitions.set(persisted, true);
+    state.guestsBySession.set(getOrCreateSession(persisted), [unaccepted]);
+
+    await setSavedLogins({}, false);
+
+    expect(reportedGuests()).toEqual([local, real, unaccepted]);
+    // The recreated ones once the pref names the new jar, before the removal
+    // could close a re-placed tab again; the one the removal closed only once
+    // its partition is wiped.
+    expect(state.reported[0]?.wipes.get(persisted) ?? 0).toBe(0);
+    expect(state.reported.at(-1)?.wipes.get(persisted)).toBe(1);
+
+    state.reported.length = 0;
+    state.recreated.push(local, real);
+    await setSavedLogins({}, true);
+    expect(reportedGuests()).toEqual([local, real]);
+  });
+
+  it("tells the homes of every guest Forget saved logins recreated", async () => {
+    const bridge = makeBridge({
+      userId: "user-a",
+      token: "tok-a",
+      verified: true,
+    });
+    registerBrowserViewIpc(bridge as never);
+    disposers.push(...bridge.disposeFns);
+    const forget = bridge.handlers.get(
+      RunnerHostInvoke.browserViewForgetLogins,
+    );
+    if (forget === undefined) throw new Error("missing forget");
+    const local = guest("local-host", "local-tab");
+    const real = guest("host-1", "real-tab");
+    state.recreated.push(local, real);
+
+    await forget({}, {});
+
+    expect(reportedGuests()).toEqual([local, real]);
+  });
+
+  it("tells no home about a real tab closed because its account is no longer signed in", async () => {
+    const bridge = makeBridge({
+      userId: "user-a",
+      token: "tok-a",
+      verified: true,
+    });
+    registerBrowserViewIpc(bridge as never);
+    disposers.push(...bridge.disposeFns);
+    const persisted = remotePartitionFor("user-a", "host-1");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: persisted,
+    });
+    state.guestPartitions.set(persisted, false);
+    state.guestsBySession.set(getOrCreateSession(persisted), [
+      guest("host-1", "real-tab"),
+    ]);
+
+    bridge.setAuth({
+      status: "signed-in",
+      token: "tok-b",
+      profile: {
+        userId: "user-b",
+        email: "b@example.com",
+        name: "B",
+        avatarUrl: null,
+      },
+      verified: true,
+    });
+    await vi.waitFor(() => {
+      expect(remotePartitionsOfUser("user-a")).toEqual([]);
+    });
+
+    expect(getOrCreateSession(persisted).clearStorageDataCalls).toBe(1);
+    expect(reportedGuests()).toEqual([]);
+  });
+
   it("removes all remote partitions and disk index entries after the accepted clear and before desktopStateClear resolves, without touching primary jar", async () => {
     const pA = remotePartitionFor("user-a", "host-1");
     await writeFile(
@@ -693,6 +899,13 @@ describe("remote-network IPC wiring", () => {
       token: "tok-a",
       verified: true,
     });
+    // Main's real-tab wiring, so the removal closes the real tab drawn in the
+    // partition and its home is told once the partition is wiped.
+    registerBrowserViewIpc(bridge as never);
+    disposers.push(...bridge.disposeFns);
+    const real = guest("host-1", "real-tab");
+    state.guestPartitions.set(pA, true);
+    state.guestsBySession.set(getOrCreateSession(pA), [real]);
     const authSession = new DesktopAuthSession();
     const accounts = new DesktopStateAdmissions(authSession);
     const serviceDir = join(state.userDataDir, "desktop-state");
@@ -741,6 +954,8 @@ describe("remote-network IPC wiring", () => {
 
     expect(serviceClear).toHaveBeenCalledTimes(1);
     expect(resolved).toBe(false);
+    // Closed, but its home is not told while the partition is still wiping.
+    expect(reportedGuests()).toEqual([]);
 
     const release = state.releaseClear;
     if (release === null) throw new Error("expected deferred clear");
@@ -750,6 +965,8 @@ describe("remote-network IPC wiring", () => {
     expect(resolved).toBe(true);
     expect(serviceClear).toHaveBeenCalledTimes(1);
     expect(getOrCreateSession(pA).clearStorageDataCalls).toBe(1);
+    expect(reportedGuests()).toEqual([real]);
+    expect(state.reported[0]?.wipes.get(pA)).toBe(1);
     expect(
       getOrCreateSession("persist:traycer-browser").clearStorageDataCalls,
     ).toBe(0);

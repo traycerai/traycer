@@ -974,7 +974,7 @@ describe("ElectronTabSurface", () => {
       createBinding(() => Promise.reject(new Error("surface attach rejected"))),
     );
 
-    expect(await screen.findByText("Agent browser unavailable")).toBeTruthy();
+    expect(await screen.findByText("Browser tab unavailable")).toBeTruthy();
     expect(screen.getByText("surface attach rejected")).toBeTruthy();
     const wrapper = queryTileGuestWrapper();
     expect(wrapper.getAttribute("data-browser-guest-state")).toBe("retained");
@@ -2267,7 +2267,7 @@ describe("ElectronTabSurface document-committed loader gating", () => {
     act(() => {
       bridge.emitStatus(statusChange("dead"));
     });
-    expect(screen.getByText("Agent browser unavailable")).toBeTruthy();
+    expect(screen.getByText("Browser tab unavailable")).toBeTruthy();
 
     // `dead` clears `documentCommitted` - the guest is re-materialized from
     // blank, so the next `loading` has nothing committed to protect and the

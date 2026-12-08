@@ -991,12 +991,13 @@ export class BrowserViewManager {
   /**
    * Closes the real tabs among `tabs` that `windowId` owns: a task that is no
    * longer editable in that window. A tab of any other partition, any other
-   * window's tab and every socket are left alone.
+   * window's tab and every socket are left alone. Answers the tabs it closed;
+   * one already closing is that close's to report.
    */
   async closeRealTabs(
     windowId: string,
     tabs: readonly BrowserViewNativeTabCapability[],
-  ): Promise<void> {
+  ): Promise<readonly BrowserViewNativeTabCapability[]> {
     const closing = tabs.flatMap((capability) => {
       const entry = this.findExactNativeEntry(capability);
       return entry !== null &&
@@ -1006,14 +1007,23 @@ export class BrowserViewManager {
         : [];
     });
     await Promise.all(closing.map((entry) => this.closeEntry(entry)));
+    return closing.map(nativeCapabilityOf);
   }
 
-  /** Closes every guest drawn in `partitionSession`, in every window. */
-  async closeGuestsInSession(partitionSession: object): Promise<void> {
+  /**
+   * Closes every guest drawn in `partitionSession`, in every window, and
+   * answers them. A guest whose close another caller already started is not
+   * among them: `closeEntry` runs `destroyEntry` up to its registry removal
+   * before returning, so that guest has left the registry by now.
+   */
+  async closeGuestsInSession(
+    partitionSession: object,
+  ): Promise<readonly BrowserViewNativeTabCapability[]> {
     const closing = Array.from(this.entries.guestValues()).filter(
       (entry) => entry.webContents.session === partitionSession,
     );
     await Promise.all(closing.map((entry) => this.closeEntry(entry)));
+    return closing.map(nativeCapabilityOf);
   }
 
   async dispatchElectronTabCdp(
@@ -1164,14 +1174,16 @@ export class BrowserViewManager {
   /**
    * Destroys every live `primary` guest so the host revives it on whichever
    * jar the saved-logins pref names now (it has already flipped before this
-   * runs). Destroying a native guest is the re-placement mechanism: the host
-   * suspends the session to dormant when its Electron route goes away and
-   * re-materializes the same durable tab ids, seeding them from its own
-   * primary-profile store. Guests the host has not accepted yet are left
-   * alone - there is no durable route to revive them with, and the next tile
-   * they open picks the current partition anyway.
+   * runs), and answers the guests it destroyed. The route stays up, so the
+   * host learns of them only when the caller reports them
+   * (`electronTabGuestClosed`), and it then places each tab again. Guests the
+   * host has not accepted yet are left alone - there is no durable route to
+   * revive them with, and the next tile they open picks the current partition
+   * anyway.
    */
-  async recreateNativeTabsOnCurrentPartition(): Promise<readonly string[]> {
+  async recreateNativeTabsOnCurrentPartition(): Promise<
+    readonly BrowserViewNativeTabCapability[]
+  > {
     const migrating = Array.from(this.entries.guestValues()).filter(
       (entry) =>
         // Isolated guests have nothing to move: their jar is throwaway and
@@ -1181,7 +1193,6 @@ export class BrowserViewManager {
         entry.closePromise === null &&
         entry.identity.lifecycle.accepted,
     );
-    const migratedKeys = migrating.map((entry) => entry.guestKey);
     await Promise.all(
       migrating.map((entry) =>
         this.closeEntry(entry).catch((error: unknown) => {
@@ -1192,7 +1203,7 @@ export class BrowserViewManager {
         }),
       ),
     );
-    return migratedKeys;
+    return migrating.map(nativeCapabilityOf);
   }
 
   hasNativeTabsForWindow(windowId: string): boolean {
@@ -1691,10 +1702,11 @@ export class BrowserViewManager {
 
   /**
    * Destroys one native guest and nothing else. Closing a native tab is a
-   * RUNTIME event, never a durable one: the host suspends the session to
-   * dormant when its Electron route goes away and re-materializes the same
-   * durable tab ids later, so this path must not report the tab as closed.
-   * Only an explicit user close sends `closeTab` on `browser.sessions`.
+   * RUNTIME event, never a durable one, so this path must not report the tab
+   * as closed: only an explicit user close sends `closeTab` on
+   * `browser.sessions`. The host re-materializes the same durable tab ids
+   * when its Electron route goes away, and while the route stays up, when the
+   * caller reports a guest it destroyed (`electronTabGuestClosed`).
    */
   private closeEntry(entry: BrowserViewEntry): Promise<void> {
     if (entry.closePromise !== null) return entry.closePromise;
@@ -1893,4 +1905,14 @@ function isSettledDownloadChange(
     change.state === "cancelled" ||
     (change.state === "interrupted" && !change.canCancel)
   );
+}
+
+/** The capability a host quotes for `entry`'s guest. */
+function nativeCapabilityOf(
+  entry: BrowserViewEntry,
+): BrowserViewNativeTabCapability {
+  return {
+    ...entry.identity.key,
+    registrationId: entry.identity.registrationId,
+  };
 }
