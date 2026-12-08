@@ -670,6 +670,8 @@ export function acquireRemoteSession<
       session.subscribeReadinessLost(listener),
     getMethodSupport: (method) => session.getMethodSupport(method),
     getMethodSchemaVersion: (method) => session.getMethodSchemaVersion(method),
+    getMethodUpgradeGuidance: (method) =>
+      session.getMethodUpgradeGuidance?.(method) ?? null,
     getReadyPoolStreamHandshake: () =>
       released || entry.superseded
         ? null

@@ -62,7 +62,18 @@ export type EpicSessionPresentationState =
       readonly successorPending?: boolean;
       /** Both pool attempts are still live and either can finish. */
       readonly retryAtCapacity?: boolean;
+      /**
+       * Traycer cloud cannot open the task and Retry cannot help: what will.
+       * Such a failure is never shown with Retry, and clears by itself.
+       */
+      readonly unserved?: EpicSessionUnserved;
     };
+
+/**
+ * What opens a task Traycer cloud cannot: an update to this app, or the task's
+ * computer coming back.
+ */
+export type EpicSessionUnserved = "update-app" | "computer";
 
 export type EpicSessionPresentation = EpicSessionPresentationState & {
   readonly retry: () => void;

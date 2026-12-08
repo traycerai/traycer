@@ -1,30 +1,14 @@
-import { SessionSurface } from "./epic-shell-typing-surface";
 import {
   act,
   fireEvent,
-  render,
   waitFor,
   within,
   type RenderResult,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Editor } from "@tiptap/core";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { expect, vi } from "vitest";
-import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import {
-  HostRuntimeProvider,
-  hostRpcRegistry,
-  type HostRpcRegistry,
-  type MessengerFactory,
-} from "@/lib/host";
-import { TestRouterProvider } from "@/__tests__/with-test-router";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
-import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import {
   documentParagraphs,
   type WaitRig,
@@ -42,9 +26,10 @@ import {
   group,
   pane,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import { renderSessionSurface } from "./epic-shell-typing-render";
+import type { TaskUnavailableReason } from "@traycer/protocol/framework/ws-protocol";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 
-const noop = (): void => undefined;
 const SLOW_POOL_DELAYS: Readonly<Record<string, number>> = {
   "slow-pool-worker-fatal": 5_000,
   "slow-pool-14s": 14_000,
@@ -53,28 +38,6 @@ const SLOW_POOL_DELAYS: Readonly<Record<string, number>> = {
   "slow-pool-outgoing-worker-fatal-retarget": 16_000,
   "slow-pool-40s": 40_000,
 };
-const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
-  new MockHostMessenger({
-    registry,
-    requestId: () => "synthetic-request",
-    handlers: {},
-  });
-const router: KeybindingRouter = {
-  getPathname: () => "/",
-  navigateHome: noop,
-  navigateSettings: noop,
-  navigateToEpic: noop,
-  navigateToEpicTab: noop,
-  navigateToEpicList: noop,
-  navigateSettingsSection: noop,
-  navigateToTabIntent: noop,
-  goBack: noop,
-  goForward: noop,
-  isHistoryNavAvailable: () => false,
-  canGoBack: () => false,
-  canGoForward: () => false,
-};
-
 async function mountMovingDocument(loss: string) {
   const name = `structural-move-${loss}`;
   const rig = await openAllOnPool(name, 1);
@@ -131,42 +94,7 @@ async function mountMovingDocument(loss: string) {
     openTabOrder: [rig.tabId],
     activeTabId: rig.tabId,
   });
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
-  });
-  const runnerHost = new MockRunnerHost({
-    signInUrl: "https://example.com",
-    authnBaseUrl: "https://example.com",
-    localHost: null,
-    hosts: [],
-    workspaceFolderPickerPaths: undefined,
-    hasLocalHost: undefined,
-    traycerCli: undefined,
-  });
-  const result = render(
-    <TestRouterProvider>
-      <QueryClientProvider client={client}>
-        <RunnerHostProvider runnerHost={runnerHost}>
-          <HostRuntimeProvider
-            registry={hostRpcRegistry}
-            messengerFactory={messengerFactory}
-            invalidator={null}
-            requestId={null}
-            remoteFetcher={() =>
-              Promise.resolve({ kind: "hosts", entries: [] })
-            }
-            fallback={null}
-          >
-            <TooltipProvider>
-              <CommandPaletteRouterContext.Provider value={router}>
-                <SessionSurface rig={rig} />
-              </CommandPaletteRouterContext.Provider>
-            </TooltipProvider>
-          </HostRuntimeProvider>
-        </RunnerHostProvider>
-      </QueryClientProvider>
-    </TestRouterProvider>,
-  );
+  const result = renderSessionSurface(rig);
   const editor = () => {
     const element = result.container.querySelector<HTMLElement>(
       "[data-artifact-editor]",
@@ -241,6 +169,7 @@ async function closeCandidateStatus(
   rig: WaitRig,
   index: number,
   code: "POOL_TASK_UNAVAILABLE" | "EPIC_NOT_FOUND",
+  taskUnavailable: TaskUnavailableReason | undefined,
 ): Promise<void> {
   const candidate = rig.candidateAt(index);
   if (code === "POOL_TASK_UNAVAILABLE")
@@ -259,6 +188,7 @@ async function closeCandidateStatus(
           retryable: false,
           incompatibleMethods: null,
           upgradeGuidance: null,
+          taskUnavailable,
         },
       },
       null,
@@ -268,6 +198,12 @@ async function closeCandidateStatus(
   await rig.flush();
 }
 
+/** What the pool's refusal of the slow candidate says, and how the test reads the card it leaves. */
+export interface SlowPoolRefusal {
+  readonly taskUnavailable: TaskUnavailableReason;
+  readonly inspect: (result: RenderResult) => void;
+}
+
 interface SlowPoolOptions {
   readonly rig: WaitRig;
   readonly result: RenderResult;
@@ -275,6 +211,7 @@ interface SlowPoolOptions {
   readonly expectFence: (active: boolean) => void;
   readonly docId: string;
   readonly loss: string;
+  readonly refusal: SlowPoolRefusal | undefined;
 }
 
 async function exerciseConcurrentFailure({
@@ -283,6 +220,7 @@ async function exerciseConcurrentFailure({
   editor,
   docId,
   loss,
+  refusal,
 }: SlowPoolOptions): Promise<void> {
   // The shared setup opens a comment composer, which takes focus on its next frame.
   act(() => useCommentThreadsStore.getState().clearDraft(rig.epicId));
@@ -299,7 +237,7 @@ async function exerciseConcurrentFailure({
       await vi.advanceTimersByTimeAsync(5_000);
     });
     expect(rig.spy.sessions).toHaveLength(4);
-    await closeCandidateStatus(rig, 3, "POOL_TASK_UNAVAILABLE");
+    await closeCandidateStatus(rig, 3, "POOL_TASK_UNAVAILABLE", undefined);
     expect(result.getByTestId("epic-repoint-failure")).toBeTruthy();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
@@ -317,21 +255,27 @@ async function exerciseConcurrentFailure({
   const first = rig.candidateAt(3).session;
   const second = rig.candidateAt(4).session;
   if (loss === "slow-pool-task-refusal") {
-    await closeCandidateStatus(rig, 3, "EPIC_NOT_FOUND");
+    await closeCandidateStatus(
+      rig,
+      3,
+      "EPIC_NOT_FOUND",
+      refusal?.taskUnavailable,
+    );
     expect(result.getByTestId("epic-repoint-failure")).toBeTruthy();
+    refusal?.inspect(result);
     expect(first.statusClosed && first.stateClosed).toBe(true);
     expect(second.statusClosed && second.stateClosed).toBe(true);
     return;
   }
-  await closeCandidateStatus(rig, 3, "POOL_TASK_UNAVAILABLE");
+  await closeCandidateStatus(rig, 3, "POOL_TASK_UNAVAILABLE", undefined);
   expect(first.statusClosed && first.stateClosed).toBe(true);
   expect(second.statusClosed || second.stateClosed).toBe(false);
   let winner = 4;
   if (loss === "slow-pool-both-fail") {
-    await closeCandidateStatus(rig, 4, "POOL_TASK_UNAVAILABLE");
+    await closeCandidateStatus(rig, 4, "POOL_TASK_UNAVAILABLE", undefined);
     expect(second.statusClosed && second.stateClosed).toBe(true);
     // The first rebuild is immediate. Its failure takes the next backoff rung.
-    await closeCandidateStatus(rig, 5, "POOL_TASK_UNAVAILABLE");
+    await closeCandidateStatus(rig, 5, "POOL_TASK_UNAVAILABLE", undefined);
     expect(rig.spy.sessions).toHaveLength(6);
     expect(rig.presentation()).toMatchObject({
       kind: "failed",
@@ -469,7 +413,10 @@ async function exerciseSlowPoolFallback(
   expect(rig.presentation().kind).toBe("ready");
 }
 
-export async function exerciseMountedMove(loss: string): Promise<void> {
+export async function exerciseMountedMove(
+  loss: string,
+  refusal: SlowPoolRefusal | undefined,
+): Promise<void> {
   // Testing Library detects a Jest clock to advance its polling loop.
   vi.useFakeTimers({
     toFake: [
@@ -562,6 +509,7 @@ export async function exerciseMountedMove(loss: string): Promise<void> {
       docId,
       loss,
       expectFence,
+      refusal,
     });
     return;
   }
@@ -573,6 +521,7 @@ export async function exerciseMountedMove(loss: string): Promise<void> {
       expectFence,
       docId,
       loss,
+      refusal: undefined,
     });
     return;
   }

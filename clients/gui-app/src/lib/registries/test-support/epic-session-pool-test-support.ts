@@ -549,6 +549,9 @@ export class FakePoolEndpoint {
   private readonly statusSnapshotsByBackend: Readonly<
     Partial<Record<string, Record<string, unknown>>>
   >;
+  private readonly streamVersionOverrides: Readonly<
+    Record<string, { readonly major: number; readonly minor: number }>
+  >;
   private acknowledgeOpen: boolean;
   /** A scripted server's view of the frames; none for a rig that only reads sockets. */
   observer: PoolWireObserver | null = null;
@@ -563,6 +566,10 @@ export class FakePoolEndpoint {
       >;
       readonly statusSnapshotsByBackend?: Readonly<
         Partial<Record<string, Record<string, unknown>>>
+      >;
+      /** A version the pool's answer serves a method at, in place of the complete manifest's. */
+      readonly streamVersionOverrides?: Readonly<
+        Record<string, { readonly major: number; readonly minor: number }>
       >;
       readonly acknowledgeOpen: boolean;
       readonly backendForPhysicalDial?: (dialIndex: number) => string;
@@ -579,6 +586,7 @@ export class FakePoolEndpoint {
     this.omittedStreamMethodsByBackend =
       options.omittedStreamMethodsByBackend ?? {};
     this.statusSnapshotsByBackend = options.statusSnapshotsByBackend ?? {};
+    this.streamVersionOverrides = options.streamVersionOverrides ?? {};
     this.acknowledgeOpen = options.acknowledgeOpen;
   }
 
@@ -694,9 +702,10 @@ export class FakePoolEndpoint {
         rpc: this.rpcManifests.manifest,
         optionalRpc: this.rpcManifests.optionalManifest,
         stream: Object.fromEntries(
-          Object.entries(this.completeStreamManifest).filter(
-            ([method]) => !omittedStreamMethods.has(method),
-          ),
+          Object.entries({
+            ...this.completeStreamManifest,
+            ...this.streamVersionOverrides,
+          }).filter(([method]) => !omittedStreamMethods.has(method)),
         ),
       },
       capabilities: [],

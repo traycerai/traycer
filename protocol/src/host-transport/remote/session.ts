@@ -14,6 +14,7 @@ import {
   UNARY_CAPABILITY_IDEMPOTENCY_KEY,
   type ConnectionManifest,
   type FatalErrorDetails,
+  type IncompatibilityUpgradeGuidance,
   type MethodVersionRegistry,
   type SchemaVersion,
   type VersionedRpcRegistry,
@@ -39,6 +40,7 @@ import {
   buildStreamManifest,
   checkStreamMethodCompatibility,
 } from "@traycer/protocol/framework/stream-compat";
+import { isOlderVersion } from "@traycer/protocol/framework/compat-helpers";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   clockSkewStreamReason,
@@ -975,6 +977,15 @@ export interface IRemoteSession<
     method: Method,
   ): StreamMethodSupport;
   /**
+   * Which side has to update before this connection can serve the stream
+   * method: the guidance `checkStreamMethodCompatibility` derives against the
+   * current `openAck`, or the terminal `INCOMPATIBLE` fatal's once the session
+   * has ended on one. `null` while the method is served or nothing is known.
+   */
+  getMethodUpgradeGuidance?<Method extends keyof StreamRegistry & string>(
+    method: Method,
+  ): IncompatibilityUpgradeGuidance | null;
+  /**
    * The version a new subscription would declare against this connection's
    * current manifest, or `null` before its `openAck` settles.
    */
@@ -1229,6 +1240,8 @@ let nextRemoteEvidenceScope = 0;
 type StreamMethodCapability = {
   readonly support: StreamMethodSupport;
   readonly schemaVersion: SchemaVersion | null;
+  /** The side to update; `null` while the method is served or nothing is known. */
+  readonly upgradeGuidance: IncompatibilityUpgradeGuidance | null;
 };
 
 // Module constants, not literals at the return sites: the verdict is read as
@@ -1237,10 +1250,12 @@ type StreamMethodCapability = {
 const UNKNOWN_STREAM_METHOD_CAPABILITY: StreamMethodCapability = {
   support: "unknown",
   schemaVersion: null,
+  upgradeGuidance: null,
 };
-const UNSUPPORTED_STREAM_METHOD_CAPABILITY: StreamMethodCapability = {
+const UNSUPPORTED_TUNNEL_STREAM_METHOD_CAPABILITY: StreamMethodCapability = {
   support: "unsupported",
   schemaVersion: null,
+  upgradeGuidance: { clientShouldUpgrade: false, hostShouldUpgrade: true },
 };
 
 interface ReadyWaiter {
@@ -1820,6 +1835,15 @@ export class RemoteSession<
     method: Method,
   ): SchemaVersion | null {
     return this.streamMethodCapability(method).schemaVersion;
+  }
+
+  /** See {@link IRemoteSession.getMethodUpgradeGuidance}. */
+  getMethodUpgradeGuidance<Method extends keyof StreamRegistry & string>(
+    method: Method,
+  ): IncompatibilityUpgradeGuidance | null {
+    const terminal = this.terminalFatalDetails;
+    if (terminal?.code === "INCOMPATIBLE") return terminal.upgradeGuidance;
+    return this.streamMethodCapability(method).upgradeGuidance;
   }
 
   subscribeMethodSupport(listener: () => void): () => void {
@@ -4885,7 +4909,7 @@ export class RemoteSession<
     // "unsupported" here keeps every reader of this capability (the phone's
     // "Open on this phone" gate among them) in step with that refusal.
     if (streamMethodIsTunnel(method) && !connection.tunnelStreamsSupported) {
-      return UNSUPPORTED_STREAM_METHOD_CAPABILITY;
+      return UNSUPPORTED_TUNNEL_STREAM_METHOD_CAPABILITY;
     }
     let cache = this.streamMethodCapabilityCache;
     if (cache === null || cache.hostManifest !== hostManifest) {
@@ -4912,13 +4936,8 @@ export class RemoteSession<
     );
     const clientCanonical = selectedClientManifest[method];
     const hostCanonical = hostManifest.stream[method];
-    if (
-      clientCanonical === undefined ||
-      hostCanonical === undefined ||
-      !this.poolStreamVersionSupported(method, clientCanonical, hostCanonical)
-    ) {
-      return UNSUPPORTED_STREAM_METHOD_CAPABILITY;
-    }
+    // Run before the pool floor below, because its guidance is what an
+    // absent or unbridgeable method reports as the side to update.
     const compatibility = checkStreamMethodCompatibility(
       this.options.streamRegistry,
       selectedClientManifest,
@@ -4926,8 +4945,30 @@ export class RemoteSession<
       "client",
       method,
     );
-    if (!compatibility.ok) {
-      return UNSUPPORTED_STREAM_METHOD_CAPABILITY;
+    if (
+      clientCanonical === undefined ||
+      hostCanonical === undefined ||
+      !compatibility.ok
+    ) {
+      return {
+        support: "unsupported",
+        schemaVersion: null,
+        upgradeGuidance: compatibility.ok
+          ? null
+          : compatibility.details.upgradeGuidance,
+      };
+    }
+    const poolGuidance = this.poolStreamVersionGuidance(
+      method,
+      clientCanonical,
+      hostCanonical,
+    );
+    if (poolGuidance !== null) {
+      return {
+        support: "unsupported",
+        schemaVersion: null,
+        upgradeGuidance: poolGuidance,
+      };
     }
     // `prepareStreamSubscribeRequest` declares the older same-major minor.
     // Compatibility above proved that either canonical can be selected safely;
@@ -4936,7 +4977,7 @@ export class RemoteSession<
       clientCanonical.minor <= hostCanonical.minor
         ? clientCanonical
         : hostCanonical;
-    return { support: "supported", schemaVersion };
+    return { support: "supported", schemaVersion, upgradeGuidance: null };
   }
 
   private poolStreamVersionSupported(
@@ -4944,14 +4985,33 @@ export class RemoteSession<
     clientCanonical: SchemaVersion,
     hostCanonical: SchemaVersion,
   ): boolean {
-    if (!("poolUrl" in this.options)) return true;
-    const minimum = this.options.minimumStreamVersions?.get(method);
-    if (minimum === undefined) return true;
     return (
-      clientCanonical.major === minimum.major &&
-      hostCanonical.major === minimum.major &&
-      Math.min(clientCanonical.minor, hostCanonical.minor) >= minimum.minor
+      this.poolStreamVersionGuidance(method, clientCanonical, hostCanonical) ===
+      null
     );
+  }
+
+  /**
+   * The pool's floor on a stream method, as the side to update: `null` when
+   * both canonicals meet it. Judged on the HOST's canonical, because the
+   * client's is the one selected to bridge that host and follows its major: a
+   * pool below the floor is the one to update, and any other miss - a pool on
+   * a newer major, or this client short of the floor - is this client's.
+   */
+  private poolStreamVersionGuidance(
+    method: string,
+    clientCanonical: SchemaVersion,
+    hostCanonical: SchemaVersion,
+  ): IncompatibilityUpgradeGuidance | null {
+    if (!("poolUrl" in this.options)) return null;
+    const minimum = this.options.minimumStreamVersions?.get(method);
+    if (minimum === undefined) return null;
+    const meetsFloor = (version: SchemaVersion): boolean =>
+      version.major === minimum.major && version.minor >= minimum.minor;
+    if (meetsFloor(clientCanonical) && meetsFloor(hostCanonical)) return null;
+    const hostShouldUpgrade =
+      !meetsFloor(hostCanonical) && isOlderVersion(hostCanonical, minimum);
+    return { clientShouldUpgrade: !hostShouldUpgrade, hostShouldUpgrade };
   }
 
   private notifyMethodSupportListeners(): void {

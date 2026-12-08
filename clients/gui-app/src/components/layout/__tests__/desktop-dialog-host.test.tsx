@@ -571,6 +571,7 @@ function createDirtyEpicHandle(
     bindingVersion: 0,
     installedArm: null,
     poolTaskStatus: null,
+    poolTaskUnserved: null,
     poolReplacementWriteEvidence: null,
     poolReplacementReparentFailures: [],
     chatIngestSeq: 0,

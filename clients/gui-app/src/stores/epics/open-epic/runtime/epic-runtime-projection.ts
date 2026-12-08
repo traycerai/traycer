@@ -460,6 +460,18 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
 });
 
 /**
+ * Why Traycer cloud cannot open a task, where Retry cannot help.
+ *
+ *  - `lanes`: the pool's connection does not serve this task's lanes to this
+ *    app. Which side has to update is a fact of that connection, so it is
+ *    read where the connection lives (`getMethodUpgradeGuidance`).
+ *  - `task`: the pool answered that it does not hold the task in a form it can
+ *    open (`taskUnavailable` `not-in-cloud` or `old-format`). Only the task's
+ *    computer serves it.
+ */
+export type PoolTaskUnserved = "lanes" | "task";
+
+/**
  * Everything the three planes publish, as one object.
  *
  * The zustand adapter's delivery takes a `Partial` of this: each plane hands
@@ -474,8 +486,11 @@ export interface EpicRuntimeProjection
     | "status-ready"
     | "failed"
     | "refused"
+    | "unserved"
     | "replace"
     | null;
+  /** Why an `unserved` pool task cannot be opened; `null` for every other status. */
+  readonly poolTaskUnserved: PoolTaskUnserved | null;
   readonly poolReplacementWriteEvidence:
     | readonly PoolReplacementWriteEvidence[]
     | null;

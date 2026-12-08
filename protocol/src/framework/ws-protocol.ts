@@ -311,7 +311,20 @@ export type FatalErrorDetails = {
   readonly clientCompatibilityRequirement?: ClientCompatibilityRequirement;
   /** One of `HOST_DOOR_REASONS`, read through `readDoorReason`. Additive and optional. */
   readonly doorReason?: string;
+  /**
+   * Why Traycer cloud could not open a task, on its `EPIC_NOT_FOUND`. Additive
+   * and optional: an older pool omits it and an older client strips it, and
+   * both read the refusal as before.
+   */
+  readonly taskUnavailable?: TaskUnavailableReason;
 };
+
+/**
+ * Why Traycer cloud could not open a task. `not-in-cloud` and `old-format`
+ * are served only by the task's computer; `capacity` is the cloud's memory
+ * being full, which clears by itself.
+ */
+export type TaskUnavailableReason = "not-in-cloud" | "old-format" | "capacity";
 
 /**
  * First frame sent by the client: bearer token plus the client's per-method
@@ -573,6 +586,12 @@ export const fatalErrorDetailsSchema = z.object({
   clientCompatibilityRequirement:
     clientCompatibilityRequirementSchema.optional(),
   doorReason: doorReasonWireFieldSchema,
+  // Additive/optional, same rule as `retryable`: why Traycer cloud could not
+  // open a task on an `EPIC_NOT_FOUND`. An older pool omits it and an older
+  // client strips it, and both read as today's refusal.
+  taskUnavailable: z
+    .enum(["not-in-cloud", "old-format", "capacity"])
+    .optional(),
 });
 
 /** Canonical schema for the client `open` frame. */
