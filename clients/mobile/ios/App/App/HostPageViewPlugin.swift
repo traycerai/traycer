@@ -380,13 +380,16 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
     /// A navigation the page starts to an IP-literal loopback or unspecified
     /// host would go around the proxy, to this phone, so it loads at
     /// `localhost` instead, as the first load does. Main frame only: a
-    /// frame's own load cannot be replaced from here.
+    /// frame's own load cannot be replaced from here. GET only: the action's
+    /// request usually carries no body, so a reloaded POST would submit an
+    /// empty form; any other method goes on as it was.
     func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
         guard navigationAction.targetFrame?.isMainFrame == true,
+              (navigationAction.request.httpMethod ?? "GET").uppercased() == "GET",
               let target = navigationAction.request.url, target.scheme == "http",
               let components = URLComponents(url: target, resolvingAgainstBaseURL: false),
               let moved = atLocalhost(components)?.url
@@ -395,7 +398,7 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
             return
         }
         decisionHandler(.cancel)
-        // The page's own request, method, body and headers kept: only the host moves.
+        // The page's own request, headers kept: only the host moves.
         var request = navigationAction.request
         request.url = moved
         webView.load(request)
