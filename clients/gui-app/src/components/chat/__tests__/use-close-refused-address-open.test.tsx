@@ -897,8 +897,10 @@ describe("an INCOMPATIBLE close of a tile opened by address", () => {
         true,
       );
 
-      if (isChecked) expect(tokenHeld()).not.toBe(token);
-      else expect(tokenHeld()).toBe(token);
+      if (isChecked) {
+        expect(tokenHeld()).not.toBeNull();
+        expect(tokenHeld()).not.toBe(token);
+      } else expect(tokenHeld()).toBe(token);
     });
   });
 
@@ -942,6 +944,7 @@ describe("an INCOMPATIBLE close of a tile opened by address", () => {
 
     mount(incompatibleAt({ major: 1, minor: 0 }), vi.fn(), true);
 
+    expect(tokenHeld()).not.toBeNull();
     expect(tokenHeld()).not.toBe(token);
   });
 

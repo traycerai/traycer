@@ -291,7 +291,7 @@ describe("resolveAgentReference: a chat the host is still converting", () => {
     const holder = chatRow("holder-chat", null, "owner-s");
     const listOnly: ListedChatRow = {
       ...pendingRow("holder-chat", null, "owner-t"),
-      projectionOwnerUserId: undefined,
+      projectionOwnerUserId: null,
     };
     const claim = roleClaim("cafe0001-term", holder.record.id);
 
@@ -300,7 +300,7 @@ describe("resolveAgentReference: a chat the host is still converting", () => {
         referenceId: "cafe0001-term",
         records: [holder.record],
         roleClaimsByAgentId: { [holder.record.id]: [claim] },
-        chats: [holder, listOnly],
+        chats: [listOnly],
       }),
     ).toMatchObject({ kind: "legacy" });
   });

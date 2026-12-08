@@ -88,8 +88,11 @@ export function fileAt(address: ChatOpenAddress): string {
     EXPECTED,
     EXPECTED.publicId,
   );
+  if (install.kind !== "filed" && install.kind !== "joined") {
+    throw new Error(`the expectation was not filed: ${install.kind}`);
+  }
   placeChatOpenTile(install, () => ({ placement: TILE_NOT_PLACED }));
-  return tokenAt(address);
+  return install.token;
 }
 
 export function tokenAt(address: ChatOpenAddress): string {

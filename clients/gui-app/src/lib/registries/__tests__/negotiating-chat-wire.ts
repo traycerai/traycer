@@ -24,7 +24,8 @@ export class NegotiatingChatClient extends FakeStreamClient {
 
   /** `peerMinor` is read at each open: a peer can come back on another line. */
   constructor(hostId: string, peerMinor: () => number, opened: WireOpen[]) {
-    super(true);
+    // Each session is opened by hand: a refused one never sends its request.
+    super(false);
     this.hostId = hostId;
     this.peerMinor = peerMinor;
     this.opened = opened;
@@ -90,6 +91,7 @@ export class NegotiatingChatClient extends FakeStreamClient {
       );
     const first = prepare(peer);
     const session = this.subscribe(method, first.onWirePayload);
+    session.emitStatus("open");
     const record = (prepared: typeof first): void => {
       session.negotiatedSchemaVersion = prepared.onWireVersion;
       this.opened.push({

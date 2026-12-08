@@ -66,6 +66,10 @@ import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 import { titleOrUntitled } from "@/markdown/components/agent-chip-label";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
@@ -105,6 +109,7 @@ export type AgentFocusRequest =
       readonly askedText: string;
       /** The owner the answer verified; the opened tile is not tagged with it. */
       readonly ownerUserId: string;
+      readonly viewerUserId: string;
       /** The public id the answer stated. */
       readonly publicId: string | null;
       readonly existingInstanceId?: string;
@@ -142,6 +147,16 @@ const REFUSED_WITH_LANDING_HELD: AgentFocusRequest = {
 
 /** An answer that opens, as the route acts on it. */
 export type AgentFocusOpen = Extract<AgentFocusRequest, { kind: "open" }>;
+
+/** Checks whether this viewer can still use the account's focus answer. */
+export function canSpendAgentFocusAnswer(viewerUserId: string): boolean {
+  const auth = useAuthStore.getState();
+  return (
+    viewerUserId.length > 0 &&
+    auth.contextMetadata?.userId === viewerUserId &&
+    authorizesCloudCapability(auth.status)
+  );
+}
 
 /**
  * Each mounted request's standing, published by the component that asks
@@ -390,6 +405,7 @@ function decideFocusVerdict(input: {
   readonly epicId: string;
   readonly publicId: string;
   readonly facts: FocusVerdictFacts;
+  readonly viewerUserId: string;
 }): Verdict {
   const { answer, epicId, publicId, facts } = input;
   // A peer whose handshake states no resolver cannot check the agent. One
@@ -428,6 +444,7 @@ function decideFocusVerdict(input: {
     agent,
     askedText: publicId,
     epicId,
+    viewerUserId: input.viewerUserId,
     listed: facts.listed,
     existingInstanceId: facts.answeredPlacement.startsWith("reuses:")
       ? facts.answeredPlacement.slice("reuses:".length)
@@ -551,6 +568,7 @@ interface FocusOpenInput {
   readonly agent: ReferencedAgent;
   readonly askedText: string;
   readonly epicId: string;
+  readonly viewerUserId: string;
   readonly listed: ListedAgentMatch;
   readonly existingInstanceId: string | null;
   readonly answeredHeldByOtherOwner: boolean;
@@ -613,6 +631,7 @@ function decideFocusOpen(input: FocusOpenInput): Verdict {
         expected: decided.expected,
         askedText: input.askedText,
         ownerUserId: agent.identity.ownerUserId,
+        viewerUserId: input.viewerUserId,
         publicId: agent.publicId,
         ...(decided.focusOnly && input.existingInstanceId !== null
           ? { existingInstanceId: input.existingInstanceId }
@@ -751,6 +770,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         },
         epicId,
         publicId,
+        viewerUserId,
         facts: {
           support,
           listed,
@@ -768,6 +788,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       result,
       epicId,
       publicId,
+      viewerUserId,
       support,
       listed,
       answeredPlacement,
@@ -802,12 +823,16 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     const peer = serving?.kind === "served" ? serving.hostId : null;
     const live = decideFocusVerdict({
       answer: {
-        isEnabled: answer.isEnabled && support === true,
+        isEnabled:
+          answer.isEnabled &&
+          support === true &&
+          canSpendAgentFocusAnswer(viewerUserId),
         error: answer.error,
         result,
       },
       epicId,
       publicId,
+      viewerUserId,
       facts: {
         support,
         listed: listedIn(handle.store.getState()),
