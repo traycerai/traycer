@@ -192,6 +192,29 @@ export class BrowserSessionsStreamClient {
     return true;
   }
 
+  /**
+   * Tells the home a `releaseElectronTab` it sent has settled, after every
+   * write-back the released tab's remote partition owed went out on this
+   * connection. `false` below `@2.6`, which has no such frame.
+   */
+  sendRemotePartitionReleaseFlushed(release: {
+    readonly sessionId: string;
+    readonly tabId: string;
+    readonly registrationId: string;
+  }): boolean {
+    if (this.closed || !this.supportsRemotePartitionCookieWriteBack()) {
+      return false;
+    }
+    this.sendClientFrame({
+      kind: "remotePartitionReleaseFlushed",
+      hasBinaryPayload: false,
+      sessionId: release.sessionId,
+      tabId: release.tabId,
+      registrationId: release.registrationId,
+    });
+    return true;
+  }
+
   private supportsV2Minor(minMinor: number): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return (
@@ -216,7 +239,8 @@ export class BrowserSessionsStreamClient {
     if (
       (frame.kind === "remotePartitionCookiesSnapshot" ||
         frame.kind === "remotePartitionCookiesDelta" ||
-        frame.kind === "forgetRemotePartitionCookies") &&
+        frame.kind === "forgetRemotePartitionCookies" ||
+        frame.kind === "remotePartitionReleaseFlushed") &&
       !this.supportsRemotePartitionCookieWriteBack()
     )
       return;

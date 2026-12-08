@@ -1554,6 +1554,11 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     const forgetPayload = {
       forgottenAt: 3_000,
     };
+    const releasePayload = {
+      sessionId: "sess-1",
+      tabId: "tab-1",
+      registrationId: "reg-1",
+    };
     const snapshotFrame: BrowserSessionsClientFrame = {
       kind: "remotePartitionCookiesSnapshot",
       hasBinaryPayload: false,
@@ -1568,6 +1573,11 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
       kind: "forgetRemotePartitionCookies",
       hasBinaryPayload: false,
       ...forgetPayload,
+    };
+    const releaseFlushedFrame: BrowserSessionsClientFrame = {
+      kind: "remotePartitionReleaseFlushed",
+      hasBinaryPayload: false,
+      ...releasePayload,
     };
     const reopenFrame: BrowserSessionsClientFrame = {
       kind: "reopenTabHere",
@@ -1640,6 +1650,9 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     expect(stream25.sendForgetRemotePartitionCookies(forgetPayload)).toBe(
       false,
     );
+    expect(stream25.sendRemotePartitionReleaseFlushed(releasePayload)).toBe(
+      false,
+    );
     expect(sockets25[0].textSent).toEqual([]);
 
     completeHandshakeAtBrowserSessionsMinor(sockets25[0], 5);
@@ -1658,9 +1671,13 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     expect(stream25.sendForgetRemotePartitionCookies(forgetPayload)).toBe(
       false,
     );
+    expect(stream25.sendRemotePartitionReleaseFlushed(releasePayload)).toBe(
+      false,
+    );
     stream25.sendClientFrame(snapshotFrame);
     stream25.sendClientFrame(deltaFrame);
     stream25.sendClientFrame(forgetFrame);
+    stream25.sendClientFrame(releaseFlushedFrame);
     expect(sockets25[0].textSent).toHaveLength(sentBefore25);
 
     stream25.sendClientFrame(reopenFrame);
@@ -1699,12 +1716,16 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     );
     expect(stream26.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(true);
     expect(stream26.sendForgetRemotePartitionCookies(forgetPayload)).toBe(true);
+    expect(stream26.sendRemotePartitionReleaseFlushed(releasePayload)).toBe(
+      true,
+    );
     stream26.sendClientFrame(reopenFrame);
 
     expect(sockets26[0].textSent.slice(sentBefore26).map(parseSent)).toEqual([
       snapshotFrame,
       deltaFrame,
       forgetFrame,
+      releaseFlushedFrame,
       reopenFrame,
     ]);
 
@@ -1719,6 +1740,9 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     );
     expect(stream26.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(false);
     expect(stream26.sendForgetRemotePartitionCookies(forgetPayload)).toBe(
+      false,
+    );
+    expect(stream26.sendRemotePartitionReleaseFlushed(releasePayload)).toBe(
       false,
     );
     expect(sockets26[0].textSent).toHaveLength(sentAfterClose);
