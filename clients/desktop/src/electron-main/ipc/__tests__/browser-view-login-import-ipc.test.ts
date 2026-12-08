@@ -85,8 +85,8 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
 
     clearCertificateError(): void {}
 
-    recreateNativeTabsOnCurrentPartition(): Promise<void> {
-      return Promise.resolve();
+    recreateNativeTabsOnCurrentPartition(): Promise<readonly never[]> {
+      return Promise.resolve([]);
     }
 
     dispose(): void {}
@@ -136,6 +136,8 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
     closeWindow(): void {}
 
     send(): void {}
+
+    reportGuestsClosed(): void {}
 
     capturePrimaryProfileOnEveryHost(): Promise<number> {
       fixture.captureCalls += 1;

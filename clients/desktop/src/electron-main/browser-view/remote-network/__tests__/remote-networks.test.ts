@@ -414,8 +414,11 @@ describe("RemoteNetworks", () => {
     expect(conn.head).toBe("HTTP/1.1 200 Connection Established");
 
     await networks.removePartition(ansA.partition);
+    // Its account is still the signed-in one: the person still wants those
+    // tabs, so their homes are told once the partition is wiped.
     expect(closeGuests).toHaveBeenCalledWith(
       ensureBrowserViewSessionForPartition(ansA.partition),
+      true,
     );
     await conn.closed;
     expect(networks.answerChallenge(makeProxyChallenge(portA))).toBeNull();
@@ -437,6 +440,14 @@ describe("RemoteNetworks", () => {
     currentUser = null;
     networks.endNetworksExcept(currentUser);
     expect(networks.answerChallenge(makeProxyChallenge(portB))).toBe("cancel");
+
+    // Removed once its account is signed out: nobody here wants those tabs
+    // placed again, so their homes are not told.
+    await networks.removePartition(ansB.partition);
+    expect(closeGuests).toHaveBeenLastCalledWith(
+      ensureBrowserViewSessionForPartition(ansB.partition),
+      false,
+    );
   });
 
   it("enforces mode A (direct non-loopback) and mode B (home-only refusal) while keeping local loopback silent", async () => {

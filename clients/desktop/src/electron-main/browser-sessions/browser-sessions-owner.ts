@@ -559,6 +559,21 @@ export class BrowserSessionsRegistry {
   }
 
   /**
+   * Tells each guest's home that this desktop destroyed it for a jar it
+   * switched or wiped, once that jar is in place, so the home places the tab
+   * again. Only the stream holding the guest's birth sends anything.
+   */
+  reportGuestsClosed(
+    capabilities: readonly BrowserViewNativeTabCapability[],
+  ): void {
+    for (const capability of capabilities) {
+      for (const stream of this.streams.values()) {
+        stream.reportGuestClosed(capability);
+      }
+    }
+  }
+
+  /**
    * Sends a coalesced remote partition cookie delta ONLY on an accepted
    * personal remote stream belonging to `(userId, hostId)` that currently
    * holds a live `primary` tab and whose attach sync has completed (or
@@ -1193,6 +1208,11 @@ class BrowserSessionsStream {
   notifyNativeTabClosed(capability: BrowserViewNativeTabCapability): void {
     if (this.hostId !== capability.hostId) return;
     this.electronTabs?.retireClosedPrimaryRegistration(capability);
+  }
+
+  reportGuestClosed(capability: BrowserViewNativeTabCapability): void {
+    if (this.hostId !== capability.hostId) return;
+    this.electronTabs?.reportGuestClosed(capability);
   }
 
   isBufferingRemotePartitionAttach(): boolean {

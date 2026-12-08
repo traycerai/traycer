@@ -225,6 +225,14 @@ export interface ElectronTabs {
   retireClosedPrimaryRegistration(
     capability: BrowserViewNativeTabCapability,
   ): void;
+  /**
+   * This desktop destroyed `capability`'s guest itself for a jar it switched
+   * or wiped, and that jar is now in place. An accepted birth is retired and
+   * the home told with `electronTabGuestClosed`, which it answers by placing
+   * the tab again; a birth still waiting on its `electronTabAccepted` is told
+   * in answer to that accept. Anything else is not this stream's to report.
+   */
+  reportGuestClosed(capability: BrowserViewNativeTabCapability): void;
   hasDemand(): boolean;
   replayBindings(): void;
   connect(): void;
@@ -288,6 +296,13 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
   let releasesInFlight = 0;
   let primaryReleasesInFlight = 0;
   const closedPrimaryRegistrationIds = new Set<string>();
+  /**
+   * Registrations provisioned here whose guest a jar reset destroyed before
+   * the host's `electronTabAccepted` landed. The host commits the binding
+   * before it sends that accept, so the accept is answered with
+   * `electronTabGuestClosed` rather than activated.
+   */
+  const guestsClosedBeforeAccept = new Set<string>();
   const holdingDemand = <T>(release: Promise<T>): Promise<T> => {
     releasesInFlight += 1;
     return release.finally(() => {
@@ -519,6 +534,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     }
     if (birth.provisioned !== null) {
       closedPrimaryRegistrationIds.delete(birth.provisioned.registrationId);
+      guestsClosedBeforeAccept.delete(birth.provisioned.registrationId);
     }
     if (notifyReleased && birth.provisioned !== null) {
       options.onTabReleased(
@@ -1019,6 +1035,25 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     });
   };
 
+  /**
+   * Retires an accepted birth whose guest this desktop destroyed, and tells
+   * the home so it places the tab again. The frame goes first: the retire
+   * drops the birth's demand, and nothing the home sends can land between
+   * the two.
+   */
+  const reportClosedGuest = (birth: ElectronTabBirth): void => {
+    const provisioned = acceptedProvisioning(birth);
+    if (provisioned === null) return;
+    options.sendFrame({
+      kind: "electronTabGuestClosed",
+      hasBinaryPayload: false,
+      sessionId: birth.create.sessionId,
+      tabId: birth.create.tabId,
+      registrationId: provisioned.registrationId,
+    });
+    retireBirth(birth, true);
+  };
+
   const handleAccepted = (frame: ElectronTabAcceptedFrame): void => {
     const birth = birthByRequestId.get(frame.requestId);
     if (
@@ -1029,6 +1064,11 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       return;
     }
     birth.accepted = frame;
+    if (guestsClosedBeforeAccept.delete(frame.registrationId)) {
+      // The host bound a guest a jar reset already destroyed.
+      reportClosedGuest(birth);
+      return;
+    }
     activateAcceptedBirth(birth);
     if (birth.lastStatus !== null) {
       sendCurrentTabState(birth, birth.lastStatus);
@@ -1157,6 +1197,26 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       }
       closedPrimaryRegistrationIds.add(capability.registrationId);
     },
+    reportGuestClosed: (capability) => {
+      if (disposed || !connected || capability.hostId !== options.hostId) {
+        return;
+      }
+      const birth = findProvisionedBirth(
+        birthByRequestId.values(),
+        options.hostId,
+        capability.sessionId,
+        capability.tabId,
+      );
+      if (birth?.provisioned?.registrationId !== capability.registrationId) {
+        return;
+      }
+      const status = birthStatus(birth);
+      if (status === "accepted") {
+        reportClosedGuest(birth);
+      } else if (status === "provisioned") {
+        guestsClosedBeforeAccept.add(capability.registrationId);
+      }
+    },
     isTabViewed: (tabId) => {
       for (const birth of birthByRequestId.values()) {
         if (birth.create.tabId !== tabId) continue;
@@ -1174,6 +1234,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       coordinator?.retireAll();
       retireEveryBirth();
       closedPrimaryRegistrationIds.clear();
+      guestsClosedBeforeAccept.clear();
     },
     dispose: () => {
       disposed = true;
@@ -1184,6 +1245,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       disposeCaptureSubscriptions = null;
       retireEveryBirth();
       closedPrimaryRegistrationIds.clear();
+      guestsClosedBeforeAccept.clear();
       disposeStatusSubscription?.();
       disposeStatusSubscription = null;
       disposeTransferSubscription?.();

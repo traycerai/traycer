@@ -1544,6 +1544,62 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     ).toBe(false);
   });
 
+  it("tells a guest's home it closed on the stream holding its birth alone, once, and never below @2.6", async () => {
+    const harness = createRegistryHarness();
+    const remoteEntry = makeRemoteDirectoryEntry({
+      hostId: "remote-gc",
+      kind: "personal",
+      ownerId: "user-1",
+      ownerKind: "user",
+    });
+    harness.publishDirectoryEntry("remote-gc", remoteEntry);
+    harness.resolveHost = async () => remoteEntry;
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: async () => [],
+      },
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    registries.push(registry);
+
+    const closedHere = await openAcceptedPrimaryRemoteStream(
+      harness,
+      registry,
+      { windowId: "win-a", hostId: "remote-gc", minor: 6, tabId: "tab-a" },
+    );
+    const sibling = await openAcceptedPrimaryRemoteStream(harness, registry, {
+      windowId: "win-b",
+      hostId: "remote-gc",
+      minor: 6,
+      tabId: "tab-b",
+    });
+    const olderHome = await openAcceptedPrimaryRemoteStream(harness, registry, {
+      windowId: "win-c",
+      hostId: "remote-gc",
+      minor: 5,
+      tabId: "tab-c",
+    });
+
+    registry.reportGuestsClosed([closedHere.capability, olderHome.capability]);
+    registry.reportGuestsClosed([closedHere.capability]);
+
+    expect(closedHere.session.framesOfKind("electronTabGuestClosed")).toEqual([
+      {
+        kind: "electronTabGuestClosed",
+        hasBinaryPayload: false,
+        sessionId: closedHere.capability.sessionId,
+        tabId: closedHere.capability.tabId,
+        registrationId: closedHere.capability.registrationId,
+      },
+    ]);
+    expect(sibling.session.framesOfKind("electronTabGuestClosed")).toEqual([]);
+    expect(olderHome.session.framesOfKind("electronTabGuestClosed")).toEqual(
+      [],
+    );
+  });
+
   it("persists queued attach deltas via recordPendingRemovals if the holding primary tab closes mid-capture", async () => {
     const harness = createRegistryHarness();
     const remoteEntry = makeRemoteDirectoryEntry({

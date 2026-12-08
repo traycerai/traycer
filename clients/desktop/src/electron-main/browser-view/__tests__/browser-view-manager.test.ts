@@ -4599,12 +4599,12 @@ describe("BrowserViewManager native tab lifecycle", () => {
   });
 
   it("recreates only accepted primary guests when the saved-logins jar changes", async () => {
-    // The re-placement mechanism is the teardown itself: the host suspends the
-    // session to dormant and re-materializes the same durable tab on whichever
-    // jar the pref now names. An isolated guest's jar is throwaway and never
-    // reaches the persistent partition, and an unaccepted guest has no durable
-    // route to be revived through - tearing either down would only destroy a
-    // session nothing brings back.
+    // The teardown answers the guests it destroyed, which the caller reports
+    // to their homes (`electronTabGuestClosed`) so each places its tab again
+    // on whichever jar the pref now names. An isolated guest's jar is
+    // throwaway and never reaches the persistent partition, and an unaccepted
+    // guest has no durable route to be revived through - tearing either down
+    // would only destroy a session nothing brings back.
     const harness = createHarness();
     const accepted = await harness.manager.ensureTab("window-1", {
       hostId: "host-1",
@@ -4642,8 +4642,43 @@ describe("BrowserViewManager native tab lifecycle", () => {
     const migrated =
       await harness.manager.recreateNativeTabsOnCurrentPartition();
 
-    expect(migrated).toHaveLength(1);
+    expect(migrated).toEqual([accepted]);
     expect(harness.guests.map((view) => view.closeCalls)).toEqual([1, 0, 0]);
+    harness.manager.dispose();
+  });
+
+  it("answers the guests closeGuestsInSession closed, and none another close already owns", async () => {
+    const harness = createHarness();
+    const ensure = (tabId: string) =>
+      harness.manager.ensureTab("window-1", {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId,
+        requestedUrl: `https://example.com/${tabId}`,
+        profile: "primary",
+        remoteRoute: false,
+        seedStorageState: null,
+        connectionId: null,
+      });
+    const removed = await ensure("removed-tab");
+    await harness.manager.acceptTab(removed);
+    const releasing = await ensure("releasing-tab");
+    await harness.manager.acceptTab(releasing);
+    const [removedGuest, releasingGuest] = harness.guests;
+    if (removedGuest === undefined || releasingGuest === undefined) {
+      throw new Error("expected two guests");
+    }
+
+    expect(
+      await harness.manager.closeGuestsInSession(removedGuest.session),
+    ).toEqual([removed]);
+    // A guest the host is already releasing is that release's to answer for.
+    const release = harness.manager.releaseTab(releasing);
+    expect(
+      await harness.manager.closeGuestsInSession(releasingGuest.session),
+    ).toEqual([]);
+    await release;
+    expect(harness.guests.map((view) => view.closeCalls)).toEqual([1, 1]);
     harness.manager.dispose();
   });
 

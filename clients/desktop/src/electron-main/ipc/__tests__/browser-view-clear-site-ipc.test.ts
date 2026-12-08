@@ -174,9 +174,9 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
 
     clearCertificateError(): void {}
 
-    recreateNativeTabsOnCurrentPartition(): Promise<void> {
+    recreateNativeTabsOnCurrentPartition(): Promise<readonly never[]> {
       fixture.tabRecreations += 1;
-      return Promise.resolve();
+      return Promise.resolve([]);
     }
 
     dispose(): void {}
@@ -285,6 +285,7 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
       fixture.hostFrames.push("forgetLogins");
       return 0;
     }
+    reportGuestsClosed(): void {}
 
     dispose(): void {}
   },

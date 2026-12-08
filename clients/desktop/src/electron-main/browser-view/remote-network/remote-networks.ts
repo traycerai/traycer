@@ -98,8 +98,16 @@ export interface RemoteNetworksDeps {
     target: RemoteHostDirectoryEntry,
     userId: string,
   ) => TunnelSessionPort | null;
-  /** Closes every guest drawn in `partitionSession`, in every window. */
-  readonly closeGuests: (partitionSession: Session) => Promise<void>;
+  /**
+   * Closes every guest drawn in `partitionSession`, in every window.
+   * `accountSignedIn` is whether the partition's account is still the one
+   * signed in here: only then does the person still want those tabs, so only
+   * then are their homes told, once the partition is wiped.
+   */
+  readonly closeGuests: (
+    partitionSession: Session,
+    accountSignedIn: boolean,
+  ) => Promise<void>;
   readonly lookup: (host: string) => Promise<readonly ResolvedAddress[]>;
   /**
    * Delivers one coalesced delta from a persisted personal remote partition to
@@ -928,6 +936,7 @@ export class RemoteNetworks {
     try {
       await this.deps.closeGuests(
         ensureBrowserViewSessionForPartition(partition),
+        network.userId === this.deps.userId(),
       );
     } finally {
       const remaining = (this.removingPartitions.get(partition) ?? 1) - 1;
