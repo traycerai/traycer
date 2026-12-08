@@ -13,6 +13,8 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
+import { ArtifactImageNode } from "@/editor-core/nodes/image/artifact-image-node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -1429,6 +1431,53 @@ describe("useArtifactImagePaste", () => {
       expect(countImages(editor)).toBe(0);
     });
     expect(commit).toHaveBeenCalledWith(sessionClient, "artifact-1", "op-1", 0);
+    editor.destroy();
+  });
+
+  it("the tile's own refused commit removes the image when its pasteId was dropped", async () => {
+    const refusal = HostRpcError.fromWireEnvelope(
+      { code: "E_READ_ONLY", message: "This artifact is read-only." },
+      "finish-image-refused",
+      "epic.finishArtifactImage",
+    );
+    markTargetAnswer(refusal);
+    const refuse = Promise.withResolvers<never>();
+    commit.mockReturnValueOnce(refuse.promise);
+    // An editor with no collaborative document, so the image is found again
+    // in the editor itself.
+    const editor = new Editor({
+      extensions: [StarterKit, ArtifactImageNode],
+      content: "<p></p>",
+    });
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+    act(() => {
+      result.current.paste.attachImageFiles([tinyPngFile("shot.png")]);
+    });
+    await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
+    // A host rewrite of the element drops the attribute.
+    act(() => {
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name !== "image") return true;
+        editor.view.dispatch(
+          editor.state.tr.setNodeMarkup(pos, undefined, {
+            ...node.attrs,
+            pasteId: null,
+          }),
+        );
+        return false;
+      });
+    });
+    expect(imagePasteIds(editor)).toEqual([null]);
+
+    refuse.reject(refusal);
+
+    await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
+    await waitFor(() => expect(countImages(editor)).toBe(0));
     editor.destroy();
   });
 

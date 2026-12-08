@@ -3057,6 +3057,47 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         expect(reportableErrorToast).not.toHaveBeenCalled();
       });
 
+      it("the tile closes mid-Finish, the task moves, then that Finish commits on the server the task left: the owner commits on the successor", async () => {
+        const m = await mountMovable(plainSeed());
+        const held = deferred<unknown>();
+        imageOperations.commit.mockImplementation((client: unknown) =>
+          client === m.clientA
+            ? held.promise
+            : Promise.resolve({ committed: true }),
+        );
+        m.pasteImage();
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientA,
+            NODE_A.id,
+            "op-server-a-1",
+            0,
+          ),
+        );
+        m.view.unmount();
+        m.moveSession();
+        held.resolve({ committed: true });
+
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientB,
+            NODE_A.id,
+            "op-server-b-2",
+            0,
+          ),
+        );
+        await waitFor(() =>
+          expect(sessionImages(m).map((image) => image.pasteId)).toEqual([
+            null,
+          ]),
+        );
+        expect(m.prepares.map((p) => p.server)).toEqual([
+          "server-a",
+          "server-b",
+        ]);
+        expect(reportableErrorToast).not.toHaveBeenCalled();
+      });
+
       it("closing the tile mid-Finish, then that Finish is refused: the owner removes the node and toasts once, without a second send", async () => {
         const refusal = HostRpcError.fromWireEnvelope(
           { code: "E_READ_ONLY", message: "This artifact is read-only." },

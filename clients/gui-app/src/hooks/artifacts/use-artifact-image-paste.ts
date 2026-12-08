@@ -54,7 +54,7 @@ import {
   finishOwedArtifactImageAfter,
   type ArtifactImageCommitOutcome,
   type OwedArtifactImage,
-  removeArtifactImageByPasteId,
+  removeOwedArtifactImage,
   reportArtifactImageFailure,
 } from "@/lib/artifacts/owed-artifact-images";
 
@@ -297,20 +297,30 @@ function removeArtifactImage(
     // The editor now shows another document, whose copy of the image the
     // move did not carry as the same item: it is found by its paste.
     if (body !== null && doc !== inserted.doc)
-      removeArtifactImageByPasteId(body, image.pasteId);
+      removeOwedArtifactImage(body, image.pasteId, image.src);
     return;
   }
   if (editor === null || editor.isDestroyed) return;
-  const found: { position: number | null } = { position: null };
+  removeFromEditor(editor, image);
+}
+
+/**
+ * Removes `image` from `editor` by its paste, or, when a writer dropped the
+ * attribute, the last image showing its `src`.
+ */
+function removeFromEditor(editor: Editor, image: PreparedArtifactImage): void {
+  const found: { byPaste: number | null; bySrc: number | null } = {
+    byPaste: null,
+    bySrc: null,
+  };
   editor.state.doc.descendants((node, pos) => {
-    if (
-      node.type.name === "image" &&
-      node.attrs[ARTIFACT_IMAGE_PASTE_ID_ATTR] === image.pasteId
-    )
-      found.position = pos;
-    return found.position === null;
+    if (node.type.name !== "image") return true;
+    if (node.attrs[ARTIFACT_IMAGE_PASTE_ID_ATTR] === image.pasteId)
+      found.byPaste = pos;
+    else if (node.attrs.src === image.src) found.bySrc = pos;
+    return found.byPaste === null;
   });
-  const { position } = found;
+  const position = found.byPaste ?? found.bySrc;
   if (position === null) return;
   editor.view.dispatch(editor.state.tr.delete(position, position + 1));
 }

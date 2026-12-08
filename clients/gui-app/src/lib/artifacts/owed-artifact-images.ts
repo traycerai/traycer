@@ -79,6 +79,32 @@ export function removeArtifactImageByPasteId(
   return true;
 }
 
+/**
+ * Removes the image a refusal rolls back: the node naming `pasteId`, or, when
+ * no node does because a writer that does not keep the attribute dropped it,
+ * the last image showing `src`.
+ */
+export function removeOwedArtifactImage(
+  fragment: Y.XmlFragment,
+  pasteId: string,
+  src: string,
+): boolean {
+  if (removeArtifactImageByPasteId(fragment, pasteId)) return true;
+  const image = artifactImageElements(fragment)
+    .filter((element) => element.getAttribute("src") === src)
+    .at(-1);
+  const parent = image?.parent;
+  if (
+    image === undefined ||
+    !(parent instanceof Y.XmlFragment || parent instanceof Y.XmlElement)
+  )
+    return false;
+  const index = parent.toArray().indexOf(image);
+  if (index < 0) return false;
+  parent.delete(index, 1);
+  return true;
+}
+
 /** The commit landed: the node is an ordinary image from now on. */
 export function clearArtifactImagePasteId(
   fragment: Y.XmlFragment,
@@ -480,7 +506,7 @@ async function settleRound(
     (result.outcome === "lost" && !state.mayRetryLost)
   )
     rollbackAdmittedBodyWrite(() => {
-      removeArtifactImageByPasteId(fragment, image.pasteId);
+      removeOwedArtifactImage(fragment, image.pasteId, image.src);
     });
   return result;
 }

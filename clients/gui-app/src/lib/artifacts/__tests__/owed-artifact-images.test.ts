@@ -129,13 +129,27 @@ function fakeServer(isServing: () => boolean): FakeServer {
 }
 
 function imageElement(pasteId: string | null): Y.XmlElement {
+  return imageElementAt(SRC, pasteId);
+}
+
+function imageElementAt(src: string, pasteId: string | null): Y.XmlElement {
   const image = new Y.XmlElement("image");
-  image.setAttribute("src", SRC);
+  image.setAttribute("src", src);
   image.setAttribute("alt", "shot.png");
   image.setAttribute("attachmentHash", HASH);
   image.setAttribute("mediaType", "image/png");
   if (pasteId !== null) image.setAttribute("pasteId", pasteId);
   return image;
+}
+
+function srcsInBody(body: Y.XmlFragment): string[] {
+  return body
+    .toArray()
+    .filter(
+      (node): node is Y.XmlElement =>
+        node instanceof Y.XmlElement && node.nodeName === "image",
+    )
+    .map((image) => String(image.getAttribute("src")));
 }
 
 function pasteIdsInBody(body: Y.XmlFragment): (string | null)[] {
@@ -298,6 +312,34 @@ describe("finishOwedArtifactImage", () => {
     ).resolves.toBe("refused");
 
     expect(pasteIdsInBody(body)).toEqual([null]);
+    expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+    expect(reportableErrorToast).toHaveBeenCalledWith(
+      TODAYS_MESSAGE,
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it("a refused commit removes the image whose pasteId a writer dropped", async () => {
+    const server = fakeServer(() => true);
+    server.prepare = () => ({
+      ok: false,
+      state: "invalid-image",
+      message: "The image could not be read.",
+    });
+    const { handle, body } = sessionWithBody([
+      imageElementAt("images/unrelated.png", null),
+      imageElement(null),
+    ]);
+    openedHandles.push(handle);
+    mountEpicSession(handle);
+    serve(handle, server);
+
+    await expect(
+      finishOwedArtifactImage(owedImage("paste-1"), true),
+    ).resolves.toBe("refused");
+
+    expect(srcsInBody(body)).toEqual(["images/unrelated.png"]);
     expect(reportableErrorToast).toHaveBeenCalledTimes(1);
     expect(reportableErrorToast).toHaveBeenCalledWith(
       TODAYS_MESSAGE,
