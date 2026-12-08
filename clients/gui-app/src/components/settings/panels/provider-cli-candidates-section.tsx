@@ -7,6 +7,7 @@ import {
   type ProviderManagedInstallState,
   type ProviderManagedLine,
   type ProviderNextRunBinary,
+  type ProvidersDetectVersionResponse,
   type ProviderSelection,
 } from "@traycer/protocol/host/provider-schemas";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
@@ -37,6 +38,7 @@ import {
 } from "@/components/providers/provider-pack-readiness";
 import { providerHostBlockLabel } from "@/components/providers/provider-signin-availability";
 import { useOpenLink } from "@/lib/links/open-link";
+import { toastFromHostErrorWithDetail } from "@/lib/host-error-toast";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { cn } from "@/lib/utils";
 import {
@@ -645,6 +647,7 @@ export function ProviderCliCandidatesSection({
   const debouncedPath = useDebouncedValue(draftPath.trim(), 250);
   const probe = useProvidersDetectVersion({
     candidatePath: debouncedPath,
+    providerId,
     enabled: effectiveAdding && debouncedPath.length > 0,
   });
 
@@ -664,6 +667,11 @@ export function ProviderCliCandidatesSection({
         onSuccess: () => {
           setAdding(false);
           setDraftPath("");
+        },
+        // The refusal lives only in the host's message ("That file is not
+        // the Antigravity CLI"), so the toast carries it after the fallback.
+        onError: (error) => {
+          toastFromHostErrorWithDetail(error, "Couldn't add custom CLI path.");
         },
       },
     );
@@ -755,8 +763,7 @@ export function ProviderCliCandidatesSection({
             setDraftPath("");
           },
           probing: probe.isFetching,
-          probeExecutable: probe.data?.executable ?? null,
-          probeVersion: probe.data?.version ?? null,
+          ...probeLineFields(probe.data),
         }}
       />
       {managedLines.length === 0 ? null : (
@@ -803,6 +810,7 @@ type CandidateTableProps = {
   readonly probing: boolean;
   readonly probeExecutable: boolean | null;
   readonly probeVersion: string | null;
+  readonly probeRefusal: string | null;
 };
 
 function CandidateAreaContent({
@@ -901,6 +909,7 @@ function CandidateTable({
   probing,
   probeExecutable,
   probeVersion,
+  probeRefusal,
 }: CandidateTableProps): ReactNode {
   return (
     <div
@@ -1005,6 +1014,7 @@ function CandidateTable({
         probing={probing}
         executable={probeExecutable}
         version={probeVersion}
+        refusal={probeRefusal}
       />
     </div>
   );
@@ -1021,6 +1031,7 @@ function CustomPathForm({
   probing,
   executable,
   version,
+  refusal,
 }: {
   readonly open: boolean;
   readonly draftPath: string;
@@ -1032,6 +1043,7 @@ function CustomPathForm({
   readonly probing: boolean;
   readonly executable: boolean | null;
   readonly version: string | null;
+  readonly refusal: string | null;
 }): ReactNode {
   if (!open) return null;
   return (
@@ -1067,7 +1079,12 @@ function CustomPathForm({
           Cancel
         </Button>
       </div>
-      <ProbeLine probing={probing} executable={executable} version={version} />
+      <ProbeLine
+        probing={probing}
+        executable={executable}
+        version={version}
+        refusal={refusal}
+      />
     </div>
   );
 }
@@ -1887,6 +1904,18 @@ function installProgressLabel(
     : `${versionLabel} · ${percent}%`;
 }
 
+function probeLineFields(data: ProvidersDetectVersionResponse | undefined): {
+  readonly probeExecutable: boolean | null;
+  readonly probeVersion: string | null;
+  readonly probeRefusal: string | null;
+} {
+  return {
+    probeExecutable: data?.executable ?? null,
+    probeVersion: data?.version ?? null,
+    probeRefusal: data?.refusal ?? null,
+  };
+}
+
 function candidateKey(candidate: ProviderCliCandidate): string {
   return candidate.kind === "custom"
     ? `custom:${candidate.path}`
@@ -1915,10 +1944,13 @@ function ProbeLine({
   probing,
   executable,
   version,
+  refusal,
 }: {
   readonly probing: boolean;
   readonly executable: boolean | null;
   readonly version: string | null;
+  /** The host's sentence for a path saving would refuse; never "Detected". */
+  readonly refusal: string | null;
 }): ReactNode {
   if (probing) {
     return (
@@ -1930,6 +1962,9 @@ function ProbeLine({
   if (executable === null) return null;
   if (!executable) {
     return <div className="text-ui-xs text-destructive">Not executable.</div>;
+  }
+  if (refusal !== null) {
+    return <div className="text-ui-xs text-destructive">{refusal}</div>;
   }
   return (
     <div className="text-ui-xs text-muted-foreground">

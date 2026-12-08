@@ -18,7 +18,9 @@ export function useProvidersAddCustomPath(): UseMutationResult<
   return useHostScopedMutation({
     method: "providers.addCustomPath",
     mutationKey: providersMutationKeys.addCustomPath(),
-    errorMessage: "Couldn't add custom CLI path.",
+    // The caller toasts with the host's refusal reason (a custom path is
+    // refused for reasons only the host's message names).
+    errorMessage: null,
     invalidateMethods: PROVIDER_SELECTION_INVALIDATIONS,
   });
 }

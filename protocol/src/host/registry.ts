@@ -1672,7 +1672,9 @@ import {
   providersDeleteEnvOverrideResponseSchemaV10,
   providersDeleteEnvOverrideResponseSchemaV20,
   providersDetectVersionRequestSchema,
+  providersDetectVersionRequestSchemaV10,
   providersDetectVersionResponseSchema,
+  providersDetectVersionResponseSchemaV10,
   providersStartLoginRequestSchemaV10,
   providersStartLoginRequestSchemaV11,
   providersStartLoginRequestSchemaV14,
@@ -5046,8 +5048,28 @@ export const providersRemoveCustomPathDowngradeV22ToV10 = defineDowngradePath<
 export const providersDetectVersionV10 = defineRpcContract({
   method: "providers.detectVersion",
   schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: providersDetectVersionRequestSchemaV10,
+  responseSchema: providersDetectVersionResponseSchemaV10,
+});
+
+// v1.1 names the provider so a path its save would refuse previews with the
+// save's own refusal. A 1.0 caller names none and keeps the plain probe; a 1.0
+// host's answer has no refusal to report.
+export const providersDetectVersionV11 = defineRpcContract({
+  method: "providers.detectVersion",
+  schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: providersDetectVersionRequestSchema,
   responseSchema: providersDetectVersionResponseSchema,
+});
+
+export const providersDetectVersionUpgradeV10ToV11 = defineUpgradePath<
+  typeof providersDetectVersionV10,
+  typeof providersDetectVersionV11
+>({
+  from: { major: 1, minor: 0 },
+  to: { major: 1, minor: 1 },
+  upgradeRequest: (request) => ({ ...request, providerId: null }),
+  upgradeResponse: (response) => ({ ...response, refusal: null }),
 });
 
 export const providersStartLoginV10 = defineRpcContract({
@@ -13660,11 +13682,15 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   },
   "providers.detectVersion": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: providersDetectVersionV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: providersDetectVersionV11,
+          upgradeFromPreviousVersion: providersDetectVersionUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

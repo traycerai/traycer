@@ -3206,7 +3206,11 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   candidates - the host-bundled binary, the binary auto-detected on PATH
   (shown by its real absolute path), and any custom paths the user added
   (deletable). The radio picks the active binary; "Add custom path" reveals an
-  inline input with a live `--version` probe. For Antigravity, personal hosts
+  inline input with a live `--version` probe (`providers.detectVersion@1.1`
+  names the provider: for Antigravity the host runs the save's own `agy`
+  identity check, and a path the save would refuse previews that refusal,
+  never a "Detected" version). A refused save toasts the host's reason after
+  "Couldn't add custom CLI path.". For Antigravity, personal hosts
   satisfying `ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS` (`providers.list@10.17`,
   `providers.setSelection@2.4`, `providers.addCustomPath@2.2`,
   `providers.removeCustomPath@2.2`, `providers.ensurePack@1.1`) manage the `agy`

@@ -4241,19 +4241,45 @@ export type ProvidersDeleteEnvOverrideResponse = z.infer<
   typeof providersDeleteEnvOverrideResponseSchema
 >;
 
+/** Frozen `providers.detectVersion@1.0` request. */
+export const providersDetectVersionRequestSchemaV10 = lazySchema(() =>
+  z.object({
+    candidatePath: z.string().min(1),
+  }),
+);
+
+/** Frozen `providers.detectVersion@1.0` response. */
+export const providersDetectVersionResponseSchemaV10 = lazySchema(() =>
+  z.object({
+    executable: z.boolean(),
+    version: z.string().nullable(),
+  }),
+);
+
+/**
+ * `providers.detectVersion@1.1` names the provider the path is for. A provider
+ * whose save checks the binary's identity (Antigravity's `agy`) is previewed
+ * by that same check; `null` keeps the plain executable and version probe.
+ */
 export const providersDetectVersionRequestSchema = lazySchema(() =>
   z.object({
     candidatePath: z.string().min(1),
+    providerId: providerIdSchema.nullable(),
   }),
 );
 export type ProvidersDetectVersionRequest = z.infer<
   typeof providersDetectVersionRequestSchema
 >;
 
+/**
+ * `refusal` is the sentence saving this path would be refused with, and
+ * `version` is then `null`: a binary the save refuses is never "detected".
+ */
 export const providersDetectVersionResponseSchema = lazySchema(() =>
   z.object({
     executable: z.boolean(),
     version: z.string().nullable(),
+    refusal: z.string().nullable(),
   }),
 );
 export type ProvidersDetectVersionResponse = z.infer<
