@@ -6,9 +6,11 @@ import {
   EpicSessionPresentationContext,
 } from "@/lib/registries/epic-session-registry";
 import type { WaitRig } from "@/lib/registries/test-support/epic-session-wait-rig";
-const noop = (): void => undefined;
 
-export function SessionSurface({ rig }: { readonly rig: WaitRig }) {
+/** What the surface needs of a rig: the controller and the tab it renders. */
+export type SurfaceRig = Pick<WaitRig, "controller" | "epicId" | "tabId">;
+
+export function SessionSurface({ rig }: { readonly rig: SurfaceRig }) {
   const snapshot = useSyncExternalStore(
     (listener) => rig.controller.subscribe(listener),
     () => rig.controller.readTabSnapshot(rig.epicId, rig.tabId),
@@ -20,7 +22,8 @@ export function SessionSurface({ rig }: { readonly rig: WaitRig }) {
           value={{
             ...snapshot.presentation,
             retry: () => rig.controller.retry(rig.epicId),
-            openOnOriginalHost: noop,
+            openOnOriginalHost: () =>
+              rig.controller.openOnOriginalHost(rig.epicId),
           }}
         >
           <EpicShell epicId={rig.epicId} tabId={rig.tabId} active={false} />

@@ -29,6 +29,7 @@ export { RemoteStreamClient } from "./remote-stream-client";
 export {
   acquireRemoteSession,
   hasReadyRemoteSession,
+  readyRemoteSessionServes,
   hasBorrowableRemoteSession,
   tryAcquireReadyRemoteSession,
   type BorrowedRemoteSession,

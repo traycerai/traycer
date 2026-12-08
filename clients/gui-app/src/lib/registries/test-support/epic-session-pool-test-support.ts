@@ -526,13 +526,7 @@ export class FakePoolEndpoint {
   readonly sockets: PoolEndpointSocket[] = [];
   readonly sendAttempts: PoolEndpointSocket[] = [];
   private readonly websocketFactory: IStreamWebSocketFactory = {
-    create: () => {
-      const backendId = this.backendForPhysicalDial(this.sockets.length);
-      const socket = new FakePoolEndpointSocket(this, backendId);
-      this.sockets.push(socket);
-      queueMicrotask(() => socket.openFromServer());
-      return socket;
-    },
+    create: () => this.dialSocket(),
   };
   private readonly rpcManifests = splitConnectionManifest(
     hostRpcRegistry,
@@ -549,6 +543,12 @@ export class FakePoolEndpoint {
   private readonly statusSnapshotsByBackend: Readonly<
     Partial<Record<string, Record<string, unknown>>>
   >;
+  private readonly streamVersionOverrides: Readonly<
+    Record<string, { readonly major: number; readonly minor: number }>
+  >;
+  private readonly omittedRpcMethodsByBackend: Readonly<
+    Record<string, readonly string[]>
+  >;
   private acknowledgeOpen: boolean;
   /** A scripted server's view of the frames; none for a rig that only reads sockets. */
   observer: PoolWireObserver | null = null;
@@ -563,6 +563,14 @@ export class FakePoolEndpoint {
       >;
       readonly statusSnapshotsByBackend?: Readonly<
         Partial<Record<string, Record<string, unknown>>>
+      >;
+      /** A version the pool's answer serves a method at, in place of the complete manifest's. */
+      readonly streamVersionOverrides?: Readonly<
+        Record<string, { readonly major: number; readonly minor: number }>
+      >;
+      /** RPC methods a backend's answer leaves out; one the app's floor needs ends the session on `INCOMPATIBLE`. */
+      readonly omittedRpcMethodsByBackend?: Readonly<
+        Record<string, readonly string[]>
       >;
       readonly acknowledgeOpen: boolean;
       readonly backendForPhysicalDial?: (dialIndex: number) => string;
@@ -579,7 +587,18 @@ export class FakePoolEndpoint {
     this.omittedStreamMethodsByBackend =
       options.omittedStreamMethodsByBackend ?? {};
     this.statusSnapshotsByBackend = options.statusSnapshotsByBackend ?? {};
+    this.streamVersionOverrides = options.streamVersionOverrides ?? {};
+    this.omittedRpcMethodsByBackend = options.omittedRpcMethodsByBackend ?? {};
     this.acknowledgeOpen = options.acknowledgeOpen;
+  }
+
+  /** The next physical dial: what the factory hands the transport, and what a stubbed native `WebSocket` adapts. */
+  dialSocket(): PoolEndpointSocket {
+    const backendId = this.backendForPhysicalDial(this.sockets.length);
+    const socket = new FakePoolEndpointSocket(this, backendId);
+    this.sockets.push(socket);
+    queueMicrotask(() => socket.openFromServer());
+    return socket;
   }
 
   setAcknowledgeOpen(acknowledge: boolean): void {
@@ -691,12 +710,20 @@ export class FakePoolEndpoint {
     ]);
     return {
       manifest: {
-        rpc: this.rpcManifests.manifest,
+        rpc: Object.fromEntries(
+          Object.entries(this.rpcManifests.manifest).filter(
+            ([method]) =>
+              !(this.omittedRpcMethodsByBackend[backendId] ?? []).includes(
+                method,
+              ),
+          ),
+        ),
         optionalRpc: this.rpcManifests.optionalManifest,
         stream: Object.fromEntries(
-          Object.entries(this.completeStreamManifest).filter(
-            ([method]) => !omittedStreamMethods.has(method),
-          ),
+          Object.entries({
+            ...this.completeStreamManifest,
+            ...this.streamVersionOverrides,
+          }).filter(([method]) => !omittedStreamMethods.has(method)),
         ),
       },
       capabilities: [],
