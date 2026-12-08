@@ -462,13 +462,24 @@ describe("RemoteProxyListener", () => {
       );
       expect(literalRefusal.head).toContain("HTTP/1.1 403 Forbidden");
 
-      const zeroRefusal = await sendConnectAndExchange(
+      // What a server listening on every interface prints: the home's
+      // 127.0.0.1, never the Mac's.
+      const zeroConnect = await sendConnectAndExchange(
         proxyPort,
         `0.0.0.0:${canary.port}`,
         [authHeader(cred)],
+        "PING\r\n",
+      );
+      expect(zeroConnect.head).toBe("HTTP/1.1 200 Connection Established");
+      expect(zeroConnect.body).toBe(httpReply);
+
+      const zeroNetRefusal = await sendConnectAndExchange(
+        proxyPort,
+        `0.1.2.3:${canary.port}`,
+        [authHeader(cred)],
         "",
       );
-      expect(zeroRefusal.head).toContain("HTTP/1.1 403 Forbidden");
+      expect(zeroNetRefusal.head).toContain("HTTP/1.1 403 Forbidden");
 
       const mappedRefusal = await sendConnectAndExchange(
         proxyPort,
@@ -490,6 +501,7 @@ describe("RemoteProxyListener", () => {
       expect(netState.directDials).toHaveLength(0);
       expect(tunnels.map((t) => t.target)).toEqual([
         { address: "localhost", port: canary.port },
+        { address: "127.0.0.1", port: canary.port },
         { address: "127.0.0.1", port: canary.port },
       ]);
     },
