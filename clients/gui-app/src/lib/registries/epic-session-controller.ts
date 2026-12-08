@@ -127,6 +127,7 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { SESSION_SILENCE_TIMEOUT_MS } from "@traycer-clients/shared/host-transport/remote/config";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { NoPeerPresentation } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { servingPeerHostIdOf } from "@/lib/host/serving-decision";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import {
@@ -412,6 +413,8 @@ interface ReconcileInputs {
   readonly userId: string | null;
   readonly targetHostId: string | null;
   readonly authorityAttached: boolean;
+  /** While no server serves: whether one may still come back, or the time ran out. */
+  readonly noPeerPresentation: NoPeerPresentation | null;
   readonly ownershipClaimed: boolean;
   readonly parked: boolean;
   readonly mounted: boolean;
@@ -847,7 +850,13 @@ function createEpicSessionController(): EpicSessionController {
     entry: ControllerEntry,
     next: EpicSessionPresentationState,
   ): void {
-    if (next.kind === "failed" && entry.run?.hasPendingSuccessor() === true)
+    // A gap names no server, so nothing behind it is pending: the run it
+    // replaces ends in the same pass.
+    if (
+      next.kind === "failed" &&
+      next.targetHostId !== null &&
+      entry.run?.hasPendingSuccessor() === true
+    )
       next = { ...next, successorPending: true };
     // Idempotent by value: a run re-presents on every pass, and a fresh object
     // per pass would wake every subscriber for nothing.
@@ -1470,7 +1479,12 @@ function createEpicSessionController(): EpicSessionController {
    * meanings and only one is a gap: until this window's kernel has ATTACHED,
    * nobody has answered yet. Hold `establishing` while detached - bounded by
    * the same deadline, since an unbounded skeleton is the defect - and fail
-   * at once only once the authority IS attached and still names no host.
+   * once the authority IS attached and still names no host.
+   *
+   * An attached authority that says a server may still come back
+   * (`noPeerPresentation: "connecting"`, its own bounded budget) does not fail
+   * an entry that shows a session: the session stays, typeable, behind
+   * `establishing`, and fails when the authority says `offline`.
    */
   function syncGapPresentation(
     entry: ControllerEntry,
@@ -1481,9 +1495,13 @@ function createEpicSessionController(): EpicSessionController {
     // tab has nobody to show a gap to, and N restored tabs must not arm N
     // deadlines at boot.
     const wantsSession = inputs.mounted || !entry.suspended;
+    const peerMayReturn =
+      authorityAttached &&
+      inputs.noPeerPresentation === "connecting" &&
+      entry.session !== null;
     const key =
       wantsSession && ownershipClaimed && targetHostId === null
-        ? `${authorityAttached ? 1 : 0}:${entry.retryGeneration}`
+        ? `${authorityAttached ? 1 : 0}:${peerMayReturn ? 1 : 0}:${entry.retryGeneration}`
         : null;
     if (key === entry.gapKey) return;
     cancelGapDeadline(entry);
@@ -1492,6 +1510,10 @@ function createEpicSessionController(): EpicSessionController {
     const presentGap = (): void => {
       present(entry, "failed", null);
     };
+    if (peerMayReturn) {
+      present(entry, "establishing", null);
+      return;
+    }
     if (authorityAttached) {
       presentGap();
       return;
@@ -1515,6 +1537,7 @@ function createEpicSessionController(): EpicSessionController {
       userId: readUserId(),
       targetHostId,
       authorityAttached: selection.attached,
+      noPeerPresentation: selection.noPeerPresentation,
       ownershipClaimed: Array.from(entry.tabs.values()).some(
         (tab) => tab.ownership === "claimed" || tab.ownership === "browser",
       ),
@@ -1621,16 +1644,13 @@ function createEpicSessionController(): EpicSessionController {
     )
       return readReconcileInputs(entry);
 
-    // The pool move still owns the displayed handle until a successor installs.
-    // Dropping it before comparing scopes would read owner identity from the
-    // target instead, making an unchanged notification cancel the move.
+    // A move, to any server, still owns the displayed handle until a successor
+    // installs: the canvas stays, and so do the words typed into it. Dropping
+    // it before comparing scopes would read owner identity from the target
+    // instead, making an unchanged notification cancel the move.
     if (entry.run?.hasPendingSuccessor() === true) {
       const inputs = readReconcileInputs(entry);
-      if (
-        inputs.targetHostId === POOL_HOST_ID &&
-        computeRunKey(entry, inputs) === entry.runKey
-      )
-        return inputs;
+      if (computeRunKey(entry, inputs) === entry.runKey) return inputs;
     }
     forgetSession(entry);
     return readReconcileInputs(entry);
@@ -2310,8 +2330,9 @@ function createEpicSessionController(): EpicSessionController {
     let deadlineMissed = false;
     let installPhase: "reading" | "installing" | null = null;
     let lostReturn = false;
+    // An attempt that is still running, whether or not a session is displayed:
+    // a first open has none.
     run.hasPendingSuccessor = () =>
-      current !== null &&
       entry.session === current &&
       !run.cancelled &&
       ((lostReturn &&
@@ -2404,6 +2425,17 @@ function createEpicSessionController(): EpicSessionController {
     }
 
     run.outlivesCandidate = (candidate) => {
+      // A computer's runtime that ends under a move to another server is no
+      // failure of the move: the move keeps its display, and the words typed
+      // into it, until the successor installs.
+      if (
+        current !== null &&
+        candidate === current.handle &&
+        current.hostId !== POOL_HOST_ID &&
+        current.hostId !== targetHostId &&
+        run.hasPendingSuccessor()
+      )
+        return true;
       if (
         candidate !== nextHandle ||
         entry.session !== current ||
@@ -2965,7 +2997,24 @@ function createEpicSessionController(): EpicSessionController {
         return;
       }
       if ((automaticPoolReturn || staysOnPool()) && holdPoolReturn()) return;
+      // A candidate that is only slow keeps going: the presentation says it is
+      // still connecting (`successorPending`), and it installs when it answers.
+      // Only a definite outcome ends the attempt.
+      if (candidateStillTrying()) {
+        present(entry, "failed", targetHostId);
+        return;
+      }
       failPending(false);
+    }
+
+    function candidateStillTrying(): boolean {
+      const { poolTaskStatus } = nextHandle.store.getState();
+      return (
+        !isEpicSessionHandleDead(nextHandle) &&
+        !candidateRevoked() &&
+        poolTaskStatus !== "failed" &&
+        poolTaskStatus !== "refused"
+      );
     }
     function resumeDeadlineAfterRead(): void {
       if (!deadlineMissed || settled || run.cancelled) return;
