@@ -630,6 +630,9 @@ export function toastFromBackgroundHostError(
     reasonedDoorRefusal(error) === null
   )
     return;
+  // Traycer cloud refused a computer's own method before sending it: the
+  // surface that needs a computer says so in place.
+  if (error.code === "E_COMPUTER_NEEDED") return;
   if (isTransientHostRpcFailure(error)) return;
   toastFromHostError(error, fallback);
 }
@@ -881,6 +884,9 @@ function hostErrorToastMessage(error: HostRpcError, fallback: string) {
       ? HOST_UNSUPPORTED_MESSAGE
       : fallback;
   }
+  // Traycer cloud refused a computer's own method: no update fixes it, and
+  // the refusal's own wording is not for the person.
+  if (error.code === "E_COMPUTER_NEEDED") return fallback;
   // BEFORE the `FORBIDDEN` arm, and that ordering is the fix -
   // `s5-status-truthfulness` instance 5. An owner's refused share used to
   // arrive as a plain 403/`FORBIDDEN` and land on that arm, so the app told a
@@ -1033,8 +1039,9 @@ function hostErrorToastMessageWithDetail(
   const message = hostErrorToastMessage(error, fallback);
   if (message !== fallback) return message;
   if (
-    error.code === "E_HOST_UNSUPPORTED" &&
-    !allowsHostUpdateGuidance(hostOfFailedCall(error))
+    (error.code === "E_HOST_UNSUPPORTED" &&
+      !allowsHostUpdateGuidance(hostOfFailedCall(error))) ||
+    error.code === "E_COMPUTER_NEEDED"
   ) {
     return fallback;
   }

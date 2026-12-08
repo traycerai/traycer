@@ -13,6 +13,7 @@ import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { NOTIFICATIONS_PARTITIONED_INDICATOR_STATE_MINOR } from "@/lib/notifications/notification-feed-mode";
 import { notificationsQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /** No answer yet: nothing held, and not known to be the whole origin. */
 const EMPTY_INDICATOR_STATE: HostNotificationsIndicatorStateResponse = {
@@ -330,7 +331,7 @@ function firstSupportedHostError(
     .map((result) => result.error)
     .find(
       (candidate) =>
-        candidate !== null && candidate.code !== "E_HOST_UNSUPPORTED",
+        candidate !== null && !isUnservedMethodCode(candidate.code),
     );
   return error ?? null;
 }

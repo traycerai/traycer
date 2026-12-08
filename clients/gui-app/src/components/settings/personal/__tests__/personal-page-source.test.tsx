@@ -11,6 +11,7 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   return {
     useHostScope,
     usePersonalHostScope: useHostScope,
+    usePersonalComputerScope: useHostScope,
     useHostScopeFor: useHostScope,
   };
 });
