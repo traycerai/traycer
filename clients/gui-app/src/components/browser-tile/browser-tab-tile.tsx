@@ -1134,6 +1134,12 @@ function useRemoteDormantSessionWake(args: {
       : null;
   const placedExpired = placedKey !== null && placedExpiredKey === placedKey;
   const wakeSentKeyRef = useRef<string | null>(null);
+  /**
+   * The wake still unanswered, by key. Hiding the tile ends its target but not
+   * the request, so the sent key outlives the hide while this is set: coming
+   * back to the same tab, connection and revision must not ask again.
+   */
+  const wakeInFlightKeyRef = useRef<string | null>(null);
 
   if (args.binding !== null && wakeState !== null) {
     setWakeState(null);
@@ -1151,7 +1157,11 @@ function useRemoteDormantSessionWake(args: {
 
   useLayoutEffect(() => {
     if (wakeTarget === null || wakeOutcome !== null) {
-      if (wakeTarget === null && wakeOutcome === null) {
+      if (
+        wakeTarget === null &&
+        wakeOutcome === null &&
+        wakeInFlightKeyRef.current === null
+      ) {
         wakeSentKeyRef.current = null;
       }
       return;
@@ -1159,6 +1169,12 @@ function useRemoteDormantSessionWake(args: {
     const wakeKey = `${args.tabId}:${connectionGeneration}:${wakeTarget.dormantRevision}`;
     if (wakeSentKeyRef.current === wakeKey) return;
     wakeSentKeyRef.current = wakeKey;
+    wakeInFlightKeyRef.current = wakeKey;
+    const answered = (): void => {
+      if (wakeInFlightKeyRef.current === wakeKey) {
+        wakeInFlightKeyRef.current = null;
+      }
+    };
     const sentOnGeneration = connectionGeneration;
     const sentAtRevision = wakeTarget.dormantRevision;
     const targetTabId = args.tabId;
@@ -1171,6 +1187,7 @@ function useRemoteDormantSessionWake(args: {
       )
       .then(
         (outcome) => {
+          answered();
           const nextOutcome =
             outcome.ok && outcome.tabId === targetTabId ? "placed" : "stream";
           setWakeState((previous) =>
@@ -1183,6 +1200,7 @@ function useRemoteDormantSessionWake(args: {
           );
         },
         () => {
+          answered();
           setWakeState((previous) =>
             recordMonotonicRemoteWakeOutcome(previous, {
               tabId: targetTabId,

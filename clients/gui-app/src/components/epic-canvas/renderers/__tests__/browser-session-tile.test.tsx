@@ -2593,6 +2593,44 @@ describe("BrowserSessionTile remote dormant session wake and refusal fallback", 
     expect(screen.getByText("Reconnecting browser tab…")).toBeTruthy();
   });
 
+  it("asks once when the tile is hidden and shown again while the wake is unanswered", async () => {
+    const wake = Promise.withResolvers<BrowserOpenTabOnWindowOutcome>();
+    harness.openTabOnWindow.mockImplementation(() => wake.promise);
+    const shown = (visible: boolean): ReactElement => (
+      <TabBodySelectedContext.Provider value={visible}>
+        {tileElement("pane-1")}
+      </TabBodySelectedContext.Provider>
+    );
+
+    const { rerender } = render(shown(true));
+    await waitFor(() => {
+      expect(harness.openTabOnWindow).toHaveBeenCalledTimes(1);
+    });
+    rerender(shown(false));
+    rerender(shown(true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(harness.openTabOnWindow).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      wake.resolve({
+        ok: true,
+        placement: "placed",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        handoffToken: null,
+      });
+      await Promise.resolve();
+    });
+    rerender(shown(false));
+    rerender(shown(true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(harness.openTabOnWindow).toHaveBeenCalledTimes(1);
+  });
+
   it("wakes a dormant sibling tab inside a live remote electron session via openTabOnWindow and falls back on not_accepted", async () => {
     const wake = Promise.withResolvers<BrowserOpenTabOnWindowOutcome>();
     harness.openTabOnWindow.mockImplementationOnce(() => wake.promise);
