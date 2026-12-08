@@ -482,6 +482,7 @@ vi.mock("../../ipc/browser-view-ipc", () => ({
     },
     sessions: null,
     preparation: null,
+    flushRemotePartitions: async () => undefined,
   }),
 }));
 vi.mock("../../browser-view/storage/browser-saved-logins", () => ({

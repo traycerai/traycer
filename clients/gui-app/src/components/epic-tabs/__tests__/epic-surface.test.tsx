@@ -101,6 +101,13 @@ vi.mock(
           lifecycle: ready ? "live" : "connecting",
           inventoryReady: ready,
           canMaterializeElectron: false,
+          remoteDesktopAcceptance: null,
+          remoteDesktopPlacementPending: false,
+          reopenTabHere: null,
+          openTabOnWindow: () => Promise.reject(new Error("not used")),
+          prepareOpenTabOnWindow: () => {
+            throw new Error("not used");
+          },
           connectionGeneration: 0,
           items: ready ? readySessionsState.items : [],
           viewports: {},

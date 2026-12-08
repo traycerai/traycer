@@ -138,6 +138,10 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
         invokeRunnerHost(
           RunnerHostInvoke.browserViewForgetLogins,
         ) as Promise<boolean>,
+      closeRealTabsOfTask: (epicId) =>
+        invokeRunnerHost(RunnerHostInvoke.browserViewCloseRealTabsOfTask, {
+          epicId,
+        }) as Promise<void>,
       // A domain, and main confirms it before a single frame leaves: the
       // renderer may ask for one row to be cleared, and may not perform it.
       clearSavedLoginSite: (domain) =>
