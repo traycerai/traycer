@@ -38,7 +38,6 @@ import {
 } from "@/components/providers/provider-pack-readiness";
 import { providerHostBlockLabel } from "@/components/providers/provider-signin-availability";
 import { useOpenLink } from "@/lib/links/open-link";
-import { toastFromHostErrorWithDetail } from "@/lib/host-error-toast";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { cn } from "@/lib/utils";
 import {
@@ -667,11 +666,6 @@ export function ProviderCliCandidatesSection({
         onSuccess: () => {
           setAdding(false);
           setDraftPath("");
-        },
-        // The refusal lives only in the host's message ("That file is not
-        // the Antigravity CLI"), so the toast carries it after the fallback.
-        onError: (error) => {
-          toastFromHostErrorWithDetail(error, "Couldn't add custom CLI path.");
         },
       },
     );

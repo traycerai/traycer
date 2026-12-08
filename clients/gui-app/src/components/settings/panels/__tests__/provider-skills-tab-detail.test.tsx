@@ -30,6 +30,12 @@ type SkillsListMutateResult = {
 
 // A host from before environments: `use-skill-environment-route.test.tsx` has
 // the other kind.
+// The tab reads the providers list for an Antigravity account's selection
+// (`useAntigravityAccountSelection`); these providers have none to read.
+vi.mock("@/hooks/providers/use-providers-list-query", () => ({
+  useProvidersList: () => ({ data: undefined }),
+}));
+
 vi.mock("../use-skill-environment-route", () => ({
   useSkillEnvironmentRoute: () => ({
     hostRunsEnvironments: false,

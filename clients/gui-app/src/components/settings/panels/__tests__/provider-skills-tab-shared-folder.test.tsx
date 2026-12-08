@@ -27,6 +27,12 @@ const shared = vi.hoisted(() => ({
   } | null,
 }));
 
+// The tab reads the providers list for an Antigravity account's selection
+// (`useAntigravityAccountSelection`); these providers have none to read.
+vi.mock("@/hooks/providers/use-providers-list-query", () => ({
+  useProvidersList: () => ({ data: undefined }),
+}));
+
 vi.mock("../use-skill-environment-route", () => ({
   useSkillEnvironmentRoute: () => ({
     hostRunsEnvironments: shared.hostRunsEnvironments,
