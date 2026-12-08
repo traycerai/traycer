@@ -1209,6 +1209,7 @@ import {
   browserSessionsV23,
   browserSessionsV24,
   browserSessionsV25,
+  browserSessionsV26,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -16414,7 +16415,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -16442,6 +16443,12 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         // projected down via `projectBrowserSessions*FrameToV24`.
         5: {
           contract: browserSessionsV25,
+        },
+        // Per-account remote-partition cookie write-back. Emitted only at a
+        // negotiated 2.6; a sender projects for a 2.5 or older peer with
+        // `projectBrowserSessionsClientFrameToV25`.
+        6: {
+          contract: browserSessionsV26,
         },
       },
     },

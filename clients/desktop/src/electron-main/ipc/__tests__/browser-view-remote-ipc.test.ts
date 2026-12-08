@@ -199,6 +199,7 @@ vi.mock("../../browser-view/storage/browser-storage-state", () => ({
   ),
   clearBrowserSite: vi.fn(() => Promise.resolve()),
   browserJarCookies: vi.fn(() => Promise.resolve([])),
+  browserStorageCookies: vi.fn(() => []),
   mergeObservedProfileCookies: vi.fn(
     (cookies: readonly { readonly name: string }[]) =>
       Promise.resolve({ applied: cookies.length, refused: [] }),
@@ -237,6 +238,28 @@ vi.mock("../../browser-view/remote-network/remote-networks", () => ({
     endNetworksExcept(): void {}
 
     followDirectory(): void {}
+
+    isObservedSession(): boolean {
+      return false;
+    }
+
+    noteAppliedKeysForSession(): void {}
+
+    forgetAppliedKeysForSession(): void {}
+
+    forgetEpoch(): number {
+      return 0;
+    }
+
+    async flushPartition(): Promise<void> {}
+
+    async flushPartitionByHost(): Promise<void> {}
+
+    async flushAllPartitions(): Promise<void> {}
+
+    async capturePersistedPartitionCookies(): Promise<null> {
+      return null;
+    }
 
     dispose(): void {}
   },

@@ -413,6 +413,7 @@ describe("clearBrowserSite delta behaviour", () => {
       now: () => now,
       monotonicNow: () => now,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+      includeSessionCookieRemovals: false,
       onLocalCookieWrite: () => undefined,
     });
     observer.attach();

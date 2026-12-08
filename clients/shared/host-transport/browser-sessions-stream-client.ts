@@ -6,6 +6,10 @@ import {
   projectBrowserSessionsClientFrameToV22,
   projectBrowserSessionsClientFrameToV23,
   projectBrowserSessionsClientFrameToV24,
+  projectBrowserSessionsClientFrameToV25,
+  type BrowserForgetRemotePartitionCookies,
+  type BrowserRemotePartitionCookiesDelta,
+  type BrowserRemotePartitionCookiesSnapshot,
   type BrowserSessionInfo,
   type BrowserSessionInfoV24,
   type BrowserSessionsClientFrame,
@@ -133,6 +137,61 @@ export class BrowserSessionsStreamClient {
     return this.supportsV2Minor(5);
   }
 
+  /**
+   * Whether this session negotiated `browser.sessions@2.6`, so a remote
+   * desktop may write back cookies and forgets for its remote partition.
+   * `false` until the handshake settles.
+   */
+  supportsRemotePartitionCookieWriteBack(): boolean {
+    return this.supportsV2Minor(6);
+  }
+
+  sendRemotePartitionCookiesSnapshot(
+    snapshot: BrowserRemotePartitionCookiesSnapshot,
+  ): boolean {
+    if (this.closed || !this.supportsRemotePartitionCookieWriteBack()) {
+      return false;
+    }
+    this.sendClientFrame({
+      kind: "remotePartitionCookiesSnapshot",
+      hasBinaryPayload: false,
+      cookies: snapshot.cookies,
+      capturedAt: snapshot.capturedAt,
+    });
+    return true;
+  }
+
+  sendRemotePartitionCookiesDelta(
+    delta: BrowserRemotePartitionCookiesDelta,
+  ): boolean {
+    if (this.closed || !this.supportsRemotePartitionCookieWriteBack()) {
+      return false;
+    }
+    this.sendClientFrame({
+      kind: "remotePartitionCookiesDelta",
+      hasBinaryPayload: false,
+      domain: delta.domain,
+      cookies: delta.cookies,
+      removedKeys: delta.removedKeys,
+      capturedAt: delta.capturedAt,
+    });
+    return true;
+  }
+
+  sendForgetRemotePartitionCookies(
+    forget: BrowserForgetRemotePartitionCookies,
+  ): boolean {
+    if (this.closed || !this.supportsRemotePartitionCookieWriteBack()) {
+      return false;
+    }
+    this.sendClientFrame({
+      kind: "forgetRemotePartitionCookies",
+      hasBinaryPayload: false,
+      forgottenAt: forget.forgottenAt,
+    });
+    return true;
+  }
+
   private supportsV2Minor(minMinor: number): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return (
@@ -152,6 +211,13 @@ export class BrowserSessionsStreamClient {
     if (
       frame.kind === "remoteDesktopLifecycleReady" &&
       !this.supportsRemoteDesktopPlacement()
+    )
+      return;
+    if (
+      (frame.kind === "remotePartitionCookiesSnapshot" ||
+        frame.kind === "remotePartitionCookiesDelta" ||
+        frame.kind === "forgetRemotePartitionCookies") &&
+      !this.supportsRemotePartitionCookieWriteBack()
     )
       return;
     if (
@@ -203,13 +269,15 @@ export class BrowserSessionsStreamClient {
       return;
     }
     if (!this.servingFrozenLine()) {
-      const wire = this.servesV2Minor(5)
+      const wire = this.servesV2Minor(6)
         ? frame
-        : this.servesV2Minor(4)
-          ? projectBrowserSessionsClientFrameToV24(frame)
-          : this.servesV2Minor(3)
-            ? projectBrowserSessionsClientFrameToV23(frame)
-            : projectBrowserSessionsClientFrameToV22(frame);
+        : this.servesV2Minor(5)
+          ? projectBrowserSessionsClientFrameToV25(frame)
+          : this.servesV2Minor(4)
+            ? projectBrowserSessionsClientFrameToV24(frame)
+            : this.servesV2Minor(3)
+              ? projectBrowserSessionsClientFrameToV23(frame)
+              : projectBrowserSessionsClientFrameToV22(frame);
       if (wire !== null) this.session.sendClientFrame(wire, null);
       return;
     }

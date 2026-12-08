@@ -17,30 +17,24 @@ import {
 import { browserStorageCookies, cookieKeyId } from "./browser-storage-state";
 
 /**
- * Watches one persistent `primary` jar for cookie changes and turns them into
- * domain-scoped deltas (spec §6.3, decision #10).
+ * Watches one persistent browser partition for cookie changes and turns them
+ * into domain-scoped deltas (spec §6.3, decision #10).
  *
  * Chromium fires `changed` per cookie, several times for a single sign-in and
  * again for every silent refresh. Sending one frame each would be a flood, so
  * changes coalesce per registrable domain for a short window, and the window
  * closes with the **whole** slice: every cookie the scope holds right now,
- * plus the keys observed disappearing during the window. The slice is what
- * lets the host reconcile its cache by absence; the removal list is separately
- * what lets it tell a **logout** from a cache that merely diverged, because
- * only this jar can witness a cookie being taken out of it (ticket 14).
+ * plus the keys observed disappearing during the window.
  *
- * Only a *persistent* `primary` partition is ever observed. An isolated or
- * ephemeral jar has nothing to contribute to the shared identity, and its
- * cookies must never reach the store - the caller enforces that by attaching
- * this only to the durable partition.
+ * Only *persistent* partitions (`primary` and persisted personal remote
+ * partitions) are ever observed. Isolated or ephemeral jars have nothing to
+ * share, and the caller enforces that by attaching only to durable jars.
  *
  * What counts as WITNESSED is narrower than what counts as changed
- * (universal-sign-in decision 7). A removal reaches `removedKeys` - the one
- * field on this frame that can sign a live remote session out - only when it is
- * a persistent cookie leaving a jar that has been attached long enough for a
- * removal to mean anything. The two suppressions below are the accepted price:
- * a real logout that only drops session cookies no longer propagates, and is
- * served instead by server-side revocation and the explicit forget surface.
+ * (universal-sign-in decision 7). A removal reaches `removedKeys` only when it
+ * has a non-housekeeping cause, the jar has been attached past the grace
+ * window, and - when `includeSessionCookieRemovals` is `false` (the shared
+ * `primary` jar) - it is not a session cookie.
  */
 
 /** The slice of Electron's `Session["cookies"]` this observer needs. */
@@ -87,6 +81,14 @@ export interface BrowserCookieChangeObserverOptions {
    */
   readonly monotonicNow: () => number;
   readonly coalesceWindowMs: number;
+  /**
+   * Whether removals of session cookies (`expires < 0`) are named in
+   * `removedKeys`. `false` for the shared `primary` jar (where restarts drop
+   * session cookies and absence reconciliation covers them); `true` for a
+   * persisted personal remote partition (where add-and-replace merge only drops
+   * explicitly removed keys).
+   */
+  readonly includeSessionCookieRemovals: boolean;
 }
 
 // ponytail: quiet time trades login latency for fewer deltas; tune from live traffic.
@@ -194,6 +196,7 @@ interface CoalescingWindow {
 export class BrowserCookieChangeObserver {
   private readonly options: BrowserCookieChangeObserverOptions;
   private readonly windows = new Map<string, CoalescingWindow>();
+  private readonly inFlightFlushes = new Set<Promise<void>>();
   /** Reference-counted whole-jar suppression (`suppressAll`). */
   private suppressedGlobally = 0;
   /**
@@ -351,6 +354,17 @@ export class BrowserCookieChangeObserver {
    * landing after disposal would emit a delta from an observer the caller has
    * every reason to believe is silent.
    */
+  /**
+   * Flush every open coalescing window immediately and wait for any
+   * already-running slice reads/emits to complete.
+   */
+  async flush(): Promise<void> {
+    const triggered = [...this.windows.keys()].map((domain) =>
+      this.flushWindow(domain),
+    );
+    await Promise.all([...triggered, ...this.inFlightFlushes]);
+  }
+
   dispose(): void {
     if (this.listener !== null) {
       this.options.cookies.off("changed", this.listener);
@@ -363,13 +377,43 @@ export class BrowserCookieChangeObserver {
   private recordChange(cookie: Cookie, cause: string, removed: boolean): void {
     const scope = registrableDomain(cookie.domain ?? "");
     if (scope === null || this.isSuppressed()) return;
+    const normalized = normalizedCookieOf(cookie);
+    if (!removed && normalized !== null) {
+      const keyId = cookieKeyId(normalized);
+      if (this.spendApplierWrite(keyId)) {
+        const existingWindow = this.windows.get(scope);
+        if (existingWindow !== undefined) {
+          existingWindow.removedKeys.delete(keyId);
+          existingWindow.suppressedRemovals.delete(keyId);
+        }
+        // For the shared primary jar (`includeSessionCookieRemovals === false`),
+        // an applier write still opens a window so other personal hosts
+        // converge on the jar. For a single-home remote partition (`true`), an
+        // announced seed must not echo back to the home that sent it.
+        if (this.options.includeSessionCookieRemovals) return;
+        const window = existingWindow ?? this.openWindow(scope);
+        window.quietTimer.refresh();
+        return;
+      }
+    }
+    if (
+      this.options.includeSessionCookieRemovals &&
+      removed &&
+      cause === "overwrite" &&
+      normalized !== null &&
+      this.awaitedApplierWrites.has(cookieKeyId(normalized))
+    ) {
+      // Overwriting an existing key in a remote partition via an announced
+      // seed emits `overwrite` removal right before the insert; avoid opening a
+      // phantom echo window for that seed write.
+      return;
+    }
     // The window opens even for a cookie whose key cannot be normalised, and
     // for a removal that will not be witnessed: the jar did change either way,
     // so the slice is re-read and the desktop's own view stays current. Only
     // the logout CLAIM is withheld.
     const window = this.windows.get(scope) ?? this.openWindow(scope);
     window.quietTimer.refresh();
-    const normalized = normalizedCookieOf(cookie);
     if (normalized === null) return;
     const keyId = cookieKeyId(normalized);
     if (!removed) {
@@ -379,13 +423,11 @@ export class BrowserCookieChangeObserver {
       window.removedKeys.delete(keyId);
       window.suppressedRemovals.delete(keyId);
       // Whatever the applier did not announce, this jar's own browsing wrote.
-      if (!this.spendApplierWrite(keyId)) {
-        this.options.onLocalCookieWrite({
-          domain: normalized.domain,
-          name: normalized.name,
-          path: normalized.path,
-        });
-      }
+      this.options.onLocalCookieWrite({
+        domain: normalized.domain,
+        name: normalized.name,
+        path: normalized.path,
+      });
       return;
     }
     const suppression = this.removalSuppression(normalized, cause);
@@ -399,12 +441,16 @@ export class BrowserCookieChangeObserver {
     if (isDebugEnabled()) {
       log.debug(
         "[browser-view] witnessed cookie removal",
-        sanitizeLogFields({
-          domain: normalized.domain,
-          name: normalized.name,
-          path: normalized.path,
-          cause,
-        }),
+        sanitizeLogFields(
+          this.options.includeSessionCookieRemovals
+            ? { domain: normalized.domain, cause }
+            : {
+                domain: normalized.domain,
+                name: normalized.name,
+                path: normalized.path,
+                cause,
+              },
+        ),
       );
     }
     window.suppressedRemovals.delete(keyId);
@@ -444,7 +490,9 @@ export class BrowserCookieChangeObserver {
     if (HOUSEKEEPING_REMOVAL_CAUSES.has(cause)) return "housekeeping-cause";
     // Negative `expires` is the session-cookie sentinel the capture path
     // normalises Electron's absent `expirationDate` to.
-    if (cookie.expires < 0) return "session-cookie";
+    if (!this.options.includeSessionCookieRemovals && cookie.expires < 0) {
+      return "session-cookie";
+    }
     const attachedAt = this.attachedAt;
     if (
       attachedAt === null ||
@@ -487,13 +535,26 @@ export class BrowserCookieChangeObserver {
     this.windows.delete(domain);
   }
 
-  private async flushWindow(domain: string): Promise<void> {
+  private flushWindow(domain: string): Promise<void> {
     const window = this.windows.get(domain);
-    if (window === undefined) return;
+    if (window === undefined) return Promise.resolve();
     this.dropWindow(domain);
-    if (this.isSuppressed()) return;
+    if (this.isSuppressed()) return Promise.resolve();
     traceSuppressedRemovals(domain, window.suppressedRemovals);
     const epoch = this.suppressionEpoch;
+    const task = this.runFlushTask(domain, window, epoch);
+    this.inFlightFlushes.add(task);
+    void task.finally(() => {
+      this.inFlightFlushes.delete(task);
+    });
+    return task;
+  }
+
+  private async runFlushTask(
+    domain: string,
+    window: CoalescingWindow,
+    epoch: number,
+  ): Promise<void> {
     try {
       const delta = await this.readSlice(
         domain,

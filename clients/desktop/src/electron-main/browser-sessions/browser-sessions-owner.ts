@@ -1,22 +1,28 @@
 import { randomUUID } from "node:crypto";
 import type {
   BrowserForgetLedger,
+  BrowserForgetRemotePartitionCookies,
   BrowserPrimaryProfileDelta,
+  BrowserRemotePartitionCookiesDelta,
   BrowserSessionsClientFrame,
   BrowserSessionsServerFrame,
   BrowserSessionsUxClientFrame,
   BrowserSessionsUxServerFrame,
+  BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_COOKIES,
   NATIVE_CAPTURE_MAX_FRAME_BYTES,
   isBrowserSessionsJarServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
+import { allowsBrowserLoginSync } from "@traycer-clients/shared/host-client/browser-login-ownership";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
+import { isPersonalRemoteHost } from "@traycer-clients/shared/host-client/personal-remote-host";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { BrowserSessionsStreamClient } from "@traycer-clients/shared/host-transport/browser-sessions-stream-client";
 import type {
   StreamCloseReason,
@@ -203,6 +209,30 @@ type RemoteDesktopLifecycleAcceptanceFrame = Extract<
   { readonly kind: "remoteDesktopLifecycleAcceptance" }
 >;
 
+export interface BrowserRemotePartitionPendingWriteBack {
+  readonly pendingForgetAt: number | null;
+  readonly pendingRemovalDeltas: readonly BrowserRemotePartitionCookiesDelta[];
+}
+
+export interface BrowserSessionsRemotePartitionPort {
+  flushPartition(userId: string, hostId: string): Promise<void>;
+  forgetEpoch(userId: string, hostId: string): number;
+  captureCookies(
+    userId: string,
+    hostId: string,
+  ): Promise<readonly BrowserStorageCookie[] | null>;
+  flushPendingWriteBack(
+    userId: string,
+    hostId: string,
+    send: (pending: BrowserRemotePartitionPendingWriteBack) => boolean,
+  ): Promise<boolean>;
+  recordPendingRemovals(input: {
+    readonly userId: string;
+    readonly hostId: string;
+    readonly delta: BrowserRemotePartitionCookiesDelta;
+  }): Promise<void>;
+}
+
 export interface BrowserSessionsRegistryDeps {
   readonly directory: BrowserSessionsHostDirectory;
   readonly openTransport: (
@@ -210,6 +240,7 @@ export interface BrowserSessionsRegistryDeps {
     userId: string,
   ) => BrowserSessionsHostTransport | null;
   readonly jar: BrowserSessionsJarPort;
+  readonly remotePartitions: BrowserSessionsRemotePartitionPort;
   readonly tabs: BrowserSessionsTabPort;
   /** `null` where this desktop offers no capture of its native tabs. */
   readonly nativeCapture: BrowserSessionsNativeCapturePort | null;
@@ -512,6 +543,62 @@ export class BrowserSessionsRegistry {
   }
 
   /**
+   * Retires a closed native tab's primary ownership on any matching stream
+   * after last-tab partition flush work finishes.
+   */
+  notifyNativeTabClosed(capability: BrowserViewNativeTabCapability): void {
+    for (const stream of this.streams.values()) {
+      stream.notifyNativeTabClosed(capability);
+    }
+  }
+
+  /**
+   * Sends a coalesced remote partition cookie delta ONLY on an accepted
+   * personal remote stream belonging to `(userId, hostId)` that currently
+   * holds a live `primary` tab and whose attach sync has completed (or
+   * queues behind an attach sync currently reading its initial snapshot).
+   * Returns `false` otherwise so the caller queues removals offline.
+   */
+  sendRemotePartitionCookiesDelta(
+    userId: string,
+    hostId: string,
+    delta: BrowserRemotePartitionCookiesDelta,
+  ): boolean {
+    let bufferingCandidate: BrowserSessionsStream | null = null;
+    for (const stream of this.streams.values()) {
+      if (!stream.matchesRemotePartitionDeltaTarget(userId, hostId)) continue;
+      if (stream.sendRemotePartitionCookiesDeltaIfSynced(delta)) return true;
+      if (
+        bufferingCandidate === null &&
+        stream.isBufferingRemotePartitionAttach()
+      ) {
+        bufferingCandidate = stream;
+      }
+    }
+    return (
+      bufferingCandidate !== null &&
+      bufferingCandidate.enqueueRemotePartitionAttachDelta(delta)
+    );
+  }
+
+  /**
+   * Sends `forgetRemotePartitionCookies` to a live `@2.6` personal remote
+   * stream belonging to `(userId, hostId)` whose remote lifecycle ready frame
+   * has gone out.
+   */
+  sendForgetRemotePartitionCookies(
+    userId: string,
+    hostId: string,
+    forget: BrowserForgetRemotePartitionCookies,
+  ): boolean {
+    for (const stream of this.streams.values()) {
+      if (!stream.matchesRemotePartitionTarget(userId, hostId)) continue;
+      if (stream.sendForgetRemotePartitionCookiesNow(forget)) return true;
+    }
+    return false;
+  }
+
+  /**
    * Pushes the jar as it stands to every host this process holds a live stream
    * to - once per host, for the same reason a forget is - and answers how many
    * ACKED, not how many were written to.
@@ -699,6 +786,15 @@ class BrowserSessionsStream {
   private openedOwnerKey: string | null = null;
   /** Whether that owner is this machine's own host. */
   private openedLocally: boolean | null = null;
+  /** Whether the route is authorized for primary-jar frames (`local` or personal physical remote). */
+  private openedJarAuthorized = false;
+  /** Whether the route targets a personal remote host/sandbox eligible for remote-partition write-back. */
+  private openedPersonalRemote = false;
+  private remotePartitionAttachSyncStartedConnectionId: string | null = null;
+  private remotePartitionAttachSyncedConnectionId: string | null = null;
+  private remotePartitionAttachBufferingConnectionId: string | null = null;
+  private readonly remotePartitionAttachQueue: BrowserRemotePartitionCookiesDelta[] =
+    [];
 
   /** A registry refresh retires the old owner before another frame is used. */
   retireIfOwnerChanged(): void {
@@ -856,6 +952,16 @@ class BrowserSessionsStream {
         }
         this.openedOwnerKey = browserSessionsOwnerKey(target);
         this.openedLocally = target.kind === "local";
+        this.openedJarAuthorized =
+          target.kind === "local"
+            ? allowsBrowserLoginSync(target)
+            : isRemoteHostDirectoryEntry(target) &&
+              isPersonalRemoteHost(target);
+        this.openedPersonalRemote =
+          target.kind === "remote" &&
+          isRemoteHostDirectoryEntry(target) &&
+          target.owner?.kind !== "team" &&
+          (target.sandbox === null || target.sandbox.ownerTeamId === null);
         if (!this.ownerIsCurrent()) return;
         const transport = this.deps.openTransport(target, userId);
         if (transport === null) {
@@ -1003,14 +1109,86 @@ class BrowserSessionsStream {
    * not open took nothing.
    */
   sendJarActionFrame(frame: BrowserSessionsClientFrame): boolean {
-    if (!this.ownerIsCurrent()) return false;
+    if (!this.openedJarAuthorized || !this.ownerIsCurrent()) return false;
     if (this.connectionStatus !== "open" || this.client === null) return false;
     this.client.sendClientFrame(frame);
     return true;
   }
 
+  matchesRemotePartitionTarget(userId: string, hostId: string): boolean {
+    return (
+      !this.disposed &&
+      this.openedUserId === userId &&
+      this.hostId === hostId &&
+      this.openedPersonalRemote &&
+      this.connectionStatus === "open" &&
+      this.client !== null &&
+      this.client.supportsRemotePartitionCookieWriteBack() &&
+      this.remoteDesktopAcceptance?.accepted === true &&
+      this.ownerIsCurrent()
+    );
+  }
+
+  holdsLivePrimaryTab(): boolean {
+    return this.electronTabs?.hasLivePrimaryTab() ?? false;
+  }
+
+  matchesRemotePartitionDeltaTarget(userId: string, hostId: string): boolean {
+    return (
+      this.matchesRemotePartitionTarget(userId, hostId) &&
+      this.holdsLivePrimaryTab()
+    );
+  }
+
+  notifyNativeTabClosed(capability: BrowserViewNativeTabCapability): void {
+    if (this.hostId !== capability.hostId) return;
+    this.electronTabs?.retireClosedPrimaryRegistration(capability);
+  }
+
+  isBufferingRemotePartitionAttach(): boolean {
+    return (
+      this.connectionId !== null &&
+      this.remotePartitionAttachBufferingConnectionId === this.connectionId
+    );
+  }
+
+  enqueueRemotePartitionAttachDelta(
+    delta: BrowserRemotePartitionCookiesDelta,
+  ): boolean {
+    if (!this.isBufferingRemotePartitionAttach()) return false;
+    this.remotePartitionAttachQueue.push(delta);
+    return true;
+  }
+
+  sendRemotePartitionCookiesDeltaIfSynced(
+    delta: BrowserRemotePartitionCookiesDelta,
+  ): boolean {
+    if (
+      this.connectionId === null ||
+      this.remotePartitionAttachSyncedConnectionId !== this.connectionId ||
+      this.client === null
+    ) {
+      return false;
+    }
+    return this.client.sendRemotePartitionCookiesDelta(delta);
+  }
+
+  sendForgetRemotePartitionCookiesNow(
+    forget: BrowserForgetRemotePartitionCookies,
+  ): boolean {
+    if (
+      this.connectionId === null ||
+      this.remoteLifecycleReadyConnectionId !== this.connectionId ||
+      this.client === null
+    ) {
+      return false;
+    }
+    return this.client.sendForgetRemotePartitionCookies(forget);
+  }
+
   get primaryProfileReady(): boolean {
     return (
+      this.openedJarAuthorized &&
       this.ownerIsCurrent() &&
       (this.connectionStatus === "open" || this.streamHeld) &&
       this.localLifecycleReadySent
@@ -1239,6 +1417,8 @@ class BrowserSessionsStream {
     this.generation += 1;
     this.openedOwnerKey = null;
     this.openedLocally = null;
+    this.openedJarAuthorized = false;
+    this.openedPersonalRemote = false;
     this.retireConnection();
     this.resolveCaptureAckWaiters();
     this.forgetLedgerChanges?.dispose();
@@ -1340,6 +1520,7 @@ class BrowserSessionsStream {
       this.deps.directory.invalidate(this.hostId);
     }
     if (status === "open" && continuity !== "continued") {
+      this.retireRemotePartitionAttach();
       this.preparationUnavailable = false;
       this.remoteDesktopAcceptance = null;
       this.connectionId = randomUUID();
@@ -1388,6 +1569,7 @@ class BrowserSessionsStream {
     this.ackReceived = false;
     this.lastAckOrder = 0;
     this.standingCaptureRequestId = null;
+    this.retireRemotePartitionAttach();
     if (closed !== null) this.deps.jar.releaseForgetLedgerConnection(closed);
   }
 
@@ -1415,6 +1597,7 @@ class BrowserSessionsStream {
         this.electronTabs?.handleFrame(frame);
         return;
       case "capturePrimaryProfile":
+        if (!this.openedJarAuthorized) return;
         if (frame.standing) {
           this.standingCaptureRequestId = frame.requestId;
           return;
@@ -1427,21 +1610,27 @@ class BrowserSessionsStream {
         });
         return;
       case "primaryProfileCaptureAck":
+        if (!this.openedJarAuthorized) return;
         this.resolveCaptureAckWaiter(frame.requestId);
         return;
       case "primaryProfileObserved":
+        if (!this.openedJarAuthorized) return;
         this.applyObservedProfile(frame.domain, frame.cookies);
         return;
       case "storeKeyWrapRequest":
+        if (!this.openedJarAuthorized) return;
         this.answerStoreKeyWrap(frame.requestId, frame.rawKey);
         return;
       case "storeKeyUnwrapRequest":
+        if (!this.openedJarAuthorized) return;
         this.answerStoreKeyUnwrap(frame.requestId, frame.wrappedKey);
         return;
       case "desktopIdentityChallenge":
+        if (!this.openedJarAuthorized) return;
         this.answerIdentityChallenge(frame.requestId, frame.nonce);
         return;
       case "primaryProfileForgetLedgerAck":
+        if (!this.openedJarAuthorized) return;
         this.handleForgetLedgerAck(frame.revision);
         return;
       default:
@@ -1477,6 +1666,9 @@ class BrowserSessionsStream {
         browserSessionsLifecycle(this.connectionStatus, null),
       );
       this.remoteDesktopAcceptance = frame;
+      if (!frame.accepted) {
+        this.retireRemotePartitionAttach();
+      }
       this.emit({ kind: "frame", frame });
       if (wasPending && this.connectionStatus === "open") {
         this.emitStatus(
@@ -1484,6 +1676,20 @@ class BrowserSessionsStream {
           null,
           "continued",
         );
+      }
+      const connectionId = this.connectionId;
+      if (
+        !this.disposed &&
+        frame.accepted &&
+        connectionId !== null &&
+        this.connectionStatus === "open" &&
+        this.openedPersonalRemote &&
+        (this.client?.supportsRemotePartitionCookieWriteBack() ?? false) &&
+        this.ownerIsCurrent() &&
+        this.remotePartitionAttachSyncStartedConnectionId !== connectionId
+      ) {
+        this.remotePartitionAttachSyncStartedConnectionId = connectionId;
+        void this.runRemotePartitionAttachSync(connectionId);
       }
       return;
     }
@@ -1513,7 +1719,11 @@ class BrowserSessionsStream {
     }
     if (!this.snapshotReady) return;
     const localHostId = this.deps.localHostId();
-    if (localHostId !== null && !this.localLifecycleReadySent) {
+    if (
+      this.openedJarAuthorized &&
+      localHostId !== null &&
+      !this.localLifecycleReadySent
+    ) {
       const supportsDemandPlacement =
         this.client?.supportsDemandPlacement() ?? false;
       if (this.demandOnly && !supportsDemandPlacement) {
@@ -1587,6 +1797,204 @@ class BrowserSessionsStream {
       deviceLabel,
     });
     this.sendNativeGuestReleaseCapabilityOnce(connectionId);
+  }
+
+  private retireRemotePartitionAttach(): void {
+    const userId = this.openedUserId;
+    if (userId !== null && this.remotePartitionAttachQueue.length > 0) {
+      this.persistDeltasAsPending(
+        userId,
+        this.remotePartitionAttachQueue.splice(0),
+      );
+    } else {
+      this.remotePartitionAttachQueue.length = 0;
+    }
+    this.remotePartitionAttachSyncStartedConnectionId = null;
+    this.remotePartitionAttachSyncedConnectionId = null;
+    this.remotePartitionAttachBufferingConnectionId = null;
+  }
+
+  private persistDeltasAsPending(
+    userId: string,
+    deltas: readonly BrowserRemotePartitionCookiesDelta[],
+  ): void {
+    for (const delta of deltas) {
+      void this.deps.remotePartitions
+        .recordPendingRemovals({ userId, hostId: this.hostId, delta })
+        .catch((error: unknown) => {
+          log.warn(
+            "[browser-sessions] persisting pending remote partition delta failed",
+            {
+              hostId: this.hostId,
+              error: describeLogError(error),
+            },
+          );
+        });
+    }
+  }
+
+  private async runRemotePartitionAttachSync(
+    connectionId: string,
+  ): Promise<void> {
+    const userId = this.openedUserId;
+    if (userId === null) return;
+    const stillValid = (): boolean =>
+      !this.disposed &&
+      this.openedUserId === userId &&
+      this.openedPersonalRemote &&
+      this.connectionId === connectionId &&
+      this.connectionStatus === "open" &&
+      this.client !== null &&
+      this.client.supportsRemotePartitionCookieWriteBack() &&
+      this.remoteDesktopAcceptance?.accepted === true &&
+      this.ownerIsCurrent();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (!stillValid()) return;
+      try {
+        await this.deps.remotePartitions.flushPartition(userId, this.hostId);
+      } catch (error) {
+        log.warn(
+          "[browser-sessions] flushing remote partition observer failed",
+          {
+            hostId: this.hostId,
+            error: describeLogError(error),
+          },
+        );
+      }
+      if (!stillValid()) return;
+      this.remotePartitionAttachBufferingConnectionId = connectionId;
+      this.remotePartitionAttachQueue.length = 0;
+      const epochBefore = this.deps.remotePartitions.forgetEpoch(
+        userId,
+        this.hostId,
+      );
+      const capturedAt = Date.now();
+      let snapshotCookies: readonly BrowserStorageCookie[] | null = null;
+      try {
+        snapshotCookies = await this.deps.remotePartitions.captureCookies(
+          userId,
+          this.hostId,
+        );
+      } catch (error) {
+        log.warn("[browser-sessions] remote partition attach snapshot failed", {
+          hostId: this.hostId,
+          error: describeLogError(error),
+        });
+        this.persistDeltasAsPending(
+          userId,
+          this.remotePartitionAttachQueue.splice(0),
+        );
+        this.remotePartitionAttachBufferingConnectionId = null;
+        return;
+      }
+      if (!stillValid()) {
+        this.persistDeltasAsPending(
+          userId,
+          this.remotePartitionAttachQueue.splice(0),
+        );
+        this.remotePartitionAttachBufferingConnectionId = null;
+        return;
+      }
+      if (
+        this.deps.remotePartitions.forgetEpoch(userId, this.hostId) !==
+        epochBefore
+      ) {
+        this.remotePartitionAttachBufferingConnectionId = null;
+        this.remotePartitionAttachQueue.length = 0;
+        continue;
+      }
+      if (snapshotCookies === null) {
+        this.remotePartitionAttachBufferingConnectionId = null;
+        this.remotePartitionAttachSyncedConnectionId = connectionId;
+        this.remotePartitionAttachQueue.length = 0;
+        return;
+      }
+      let flushed = false;
+      try {
+        flushed = await this.deps.remotePartitions.flushPendingWriteBack(
+          userId,
+          this.hostId,
+          (pending) => {
+            if (!stillValid()) return false;
+            if (pending.pendingForgetAt !== null) {
+              const sentForget =
+                this.client?.sendForgetRemotePartitionCookies({
+                  forgottenAt: pending.pendingForgetAt,
+                }) ?? false;
+              if (!sentForget) return false;
+            }
+            for (const pendingDelta of pending.pendingRemovalDeltas) {
+              const sentDelta =
+                this.client?.sendRemotePartitionCookiesDelta(pendingDelta) ??
+                false;
+              if (!sentDelta) return false;
+            }
+            return true;
+          },
+        );
+      } catch (error) {
+        log.warn(
+          "[browser-sessions] remote partition pending write-back flush failed",
+          {
+            hostId: this.hostId,
+            error: describeLogError(error),
+          },
+        );
+        this.persistDeltasAsPending(
+          userId,
+          this.remotePartitionAttachQueue.splice(0),
+        );
+        this.remotePartitionAttachBufferingConnectionId = null;
+        return;
+      }
+      if (!flushed || !stillValid()) {
+        this.persistDeltasAsPending(
+          userId,
+          this.remotePartitionAttachQueue.splice(0),
+        );
+        this.remotePartitionAttachBufferingConnectionId = null;
+        return;
+      }
+      if (
+        this.deps.remotePartitions.forgetEpoch(userId, this.hostId) !==
+        epochBefore
+      ) {
+        this.remotePartitionAttachBufferingConnectionId = null;
+        this.remotePartitionAttachQueue.length = 0;
+        continue;
+      }
+      const sentSnapshot =
+        this.client?.sendRemotePartitionCookiesSnapshot({
+          cookies: [...snapshotCookies],
+          capturedAt,
+        }) ?? false;
+      if (!sentSnapshot) {
+        this.persistDeltasAsPending(
+          userId,
+          this.remotePartitionAttachQueue.splice(0),
+        );
+        this.remotePartitionAttachBufferingConnectionId = null;
+        return;
+      }
+      this.remotePartitionAttachBufferingConnectionId = null;
+      this.remotePartitionAttachSyncedConnectionId = connectionId;
+      const queued = this.remotePartitionAttachQueue.splice(0);
+      for (const [index, delta] of queued.entries()) {
+        const sent =
+          this.holdsLivePrimaryTab() &&
+          (this.client?.sendRemotePartitionCookiesDelta(delta) ?? false);
+        if (!sent) {
+          this.persistDeltasAsPending(userId, queued.slice(index));
+          break;
+        }
+      }
+      return;
+    }
+    this.persistDeltasAsPending(
+      userId,
+      this.remotePartitionAttachQueue.splice(0),
+    );
+    this.remotePartitionAttachBufferingConnectionId = null;
   }
 
   private async sendRemoteDesktopLifecycleReady(

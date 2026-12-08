@@ -404,4 +404,50 @@ describe("browser-contracts-v1-bridge", () => {
     expect(browserSessionsServerFrameSchema.parse(lifted)).toEqual(lifted);
     expect(lifted.session.tabs[0]?.nativePlacement).toBeNull();
   });
+
+  it("ignores all 2.6 remote-partition cookie write-back frames on @1, which the frozen line rejects", () => {
+    const cookie = {
+      name: "sid",
+      value: "secret-cookie",
+      domain: "example.com",
+      path: "/",
+      expires: -1,
+      httpOnly: true,
+      secure: true,
+      sameSite: "Lax" as const,
+      partitionKey: null,
+    };
+    const v26Frames = [
+      {
+        kind: "remotePartitionCookiesSnapshot",
+        hasBinaryPayload: false,
+        cookies: [cookie],
+        capturedAt: 1_000,
+      },
+      {
+        kind: "remotePartitionCookiesDelta",
+        hasBinaryPayload: false,
+        domain: "example.com",
+        cookies: [cookie],
+        removedKeys: [{ domain: "example.com", name: "old", path: "/" }],
+        capturedAt: 2_000,
+      },
+      {
+        kind: "forgetRemotePartitionCookies",
+        hasBinaryPayload: false,
+        forgottenAt: 3_000,
+      },
+    ] as const;
+
+    for (const frame of v26Frames) {
+      expect(browserSessionsClientFrameSchemaV10.safeParse(frame).success).toBe(
+        false,
+      );
+      expect(
+        projectBrowserSessionsClientFrameToV10(
+          browserSessionsClientFrameSchema.parse(frame),
+        ),
+      ).toEqual({ kind: "ignored" });
+    }
+  });
 });
