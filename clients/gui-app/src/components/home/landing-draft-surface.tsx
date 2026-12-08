@@ -12,6 +12,7 @@ import { SurfaceActivityProvider } from "@/components/home/composer/surface-acti
 import { HostUpdateBanner } from "@/components/home/host-update-banner";
 import { AccessCheckNotice } from "@/components/home/access-check-notice";
 import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector/host-workspace-selector";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { CurrentTasksSection } from "@/components/home/current-tasks-section";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
 import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
@@ -28,6 +29,7 @@ import {
   restoreLandingSurfaceFocus,
 } from "@/components/home/landing-surface-focus-restore";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
+import { registerSurfaceFocusRestore } from "@/lib/focus/surface-focus-restore";
 import { LandingAppearanceWallpaper } from "@/components/home/landing-appearance-wallpaper";
 import { Palette } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -80,6 +82,7 @@ export function LandingDraftSurface() {
     () => ({ kind: "home" as const, draftId }),
     [draftId],
   );
+  const hostStarting = useHostReadinessController().startPageAwaitingHost;
   const workspaceControls = useMemo(
     () => renderLandingWorkspaceControls.bind(null, workspaceSurface),
     [workspaceSurface],
@@ -142,6 +145,14 @@ export function LandingDraftSurface() {
       focusRestorationTargetRef.current,
     );
   }, [draftId, paneActivationFocusIntent, surfaceEffectivelyFocused]);
+
+  useEffect(() => {
+    if (!surfaceEffectivelyFocused) return;
+    return registerSurfaceFocusRestore(() => {
+      if (isMobileApp()) return;
+      restoreLandingSurfaceFocus(draftId, surfaceRef.current, null);
+    });
+  }, [draftId, surfaceEffectivelyFocused]);
 
   return (
     <div
@@ -227,7 +238,10 @@ export function LandingDraftSurface() {
           </div>
 
           <FirstTaskLandingGuide
-            enabled={surfaceEffectivelyFocused}
+            enabled={firstTaskGuideEnabled(
+              surfaceEffectivelyFocused,
+              hostStarting,
+            )}
             rootRef={surfaceRef}
             workspaceFolders={workspaceFolders}
           />
@@ -422,6 +436,13 @@ function CustomizeStartPageButton() {
       </TooltipWrapper>
     </div>
   );
+}
+
+function firstTaskGuideEnabled(
+  surfaceEffectivelyFocused: boolean,
+  hostStarting: boolean,
+): boolean {
+  return surfaceEffectivelyFocused && !hostStarting;
 }
 
 function renderLandingWorkspaceControls(

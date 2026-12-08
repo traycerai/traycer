@@ -678,3 +678,33 @@ describe("the scrubber's own time readout", () => {
     expect(new Set(readings).size).toBe(24);
   });
 });
+
+describe("the follow-live dot", () => {
+  beforeEach(() => {
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  it("holds still while following and while detached", () => {
+    render(<CommGraphTransportBar epicId={EPIC} events={EVENTS} />);
+    const button = screen.getByTestId("comm-graph-transport-follow-live");
+
+    expect(button.getAttribute("data-following")).toBe("true");
+    expect(screen.getByLabelText("Following live")).not.toBeNull();
+    expect(button.querySelector(".status-ping")).toBeNull();
+
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC, commGraphCursorForEvent(EVENTS[3]));
+    });
+
+    expect(button.getAttribute("data-following")).toBe("false");
+    expect(screen.getByLabelText("Detached from live")).not.toBeNull();
+    expect(button.querySelector(".status-ping")).toBeNull();
+  });
+});

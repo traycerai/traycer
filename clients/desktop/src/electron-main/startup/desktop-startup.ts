@@ -618,10 +618,14 @@ async function timed(
   } catch (err) {
     log.warn("[startup] step failed", { phase, step, err });
   } finally {
-    log.debug("[startup] step", {
+    // INFO: a packaged build's log is the only record of where its start
+    // went. One line per on-ready and deferred step, names and times only.
+    const end = performance.now();
+    log.info("[startup] step", {
       phase,
       step,
-      ms: Math.round(performance.now() - start),
+      ms: Math.round(end - start),
+      msSinceStart: Math.round(end),
     });
   }
 }

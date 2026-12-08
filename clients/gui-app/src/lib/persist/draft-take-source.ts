@@ -10,6 +10,7 @@ import {
   authorDesktopDraft,
   desktopLandingSends,
   occupyDesktopDraftSlot,
+  releaseDesktopDraftSlot,
 } from "./landing-sends-port";
 import { preferenceStorage } from "./preference-storage";
 
@@ -88,6 +89,24 @@ export function occupyComposerDraft(address: DraftTakeAddress): void {
   if (accountId !== undefined)
     occupyDesktopDraftSlot(
       address,
+      preferenceStorage.editClearRevision(),
+      accountId,
+    );
+}
+
+/**
+ * A host delete took `draftId` off the address's row: main stops resolving
+ * the address's edits onto it before this window's next edit asks.
+ */
+export function releaseDeletedDraftSlot(
+  address: DraftTakeAddress,
+  draftId: string,
+): void {
+  const accountId = useAuthStore.getState().profile?.userId;
+  if (accountId !== undefined)
+    releaseDesktopDraftSlot(
+      address,
+      draftId,
       preferenceStorage.editClearRevision(),
       accountId,
     );

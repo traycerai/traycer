@@ -363,10 +363,11 @@ it("does not revive a remapped draft when submitting after an earlier own projec
   // Hold Turn A and Turn B projections so Turn A can rehydrate ahead of Turn B.
   projections.hold();
   store.setSelection(address, { from: 1, to: 1 }, target.hostId);
+  // A caret in a chat with no draft mints no id; the first typed text does.
+  store.setSnapshot(address, composerDoc("h"), { from: 2, to: 2 });
   const localDraftId =
     sender.composer.readComposerDraftSnapshot(address).draftId;
   if (localDraftId === null) throw new Error("expected a local draft id");
-  store.setSnapshot(address, composerDoc("h"), { from: 2, to: 2 });
   sender.composer.recordComposerAuthoredEdit(address);
   await main.flush();
   const turnACount = projections.count();

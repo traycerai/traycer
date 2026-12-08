@@ -9,6 +9,7 @@ import { usePaneAwareContentGuard } from "@/components/epic-tabs/pane-visibility
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
+import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
 import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 
 function Dialog({
@@ -90,7 +91,7 @@ function DialogContent({
   // keeps its open state and the owner keeps any staged form state, ready to
   // re-present when the region returns.
   const concealed = usePortalConcealed();
-  const contentRef = useOverlayDragSuppressionRef(ref);
+  const contentRef = useDialogSurfaceRef(useOverlayDragSuppressionRef(ref));
   const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
     useOverlayFocusReturn(contentRef, handleCloseAutoFocus);
   if (!paneFocused || concealed) return null;

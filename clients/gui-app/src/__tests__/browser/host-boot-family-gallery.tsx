@@ -363,6 +363,7 @@ function Face(): ReactElement {
             readinessFor: () => gateReadiness(face),
             defaultHostPresentation: gatePresentation(face),
             hasBeenDefaultHostReady: false,
+            startPageAwaitingHost: false,
           }}
         >
           <GateFrame>

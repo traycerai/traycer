@@ -1562,6 +1562,18 @@ export function useChatTimelineFollowLatch(
   // held-back write may land after, until the next report; and before the
   // first.
   const expectedScrollTopRef = useRef<number | null>(null);
+  // A box with no area (a `display:none` ancestor) has no offset to keep:
+  // collapsing resets it with no report, so the expected offset would
+  // describe a view that is gone, and the first read once the box is laid out
+  // again would charge the reset to the reader as a departure. Unknown, that
+  // read finds nothing moved; only a report starts the ledger again, as after
+  // reader input. Maintenance calls this when it finds the box unmeasurable,
+  // and the latch's own resize observer runs maintenance when the box goes to
+  // zero, so a box that collapses at its hide or later while hidden is
+  // covered alike.
+  const forgetCollapsedView = useCallback((): void => {
+    expectedScrollTopRef.current = null;
+  }, []);
   // The whole geometry this latch last saw, which the ledger above keeps only
   // the offset of. A viewport growing clamps the view with nothing to announce
   // it, and the only way to know the browser did that is to compare the end
@@ -3076,7 +3088,10 @@ export function useChatTimelineFollowLatch(
     const node = list?.getScrollableNode();
     if (!list || !node) return;
     const geometry = readScrollGeometry(node);
-    if (!isChatTimelineGeometryMeasurable(geometry)) return;
+    if (!isChatTimelineGeometryMeasurable(geometry)) {
+      forgetCollapsedView();
+      return;
+    }
     // As on the report path: the clamp a grown viewport forced is absorbed
     // before this read can charge it to the reader.
     noteViewportGrowthClamp(geometry);
@@ -3133,6 +3148,7 @@ export function useChatTimelineFollowLatch(
     followReachedReaderEnd,
     followReaderEndArrivalOnRead,
     followReaderMomentumArrival,
+    forgetCollapsedView,
     isCorrectionSuppressed,
     listRef,
     noteOwedDeparture,

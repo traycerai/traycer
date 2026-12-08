@@ -1114,14 +1114,13 @@ export function BackgroundItemsPanel(props: {
     [managedCommands, heldCommandIds],
   );
   // The chip's number comes from the same helper, so the two cannot disagree.
-  const baseSummary = backgroundHeaderSummary(
-    backgroundSectionCounts({
-      tree,
-      runningManagedCommandIds: managedCommands.map((command) => command.id),
-      heldManagedCommandIds: heldManagedCommands.map((held) => held.commandId),
-      portForwardCount: portForwards.length,
-    }),
-  );
+  const counts = backgroundSectionCounts({
+    tree,
+    runningManagedCommandIds: managedCommands.map((command) => command.id),
+    heldManagedCommandIds: heldManagedCommands.map((held) => held.commandId),
+    portForwardCount: portForwards.length,
+  });
+  const baseSummary = backgroundHeaderSummary(counts);
   const extraCount = extraRows.filter((row) => row.countable).length;
   const headerSummary = statusSummary(fresh, baseSummary, extraCount);
   const deliverHeld = useManagedCommandDeliverHeld(props.chatId);
@@ -1322,7 +1321,11 @@ export function BackgroundItemsPanel(props: {
       variant="panel"
     >
       <div className="flex items-stretch">
-        <BackgroundItemsHeader open={open} headerSummary={headerSummary} />
+        <BackgroundItemsHeader
+          open={open}
+          headerSummary={headerSummary}
+          running={counts.working}
+        />
         <div className="flex shrink-0 items-center gap-1 pr-1.5">{actions}</div>
       </div>
       <CollapsibleContent>
@@ -1403,9 +1406,12 @@ function sessionStopDialogDescription(input: {
 export function BackgroundItemsHeader({
   open,
   headerSummary,
+  running,
 }: {
   open: boolean;
   headerSummary: string;
+  /** A task or shell in the section is doing work now; a rate-limit wait is not. */
+  running: boolean;
 }) {
   return (
     <CollapsibleTrigger
@@ -1422,6 +1428,7 @@ export function BackgroundItemsHeader({
       <LivePulse
         size="xs"
         tone="active"
+        running={running}
         ariaLabel="Background activity"
         className={undefined}
       />

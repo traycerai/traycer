@@ -2864,18 +2864,8 @@ export const lastFallbackOutcomeSchema = lazySchema(() =>
 export type LastFallbackOutcome = z.infer<typeof lastFallbackOutcomeSchema>;
 
 /**
- * The provider's predicted next prompt for this chat (`chat.subscribe@1.20`),
- * for a click-to-fill chip above the composer. The chip fills the composer
- * and never sends.
- *
- * Carried the way `lastFallbackOutcome` is, on the snapshot AND on
- * `turnStateChanged`: it outlives the provider frame that produced it (which
- * lands after the turn has already ended), and an ABSENT key CLEARS - the host
- * drops it on any send, any run opening and teardown, and a renderer that kept
- * its last value would offer a suggestion for a conversation that has moved
- * on. Live state only: never persisted, never published.
- *
- * Model-authored text, rendered as plain text.
+ * Current hosts never set `suggestedPrompt`, and current clients ignore it. It
+ * stays because no minor on this line may remove a key an earlier minor had.
  */
 export const chatSuggestedPromptSchema = lazySchema(() => z.string());
 
@@ -3021,11 +3011,14 @@ export const chatSnapshotSchemaPreUltracode = lazySchema(() =>
     // because its whole job is to be readable after the incident's transcript
     // row has left the bounded tail.
     lastFallbackOutcome: lastFallbackOutcomeSchema.optional(),
-    // The `1.20` live-only keys, kept in step with the windowed snapshot for
-    // the reason `portForwards` is above. No line that binds this shape can
-    // carry them - every full-snapshot line is below `1.20` - so the host
-    // deletes both from every snapshot it sends on one.
+    // Current hosts never set it and current clients ignore it; it stays
+    // because a minor on this line cannot remove a key - see
+    // `chatSuggestedPromptSchema`.
     suggestedPrompt: chatSuggestedPromptSchema.optional(),
+    // The `1.20` live-only estimate, kept in step with the windowed snapshot
+    // for the reason `portForwards` is above. No line that binds this shape can
+    // carry it - every full-snapshot line is below `1.20` - so the host deletes
+    // it from every snapshot it sends on one.
     thinkingTokensEstimate: chatThinkingTokensEstimateSchema.optional(),
     // Absent on older hosts; clients then approximate queue admission locally.
     sendWouldQueue: z.boolean().optional(),
@@ -3124,12 +3117,13 @@ const chatSubscribeTurnStateChangedServerFrameSchemaV118 = lazySchema(() =>
 );
 
 // The live frame (`chat.subscribe@1.20`): the cron kind in `backgroundItems`
-// and the provider's suggested prompt. `.extend` over an existing key keeps
-// its position, so the new key lands last and nothing else moves.
+// and `suggestedPrompt`. `.extend` over an existing key keeps its position, so
+// the new key lands last and nothing else moves.
 const chatSubscribeTurnStateChangedServerFrameSchema = lazySchema(() =>
   chatSubscribeTurnStateChangedServerFrameSchemaV118.extend({
     backgroundItems: z.array(backgroundItemSchema).optional(),
-    // Same rule as the fallback keys: an absent key CLEARS the chip - see
+    // Current hosts never set it and current clients ignore it; it stays
+    // because a minor on this line cannot remove a key - see
     // `chatSuggestedPromptSchema`.
     suggestedPrompt: chatSuggestedPromptSchema.optional(),
   }),
@@ -6539,7 +6533,9 @@ const chatWindowedSnapshotSchemaV120 = lazySchema(() =>
     // Both cards gain `cautious` and `displayFacts` on this line.
     pendingFileEditApprovals: z.array(chatFileEditApprovalStateSchema),
     backgroundItems: z.array(backgroundItemSchemaPreCronNextRun).optional(),
-    // The provider's predicted next prompt - see `chatSuggestedPromptSchema`.
+    // Current hosts never set it and current clients ignore it; it stays
+    // because a minor on this line cannot remove a key - see
+    // `chatSuggestedPromptSchema`.
     suggestedPrompt: chatSuggestedPromptSchema.optional(),
     // The latest thinking-token estimate for the active turn, so a reconnect
     // mid-thought is not blank - see `thinkingTokens` for the live updates.
@@ -8355,8 +8351,8 @@ export const chatSubscribeV119 = defineStreamRpcContract({
  * `1.20` adds six host-authored surfaces, every one of them live-only state -
  * nothing here is persisted, published or written to a chat-sync record:
  *
- *   - `suggestedPrompt` on the snapshot and on `turnStateChanged`, where an
- *     absent key clears the chip;
+ *   - `suggestedPrompt` on the snapshot and on `turnStateChanged` (current
+ *     hosts never set it - see `chatSuggestedPromptSchema`);
  *   - `thinkingTokensEstimate` on the snapshot, and the light `thinkingTokens`
  *     frame that updates it;
  *   - the `cron` background-item kind, which has no `scheduledFor` and no stop

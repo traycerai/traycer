@@ -24,15 +24,20 @@ import { hostFailureReportIssueAction } from "@/components/layout/host-failure-r
 import { compatibilityPresentation } from "@/components/layout/host-compatibility-presentation";
 import {
   HostReadinessControllerContext,
+  admitsStartPageBeforeHost,
   gateBlocksApp,
   gateCardReadiness,
+  gateCoverReadiness,
+  gateLatch,
   isHostDialable,
+  type GateCoverReadiness,
   type GateDrawnReadiness,
   targetPresentsLocalHostLifecycle,
   projectDefaultHostReadiness,
   resolveSurfaceReadiness,
   useHostReadinessController,
   useSurfaceReadiness,
+  windowNarratorOwns,
   type DefaultHostReadinessPresentation,
   type HostReadinessController,
   type HostReadinessScope,
@@ -52,7 +57,11 @@ import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostDiscoveryConcluded } from "@/hooks/host/use-host-discovery-concluded";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
-import { windowNarrationAwaitsDiscovery } from "@/lib/host/window-narration";
+import {
+  findLease,
+  isServingLease,
+  windowNarrationAwaitsDiscovery,
+} from "@/lib/host/window-narration";
 import {
   useHostCompatibility,
   type HostCompatibility,
@@ -73,6 +82,8 @@ import {
   hostLifecycleSetRefusalCopy,
 } from "@/lib/host/host-lifecycle-copy";
 import { appLogger, describeLogError } from "@/lib/logger";
+import { cn } from "@/lib/utils";
+import { BELOW_APP_HEADER_TOP_CLASS } from "@/components/layout/header/app-header-height";
 import {
   admitsLocalPlane,
   useAuthStore,
@@ -92,6 +103,11 @@ import { useStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 export function HostReadinessControllerProvider(props: {
   readonly onConfigureShell: () => void;
   readonly onOpenSettings: () => void;
+  /**
+   * Whether the window is showing its Start page, from the caller's router
+   * (`useStartPageShown`): this controller sits above the router.
+   */
+  readonly startPageShown: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const binding = useHostBinding();
@@ -107,6 +123,13 @@ export function HostReadinessControllerProvider(props: {
   // The authority's own verdicts, for the default-host readiness arm below.
   const leases = useHostLeases();
   const authorityAttached = useSelectionAuthorityAttached();
+  // The host the authority is trying to serve this window from: the person's
+  // preference, else this machine's host once the authority's fleet knows it.
+  // Distinct from the effective host, which stays null until one is usable.
+  const authorityTargetHostId = useSelectionAuthorityStore(
+    (state) => state.targetHostId,
+  );
+  const shellAdmission = useShellLocalPlaneAdmission();
   const servedByPool = useServingPeerHostId() === POOL_HOST_ID;
   // The app-wide client, resolved from that id. It used to be the spine, whose
   // answer came from the active slot; P4.2 deleted the slot, so the id-pinned
@@ -158,6 +181,13 @@ export function HostReadinessControllerProvider(props: {
     hasLocalHost: runnerHost.hasLocalHost,
     targetEntry,
     selectionIntent,
+  });
+  const localHostId =
+    selectionIntent === null ? null : selectionIntent.localHostId;
+  const targetsThisMachine = authorityAimsAtThisMachine({
+    attached: authorityAttached,
+    targetHostId: authorityTargetHostId,
+    localHostId,
   });
   // Keyed on INTENT, not on "not remote". Keying it on the latter armed the
   // real local lifecycle for an unresolved remote selection:
@@ -222,6 +252,10 @@ export function HostReadinessControllerProvider(props: {
           compatibility={compatibility}
           targetKind={targetKind}
           localBootIntent={localBootIntent}
+          startPageShown={props.startPageShown}
+          shellAdmitted={shellAdmission.admitted}
+          targetsThisMachine={targetsThisMachine}
+          localHostId={localHostId}
           onConfigureShell={props.onConfigureShell}
           onRefreshDirectory={refreshDirectory}
           onOpenSettings={props.onOpenSettings}
@@ -254,6 +288,13 @@ function HostReadinessControllerContents(props: {
   readonly compatibility: HostCompatibility;
   readonly targetKind: HostTargetKind;
   readonly localBootIntent: boolean;
+  readonly startPageShown: boolean;
+  /** `useShellLocalPlaneAdmission`, the gate's own admission. */
+  readonly shellAdmitted: boolean;
+  /** `authorityAimsAtThisMachine`. */
+  readonly targetsThisMachine: boolean;
+  /** This machine's own local host id, as the directory knows it. */
+  readonly localHostId: string | null;
   readonly onConfigureShell: () => void;
   readonly onRefreshDirectory: () => void;
   readonly onOpenSettings: () => void;
@@ -331,6 +372,40 @@ function HostReadinessControllerContents(props: {
     ],
   );
 
+  const resolveComputerReadiness = useCallback((): SurfaceReadiness => {
+    const readiness = resolveSurfaceReadiness({
+      scope: "default-host",
+      tabHostId: null,
+      authStatus: props.authStatus,
+      activeHostId: props.activeHostId,
+      requestContextUserId: props.requestContextUserId,
+      directoryEntries: props.directoryEntries,
+      hasReadySessionFor: props.hasReadySessionFor,
+      hasLocalHost: props.hasLocalHost,
+      hasMobileNoHost: props.hasMobileNoHost,
+      poolBuild: props.poolBuild,
+      servedByPool: false,
+      leases: props.leases,
+      authorityAttached: props.authorityAttached,
+    });
+    return projectDefaultHostReadiness({
+      readiness,
+      presentation: defaultHostPresentation,
+    });
+  }, [
+    defaultHostPresentation,
+    props.activeHostId,
+    props.authStatus,
+    props.directoryEntries,
+    props.hasReadySessionFor,
+    props.hasLocalHost,
+    props.hasMobileNoHost,
+    props.poolBuild,
+    props.leases,
+    props.authorityAttached,
+    props.requestContextUserId,
+  ]);
+
   // THE GATE'S LATCH, lifted from `DefaultHostReadyGate` because the window
   // modal now needs it too - see `HostReadinessController.hasBeenDefaultHostReady`
   // for why, and for why it stays render-adjusted rather than moving to an
@@ -344,11 +419,67 @@ function HostReadinessControllerContents(props: {
   // extra pass per window rather than a recurring global invalidation.
   const [hasBeenDefaultHostReady, setHasBeenDefaultHostReady] =
     useState<boolean>(false);
-  if (
-    resolveFor("default-host", null).kind === "ready" &&
-    !hasBeenDefaultHostReady
-  ) {
+  const defaultHostReadiness = resolveFor("default-host", null);
+  if (defaultHostReadiness.kind === "ready" && !hasBeenDefaultHostReady) {
     setHasBeenDefaultHostReady(true);
+  }
+  // Evaluated against this machine's own computer readiness (not `servedByPool`'s
+  // immediate `ready`), with its own monotonic settle latch: once the computer
+  // has been ready (or its start wait has ended on the pool),
+  // `startPageWaitSettled` latches so a later host restart or switch never
+  // re-enters the cold-start Start page wait.
+  //
+  // The pool serving the window opens the gate at once, before `startPageShown`
+  // or `removalChecked` settles, so the Start page can mount under it while
+  // this machine's host is still starting. The wait arms on that first
+  // pool-served frame too (`poolAwaitingLocalHost`), or the composer would draw
+  // the pool's actions until those settle. A removal answered meanwhile ends
+  // the wait through `presentation.removed`.
+  const [startPageWaitSettled, setStartPageWaitSettled] =
+    useState<boolean>(false);
+  const [startPageAwaitingHost, setStartPageAwaitingHost] =
+    useState<boolean>(false);
+  const computerReadiness = resolveComputerReadiness();
+  const waitEnded = startPageWaitEnded({
+    computerReadiness,
+    servedByPool: props.servedByPool,
+    localHostServing: isServingLease(
+      findLease(props.leases, props.localHostId),
+    ),
+    presentation: defaultHostPresentation,
+  });
+  const nextStartPageWaitSettled =
+    startPageWaitSettled || computerReadiness.kind === "ready" || waitEnded;
+  if (nextStartPageWaitSettled !== startPageWaitSettled) {
+    setStartPageWaitSettled(true);
+  }
+  const requestContextRestored = props.requestContextUserId !== null;
+  const poolAwaitingLocalHost =
+    props.servedByPool &&
+    props.shellAdmitted &&
+    requestContextRestored &&
+    props.targetsThisMachine &&
+    windowNarratorOwns(computerReadiness);
+  const nextStartPageAwaitingHost = startPageAwaitingHost
+    ? !waitEnded
+    : !nextStartPageWaitSettled &&
+      (poolAwaitingLocalHost ||
+        admitsStartPageBeforeHost({
+          startPageShown: props.startPageShown,
+          shellAdmitted: props.shellAdmitted,
+          requestContextRestored,
+          targetsThisMachine: props.targetsThisMachine,
+          // A host this machine reports running has not been removed, and its
+          // removal is never read: provisioning, and the read with it, is
+          // armed only while the host is down. On a relaunch the host is up
+          // before the page opens and still has to finish connecting.
+          removalChecked:
+            props.lifecycle.provisioning.removalChecked ||
+            props.lifecycle.localHostState === "ready",
+          readiness: computerReadiness,
+        }));
+  if (nextStartPageAwaitingHost !== startPageAwaitingHost) {
+    setStartPageAwaitingHost(nextStartPageAwaitingHost);
   }
 
   const controller = useMemo<HostReadinessController>(
@@ -356,8 +487,14 @@ function HostReadinessControllerContents(props: {
       readinessFor: resolveFor,
       defaultHostPresentation,
       hasBeenDefaultHostReady,
+      startPageAwaitingHost,
     }),
-    [resolveFor, defaultHostPresentation, hasBeenDefaultHostReady],
+    [
+      resolveFor,
+      defaultHostPresentation,
+      hasBeenDefaultHostReady,
+      startPageAwaitingHost,
+    ],
   );
 
   return (
@@ -428,6 +565,50 @@ function resolveLocalBootIntent(args: {
   const { selectedHostId, localHostId } = args.selectionIntent;
   if (selectedHostId === null) return true;
   return localHostId !== null && selectedHostId === localHostId;
+}
+
+/**
+ * Whether the attached selection authority aims this window at this machine's
+ * own host, which the directory knows by id: its target is that host, or it
+ * has none yet - no preference, and its fleet has not read the local host's
+ * id while the host is down. A target naming another machine, an authority
+ * that has not attached, or no known local host (a first install) is not.
+ */
+function authorityAimsAtThisMachine(args: {
+  readonly attached: boolean;
+  readonly targetHostId: string | null;
+  readonly localHostId: string | null;
+}): boolean {
+  if (!args.attached || args.localHostId === null) return false;
+  return args.targetHostId === null || args.targetHostId === args.localHostId;
+}
+
+/**
+ * Whether a Start page's wait for this machine's host is over
+ * (`HostReadinessController.startPageAwaitingHost`): that host serves the
+ * window - the default host is ready and not the server pool, or the pool
+ * serves the window and this host's lease serves too - or, with the pool
+ * serving, this host's start has failed, been removed or gone slow. The page
+ * then falls back to the pool's composer rather than wait on a start nothing
+ * narrates while the pool serves.
+ */
+function startPageWaitEnded(args: {
+  readonly computerReadiness: SurfaceReadiness;
+  readonly servedByPool: boolean;
+  readonly localHostServing: boolean;
+  readonly presentation: DefaultHostReadinessPresentation;
+}): boolean {
+  if (!args.servedByPool) return args.computerReadiness.kind === "ready";
+  if (args.localHostServing && args.computerReadiness.kind === "ready") {
+    return true;
+  }
+  const { presentation } = args;
+  return (
+    presentation.provisioningError !== null ||
+    presentation.ensureFailure !== null ||
+    presentation.removed ||
+    presentation.stage === "slow"
+  );
 }
 
 function presentationFromLifecycle(args: {
@@ -547,7 +728,12 @@ export function SurfaceReadinessFallback(props: {
  * drive host-dependent affordances during setup.
  *
  * After the first `ready` render the gate LATCHES and never replaces the app
- * again (one exception below). Blocking a second time is what made every host
+ * again (one exception below). A window showing its Start page while this
+ * machine's host starts latches without waiting for it
+ * (`HostReadinessController.startPageAwaitingHost`): its composer takes typing
+ * while the host comes up, and a local terminal it then reaches (a removed
+ * host, a failed provision) draws the card OVER the page rather than in place
+ * of it. Blocking a second time is what made every host
  * switch - and every transient probe failure on a host that was running the
  * whole time - throw away the entire DOM: editors, terminals, scroll
  * positions, popovers. The recovery actions did not disappear with the block:
@@ -590,8 +776,8 @@ export function DefaultHostReadyGate(props: {
   // controller so the window modal can read it too. See
   // `HostReadinessController.hasBeenDefaultHostReady`, which carries the reason
   // it stays render-adjusted rather than becoming an effect.
-  const { hasBeenDefaultHostReady, defaultHostPresentation } =
-    useHostReadinessController();
+  const controller = useHostReadinessController();
+  const { defaultHostPresentation } = controller;
   // Both questions come from ONE place, shared with the window modal. They are
   // genuinely different questions: for a narrator-owned kind this gate still
   // BLOCKS - the app must not mount against a host that cannot serve it - while
@@ -599,7 +785,7 @@ export function DefaultHostReadyGate(props: {
   // one here as well as there is what let two surfaces narrate one failure.
   const predicateInput = {
     readiness,
-    hasBeenReady: hasBeenDefaultHostReady,
+    ...gateLatch(controller),
     // Admission, not validation: an `unverified` session DOES have a local
     // host that can be ready, so the gate must be allowed to narrate its
     // startup rather than short-circuit to "not signed in" and mount the app
@@ -617,7 +803,13 @@ export function DefaultHostReadyGate(props: {
   };
   const sandboxBootstrap = useHostlessSandboxBootstrap(readiness);
   if (sandboxBootstrap || !gateBlocksApp(predicateInput)) {
-    return props.children;
+    const cover = gateCoverReadiness(predicateInput);
+    return (
+      <>
+        {props.children}
+        {cover === null ? null : <StartPageTerminalCover readiness={cover} />}
+      </>
+    );
   }
   // The frame stays (header + background) so the block still looks like the
   // app rather than a blank document, and so a user whose modal is suppressed
@@ -745,61 +937,107 @@ function FallbackFrame(props: {
   readonly testId: string;
   readonly messageTestId: string | null;
 }): ReactNode {
-  const hasActionsRow =
-    props.fallback.actions.length > 0 || props.fallback.footer !== null;
   return (
     <div
       className="flex min-h-0 min-w-0 flex-1 items-center justify-center bg-background p-6 text-foreground"
       data-testid={props.testId}
     >
-      <HostBootCard testId={null} dataset={{}} viewportCapped={false}>
-        {props.fallback.title === null ? null : (
-          // The same heading treatment as the narrator's titled faces
-          // (`WindowHostStartupCard`): a settled failure gets a title, and the
-          // two cards that can say "this machine's host didn't start" say it
-          // in the same type on the same card.
-          <h2 className="font-heading text-lg leading-none font-medium">
-            {props.fallback.title}
-          </h2>
-        )}
-        {props.fallback.message === null ? null : (
-          <p
-            data-testid={props.messageTestId}
-            className="text-ui-sm text-muted-foreground"
-          >
-            {props.fallback.message}
-          </p>
-        )}
-        {props.fallback.body}
-        {hasActionsRow ? (
-          <div className="flex flex-wrap justify-center gap-2">
-            {props.fallback.actions.map((action) => (
-              <Button
-                key={action.testId}
-                type="button"
-                size="sm"
-                variant={action.variant}
-                disabled={action.disabled}
-                onClick={action.onClick}
-                data-testid={action.testId}
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <span>{action.label}</span>
-                  {action.pending ? (
-                    <AgentSpinningDots
-                      className={undefined}
-                      testId={`${action.testId}-spinner`}
-                      variant={undefined}
-                    />
-                  ) : null}
-                </span>
-              </Button>
-            ))}
-            {props.fallback.footer}
-          </div>
-        ) : null}
-      </HostBootCard>
+      <FallbackCard
+        fallback={props.fallback}
+        messageTestId={props.messageTestId}
+        viewportCapped={false}
+      />
     </div>
+  );
+}
+
+/**
+ * A local terminal reached after the Start page opened before its host
+ * (`gateCoverReadiness`): the gate's own card and recovery, drawn over the
+ * page the way the narrator's startup card is - a `pointer-events-none` layer
+ * below the header with only the card live - so the composer underneath keeps
+ * its editor, focus and text through a Retry or a Reinstall.
+ */
+function StartPageTerminalCover(props: {
+  readonly readiness: GateCoverReadiness;
+}): ReactNode {
+  const { defaultHostPresentation } = useHostReadinessController();
+  return (
+    <div
+      className={cn(
+        "pointer-events-none fixed inset-x-0 bottom-0 z-50 flex items-center justify-center p-6 text-foreground",
+        BELOW_APP_HEADER_TOP_CLASS,
+      )}
+      data-testid={`host-ready-gate-cover-${props.readiness.kind}`}
+    >
+      <FallbackCard
+        fallback={fallbackContent(props.readiness, defaultHostPresentation)}
+        messageTestId={null}
+        viewportCapped
+      />
+    </div>
+  );
+}
+
+function FallbackCard(props: {
+  readonly fallback: ReadinessFallback;
+  readonly messageTestId: string | null;
+  readonly viewportCapped: boolean;
+}): ReactNode {
+  const hasActionsRow =
+    props.fallback.actions.length > 0 || props.fallback.footer !== null;
+  return (
+    <HostBootCard
+      testId={null}
+      dataset={{}}
+      viewportCapped={props.viewportCapped}
+    >
+      {props.fallback.title === null ? null : (
+        // The same heading treatment as the narrator's titled faces
+        // (`WindowHostStartupCard`): a settled failure gets a title, and the
+        // two cards that can say "this machine's host didn't start" say it
+        // in the same type on the same card.
+        <h2 className="font-heading text-lg leading-none font-medium">
+          {props.fallback.title}
+        </h2>
+      )}
+      {props.fallback.message === null ? null : (
+        <p
+          data-testid={props.messageTestId}
+          className="text-ui-sm text-muted-foreground"
+        >
+          {props.fallback.message}
+        </p>
+      )}
+      {props.fallback.body}
+      {hasActionsRow ? (
+        <div className="flex flex-wrap justify-center gap-2">
+          {props.fallback.actions.map((action) => (
+            <Button
+              key={action.testId}
+              type="button"
+              size="sm"
+              variant={action.variant}
+              disabled={action.disabled}
+              onClick={action.onClick}
+              data-testid={action.testId}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <span>{action.label}</span>
+                {action.pending ? (
+                  <AgentSpinningDots
+                    className={undefined}
+                    testId={`${action.testId}-spinner`}
+                    variant={undefined}
+                  />
+                ) : null}
+              </span>
+            </Button>
+          ))}
+          {props.fallback.footer}
+        </div>
+      ) : null}
+    </HostBootCard>
   );
 }
 

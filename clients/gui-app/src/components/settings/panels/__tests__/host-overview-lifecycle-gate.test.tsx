@@ -363,7 +363,6 @@ describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
           label: "Restarting…",
           detail: "Expected restart — reconnecting.",
           tone: "idle",
-          live: false,
         },
       }),
     };
@@ -965,7 +964,6 @@ describe("HostOverviewPanel — probed local liveness on the record leg (Ticket 
             label: "Restarting…",
             detail: "Expected restart — reconnecting.",
             tone: "idle",
-            live: false,
           },
         }),
       };

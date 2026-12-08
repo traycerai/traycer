@@ -753,6 +753,7 @@ function UserMessageSteerBadge({
         <LivePulse
           size="xs"
           tone="active"
+          running
           ariaLabel="Steering queued message"
           className={undefined}
         />
@@ -991,7 +992,6 @@ function InlineUserMessageEditor({
         onDragOver={onDragOver}
         onDrop={onDrop}
         onKeyDown={handleEditorKeyDown}
-        interceptKeyDown={null}
         onFocus={NOOP}
         onBlur={NOOP}
         onEditorReady={reingestPendingImages}

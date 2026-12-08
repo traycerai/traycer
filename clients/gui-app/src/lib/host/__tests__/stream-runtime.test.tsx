@@ -583,6 +583,7 @@ function streamController(ready: boolean): HostReadinessController {
       ready ? { kind: "ready" } : { kind: "unavailable-host" },
     defaultHostPresentation: DEFAULT_PRESENTATION,
     hasBeenDefaultHostReady: false,
+    startPageAwaitingHost: false,
   };
 }
 

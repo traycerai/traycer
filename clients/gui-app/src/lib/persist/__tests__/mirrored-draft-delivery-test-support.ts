@@ -1,4 +1,7 @@
 import { afterEach, vi } from "vitest";
+import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
+import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
+import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { LandingSendsBridge } from "@/lib/persist/landing-sends-port";
 import { launchDesktopDraftWindow } from "./desktop-draft-window";
 import { DesktopStateTestMain } from "./desktop-state-test-bridge";
@@ -199,6 +202,74 @@ export function holdComposerProjections(
       holding = false;
       spy.mockRestore();
       for (const apply of pending.splice(0)) apply();
+    },
+  };
+}
+
+/**
+ * A host session for `hostId` on `renderer`'s mirror that lists nothing, echoes
+ * each upsert at one revision above the last it gave that id, and deletes. The
+ * returned `emitDelete` is the stream's delete frame.
+ */
+export function mountEchoHost(renderer: Renderer, hostId: string) {
+  const upserts: DraftWrite[] = [];
+  const revisions = new Map<string, number>();
+  const subscribed = Promise.withResolvers<void>();
+  const stream = drivenDraftStreamClient(() => {
+    subscribed.resolve();
+  });
+  const session = renderer.mirror.acquireDraftMirrorSession({
+    hostId,
+    client: withDraftTestRequestMethods({
+      request: (method: string, params: unknown) => {
+        if (method === "drafts.list")
+          return Promise.resolve({
+            drafts: [],
+            tombstones: [],
+            snapshotSeq: 0,
+            scopeId: null,
+          });
+        if (method === "drafts.upsert") {
+          const write = (params as { draft: DraftWrite }).draft;
+          upserts.push(write);
+          const revision = (revisions.get(write.draftId) ?? 0) + 1;
+          revisions.set(write.draftId, revision);
+          const document: DraftDocument = {
+            ...write,
+            ownerHostId: hostId,
+            origin: "own",
+            adoption: { state: "adopted", hostId },
+            publication: {
+              status: "unpublished",
+              lastPublishedAt: null,
+              publishedRevision: null,
+              halted: null,
+            },
+            revision,
+          };
+          return Promise.resolve({ draft: document });
+        }
+        if (method === "drafts.delete")
+          return Promise.resolve({ deleted: true });
+        return Promise.reject(new Error(`unexpected ${String(method)}`));
+      },
+    }) as never,
+    streamClient: stream.client,
+    timing: { debounceMs: 0, maxWaitMs: 0 },
+  });
+  return {
+    session,
+    upserts,
+    subscribed: subscribed.promise,
+    emitDelete: (draftId: string, revision: number) => {
+      revisions.set(draftId, revision);
+      stream.emitFrame({
+        kind: "delete",
+        hasBinaryPayload: false,
+        storeSeq: revision + 10,
+        draftId,
+        revision,
+      });
     },
   };
 }

@@ -971,7 +971,7 @@ export function Fixture(): ReactElement {
     setElement: setDockElement,
     element: dockElement,
     height: dockHeight,
-  } = useMeasuredElementHeight();
+  } = useMeasuredElementHeight(false);
   const chrome = useChatDockChrome({
     snapshotLoaded: state.snapshotLoaded,
     epicId: EPIC_ID,
@@ -998,6 +998,7 @@ export function Fixture(): ReactElement {
       <div className="flex min-h-0 flex-1 flex-col">
         <ChatSessionMessagesSurface
           snapshotLoaded={state.snapshotLoaded}
+          layoutHandleRef={null}
           thinkingTokensSource={handle.store}
           connectionStatus="open"
           fatalClose={null}
@@ -1126,7 +1127,6 @@ export function Fixture(): ReactElement {
                   }}
                   topSpacing="normal"
                   topSlot={null}
-                  suggestedPrompt={undefined}
                   restingSandbox={null}
                 />
               </ComposerFocusLayoutContext>

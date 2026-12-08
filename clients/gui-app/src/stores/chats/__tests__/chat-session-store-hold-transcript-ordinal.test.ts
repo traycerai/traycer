@@ -294,7 +294,6 @@ describe("chat-session-store - held transcript ordinals", () => {
           portForwards: [],
           pendingFallback: undefined,
           pendingReturn: undefined,
-          suggestedPrompt: undefined,
           thinkingTokensEstimate: undefined,
         },
       });

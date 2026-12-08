@@ -89,6 +89,10 @@ function readFalse(): boolean {
   return false;
 }
 
+function subscribeToNothing(): () => void {
+  return () => {};
+}
+
 /**
  * The owner of the text entry that last took focus; `null` when that entry is
  * not one the layout serves. It outlives the blur on purpose: tapping Send
@@ -154,12 +158,14 @@ export function useKeyboardOverlayInset(): number {
  */
 export function useShortKeyboardViewport(): boolean {
   const phoneShell = useIsMobileViewport();
-  const short = React.useSyncExternalStore(
-    subscribeToShortKeyboardViewport,
-    readShortKeyboardViewport,
+  // Outside the phone shell the answer is false whatever the viewport says,
+  // so nothing is read there: the read lays the document out, and it runs in
+  // the render of every chat dock.
+  return React.useSyncExternalStore(
+    phoneShell ? subscribeToShortKeyboardViewport : subscribeToNothing,
+    phoneShell ? readShortKeyboardViewport : readFalse,
     readFalse,
   );
-  return phoneShell && short;
 }
 
 /**

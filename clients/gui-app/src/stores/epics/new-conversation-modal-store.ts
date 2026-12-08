@@ -1,6 +1,7 @@
 import {
   authoredDesktopDraft,
   desktopDraftTakeSource,
+  releaseDeletedDraftSlot,
   staleOwnDraftProjection,
 } from "@/lib/persist/draft-take-source";
 import {
@@ -1072,6 +1073,7 @@ export function applyNewChatHostDelete(draftId: string): void {
       state.draftPatchesByEpicId;
     return { draftPatchesByEpicId };
   });
+  releaseDeletedDraftSlot({ kind: "new-chat", key: found.epicId }, draftId);
   sendDraftRemoval(found.epicId);
 }
 

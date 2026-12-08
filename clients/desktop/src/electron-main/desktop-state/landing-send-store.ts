@@ -201,6 +201,11 @@ export interface LandingSendsLedger {
     edit: AuthoredDraftEdit,
   ): { readonly draftId: string } | null;
   occupyDraftSlot?(address: DraftTakeAddress, clearRevision: number): void;
+  releaseDraftSlot?(
+    address: DraftTakeAddress,
+    draftId: string,
+    clearRevision: number,
+  ): void;
   prepareChatDraftTake?(source: DraftTakeSource): DraftTake | null;
   applyChatDraftTake?(take: DraftTake): void;
   canRestoreChatDraftTake?(take: DraftTake, newAddress: boolean): boolean;
@@ -299,6 +304,10 @@ export class LandingSendStore {
     { readonly revision: number; readonly accountId: string }
   >();
   private readonly heldChatSends = new Map<string, HeldChatSend>();
+  private openTakenIds: {
+    readonly sends: readonly TrackedChatSend[];
+    readonly ids: ReadonlySet<string>;
+  } | null = null;
   private readonly preparingImageRetries = new Map<string, string>();
   private displacedDraftRevision = 0;
   private readRecoveryWrite:
@@ -894,10 +903,17 @@ export class LandingSendStore {
     return "live";
   }
 
+  /**
+   * Asked once per stored draft row by every admission pass, so the set is
+   * kept while the committed sends are the same array and none is held.
+   */
   private openTakenDraftIds(): ReadonlySet<string> {
-    return new Set(
+    const sends = this.knownChatSends;
+    if (this.heldChatSends.size === 0 && this.openTakenIds?.sends === sends)
+      return this.openTakenIds.ids;
+    const ids = new Set(
       [
-        ...this.knownChatSends,
+        ...sends,
         ...[...this.heldChatSends.values()].map(({ send }) => send),
       ].flatMap(({ drafts }) =>
         drafts.flatMap(({ take }) =>
@@ -905,6 +921,8 @@ export class LandingSendStore {
         ),
       ),
     );
+    this.openTakenIds = this.heldChatSends.size === 0 ? { sends, ids } : null;
+    return ids;
   }
 
   retirementSnapshot(): LandingDraftRetirementSnapshot {
@@ -1020,6 +1038,18 @@ export class LandingSendStore {
       )
         this.options.ledger.occupyDraftSlot?.(
           request.address,
+          request.clearRevision,
+        );
+      return unchanged({ kind: "chat-draft-send-settled" });
+    }
+    if (request.kind === "release-draft-slot") {
+      if (
+        this.isCurrentDraftAccount(request.accountId) &&
+        !this.isRetiredAccount(request.accountId)
+      )
+        this.options.ledger.releaseDraftSlot?.(
+          request.address,
+          request.draftId,
           request.clearRevision,
         );
       return unchanged({ kind: "chat-draft-send-settled" });

@@ -616,7 +616,6 @@ describe("<UserMenu /> host section", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
     });
     hostOptionsRef.value = hostOptionsFixture({
@@ -742,7 +741,6 @@ describe("<UserMenu /> host section", () => {
                 label: "Offline",
                 detail: null,
                 tone: "idle",
-                live: false,
               },
             }
           : {}),
@@ -1222,7 +1220,6 @@ describe("<UserMenu /> host section", () => {
           label: "Offline",
           detail: null,
           tone: "idle",
-          live: false,
         },
       });
       hostOptionsRef.value = hostOptionsFixture({
@@ -1269,7 +1266,6 @@ describe("<UserMenu /> host section", () => {
           label: "Offline",
           detail: null,
           tone: "idle",
-          live: false,
         },
       });
       hostOptionsRef.value = hostOptionsFixture({
