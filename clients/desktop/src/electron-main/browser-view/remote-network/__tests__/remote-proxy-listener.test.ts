@@ -16,7 +16,10 @@ interface DirectDialCall {
 const netState = vi.hoisted(() => ({
   directDials: [] as DirectDialCall[],
   redirectToEchoPort: null as number | null,
+  /** Per dialled address: a local port to reach instead, or "hang". */
+  dialRoutes: new Map<string, number | "hang">(),
   listenCalls: [] as Array<{ readonly host: string; readonly port: number }>,
+  acceptedSockets: [] as Socket[],
   realConnect: null as ((opts: NetConnectOpts) => Socket) | null,
 }));
 
@@ -30,6 +33,9 @@ vi.mock("node:net", async (importOriginal) => {
       listener: Parameters<typeof actual.createServer>[1],
     ): Server => {
       const server = actual.createServer(options, listener);
+      server.on("connection", (socket: Socket) => {
+        netState.acceptedSockets.push(socket);
+      });
       const originalListen = server.listen.bind(server);
       server.listen = ((...args: Parameters<Server["listen"]>): Server => {
         const first = args[0];
@@ -56,6 +62,11 @@ vi.mock("node:net", async (importOriginal) => {
         typeof options.port === "number"
       ) {
         netState.directDials.push({ host: options.host, port: options.port });
+        const route = netState.dialRoutes.get(options.host);
+        if (route === "hang") return new actual.Socket();
+        if (route !== undefined) {
+          return actual.connect({ host: "127.0.0.1", port: route });
+        }
         if (netState.redirectToEchoPort !== null) {
           return actual.connect({
             host: "127.0.0.1",
@@ -80,6 +91,7 @@ vi.mock("../../../app/logger", () => ({
 
 import { createServer as createRawServer } from "node:net";
 import {
+  DIRECT_DIAL_ATTEMPT_MS,
   mintProxyCredential,
   RemoteProxyListener,
   type ProxyCredential,
@@ -217,7 +229,10 @@ describe("RemoteProxyListener", () => {
     for (const close of serverClosers.splice(0)) await close();
     netState.directDials.length = 0;
     netState.redirectToEchoPort = null;
+    netState.dialRoutes.clear();
     netState.listenCalls.length = 0;
+    netState.acceptedSockets.length = 0;
+    vi.useRealTimers();
   });
 
   function createEchoTunnelRecorder(replyBody: string): {
@@ -606,6 +621,178 @@ describe("RemoteProxyListener", () => {
     expect(recA.tunnels).toHaveLength(0);
   });
 
+  it("passes any RFC 9110 method token through as spelled, and keeps CONNECT exact", async () => {
+    const echo = await startTcpServer((socket) => {
+      socket.on("data", (chunk: Buffer) => {
+        socket.end(
+          `HTTP/1.1 200 OK\r\nContent-Length: ${chunk.length}\r\nConnection: close\r\n\r\n${chunk.toString("latin1")}`,
+        );
+      });
+    });
+    serverClosers.push(echo.close);
+    netState.redirectToEchoPort = echo.port;
+    const cred = mintProxyCredential();
+    const listener = spawnListener({
+      partition: "persist:rt-remote-methods",
+      mode: "direct",
+      credential: () => cred,
+      connectHome: createEchoTunnelRecorder("unused").connectHome,
+      lookup: async () => [{ address: "203.0.113.20", family: 4 }],
+    });
+    const port = await listener.listen();
+
+    for (const method of ["X-REFRESH", "patch", "M-SEARCH", "PROPFIND"]) {
+      const answer = await sendProxyRequest(
+        port,
+        [
+          `${method} http://example.test/item HTTP/1.1`,
+          "Host: example.test",
+          authHeader(cred),
+          "",
+          "",
+        ].join("\r\n"),
+      );
+      expect(answer).toContain("HTTP/1.1 200 OK");
+      expect(answer).toContain(`${method} /item HTTP/1.1`);
+    }
+    for (const malformed of ["GE T", "GET(", 'GET"', "G{T"]) {
+      const answer = await sendProxyRequest(
+        port,
+        [
+          `${malformed} http://example.test/item HTTP/1.1`,
+          "Host: example.test",
+          authHeader(cred),
+          "",
+          "",
+        ].join("\r\n"),
+      );
+      expect(answer).toContain("HTTP/1.1 400 Bad Request");
+    }
+    // Only the exact token opens a tunnel; a lowercase one is an ordinary
+    // request, and an authority is not an absolute-form target.
+    const lower = await sendProxyRequest(
+      port,
+      [
+        "connect example.test:443 HTTP/1.1",
+        "Host: example.test:443",
+        authHeader(cred),
+        "",
+        "",
+      ].join("\r\n"),
+    );
+    expect(lower).toContain("HTTP/1.1 400 Bad Request");
+  });
+
+  it("dials each validated address in turn until one connects, and answers 502 only when none does", async () => {
+    const echo = await startTcpServer((socket) => {
+      socket.on("data", (chunk: Buffer) => {
+        socket.end(
+          `HTTP/1.1 200 OK\r\nContent-Length: ${chunk.length}\r\nConnection: close\r\n\r\n${chunk.toString("latin1")}`,
+        );
+      });
+    });
+    serverClosers.push(echo.close);
+    const closed = await startTcpServer((socket) => {
+      socket.destroy();
+    });
+    const refusedPort = closed.port;
+    await closed.close();
+
+    const cred = mintProxyCredential();
+    let resolved: readonly ResolvedAddress[] = [];
+    const listener = spawnListener({
+      partition: "persist:rt-remote-dial-order",
+      mode: "direct",
+      credential: () => cred,
+      connectHome: createEchoTunnelRecorder("unused").connectHome,
+      lookup: async () => resolved,
+    });
+    const port = await listener.listen();
+
+    // An unreachable IPv6 address ahead of a reachable IPv4 one.
+    resolved = [
+      { address: "2001:db8::1", family: 6 },
+      { address: "203.0.113.30", family: 4 },
+    ];
+    netState.dialRoutes.set("2001:db8::1", refusedPort);
+    netState.dialRoutes.set("203.0.113.30", echo.port);
+    const reached = await sendConnectAndExchange(
+      port,
+      "dual.example.test:443",
+      [authHeader(cred)],
+      "BOTH",
+    );
+    expect(reached.head).toBe("HTTP/1.1 200 Connection Established");
+    expect(reached.body).toContain("BOTH");
+    expect(netState.directDials).toEqual([
+      { host: "2001:db8::1", port: 443 },
+      { host: "203.0.113.30", port: 443 },
+    ]);
+
+    // Every address refused: one 502, after trying each.
+    netState.directDials.length = 0;
+    resolved = [
+      { address: "203.0.113.31", family: 4 },
+      { address: "203.0.113.32", family: 4 },
+    ];
+    netState.dialRoutes.set("203.0.113.31", refusedPort);
+    netState.dialRoutes.set("203.0.113.32", refusedPort);
+    const none = await sendConnectAndExchange(
+      port,
+      "down.example.test:443",
+      [authHeader(cred)],
+      "",
+    );
+    expect(none.head).toContain("HTTP/1.1 502 Bad Gateway");
+    expect(netState.directDials.map((dial) => dial.host)).toEqual([
+      "203.0.113.31",
+      "203.0.113.32",
+    ]);
+  });
+
+  it("gives way to the next address when a dial neither connects nor fails within its attempt budget", async () => {
+    const echo = await startTcpServer((socket) => {
+      socket.on("data", (chunk: Buffer) => {
+        socket.end(
+          `HTTP/1.1 200 OK\r\nContent-Length: ${chunk.length}\r\nConnection: close\r\n\r\n${chunk.toString("latin1")}`,
+        );
+      });
+    });
+    serverClosers.push(echo.close);
+    const cred = mintProxyCredential();
+    const listener = spawnListener({
+      partition: "persist:rt-remote-dial-hang",
+      mode: "direct",
+      credential: () => cred,
+      connectHome: createEchoTunnelRecorder("unused").connectHome,
+      lookup: async () => [
+        { address: "2001:db8::2", family: 6 },
+        { address: "203.0.113.40", family: 4 },
+      ],
+    });
+    const port = await listener.listen();
+    netState.dialRoutes.set("2001:db8::2", "hang");
+    netState.dialRoutes.set("203.0.113.40", echo.port);
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const exchange = sendConnectAndExchange(
+      port,
+      "slow.example.test:443",
+      [authHeader(cred)],
+      "LATER",
+    );
+    await vi.waitFor(() => expect(netState.directDials).toHaveLength(1));
+    vi.advanceTimersByTime(DIRECT_DIAL_ATTEMPT_MS);
+    vi.useRealTimers();
+    const reached = await exchange;
+    expect(reached.head).toBe("HTTP/1.1 200 Connection Established");
+    expect(reached.body).toContain("LATER");
+    expect(netState.directDials.map((dial) => dial.host)).toEqual([
+      "2001:db8::2",
+      "203.0.113.40",
+    ]);
+  });
+
   it("normalizes [::1] to address '::1' and app.localhost to address 'localhost' on the tunnel", async () => {
     const cred = mintProxyCredential();
     const reply =
@@ -728,6 +915,11 @@ describe("RemoteProxyListener", () => {
       activeHandlers.onOpen();
 
       expect(written).toHaveLength(1);
+      // The first write returned false, so the accepted socket must still be
+      // paused right now, before anything else arrives on it.
+      const accepted = netState.acceptedSockets.at(-1);
+      if (accepted === undefined) throw new Error("expected accepted socket");
+      expect(accepted.isPaused()).toBe(true);
       client.write("SECOND");
       await new Promise((resolve) => setTimeout(resolve, 30));
       expect(Buffer.concat(written).toString("latin1")).not.toContain("SECOND");
