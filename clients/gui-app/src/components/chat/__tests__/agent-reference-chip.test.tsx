@@ -2342,6 +2342,11 @@ describe("whether the host can be asked is decided before the click", () => {
       await waitFor(() => {
         expect(toastError).toHaveBeenCalled();
       });
+      if (failure === "timeout") {
+        expect(toastError).toHaveBeenCalledWith(
+          "Can’t reach anything to look up this agent right now. Try again when you’re back online.",
+        );
+      }
       expect(resolveCalls(mocks.request)).toBe(1);
       expect(mocks.openTile).not.toHaveBeenCalled();
     },

@@ -362,22 +362,23 @@ export function useAgentAddressOpen(args: {
         handle === null
           ? null
           : (getEpicSessionHandleHostId(handle) ?? canvasHostId);
-      const connectNotice = (agent: ReferencedAgent): string => {
-        const conflict = conflictNotice(agent);
+      const unavailableOpenNotice = reachable
+        ? AGENT_MATCH_UNAVAILABLE_NOTICE
+        : AGENT_LOOKUP_UNAVAILABLE_NOTICE;
+      const connectNotice = (fallback: string): string => {
+        const conflict = conflictNotice(shown);
         if (conflict !== undefined) return conflict;
         const host = taskHostNow();
         if (
           handle !== null &&
-          handle.epicId === agent.identity.taskId &&
+          handle.epicId === shown.identity.taskId &&
           host !== null &&
-          listedAgentMatch(handle.store.getState(), agent, host) === "absent"
+          listedAgentMatch(handle.store.getState(), shown, host) === "absent"
         ) {
           return AGENT_NOT_LISTED_NOTICE;
         }
         if (support === false) return AGENT_LOOKUP_UNSUPPORTED_NOTICE;
-        return reachable
-          ? AGENT_MATCH_UNAVAILABLE_NOTICE
-          : AGENT_LOOKUP_UNAVAILABLE_NOTICE;
+        return fallback;
       };
       const openHere = (
         verdict: Extract<AgentOpenVerdict, { kind: "open-here" }>,
@@ -470,7 +471,7 @@ export function useAgentAddressOpen(args: {
             toast.error(AGENT_MATCH_UNAVAILABLE_NOTICE);
             return;
           case "not-checked":
-            toast.error(connectNotice(shown));
+            toast.error(connectNotice(unavailableOpenNotice));
             return;
           case "open-here":
             openHere(verdict);
@@ -499,7 +500,7 @@ export function useAgentAddressOpen(args: {
         }
       };
       if (askClient === null && !offline) {
-        toast.error(connectNotice(shown));
+        toast.error(connectNotice(unavailableOpenNotice));
         return;
       }
       // `null` while the open task's list cannot be read against a host not
@@ -555,11 +556,14 @@ export function useAgentAddressOpen(args: {
       // chat: the committed rule for each.
       const actWithoutLookup = (lookup: WithoutLookup): void => {
         if (lookup.kind === "fault") {
-          toastFromHostError(lookup.error, connectNotice(shown));
+          toastFromHostError(
+            lookup.error,
+            connectNotice(AGENT_LOOKUP_UNAVAILABLE_NOTICE),
+          );
           return;
         }
         if (lookup.kind === "unchecked") {
-          toast.error(connectNotice(shown));
+          toast.error(connectNotice(AGENT_LOOKUP_UNAVAILABLE_NOTICE));
           return;
         }
         act(
