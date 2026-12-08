@@ -76,6 +76,9 @@ import { CanvasCursors } from "./canvas-presence";
 import { useCanvasPointer } from "./use-canvas-pointer";
 import { resizedNote } from "./canvas-geometry";
 import { CanvasDrawingLayer } from "./canvas-drawing-layer";
+import { CanvasMovingLayer } from "./canvas-moving-layer";
+import { focusForPress, wheelOrigin } from "@/lib/canvas-page";
+import { isRelayedGuestFramePress } from "@/lib/guest-frame-press-relay";
 import { CanvasNoteProperties } from "./canvas-note-toolbar";
 import type { CanvasFrameEvents } from "./canvas-frame";
 import "@xyflow/react/dist/style.css";
@@ -429,11 +432,14 @@ function CanvasEditorSurface({
   const overlayLayerRef = useRef<HTMLDivElement>(null);
   // A gesture scales the boards through React Flow's pane, not through a
   // wrapper around React Flow: React Flow measures fingers against its own
-  // box, so that box has to stay where it is.
+  // box, so that box has to stay where it is. The pane is found beside the
+  // overlay layer, in whichever page the moving layer is drawn.
   const zoomLayers = useCallback(
     (): HTMLElement[] =>
       [
-        stageRef.current?.querySelector<HTMLElement>(".react-flow__pane"),
+        overlayLayerRef.current?.parentElement?.querySelector<HTMLElement>(
+          ".react-flow__pane",
+        ),
         overlayLayerRef.current,
       ].filter((layer) => layer !== null && layer !== undefined),
     [],
@@ -848,11 +854,8 @@ function CanvasEditorSurface({
       if (activeFullscreen !== null) return;
       // The playing board's document takes its own wheel; what it cannot
       // scroll by comes back through the bridge as a pan.
-      if (
-        event.target instanceof Element &&
-        event.target.closest(".canvas-nowheel") !== null
-      )
-        return;
+      const origin = wheelOrigin(event);
+      if (origin !== null && origin.closest(".canvas-nowheel") !== null) return;
       event.preventDefault();
       event.stopPropagation();
       const dx = event.deltaX * unit;
@@ -1190,9 +1193,9 @@ function CanvasEditorSurface({
             onPointerDownCapture={(event) => {
               // A relayed board press dismisses overlays without taking the
               // iframe's focus away from its keyboard navigation.
-              if (event.target instanceof HTMLIFrameElement) return;
+              if (isRelayedGuestFramePress(event.nativeEvent)) return;
               if (!isCanvasTextInput(event.target, event.currentTarget))
-                event.currentTarget.focus({ preventScroll: true });
+                focusForPress(event.currentTarget, event.target);
             }}
             onKeyUpCapture={(event) => {
               if (event.code === "Space") setSpaceHeld(false);
@@ -1259,11 +1262,12 @@ function CanvasEditorSurface({
                 }
                 onPointerLeave={pointer.clear}
               >
-                <div
+                <CanvasMovingLayer
                   className="relative w-full"
                   style={{
                     height: presentation.height,
                   }}
+                  zoom={shownViewport.zoom}
                 >
                   <ReactFlow<CanvasFlowNode>
                     // A press on the pane pins a comment while comments are
@@ -1322,8 +1326,10 @@ function CanvasEditorSurface({
                     deleteKeyCode={null}
                     onMoveStart={(event) => {
                       // xyflow also starts moves with a synthetic {sync:true}
-                      // when controlled state catches up. Only input owns this.
-                      if (event instanceof Event) cancelWheelSettlement();
+                      // when controlled state catches up. Only input owns this,
+                      // from whichever page the canvas is drawn in.
+                      if (event !== null && !("sync" in event))
+                        cancelWheelSettlement();
                     }}
                     onMove={(event, value) => {
                       if (activeFullscreen !== null) return;
@@ -1420,7 +1426,7 @@ function CanvasEditorSurface({
                       </>
                     )}
                   </div>
-                </div>
+                </CanvasMovingLayer>
                 {activeFullscreen === null ? (
                   <div className="pointer-events-none absolute inset-0 flex">
                     <div className="flex min-w-0 flex-1 items-start justify-between gap-2 p-2">
