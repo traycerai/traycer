@@ -179,6 +179,7 @@ import {
   findUndeclaredBodyContent,
   stageBodyObligation,
 } from "./runtime/worker/stage-artifact-body-replay";
+import { placeRestoredEditsFirst } from "./runtime/worker/place-restored-edits-first";
 import {
   inspectBodyCarrySources,
   type BodyCarryInterval,
@@ -5647,6 +5648,7 @@ export function createOpenEpicStore(
       seed,
       remoteUpdates,
       edits,
+      restored,
       previous,
       owesBodyWork,
     }) => {
@@ -5665,7 +5667,8 @@ export function createOpenEpicStore(
           ? {
               stage: (fresh: Y.Doc) => {
                 const binding = getBodyWriteBinding();
-                staged.current = stageBodyObligation({
+                const seeded = Y.decodeStateVector(Y.encodeStateVector(fresh));
+                const settlement = stageBodyObligation({
                   key,
                   target,
                   fresh,
@@ -5683,6 +5686,18 @@ export function createOpenEpicStore(
                   edits,
                   previous,
                 });
+                // Only words this install wrote are placed again.
+                const placed =
+                  settlement?.completion.placement.kind === "write"
+                    ? placeRestoredEditsFirst(key, fresh, restored, seeded)
+                    : null;
+                staged.current =
+                  settlement === null || placed === null
+                    ? settlement
+                    : {
+                        ...settlement,
+                        update: Y.mergeUpdates([settlement.update, placed]),
+                      };
               },
             }
           : {}),

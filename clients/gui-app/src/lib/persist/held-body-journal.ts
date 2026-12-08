@@ -156,17 +156,25 @@ export interface HeldBodyJournal {
   forgetHeld(): void;
 }
 
+/** An op on every record of one account's task. */
+interface EpicOp {
+  readonly kind: "delete-epic" | "hand-off";
+  readonly accountSubject: string;
+  readonly epicId: string;
+  /** Records a take is still settling; neither deleted nor handed off. */
+  readonly kept: ReadonlySet<string>;
+  /**
+   * When the op was issued. A record this instance wrote or took from then on
+   * is newer than the op, so a retried op leaves it alone.
+   */
+  readonly epoch: number;
+}
+
 type JournalOp =
   /** The entry's record as it is when its transaction runs. */
   | { readonly kind: "put"; readonly entry: HeldEntry }
   | { readonly kind: "delete"; readonly key: JournalKey }
-  | {
-      readonly kind: "delete-epic" | "hand-off";
-      readonly accountSubject: string;
-      readonly epicId: string;
-      /** Records a take is still settling; neither deleted nor handed off. */
-      readonly kept: ReadonlySet<string>;
-    };
+  | EpicOp;
 
 function currentClearRevision(): number {
   return captureAccountWriteLifetime().clearRevision;
@@ -344,19 +352,30 @@ function restoreRun(
   return { artifactId: head.key[2], sequence: head.record.sequence, edits };
 }
 
-/** Visits every record in `range`, in the transaction that opened `store`. */
+/**
+ * Visits every record in `range`, in the transaction that opened `store`, and
+ * settles once the last one is visited.
+ */
 function eachRecord(
   store: IDBObjectStore,
   range: IDBKeyRange,
   visit: (at: IDBCursorWithValue) => void,
-): void {
-  const cursor = store.openCursor(range);
-  cursor.onsuccess = () => {
-    const at = cursor.result;
-    if (at === null) return;
-    visit(at);
-    at.continue();
-  };
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cursor = store.openCursor(range);
+    cursor.onerror = () => {
+      reject(cursor.error ?? new Error("cursor failed"));
+    };
+    cursor.onsuccess = () => {
+      const at = cursor.result;
+      if (at === null) {
+        resolve();
+        return;
+      }
+      visit(at);
+      at.continue();
+    };
+  });
 }
 
 export function createHeldBodyJournal(): HeldBodyJournal {
@@ -375,6 +394,12 @@ export function createHeldBodyJournal(): HeldBodyJournal {
   const openRuns = new Map<string, HeldRun>();
   const heldIds = new Set<string>();
   const takenIds = new Set<string>();
+  /** Counts the task-wide ops issued; see `keyEpochs`. */
+  let epoch = 0;
+  /** The `epoch` at which this instance last wrote or took each of its records. */
+  const keyEpochs = new Map<string, number>();
+  /** Task-wide ops issued and not yet landed. */
+  const unlanded = new Set<EpicOp>();
   let retryTimer: number | null = null;
   let retryRound = 0;
   let handOffs: BroadcastChannel | null = null;
@@ -490,18 +515,37 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       dirty.clear();
       queue = [];
       if (ops.length === 0) return;
-      void serially(() => flush(ops)).then(
-        () => {
+      // A failed op is queued again before the next serial task reads the
+      // database, so a take sees a discard that has not landed yet.
+      void serially(async () => {
+        try {
+          await flush(ops);
           retryRound = 0;
-        },
-        (error: unknown) => {
+          for (const op of ops)
+            if (op.kind === "delete-epic" || op.kind === "hand-off")
+              unlanded.delete(op);
+        } catch (error: unknown) {
           appLogger.warn("[held-body-journal] write failed", {
             error: describeLogError(error),
           });
           retry(ops);
-        },
-      );
+        }
+      });
     });
+  }
+
+  /** Whether this instance wrote or took the record at `key` after `op` was issued. */
+  function isNewerThan(op: EpicOp, key: JournalKey): boolean {
+    return (keyEpochs.get(keyId(key)) ?? -1) >= op.epoch;
+  }
+
+  /** Whether `op` deletes the record at `key`, written by this instance (`own`) or handed off. */
+  function deletesRecord(op: EpicOp, own: string, key: JournalKey): boolean {
+    return (
+      (key[3] === own || key[3] === UNOWNED_WRITER) &&
+      !op.kept.has(keyId(key)) &&
+      !isNewerThan(op, key)
+    );
   }
 
   /**
@@ -554,6 +598,36 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       epicId: string;
       count: number;
     }[] = [];
+    await Promise.all([
+      applyOps(store, ops, { own: own.id, clearRevision, handedOff }),
+      done,
+    ]);
+    for (const { accountSubject, epicId, count } of handedOff)
+      if (count > 0) handOffs?.postMessage({ accountSubject, epicId });
+  }
+
+  /**
+   * Makes `ops` in `store`'s transaction, in order. A task-wide op visits its
+   * records before the next op starts, so a discard and a hand-off of the same
+   * records never both act on one record.
+   */
+  async function applyOps(
+    store: IDBObjectStore,
+    ops: readonly JournalOp[],
+    {
+      own,
+      clearRevision,
+      handedOff,
+    }: {
+      readonly own: string;
+      readonly clearRevision: number;
+      readonly handedOff: {
+        accountSubject: string;
+        epicId: string;
+        count: number;
+      }[];
+    },
+  ): Promise<void> {
     for (const op of ops) {
       switch (op.kind) {
         case "put":
@@ -566,15 +640,14 @@ export function createHeldBodyJournal(): HeldBodyJournal {
           store.delete([...op.key]);
           break;
         case "delete-epic":
-          eachRecord(store, epicRange(op.accountSubject, op.epicId), (at) => {
-            const key = at.primaryKey;
-            if (
-              isJournalKey(key) &&
-              (key[3] === own.id || key[3] === UNOWNED_WRITER) &&
-              !op.kept.has(keyId(key))
-            )
-              at.delete();
-          });
+          await eachRecord(
+            store,
+            epicRange(op.accountSubject, op.epicId),
+            (at) => {
+              const key = at.primaryKey;
+              if (isJournalKey(key) && deletesRecord(op, own, key)) at.delete();
+            },
+          );
           break;
         case "hand-off": {
           const handed = {
@@ -583,30 +656,32 @@ export function createHeldBodyJournal(): HeldBodyJournal {
             count: 0,
           };
           handedOff.push(handed);
-          eachRecord(store, epicRange(op.accountSubject, op.epicId), (at) => {
-            const key = at.primaryKey;
-            if (
-              !isJournalKey(key) ||
-              key[3] !== own.id ||
-              op.kept.has(keyId(key))
-            )
-              return;
-            store.put(at.value, [
-              key[0],
-              key[1],
-              key[2],
-              UNOWNED_WRITER,
-              key[4],
-            ]);
-            at.delete();
-            handed.count += 1;
-          });
+          await eachRecord(
+            store,
+            epicRange(op.accountSubject, op.epicId),
+            (at) => {
+              const key = at.primaryKey;
+              if (
+                !isJournalKey(key) ||
+                key[3] !== own ||
+                op.kept.has(keyId(key)) ||
+                isNewerThan(op, key)
+              )
+                return;
+              store.put(at.value, [
+                key[0],
+                key[1],
+                key[2],
+                UNOWNED_WRITER,
+                key[4],
+              ]);
+              at.delete();
+              handed.count += 1;
+            },
+          );
         }
       }
     }
-    await done;
-    for (const { accountSubject, epicId, count } of handedOff)
-      if (count > 0) handOffs?.postMessage({ accountSubject, epicId });
   }
 
   /** Forgets this task's cuts in memory; `released` stops their writes too. */
@@ -649,6 +724,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       }
       markDirty(next);
     }
+    keyEpochs.delete(entry.id);
     enqueue({ kind: "delete", key: entry.key });
     forgetRunIfEmpty(run);
   }
@@ -707,6 +783,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       run.entries.push(entry);
       entries.set(cut, entry);
       heldIds.add(entry.id);
+      keyEpochs.set(entry.id, epoch);
       markDirty(entry);
     },
 
@@ -722,24 +799,32 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       forgetEpic(epicScope(accountSubject, epicId), true);
       ensureWriter();
       // A take still settling is not part of what was discarded.
-      enqueue({
+      epoch += 1;
+      const op: EpicOp = {
         kind: "delete-epic",
         accountSubject,
         epicId,
         kept: new Set(takenIds),
-      });
+        epoch,
+      };
+      unlanded.add(op);
+      enqueue(op);
     },
 
     handOff(accountSubject, epicId) {
       if (closed || indexedDBFactory() === undefined) return;
       forgetEpic(epicScope(accountSubject, epicId), false);
       ensureWriter();
-      enqueue({
+      epoch += 1;
+      const op: EpicOp = {
         kind: "hand-off",
         accountSubject,
         epicId,
         kept: new Set(takenIds),
-      });
+        epoch,
+      };
+      unlanded.add(op);
+      enqueue(op);
     },
 
     observeHandOffs(listener) {
@@ -766,10 +851,18 @@ export function createHeldBodyJournal(): HeldBodyJournal {
                   lock.name === undefined ? [] : [lock.name],
                 ),
               );
+        // Words a discard that has not landed yet removes are not restored.
+        const discards = [...unlanded].filter(
+          (op) =>
+            op.kind === "delete-epic" &&
+            op.accountSubject === accountSubject &&
+            op.epicId === epicId,
+        );
         const isFree = (key: JournalKey): boolean =>
-          key[3] === own.id
+          !discards.some((op) => deletesRecord(op, own.id, key)) &&
+          (key[3] === own.id
             ? !heldIds.has(keyId(key)) && !takenIds.has(keyId(key))
-            : live === null || !live.has(`${WRITER_LOCK_PREFIX}${key[3]}`);
+            : live === null || !live.has(`${WRITER_LOCK_PREFIX}${key[3]}`));
         const transaction = db.transaction(CUTS_STORE, "readwrite");
         const done = transactionDone(transaction);
         const store = transaction.objectStore(CUTS_STORE);
@@ -821,6 +914,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
                 writes.push(requestDone(store.put(record, [...owned])));
               }
               takenIds.add(keyId(owned));
+              keyEpochs.set(keyId(owned), epoch);
               return { ...edit, key: owned };
             },
           );

@@ -107,6 +107,8 @@ interface RendererEdit extends OwedRendererEdit {
   inFlight: boolean;
   workerAttachment: AttachmentId | null;
   dirtyRevision: number | null;
+  /** Kept on the device by an earlier run of the app, and restored. */
+  readonly restored: boolean;
   /**
    * A restored edit that waits for the displayed editor's input to settle
    * before an install places it: no install takes it, or starts for it, until
@@ -115,10 +117,20 @@ interface RendererEdit extends OwedRendererEdit {
   awaitsInput: boolean;
 }
 
-/** Editors held read-only until an install from `cursor` on places restored edits. */
-interface RestoreHold {
-  readonly cursor: number;
-  readonly resume: () => void;
+/**
+ * Edits restored into a body already installed. They wait for the displayed
+ * editors' input to settle, then the body's writers are held while an install
+ * stages them. An install that does not stage them lets the writers go, and
+ * the edits wait again for the next install that can.
+ */
+interface LateRestore {
+  readonly edits: readonly RendererEdit[];
+  /** Stops the wait for the editors' input to settle, while one is armed. */
+  stopWait: (() => void) | null;
+  /** The writers held for an install from `cursor` on, once input settled. */
+  hold: { readonly cursor: number; readonly resume: () => void } | null;
+  /** An install staged the edits; its attempt resumes the writers when it ends. */
+  staged: boolean;
 }
 
 interface AcknowledgedEdit {
@@ -264,13 +276,11 @@ interface Room {
    */
   reportedUnreadable: string | null;
   /**
-   * Resumes the body's writers, which edits restored into this already
-   * installed display hold while the room installs them. Typing waits that
-   * one install, so the person's next words come after the restored ones.
+   * Edits restored into this already installed display. While an install
+   * places them the body's writers are held, so the person's next words come
+   * after the restored ones.
    */
-  restoreHolds: RestoreHold[];
-  /** Stops waiting for input to settle before restored edits are installed. */
-  restoreWaits: (() => void)[];
+  lateRestores: LateRestore[];
 }
 
 type InstallSeed = NonNullable<Materialize["update"]>;
@@ -342,6 +352,11 @@ interface Options {
     readonly seed: Materialize & { readonly update: InstallSeed };
     readonly remoteUpdates: readonly Uint8Array[];
     readonly edits: readonly OwedRendererEdit[];
+    /**
+     * The updates of the `edits` an earlier run of the app kept on the device.
+     * They were typed before anything typed at the same place since.
+     */
+    readonly restored: readonly Uint8Array[];
     readonly previous: StagedBodySettlement | null;
     readonly owesBodyWork: boolean;
   }) => StagedBodySettlement | null;
@@ -695,7 +710,7 @@ export function createNamedBodyObligations(options: Options) {
     room: Room,
     edit: OwedRendererEdit,
     basis: RendererBodyBasis | undefined,
-    sending: boolean,
+    { sending, restored }: { sending: boolean; restored: boolean },
   ): RendererBodyCutRef | undefined {
     let held = basis === undefined ? undefined : { basis, update: edit.update };
     const { docGuid } = edit.source;
@@ -770,6 +785,7 @@ export function createNamedBodyObligations(options: Options) {
               held = undefined;
             },
       inFlight: workerAlive && sending,
+      restored,
       awaitsInput: false,
       workerAttachment: null,
       dirtyRevision: null,
@@ -1070,17 +1086,19 @@ export function createNamedBodyObligations(options: Options) {
     return null;
   }
 
+  /** Answers whether the body was installed. */
   function installGrant(
     room: Room,
     attempt: Attempt,
     seed: Materialize & { readonly update: Uint8Array },
     target: BodyTarget,
-  ): void {
+  ): boolean {
     const previous = room.displayed;
     const frames = attempt.frames.filter((frame) =>
       sameProof(frame.source, target),
     );
     room.displayed = target;
+    let rendererTail: readonly RendererEdit[] = [];
     try {
       const edits = [...room.edits.values()];
       const archived = new Set(
@@ -1096,7 +1114,7 @@ export function createNamedBodyObligations(options: Options) {
             .map((edit) => edit.sequence),
         ),
       );
-      const rendererTail = edits.filter(
+      rendererTail = edits.filter(
         (edit) =>
           !edit.awaitsInput &&
           (edit.cut !== undefined || edit.dirtyRevision === null),
@@ -1126,6 +1144,9 @@ export function createNamedBodyObligations(options: Options) {
           .filter((frame) => frame.kind === "update")
           .map((frame) => frame.bytes),
         edits: rendererTail,
+        restored: rendererTail
+          .filter((edit) => edit.restored)
+          .map((edit) => edit.update),
         previous: room.pending?.staged ?? null,
         owesBodyWork: hasOwedWork(room, seed),
       });
@@ -1153,13 +1174,14 @@ export function createNamedBodyObligations(options: Options) {
       publishRoomProgress(room.key);
       if (room.unreadable !== null && hasOwedWork(room, seed))
         reportUnreadable(room, room.unreadable);
-      return;
+      return false;
     } finally {
       room.installing = null;
       if (room.edits.size > 0) wakeCapture(room, false);
     }
     room.unreadable = null;
     reportUnreadable(room, null);
+    markStagedRestores(room, rendererTail);
     for (const frame of seed.awarenessFrames)
       options.docs.applyRemoteAwareness(room.key, frame);
     for (const frame of frames) {
@@ -1171,6 +1193,7 @@ export function createNamedBodyObligations(options: Options) {
     if (room.pending !== null) submitSettlement(room, room.pending);
     workChanged();
     enforceCap();
+    return true;
   }
 
   function installableTarget(
@@ -1199,16 +1222,22 @@ export function createNamedBodyObligations(options: Options) {
     return target;
   }
 
+  /** Answers whether the body was installed. */
   function settleMaterializedGrant(
     room: Room,
     attempt: Attempt,
     seed: Materialize | null,
-  ): void {
+  ): boolean {
     const target =
       seed === null ? null : installableTarget(room, attempt, seed);
-    if (seed !== null && seed.update !== null && target !== null) {
-      installGrant(room, attempt, { ...seed, update: seed.update }, target);
-    } else if (room.hold !== null) {
+    if (seed !== null && seed.update !== null && target !== null)
+      return installGrant(
+        room,
+        attempt,
+        { ...seed, update: seed.update },
+        target,
+      );
+    if (room.hold !== null) {
       settleAcquires(room, "awaiting-seed");
     } else if (
       !hasOwedWork(room, undefined) &&
@@ -1217,23 +1246,100 @@ export function createNamedBodyObligations(options: Options) {
     ) {
       settleAcquires(room, "unavailable");
     }
+    return false;
   }
 
-  /** Resumes the editors held for installs from at most `cursor`, or every one. */
-  function releaseRestoreHolds(room: Room, cursor: number | null): void {
-    const done = room.restoreHolds.filter(
-      (hold) => cursor === null || hold.cursor <= cursor,
-    );
-    room.restoreHolds = room.restoreHolds.filter(
-      (hold) => !done.includes(hold),
-    );
-    for (const { resume } of done) resume();
+  /**
+   * Waits for the displayed editors' input to settle, then holds the body's
+   * writers and installs again with `restore`'s edits. Only a room showing a
+   * usable display waits: the next install, or a returning proof, re-arms one
+   * that cannot.
+   */
+  function armLateRestore(room: Room, restore: LateRestore): void {
+    if (
+      restore.stopWait !== null ||
+      restore.hold !== null ||
+      usableDisplay(room) === null
+    )
+      return;
+    const expected = binding;
+    // The wait can settle before it answers, when no editor holds input.
+    const wait = { settled: false };
+    const stop = options.whenInputSettles(room.key, () => {
+      wait.settled = true;
+      restore.stopWait = null;
+      if (
+        !roomIsCurrent(room, expected) ||
+        !room.lateRestores.includes(restore) ||
+        usableDisplay(room) === null
+      )
+        return;
+      for (const edit of restore.edits) edit.awaitsInput = false;
+      room.cursor += 1;
+      restore.hold = {
+        cursor: room.cursor,
+        resume: options.suspendWriters(room.key),
+      };
+      drive(room);
+    });
+    if (!wait.settled) restore.stopWait = stop;
+  }
+
+  /** An install staged `edits`: the restores held for it are placed. */
+  function markStagedRestores(
+    room: Room,
+    edits: readonly RendererEdit[],
+  ): void {
+    for (const restore of room.lateRestores) {
+      if (
+        restore.hold !== null &&
+        restore.edits.every(
+          (edit) =>
+            edits.includes(edit) || room.edits.get(edit.sequence) !== edit,
+        )
+      )
+        restore.staged = true;
+    }
+  }
+
+  /** The writers go, and `restore`'s edits wait for the next install that can stage them. */
+  function parkLateRestore(restore: LateRestore): void {
+    const hold = restore.hold;
+    if (hold === null) return;
+    restore.hold = null;
+    for (const edit of restore.edits) edit.awaitsInput = true;
+    hold.resume();
+  }
+
+  /**
+   * After `attempt` ended: the writers held for a restore it staged go, and
+   * a restore it was meant to stage and did not waits for the next install.
+   * Only an attempt that `installed` waits again for input at once: one that
+   * installed nothing would be tried again with nothing changed.
+   */
+  function settleLateRestores(
+    room: Room,
+    attempt: Attempt,
+    installed: boolean,
+  ): void {
+    for (const restore of [...room.lateRestores]) {
+      if (restore.staged) {
+        room.lateRestores.splice(room.lateRestores.indexOf(restore), 1);
+        restore.hold?.resume();
+      } else if (restore.hold !== null && restore.hold.cursor <= attempt.cursor)
+        parkLateRestore(restore);
+    }
+    if (installed)
+      for (const restore of room.lateRestores) armLateRestore(room, restore);
   }
 
   /** The room ends: nothing waits to install restored edits, and nothing is held. */
   function endRestores(room: Room): void {
-    for (const stop of room.restoreWaits.splice(0)) stop();
-    releaseRestoreHolds(room, null);
+    for (const restore of room.lateRestores.splice(0)) {
+      restore.stopWait?.();
+      restore.hold?.resume();
+      for (const edit of restore.edits) edit.awaitsInput = false;
+    }
   }
 
   function discardRoom(
@@ -1280,9 +1386,11 @@ export function createNamedBodyObligations(options: Options) {
       room.ending = null;
       observeMaterializedReceipts(room, attempt, seed);
     }
-    settleMaterializedGrant(room, attempt, seed);
-    // This attempt's install placed every restored edit owed at its cursor.
-    releaseRestoreHolds(room, attempt.cursor);
+    settleLateRestores(
+      room,
+      attempt,
+      settleMaterializedGrant(room, attempt, seed),
+    );
     if (room.cursor > attempt.cursor) drive(room);
     if (room.holders.size === 0) afterLastHolder(room, "immediate");
     publishRoomProgress(room.key);
@@ -1360,6 +1468,9 @@ export function createNamedBodyObligations(options: Options) {
     if (sameProof(previous, proof)) return;
     room.desired = proof;
     room.cursor += 1;
+    // No install places restored edits until a proof returns: the writers go.
+    if (proof === null)
+      for (const restore of room.lateRestores) parkLateRestore(restore);
     const pendingProof = room.attempt?.proof ?? previous;
     // A room that does not follow its proof lets an attempt in flight answer:
     // that grant supersedes the room's hold at the worker, and the room's
@@ -1370,7 +1481,10 @@ export function createNamedBodyObligations(options: Options) {
       followsProof(room)
     )
       room.attempt = null;
-    if (proof !== null) drive(room);
+    if (proof !== null) {
+      drive(room);
+      for (const restore of room.lateRestores) armLateRestore(room, restore);
+    }
     // Every proof move decides a holderless grant again, as its last release
     // did: one the proof has moved past ends unless the worker retains it.
     if (room.holders.size === 0) afterLastHolder(room, "linger");
@@ -1419,8 +1533,7 @@ export function createNamedBodyObligations(options: Options) {
       retained: false,
       unreadable: null,
       reportedUnreadable: null,
-      restoreHolds: [],
-      restoreWaits: [],
+      lateRestores: [],
     };
     rooms.set(key, room);
     return room;
@@ -1446,7 +1559,7 @@ export function createNamedBodyObligations(options: Options) {
         room,
         { source: edit.source, sequence, update: edit.update },
         edit.basis,
-        false,
+        { sending: false, restored: true },
       );
       const remembered = room.edits.get(sequence);
       if (installed && remembered !== undefined) {
@@ -1463,21 +1576,14 @@ export function createNamedBodyObligations(options: Options) {
     // The body is installed already: install it again with these edits staged
     // onto it, once a word being composed has reached the document, and with
     // its editors taking no input until that install settles.
-    const expected = binding;
-    // The wait can settle before it answers, when no editor holds input.
-    const wait = { settled: false };
-    const stop = options.whenInputSettles(key, () => {
-      wait.settled = true;
-      if (!roomIsCurrent(room, expected)) return;
-      for (const edit of restored) edit.awaitsInput = false;
-      room.cursor += 1;
-      room.restoreHolds.push({
-        cursor: room.cursor,
-        resume: options.suspendWriters(key),
-      });
-      drive(room);
-    });
-    if (!wait.settled) room.restoreWaits.push(stop);
+    const restore: LateRestore = {
+      edits: restored,
+      stopWait: null,
+      hold: null,
+      staged: false,
+    };
+    room.lateRestores.push(restore);
+    armLateRestore(room, restore);
     return cuts;
   }
 
@@ -1559,7 +1665,7 @@ export function createNamedBodyObligations(options: Options) {
     // when it answered the materialize. The edit stays owed and the next
     // install places it.
     const sending = target.hold === room.hold;
-    const cut = rememberEdit(room, edit, basis, sending);
+    const cut = rememberEdit(room, edit, basis, { sending, restored: false });
     workChanged();
     if (!sending) return true;
     const send = (): void => {
