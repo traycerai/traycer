@@ -265,7 +265,8 @@ export function gateLatch(controller: GateLatchController): {
 
 /**
  * Whether a window still waiting for its first ready default host may show
- * its Start page now, while this machine's own host starts.
+ * its Start page now, while this machine's own host starts or, already
+ * running, finishes connecting.
  *
  * Nothing on the Start page needs the host to draw or to take typing: the
  * composer's draft is this window's own, kept by main, and every host read
@@ -282,7 +283,8 @@ export function gateLatch(controller: GateLatchController): {
  *    machine as the attached selection authority names it, a first install
  *    (no local host id), or an authority that has not attached;
  *  - a machine whose removal check has not answered yet, so a host the person
- *    removed keeps its Reinstall card;
+ *    removed keeps its Reinstall card (a host the machine reports running
+ *    counts as answered);
  *  - every gate-drawn terminal: only a narrator-owned wait qualifies.
  */
 export function admitsStartPageBeforeHost(args: {

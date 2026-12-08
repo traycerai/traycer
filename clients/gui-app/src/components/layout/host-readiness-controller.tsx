@@ -469,7 +469,13 @@ function HostReadinessControllerContents(props: {
           shellAdmitted: props.shellAdmitted,
           requestContextRestored,
           targetsThisMachine: props.targetsThisMachine,
-          removalChecked: props.lifecycle.provisioning.removalChecked,
+          // A host this machine reports running has not been removed, and its
+          // removal is never read: provisioning, and the read with it, is
+          // armed only while the host is down. On a relaunch the host is up
+          // before the page opens and still has to finish connecting.
+          removalChecked:
+            props.lifecycle.provisioning.removalChecked ||
+            props.lifecycle.localHostState === "ready",
           readiness: computerReadiness,
         }));
   if (nextStartPageAwaitingHost !== startPageAwaitingHost) {
