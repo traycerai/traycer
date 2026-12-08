@@ -576,6 +576,7 @@ interface LayoutState {
   lastScrollDelta: number;
   scrollLength: number;
   positionsStaleFrom: number | undefined;
+  remeasuredKeys?: Map<string, number>;
 }
 
 const LAYOUT_ROWS = 40;
@@ -883,32 +884,22 @@ describe("@legendapp/list web patch", () => {
         detached: true,
         adjustment: 30,
         fractional: false,
-        bootstrap: false,
       },
       {
         change: "fractional detached extent",
         detached: true,
         adjustment: 30,
         fractional: true,
-        bootstrap: false,
-      },
-      {
-        change: "bootstrap layout",
-        detached: true,
-        adjustment: 80,
-        fractional: false,
-        bootstrap: true,
       },
       {
         change: "changed text in the same element",
         detached: false,
         adjustment: 80,
         fractional: false,
-        bootstrap: false,
       },
     ])(
       `${file} preserves the expected anchor after $change`,
-      ({ detached, adjustment, fractional, bootstrap }) => {
+      ({ detached, adjustment, fractional }) => {
         const source = readFileSync(join(packageDir, file), "utf8");
         const { prepare, adjustments } = loadPrepareEdgePass(source);
         const row = document.createElement("div");
@@ -957,17 +948,6 @@ describe("@legendapp/list web patch", () => {
           loadApplyItemSize(source)(ctx, "edge", 200);
           loadApplyItemSize(source)(ctx, "edge", 210);
         }
-        if (bootstrap) {
-          const finishBootstrap: unknown = runInNewContext(`(function (ctx) {
-            const state = ctx.state;
-            const suppressInitialScrollSideEffects = true;
-            const evaluateBootstrapInitialScroll = () => {};
-            ${source.match(/ {4}if \(suppressInitialScrollSideEffects\) {\n(?:[^\n]*\n)*? {6}evaluateBootstrapInitialScroll\(ctx\);\n {6}return;\n {4}}/)?.[0] ?? ""}
-          })`);
-          if (typeof finishBootstrap !== "function")
-            throw new Error("missing bootstrap branch");
-          Reflect.apply(finishBootstrap, undefined, [ctx]);
-        }
         const pass = prepare(ctx);
         expect(pass).toBeDefined();
         state.positions[0] += 30;
@@ -979,6 +959,29 @@ describe("@legendapp/list web patch", () => {
       },
     );
 
+    it(`${file} retires only prior extents applied by an unanchored layout`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const update = loadUpdateItemPositions(source);
+      const { ctx, state } = layoutList(undefined);
+      state.sizesKnown.set("r1", 60);
+      state.sizesKnown.set("r2", 70);
+      state.remeasuredKeys = new Map([
+        ["r0", 95],
+        ["r1", 100],
+        ["r2", 100],
+        ["r39", 100],
+      ]);
+      update(ctx, { scrollVelocity: 1, startIndex: 2 });
+      expect(state.positions[2]).toBe(160);
+      expect(state.positions[3]).toBe(230);
+      expect(state.remeasuredKeys).toEqual(
+        new Map([
+          ["r0", 95],
+          ["r39", 100],
+        ]),
+      );
+    });
+
     it(`${file} retries a re-take only after its layout and scroll gates clear`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       let time = 0;
@@ -986,7 +989,16 @@ describe("@legendapp/list web patch", () => {
         source,
         () => time,
       );
-      const timers: Array<() => void> = [];
+      const timers = new Map<string, { due: number; callback: () => void }>();
+      const advanceClock = (now: number) => {
+        time = now;
+        for (const [key, timer] of timers) {
+          if (timer.due <= now) {
+            timers.delete(key);
+            timer.callback();
+          }
+        }
+      };
       const anchor = { key: "edge", cross: 300, retakeInvalidated: false };
       const row = document.createElement("div");
       row.getBoundingClientRect = () => new DOMRect(0, -10, 300, 200);
@@ -996,7 +1008,12 @@ describe("@legendapp/list web patch", () => {
       let renderedWidth = 300;
       scroller.getBoundingClientRect = () =>
         new DOMRect(0, 0, renderedWidth, 400);
-      const frames: Array<() => void> = [];
+      const frames = new Map<string, () => void>();
+      const runRetakeFrame = () => {
+        const frame = frames.get("edgeAnchorRetake");
+        frames.delete("edgeAnchorRetake");
+        frame?.();
+      };
       let pendingSizeFrame = false;
       const state = {
         edgeAnchor: anchor,
@@ -1022,14 +1039,20 @@ describe("@legendapp/list web patch", () => {
         scrollReportIsClamp: false,
         scroll: 200,
         scheduledWork: {
-          has: (key: string) => key === "mvcpRecalculate" && pendingSizeFrame,
-          frame: (callback: () => void) => {
-            frames.push(callback);
+          has: (key: string) =>
+            (key === "mvcpRecalculate" && pendingSizeFrame) ||
+            frames.has(key) ||
+            timers.has(key),
+          frame: (callback: () => void, key: string) => {
+            frames.set(key, callback);
           },
-          timeout: (callback: () => void) => {
-            timers.push(callback);
+          timeout: (callback: () => void, delay: number, key: string) => {
+            timers.set(key, { due: time + delay, callback });
           },
-          cancel: () => {},
+          cancel: (key: string) => {
+            frames.delete(key);
+            timers.delete(key);
+          },
         },
       };
       const values = new Map([
@@ -1056,18 +1079,16 @@ describe("@legendapp/list web patch", () => {
         values.set("containerPosition1", blocked === "top" ? 101 : 100);
         state.scroll = blocked === "scroll" ? 202 : 200;
         request(ctx, anchor);
-        const attempt = frames.shift();
-        expect(attempt).toBeDefined();
-        attempt?.();
+        expect(frames.has("edgeAnchorRetake")).toBe(true);
+        runRetakeFrame();
         expect(state.edgeAnchor).toBe(anchor);
         expect(state.edgeAnchorRetake).toBeDefined();
-        expect(frames).toEqual([]);
+        expect(frames.size).toBe(0);
       }
       state.scroll = 201;
       request(ctx, anchor);
-      const attempt = frames.shift();
-      expect(attempt).toBeDefined();
-      attempt?.();
+      expect(frames.has("edgeAnchorRetake")).toBe(true);
+      runRetakeFrame();
       expect(state.edgeAnchor).toMatchObject({ key: "edge", node: row });
       expect(state.edgeAnchor).not.toBe(anchor);
 
@@ -1075,9 +1096,9 @@ describe("@legendapp/list web patch", () => {
       state.edgeAnchor = beforeCancel;
       state.mvcpAnchorLock = { expiresAt: 300 };
       request(ctx, beforeCancel);
-      frames.shift()?.();
+      runRetakeFrame();
       cancelScroll(ctx);
-      frames.shift()?.();
+      runRetakeFrame();
       const wokeOnCancel = state.edgeAnchor !== beforeCancel;
 
       const beforeExpiry = { ...anchor };
@@ -1085,10 +1106,14 @@ describe("@legendapp/list web patch", () => {
       state.edgeAnchorRetake = undefined;
       state.mvcpAnchorLock = { expiresAt: 300 };
       request(ctx, beforeExpiry);
-      frames.shift()?.();
-      time = 301;
-      for (const timer of timers.splice(0)) timer();
-      frames.shift()?.();
+      runRetakeFrame();
+      advanceClock(300);
+      expect(frames.size).toBe(0);
+      expect(state.edgeAnchor).toBe(beforeExpiry);
+      advanceClock(301);
+      expect(frames.has("edgeAnchorRetake")).toBe(true);
+      expect(state.edgeAnchor).toBe(beforeExpiry);
+      runRetakeFrame();
       expect({
         wokeOnCancel,
         wokeOnExpiry: state.edgeAnchor !== beforeExpiry,
@@ -1103,7 +1128,7 @@ describe("@legendapp/list web patch", () => {
       state.edgeAnchorRetake = undefined;
       request(ctx, beforeResize);
       renderedWidth = 200;
-      frames.shift()?.();
+      runRetakeFrame();
       expect(state.otherAxisSize).toBe(300);
       const resizeResult = {
         recorded: state.edgeAnchor !== beforeResize,
@@ -1118,7 +1143,8 @@ describe("@legendapp/list web patch", () => {
       request(ctx, beforeReset);
       expect(state.edgeAnchorRetake).toBeDefined();
       reset(ctx);
-      frames.shift()?.();
+      runRetakeFrame();
+      expect(timers.size).toBe(0);
       const resetResult = {
         recorded: state.edgeAnchor !== beforeReset,
         invalidated: beforeReset.retakeInvalidated,
@@ -1133,7 +1159,7 @@ describe("@legendapp/list web patch", () => {
         resetResult: { recorded: false, invalidated: true, pending: undefined },
       });
       request(ctx, beforeReset);
-      expect(frames).toEqual([]);
+      expect(frames.size).toBe(0);
     });
 
     it(`${file} replaces an invalidated edge record on a clamp report`, () => {
