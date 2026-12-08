@@ -1,3 +1,4 @@
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
@@ -76,7 +77,6 @@ import {
 } from "@/components/epic-canvas/sidebar/use-epic-terminals-panel";
 import {
   FailedTerminalCreateRow,
-  TerminalsComputerNeededState,
   TerminalsEmptyState,
   TerminalsErrorState,
   TerminalsLoadingState,
@@ -209,7 +209,9 @@ function TerminalSidebarBody(props: TerminalSidebarBodyProps) {
   }, [panel.rows, props.tabId, revealRequest]);
   if (panel.computerNeeded) {
     return (
-      <TerminalsComputerNeededState testIdPrefix={TERMINALS_TEST_ID_PREFIX} />
+      <ComputerNeededState
+        testId={`${TERMINALS_TEST_ID_PREFIX}-computer-needed`}
+      />
     );
   }
   if (panel.isLoading) {

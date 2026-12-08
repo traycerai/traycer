@@ -163,7 +163,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 vi.mock("@/lib/host/serving-decision", () => ({
-  usePoolWithoutComputer: () => state.poolWithoutComputer,
+  useServedByCloud: () => state.poolWithoutComputer,
 }));
 
 vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({

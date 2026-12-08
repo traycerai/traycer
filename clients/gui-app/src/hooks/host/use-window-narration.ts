@@ -9,7 +9,7 @@ import {
   olderHostUpdateVariant,
   type WindowNarrationState,
 } from "@/lib/host/window-narration";
-import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { useDerivedEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import {
   useHostDiscoveryConcluded,
   useHostDiscoveryFailed,
@@ -54,7 +54,7 @@ export interface WindowNarrationReading {
  */
 export function useWindowNarration(): WindowNarrationReading {
   const attached = useSelectionAuthorityAttached();
-  const effectiveHostId = useEffectiveHostId();
+  const effectiveHostId = useDerivedEffectiveHostId();
   // Scalar selector: no `useShallow` needed, unlike a derived array/object.
   const targetHostId = useSelectionAuthorityStore(
     (state) => state.targetHostId,

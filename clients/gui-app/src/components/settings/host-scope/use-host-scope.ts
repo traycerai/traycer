@@ -70,7 +70,7 @@ import {
   hostOptionCanActivate,
   TEAM_HOST_ACTIVATE_REASON,
 } from "@/components/settings/host-scope/host-option-model";
-import { usePoolWithoutComputer } from "@/lib/host/serving-decision";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 
 export interface HostScope {
   /** The surface's options, with the global host facts preserved. */
@@ -570,7 +570,7 @@ export function usePersonalHostScope(): HostScope {
  * Local pick, it reads the first computer listed rather than none.
  */
 export function usePersonalComputerScope(): HostScope {
-  return usePersonalScope(usePoolWithoutComputer());
+  return usePersonalScope(useServedByCloud());
 }
 
 function usePersonalScope(defaultsToFirstHost: boolean): HostScope {

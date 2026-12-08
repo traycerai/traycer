@@ -1,6 +1,9 @@
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { getDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  servingComputerHostIdOf,
+  useSelectionAuthorityStore,
+} from "@/stores/host/selection-authority-store";
 import {
   composerSurfaceKey,
   resolvedSurfaceHostId,
@@ -15,7 +18,7 @@ export function readComposerHostIdSnapshot(): string | null {
       composerSurfaceKey(windowId)
     ] ?? null;
   const authority = useSelectionAuthorityStore.getState();
-  return resolvedSurfaceHostId(selection, authority.effectiveHostId, {
+  return resolvedSurfaceHostId(selection, servingComputerHostIdOf(authority), {
     authorityAttached: authority.attached,
     leases: authority.leases,
   });
