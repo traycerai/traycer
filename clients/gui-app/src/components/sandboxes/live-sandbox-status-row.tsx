@@ -17,6 +17,7 @@ import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
+import { useTeamBillingAdmin } from "@/hooks/sandboxes/use-team-billing-admin";
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import {
   sandboxOperationShown,
@@ -25,6 +26,7 @@ import {
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
+import { sandboxFrozenOffersAddCredits } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   sandboxCardOffer,
   sandboxIdleTag,
@@ -53,16 +55,31 @@ interface LiveSandboxStatusRowProps {
 
 /**
  * A listed sandbox as the status row: its live state, how long, its details,
- * and Open, Suspend (or Stop) and Destroy where it offers them. The chat card
- * and the Sandboxes panel both mount this for a sandbox the list holds.
+ * and Open, Suspend (or Stop) or Resume (or Start), and Destroy where it
+ * offers them. The chat card and the Sandboxes panel both mount this for a
+ * sandbox the list holds.
  */
 export function LiveSandboxStatusRow(
   props: LiveSandboxStatusRowProps,
 ): ReactNode {
   const { summary, density } = props;
-  const listed = sandboxCardOffer(summary);
+  const configuration = sandboxConfigurationOf(
+    summary,
+    useSandboxConfigurations(),
+  );
+  // Settings' answer for the row; only an out-of-credits row reads it, so
+  // only that row asks whether the person is the team's Admin.
+  const teamBillingAdmin = useTeamBillingAdmin(
+    summary.frozen && configuration?.kind === "team"
+      ? configuration.teamId
+      : null,
+  );
+  const frozenOffersAddCredits =
+    configuration !== null &&
+    sandboxFrozenOffersAddCredits(configuration, teamBillingAdmin);
+  const listed = sandboxCardOffer(summary, frozenOffersAddCredits);
   const offer: SandboxCardOffer = props.readOnly
-    ? { open: listed.open, rest: null, destroy: false }
+    ? { open: listed.open, rest: null, wake: null, destroy: false }
     : listed;
   const operation = useSandboxOperation(summary.id);
   const notice = props.readOnly ? null : cardNotice(operation, offer);
@@ -96,27 +113,25 @@ export function LiveSandboxStatusRow(
   );
 }
 
-/** The verbs the card's buttons ask for, each through its confirmation. */
-type CardVerb = "suspend" | "stop" | "destroy";
-
-function isCardVerb(verb: SandboxRowVerb): verb is CardVerb {
-  return verb === "suspend" || verb === "stop" || verb === "destroy";
-}
+/** The card's verbs that ask first; a wake acts at once, as in Settings. */
+type CardDialog = "suspend" | "stop" | "destroy";
 
 function cardOffers(offer: SandboxCardOffer, verb: SandboxRowVerb): boolean {
-  return verb === "destroy" ? offer.destroy : verb === offer.rest;
+  if (verb === "destroy") return offer.destroy;
+  return verb === offer.rest || verb === offer.wake;
 }
 
 /**
- * What the card says of its last action: a Suspend, Stop or Destroy that
- * failed, or a guarded Destroy the server skipped because the sandbox woke.
+ * What the card says of its last action: a Suspend, Stop, Resume, Start or
+ * Destroy that failed, or a guarded Destroy the server skipped because the
+ * sandbox woke.
  */
 function cardNotice(
   operation: SandboxRowOperation | null,
   offer: SandboxCardOffer,
 ): SandboxRowOperation | null {
   if (operation?.kind === "skipped") return operation;
-  if (operation?.kind !== "failed" || !isCardVerb(operation.verb)) return null;
+  if (operation?.kind !== "failed") return null;
   return sandboxOperationShown(operation, (verb) => cardOffers(offer, verb));
 }
 
@@ -127,7 +142,8 @@ function SandboxStatusRowButtons(props: {
   const { summary, offer } = props;
   const { openSettings } = useSystemTabModalActions();
   const operation = useSandboxOperation(summary.id);
-  const [dialog, setDialog] = useState<CardVerb | null>(null);
+  const verb = useSandboxVerb(summary.id);
+  const [dialog, setDialog] = useState<CardDialog | null>(null);
   // A confirmation closes once its action is no longer offered, as the
   // Settings row's does. Cleared during render, not masked, so a sandbox that
   // comes back never reopens it.
@@ -149,6 +165,12 @@ function SandboxStatusRowButtons(props: {
           });
         }}
         onRest={() => setDialog(offer.rest)}
+        onWake={(pressed) =>
+          verb.mutate(pressed, {
+            onSuccess: (outcome) =>
+              toastSandboxVerbOutcome(pressed, outcome, summary.displayName),
+          })
+        }
         onDestroy={() => setDialog("destroy")}
       />
       <SandboxSuspendDialog
