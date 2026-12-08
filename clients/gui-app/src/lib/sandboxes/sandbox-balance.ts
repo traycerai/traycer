@@ -100,6 +100,17 @@ export function frozenDestroyAt(frozenAt: number): number {
 }
 
 /**
+ * What a frozen row's kept files cost at the payer's next top-up, or `null`
+ * when the server names nothing above zero (an older server, an unpriced or
+ * Automations row, or a row that is not frozen).
+ */
+export function sandboxKeptFilesMc(cost: SandboxCost | null): number | null {
+  if (cost === null || !cost.frozen) return null;
+  const kept = cost.keptFilesMillicredits;
+  return kept !== null && kept > 0 ? kept : null;
+}
+
+/**
  * What one sandbox was charged since local midnight: the ledger's segments
  * clipped to today, each prorated by the share of it that falls after
  * midnight. Settled and pending charges alike, which is what "today" means

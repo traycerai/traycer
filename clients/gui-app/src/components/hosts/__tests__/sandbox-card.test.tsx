@@ -332,6 +332,7 @@ const COST: SandboxCost = {
   todayMillicredits: 0,
   todayAwakeMs: null,
   history: [],
+  keptFilesMillicredits: null,
 };
 
 /** A cost whose ledger posted `millicredits` in the last millisecond. */
@@ -2326,6 +2327,87 @@ describe("Overview Costs and Secrets tabs", () => {
     expect(screen.getByTestId("sandbox-card-balance").textContent).toBe(
       "Loading…",
     );
+  });
+
+  function renderLedger(cost: SandboxCost): void {
+    mocks.costs = {
+      sandboxes: [cost],
+      awakeBurnMillicreditsPerHour: 0,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+    renderCosts(sandboxOf("suspended", cost.frozen, {}));
+  }
+
+  function ledgerLabels(): string[] {
+    const ledger = screen.getByTestId("sandbox-card-balance").closest("dl");
+    if (ledger === null) throw new Error("expected the ledger");
+    return Array.from(
+      ledger.querySelectorAll("dt"),
+      (term) => term.textContent,
+    );
+  }
+
+  const LEDGER_LABELS = [
+    "Today",
+    "Charged",
+    "Compute",
+    "Storage",
+    "Pending",
+    "Balance",
+  ];
+
+  it.each([
+    [1_221, "$1.23"],
+    [12_341, "$12.35"],
+  ])(
+    "lists a frozen sandbox's kept files (%i mc) after Storage, rounded up to %s",
+    (keptFilesMillicredits, shown) => {
+      renderLedger({ ...COST, frozen: true, keptFilesMillicredits });
+
+      expect(ledgerLabels()).toEqual([
+        "Today",
+        "Charged",
+        "Compute",
+        "Storage",
+        "Kept files",
+        "Pending",
+        "Balance",
+      ]);
+      expect(screen.getByTestId("sandbox-card-kept-files").textContent).toBe(
+        shown,
+      );
+    },
+  );
+
+  it.each([
+    ["a frozen sandbox with no amount", true, null],
+    ["a frozen sandbox with a zero amount", true, 0],
+    ["a sandbox that is not frozen", false, 1_221],
+  ])(
+    "adds no kept-files row for %s",
+    (_label, frozen, keptFilesMillicredits) => {
+      renderLedger({ ...COST, frozen, keptFilesMillicredits });
+
+      expect(ledgerLabels()).toEqual(LEDGER_LABELS);
+    },
+  );
+
+  it("reads the kept files on the Storage row once a top-up has taken them", () => {
+    renderLedger({
+      ...COST,
+      frozen: false,
+      charged: {
+        ...COST.charged,
+        storageMillicredits: COST.charged.storageMillicredits + 1_221,
+      },
+    });
+
+    expect(ledgerLabels()).toEqual(LEDGER_LABELS);
+    expect(
+      screen.getByText("Storage", { selector: "dt" }).nextElementSibling
+        ?.textContent,
+    ).toBe("$2.22");
   });
 
   it("guard: keeps a personal Automations row free with no storage rate", () => {

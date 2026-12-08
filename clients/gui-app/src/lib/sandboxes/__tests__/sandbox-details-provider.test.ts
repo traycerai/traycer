@@ -195,6 +195,7 @@ describe("sandboxDetailsEntry", () => {
           todayMillicredits: 0,
           todayAwakeMs: null,
           history: [],
+          keptFilesMillicredits: null,
         },
         wakeString: null,
         viewerUserId: null,
@@ -751,6 +752,7 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       todayMillicredits: 0,
       todayAwakeMs: null,
       history,
+      keptFilesMillicredits: null,
     };
   }
 

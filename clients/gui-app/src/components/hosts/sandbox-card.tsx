@@ -66,14 +66,17 @@ import {
   formatRunway,
   sandboxBalanceMc,
   sandboxCostTodayMc,
+  sandboxKeptFilesMc,
   sandboxRunwayMinutes,
 } from "@/lib/sandboxes/sandbox-balance";
 import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
 import {
   awakeHourlyRate,
+  formatSandboxChargeRoundedUp,
   formatSandboxCost,
   formatSandboxDollars,
   hourlyRate,
+  SANDBOX_KEPT_FILES_LABEL,
   sandboxSizeLabel,
   sandboxVerbPendingLine,
   WINDOWS_SANDBOX_LIMITATION,
@@ -704,6 +707,7 @@ function SandboxCostLedger(props: {
     null;
   const balanceMc = sandboxBalanceMc(user);
   const burn = costs.data?.awakeBurnMillicreditsPerHour ?? null;
+  const keptFilesMc = sandboxKeptFilesMc(cost);
   return (
     <>
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
@@ -743,6 +747,14 @@ function SandboxCostLedger(props: {
           }
           failed={costs.isError}
         />
+        {keptFilesMc === null ? null : (
+          <SandboxLedgerRow
+            label={SANDBOX_KEPT_FILES_LABEL}
+            testId="sandbox-card-kept-files"
+            value={formatSandboxChargeRoundedUp(keptFilesMc)}
+            failed={false}
+          />
+        )}
         <SandboxLedgerRow
           label="Pending"
           testId={undefined}

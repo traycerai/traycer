@@ -2,6 +2,7 @@ import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
+  SandboxCost,
   SandboxOperation,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
@@ -11,6 +12,30 @@ import type {
   HostStatusTerminalSession,
 } from "@traycer/protocol/host/status/contracts";
 import type { SandboxSessionReport } from "@/lib/sandboxes/sandbox-row-lines";
+
+/** One row of `GET /api/sandboxes/cost` with nothing charged, with overrides. */
+export function sandboxCostFixture(
+  overrides: Partial<SandboxCost>,
+): SandboxCost {
+  return {
+    sandboxId: "sbx_1",
+    currentRateMillicreditsPerHour: 0,
+    state: "suspended",
+    frozen: true,
+    charged: {
+      computeMillicredits: 0,
+      storageMillicredits: 0,
+      sinceCreatedAt: 1_791_000_000_000,
+    },
+    pendingMillicredits: 0,
+    segments: [],
+    todayMillicredits: 0,
+    todayAwakeMs: null,
+    history: [],
+    keptFilesMillicredits: null,
+    ...overrides,
+  };
+}
 
 /**
  * One sandbox row as `GET /api/sandboxes` carries it, with overrides. The

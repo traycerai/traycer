@@ -626,6 +626,7 @@ describe("sandboxClockLine, a resting row", () => {
     todayMillicredits,
     todayAwakeMs: null,
     history: [],
+    keptFilesMillicredits: null,
   });
   const line = (
     summary: Partial<SandboxSummary>,
@@ -881,6 +882,7 @@ describe("sandboxTodayCost", () => {
       todayMillicredits,
       todayAwakeMs: null,
       history: [],
+      keptFilesMillicredits: null,
     });
     expect(sandboxTodayCost(awake, cost(3), 0)).toBe("under $0.01 so far");
     expect(sandboxTodayCost(awake, cost(20), 0)).toBe("$0.02 today");
@@ -919,6 +921,7 @@ describe("sandboxTodayCost", () => {
       todayMillicredits: 0,
       todayAwakeMs: null,
       history: [],
+      keptFilesMillicredits: null,
     };
 
     expect(sandboxTodayCost(growing, ledger, twoHoursMs)).toBe(
@@ -1193,6 +1196,7 @@ describe("sandboxClockLine, an awake row's day from the ledger", () => {
     todayMillicredits,
     todayAwakeMs,
     history: [],
+    keptFilesMillicredits: null,
   });
   const line = (ledger: SandboxCost): string =>
     sandboxClockLine({
