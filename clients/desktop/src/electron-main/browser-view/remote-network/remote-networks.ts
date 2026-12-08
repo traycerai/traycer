@@ -207,6 +207,14 @@ export class RemoteNetworks {
   >();
   private readonly pendingEmitWrites = new Map<string, Set<Promise<void>>>();
   private readonly forgetEpochs = new Map<string, number>();
+  /**
+   * The origins each remote partition's pages showed this run. localStorage
+   * is not enumerable, so these are the only names a site clear has for the
+   * localStorage it must empty, as the primary capture's remembered origins
+   * are for the shared jar. Kept apart from that capture, which a remote page
+   * never enters.
+   */
+  private readonly visitedOrigins = new WeakMap<object, Set<string>>();
   private disposed = false;
 
   constructor(private readonly deps: RemoteNetworksDeps) {
@@ -705,7 +713,28 @@ export class RemoteNetworks {
   async clearSiteInTab(domain: string, guestSession: object): Promise<void> {
     const partitionSession = this.sessions.get(guestSession);
     if (partitionSession === undefined) return;
-    await clearBrowserSite(domain, partitionSession, () => []);
+    await clearBrowserSite(domain, partitionSession, () =>
+      this.visitedOriginsOf(partitionSession),
+    );
+  }
+
+  /** A remote partition's page committed `url`: its origin is nameable now. */
+  noteVisitedOrigin(guestSession: object, url: string): void {
+    const partitionSession = this.sessions.get(guestSession);
+    if (partitionSession === undefined) return;
+    const origin = httpOriginOf(url);
+    if (origin === null) return;
+    const origins = this.visitedOrigins.get(partitionSession);
+    if (origins === undefined) {
+      this.visitedOrigins.set(partitionSession, new Set([origin]));
+    } else {
+      origins.add(origin);
+    }
+  }
+
+  /** The origins {@link noteVisitedOrigin} recorded for this partition. */
+  visitedOriginsOf(partitionSession: object): readonly string[] {
+    return [...(this.visitedOrigins.get(partitionSession) ?? [])];
   }
 
   /**
@@ -949,18 +978,20 @@ export async function clearRemoteSiteForUser(
   domain: string,
 ): Promise<void> {
   await everyPartitionOf(userId, async (entry, partitionSession) => {
+    const visitedOrigins = (): readonly string[] =>
+      active?.visitedOriginsOf(partitionSession) ?? [];
     if (
       active?.hasObserver(entry.partition) === true ||
       !isPersistedRemotePartition(entry.partition) ||
       active?.isKnownTeamHost(entry.hostId) === true
     ) {
-      await clearBrowserSite(domain, partitionSession, () => []);
+      await clearBrowserSite(domain, partitionSession, visitedOrigins);
       return;
     }
     const before = browserStorageCookies(
       await partitionSession.cookies.get({ domain }),
     ).filter((cookie) => cookieDomainInScope(cookie.domain, domain));
-    await clearBrowserSite(domain, partitionSession, () => []);
+    await clearBrowserSite(domain, partitionSession, visitedOrigins);
     if (before.length === 0) return;
     const after = browserStorageCookies(
       await partitionSession.cookies.get({ domain }),
@@ -1042,6 +1073,18 @@ export async function forgetRemoteLoginsForUser(
       );
     }
   });
+}
+
+/** The origin of an http(s) URL; `null` for any other. */
+function httpOriginOf(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? parsed.origin
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 async function everyPartitionOf(

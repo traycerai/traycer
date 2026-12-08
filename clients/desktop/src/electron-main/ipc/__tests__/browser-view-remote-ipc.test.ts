@@ -41,6 +41,7 @@ const state = vi.hoisted(() => ({
   releasedRemotePartitions: [] as string[],
   releasedLocalPartitions: [] as string[],
   observedPrimaryUrls: [] as string[],
+  visitedRemoteUrls: [] as string[],
   retainedOrigins: [] as string[],
   capturedOptions: null as {
     readonly resolvePartition: (
@@ -231,6 +232,10 @@ vi.mock("../../browser-view/remote-network/remote-networks", () => ({
       return state.remoteSessionMarker.has(session);
     }
 
+    noteVisitedOrigin(_session: object, url: string): void {
+      state.visitedRemoteUrls.push(url);
+    }
+
     async releaseIsolatedPartition(partition: string): Promise<void> {
       state.releasedRemotePartitions.push(partition);
     }
@@ -323,6 +328,7 @@ describe("browser-view-ipc remote partition and primary-jar isolation", () => {
     state.releasedRemotePartitions = [];
     state.releasedLocalPartitions = [];
     state.observedPrimaryUrls = [];
+    state.visitedRemoteUrls = [];
     state.retainedOrigins = [];
     state.capturedOptions = null;
 
@@ -396,6 +402,8 @@ describe("browser-view-ipc remote partition and primary-jar isolation", () => {
       "primary",
     );
     expect(state.observedPrimaryUrls).toEqual([]);
+    // The remote partition keeps it for its own site clears.
+    expect(state.visitedRemoteUrls).toEqual(["https://app.example.test/home"]);
 
     const seedPayload: BrowserStorageState = {
       cookies: [

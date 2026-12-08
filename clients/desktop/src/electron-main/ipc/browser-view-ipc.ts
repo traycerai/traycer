@@ -651,10 +651,11 @@ export function registerBrowserViewIpc(
     observePrimaryProfileOrigin: (url, webContents, profile) => {
       // The primary capture reads the shared jar only. Isolated and remote
       // partitions must never enter it.
-      if (
-        profile !== "primary" ||
-        (remoteNetworks?.isRemoteSession(webContents.session) ?? false)
-      ) {
+      if (profile !== "primary") return;
+      if (remoteNetworks?.isRemoteSession(webContents.session) ?? false) {
+        // A real tab's origins are its partition's own: they name the
+        // localStorage that partition's site clears empty.
+        remoteNetworks?.noteVisitedOrigin(webContents.session, url);
         return;
       }
       primaryProfileSnapshots.observe(url, webContents);
