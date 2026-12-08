@@ -281,13 +281,12 @@ export const RPC_ERROR_CODES = [
   "SANDBOX_FROZEN",
   // A resting team sandbox lacks credits for the wake, or the wake failed
   // before the request could be sent.
+  //
+  // This code and SANDBOX_FROZEN, raised because the payer has unpaid
+  // sandbox usage, also carry the envelope's `amountDue` (see
+  // `sandbox-amount-due.ts`).
   "SANDBOX_CREDIT_SHORT",
   "SANDBOX_WAKE_FAILED",
-  // The wake was refused because the sandbox's payer has unpaid sandbox
-  // usage. The envelope's `amountDue` names the payer and the amount (see
-  // `sandbox-amount-due.ts`); the message says the same for a client that
-  // predates the code. Not retryable until the amount is paid.
-  "SANDBOX_AMOUNT_DUE",
   // Current hosts raise this only when a team-delivered setting requires a
   // host bound to the same team.
   "SANDBOX_HOST_REFUSES_CREDENTIALS",
@@ -425,7 +424,10 @@ export type RpcErrorDetails = {
    * `ENVIRONMENT_WRITE_STALE` only. See `environment-stale-write.ts`.
    */
   staleWrite?: EnvironmentStaleWrite;
-  /** The payer and the amount, on `SANDBOX_AMOUNT_DUE` only. */
+  /**
+   * The payer and the amount, on `SANDBOX_FROZEN` and `SANDBOX_CREDIT_SHORT`
+   * raised for unpaid sandbox usage only. See `sandbox-amount-due.ts`.
+   */
   amountDue?: SandboxAmountDue;
 };
 

@@ -3,10 +3,7 @@ import {
   sandboxAmountDueSchema,
   type SandboxAmountDue,
 } from "@traycer/protocol/framework/sandbox-amount-due";
-import {
-  RPC_ERROR_CODES,
-  isRpcErrorCode,
-} from "@traycer/protocol/framework/versioned-rpc-types";
+import type { RpcErrorCode } from "@traycer/protocol/framework/versioned-rpc-types";
 import {
   hostResponseErrorSchema,
   hostResponseFrameSchema,
@@ -24,16 +21,10 @@ const teamDue: SandboxAmountDue = {
   payerDueMillicredits: 370,
 };
 
-const refusal = {
-  code: "SANDBOX_AMOUNT_DUE",
-  message: "unpaid sandbox usage",
-} as const;
-
-describe("SANDBOX_AMOUNT_DUE error code", () => {
-  it("is a member of RPC_ERROR_CODES", () => {
-    expect(RPC_ERROR_CODES).toContain("SANDBOX_AMOUNT_DUE");
-  });
-});
+const refusals = [
+  { code: "SANDBOX_FROZEN", amountDue: personalDue },
+  { code: "SANDBOX_CREDIT_SHORT", amountDue: teamDue },
+] as const;
 
 describe("sandboxAmountDueSchema", () => {
   it.each([personalDue, teamDue])(
@@ -60,15 +51,12 @@ describe("sandboxAmountDueSchema", () => {
   });
 });
 
-describe("amountDue on the error envelope", () => {
-  it("sanitizes a malformed value to absent and keeps the envelope", () => {
-    const parsed = hostResponseErrorSchema.parse({
-      ...refusal,
-      amountDue: { ...personalDue, payerDueMillicredits: "370" },
-    });
-    expect(parsed).toMatchObject(refusal);
-    expect(parsed.amountDue).toBeUndefined();
-  });
+describe("amountDue on the response envelopes", () => {
+  const error = {
+    code: "SANDBOX_CREDIT_SHORT",
+    message: "unpaid sandbox usage",
+    amountDue: teamDue,
+  };
 
   it("is kept through the WS `response` frame", () => {
     const parsed = hostResponseFrameSchema.parse({
@@ -77,7 +65,7 @@ describe("amountDue on the error envelope", () => {
       method: "host.status",
       schemaVersion: { major: 1, minor: 0 },
       result: null,
-      error: { ...refusal, amountDue: teamDue },
+      error,
     });
     expect(parsed.error?.amountDue).toEqual(teamDue);
   });
@@ -87,7 +75,7 @@ describe("amountDue on the error envelope", () => {
       requestId: "req-1",
       method: "host.status",
       result: null,
-      error: { ...refusal, amountDue: teamDue },
+      error,
     });
     expect(parsed.error?.amountDue).toEqual(teamDue);
   });
@@ -96,44 +84,55 @@ describe("amountDue on the error envelope", () => {
 describe.each(["fromWireEnvelope", "fromErrorDetails"] as const)(
   "HostRpcError.%s amountDue",
   (reader) => {
-    it("carries it on SANDBOX_AMOUNT_DUE", () => {
-      const error = HostRpcError[reader](
-        { ...refusal, amountDue: teamDue },
+    function read(code: RpcErrorCode, amountDue: unknown): HostRpcError {
+      const parsed = hostResponseErrorSchema.parse({
+        code,
+        message: "unpaid sandbox usage",
+        amountDue,
+      });
+      return HostRpcError[reader](
+        { code, message: parsed.message, amountDue: parsed.amountDue },
         "req-1",
         "host.status",
       );
-      expect(error.amountDue).toEqual(teamDue);
+    }
+
+    it.each(refusals)("is kept on $code", ({ code, amountDue }) => {
+      expect(read(code, amountDue).amountDue).toEqual(amountDue);
     });
 
-    it("is null on another code carrying the field", () => {
-      const error = HostRpcError[reader](
-        {
-          code: "SANDBOX_CREDIT_SHORT",
-          message: "not enough credit",
-          amountDue: teamDue,
-        },
-        "req-1",
-        "host.status",
-      );
-      expect(error.amountDue).toBeNull();
+    it("is null on another code that sends one", () => {
+      expect(read("SANDBOX_WAKE_FAILED", teamDue).amountDue).toBeNull();
     });
 
     it("is null when a host before the field omits it", () => {
-      const error = HostRpcError[reader](refusal, "req-1", "host.status");
-      expect(error.amountDue).toBeNull();
+      expect(read("SANDBOX_FROZEN", undefined).amountDue).toBeNull();
+    });
+
+    it("is null on a malformed value, keeping the code and message", () => {
+      const error = read("SANDBOX_FROZEN", {
+        ...personalDue,
+        payerDueMillicredits: "370",
+      });
+      expect(error).toMatchObject({
+        code: "SANDBOX_FROZEN",
+        message: "unpaid sandbox usage",
+        amountDue: null,
+      });
     });
   },
 );
 
-describe("a reader that does not know the code", () => {
-  it("narrows it to RPC_ERROR and keeps the message", () => {
-    expect(isRpcErrorCode("SOME_UNKNOWN_CODE")).toBe(false);
-    const error = HostRpcError.fromWireEnvelope(
-      { code: "SOME_UNKNOWN_CODE", message: "unpaid sandbox usage" },
-      "req-1",
-      "host.status",
-    );
-    expect(error.code).toBe("RPC_ERROR");
-    expect(error.message).toBe("unpaid sandbox usage");
+describe("a reader from before amountDue", () => {
+  const olderSchema = hostResponseErrorSchema.omit({ amountDue: true });
+
+  it.each(refusals)("keeps $code and its message", ({ code, amountDue }) => {
+    expect(
+      olderSchema.parse({
+        code,
+        message: "unpaid sandbox usage",
+        amountDue,
+      }),
+    ).toEqual({ code, message: "unpaid sandbox usage" });
   });
 });

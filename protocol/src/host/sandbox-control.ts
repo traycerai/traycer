@@ -1319,7 +1319,8 @@ export interface SandboxCost {
   /**
    * This sandbox's charges not yet paid. `0` when the server sends none:
    * nothing is outstanding on the row, its lookup failed, or a server before
-   * the field. `null` when the server could not total them.
+   * the field. `null` when the server could not total them, or sent a value
+   * this build cannot read.
    */
   readonly dueMillicredits: number | null;
 }
@@ -1369,7 +1370,8 @@ export const sandboxCostSchema: z.ZodType<SandboxCost> = lazySchema(() =>
     // One unreadable entry (a state newer than this build) must not fail
     // the cost, and with it the page's figures.
     history: z.array(sandboxHistoryEntrySchema).default([]).catch([]),
-    dueMillicredits: z.number().nonnegative().nullable().default(0),
+    // Nor must an unreadable amount; it reads as one that could not be totalled.
+    dueMillicredits: z.number().nonnegative().nullable().default(0).catch(null),
   }),
 );
 
@@ -1407,17 +1409,16 @@ export interface SandboxPayerDue {
   }[];
 }
 
-export const sandboxPayerDueSchema: z.ZodType<SandboxPayerDue> = lazySchema(
-  () =>
-    z.object({
-      personalMillicredits: z.number().nonnegative().nullable(),
-      teams: z.array(
-        z.object({
-          environmentId: z.string().min(1),
-          dueMillicredits: z.number().nonnegative().nullable(),
-        }),
-      ),
-    }),
+const sandboxPayerDueSchema: z.ZodType<SandboxPayerDue> = lazySchema(() =>
+  z.object({
+    personalMillicredits: z.number().nonnegative().nullable(),
+    teams: z.array(
+      z.object({
+        environmentId: z.string().min(1),
+        dueMillicredits: z.number().nonnegative().nullable(),
+      }),
+    ),
+  }),
 );
 
 /** `GET /api/sandboxes/cost`: every listed sandbox's cost and the user's burn. */
@@ -1438,8 +1439,9 @@ export interface UserSandboxCost {
   readonly todayByEnvironment: readonly SandboxEnvironmentToday[];
   /**
    * What the viewer's payers owe for sandbox usage. `null` when the server
-   * sends none: no payer the viewer reads owes anything, its lookup failed,
-   * or a server before the field.
+   * sends none (no payer the viewer reads owes anything, its lookup failed,
+   * or a server before the field) or sends a shape this build cannot read,
+   * so `null` never means that nothing is owed.
    */
   readonly payerDue: SandboxPayerDue | null;
 }
@@ -1451,6 +1453,7 @@ export const userSandboxCostSchema: z.ZodType<UserSandboxCost> = lazySchema(
       awakeBurnMillicreditsPerHour: z.number().nonnegative(),
       todayYoursMillicredits: z.number().nonnegative().default(0),
       todayByEnvironment: z.array(sandboxEnvironmentTodaySchema).default([]),
-      payerDue: sandboxPayerDueSchema.nullable().default(null),
+      // An unreadable amount must not fail every sandbox's figures.
+      payerDue: sandboxPayerDueSchema.nullable().default(null).catch(null),
     }),
 );

@@ -1819,11 +1819,6 @@ describe("callHostRpc", () => {
       CLI_ERROR_CODES.SANDBOX_WAKE_FAILED,
       "The sandbox could not be woken.",
     ],
-    [
-      "SANDBOX_AMOUNT_DUE",
-      CLI_ERROR_CODES.SANDBOX_AMOUNT_DUE,
-      "You owe $0.37 for sandbox usage.",
-    ],
   ] as const)(
     "preserves routed create refusal %s as the matching CLI error",
     async (wireCode, cliCode, message) => {
@@ -1845,7 +1840,6 @@ describe("callHostRpc", () => {
         details: null,
         exitCode: 1,
       });
-      expect(EXPECTED_CLI_ERROR_CODES.has(cliCode)).toBe(true);
     },
   );
 

@@ -443,7 +443,7 @@ export type HostResponseFrame = {
     readonly holders?: readonly WorktreeBusyHolder[];
     readonly holdersRevision?: string;
     readonly staleWrite?: EnvironmentStaleWrite;
-    /** `SANDBOX_AMOUNT_DUE`'s payer and amount. */
+    /** The payer and amount on a credit refusal for unpaid sandbox usage. */
     readonly amountDue?: SandboxAmountDue;
     /**
      * A persistent-session request whose bearer check failed transiently
@@ -675,7 +675,8 @@ export const hostResponseErrorSchema = z.object({
   holdersRevision: holdersRevisionWireFieldSchema,
   // `ENVIRONMENT_WRITE_STALE`'s detail; sanitized to absent like `holders`.
   staleWrite: staleWriteWireFieldSchema,
-  // `SANDBOX_AMOUNT_DUE`'s detail; sanitized to absent like `holders`.
+  // `SANDBOX_FROZEN` / `SANDBOX_CREDIT_SHORT`'s amount due; sanitized to
+  // absent like `holders`.
   amountDue: amountDueWireFieldSchema,
   // A persistent-session request whose bearer check failed transiently
   // (the validator's `NETWORK_ERROR`, the same class `fatalError.retryable`

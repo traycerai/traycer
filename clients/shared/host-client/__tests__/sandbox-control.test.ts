@@ -319,6 +319,83 @@ describe("runSandboxVerbViaHttp", () => {
     });
   });
 
+  const AMOUNT_DUE_BODY = {
+    code: "insufficient_credit",
+    reason: "amount-due",
+    payerScope: { kind: "personal" },
+    payerDueMillicredits: 37_000,
+    balanceMc: null,
+    shortfallMc: null,
+    creditSource: "personal",
+    requiredMc: 120,
+    newRateMcPerHour: 120,
+    currentAwakeBurnMcPerHour: 0,
+  };
+
+  it.each([
+    { payerScope: { kind: "personal" }, creditSource: "personal" },
+    {
+      payerScope: { kind: "team", environmentId: "env_1" },
+      creditSource: "team",
+    },
+  ])(
+    "carries a $payerScope.kind payer's amount due on the refusal",
+    async ({ payerScope, creditSource }) => {
+      stubFetch(async () =>
+        jsonResponse(402, { ...AMOUNT_DUE_BODY, payerScope, creditSource }),
+      );
+      expect(
+        await runSandboxVerbViaHttp(
+          BASE,
+          BEARER,
+          null,
+          "sbx_1",
+          "start",
+          null,
+          VERB_TIMEOUT_MS,
+        ),
+      ).toMatchObject({
+        kind: "refused",
+        amountDue: { payerScope, payerDueMillicredits: 37_000 },
+      });
+    },
+  );
+
+  it.each([
+    {
+      name: "a payer scope this build does not know",
+      override: { payerScope: { kind: "organization" } },
+    },
+    { name: "no payerScope", override: { payerScope: undefined } },
+    {
+      name: "no payerDueMillicredits",
+      override: { payerDueMillicredits: undefined },
+    },
+    { name: "another reason", override: { reason: "denied" } },
+  ])(
+    "keeps the credit refusal with no amount due for $name",
+    async ({ override }) => {
+      stubFetch(async () =>
+        jsonResponse(402, { ...AMOUNT_DUE_BODY, ...override }),
+      );
+      expect(
+        await runSandboxVerbViaHttp(
+          BASE,
+          BEARER,
+          null,
+          "sbx_1",
+          "start",
+          null,
+          VERB_TIMEOUT_MS,
+        ),
+      ).toMatchObject({
+        kind: "refused",
+        code: "insufficient_credit",
+        amountDue: null,
+      });
+    },
+  );
+
   it("reads 401 as unauthorized", async () => {
     stubFetch(async () => jsonResponse(401, { code: "sandbox_busy" }));
     expect(
@@ -1018,6 +1095,80 @@ describe("fetchSandboxCostsViaHttp", () => {
     if (result.kind === "ok") {
       expect(result.costs.awakeBurnMillicreditsPerHour).toBe(120);
     }
+  });
+
+  async function fetchCosts(body: unknown) {
+    stubFetch(async () => jsonResponse(200, body));
+    const result = await fetchSandboxCostsViaHttp(BASE, BEARER, null);
+    if (result.kind !== "ok") throw new Error("expected ok");
+    return result.costs;
+  }
+
+  const [row] = COSTS.sandboxes;
+  const TWO_ROWS = [row, { ...row, sandboxId: "sbx_2" }];
+  const PAYER_DUE = {
+    personalMillicredits: 37_000,
+    teams: [
+      { environmentId: "env_1", dueMillicredits: 0 },
+      { environmentId: "env_2", dueMillicredits: null },
+    ],
+  };
+
+  it("reads an answer from before amount due as no payer total and nothing due per row", async () => {
+    const costs = await fetchCosts({ ...COSTS, sandboxes: TWO_ROWS });
+
+    expect(costs.payerDue).toBeNull();
+    expect(costs.sandboxes.map((cost) => cost.dueMillicredits)).toEqual([0, 0]);
+  });
+
+  it("keeps the payer totals and a row's amount due", async () => {
+    const costs = await fetchCosts({
+      ...COSTS,
+      sandboxes: [{ ...row, dueMillicredits: 370 }],
+      payerDue: PAYER_DUE,
+    });
+
+    expect(costs.payerDue).toEqual(PAYER_DUE);
+    expect(costs.sandboxes[0].dueMillicredits).toBe(370);
+  });
+
+  it.each([
+    {
+      name: "a negative amount",
+      payerDue: { ...PAYER_DUE, personalMillicredits: -1 },
+    },
+    {
+      name: "a string amount",
+      payerDue: { ...PAYER_DUE, personalMillicredits: "37000" },
+    },
+    {
+      name: "an empty environmentId",
+      payerDue: {
+        ...PAYER_DUE,
+        teams: [{ environmentId: "", dueMillicredits: 0 }],
+      },
+    },
+  ])(
+    "drops payer totals with $name and keeps every row",
+    async ({ payerDue }) => {
+      const costs = await fetchCosts({
+        ...COSTS,
+        sandboxes: TWO_ROWS,
+        payerDue,
+      });
+
+      expect(costs.payerDue).toBeNull();
+      expect(costs.sandboxes).toMatchObject(TWO_ROWS);
+    },
+  );
+
+  it("reads an unreadable row amount as untotalled and keeps the row's figures", async () => {
+    const costs = await fetchCosts({
+      ...COSTS,
+      sandboxes: [{ ...row, dueMillicredits: "370" }],
+    });
+
+    expect(costs.sandboxes).toMatchObject([{ ...row, dueMillicredits: null }]);
   });
 
   it("answers a parse failure as a network error, never a zero burn", async () => {
