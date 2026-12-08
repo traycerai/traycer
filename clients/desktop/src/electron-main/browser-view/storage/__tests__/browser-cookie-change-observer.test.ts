@@ -145,6 +145,21 @@ class GatedCookieChangeSource extends FakeCookieChangeSource {
   }
 }
 
+/** The same jar, whose next `failures` slice reads reject. */
+class FailingReadCookieChangeSource extends FakeCookieChangeSource {
+  failures = 0;
+  reads = 0;
+
+  override get(filter: { readonly domain: string }): Promise<Cookie[]> {
+    this.reads += 1;
+    if (this.failures > 0) {
+      this.failures -= 1;
+      return Promise.reject(new Error("cookie store read failed"));
+    }
+    return super.get(filter);
+  }
+}
+
 /**
  * Every key the observer attributed to this machine's own browsing, in order.
  *
@@ -1246,12 +1261,17 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
 
     source.set(makeSessionCookie({ name: "sid", domain: "example.com" }));
     expect(deltas).toEqual([]);
+    // The quiet timer starts the read, so flush() finds no open window, only
+    // a read already in flight, which it must still wait for.
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+    expect(source.readIsParked()).toBe(true);
 
     let flushed = false;
     const flushing = observer.flush().then(() => {
       flushed = true;
     });
-    await vi.waitFor(() => expect(source.readIsParked()).toBe(true));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(source.readIsParked()).toBe(true);
     expect(flushed).toBe(false);
 
     source.releaseRead();
@@ -1261,6 +1281,62 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
     const flushedDelta = deltas[0];
     if (flushedDelta === undefined) throw new Error("expected flushed delta");
     expect(flushedDelta.cookies.map((c) => c.name)).toEqual(["sid"]);
+    observer.dispose();
+  });
+
+  it("keeps a removal whose slice read failed, and sends it on the retried read", async () => {
+    const source = new FailingReadCookieChangeSource();
+    const signedIn = makeSessionCookie({ name: "sess", domain: "example.com" });
+    source.seed(signedIn);
+    const deltas: BrowserPrimaryProfileDelta[] = [];
+    const observer = makeRemoteObserver(source, deltas);
+
+    source.failures = 1;
+    source.removeWithCause(signedIn, "explicit");
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+    expect(source.reads).toBe(1);
+    expect(deltas).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+    expect(source.reads).toBe(2);
+    expect(deltas).toEqual([
+      {
+        domain: "example.com",
+        cookies: [],
+        removedKeys: [{ domain: "example.com", name: "sess", path: "/" }],
+        issuedAt: expect.any(Number),
+      },
+    ]);
+    observer.dispose();
+  });
+
+  it("reads a window whose read failed again before flush() resolves", async () => {
+    const source = new FailingReadCookieChangeSource();
+    const deltas: BrowserPrimaryProfileDelta[] = [];
+    const observer = makeRemoteObserver(source, deltas);
+
+    source.set(makeSessionCookie({ name: "sid", domain: "example.com" }));
+    source.failures = 1;
+    await observer.flush();
+
+    expect(source.reads).toBe(2);
+    expect(
+      deltas.map((delta) => delta.cookies.map((cookie) => cookie.name)),
+    ).toEqual([["sid"]]);
+    observer.dispose();
+  });
+
+  it("drops a window whose retried read fails too, and reads a failing jar no further", async () => {
+    const source = new FailingReadCookieChangeSource();
+    const deltas: BrowserPrimaryProfileDelta[] = [];
+    const observer = makeRemoteObserver(source, deltas);
+
+    source.set(makeSessionCookie({ name: "sid", domain: "example.com" }));
+    source.failures = Number.POSITIVE_INFINITY;
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_MAX_WAIT_MS * 3);
+
+    expect(source.reads).toBe(2);
+    expect(deltas).toEqual([]);
     observer.dispose();
   });
 
