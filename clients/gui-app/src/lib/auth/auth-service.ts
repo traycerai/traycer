@@ -3951,8 +3951,8 @@ export class AuthService
 
   /**
    * The floor under every sandbox call: a build that cannot reach the
-   * control plane (`IRunnerHost.sandboxControlUnavailableReason`, staging
-   * mobile) sends none of them, and each answers this failure instead.
+   * control plane (`IRunnerHost.sandboxControlUnavailableReason`) sends
+   * none of them, and each answers this failure instead.
    */
   private sandboxControlRefusal(): SandboxControlFailure | null {
     const reason = this.sandboxControlUnavailableReason();
@@ -4442,8 +4442,7 @@ export class AuthService
   /**
    * The floor under every Slack app call: a build that cannot reach
    * traycer-server at all (the signal the sandbox floor reads,
-   * `IRunnerHost.sandboxControlUnavailableReason`: staging mobile, whose
-   * server is behind IAP) sends none of them.
+   * `IRunnerHost.sandboxControlUnavailableReason`) sends none of them.
    */
   private slackAppRefusal(): SlackAppFailure | null {
     return this.runnerHost.sandboxControlUnavailableReason === null

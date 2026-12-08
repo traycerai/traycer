@@ -68,8 +68,8 @@ export type SlackAppFailure =
   | { readonly kind: "unavailable"; readonly reason: string };
 
 /**
- * Why a build that cannot reach traycer-server (staging mobile, whose server
- * is fronted by IAP: see `SANDBOXES_UNAVAILABLE_IN_STAGING`) offers no Slack
+ * Why a build that cannot reach traycer-server (a staging build with no IAP
+ * credential: see `SANDBOXES_UNAVAILABLE_IN_STAGING`) offers no Slack
  * settings.
  */
 export const SLACK_SETTINGS_UNAVAILABLE_IN_STAGING =

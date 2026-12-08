@@ -102,6 +102,7 @@ describe("fetchNotificationEntryStatesViaHttp", () => {
     const result = await fetchNotificationEntryStatesViaHttp(
       BASE,
       BEARER,
+      null,
       ENTRY_ID_FIXTURE,
     );
 
@@ -130,7 +131,12 @@ describe("fetchNotificationEntryStatesViaHttp", () => {
       jsonResponse(200, { entries: answersFor(postedIds(init)) }),
     );
 
-    const result = await fetchNotificationEntryStatesViaHttp(BASE, BEARER, ids);
+    const result = await fetchNotificationEntryStatesViaHttp(
+      BASE,
+      BEARER,
+      null,
+      ids,
+    );
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const first = postedIds(callInit(fetchMock, 0));
@@ -150,9 +156,12 @@ describe("fetchNotificationEntryStatesViaHttp", () => {
       }),
     );
 
-    const result = await fetchNotificationEntryStatesViaHttp(BASE, BEARER, [
-      CANONICAL_IDS[0],
-    ]);
+    const result = await fetchNotificationEntryStatesViaHttp(
+      BASE,
+      BEARER,
+      null,
+      [CANONICAL_IDS[0]],
+    );
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(result).toEqual({ kind: "unavailable" });
@@ -165,9 +174,12 @@ describe("fetchNotificationEntryStatesViaHttp", () => {
       }),
     );
 
-    const result = await fetchNotificationEntryStatesViaHttp(BASE, BEARER, [
-      CANONICAL_IDS[0],
-    ]);
+    const result = await fetchNotificationEntryStatesViaHttp(
+      BASE,
+      BEARER,
+      null,
+      [CANONICAL_IDS[0]],
+    );
 
     expect(result).toEqual({
       kind: "network-error",
