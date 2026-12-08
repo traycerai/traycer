@@ -10,7 +10,6 @@ import { useHostBinding } from "@/lib/host";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
-import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 
 /** The catalog moves on a server deploy, not on a user's action. */
 const TRAYCER_MODELS_STALE_MS = 10 * 60_000;
@@ -53,12 +52,7 @@ export function useSandboxTraycerModels(
   const auth = binding === null ? null : binding.auth;
   const signedIn = useAuthStore((s) => s.status === "signed-in");
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const unavailable = useSandboxControlUnavailableReason() !== null;
   return useQuery(
-    sandboxTraycerModelsQueryOptions(
-      auth,
-      userId,
-      signedIn && enabled && !unavailable,
-    ),
+    sandboxTraycerModelsQueryOptions(auth, userId, signedIn && enabled),
   );
 }

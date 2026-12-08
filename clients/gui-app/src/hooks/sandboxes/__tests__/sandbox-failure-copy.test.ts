@@ -45,15 +45,6 @@ describe("sandboxFailureMessage", () => {
     expect(message).not.toContain("TypeError");
   });
 
-  it("says the unavailable failure's own reason, whatever it is", () => {
-    expect(
-      sandboxFailureMessage({
-        kind: "unavailable",
-        reason: "Sandboxes aren't available in staging builds.",
-      }),
-    ).toBe("Sandboxes aren't available in staging builds.");
-  });
-
   it("words a rename authn cannot take as a retry, not the generic refusal", () => {
     expect(
       sandboxFailureMessage(refused("rename_unavailable", NO_DETAIL)),

@@ -29,7 +29,6 @@ import {
   isSleepingSandboxPick,
   pickableHostOptions,
 } from "@/components/settings/host-scope/host-option-model";
-import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { terminalLaunchBlocked } from "@/lib/terminals/terminal-launch-availability";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
@@ -496,7 +495,6 @@ export function useTerminalsOpenerItems(
   );
   const noComputer = usePoolComputerUnavailable(resolvedHostId);
   const otherHosts = useOtherTerminalWorkspaceHosts(resolvedHostId);
-  const canWake = useSandboxControlUnavailableReason() === null;
   const readDisabled = useCallback(
     (noResolvedComputer: boolean) =>
       terminalLaunchBlocked(
@@ -504,12 +502,12 @@ export function useTerminalsOpenerItems(
           noResolvedComputer,
           hasStage: false,
           canStageNew: false,
-          canWake,
+          canWake: true,
           offeredHosts: otherHosts,
         },
         readPoolComputerUnavailable,
       ),
-    [canWake, otherHosts],
+    [otherHosts],
   );
   const createDisabled = readDisabled(noComputer);
   const defaultHostId = activeEpicHostId ?? UNKNOWN_HOST_PLACEHOLDER;

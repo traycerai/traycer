@@ -14,7 +14,6 @@ import {
   SANDBOX_COST_REFRESH_MS,
 } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
-import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
@@ -47,8 +46,7 @@ export function useSandboxCost(
   const auth = useHostBinding()?.auth ?? null;
   const signedIn = useAuthStore((s) => s.status === "signed-in");
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const unavailable = useSandboxControlUnavailableReason() !== null;
-  const enabled = auth !== null && signedIn && !unavailable;
+  const enabled = auth !== null && signedIn;
   const client = useQueryClient();
   const { id, state, frozen, lastTransitionAt } = summary;
   const previous = useRef<{

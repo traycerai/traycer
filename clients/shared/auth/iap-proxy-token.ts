@@ -1,25 +1,22 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { createCachedGoogleToken } from "./google-service-account";
+import { readKeyText, signRs256WithNodeCrypto } from "./google-service-account";
+import {
+  createIapIdTokenProvider,
+  type IapProxyTokenProvider,
+} from "./iap-id-token";
+
+export type { IapProxyTokenProvider } from "./iap-id-token";
 
 /**
- * The Google IAP id-token a staging desktop sends as `Proxy-Authorization` on
- * its sandbox control-plane calls. Staging's traycer-server sits behind IAP,
- * which refuses a call that carries the user's bearer alone; the host crosses
- * it the same way (`createCachedIapTokenProvider` in the host's cloud-data
- * client factory).
+ * The IAP proxy token on Node (`iap-id-token.ts`): the staging desktop's
+ * sandbox control-plane calls and the staging CLI's.
  *
  * The service-account key is written at build time from the release secret
  * and packaged only by a staging build (`set-deploy-target.cjs`,
  * `release-target-electron-builder.cjs`); the audience is stamped into
- * `config.iapAudience` from the client target stamp. A production or dev build
- * has neither, so its provider answers `null` and every request goes out
- * exactly as before.
- *
- * The token is a credential: nothing here logs it, and a failure is reported
- * by classification only.
+ * `config.iapAudience` from the client target stamp.
  */
-export type IapProxyTokenProvider = () => Promise<string | null>;
 
 /** Must match `IAP_KEY_FILENAME` in `scripts/set-deploy-target.cjs`. */
 const IAP_KEY_FILENAME = "iap-service-account.json";
@@ -44,25 +41,13 @@ export function resolveIapKeyFilePath(
   return existsSync(candidate) ? candidate : null;
 }
 
-/**
- * The id-token provider for this build. A failed acquisition answers `null`,
- * the request then goes out without the header, and IAP's refusal is what the
- * caller reads.
- */
 export function createCachedIapTokenProvider(
   options: IapTokenProviderOptions,
 ): IapProxyTokenProvider {
-  const { keyFilePath, audience, fetch, now, warn } = options;
-  if (keyFilePath === null || audience.length === 0) {
-    return async () => null;
-  }
-  return createCachedGoogleToken({
-    keyFilePath,
-    grant: { target_audience: audience },
-    tokenField: "id_token",
-    label: "IAP proxy token",
-    fetch,
-    now,
-    warn,
+  const { keyFilePath, ...rest } = options;
+  return createIapIdTokenProvider({
+    ...rest,
+    readKey: keyFilePath === null ? null : () => readKeyText(keyFilePath),
+    sign: signRs256WithNodeCrypto,
   });
 }

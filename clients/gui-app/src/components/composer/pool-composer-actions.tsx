@@ -155,10 +155,7 @@ export function PoolComposerActions(
   const { openSettings } = useSystemTabModalActions();
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {binding !== null &&
-      binding.auth.sandboxControlUnavailableReason() === null ? (
-        <StartSandbox {...props} binding={binding} />
-      ) : null}
+      {binding !== null ? <StartSandbox {...props} binding={binding} /> : null}
       <Button
         type="button"
         variant="outline"
