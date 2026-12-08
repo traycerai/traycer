@@ -264,6 +264,7 @@ export class LandingSendStore {
   private isCurrentDraftAccount = (_accountId: string): boolean => true;
   private readonly freshDraftIds = new Set<string>();
   private readonly unpublishedDraftIds = new Set<string>();
+  private readonly supersededDraftIds = new Set<string>();
   private retirementView: LandingDraftRetirementSnapshot = {
     revision: 0,
     retiredIds: null,
@@ -987,7 +988,16 @@ export class LandingSendStore {
           !this.canUseComposerDraft(edit.draftId))
           ? null
           : this.options.ledger.admitDraftAuthorEdit?.(edit);
-      if (authored != null) this.admittedComposerIds.add(authored.draftId);
+      if (authored != null) {
+        this.admittedComposerIds.add(authored.draftId);
+        if (authored.draftId !== edit.draftId) {
+          this.supersededDraftIds.add(edit.draftId);
+          if (this.supersededDraftIds.size > UNPUBLISHED_DRAFT_ID_CAP) {
+            const oldest = this.supersededDraftIds.values().next();
+            if (!oldest.done) this.supersededDraftIds.delete(oldest.value);
+          }
+        }
+      }
       return unchanged(
         authored == null
           ? { kind: "unavailable", reason: "draft edit refused" }
@@ -1055,6 +1065,11 @@ export class LandingSendStore {
     if (request.kind === "check-draft") {
       const state = this.retiredState(request.draftId);
       if (request.writingTo !== undefined && state === "live") {
+        if (this.supersededDraftIds.has(request.draftId))
+          return unchanged({
+            kind: "unavailable",
+            reason: "draft id superseded",
+          });
         if (this.isRetiredAccount(request.writingTo.accountId))
           return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
         this.unpublishedDraftIds.delete(request.draftId);
@@ -1223,6 +1238,10 @@ export class LandingSendStore {
       return unchanged({ kind: "chat-draft-send-tracked" });
     }
     const drafts: TrackedDraft[] = [];
+    const remappedPublishedDeletes: Array<{
+      readonly draftId: string;
+      readonly target: LandingDraftDeleteTarget;
+    }> = [];
     for (const draft of send.drafts) {
       const { source, ...delivery } = draft;
       if (source !== undefined) {
@@ -1232,6 +1251,27 @@ export class LandingSendStore {
             kind: "unavailable",
             reason: "draft take refused",
           });
+        if (delivery.draftId !== take.draftId) {
+          const remappedPublishingTo = this.publishingDrafts.get(
+            delivery.draftId,
+          );
+          const remappedOwner =
+            remappedPublishingTo?.accountId === send.accountId
+              ? remappedPublishingTo.hostId
+              : this.options.ledger.mirroredDraftOwner?.(delivery.draftId);
+          if (
+            remappedOwner != null ||
+            !this.unpublishedDraftIds.has(delivery.draftId)
+          ) {
+            remappedPublishedDeletes.push({
+              draftId: delivery.draftId,
+              target:
+                remappedOwner == null
+                  ? delivery.target
+                  : { ...delivery.target, hostId: remappedOwner },
+            });
+          }
+        }
         const publishingTo = this.publishingDrafts.get(take.draftId);
         const owner =
           publishingTo?.accountId === send.accountId
@@ -1269,11 +1309,25 @@ export class LandingSendStore {
       if (!this.retirementReady()) this.freshDraftIds.add(take.freshId);
       this.options.ledger.applyChatDraftTake?.(take);
     }
+    let retiredRemapped = false;
+    for (const { draftId, target } of remappedPublishedDeletes) {
+      this.publishingDrafts.delete(draftId);
+      this.supersededDraftIds.delete(draftId);
+      this.admittedComposerIds.delete(draftId);
+      this.servedComposerIds.delete(draftId);
+      if (
+        !this.readyState().retirements.entries.has(draftId) &&
+        !this.takenDraftReceipts.has(draftId)
+      ) {
+        this.oweTakenDraftDelete(draftId, target, 0);
+        retiredRemapped = true;
+      }
+    }
     if (drafts.some(({ take }) => take !== undefined))
       this.emitRetirementChange();
     return {
       response: { kind: "chat-draft-send-tracked" },
-      changed: saved,
+      changed: saved || retiredRemapped,
       delivered: null,
     };
   }
@@ -2596,6 +2650,7 @@ export class LandingSendStore {
     }
     this.pendingRetirements.delete(draftId);
     this.unpublishedDraftIds.delete(draftId);
+    this.supersededDraftIds.delete(draftId);
     if (delivery?.epicId != null) this.publishingDrafts.delete(draftId);
     if (confirmedAt !== null) this.forgetLandingDeleteRevision(draftId);
     if (this.retirementView.pendingIds?.includes(draftId))
@@ -3066,6 +3121,7 @@ export class LandingSendStore {
     const wasIndexHeld = this.indexHeld;
     this.indexHeld = false;
     this.freshDraftIds.clear();
+    this.supersededDraftIds.clear();
     this.admittedComposerIds.clear();
     this.servedComposerIds.clear();
     if (this.status.kind !== "ready") {

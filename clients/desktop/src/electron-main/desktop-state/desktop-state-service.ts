@@ -5256,7 +5256,12 @@ export class DesktopStateService {
               ? "chat-composer"
               : null;
         if (kind === null) return true;
-        const slot = this.draftTakeSlots.get(draftTakeSlotKey({ kind, key }));
+        const slotKey = draftTakeSlotKey({ kind, key });
+        let slot = this.draftTakeSlots.get(slotKey);
+        if (slot === undefined) {
+          const persisted = this.draftTakeSlot({ kind, key });
+          if (persisted?.leased === true) slot = persisted;
+        }
         if (slot === undefined) return true;
         return (
           slot.draftId === row.draftId &&

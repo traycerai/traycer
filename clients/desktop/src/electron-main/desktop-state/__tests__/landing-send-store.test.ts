@@ -1146,3 +1146,187 @@ it.each([
     }
   },
 );
+
+it("refuses host publication for a superseded draft ID and retires an already-published remapped ID on take", async () => {
+  const clock = new FakeClock(10_000);
+  const logger = new LinesLogger();
+  const ledger = new DesktopStateService({
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger,
+  });
+  service = ledger;
+  await ledger.load();
+  const store = new LandingSendStore({
+    directory,
+    fs: nodeUndeliveredSendsFs,
+    clock,
+    logger,
+    ledger,
+  });
+  try {
+    store.load();
+    store.attachWindows(() => ["w1"]);
+    const scope = {
+      hostId: "host",
+      accountId: "account-a",
+      epicId: "epic",
+      chatId: "chat",
+    };
+    const target = { hostId: "owner-host", accountId: scope.accountId };
+    const address = { kind: "chat-composer" as const, key: "epic::chat" };
+
+    // First send installs an empty leased slot F1 for this address.
+    const firstId = "draft-1";
+    expect(
+      store.call(
+        {
+          kind: "track-chat-draft-send",
+          send: {
+            ...scope,
+            messageId: "msg-1",
+            drafts: [
+              {
+                draftId: firstId,
+                target,
+                source: {
+                  address,
+                  draftId: firstId,
+                  row: JSON.stringify({ draftId: firstId, content: "first" }),
+                  clearRevision: 0,
+                  observedEditId: null,
+                },
+              },
+            ],
+          },
+        },
+        "w1",
+        NO_COPIES,
+      ).response.kind,
+    ).toBe("chat-draft-send-tracked");
+
+    // A local draft ID remapped by author-draft must not be admitted for host publication.
+    const allocSuperseded = store.call(
+      { kind: "allocate-draft" },
+      "w1",
+      NO_COPIES,
+    ).response;
+    if (allocSuperseded.kind !== "draft-allocated")
+      throw new Error("expected allocated draft");
+    const supersededId = allocSuperseded.draftId;
+    const authoredSuperseded = store.call(
+      {
+        kind: "author-draft",
+        accountId: scope.accountId,
+        edit: {
+          address,
+          draftId: supersededId,
+          editorId: "editor-1",
+          sequence: 1,
+          clearRevision: 0,
+          row: JSON.stringify({ draftId: supersededId, content: "second" }),
+        },
+      },
+      "w1",
+      NO_COPIES,
+    ).response;
+    expect(authoredSuperseded.kind).toBe("draft-authored");
+    if (authoredSuperseded.kind !== "draft-authored")
+      throw new Error("expected draft-authored");
+    const leasedId = authoredSuperseded.draftId;
+    expect(leasedId).not.toBe(supersededId);
+    expect(
+      store.call(
+        { kind: "check-draft", draftId: supersededId, writingTo: target },
+        "w1",
+        NO_COPIES,
+      ).response,
+    ).toEqual({ kind: "unavailable", reason: "draft id superseded" });
+
+    // If a local draft ID was already published before author-draft remapped it,
+    // taking the leased slot must also retire and schedule host deletion for it.
+    const allocPublished = store.call(
+      { kind: "allocate-draft" },
+      "w1",
+      NO_COPIES,
+    ).response;
+    if (allocPublished.kind !== "draft-allocated")
+      throw new Error("expected allocated draft");
+    const publishedRemappedId = allocPublished.draftId;
+    expect(
+      store.call(
+        {
+          kind: "check-draft",
+          draftId: publishedRemappedId,
+          writingTo: target,
+        },
+        "w1",
+        NO_COPIES,
+      ).response,
+    ).toEqual({ kind: "draft-checked", delivered: false });
+    const authoredPublished = store.call(
+      {
+        kind: "author-draft",
+        accountId: scope.accountId,
+        edit: {
+          address,
+          draftId: publishedRemappedId,
+          editorId: "editor-1",
+          sequence: 2,
+          clearRevision: 0,
+          row: JSON.stringify({
+            draftId: publishedRemappedId,
+            content: "second-edited",
+          }),
+        },
+      },
+      "w1",
+      NO_COPIES,
+    ).response;
+    expect(authoredPublished).toEqual({
+      kind: "draft-authored",
+      draftId: leasedId,
+    });
+    expect(
+      store.call(
+        {
+          kind: "track-chat-draft-send",
+          send: {
+            ...scope,
+            messageId: "msg-2",
+            drafts: [
+              {
+                draftId: publishedRemappedId,
+                target: { hostId: scope.hostId, accountId: scope.accountId },
+                source: {
+                  address,
+                  draftId: leasedId,
+                  row: JSON.stringify({
+                    draftId: leasedId,
+                    content: "second-edited",
+                  }),
+                  clearRevision: 0,
+                  observedEditId: "editor-1:2",
+                },
+              },
+            ],
+          },
+        },
+        "w1",
+        NO_COPIES,
+      ).response.kind,
+    ).toBe("chat-draft-send-tracked");
+
+    expect(store.retiredState(publishedRemappedId)).toBe("retired");
+    expect(store.view()?.deliveries).toContainEqual(
+      expect.objectContaining({
+        draftId: publishedRemappedId,
+        deleteTarget: target,
+      }),
+    );
+  } finally {
+    store.dispose();
+  }
+});

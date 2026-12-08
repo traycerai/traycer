@@ -14,6 +14,7 @@ import {
   address,
   createMirroredDraftDeliveryHarness,
   dispatchCaptured,
+  target,
 } from "./mirrored-draft-delivery-test-support";
 
 import {
@@ -332,4 +333,227 @@ it("rejects a changed payload reused with the already taken action", async () =>
       ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
     }),
   ).not.toBeNull();
+});
+
+it("does not revive a remapped draft when submitting after an earlier own projection lands", async () => {
+  const main = await DesktopStateTestMain.create();
+  harness.preferences = main;
+  const ledger = await LandingSendsTestMain.attach(
+    main.service,
+    main.directory,
+    new ManualSendsClock(),
+  );
+  harness.retirements = ledger;
+
+  const heldProjections: Array<() => void> = [];
+  let holdProjections = false;
+  const openWindow = main.openWindow.bind(main);
+  vi.spyOn(main, "openWindow").mockImplementation((windowId) => {
+    const bridge = openWindow(windowId);
+    if (windowId !== "w1") return bridge;
+    const receive = bridge.receive.bind(bridge);
+    bridge.receive = (change) => {
+      if (
+        holdProjections &&
+        change.kind === "record" &&
+        change.id.key === "traycer-gui-app:composer-drafts-by-task"
+      ) {
+        heldProjections.push(() => receive(change));
+        return;
+      }
+      receive(change);
+    };
+    return bridge;
+  });
+
+  const sender = await openRenderer(main, ledger, "w1");
+  const store = sender.composer.useComposerDraftStore.getState();
+  store.replaceDraft(address, MESSAGE_CONTENT, null);
+  sender.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const firstMessageId = dispatchCaptured(sender);
+  sender.composer.detachComposerDraftAfterDispatch(address);
+  confirmTaskMessage(sender, firstMessageId);
+  await main.flush();
+
+  const firstKeystroke = {
+    type: "doc" as const,
+    content: [
+      {
+        type: "paragraph" as const,
+        content: [{ type: "text" as const, text: "h" }],
+      },
+    ],
+  };
+  const secondKeystroke = {
+    type: "doc" as const,
+    content: [
+      {
+        type: "paragraph" as const,
+        content: [{ type: "text" as const, text: "hi" }],
+      },
+    ],
+  };
+
+  // Hold Turn A and Turn B projections so Turn A can rehydrate ahead of Turn B.
+  holdProjections = true;
+  store.setSelection(address, { from: 1, to: 1 }, target.hostId);
+  const localDraftId =
+    sender.composer.readComposerDraftSnapshot(address).draftId;
+  if (localDraftId === null) throw new Error("expected a local draft id");
+  store.setSnapshot(address, firstKeystroke, { from: 2, to: 2 });
+  sender.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const turnACount = heldProjections.length;
+  expect(turnACount).toBeGreaterThan(0);
+
+  store.setSnapshot(address, secondKeystroke, { from: 3, to: 3 });
+  sender.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  expect(heldProjections.length).toBeGreaterThan(turnACount);
+
+  // Deliver only Turn A (remapped to F1 with own edit sequence 1) before submit.
+  for (const deliver of heldProjections.splice(0, turnACount)) deliver();
+  const projected = sender.composer.readComposerDraftSnapshot(address);
+  expect(projected.draftId).not.toBeNull();
+  expect(projected.draftId).not.toBe(localDraftId);
+
+  const secondMessageId = dispatchCaptured(sender);
+  sender.composer.detachComposerDraftAfterDispatch(address);
+  holdProjections = false;
+  for (const deliver of heldProjections.splice(0)) deliver();
+  confirmTaskMessage(sender, secondMessageId);
+  await main.flush();
+
+  expect(sender.composer.readComposerDraftSnapshot(address).draftId).toBeNull();
+  const reopened = await openRenderer(main, ledger, "w2");
+  expect(
+    reopened.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+});
+
+it("does not revive a draft when submitting after an earlier own edit rehydrates over rapid edits", async () => {
+  const main = await DesktopStateTestMain.create();
+  harness.preferences = main;
+  const ledger = await LandingSendsTestMain.attach(
+    main.service,
+    main.directory,
+    new ManualSendsClock(),
+  );
+  harness.retirements = ledger;
+
+  const heldProjections: Array<() => void> = [];
+  let holdProjections = false;
+  const openWindow = main.openWindow.bind(main);
+  vi.spyOn(main, "openWindow").mockImplementation((windowId) => {
+    const bridge = openWindow(windowId);
+    if (windowId !== "w1") return bridge;
+    const receive = bridge.receive.bind(bridge);
+    bridge.receive = (change) => {
+      if (
+        holdProjections &&
+        change.kind === "record" &&
+        change.id.key === "traycer-gui-app:composer-drafts-by-task"
+      ) {
+        heldProjections.push(() => receive(change));
+        return;
+      }
+      receive(change);
+    };
+    return bridge;
+  });
+
+  const sender = await openRenderer(main, ledger, "w1");
+  const store = sender.composer.useComposerDraftStore.getState();
+  const doc = (text: string) => ({
+    type: "doc" as const,
+    content: [
+      {
+        type: "paragraph" as const,
+        content: [{ type: "text" as const, text }],
+      },
+    ],
+  });
+
+  holdProjections = true;
+  store.setSnapshot(address, doc("a"), { from: 2, to: 2 });
+  sender.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const firstProjectionCount = heldProjections.length;
+  expect(firstProjectionCount).toBeGreaterThan(0);
+
+  store.setSnapshot(address, doc("ab"), { from: 3, to: 3 });
+  sender.composer.recordComposerAuthoredEdit(address);
+  store.setSnapshot(address, doc("abc"), { from: 4, to: 4 });
+  sender.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+
+  // Deliver only edit 1 so the store regresses behind latest.baseEditId (edit 2).
+  for (const deliver of heldProjections.splice(0, firstProjectionCount))
+    deliver();
+
+  const messageId = dispatchCaptured(sender);
+  sender.composer.detachComposerDraftAfterDispatch(address);
+  holdProjections = false;
+  for (const deliver of heldProjections.splice(0)) deliver();
+  confirmTaskMessage(sender, messageId);
+  await main.flush();
+
+  expect(sender.composer.readComposerDraftSnapshot(address).draftId).toBeNull();
+  const reopened = await openRenderer(main, ledger, "w2");
+  expect(
+    reopened.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+});
+
+it("enforces a persisted draft slot lease against unauthored setItem writes after restart", async () => {
+  const { main, ledger, renderer } = await harness.start();
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const messageId = dispatchCaptured(renderer);
+  renderer.composer.detachComposerDraftAfterDispatch(address);
+  confirmTaskMessage(renderer, messageId);
+  await main.flush();
+
+  await ledger.close();
+  await main.quit();
+
+  const restarted = await DesktopStateTestMain.createIn(
+    main.directory,
+    new DesktopStateTestAuthSession(),
+    nodeDesktopStateFs,
+  );
+  harness.preferences = restarted;
+  const active = await LandingSendsTestMain.attach(
+    restarted.service,
+    main.directory,
+    new ManualSendsClock(),
+  );
+  harness.retirements = active;
+
+  const afterRestart = await openRenderer(restarted, active, "w2");
+  afterRestart.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  const unleasedId =
+    afterRestart.composer.readComposerDraftSnapshot(address).draftId;
+  if (unleasedId === null) throw new Error("expected a local draft id");
+  await restarted.flush();
+
+  const beforeAuthor = await openRenderer(restarted, active, "w3");
+  expect(
+    beforeAuthor.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+
+  afterRestart.composer.recordComposerAuthoredEdit(address);
+  await restarted.flush();
+
+  const afterAuthor = await openRenderer(restarted, active, "w4");
+  const authored = afterAuthor.composer.readComposerDraftSnapshot(address);
+  expect(authored.draftId).not.toBeNull();
+  expect(authored.draftId).not.toBe(unleasedId);
+  expect(authored.content).toEqual(MESSAGE_CONTENT);
 });

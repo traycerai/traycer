@@ -23,6 +23,19 @@ interface LatestEdit {
 
 const lastEdits = new Map<string, LatestEdit>();
 
+function isSupersededOwnEdit(
+  projectedEditId: string | null,
+  edit: AuthoredDraftEdit,
+): boolean {
+  if (projectedEditId === null) return false;
+  const prefix = `${edit.editorId}:`;
+  if (!projectedEditId.startsWith(prefix)) return false;
+  const rawSequence = projectedEditId.slice(prefix.length);
+  if (!/^\d+$/.test(rawSequence)) return false;
+  const sequence = Number(rawSequence);
+  return sequence > 0 && sequence <= edit.sequence;
+}
+
 export function occupyComposerDraft(address: DraftTakeAddress): void {
   const accountId = useAuthStore.getState().profile?.userId;
   if (accountId !== undefined)
@@ -74,9 +87,10 @@ export function desktopDraftTakeSource(
     typeof row.draftEditId === "string" ? row.draftEditId : null;
   if (
     latest !== undefined &&
-    latest.edit.draftId === draftId &&
+    (latest.edit.draftId === draftId || latest.admittedId === draftId) &&
     latest.edit.clearRevision === clearRevision &&
-    latest.baseEditId === projectedEditId
+    (latest.baseEditId === projectedEditId ||
+      isSupersededOwnEdit(projectedEditId, latest.edit))
   ) {
     return {
       address,
