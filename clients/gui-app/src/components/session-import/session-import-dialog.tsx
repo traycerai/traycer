@@ -115,8 +115,8 @@ function SessionImportDialogBody(props: {
         <DialogHeader>
           <DialogTitle>Import your work</DialogTitle>
           <DialogDescription>
-            Bring work you already started in Claude Code, Codex, or OpenCode
-            into Traycer as tasks.
+            Bring work you already started in Claude Code, Codex, Antigravity,
+            or OpenCode into Traycer as tasks.
           </DialogDescription>
         </DialogHeader>
         {/* The pinned filters and footer share the dialog's full width. */}

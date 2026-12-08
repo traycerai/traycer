@@ -408,7 +408,7 @@ export function McpServerTools(props: {
     providerId: props.providerId,
     scope: "global",
     workspaceRoot: null,
-    enabled: item !== null,
+    enabled: item !== null && props.providerId !== "antigravity",
     pollWhilePending: false,
   });
   if (item === null) return null;
@@ -514,7 +514,8 @@ function McpToolReads(props: {
     providerId: providerId ?? "claude-code",
     scope: "global",
     workspaceRoot: null,
-    enabled: props.enabled && providerId !== undefined,
+    enabled:
+      props.enabled && providerId !== undefined && providerId !== "antigravity",
     pollWhilePending: false,
   });
   if (providerId === undefined) return props.children(props.lists);

@@ -94,13 +94,22 @@ import { ConfigurationSourceBoundary } from "@/components/settings/environment/c
 import { EnvironmentSkillImportDialog } from "@/components/settings/environment/environment-skill-import-dialog";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
+import { AntigravityAccountScopeBar } from "./antigravity-account-scope-bar";
+import {
+  useAntigravityAccountSelection,
+  type AntigravityAccountTabContext,
+} from "./antigravity-account-selection";
 
 const EMPTY_SKILLS: readonly ProviderSkill[] = [];
+const ANTIGRAVITY_SERVER_SKILLS_READ_ONLY_NOTICE =
+  "This account uses the legacy Antigravity server runtime, so its skills are read-only here. Re-authenticate this account on the CLI runtime in Profiles to add or edit skills.";
 
 export function ProviderSkillsTab({
   state,
+  accountContext = null,
 }: {
   readonly state: ProviderCliState;
+  readonly accountContext?: AntigravityAccountTabContext | null;
 }): ReactNode {
   const caps = state.nativeCapabilities.skills;
   if (caps === null) {
@@ -118,19 +127,27 @@ export function ProviderSkillsTab({
       providerId={state.providerId}
       providerLabel={PROVIDER_DISPLAY_NAMES[state.providerId]}
       caps={caps}
+      accountContext={accountContext}
     />
   );
 }
 
+// eslint-disable-next-line complexity
 function ProviderSkillsTabBody({
   providerId,
   providerLabel,
   caps,
+  accountContext,
 }: {
   readonly providerId: ProviderId;
   readonly providerLabel: string;
   readonly caps: ProviderSkillsCapabilities;
+  readonly accountContext: AntigravityAccountTabContext | null;
 }): ReactNode {
+  const accountSelection = useAntigravityAccountSelection(accountContext);
+  const requiresAccount = providerId === "antigravity";
+  const activeAccount = accountSelection?.account ?? null;
+  const accountReady = !requiresAccount || activeAccount !== null;
   const source = useConfigurationSource();
   const canEdit = useCanEditConfiguration();
   const team = source.kind === "pool";
@@ -152,7 +169,9 @@ function ProviderSkillsTabBody({
     workspacesLoading,
   } = scopeState;
   const canList =
-    caps.actionScopes.list.includes(effectiveScope) && listEnabled;
+    caps.actionScopes.list.includes(effectiveScope) &&
+    listEnabled &&
+    accountReady;
   // Authoring gates use the selected scope so a project-only create verb does
   // not appear while viewing Global (and vice versa). The composer still
   // sends the same scopeTuple as the list — destination copy for project
@@ -164,6 +183,7 @@ function ProviderSkillsTabBody({
     providerId,
     scope: effectiveScope,
     workspaceRoot: listWorkspaceRoot,
+    account: activeAccount,
     enabled: canList,
   });
   const mutate = useProvidersSkillsMutate();
@@ -181,7 +201,7 @@ function ProviderSkillsTabBody({
   const [removeTarget, setRemoveTarget] = useState<ProviderSkill | null>(null);
   const removeTargetPersonal = usePersonalEntryApplied(
     "skills",
-    removeTarget?.name ?? null,
+    providerId === "antigravity" ? null : (removeTarget?.name ?? null),
     effectiveScope,
   );
   const [updateConfirm, setUpdateConfirm] = useState<ProviderSkill | null>(
@@ -226,10 +246,11 @@ function ProviderSkillsTabBody({
   const composerPending = isComposerPending(isMutating, pendingKey);
   const updatePending = isUpdatePending(isMutating, pendingKey);
   const editPending = isEditPending(isMutating, pendingKey);
+  const accountReadOnly = listQuery.data?.readOnly === true;
   const allowed = skillWrites({
     caps,
     scope: effectiveScope,
-    canEdit,
+    canEdit: canEdit && accountReady && !accountReadOnly,
     team,
     needsWorkspace: projectNeedsWorkspace,
   });
@@ -264,6 +285,7 @@ function ProviderSkillsTabBody({
     updatable: openSkillUpdatable,
     readOnly: openSkillReadOnly,
   } = useOpenSkillActions({
+    providerId,
     openSkill,
     canEditHere,
     canUpdateHere,
@@ -309,6 +331,7 @@ function ProviderSkillsTabBody({
           environmentId: source.kind === "pool" ? source.environmentId : null,
           scope: effectiveScope,
           workspaceRoot: listWorkspaceRoot,
+          account: activeAccount,
           mutation: {
             action: "edit",
             path: target.path,
@@ -353,6 +376,7 @@ function ProviderSkillsTabBody({
         environmentId: source.kind === "pool" ? source.environmentId : null,
         scope: effectiveScope,
         workspaceRoot: listWorkspaceRoot,
+        account: activeAccount,
         mutation,
         // The composer renders failures inline, so the hook's global toast
         // would double-report the same error.
@@ -381,6 +405,7 @@ function ProviderSkillsTabBody({
         environmentId: source.kind === "pool" ? source.environmentId : null,
         scope: effectiveScope,
         workspaceRoot: listWorkspaceRoot,
+        account: activeAccount,
         mutation: confirm
           ? {
               action: "update",
@@ -426,6 +451,7 @@ function ProviderSkillsTabBody({
         environmentId: source.kind === "pool" ? source.environmentId : null,
         scope: effectiveScope,
         workspaceRoot: listWorkspaceRoot,
+        account: activeAccount,
         // `name` AND `path`: the host re-lists and matches on both (plus a
         // realpath containment check) before deleting anything, so sending the
         // pair the row was rendered from is what lets it refuse a stale one.
@@ -589,6 +615,22 @@ function ProviderSkillsTabBody({
 
   return (
     <div className="flex flex-col gap-3">
+      {accountContext !== null && accountSelection !== null ? (
+        <AntigravityAccountScopeBar
+          context={accountContext}
+          selection={accountSelection}
+          surfaceLabel="skills"
+        />
+      ) : null}
+      {accountReadOnly ? (
+        <div
+          role="note"
+          data-testid="antigravity-server-skills-read-only-notice"
+          className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-ui-xs text-muted-foreground"
+        >
+          {ANTIGRAVITY_SERVER_SKILLS_READ_ONLY_NOTICE}
+        </div>
+      ) : null}
       {/*
         Global/project is WHERE the skill files live (host vs workspace). The
         composer's "Available to" control is a different axis — this provider's
@@ -1137,12 +1179,14 @@ description: Reviews a   # what the agent matches on
  * so edit and update are held off.
  */
 function useOpenSkillActions({
+  providerId,
   openSkill,
   canEditHere,
   canUpdateHere,
   scope,
   hostRunsEnvironments,
 }: {
+  readonly providerId: ProviderId;
   readonly openSkill: ProviderSkill | null;
   readonly canEditHere: boolean;
   readonly canUpdateHere: boolean;
@@ -1157,7 +1201,7 @@ function useOpenSkillActions({
 } {
   const personal = usePersonalEntryApplied(
     "skills",
-    openSkill?.name ?? null,
+    providerId === "antigravity" ? null : (openSkill?.name ?? null),
     scope,
   );
   if (openSkill === null) {
@@ -1297,10 +1341,12 @@ function SkillRowAction({
 }): ReactNode {
   const personal = usePersonalEntryApplied(
     "skills",
-    skill.name,
+    markTarget.providerId === "antigravity" ? null : skill.name,
     markTarget.scope,
   );
-  if (skill.source === "managed") return null;
+  if (skill.source === "managed" || markTarget.providerId === "antigravity") {
+    return null;
+  }
   if (
     personal ||
     hostRunsEnvironments === false ||
