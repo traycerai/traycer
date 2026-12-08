@@ -327,7 +327,7 @@ function operationCause(
     const idle = summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES;
     return `after ${idle} idle minutes`;
   }
-  if (entry.cause === "freeze") return "out of credits";
+  // A freeze has none: its verb is already Out of credits.
   return null;
 }
 

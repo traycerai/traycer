@@ -896,6 +896,20 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
     ]);
   });
 
+  it("says Out of credits once for a freeze, current or closed", () => {
+    const freeze = entryOperation({
+      actor: null,
+      cause: "freeze",
+      outcomeCause: "freeze",
+    });
+    expect(events([{ ...freeze, untilAt: null }], {})).toEqual([
+      { label: "Out of credits", value: "resting from then" },
+    ]);
+    expect(events([freeze], {})).toEqual([
+      { label: "Out of credits", value: "until Oct 25 at 09:55 · under $0.01" },
+    ]);
+  });
+
   it("says Stopped after a failed wake for a wake rolled back to stopped", () => {
     expect(
       events(
