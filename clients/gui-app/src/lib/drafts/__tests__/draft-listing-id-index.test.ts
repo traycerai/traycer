@@ -1,43 +1,28 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   composerDocument,
   listDrafts,
   seedComposerRow,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
-import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
-import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
-  configureTabRecoveryHistory,
-  resetTabRecoveryHistory,
-  useTabRecoveryHistory,
-} from "@/lib/tab-recovery/history";
+  resetLandingDraftRetirementsForTests,
+  retireLandingDraft,
+} from "@/lib/drafts/landing-draft-retirement";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { STORE_KEYS, persistKey } from "@/lib/persist/keys";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
-import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  composerDraftIsDirty,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 
-const ACCOUNT_ID = "id-index-account";
 const COMPOSER_KEY = persistKey(STORE_KEYS.composerDraftByTask);
 const PRIMER_ID = "unrelated-draft";
 
-/** A listing for an id no store holds: it looks the id up in every store. */
-function primeIndexes(): Promise<void> {
-  return listDrafts([], [PRIMER_ID]);
+/** Build the composer store's `DraftIdIndex` on its current `drafts` record. */
+function primeComposerIndex(): void {
+  composerDraftIsDirty(PRIMER_ID);
 }
-
-beforeEach(async () => {
-  await resetTabRecoveryHistory();
-  installFreshIndexedDb();
-  Reflect.set(globalThis, "runnerHost", {
-    windows: { windowId: "id-index-window" },
-  });
-  await configureTabRecoveryHistory(null);
-  await configureTabRecoveryHistory(ACCOUNT_ID);
-  useTabRecoveryHistory.setState({ entries: [], ready: true });
-});
 
 afterEach(() => {
   resetDraftMirrorCoordinatorForTests();
@@ -45,9 +30,6 @@ afterEach(() => {
     drafts: {},
     pendingSubmittedDraftDeletes: {},
   });
-  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-  useInterviewDraftStore.setState({ draftsByAddress: {} });
-  useNewConversationModalStore.getState().resetForTests();
   resetLandingDraftRetirementsForTests();
   vi.restoreAllMocks();
 });
@@ -56,7 +38,7 @@ describe("a drafts listing finds a row under the id it holds now", () => {
   it("composer: a re-keyed row answers to its new id only", async () => {
     const address = { epicId: "epic-c", chatId: "chat-c" };
     const key = seedComposerRow(address, "composer-old", 1);
-    await primeIndexes();
+    primeComposerIndex();
 
     const row = useComposerDraftStore.getState().drafts[key];
     if (row === undefined) throw new Error("row vanished");
@@ -65,6 +47,9 @@ describe("a drafts listing finds a row under the id it holds now", () => {
     }));
     const epochBefore = row.resetEpoch;
 
+    // Hold `composer-old` as an unsettled retirement receipt so the listing
+    // forwards its tombstone into `applyDelete` -> `applyComposerHostDelete`.
+    retireLandingDraft("composer-old", null);
     await listDrafts([], ["composer-old"]);
     expect(useComposerDraftStore.getState().drafts[key]?.resetEpoch).toBe(
       epochBefore,
@@ -81,7 +66,7 @@ describe("a listing that moves a row to a new draft id", () => {
   it("composer: the row answers to the id the listing gave it", async () => {
     const address = { epicId: "epic-m", chatId: "chat-m" };
     const key = seedComposerRow(address, "composer-old", 1);
-    await primeIndexes();
+    primeComposerIndex();
 
     await listDrafts(
       [
@@ -95,6 +80,7 @@ describe("a listing that moves a row to a new draft id", () => {
     const installed = useComposerDraftStore.getState().drafts[key];
     expect(installed?.draftId).toBe("composer-new");
 
+    retireLandingDraft("composer-old", null);
     await listDrafts([], ["composer-old"]);
     expect(useComposerDraftStore.getState().drafts[key]).toBe(installed);
 
@@ -142,7 +128,7 @@ describe("two composer rows carrying one draft id", () => {
     }));
     const firstLoaded = useComposerDraftStore.getState().drafts[first];
     const secondLoaded = useComposerDraftStore.getState().drafts[second];
-    await primeIndexes();
+    primeComposerIndex();
 
     await listDrafts([], ["shared-id"]);
 
@@ -160,7 +146,7 @@ describe("a listing that adds or removes rows", () => {
       "composer-other",
       1,
     );
-    await primeIndexes();
+    primeComposerIndex();
 
     await listDrafts([composerDocument("composer-added", 1, address)], []);
     const key = chatDraftKey(address);
@@ -186,7 +172,7 @@ describe("a listing whose writes move a shared id", () => {
       "shared-d",
       1,
     );
-    await primeIndexes();
+    primeComposerIndex();
 
     await listDrafts(
       [
@@ -217,7 +203,7 @@ describe("a listing whose writes move a shared id", () => {
       1,
     );
     const arriving = { epicId: "epic-s", chatId: "chat-2" };
-    await primeIndexes();
+    primeComposerIndex();
 
     await listDrafts([composerDocument("held-d", 2, arriving)], []);
     const drafts = () => useComposerDraftStore.getState().drafts;

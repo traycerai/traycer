@@ -21,6 +21,8 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
+  HostRpcError,
+  selectUnaryPeerVersion,
   type HostRequestOptions,
   type IHostMessenger,
   type RequestOfMethod,
@@ -289,6 +291,8 @@ class SignalStreamClient extends FakeStreamClient {
 }
 
 interface WireClientDeps {
+  readonly selectUnaryPeerVersion: typeof selectUnaryPeerVersion;
+  readonly HostRpcErrorCtor: typeof HostRpcError;
   readonly prepareRequestPayload: typeof prepareRequestPayload;
   readonly decodeResponsePayload: typeof decodeResponsePayload;
   readonly hostRpcRegistry: typeof hostRpcRegistry;
@@ -383,10 +387,22 @@ function createWireClientWithDeps(
         minor: 1,
       };
       const requestId = `req-${requestCounter}`;
+      const negotiated = deps.selectUnaryPeerVersion(
+        config.hostListVersion,
+        options.callerContract,
+        "drafts.list",
+        requestId,
+      );
+      if (negotiated instanceof deps.HostRpcErrorCtor) {
+        throw negotiated;
+      }
+      if (negotiated === undefined) {
+        throw new Error("Expected negotiated peer version for drafts.list");
+      }
       const prepared = deps.prepareRequestPayload(
         deps.hostRpcRegistry["drafts.list"],
         callerVersion,
-        config.hostListVersion,
+        negotiated,
         params,
         requestId,
         "drafts.list",
@@ -412,7 +428,7 @@ function createWireClientWithDeps(
       return deps.decodeResponsePayload<DraftsListResponse>(
         deps.hostRpcRegistry["drafts.list"],
         callerVersion,
-        config.hostListVersion,
+        negotiated,
         validatedWireResponse,
         requestId,
         "drafts.list",
@@ -487,6 +503,8 @@ function createWireClient(config: {
 } {
   return createWireClientWithDeps(
     {
+      selectUnaryPeerVersion,
+      HostRpcErrorCtor: HostRpcError,
       prepareRequestPayload,
       decodeResponsePayload,
       hostRpcRegistry,
@@ -1336,6 +1354,7 @@ describe("draft listing @2.1 tombstone filtering and coordinator shrink", () => 
         tabHistory,
         authModule,
         sharedHostClient,
+        sharedMessenger,
         sharedHostDir,
         sharedCtx,
         sharedStream,
@@ -1349,6 +1368,7 @@ describe("draft listing @2.1 tombstone filtering and coordinator shrink", () => 
         import("@/lib/tab-recovery/history"),
         import("@/stores/auth/auth-store"),
         import("@traycer-clients/shared/host-client/host-client"),
+        import("@traycer-clients/shared/host-transport/host-messenger"),
         import("@traycer-clients/shared/host-client/mock/mock-host-directory"),
         import("@traycer-clients/shared/test-fixtures/request-context"),
         import("@traycer-clients/shared/host-transport/__testing__/fake-stream-client"),
@@ -1394,6 +1414,8 @@ describe("draft listing @2.1 tombstone filtering and coordinator shrink", () => 
 
         const { client, wireListRequests } = createWireClientWithDeps(
           {
+            selectUnaryPeerVersion: sharedMessenger.selectUnaryPeerVersion,
+            HostRpcErrorCtor: sharedMessenger.HostRpcError,
             prepareRequestPayload: sharedWsCodec.prepareRequestPayload,
             decodeResponsePayload: sharedWsCodec.decodeResponsePayload,
             hostRpcRegistry: protocolHost.hostRpcRegistry,
@@ -1416,30 +1438,151 @@ describe("draft listing @2.1 tombstone filtering and coordinator shrink", () => 
           },
         );
 
-        coordinator.acquireDraftMirrorSession({
-          hostId: HOST_ID,
-          client,
-          streamClient: new FreshStreamClient(true),
-          timing: { debounceMs: 0, maxWaitMs: 0 },
-        });
+        try {
+          coordinator.acquireDraftMirrorSession({
+            hostId: HOST_ID,
+            client,
+            streamClient: new FreshStreamClient(true),
+            timing: { debounceMs: 0, maxWaitMs: 0 },
+          });
 
-        await subscribed.promise;
-        expect(wireListRequests).toEqual([
-          { version: { major: 2, minor: 1 }, payload: { draftIds: [] } },
-        ]);
-
-        coordinator.releaseDraftMirrorSession(HOST_ID);
-        coordinator.resetDraftMirrorCoordinatorForTests();
-        await tabHistory.resetTabRecoveryHistory();
-        authModule.useAuthStore.setState(
-          authModule.useAuthStore.getInitialState(),
-          true,
-        );
+          await subscribed.promise;
+          expect(wireListRequests).toEqual([
+            { version: { major: 2, minor: 1 }, payload: { draftIds: [] } },
+          ]);
+        } finally {
+          coordinator.releaseDraftMirrorSession(HOST_ID);
+          coordinator.resetDraftMirrorCoordinatorForTests();
+          await tabHistory.resetTabRecoveryHistory();
+          authModule.useAuthStore.setState(
+            authModule.useAuthStore.getInitialState(),
+            true,
+          );
+        }
       } finally {
         await main.remove();
       }
     } finally {
       vi.resetModules();
     }
+  });
+
+  it("preserves a live landing draft delivered on drafts.subscribe while the T2 delta list is in flight", async () => {
+    const initialSubscribed = Promise.withResolvers<void>();
+    const refreshList1Started = Promise.withResolvers<void>();
+    const refreshList1Gate = Promise.withResolvers<void>();
+    const deltaListStarted = Promise.withResolvers<void>();
+    const deltaListGate = Promise.withResolvers<void>();
+
+    const streamClient = new SignalStreamClient(() =>
+      initialSubscribed.resolve(),
+    );
+
+    const { client, wireListRequests } = createWireClient({
+      hostListVersion: { major: 2, minor: 1 },
+      onList: async (_wirePayload, callIndex) => {
+        if (callIndex === 1) {
+          return {
+            drafts: [],
+            tombstones: [],
+            snapshotSeq: 1,
+            scopeId: null,
+          };
+        }
+        if (callIndex === 2) {
+          refreshList1Started.resolve();
+          await refreshList1Gate.promise;
+          return {
+            drafts: [],
+            tombstones: [],
+            snapshotSeq: 5,
+            scopeId: null,
+          };
+        }
+        deltaListStarted.resolve();
+        await deltaListGate.promise;
+        return {
+          drafts: [],
+          tombstones: [{ draftId: "gained-during-refresh", revision: 2 }],
+          snapshotSeq: 7,
+          scopeId: null,
+        };
+      },
+      onUpsert: defaultUpsert,
+      onDelete: defaultDelete,
+      onReadBlob: defaultReadBlob,
+    });
+
+    const session = acquireDraftMirrorSession({
+      hostId: HOST_ID,
+      client,
+      streamClient,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+    });
+    await initialSubscribed.promise;
+
+    const refreshing = session.refresh();
+    await refreshList1Started.promise;
+
+    applyInterviewHostDocument(
+      interviewDoc({
+        draftId: "gained-during-refresh",
+        epicId: "epic-w3",
+        chatId: "chat-w3",
+        blockId: "block-w3",
+        revision: 1,
+      }),
+    );
+    refreshList1Gate.resolve();
+
+    // W3: delta `drafts.list` for `gained-during-refresh` is now in flight while `drafts.subscribe` is open.
+    await deltaListStarted.promise;
+
+    const liveDuringW3Installed = Promise.withResolvers<void>();
+    const unsubscribeLanding = useLandingDraftStore.subscribe((state) => {
+      if (state.drafts.some((draft) => draft.id === "live-during-w3")) {
+        liveDuringW3Installed.resolve();
+      }
+    });
+    try {
+      const subscribeSession = streamClient.sessions[0];
+      expect(subscribeSession).toBeDefined();
+      subscribeSession.emit(
+        {
+          kind: "upsert",
+          hasBinaryPayload: false,
+          storeSeq: 6,
+          draftId: "live-during-w3",
+          revision: 1,
+          draft: landingDoc({
+            draftId: "live-during-w3",
+            revision: 1,
+            content: textDoc("arrived on subscribe during delta list"),
+            blobHashes: [],
+          }),
+        },
+        null,
+      );
+      await liveDuringW3Installed.promise;
+    } finally {
+      unsubscribeLanding();
+    }
+
+    deltaListGate.resolve();
+    await refreshing;
+
+    expect(wireListRequests).toHaveLength(3);
+    expect(sortedIds(wireListRequests[2]?.payload)).toEqual([
+      "gained-during-refresh",
+    ]);
+    expect(
+      readInterviewDraftSnapshot(
+        { epicId: "epic-w3", chatId: "chat-w3" },
+        "block-w3",
+      ),
+    ).toBeNull();
+    expect(
+      useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+    ).toEqual(["live-during-w3"]);
   });
 });
