@@ -53,6 +53,8 @@ const getArtifactFragment = vi.hoisted(() =>
 vi.mock("@/hooks/artifacts/use-artifact-image-operations", () => ({
   useArtifactImageOperations: () => ({
     supported: true,
+    // The mocked operations ignore the session client they are handed.
+    client: null,
     prepareBytes,
     prepareRemote,
     commit,
@@ -203,7 +205,7 @@ describe("AddImageToArtifactButton", () => {
     fireEvent.click(await screen.findByRole("button", { name: /spec a/i }));
 
     await waitFor(() => {
-      expect(commit).toHaveBeenCalledWith("artifact-a", "op-client");
+      expect(commit).toHaveBeenCalledWith(null, "artifact-a", "op-client", 0);
     });
     expect(prepareBytes).toHaveBeenCalledTimes(1);
     expect(imageNodeCount()).toBe(1);
@@ -262,7 +264,7 @@ describe("AddImageToArtifactButton", () => {
 
     expect(await screen.findByText(/could not be committed/i)).toBeTruthy();
     expect(imageNodeCount()).toBe(0);
-    expect(commit).toHaveBeenCalledWith("artifact-a", "op-client");
+    expect(commit).toHaveBeenCalledWith(null, "artifact-a", "op-client", 0);
     expect(releaseArtifactBody).toHaveBeenCalledTimes(1);
   });
 
@@ -310,7 +312,7 @@ describe("AddImageToArtifactButton", () => {
     expect(await screen.findByText(/no longer available/i)).toBeTruthy();
     expect(commit).toHaveBeenCalledTimes(1);
     expect(imageNodeCount()).toBe(0);
-    expect(abort).toHaveBeenCalledWith("artifact-a", "op-client");
+    expect(abort).toHaveBeenCalledWith(null, "artifact-a", "op-client");
   });
 
   it("rolls back after bounded not-yet-converged retries", async () => {
@@ -363,6 +365,7 @@ describe("AddImageToArtifactButton", () => {
 
     expect(await screen.findByText(/could not be fetched/i)).toBeTruthy();
     expect(prepareRemote).toHaveBeenCalledWith(
+      null,
       "https://cdn.example.com/shot.png",
     );
     expect(imageNodeCount()).toBe(0);
@@ -389,7 +392,7 @@ describe("AddImageToArtifactButton", () => {
 
     expect(await screen.findByText(/not available for editing/i)).toBeTruthy();
     expect(prepareRemote).toHaveBeenCalled();
-    expect(abort).toHaveBeenCalledWith("artifact-a", "op-remote");
+    expect(abort).toHaveBeenCalledWith(null, "artifact-a", "op-remote");
     expect(imageNodeCount()).toBe(0);
     expect(releaseArtifactBody).toHaveBeenCalledTimes(1);
   });

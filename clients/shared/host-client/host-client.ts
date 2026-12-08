@@ -229,13 +229,17 @@ export interface HostRequester<Registry extends VersionedRpcRegistry> {
    * THE ALLOWLIST, which is a review rule rather than a type: the command
    * queue, the `epic.create` dispatch (keyed on the `epicId` it is creating,
    * which is only stable because hash-only content keeps the params
-   * byte-identical across a replay) and `drafts.putBlob` (keyed on the blob's
-   * own sha256, so a replayed upload is the same upload). A key is a promise
-   * that a SECOND arrival of these bytes is the same intent; for anything else
-   * it is a way to have a command applied twice under one name.
+   * byte-identical across a replay), `drafts.putBlob` (keyed on the blob's
+   * own sha256, so a replayed upload is the same upload) and
+   * `epic.finishArtifactImage` (keyed on its operation id, with Commit and
+   * Abort apart and each Commit attempt numbered, so a replay is the same
+   * step of the same operation). A key is a promise that a SECOND arrival of
+   * these bytes is the same intent; for anything else it is a way to have a
+   * command applied twice under one name.
    *
-   * The latter two reach it through {@link requestWithOptions}, because each
-   * also needs a second option this entry point hard-codes.
+   * The last three reach it through {@link requestWithOptions}: the create
+   * and the upload each need a second option this entry point hard-codes,
+   * and the image Finish is sent by `useHostMutation`'s `idempotencyKey`.
    */
   requestWithIdempotencyKey<Method extends keyof Registry & string>(
     method: Method,

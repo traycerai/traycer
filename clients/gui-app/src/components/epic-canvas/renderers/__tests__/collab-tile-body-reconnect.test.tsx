@@ -90,6 +90,8 @@ import {
 } from "@/components/comments/__tests__/comment-submit-test-support";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { createAppQueryClient } from "@/lib/query-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { appLogger } from "@/lib/logger";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
@@ -358,6 +360,8 @@ vi.mock("@/hooks/artifacts/use-artifact-image-operations", () => ({
     ...imageOperations,
   }),
 }));
+const reportableErrorToast = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/reportable-error-toast", () => ({ reportableErrorToast }));
 vi.mock(
   "@/hooks/artifacts/use-artifact-image-paste",
   async (importOriginal) => {
@@ -2563,6 +2567,306 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       });
       expect(boldText).toBe("formatted");
       expect(imageOperations.prepareBytes).toHaveBeenCalledTimes(1);
+    });
+
+    describe("an image pasted while the task moves between servers", () => {
+      const ARTIFACT_ROW = {
+        id: NODE_A.id,
+        kind: "spec" as const,
+        title: "notes-a",
+        folderName: "",
+        parentId: null,
+        artifactRoomId: null,
+        createdAt: 0,
+        updatedAt: 0,
+        status: null,
+        createdManually: true,
+      };
+
+      interface Deferred<T> {
+        readonly promise: Promise<T>;
+        readonly resolve: (value: T) => void;
+      }
+      function deferred<T>(): Deferred<T> {
+        let resolve: (value: T) => void = () => undefined;
+        const promise = new Promise<T>((r) => {
+          resolve = r;
+        });
+        return { promise, resolve };
+      }
+
+      function preparation(operationId: string) {
+        return {
+          ok: true as const,
+          operationId,
+          src: "images/shot.png",
+          attachmentHash: "b".repeat(64),
+          mediaType: "image/png",
+        };
+      }
+
+      interface Prepare {
+        readonly server: string;
+        readonly reconnecting: boolean;
+        readonly bytes: Uint8Array;
+      }
+
+      async function mountMovable() {
+        reportableErrorToast.mockReset();
+        imageOperations.commit.mockReset();
+        imageOperations.abort.mockReset();
+        realImagePaste.enabled = true;
+        imageOperations.prepareBytes.mockReset();
+        const rig = rigUnderTestWithSeeds(
+          new Map([
+            [NODE_A.id, makeBodySeed("real-hook-paste", "hello world")],
+          ]),
+        );
+        await rig.announceEpoch("editor");
+        const queryClient = createAppQueryClient();
+        const clientA = handoverClient("server-a", undefined, undefined);
+        const clientB = handoverClient("server-b", undefined, undefined);
+        const view = render(
+          <QueryClientProvider client={queryClient}>
+            {tileElement(rig.handle, COMMENT_NODE_A, clientA)}
+          </QueryClientProvider>,
+        );
+        await settleLeaseAttach(rig.handle);
+        await rig.seedDoc(NODE_A.id, "real-hook-paste", false);
+        const body = latestBodyEditor();
+        if (body === undefined)
+          throw new Error("the body editor must be mounted");
+        act(() => {
+          rig.handle.store.setState({
+            artifacts: {
+              byId: { [NODE_A.id]: ARTIFACT_ROW },
+              allIds: [NODE_A.id],
+            },
+          });
+        });
+        setReconnecting(rig, false);
+        const serverOf = (client: unknown): string =>
+          client === clientA ? "server-a" : "server-b";
+        const prepares: Prepare[] = [];
+        const prepareReplies = new Map<string, Deferred<unknown>>();
+        let prepareCount = 0;
+        imageOperations.prepareBytes.mockImplementation(
+          (client: unknown, bytes: Uint8Array) => {
+            const server = serverOf(client);
+            prepares.push({
+              server,
+              reconnecting:
+                rig.handle.store.getState().artifactRooms
+                  .reconnectingByArtifactId?.[NODE_A.id] === true,
+              bytes,
+            });
+            const held = prepareReplies.get(server);
+            prepareCount += 1;
+            return (
+              held?.promise ??
+              Promise.resolve(preparation(`op-${server}-${prepareCount}`))
+            );
+          },
+        );
+        imageOperations.commit.mockResolvedValue({ committed: true });
+        imageOperations.abort.mockResolvedValue(undefined);
+        const move = (): void => {
+          setReconnecting(rig, true);
+          view.rerender(
+            <QueryClientProvider client={queryClient}>
+              {tileElement(rig.handle, COMMENT_NODE_A, clientB)}
+            </QueryClientProvider>,
+          );
+        };
+        const endMove = (): void => setReconnecting(rig, false);
+        const pasteImage = (): void => {
+          const image = new File([tinyPng], "shot.png", {
+            type: "image/png",
+          });
+          fireEvent.paste(screen.getByTestId("editor-content"), {
+            clipboardData: clipboard({}, [image]),
+          });
+        };
+        return {
+          rig,
+          editor: body,
+          view,
+          clientA,
+          clientB,
+          prepares,
+          prepareReplies,
+          move,
+          endMove,
+          pasteImage,
+        };
+      }
+
+      function images(editor: Editor): { src: string; textBefore: string }[] {
+        const found: { src: string; textBefore: string }[] = [];
+        editor.state.doc.descendants((node, pos) => {
+          if (node.type.name === "image")
+            found.push({
+              src: String(node.attrs.src),
+              textBefore: editor.state.doc.textBetween(0, pos, "|"),
+            });
+        });
+        return found;
+      }
+
+      it("an image pasted while the reconnecting strip shows is inserted at the paste position once the move ends, and committed on the new server", async () => {
+        const m = await mountMovable();
+        m.editor.commands.setTextSelection(6);
+        m.move();
+        m.pasteImage();
+        m.endMove();
+
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientB,
+            NODE_A.id,
+            expect.any(String),
+            0,
+          ),
+        );
+        expect(m.prepares.map((p) => [p.server, p.reconnecting])).toEqual([
+          ["server-b", false],
+        ]);
+        expect(imageOperations.commit).toHaveBeenCalledTimes(1);
+        expect(images(m.editor)).toEqual([
+          { src: "images/shot.png", textBefore: "hello" },
+        ]);
+      });
+
+      it("a move during preparation aborts the old operation and commits on the new server; one image", async () => {
+        const m = await mountMovable();
+        const heldOnA = deferred<unknown>();
+        m.prepareReplies.set("server-a", heldOnA);
+        m.pasteImage();
+        await waitFor(() => expect(m.prepares).toHaveLength(1));
+        m.move();
+        m.endMove();
+        heldOnA.resolve(preparation("op-a"));
+
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientB,
+            NODE_A.id,
+            expect.any(String),
+            0,
+          ),
+        );
+        expect(imageOperations.abort).toHaveBeenCalledWith(
+          m.clientA,
+          NODE_A.id,
+          "op-a",
+        );
+        expect(m.prepares.map((p) => p.server)).toEqual([
+          "server-a",
+          "server-b",
+        ]);
+        expect(m.prepares[1].bytes).toEqual(m.prepares[0].bytes);
+        expect(imageOperations.commit).toHaveBeenCalledTimes(1);
+        expect(images(m.editor)).toHaveLength(1);
+      });
+
+      it("a move after insertion but before commit leaves the node in place and commits the same bytes on the new server", async () => {
+        const m = await mountMovable();
+        const heldCommit = deferred<unknown>();
+        imageOperations.commit.mockImplementation((client: unknown) =>
+          client === m.clientA
+            ? heldCommit.promise
+            : Promise.resolve({ committed: true }),
+        );
+        m.pasteImage();
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientA,
+            NODE_A.id,
+            "op-server-a-1",
+            0,
+          ),
+        );
+        const before = images(m.editor);
+        expect(before).toHaveLength(1);
+        m.move();
+        m.endMove();
+        heldCommit.resolve({
+          status: "unknown-operation",
+        });
+
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientB,
+            NODE_A.id,
+            "op-server-b-2",
+            0,
+          ),
+        );
+        expect(m.prepares.map((p) => p.server)).toEqual([
+          "server-a",
+          "server-b",
+        ]);
+        expect(m.prepares[1].bytes).toEqual(m.prepares[0].bytes);
+        expect(images(m.editor)).toEqual(before);
+      });
+
+      it("closing the tile during the wait inserts nothing and aborts the operation", async () => {
+        const m = await mountMovable();
+        const heldOnA = deferred<unknown>();
+        m.prepareReplies.set("server-a", heldOnA);
+        m.pasteImage();
+        await waitFor(() => expect(m.prepares).toHaveLength(1));
+        m.move();
+        heldOnA.resolve(preparation("op-a"));
+        await waitFor(() =>
+          expect(imageOperations.abort).toHaveBeenCalledWith(
+            m.clientA,
+            NODE_A.id,
+            "op-a",
+          ),
+        );
+
+        m.view.unmount();
+        m.endMove();
+        await settleLeaseAttach(m.rig.handle);
+
+        expect(images(m.editor)).toEqual([]);
+        expect(m.prepares.map((p) => p.server)).toEqual(["server-a"]);
+        expect(imageOperations.commit).not.toHaveBeenCalled();
+        expect(imageOperations.abort).toHaveBeenCalledTimes(1);
+      });
+
+      it("a refusal after the move (read-only) removes the node and shows today's message", async () => {
+        const m = await mountMovable();
+        const refusal = HostRpcError.fromWireEnvelope(
+          { code: "E_READ_ONLY", message: "This artifact is read-only." },
+          "finish-image-b",
+          "epic.finishArtifactImage",
+        );
+        markTargetAnswer(refusal);
+        imageOperations.commit.mockImplementation((client: unknown) =>
+          client === m.clientB
+            ? Promise.reject(refusal)
+            : Promise.resolve({ committed: true }),
+        );
+        m.move();
+        m.pasteImage();
+        m.endMove();
+
+        await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
+        expect(reportableErrorToast).toHaveBeenCalledWith(
+          "Couldn't add the image to this artifact.",
+          expect.anything(),
+          expect.anything(),
+        );
+        expect(images(m.editor)).toEqual([]);
+        expect(imageOperations.commit).toHaveBeenCalledWith(
+          m.clientB,
+          NODE_A.id,
+          expect.any(String),
+          0,
+        );
+      });
     });
   });
 

@@ -460,8 +460,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Editor image paste abort",
         source: "src/hooks/artifacts/use-artifact-image-paste.ts",
-        evidence:
-          "(operationId: string) => operations.abort(artifactId, operationId),",
+        evidence: "await live.current.operations.abort(",
       },
       {
         name: "Session image abort dispatch",

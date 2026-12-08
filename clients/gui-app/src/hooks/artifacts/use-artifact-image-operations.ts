@@ -23,26 +23,49 @@ export type ArtifactImagePreparation = Extract<
   { readonly ok: true }
 >;
 
+/** The session client an image operation is sent on; `null` refuses unsent. */
+export type ArtifactImageClient = HostClient<HostRpcRegistry> | null;
+
 interface FinishImageVariables {
-  readonly capturedClient: HostClient<HostRpcRegistry> | null;
+  readonly client: ArtifactImageClient;
   readonly request: FinishArtifactImageRequest;
+  readonly idempotencyKey: string;
 }
 interface PrepareImageVariables {
-  readonly capturedClient: HostClient<HostRpcRegistry> | null;
+  readonly client: ArtifactImageClient;
   readonly request: PrepareArtifactImageRequest;
 }
 
+/**
+ * Every operation names the client it is sent on. An operation exists only on
+ * the server that prepared it, so its Finish goes to that client; a caller
+ * that follows the task to another server prepares the bytes there first.
+ */
 export interface ArtifactImageOperations {
   readonly supported: boolean;
+  /** The session's client at this render. */
+  readonly client: ArtifactImageClient;
   readonly prepareBytes: (
+    client: ArtifactImageClient,
     bytes: Uint8Array,
   ) => Promise<ArtifactImagePreparation>;
-  readonly prepareRemote: (url: string) => Promise<ArtifactImagePreparation>;
+  readonly prepareRemote: (
+    client: ArtifactImageClient,
+    url: string,
+  ) => Promise<ArtifactImagePreparation>;
+  /**
+   * `attempt` numbers the commits of one operation. Each attempt has its own
+   * key: a host answers a repeated key with the stored answer, so a retry after
+   * `not-yet-converged` under the first key would never reach the resolver.
+   */
   readonly commit: (
+    client: ArtifactImageClient,
     artifactId: string,
     operationId: string,
+    attempt: number,
   ) => Promise<CommitArtifactImageResponse>;
   readonly abort: (
+    client: ArtifactImageClient,
     artifactId: string,
     operationId: string,
   ) => Promise<AbortArtifactImageResponse>;
@@ -54,15 +77,19 @@ export function useArtifactImageOperations(
   const client = useEpicSessionHostClient();
   const hostId = useEpicSessionHostId();
   const prepareMutation = useHostMutation({
-    client: ({ capturedClient }: PrepareImageVariables) => capturedClient,
+    client: (variables: PrepareImageVariables) => variables.client,
     method: PREPARE_ARTIFACT_IMAGE_METHOD,
     mapVariables: (variables: PrepareImageVariables) => variables.request,
     options: { mutationKey: epicMutationKeys.prepareArtifactImage() },
   });
   const finishMutation = useHostMutation({
-    client: ({ capturedClient }: FinishImageVariables) => capturedClient,
+    client: (variables: FinishImageVariables) => variables.client,
     method: FINISH_ARTIFACT_IMAGE_METHOD,
     mapVariables: (variables: FinishImageVariables) => variables.request,
+    // A Finish whose answer was lost is sent again under the same key and
+    // answered once; Commit and Abort of one operation never share a key.
+    idempotencyKey: (variables: FinishImageVariables) =>
+      variables.idempotencyKey,
     options: { mutationKey: epicMutationKeys.finishArtifactImage() },
   });
   const prepareSupported = useHostSupportsMethod(
@@ -75,50 +102,57 @@ export function useArtifactImageOperations(
   );
   const prepare = useCallback(
     async (
+      target: ArtifactImageClient,
       source: PrepareArtifactImageRequest["source"],
     ): Promise<ArtifactImagePreparation> => {
       const response = await prepareMutation.mutateAsync({
-        capturedClient: client,
+        client: target,
         request: { epicId, source },
       });
       if (!response.ok) throw new Error(response.message);
       return response;
     },
-    [client, epicId, prepareMutation],
+    [epicId, prepareMutation],
   );
   const prepareBytes = useCallback(
-    (bytes: Uint8Array) =>
-      prepare({ kind: "bytes", base64: bytesToBase64(bytes) }),
+    (target: ArtifactImageClient, bytes: Uint8Array) =>
+      prepare(target, { kind: "bytes", base64: bytesToBase64(bytes) }),
     [prepare],
   );
   const prepareRemote = useCallback(
-    (url: string) => prepare({ kind: "remote", url }),
+    (target: ArtifactImageClient, url: string) =>
+      prepare(target, { kind: "remote", url }),
     [prepare],
   );
   const commit = useCallback(
     async (
+      target: ArtifactImageClient,
       artifactId: string,
       operationId: string,
+      attempt: number,
     ): Promise<CommitArtifactImageResponse> => {
       const response = await finishMutation.mutateAsync({
-        capturedClient: client,
+        client: target,
         request: { epicId, artifactId, operationId, commit: true },
+        idempotencyKey: `artifact-image:${operationId}:commit:${String(attempt)}`,
       });
       if ("status" in response && response.status === "aborted") {
         throw new Error("The host returned an abort response for a commit.");
       }
       return response;
     },
-    [client, epicId, finishMutation],
+    [epicId, finishMutation],
   );
   const abort = useCallback(
     async (
+      target: ArtifactImageClient,
       artifactId: string,
       operationId: string,
     ): Promise<AbortArtifactImageResponse> => {
       const response = await finishMutation.mutateAsync({
-        capturedClient: client,
+        client: target,
         request: { epicId, artifactId, operationId, commit: false },
+        idempotencyKey: `artifact-image:${operationId}:abort`,
       });
       if (
         !("status" in response) ||
@@ -129,10 +163,11 @@ export function useArtifactImageOperations(
       }
       return response;
     },
-    [client, epicId, finishMutation],
+    [epicId, finishMutation],
   );
   return {
     supported: prepareSupported && finishSupported,
+    client,
     prepareBytes,
     prepareRemote,
     commit,

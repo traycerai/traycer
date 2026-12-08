@@ -46,23 +46,28 @@ vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => sessionHost.activeHostId,
 }));
 
+// One object per session, as the production context value is: the hook tells
+// a move by comparing session clients.
+const sessionClient = vi.hoisted(() => ({
+  getActiveHostId: () => sessionHost.activeHostId,
+  getRequestContextUserId: () => sessionHost.requestUserId,
+  request: sessionHost.request,
+}));
+
 vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
-  useEpicSessionHostClient: () => ({
-    getActiveHostId: () => sessionHost.activeHostId,
-    getRequestContextUserId: () => sessionHost.requestUserId,
-    request: sessionHost.request,
-  }),
+  useEpicSessionHostClient: () => sessionClient,
 }));
 
 const prepareBytes = vi.hoisted(() =>
-  vi.fn((_bytes: Uint8Array): Promise<ArtifactImagePreparation> =>
-    Promise.resolve({
-      ok: true as const,
-      operationId: "op-1",
-      attachmentHash: "hash-1",
-      mediaType: "image/png" as const,
-      src: "images/hash-1.png",
-    }),
+  vi.fn(
+    (_client: unknown, _bytes: Uint8Array): Promise<ArtifactImagePreparation> =>
+      Promise.resolve({
+        ok: true as const,
+        operationId: "op-1",
+        attachmentHash: "hash-1",
+        mediaType: "image/png" as const,
+        src: "images/hash-1.png",
+      }),
   ),
 );
 const commit = vi.hoisted(() => vi.fn());
@@ -304,6 +309,53 @@ beforeEach(() => {
 });
 const noReadinessSubscription = (_listener: () => void) => () => undefined;
 
+/** A server's refusal of the image itself (read-only, lost access, invalid). */
+function imageRefusal(): HostRpcError {
+  const error = HostRpcError.fromWireEnvelope(
+    { code: "E_READ_ONLY", message: "This artifact is read-only." },
+    "finish-image-refused",
+    "epic.finishArtifactImage",
+  );
+  markTargetAnswer(error);
+  return error;
+}
+
+function numberedPreparations(): void {
+  prepareBytes.mockImplementation(() => {
+    const operationId = `op-${String(prepareBytes.mock.calls.length)}`;
+    return Promise.resolve({
+      ok: true as const,
+      operationId,
+      attachmentHash: "hash-1",
+      mediaType: "image/png" as const,
+      src: "images/hash-1.png",
+    });
+  });
+}
+
+/** Admission the test opens and closes, with the readiness subscription. */
+function controllableReadiness(initial: boolean) {
+  const state = { ready: initial };
+  const listeners = new Set<() => void>();
+  return {
+    readiness: {
+      canInsert: () => state.ready,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    },
+    set: (ready: boolean): void => {
+      state.ready = ready;
+      act(() => {
+        for (const listener of [...listeners]) listener();
+      });
+    },
+  };
+}
+
 describe("useArtifactImagePaste", () => {
   it("maps the paste selection while preparation is pending", async () => {
     let resolvePrepare = (_value: ArtifactImagePreparation): void => {
@@ -352,62 +404,71 @@ describe("useArtifactImagePaste", () => {
     editor.destroy();
   });
 
-  it("does not prepare or insert an image when admission is closed", async () => {
+  it("waits while admission is closed, then prepares and inserts the image once it opens", async () => {
     const editor = makeEditor();
+    const gate = controllableReadiness(false);
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
-        canInsert: () => false,
-        subscribe: noReadinessSubscription,
-      }),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", gate.readiness),
     );
     act(() => {
-      result.current.paste.attachImageFiles([tinyPngFile("blocked.png")]);
+      result.current.paste.attachImageFiles([tinyPngFile("waiting.png")]);
     });
     await waitFor(() =>
-      expect(result.current.paste.isIngestingImages).toBe(false),
+      expect(result.current.paste.isIngestingImages).toBe(true),
     );
     expect(prepareBytes).not.toHaveBeenCalled();
-    expect(commit).not.toHaveBeenCalled();
     expect(countImages(editor)).toBe(0);
+
+    gate.set(true);
+
+    await waitFor(() => expect(countImages(editor)).toBe(1));
+    expect(prepareBytes).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(commit).toHaveBeenCalledWith(
+        sessionClient,
+        "artifact-1",
+        "op-1",
+        0,
+      ),
+    );
     editor.destroy();
   });
 
-  it("blocks image paste and drop at the real editor handlers while leaving text editing available", async () => {
+  it("holds an image paste at the real editor handler while admission is closed, leaving text editing available", async () => {
     const editor = makeEditor();
+    const gate = controllableReadiness(false);
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
-        canInsert: () => false,
-        subscribe: noReadinessSubscription,
-      }),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", gate.readiness),
     );
     const transferZone = render(
       <div
         data-testid="gated-transfer-zone"
         onPaste={result.current.paste.onPaste}
-        onDrop={result.current.paste.onDrop}
       />,
     );
-    const image = tinyPngFile("blocked.png");
+    const image = tinyPngFile("held.png");
 
     fireEvent.paste(screen.getByTestId("gated-transfer-zone"), {
       clipboardData: makeFileTransfer([image]),
     });
-    fireEvent.drop(screen.getByTestId("gated-transfer-zone"), {
-      dataTransfer: makeFileTransfer([image]),
-    });
-    await waitFor(() => expect(countImages(editor)).toBe(0));
     expect(prepareBytes).not.toHaveBeenCalled();
-    expect(commit).not.toHaveBeenCalled();
+    expect(countImages(editor)).toBe(0);
 
     act(() => {
       editor.commands.insertContent("still editable");
     });
     expect(editor.getText()).toContain("still editable");
+
+    gate.set(true);
+
+    await waitFor(() => expect(countImages(editor)).toBe(1));
+    expect(prepareBytes).toHaveBeenCalledTimes(1);
     transferZone.unmount();
     editor.destroy();
   });
 
-  it("aborts a prepared image when server admission closes during preparation", async () => {
+  it("aborts a prepared image when server admission closes during preparation, then prepares it again and commits one image", async () => {
+    numberedPreparations();
     let resolvePrepare = (_value: ArtifactImagePreparation): void => {
       throw new Error("prepare promise was not initialized");
     };
@@ -452,14 +513,23 @@ describe("useArtifactImagePaste", () => {
     });
 
     await waitFor(() => {
-      expect(abort).toHaveBeenCalledWith("artifact-1", "op-1");
+      expect(abort).toHaveBeenCalledWith(sessionClient, "artifact-1", "op-1");
     });
-    expect(countImages(editor)).toBe(0);
-    expect(commit).not.toHaveBeenCalled();
+    await waitFor(() => expect(countImages(editor)).toBe(1));
+    expect(prepareBytes).toHaveBeenCalledTimes(2);
+    await waitFor(() =>
+      expect(commit).toHaveBeenCalledWith(
+        sessionClient,
+        "artifact-1",
+        "op-2",
+        0,
+      ),
+    );
+    expect(commit).toHaveBeenCalledTimes(1);
     editor.destroy();
   });
 
-  it("stops before preparing a later file when admission closes during its byte read", async () => {
+  it("holds a later file when admission closes during its byte read and prepares it when admission reopens", async () => {
     let resolveSecondBytes = (_bytes: ArrayBuffer): void => {
       throw new Error("second file byte read was not initialized");
     };
@@ -470,46 +540,40 @@ describe("useArtifactImagePaste", () => {
           resolveSecondBytes = resolve;
         }),
     });
-    prepareBytes.mockImplementation((_bytes: Uint8Array) => {
-      const operationId = `op-${String(prepareBytes.mock.calls.length)}`;
-      return Promise.resolve({
-        ok: true as const,
-        operationId,
-        attachmentHash: `hash-${operationId}`,
-        mediaType: "image/png" as const,
-        src: `images/${operationId}.png`,
-      });
-    });
+    numberedPreparations();
     const editor = makeEditor();
-    let ready = true;
-    let readinessChanged = (): void => undefined;
-    const subscribe = (listener: () => void) => {
-      readinessChanged = listener;
-      return () => {
-        readinessChanged = (): void => undefined;
-      };
-    };
+    const gate = controllableReadiness(true);
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
-        canInsert: () => ready,
-        subscribe,
-      }),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", gate.readiness),
     );
 
     act(() => {
       result.current.paste.attachImageFiles([tinyPngFile("first.png"), second]);
     });
     await waitFor(() => expect(prepareBytes).toHaveBeenCalledTimes(1));
-    ready = false;
-    act(readinessChanged);
+    gate.set(false);
     resolveSecondBytes(new Uint8Array([1, 2, 3]).buffer);
-
-    await waitFor(() => {
-      expect(abort).toHaveBeenCalledWith("artifact-1", "op-1");
-    });
-    expect(prepareBytes).toHaveBeenCalledTimes(1);
-    expect(commit).not.toHaveBeenCalled();
     expect(countImages(editor)).toBe(0);
+
+    gate.set(true);
+
+    await waitFor(() => expect(prepareBytes).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(countImages(editor)).toBe(2));
+    await waitFor(() => {
+      expect(commit).toHaveBeenCalledWith(
+        sessionClient,
+        "artifact-1",
+        "op-1",
+        0,
+      );
+      expect(commit).toHaveBeenCalledWith(
+        sessionClient,
+        "artifact-1",
+        "op-2",
+        0,
+      );
+    });
+    expect(abort).not.toHaveBeenCalled();
     editor.destroy();
   });
 
@@ -530,7 +594,12 @@ describe("useArtifactImagePaste", () => {
       expect(countImages(editor)).toBe(1);
     });
     await waitFor(() => {
-      expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+      expect(commit).toHaveBeenCalledWith(
+        sessionClient,
+        "artifact-1",
+        "op-1",
+        0,
+      );
     });
     expect(prepareBytes).toHaveBeenCalledTimes(1);
     const image = editor.state.doc.firstChild;
@@ -606,7 +675,12 @@ describe("useArtifactImagePaste", () => {
     await waitFor(() => {
       expect(countImages(origin)).toBe(1);
       expect(countImages(sibling)).toBe(1);
-      expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+      expect(commit).toHaveBeenCalledWith(
+        sessionClient,
+        "artifact-1",
+        "op-1",
+        0,
+      );
     });
     hook.unmount();
     act(() => origin.destroy());
@@ -681,7 +755,12 @@ describe("useArtifactImagePaste", () => {
     act(() => result.current.paste.attachImageFiles([tinyPngFile("shot.png")]));
     await waitFor(() => {
       expect(countImages(editor)).toBe(2);
-      expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+      expect(commit).toHaveBeenCalledWith(
+        sessionClient,
+        "artifact-1",
+        "op-1",
+        0,
+      );
     });
     expect(artifactImagesSettled(editor)).toBe(false);
     expect(settled).not.toHaveBeenCalled();
@@ -763,7 +842,12 @@ describe("useArtifactImagePaste", () => {
     act(() => result.current.paste.attachImageFiles([tinyPngFile("shot.png")]));
     await waitFor(() => {
       expect(countImages(editor)).toBe(2);
-      expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+      expect(commit).toHaveBeenCalledWith(
+        sessionClient,
+        "artifact-1",
+        "op-1",
+        0,
+      );
     });
     act(() => {
       expect(editor.commands.undo()).toBe(true);
@@ -865,7 +949,12 @@ describe("useArtifactImagePaste", () => {
     await waitFor(() => {
       expect(countImages(editorA)).toBe(2);
       expect(countImages(editorB)).toBe(2);
-      expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+      expect(commit).toHaveBeenCalledWith(
+        sessionClient,
+        "artifact-1",
+        "op-1",
+        0,
+      );
     });
     expect(artifactImagesSettled(editorA)).toBe(false);
     act(() => {
@@ -981,7 +1070,12 @@ describe("useArtifactImagePaste", () => {
       await waitFor(() => {
         expect(countImages(editor)).toBe(2);
         expect(countImages(deleteEditor)).toBe(2);
-        expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+        expect(commit).toHaveBeenCalledWith(
+          sessionClient,
+          "artifact-1",
+          "op-1",
+          0,
+        );
       });
       const imagePositions: number[] = [];
       deleteEditor.state.doc.descendants((node, position) => {
@@ -1097,7 +1191,12 @@ describe("useArtifactImagePaste", () => {
       await waitFor(() => {
         expect(countImages(editorA)).toBe(2);
         expect(countImages(editorB)).toBe(2);
-        expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+        expect(commit).toHaveBeenCalledWith(
+          sessionClient,
+          "artifact-1",
+          "op-1",
+          0,
+        );
       });
       const imagePositions: number[] = [];
       dragEditor.state.doc.descendants((node, position) => {
@@ -1248,7 +1347,7 @@ describe("useArtifactImagePaste", () => {
     });
 
     await waitFor(() => {
-      expect(abort).toHaveBeenCalledWith("artifact-1", "op-1");
+      expect(abort).toHaveBeenCalledWith(sessionClient, "artifact-1", "op-1");
     });
     expect(countImages(editor)).toBe(0);
     expect(commit).not.toHaveBeenCalled();
@@ -1277,7 +1376,7 @@ describe("useArtifactImagePaste", () => {
     await waitFor(() => {
       expect(countImages(editor)).toBe(0);
     });
-    expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+    expect(commit).toHaveBeenCalledWith(sessionClient, "artifact-1", "op-1", 0);
     editor.destroy();
   });
 
@@ -1305,7 +1404,8 @@ describe("useArtifactImagePaste", () => {
     editor.destroy();
   });
 
-  it("removes the inserted node and surfaces unknown-operation", async () => {
+  it("prepares the same bytes again and commits when the server no longer holds the operation; one node", async () => {
+    numberedPreparations();
     commit.mockResolvedValueOnce(
       artifactImageFinishResponseFixtures.commit.unknownOperation,
     );
@@ -1322,11 +1422,50 @@ describe("useArtifactImagePaste", () => {
     });
 
     await waitFor(() => {
-      expect(reportableErrorToast).toHaveBeenCalled();
+      expect(commit).toHaveBeenCalledWith(
+        sessionClient,
+        "artifact-1",
+        "op-2",
+        0,
+      );
     });
-    expect(commit).toHaveBeenCalledTimes(1);
+    expect(prepareBytes).toHaveBeenCalledTimes(2);
+    expect(prepareBytes.mock.calls[1][1]).toEqual(
+      prepareBytes.mock.calls[0][1],
+    );
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(countImages(editor)).toBe(1);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+    editor.destroy();
+  });
+
+  it("removes the inserted node and surfaces today's message when a second unknown-operation follows with no move", async () => {
+    numberedPreparations();
+    commit.mockResolvedValue(
+      artifactImageFinishResponseFixtures.commit.unknownOperation,
+    );
+    const editor = makeEditor();
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+
+    act(() => {
+      result.current.paste.attachImageFiles([tinyPngFile("shot.png")]);
+    });
+
+    await waitFor(() => {
+      expect(reportableErrorToast).toHaveBeenCalledWith(
+        "Couldn't add the image to this artifact.",
+        expect.anything(),
+        expect.anything(),
+      );
+    });
+    expect(commit).toHaveBeenCalledTimes(2);
     expect(countImages(editor)).toBe(0);
-    expect(abort).toHaveBeenCalledWith("artifact-1", "op-1");
+    expect(abort).toHaveBeenCalledWith(sessionClient, "artifact-1", "op-2");
     editor.destroy();
   });
 
@@ -1364,7 +1503,12 @@ describe("useArtifactImagePaste", () => {
       });
 
       await waitFor(() => {
-        expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+        expect(commit).toHaveBeenCalledWith(
+          sessionClient,
+          "artifact-1",
+          "op-1",
+          0,
+        );
         expect(sessionHost.request).toHaveBeenCalledWith(
           "epic.fetchArtifactAttachment",
           { epicId: "epic-1", artifactId: "artifact-1", hash: "hash-1" },
@@ -1373,7 +1517,11 @@ describe("useArtifactImagePaste", () => {
       });
       expect(sessionHost.activeHostId).toBe(POOL_HOST_ID);
       expect(sessionHost.requestUserId).toBe("viewer-1");
-      expect(abort).not.toHaveBeenCalledWith("artifact-1", "op-1");
+      expect(abort).not.toHaveBeenCalledWith(
+        sessionClient,
+        "artifact-1",
+        "op-1",
+      );
       editor.destroy();
     },
   );
@@ -1405,11 +1553,16 @@ describe("useArtifactImagePaste", () => {
     });
 
     await waitFor(() => {
-      expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+      expect(commit).toHaveBeenCalledWith(
+        sessionClient,
+        "artifact-1",
+        "op-1",
+        0,
+      );
       expect(countImages(editor)).toBe(0);
     });
     expect(sessionHost.request).not.toHaveBeenCalled();
-    expect(abort).not.toHaveBeenCalledWith("artifact-1", "op-1");
+    expect(abort).not.toHaveBeenCalledWith(sessionClient, "artifact-1", "op-1");
     editor.destroy();
   });
 
@@ -1453,16 +1606,16 @@ describe("useArtifactImagePaste", () => {
         src: `images/hash-${n}.png`,
       });
     });
-    commit.mockImplementation((_artifactId: string, operationId: string) => {
-      if (operationId === "op-1") {
+    commit.mockImplementation(
+      (_client: unknown, _artifactId: string, operationId: string) => {
+        if (operationId === "op-1") {
+          return Promise.reject(imageRefusal());
+        }
         return Promise.resolve(
-          artifactImageFinishResponseFixtures.commit.unknownOperation,
+          artifactImageFinishResponseFixtures.commit.committed,
         );
-      }
-      return Promise.resolve(
-        artifactImageFinishResponseFixtures.commit.committed,
-      );
-    });
+      },
+    );
 
     const editor = makeEditor();
     const { result } = renderHook(() =>
@@ -1481,9 +1634,24 @@ describe("useArtifactImagePaste", () => {
     });
 
     await waitFor(() => {
-      expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
-      expect(commit).toHaveBeenCalledWith("artifact-1", "op-2");
-      expect(commit).toHaveBeenCalledWith("artifact-1", "op-3");
+      expect(commit).toHaveBeenCalledWith(
+        sessionClient,
+        "artifact-1",
+        "op-1",
+        0,
+      );
+      expect(commit).toHaveBeenCalledWith(
+        sessionClient,
+        "artifact-1",
+        "op-2",
+        0,
+      );
+      expect(commit).toHaveBeenCalledWith(
+        sessionClient,
+        "artifact-1",
+        "op-3",
+        0,
+      );
     });
     await waitFor(() => {
       expect(reportableErrorToast).toHaveBeenCalled();
@@ -1492,8 +1660,8 @@ describe("useArtifactImagePaste", () => {
       expect(countImages(editor)).toBe(2);
     });
     expect(imageAlts(editor).sort()).toEqual(["three.png", "two.png"]);
-    expect(abort).not.toHaveBeenCalledWith("artifact-1", "op-2");
-    expect(abort).not.toHaveBeenCalledWith("artifact-1", "op-3");
+    expect(abort).not.toHaveBeenCalledWith(sessionClient, "artifact-1", "op-2");
+    expect(abort).not.toHaveBeenCalledWith(sessionClient, "artifact-1", "op-3");
     editor.destroy();
   });
 
@@ -1510,12 +1678,13 @@ describe("useArtifactImagePaste", () => {
         src: "images/same.png",
       });
     });
-    commit.mockImplementation((_artifactId: string, operationId: string) =>
-      operationId === "op-1"
-        ? Promise.resolve(
-            artifactImageFinishResponseFixtures.commit.unknownOperation,
-          )
-        : Promise.resolve(artifactImageFinishResponseFixtures.commit.committed),
+    commit.mockImplementation(
+      (_client: unknown, _artifactId: string, operationId: string) =>
+        operationId === "op-1"
+          ? Promise.reject(imageRefusal())
+          : Promise.resolve(
+              artifactImageFinishResponseFixtures.commit.committed,
+            ),
     );
 
     const editor = makeEditor();

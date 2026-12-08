@@ -120,14 +120,16 @@ export function AddImageToArtifactButton(props: {
   const addMutation = useMutation<void, Error, string>({
     mutationKey: epicMutationKeys.addImageToArtifact(),
     mutationFn: async (artifactId) => {
+      // Every step stays on the session that prepared the image:
+      // `writeToMountedBody` refuses once the task has moved.
+      const client = operations.client;
       let operationId: string | null = null;
       try {
         const prepared =
           props.source.kind === "remote"
-            ? await operations.prepareRemote(props.source.url)
-            : await prepareClientImage(
-                props.source.url,
-                operations.prepareBytes,
+            ? await operations.prepareRemote(client, props.source.url)
+            : await prepareClientImage(props.source.url, (bytes) =>
+                operations.prepareBytes(client, bytes),
               );
         operationId = prepared.operationId;
         await writeToMountedBody(handle, artifactId, async (fragment) => {
@@ -138,10 +140,13 @@ export function AddImageToArtifactButton(props: {
             mediaType: prepared.mediaType,
           });
           try {
-            await commitArtifactImageWithRetry(
-              operations.commit,
-              artifactId,
-              prepared.operationId,
+            await commitArtifactImageWithRetry((attempt) =>
+              operations.commit(
+                client,
+                artifactId,
+                prepared.operationId,
+                attempt,
+              ),
             );
           } catch (error) {
             rollbackAdmittedBodyWrite(rollback);
@@ -151,7 +156,9 @@ export function AddImageToArtifactButton(props: {
         operationId = null;
       } catch (reason) {
         if (operationId !== null) {
-          await operations.abort(artifactId, operationId).catch(() => {});
+          await operations
+            .abort(client, artifactId, operationId)
+            .catch(() => {});
         }
         throw reason instanceof Error ? reason : new Error("Please try again.");
       }
