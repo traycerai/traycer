@@ -182,6 +182,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason: "Clear generations by local desktop record retirement key",
     },
+  "desktop/src/electron-main/desktop-state/desktop-state-service.ts::releasedDraftIds":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "The draft id a host delete took off a desktop editor slot's row, by slot key, until that window's cleared row lands",
+    },
   "desktop/src/electron-main/desktop-state/desktop-state-service.ts::admittedDraftEdits":
     {
       class: "NOT-AN-ANSWER",
