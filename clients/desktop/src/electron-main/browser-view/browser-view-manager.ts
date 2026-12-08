@@ -228,6 +228,14 @@ interface BrowserViewManagerOptions {
   ) => () => void;
   readonly onWindowChange: (listener: () => void) => () => void;
   /**
+   * A tab whose page crashed is coming back: Reload or an address reached
+   * it, or a tile showed it again. The crash closed its guest, so its home is
+   * told (`replaced`) and places the tab again in a new guest.
+   */
+  readonly onCrashedGuestReplaced: (
+    capability: BrowserViewNativeTabCapability,
+  ) => void;
+  /**
    * This desktop's local host id, read at navigate time. `file:` is only
    * honored for a tab whose owning host IS this desktop (co-located); a remote
    * host's tab is held to the narrower http/https/about:blank set, so a
@@ -318,6 +326,20 @@ export class BrowserViewManager {
    */
   private readonly releasedIsolatedSessionKeys = new Set<string>();
   private readonly localHostId: () => string | null;
+  private readonly onCrashedGuestReplaced: (
+    capability: BrowserViewNativeTabCapability,
+  ) => void;
+  /**
+   * Accepted guests whose page crashed, by guest key. Nothing brings one back
+   * on its own, so a page that keeps crashing cannot loop; see
+   * `reviveCrashedGuest`.
+   */
+  private readonly crashedGuests = new Map<
+    string,
+    BrowserViewNativeTabCapability
+  >();
+  /** The address a revived tab's next guest opens instead of its home's. */
+  private readonly revivalUrls = new Map<string, string>();
   private readonly offWindowChange: () => void;
   private readonly offWindowShownChange: () => void;
   /** The opener tile of each popup download still in flight, by download id. */
@@ -368,6 +390,7 @@ export class BrowserViewManager {
     this.onPartitionLastTabClosed = options.onPartitionLastTabClosed;
     this.isCurrentPrimaryPartition = options.isCurrentPrimaryPartition;
     this.localHostId = options.localHostId;
+    this.onCrashedGuestReplaced = options.onCrashedGuestReplaced;
     this.isWindowShown = options.isWindowShown;
     this.debugSessions = new BrowserViewDebugSessions({
       onDetached: (entry, webContentsId, reason) => {
@@ -532,6 +555,10 @@ export class BrowserViewManager {
       closeEntry: (entry) => {
         void this.closeEntry(entry);
       },
+      noteCrashedGuest: (entry) => {
+        if (!entry.identity.lifecycle.accepted) return;
+        this.crashedGuests.set(entry.guestKey, nativeCapabilityOf(entry));
+      },
       observeDesktopInput: (entry, trigger) => {
         this.nativeCapture.observeDesktopInput(entry, trigger);
       },
@@ -608,7 +635,40 @@ export class BrowserViewManager {
     windowId: string,
     input: BrowserViewEnsureTab,
   ): Promise<BrowserViewNativeTabCapability> {
-    return this.provisioning.ensureTab(windowId, input);
+    // A new guest for the tab: a crash recorded for an older one is over.
+    const key = nativeGuestKey(input);
+    this.crashedGuests.delete(key);
+    const revivalUrl = this.revivalUrls.get(key);
+    if (revivalUrl === undefined) {
+      return this.provisioning.ensureTab(windowId, input);
+    }
+    this.revivalUrls.delete(key);
+    return this.provisioning.ensureTab(windowId, {
+      ...input,
+      requestedUrl: revivalUrl,
+    });
+  }
+
+  /**
+   * Brings back a tab whose page crashed, as Chrome's Reload does. The crash
+   * closed its guest, so its home is told it was replaced and places the tab
+   * again in a new guest, which opens `url` when one is given (an address
+   * submitted on the crashed tab) and the tab's own page otherwise. False
+   * when `input` names no crashed guest; throws, leaving the crash in place,
+   * for an address this tab may not open.
+   */
+  private reviveCrashedGuest(
+    input: BrowserViewNativeTabCapability,
+    url: string | null,
+  ): boolean {
+    const key = nativeGuestKey(input);
+    const crashed = this.crashedGuests.get(key);
+    if (crashed?.registrationId !== input.registrationId) return false;
+    if (url !== null) this.assertNavigableFor(crashed.hostId, url);
+    this.crashedGuests.delete(key);
+    if (url !== null) this.revivalUrls.set(key, url);
+    this.onCrashedGuestReplaced(crashed);
+    return true;
   }
 
   /**
@@ -649,7 +709,11 @@ export class BrowserViewManager {
 
   attachSurface(windowId: string, input: BrowserViewAttachSurface): boolean {
     const entry = this.findExactNativeEntry(input);
-    if (entry === null) return false;
+    if (entry === null) {
+      // A tile showing a crashed tab again (its task reopened) brings it back.
+      this.reviveCrashedGuest(input, null);
+      return false;
+    }
     const surface = { ...input.surface, windowId };
     if (
       entry.surfaceBindingId !== null &&
@@ -772,7 +836,15 @@ export class BrowserViewManager {
     input: BrowserViewElectronTabControl,
   ): Promise<boolean> {
     const entry = this.findExactNativeEntry(input);
-    if (entry === null) return false;
+    if (entry === null) {
+      if (input.action.kind === "reload") {
+        return this.reviveCrashedGuest(input, null);
+      }
+      if (input.action.kind === "navigate") {
+        return this.reviveCrashedGuest(input, input.action.url);
+      }
+      return false;
+    }
     const action = input.action;
     switch (action.kind) {
       case "navigate":
@@ -1320,9 +1392,13 @@ export class BrowserViewManager {
    */
   /** Throws when this tab may not open `url`. */
   private assertNavigable(entry: BrowserViewEntry, url: string): void {
+    this.assertNavigableFor(entry.identity.key.hostId, url);
+  }
+
+  /** Throws when a tab owned by `hostId` may not open `url`. */
+  private assertNavigableFor(hostId: string, url: string): void {
     const localHostId = this.localHostId();
-    const coLocated =
-      localHostId !== null && entry.identity.key.hostId === localHostId;
+    const coLocated = localHostId !== null && hostId === localHostId;
     const allowed = coLocated
       ? isAllowedHostInitiatedNavigationUrl(url)
       : isAllowedGuestNavigationUrl(url);
@@ -1355,10 +1431,15 @@ export class BrowserViewManager {
       // Settle only the attempt that failed. `loadURL` rejects for the OLDER
       // of two overlapping navigations (ERR_ABORTED) after the newer one has
       // already set `loading`; an entry-identity check alone would report
-      // `ready` for a page still in flight.
+      // `ready` for a page still in flight. And settle it only while it is
+      // still loading: a status this attempt already ended on - a certificate
+      // error's `dead`, which its card is shown for, an error page's reason,
+      // a crash - says more than "Navigation failed", which took the card
+      // down, as `handleFailedLoad` already holds for a page's own loads.
       if (
         this.entries.isCurrent(entry) &&
-        entry.navigationAttempt === attempt
+        entry.navigationAttempt === attempt &&
+        entry.status === "loading"
       ) {
         this.setStatus(entry, "ready", "Navigation failed");
       }

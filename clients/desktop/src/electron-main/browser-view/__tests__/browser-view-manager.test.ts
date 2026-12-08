@@ -56,6 +56,7 @@ import type {
   BrowserViewNativeTabStatusChange,
   BrowserViewTileKey,
 } from "@traycer-clients/shared/platform/browser-view";
+import { BROWSER_VIEW_CERTIFICATE_ERROR_REASON } from "@traycer-clients/shared/platform/browser-view";
 import type { PipCaptureIpcPayload } from "../../../ipc-contracts/pip-capture-types";
 import type {
   BrowserAnnotationAttachedIpcEvent,
@@ -936,6 +937,8 @@ interface Harness {
   declineRehides(): void;
   waitForDrawHoldRequest(): Promise<void>;
   readonly manager: BrowserViewManager;
+  /** Each crashed guest the manager asked its home to place again. */
+  readonly replacedGuests: BrowserViewNativeTabCapability[];
   until(predicate: () => boolean): Promise<void>;
   readonly windows: Map<string, FakeWindow>;
   readonly guests: FakeWebContents[];
@@ -1170,6 +1173,7 @@ function createHarnessWithOptions(
       guest.close();
     }
   };
+  const replacedGuests: BrowserViewNativeTabCapability[] = [];
   const options: BrowserViewManagerOptions = {
     attachRendererGuest,
     releaseRendererGuest,
@@ -1384,10 +1388,14 @@ function createHarnessWithOptions(
     isCurrentPrimaryPartition:
       harnessOptions?.isCurrentPrimaryPartition ?? (() => true),
     hostPlatform: harnessOptions?.hostPlatform ?? "darwin",
+    onCrashedGuestReplaced: (capability) => {
+      replacedGuests.push(capability);
+    },
   };
   manager = new BrowserViewManager(options);
   createdManagers.push(manager);
   return {
+    replacedGuests,
     manager,
     until,
     windows,
@@ -4796,6 +4804,189 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ?.webContents.emit("render-process-gone", {}, { reason: "crashed" });
 
     expect(harness.guests.map((view) => view.closeCalls)).toEqual([1, 0]);
+  });
+
+  describe("a tab whose page crashed", () => {
+    const PAGE = "https://example.com/page";
+
+    /** A tile's tab, accepted and shown, whose page then crashes. */
+    async function crashedTab(
+      harness: Harness,
+    ): Promise<BrowserViewNativeTabCapability> {
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        PAGE,
+      );
+      view.emit("render-process-gone", {}, { reason: "crashed" });
+      return capability;
+    }
+
+    function placeAgain(
+      harness: Harness,
+      crashed: BrowserViewNativeTabCapability,
+    ): Promise<BrowserViewNativeTabCapability> {
+      return harness.manager.ensureTab("window-1", {
+        hostId: crashed.hostId,
+        sessionId: crashed.sessionId,
+        tabId: crashed.tabId,
+        requestedUrl: PAGE,
+        profile: "primary",
+        remoteRoute: false,
+        seedStorageState: null,
+        connectionId: null,
+      });
+    }
+
+    it("stays dead: the crash alone does not tell its home", async () => {
+      const harness = createHarness();
+      await crashedTab(harness);
+
+      expect(harness.replacedGuests).toEqual([]);
+    });
+
+    it("is placed again by its home when Reload reaches it, once", async () => {
+      const harness = createHarness();
+      const crashed = await crashedTab(harness);
+
+      await expect(
+        harness.manager.controlElectronTab("window-1", {
+          ...crashed,
+          action: { kind: "reload" },
+          origin: "tileChrome",
+        }),
+      ).resolves.toBe(true);
+      expect(harness.replacedGuests).toEqual([crashed]);
+
+      // A second Reload before the new guest has nothing more to bring back.
+      await expect(
+        harness.manager.controlElectronTab("window-1", {
+          ...crashed,
+          action: { kind: "reload" },
+          origin: "tileChrome",
+        }),
+      ).resolves.toBe(false);
+      expect(harness.replacedGuests).toEqual([crashed]);
+    });
+
+    it("opens a submitted address in the guest its home places again", async () => {
+      const harness = createHarness();
+      const crashed = await crashedTab(harness);
+
+      await expect(
+        harness.manager.controlElectronTab("window-1", {
+          ...crashed,
+          action: { kind: "navigate", url: "https://typed.example/" },
+          origin: "tileChrome",
+        }),
+      ).resolves.toBe(true);
+      expect(harness.replacedGuests).toEqual([crashed]);
+
+      const placed = await placeAgain(harness, crashed);
+      await harness.manager.acceptTab(placed);
+      const guest = harness.guests.at(-1);
+      if (guest === undefined) throw new Error("expected the new guest");
+      // Born at about:blank, the new guest then opens the address, not the page.
+      await harness.until(() =>
+        guest.loadUrls.includes("https://typed.example/"),
+      );
+      expect(guest.loadUrls).not.toContain(PAGE);
+    });
+
+    it("refuses an address the tab may not open, and stays revivable", async () => {
+      const harness = createHarness();
+      const crashed = await crashedTab(harness);
+
+      await expect(
+        harness.manager.controlElectronTab("window-1", {
+          ...crashed,
+          action: { kind: "navigate", url: "javascript:alert(1)" },
+          origin: "tileChrome",
+        }),
+      ).rejects.toThrow();
+      expect(harness.replacedGuests).toEqual([]);
+
+      await expect(
+        harness.manager.controlElectronTab("window-1", {
+          ...crashed,
+          action: { kind: "reload" },
+          origin: "tileChrome",
+        }),
+      ).resolves.toBe(true);
+      expect(harness.replacedGuests).toEqual([crashed]);
+    });
+
+    it("is placed again when a tile shows it again, as on reopening its task", async () => {
+      const harness = createHarness();
+      const crashed = await crashedTab(harness);
+
+      expect(
+        harness.manager.attachSurface("window-1", {
+          ...crashed,
+          bindingId: "binding-reopened",
+          surface: BASE_KEY,
+        }),
+      ).toBe(false);
+      expect(harness.replacedGuests).toEqual([crashed]);
+    });
+
+    it("forgets the crash once its home places a new guest", async () => {
+      const harness = createHarness();
+      const crashed = await crashedTab(harness);
+      const placed = await placeAgain(harness, crashed);
+      await harness.manager.acceptTab(placed);
+
+      await expect(
+        harness.manager.controlElectronTab("window-1", {
+          ...crashed,
+          action: { kind: "reload" },
+          origin: "tileChrome",
+        }),
+      ).resolves.toBe(false);
+      expect(harness.replacedGuests).toEqual([]);
+    });
+  });
+
+  it("keeps a typed address's certificate error up when its load then fails", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const load = Promise.withResolvers<void>();
+    view.nextLoadURLDeferred = load;
+    await harness.manager.controlElectronTab("window-1", {
+      ...capability,
+      action: { kind: "navigate", url: "https://self-signed.example/" },
+      origin: "tileChrome",
+    });
+
+    // Electron reports the certificate first, then rejects `loadURL` for it.
+    harness.emitCertificateError({
+      webContentsId: view.id,
+      certificateErrorId: "certificate-1",
+      url: "https://self-signed.example/",
+      hostname: "self-signed.example",
+      error: "net::ERR_CERT_AUTHORITY_INVALID",
+      fingerprint: "fingerprint",
+      subject: "subject",
+      issuer: "issuer",
+    });
+    load.reject(new Error("ERR_CERT_AUTHORITY_INVALID"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const last = harness.nativeTabStatuses.at(-1);
+    expect(last?.status).toBe("dead");
+    expect(last?.reason).toBe(BROWSER_VIEW_CERTIFICATE_ERROR_REASON);
+    expect(
+      harness.manager.canTrustCertificateError("window-1", {
+        ...BASE_TILE_KEY,
+        certificateErrorId: "certificate-1",
+      }),
+    ).toBe(true);
   });
 
   it("starts PiP on an unbound guest without a compositor window", async () => {
