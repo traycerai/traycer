@@ -200,8 +200,8 @@ describe("the bridge vocabulary and its version", () => {
     // 25 states and clears a candidate body's published-position demand.
     // 26 allows the renderer to repeat an unanswered held-body prepare.
     // 27 returns only captured bodies and their completeness in a carry
-    // manifest, and sends the chat migration's Try again.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(27);
+    // manifest. 28 sends the chat migration's Try again.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(28);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",

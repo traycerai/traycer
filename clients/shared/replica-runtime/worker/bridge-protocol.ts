@@ -190,10 +190,12 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 27 removes the seed requirements from the body carry manifest.
  * An older renderer can wait indefinitely for that field before installing a body.
- * It also adds `retry-chat-migration` and its `main/lane-unary` request: an
- * older worker throws on the unknown command, which is fatal for the runtime.
+ *
+ * Version 28 adds `retry-chat-migration` and its `main/lane-unary` request. A
+ * v27 worker throws on the unknown command, which is fatal for the runtime.
+ * (It was 26 until main took 26 and 27.)
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 27;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 28;
 
 /**
  * The runtime facts main's books read between settlements.
