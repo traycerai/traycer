@@ -165,7 +165,9 @@ export type ServerFrameHandler = (
  *   order on a resume. Keep per-cycle state. Frames sent now queue.
  *   A stream held before its first frame arrived is the exception on both
  *   counts: frames sent now drop as on any `reconnecting`, and its first frame
- *   brings `open` with `null`, because that snapshot really is coming.
+ *   brings `open` with `null`, because that snapshot really is coming. Such a
+ *   stream also hears each failed attempt to get the session back, as another
+ *   `"held"` carrying the attempt's `retryCause`.
  * - `"continued"`, on `open`: the same subscription went on. No re-subscribe
  *   ran and no snapshot is coming, so this does not start a cycle.
  * - `null`, on every other transition, including a `reconnecting` that follows

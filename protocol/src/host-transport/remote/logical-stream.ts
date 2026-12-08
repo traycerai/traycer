@@ -390,16 +390,19 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
   /**
    * An attempt to get the held session back failed. A stream that is open or
    * held keeps its subscription, and a reset would leave it waiting on a
-   * snapshot that a resume never sends, so only a stream with nothing to keep
-   * hears the attempt, as a plain `reconnecting` with its cause. The session,
-   * and any SUBSCRIBE it carries, outlives the attempt, so the version agreed
-   * for that SUBSCRIBE stands.
+   * snapshot that a resume never sends, so only a stream that has not opened
+   * hears the attempt, with its cause. It hears it as `"held"`, because that
+   * is what it still is: the session, and any SUBSCRIBE it carries, outlives
+   * the attempt, so the version agreed for that SUBSCRIBE stands and the
+   * stream opens or turns on the session's outcome like any other. Only a
+   * rebuild, the hold passing or a refused resume says otherwise, and each of
+   * those turns every stream itself ({@link notifyStatus}).
    */
   notifyRetrying(retryCause: FatalErrorDetails | null): void {
     if (this.disposed || this.held || this.status === "open") {
       return;
     }
-    this.transition("reconnecting", null, retryCause, null);
+    this.transition("reconnecting", null, retryCause, "held");
   }
 
   /** The session resumed. A stream never held has nothing to go back to. */
