@@ -1,3 +1,4 @@
+import type { OwedBodyWork } from "./runtime/worker/owed-body-work";
 import type { HeldArtifactBody } from "./session-registry";
 import type { OpenEpicStoreHandle } from "./store";
 
@@ -13,8 +14,9 @@ export type BodyProgressProducer =
   | "coverage";
 
 export type BodyProgressResult =
-  | { readonly kind: "wait"; readonly for: BodyProgressProducer }
+  | { readonly kind: "wait"; readonly for: BodyProgressProducer | "authority" }
   | { readonly kind: "blocked" }
+  | { readonly kind: "unplaced" }
   /**
    * The body holds content this app version cannot read (`content` names it),
    * so no attempt on this body can place or prove anything. The owed work
@@ -31,8 +33,13 @@ export type BodyProgressResult =
   | { readonly kind: "unreadable"; readonly content: string };
 
 export interface BodyProgressHeldContext {
+  readonly work: OwedBodyWork;
   getHeldBody(): HeldArtifactBody | null;
-  adoptHeldBody(held: HeldArtifactBody, publish: () => void): boolean;
+  adoptHeldBody(
+    held: HeldArtifactBody,
+    publish: () => void,
+    accept: (() => boolean) | undefined,
+  ): boolean;
   readCarrySources(): readonly OpenEpicStoreHandle[];
   retireCoveredSource(source: OpenEpicStoreHandle): void;
 }
@@ -59,13 +66,19 @@ export interface BodyProgressDestination<Cut, Proof, Origin = never> {
 
 interface BodyProgressScope<Cut, Proof, Origin> {
   readonly destination: BodyProgressDestination<Cut, Proof, Origin>;
-  readonly wakes: Set<BodyProgressProducer>;
+  readonly wakes: Set<BodyProgressProducer | "new-cut">;
   unsubscribe: (() => void) | null;
   demand: { readonly identity: object; readonly release: () => void } | null;
   proof: Proof | null;
   proofEpoch: number;
   attempt: AbortController | null;
-  awaiting: BodyProgressProducer | "blocked" | "unreadable" | null;
+  awaiting:
+    | BodyProgressProducer
+    | "authority"
+    | "blocked"
+    | "unplaced"
+    | "unreadable"
+    | null;
   observing: boolean;
   changed: boolean;
 }
@@ -85,7 +98,13 @@ export interface ArtifactBodyConvergence<Cut, Proof, Origin> {
 export interface BodyProgressStatus {
   readonly hasDemand: boolean;
   readonly placing: boolean;
-  readonly awaiting: BodyProgressProducer | "blocked" | "unreadable" | null;
+  readonly awaiting:
+    | BodyProgressProducer
+    | "authority"
+    | "blocked"
+    | "unplaced"
+    | "unreadable"
+    | null;
   readonly observing: boolean;
   /** What the body holds that this app cannot read, while that holds. */
   readonly unreadable: string | null;
@@ -167,15 +186,23 @@ export function createArtifactBodyConvergence<
             scope.proofEpoch === proofEpoch &&
             !attempt.signal.aborted
           ) {
-            retire(covered.filter((cut) => stagedCuts.has(cut)));
+            retire(
+              covered.filter(
+                (cut) =>
+                  stagedCuts.has(cut) ||
+                  (owed.has(cut) && options.getOrigin?.(cut) !== undefined),
+              ),
+            );
           }
         },
-        (cut) => (stagedCuts.has(cut) ? options.getOrigin?.(cut) : undefined),
+        (cut) => (owed.has(cut) ? options.getOrigin?.(cut) : undefined),
       );
     } catch (cause: unknown) {
       if (current !== scope || scope.attempt !== attempt) return;
       options.reportFailure(cause);
-      result = { kind: "blocked" };
+      // A later host frame can repair the facts used by this attempt even
+      // when its target object has not changed. Preserve custody until then.
+      result = { kind: "wait", for: "proof" };
     }
     settleAttempt(scope, attempt, result);
   }
@@ -241,6 +268,8 @@ export function createArtifactBodyConvergence<
     const { awaiting } = scope;
     if (awaiting === "blocked") return true;
     if (awaiting === null || scope.wakes.has("proof")) return false;
+    if (awaiting === "unplaced") return !scope.wakes.has("new-cut");
+    if (awaiting === "authority") return !scope.wakes.has("admission");
     // Of the named wakes, only "proof" reads an unreadable body again. A
     // demand change or a repoint resets `awaiting` before this check.
     return awaiting === "unreadable" || !scope.wakes.has(awaiting);
@@ -356,6 +385,7 @@ export function createArtifactBodyConvergence<
     add(cut: Cut): void {
       if (owed.has(cut)) return;
       owed.add(cut);
+      current?.wakes.add("new-cut");
       updateScope();
       notify("capture");
     },

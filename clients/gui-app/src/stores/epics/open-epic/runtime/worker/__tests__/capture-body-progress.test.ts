@@ -1,3 +1,4 @@
+import { OwedBodyWork } from "../owed-body-work";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { canvasLayoutRootKey } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -16,7 +17,7 @@ import {
 } from "../body-carry-coverage";
 import { captureBodyProgress } from "../capture-body-progress";
 import {
-  authoredBodyCarry,
+  authoredBodyCut,
   captureRendererBodyCut,
   combineBodyCutCaptures,
   type CapturedBodyCarryManifest,
@@ -90,7 +91,9 @@ describe("captureBodyProgress", () => {
     });
     const signal = new AbortController().signal;
     const onCovered = vi.fn();
+    const work = new OwedBodyWork();
     const input = {
+      work,
       artifactId,
       binding: "destination-binding",
       target,
@@ -122,9 +125,7 @@ describe("captureBodyProgress", () => {
     captured.placements[1].covered();
     captured.covered();
     expect(onCovered).toHaveBeenCalledExactlyOnceWith([cut]);
-    expect(
-      isUncoveredBodyCarry(worker.handle, "worker-binding", workerOnly),
-    ).toBe(true);
+    expect(isUncoveredBodyCarry(work, "worker-binding", workerOnly)).toBe(true);
 
     const remaining = await captureBodyProgress({ ...input, cuts: [] });
     expect(remaining.kind).toBe("captured");
@@ -135,9 +136,9 @@ describe("captureBodyProgress", () => {
     ]);
     remaining.placements[0].covered();
     remaining.covered();
-    expect(
-      isUncoveredBodyCarry(worker.handle, "worker-binding", workerOnly),
-    ).toBe(false);
+    expect(isUncoveredBodyCarry(work, "worker-binding", workerOnly)).toBe(
+      false,
+    );
     expect(onCovered).toHaveBeenCalledTimes(1);
   });
 });
@@ -181,6 +182,7 @@ function expectedParagraph(value: string): string {
 }
 
 interface AuthoredCuts {
+  readonly work: OwedBodyWork;
   readonly doc: Y.Doc;
   readonly cuts: readonly RendererBodyCutRef[];
 }
@@ -217,11 +219,11 @@ function authoredCuts(
       retire: vi.fn(),
     };
   });
-  return { doc, cuts };
+  return { doc, cuts, work: new OwedBodyWork() };
 }
 
 async function captureAuthored(
-  { cuts }: AuthoredCuts,
+  { cuts, work }: AuthoredCuts,
   authority: "one-origin" | "separate-origins" | "covered-gap",
 ) {
   const bodies = combineBodyCutCaptures(
@@ -253,10 +255,11 @@ async function captureAuthored(
           }),
         ];
   if (authority === "covered-gap")
-    markBodyCarryCovered(sources[0].handle, "source-binding", skipped);
+    markBodyCarryCovered(work, "source-binding", skipped);
 
   const onCovered = vi.fn();
   const result = await captureBodyProgress({
+    work,
     artifactId,
     binding: "destination-binding",
     target,
@@ -325,6 +328,22 @@ describe("staging two authored carry cuts", () => {
     expect(returned.onCovered).toHaveBeenCalledExactlyOnceWith(authored.cuts);
   });
 
+  it("reuses an unacknowledged translation after a second speculative staging", async () => {
+    const authored = authoredCuts([addFirstWord], undefined);
+    const { result } = await captureAuthored(authored, "one-origin");
+    const authority = newDoc(105);
+    appendParagraph(authority, originalText);
+    const stale = independentAuthority(authority);
+    const landed = placeOnAuthority(authority, result.placements);
+    expect(landed.update).not.toBeNull();
+    placeOnAuthority(stale, result.placements);
+    expect(
+      placeOnAuthority(independentAuthority(authority), result.placements)
+        .update,
+    ).toBeNull();
+    expect(paragraphs(authority)).toEqual([expectedParagraph(firstText)]);
+  });
+
   it.each([
     {
       name: "a committed prefix",
@@ -359,7 +378,7 @@ describe("staging two authored carry cuts", () => {
       appendParagraph(seed, finalText);
       expect(placeOnAuthority(seed, result.placements).update).not.toBeNull();
       expect(paragraphs(seed)).toEqual(
-        [finalText, firstText, finalText].map(expectedParagraph),
+        [finalText, finalText].map(expectedParagraph),
       );
     },
   );
@@ -384,7 +403,7 @@ describe("staging two authored carry cuts", () => {
     expect(paragraphs(seed)).toContain(expectedParagraph(peerText));
   });
 
-  it("does not group a chain interrupted by a peer deletion with unchanged clocks", async () => {
+  it("credits individually covered native cuts across a peer deletion with unchanged clocks", async () => {
     const authored = authoredCuts([addFirstWord, addSecondWord], (doc) => {
       const peer = independentAuthority(doc);
       const paragraph = peer.getXmlFragment(bodyKey).get(0);
@@ -400,7 +419,10 @@ describe("staging two authored carry cuts", () => {
     });
     const { result } = await captureAuthored(authored, "one-origin");
     const seed = independentAuthority(authored.doc);
-    expect(placeOnAuthority(seed, result.placements).update).not.toBeNull();
+    expect(placeOnAuthority(seed, result.placements).update).toBeNull();
+    expect(paragraphs(seed)).toEqual([
+      expectedParagraph(finalText.slice("Published ".length)),
+    ]);
   });
 
   it("keeps intentional identical paragraphs in a terminal return seed", async () => {
@@ -596,8 +618,8 @@ function rendererAndWorkerCuts(
   );
 }
 
-describe("equivalent worker representation of an authored body cut", () => {
-  it("can prove the whole terminal chain while keeping the worker cut and both renderer receipts", async () => {
+describe("worker and renderer cuts retain separate owners", () => {
+  it("keeps equal worker bytes separate from the renderer receipt and preserves ACK coverage", async () => {
     const chain = authoredCuts([addFirstWord, addSecondWord], undefined);
     const [first, second] = chain.cuts;
     const worker = workerRepresentation(second);
@@ -605,18 +627,22 @@ describe("equivalent worker representation of an authored body cut", () => {
     expect(manifest.bodies.map(({ cutId }) => cutId)).toEqual([
       first.cutId,
       worker.cutId,
+      second.cutId,
     ]);
     const represented = manifest.bodies[1];
     expect(represented.source).toBe(worker.source);
-    expect(represented.rendererCuts).toEqual([second]);
-    expect(represented.equivalentRendererCut).toBe(second);
-    expect(
-      authoredBodyCarry(represented, {}, { binding: "unrelated-binding" }, 1),
-    ).toBeUndefined();
+    expect(represented.rendererCuts).toBeUndefined();
+    expect(manifest.bodies[2]?.rendererCuts).toEqual([second]);
+    expect(manifest.bodies[1]?.source.localUpdate).toEqual(
+      manifest.bodies[2]?.source.localUpdate,
+    );
+    expect(authoredBodyCut(represented, "unrelated-binding")).toBeUndefined();
 
     const retained = origin(first.binding, manifest);
     const onCovered = vi.fn();
+    const work = new OwedBodyWork();
     const capture = await captureBodyProgress({
+      work,
       artifactId,
       binding: "destination-binding",
       target,
@@ -631,15 +657,11 @@ describe("equivalent worker representation of an authored body cut", () => {
     const seed = independentAuthority(chain.doc);
     const final = placeOnAuthority(seed, capture.placements);
     expect(final.update).toBeNull();
-    expect(isUncoveredBodyCarry(retained.handle, first.binding, worker)).toBe(
-      true,
-    );
+    expect(isUncoveredBodyCarry(work, first.binding, worker)).toBe(true);
     expect(onCovered).not.toHaveBeenCalled();
     for (const placement of final.placedCarries) placement.covered();
     capture.covered();
-    expect(isUncoveredBodyCarry(retained.handle, first.binding, worker)).toBe(
-      false,
-    );
+    expect(isUncoveredBodyCarry(work, first.binding, worker)).toBe(false);
     expect(onCovered).toHaveBeenCalledExactlyOnceWith([first, second]);
   });
 
@@ -742,12 +764,12 @@ describe("equivalent worker representation of an authored body cut", () => {
     const represented = bodies.find((item) => item.source === body.source);
     if (represented === undefined)
       throw new Error("Missing original worker item");
-    const expectedRefs =
-      kind === "worker-only" || kind === "wrong-guid" ? undefined : selected;
-    expect(represented.rendererCuts).toEqual(expectedRefs);
-    expect(represented.equivalentRendererCut).toBeUndefined();
+    expect(represented.rendererCuts).toBeUndefined();
     expect(
-      authoredBodyCarry(represented, {}, { binding: second.binding }, 0),
-    ).toBeUndefined();
+      bodies
+        .filter((item) => item.rendererCuts !== undefined)
+        .flatMap((item) => item.rendererCuts ?? []),
+    ).toEqual(selected);
+    expect(authoredBodyCut(represented, second.binding)).toBeUndefined();
   });
 });

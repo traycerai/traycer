@@ -270,9 +270,11 @@ export interface ArtifactRoomsSlice {
   >;
   /**
    * Artifacts whose `ready` body the host is still reconciling with the cloud
-   * (`artifact.subscribe@1.1`'s `bodySync: "syncing"`). Only ever a SUBSET of
-   * the `ready` keys above: the entry is dropped when the body is reseeded or
-   * leaves `ready`, and the host re-states it after the next seed.
+   * (`artifact.subscribe@1.1`'s `bodySync: "syncing"`). A pool can state it
+   * before the first body; otherwise it belongs to a `ready` body. The entry
+   * is dropped when the body leaves `ready`.
+   * Other hosts drop it on a seed; the pool retains it until the sync state
+   * following that seed, so an older replacement cannot clear a pending gate.
    *
    * Beside availability, never a fourth member of it, and the difference is
    * the whole feature: a syncing body is served and editable, so the tile
@@ -283,6 +285,12 @@ export interface ArtifactRoomsSlice {
   readonly bodySyncingByArtifactId: Readonly<Record<string, true>>;
   /** Identity of the body last established by an artifact lane. */
   readonly docGuidByArtifactId?: Readonly<Partial<Record<string, string>>>;
+  /** A terminal subscription that a mounted handoff can reopen once. */
+  readonly heldRetryByArtifactId?: Readonly<Partial<Record<string, string>>>;
+  /** The body's last lane refused, and no new attachment is pending. */
+  readonly terminalRefusalByArtifactId?: Readonly<
+    Partial<Record<string, true>>
+  >;
   /** Worker attachment that supplied the current named body. */
   readonly attachmentByArtifactId?: Readonly<Partial<Record<string, string>>>;
   /** Identifies the seed installed on a named body lane within this handle. */
