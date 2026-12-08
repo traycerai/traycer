@@ -46,6 +46,14 @@ const state = vi.hoisted(() => ({
   redirectDirectToPort: null as number | null,
   /** The next listener asking the OS for any port is handed this one. */
   forceNextListenPort: null as number | null,
+  /**
+   * Handed to every listener asking for any port while no server here holds
+   * it, as an OS may hand back a port the moment it is free. Capped, so code
+   * that keeps freeing it ends instead of hanging.
+   */
+  offerPortWhileFree: null as number | null,
+  offersMade: 0,
+  boundPorts: new Set<number>(),
   realConnect: null as ((opts: NetConnectOpts) => Socket) | null,
 }));
 
@@ -87,27 +95,46 @@ vi.mock("node:net", async (importOriginal) => {
       const listen = server.listen.bind(server) as (
         ...args: unknown[]
       ) => Server;
+      const close = server.close.bind(server) as (...args: unknown[]) => Server;
       Object.assign(server, {
         listen: (...args: unknown[]): Server => {
           const [first, ...rest] = args;
-          const forced = state.forceNextListenPort;
           if (
-            forced !== null &&
             typeof first === "object" &&
             first !== null &&
             "port" in first &&
             first.port === 0
           ) {
-            state.forceNextListenPort = null;
-            return listen({ ...first, port: forced }, ...rest);
+            const forced = state.forceNextListenPort;
+            if (forced !== null) {
+              state.forceNextListenPort = null;
+              return listen({ ...first, port: forced }, ...rest);
+            }
+            const offered = state.offerPortWhileFree;
+            if (
+              offered !== null &&
+              !state.boundPorts.has(offered) &&
+              state.offersMade < 5
+            ) {
+              state.offersMade += 1;
+              return listen({ ...first, port: offered }, ...rest);
+            }
           }
           return listen(...args);
+        },
+        close: (...args: unknown[]): Server => {
+          const addr = server.address();
+          if (addr !== null && typeof addr !== "string") {
+            state.boundPorts.delete(addr.port);
+          }
+          return close(...args);
         },
       });
       server.once("listening", () => {
         const addr = server.address();
         if (addr !== null && typeof addr !== "string") {
           state.listenedPorts.push(addr.port);
+          state.boundPorts.add(addr.port);
         }
       });
       return server;
@@ -295,6 +322,9 @@ describe("RemoteNetworks", () => {
     state.clearHook = null;
     state.redirectDirectToPort = null;
     state.forceNextListenPort = null;
+    state.offerPortWhileFree = null;
+    state.offersMade = 0;
+    state.boundPorts.clear();
     await initBrowserSavedLogins(join(state.userDataDir, "logins.json"));
     await initRemotePartitionStore(browserRemotePartitionsFilePath());
   });
@@ -1513,6 +1543,59 @@ describe("RemoteNetworks", () => {
     if (b.kind !== "ready") throw new Error("expected host-b ready");
     expect(proxyPortFromSession(b.partition)).toBe(oldPort);
     expect(networks.answerChallenge(makeProxyChallenge(oldPort))).not.toBe(
+      null,
+    );
+  });
+
+  it("holds a passed-over port until a clear one is found, so an OS that keeps offering it cannot stall the next listener", async () => {
+    await setBrowserSavedLoginsEnabled(true);
+    const row = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Home A",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/a",
+      publicKey: "a2V5LWE=",
+    });
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => new FakeTunnelSessionPort(true, "supported"),
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+      onPartitionDelta: () => false,
+    });
+    activeNetworks.push(networks);
+    const persisted = remotePartitionFor("user-a", "host-a");
+    const persistedSession = getOrCreateSession(persisted);
+    const proxySet = Promise.withResolvers<void>();
+    persistedSession.setProxy = async (config) => {
+      persistedSession.proxyConfigs.push(config);
+      await proxySet.promise;
+    };
+
+    const ensuring = networks.ensure("host-a");
+    await vi.waitFor(() =>
+      expect(persistedSession.proxyConfigs).toHaveLength(1),
+    );
+    const persistedPort = proxyPortFromSession(persisted);
+    // The OS offers the retired port to every listener for as long as it is
+    // free.
+    await setBrowserSavedLoginsEnabled(false);
+    state.offerPortWhileFree = persistedPort;
+    proxySet.resolve();
+
+    const answer = await ensuring;
+    const inMemory = remotePartitionFor("user-a", "host-a");
+    expect(answer).toMatchObject({ kind: "ready", partition: inMemory });
+    // Offered once: the passed-over listener held it while the next one asked.
+    expect(state.offersMade).toBe(1);
+    expect(proxyPortFromSession(inMemory)).not.toBe(persistedPort);
+    expect(state.boundPorts.has(persistedPort)).toBe(false);
+    expect(networks.answerChallenge(makeProxyChallenge(persistedPort))).toBe(
       null,
     );
   });
