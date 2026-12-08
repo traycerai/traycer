@@ -2307,6 +2307,7 @@ function createEpicSessionController(): EpicSessionController {
       present(entry, "establishing", targetHostId);
     }
     let settled = false;
+    let deadlineMissed = false;
     let installPhase: "reading" | "installing" | null = null;
     let lostReturn = false;
     run.hasPendingSuccessor = () =>
@@ -2778,7 +2779,10 @@ function createEpicSessionController(): EpicSessionController {
         return;
       // The outgoing read and handoff wait can both outlive the candidate's proof.
       settled = false;
-      if (!canInstallCandidate()) return;
+      if (!canInstallCandidate()) {
+        resumeDeadlineAfterRead();
+        return;
+      }
       settled = true;
       // A SECOND liveness question: not whether this re-point is still
       // wanted, but whether the thing it is about to install still exists.
@@ -2946,19 +2950,33 @@ function createEpicSessionController(): EpicSessionController {
       return true;
     }
 
+    /**
+     * Fired while the move is settled, a read or handoff wait in flight owns
+     * it: the deadline then runs once that returns without an install.
+     */
+    function onDeadline(): void {
+      if (run.cancelled) return;
+      if (settled) {
+        deadlineMissed = true;
+        return;
+      }
+      if (restartingComputer) {
+        beginReturnAgain();
+        return;
+      }
+      if ((automaticPoolReturn || staysOnPool()) && holdPoolReturn()) return;
+      failPending(false);
+    }
+    function resumeDeadlineAfterRead(): void {
+      if (!deadlineMissed || settled || run.cancelled) return;
+      deadlineMissed = false;
+      onDeadline();
+    }
     const deadline =
       poolWinner !== undefined
         ? undefined
         : window.setTimeout(
-            () => {
-              if (restartingComputer) {
-                if (!settled && !run.cancelled) beginReturnAgain();
-                return;
-              }
-              if ((automaticPoolReturn || staysOnPool()) && holdPoolReturn())
-                return;
-              failPending(false);
-            },
+            onDeadline,
             deadlineAt === null
               ? ESTABLISHING_DEADLINE_MS
               : Math.max(0, deadlineAt - Date.now()),
