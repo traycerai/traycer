@@ -209,12 +209,18 @@ function openTabOnce(
 
 /**
  * Whether `url` is an http(s) page on a loopback address - `localhost` (or a
- * `*.localhost` name), `127.0.0.1` or `[::1]`, on any port or path: a page
- * only the computer the link came from can serve.
+ * `*.localhost` name), `127.0.0.1` or `[::1]`, on any port or path - or on
+ * `0.0.0.0`, which a server listening on every interface prints and which
+ * reaches the same computer: a page only the computer the link came from can
+ * serve.
  */
 function isLoopbackUrl(url: string): boolean {
   const parsed = parseHttpUrl(url);
-  return parsed !== null && loopbackAddressOf(parsed.hostname) !== null;
+  return (
+    parsed !== null &&
+    (parsed.hostname === "0.0.0.0" ||
+      loopbackAddressOf(parsed.hostname) !== null)
+  );
 }
 
 /**

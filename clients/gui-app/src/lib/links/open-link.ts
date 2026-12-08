@@ -134,8 +134,9 @@ export interface OpenLinkIn {
   readonly canOpenInApp: boolean;
   /**
    * True for a loopback page on another computer, which opens in the app on
-   * that computer even when asked for the OS browser, so a menu offers no
-   * external choice for it.
+   * that computer even when asked for the OS browser - and even where
+   * {@link canOpenInApp} is false, as in the mobile app - so a menu offers the
+   * in-app choice for it and no external one.
    */
   readonly opensOnlyInApp: (url: string) => boolean;
 }

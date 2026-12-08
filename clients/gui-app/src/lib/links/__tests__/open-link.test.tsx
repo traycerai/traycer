@@ -789,6 +789,7 @@ describe("useOpenLink on a loopback address", () => {
     "http://127.0.0.1:8428/preview?q=1",
     "http://[::1]:8428/",
     "https://app.localhost/",
+    "http://0.0.0.0:8000/",
   ])(
     "opens %s on the chat's computer, not where other links open",
     async (url) => {

@@ -19,6 +19,7 @@ import {
   type MarkdownLinkPolicy,
 } from "@/markdown/links/markdown-link-context";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
+import { setMobileApp } from "@/lib/mobile-app";
 import {
   BrowserSessionsContext,
   type BrowserSessionsState,
@@ -80,6 +81,7 @@ afterEach(() => {
   toastSuccess.mockClear();
   openTab.mockClear();
   thisMachine.hostId = null;
+  setMobileApp(false);
   useEpicCanvasStore.setState({ canvasByTabId: {}, tabsById: {} });
   useSettingsStore.setState({
     linkOpen: {
@@ -682,6 +684,27 @@ describe("MarkdownAnchor right-click menu", () => {
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
     ).toEqual(["Open in Browser", "Open in External Browser", "Copy Link"]);
+  });
+
+  // The mobile app has no in-app tab for other links, but a fine pointer
+  // there (an iPad with a trackpad) mounts this menu, and a loopback page on
+  // another computer opens in the app.
+  it("offers Open in Browser in the mobile app on a loopback link from another computer", async () => {
+    setMobileApp(true);
+    renderMarkdownWithBrowserRouting(
+      "[Preview](http://localhost:8428/)",
+      createRunnerHost(),
+    );
+    openLinkMenu("Preview");
+
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["Open in Browser", "Copy Link"]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open in Browser" }));
+
+    await waitFor(() => {
+      expect(openTab).toHaveBeenCalledWith(null, "http://localhost:8428/");
+    });
   });
 
   it("leaves out Open in Browser where no canvas is behind the link", () => {

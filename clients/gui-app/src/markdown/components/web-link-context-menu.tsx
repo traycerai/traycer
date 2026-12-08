@@ -107,7 +107,7 @@ function WebLinkContextMenuItems(props: { readonly url: string }) {
 
   return (
     <>
-      {canOpenInApp ? (
+      {canOpenInApp || opensOnlyInApp(props.url) ? (
         <ContextMenuItem onSelect={() => openIn("in-app")}>
           <Globe2 className="size-3.5" aria-hidden />
           <span>Open in Browser</span>
