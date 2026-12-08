@@ -91,11 +91,14 @@ describe("address bar submit routes through the real chrome hook", () => {
     useSettingsStore.setState({ browserSearchEngine: "google" });
   });
 
-  it("reloads, and does not navigate, when Enter submits the exact current address", async () => {
+  it("navigates to the typed address, and does not reload, when Enter submits the address the field shows", async () => {
     const control = vi.fn(() => Promise.resolve());
     const focusPage = vi.fn();
     const user = userEvent.setup();
-    const liveUrl = "https://example.com/dashboard";
+    // The field shows the last page that committed. After a load that failed
+    // (a certificate error at another address) the tab's current entry is
+    // the failed address, so a reload here would load that one again.
+    const liveUrl = "http://localhost:5173/";
     render(
       <AddressBarHarness
         liveUrl={liveUrl}
@@ -107,42 +110,15 @@ describe("address bar submit routes through the real chrome hook", () => {
 
     await submitAddress(user, liveUrl);
 
-    // Same address is a reload, and Enter still hands the keyboard to the page.
-    // Reload discards the draft, so the field shows the page address.
-    expect(control.mock.calls).toEqual([[{ kind: "reload" }, "tileChrome"]]);
+    // Enter still hands the keyboard to the page once the tab takes it.
+    expect(control.mock.calls).toEqual([
+      [{ kind: "navigate", url: liveUrl }, "tileChrome"],
+    ]);
     expect(focusPage).toHaveBeenCalledOnce();
     expect(control.mock.invocationCallOrder[0]).toBeLessThan(
       focusPage.mock.invocationCallOrder[0],
     );
     expect(addressField().value).toBe(liveUrl);
-  });
-
-  it("reloads when Enter submits a bare host that canonicalizes to the current root URL", async () => {
-    const control = vi.fn(() => Promise.resolve());
-    const focusPage = vi.fn();
-    const user = userEvent.setup();
-    // The live URL is already in its canonical `URL#href` form (trailing
-    // slash on an empty path); typing the bare host with no scheme produces
-    // `https://example.com` (no trailing slash) before canonicalization, so
-    // this only reloads if the comparison runs both sides through
-    // `parseHttpUrl(...).href` rather than comparing literal strings.
-    const liveUrl = "https://example.com/";
-    render(
-      <AddressBarHarness
-        liveUrl={liveUrl}
-        control={control}
-        navigationsEnded={0}
-        focusPage={focusPage}
-      />,
-    );
-
-    await submitAddress(user, "example.com");
-
-    expect(control.mock.calls).toEqual([[{ kind: "reload" }, "tileChrome"]]);
-    expect(focusPage).toHaveBeenCalledOnce();
-    expect(control.mock.invocationCallOrder[0]).toBeLessThan(
-      focusPage.mock.invocationCallOrder[0],
-    );
   });
 
   it("navigates, rather than reloads, when the submitted address differs from the current one only by a trailing slash on a non-root path", async () => {
