@@ -14,9 +14,7 @@ import {
 } from "@traycer-clients/shared/host-selection/buffered-selection-authority-client";
 import {
   acquireRemoteSession,
-  refreshReturnParks,
   retireAllRemoteSessions,
-  subscribeRemoteSessionReadiness,
 } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import { HOST_STANDING_BOUND_MS } from "@traycer/protocol/host-transport/remote/config";
 import {
@@ -1007,7 +1005,7 @@ describe("mountSelectionAuthorityBridge", () => {
   });
 
   it.each(["unannounced", "managed-stop"])(
-    "retains a cached relay through a %s long outage and returns after stability",
+    "returns after stability to a computer whose session the window held through a %s long outage",
     async (mode) => {
       vi.useFakeTimers({
         toFake: [
@@ -1045,22 +1043,7 @@ describe("mountSelectionAuthorityBridge", () => {
         authEpoch: "lease",
         openAuth: "session-grant-or-sign-in" as const,
       };
-      const updateParks = () => {
-        const snapshot = kernel.snapshot();
-        refreshReturnParks((entry) => {
-          if (entry !== identity) return null;
-          if (snapshot.departedHostIds?.includes(entry.hostId))
-            return "departed";
-          if (
-            snapshot.servingPeer?.kind === "computer" &&
-            snapshot.servingPeer.hostId === entry.hostId
-          )
-            return "serving";
-          return null;
-        });
-      };
-      const parks = kernel.onChange(updateParks);
-      const readiness = subscribeRemoteSessionReadiness(updateParks);
+      // Stands in for the return watch's reference on the departed computer.
       const view = acquireRemoteSession(
         identity,
         { proactiveWakeEligible: true },
@@ -1107,6 +1090,7 @@ describe("mountSelectionAuthorityBridge", () => {
           });
           relay.openAckHostInstanceId = "new-instance";
         } else {
+          relay.hostAvailable = false;
           relay.sendHostAttachment("host_detached");
         }
         authority.clock.advance(90_000);
@@ -1156,21 +1140,23 @@ describe("mountSelectionAuthorityBridge", () => {
         expect(otherStore.getState().servingPeer).toEqual({ kind: "pool" });
         expect(otherKernel.snapshot().departedHostIds ?? []).toEqual([]);
         otherNotice.mockClear();
-        view.close();
         toastSpy.mockClear();
         await vi.advanceTimersByTimeAsync(HOST_STANDING_BOUND_MS + 60_000);
         authority.clock.advance(HOST_STANDING_BOUND_MS + 60_000);
         expect(session.isClosed()).toBe(false);
-        expect(relay.attachGrants).toHaveLength(
-          mode === "managed-stop" ? 2 : 1,
-        );
         relay.hostAvailable = true;
         const returned = new Promise<void>((resolve) => {
           const off = session.subscribeAvailabilityRecovered(() => {
             off();
             resolve();
           });
-          relay.sendHostAttachment("host_attached");
+          // The standing watchdog may have the session mid-redial.
+          void vi.waitFor(
+            () => {
+              relay.sendHostAttachment("host_attached");
+            },
+            { timeout: 5_000 },
+          );
         });
         await returned;
         expect(authority.engine.snapshot().servingPeer).toEqual({
@@ -1191,9 +1177,7 @@ describe("mountSelectionAuthorityBridge", () => {
         expect(otherNotice).not.toHaveBeenCalled();
       } finally {
         closeOther?.();
-        parks.dispose();
-        readiness();
-        refreshReturnParks(() => null);
+        view.close();
         retireAllRemoteSessions();
         session.close();
         bridge.dispose();

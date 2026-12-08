@@ -694,6 +694,7 @@ interface LocalEnsureToken {
 /** The selection tuple the engine currently holds. */
 interface SelectionState {
   readonly departedHostIds?: readonly string[];
+  readonly returnWatchHostIds?: readonly string[];
   readonly fleetMembership?: SelectionFleetMembership;
   readonly preferredHostId: string | null;
   /**
@@ -760,13 +761,20 @@ function attemptKey(incarnationId: string, attemptId: string): string {
   return `${incarnationId}#${attemptId}`;
 }
 
+function hostIdsEqual(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  return (
+    a?.length === b?.length &&
+    (a?.every((id, index) => id === b?.[index]) ?? true)
+  );
+}
+
 function selectionEquals(a: SelectionState, b: SelectionState): boolean {
   return (
-    a.departedHostIds?.length === b.departedHostIds?.length &&
-    (a.departedHostIds?.every(
-      (id, index) => id === b.departedHostIds?.[index],
-    ) ??
-      true) &&
+    hostIdsEqual(a.departedHostIds, b.departedHostIds) &&
+    hostIdsEqual(a.returnWatchHostIds, b.returnWatchHostIds) &&
     fleetMembershipEquals(a.fleetMembership, b.fleetMembership) &&
     a.preferredHostId === b.preferredHostId &&
     a.targetHostId === b.targetHostId &&
@@ -3168,6 +3176,43 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (parks.size === 0) attachment.absentParks.delete(hostId);
   }
 
+  /**
+   * The computers a window holds a connection to so that one coming back is
+   * heard (see `SelectionChange.returnWatchHostIds`). Only a live session
+   * proves a computer back (a phone or browser lease is `ready` only with
+   * one), and a session nobody holds closes after its linger, so a computer
+   * left out here is dialled again only when something else names it.
+   *
+   * Never this machine's own host, which has its own transport, and never an
+   * incompatible one, which no connection makes serveable.
+   */
+  private returnWatchHostIds(
+    selection: SelectionState,
+    leases: readonly HostLeaseSnapshot[],
+  ): readonly string[] {
+    const serving = selection.servingPeer;
+    const watchable = (hostId: string): boolean =>
+      hostId !== this.fleet.localHostId &&
+      !(serving?.kind === "computer" && serving.hostId === hostId) &&
+      this.fleet.hosts.some((host) => host.hostId === hostId) &&
+      this.leaseFor(hostId, leases)?.dead?.reason !== "incompatible";
+    const watched: string[] = [];
+    const target = selection.targetHostId;
+    if (target !== null && watchable(target)) watched.push(target);
+    if (serving?.kind === "computer") return watched;
+    for (const { hostId } of this.fleet.hosts) {
+      if (
+        hostId !== target &&
+        watchable(hostId) &&
+        this.allowsAutomaticFallback(hostId) &&
+        this.leaseFor(hostId, leases)?.status !== "ready"
+      ) {
+        watched.push(hostId);
+      }
+    }
+    return watched;
+  }
+
   private allowsAutomaticFallback(hostId: string): boolean {
     const entry = this.fleet.hosts.find((host) => host.hostId === hostId);
     return (
@@ -3975,13 +4020,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       for (const id of chain.slice(chain.indexOf(returning)))
         this.departures.delete(id);
     }
-    const selection: SelectionState =
-      this.departures.size === 0
-        ? derived
-        : {
-            ...derived,
-            departedHostIds: [...this.departures.keys()],
-          };
+    const returnWatchHostIds = this.returnWatchHostIds(derived, leases);
+    const selection: SelectionState = {
+      ...derived,
+      ...(this.departures.size === 0
+        ? {}
+        : { departedHostIds: [...this.departures.keys()] }),
+      ...(returnWatchHostIds.length === 0 ? {} : { returnWatchHostIds }),
+    };
     if (!selectionEquals(selection, this.selection)) {
       const previousEffectiveHostId = this.selection.effectiveHostId;
       this.selection = selection;

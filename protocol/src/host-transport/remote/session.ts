@@ -753,8 +753,6 @@ export interface IRemoteSession<
 > {
   start(): void;
   isClosed(): boolean;
-  /** Reports a parked relay leg and withdraws it before an ordinary retry. */
-  observeRelayPark?(listener: (parked: boolean) => void): () => void;
   isReady(): boolean;
   /** Identity and capabilities of this pool's current ready handshake. */
   getReadyPoolStreamHandshake?(): ReadonlyMap<string, SchemaVersion> | null;
@@ -1712,31 +1710,6 @@ export class RemoteSession<
     if (this.phase === "idle") {
       this.beginConnectGuarded();
     }
-  }
-
-  private parkObserver: ((parked: boolean) => void) | null = null;
-
-  observeRelayPark(listener: (parked: boolean) => void): () => void {
-    this.parkObserver = listener;
-    const leg = this.connection;
-    const parked =
-      leg !== null &&
-      !leg.hostAttached &&
-      !leg.relinking &&
-      leg.socket.hasOpened();
-    if (parked) this.clearStandingTimer();
-    listener(parked);
-    return () => {
-      this.parkObserver = null;
-      if (
-        this.phase === "ready" &&
-        this.connection !== null &&
-        !this.connection.hostAttached &&
-        !this.connection.relinking &&
-        this.connection.socket.hasOpened()
-      )
-        this.armStandingTimer();
-    };
   }
 
   isClosed(): boolean {
@@ -5088,14 +5061,6 @@ export class RemoteSession<
     const connection = this.connection;
     if (
       connection !== null &&
-      !connection.relinking &&
-      this.parkObserver !== null
-    ) {
-      this.clearStandingTimer();
-      this.parkObserver(true);
-    }
-    if (
-      connection !== null &&
       connection.resumeNegotiated &&
       this.phase === "ready"
     ) {
@@ -6119,8 +6084,6 @@ export class RemoteSession<
     // Loss observers can synchronously start a new dial after the old work settles.
     if (cause === "peer-gone:suspended" && !this.isClosed()) {
       this.phase = "idle";
-      // The park owner may close or start new work synchronously.
-      this.parkObserver?.(false);
     }
     this.markStreamsReconnecting(retryCause);
     // The DOWN edge, from the funnel every drop passes through. `isReady()`
@@ -6797,7 +6760,6 @@ export class RemoteSession<
     this.backoffTimer = setTimeout(
       () => {
         this.backoffTimer = null;
-        this.parkObserver?.(false);
         this.beginConnectGuarded();
       },
       Math.max(0, armedAt + delayMs - now),
