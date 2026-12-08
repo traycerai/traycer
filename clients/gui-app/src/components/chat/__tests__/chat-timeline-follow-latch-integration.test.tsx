@@ -993,6 +993,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
       enabled: true,
       confirmingDelete: true,
       editing: {
+        isActive: true,
         initialContent: content,
         currentContent: content,
         pending: false,

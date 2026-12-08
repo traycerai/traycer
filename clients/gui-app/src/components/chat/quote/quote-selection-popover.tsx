@@ -39,9 +39,10 @@ interface QuoteSelectionPopoverProps {
  *
  * Focus contract: mounting this must not change `document.activeElement`, and
  * the button's `mousedown` `preventDefault` keeps it from taking focus or
- * collapsing the selection. The composer focusing on quote (via
- * `appendQuoteToDraft` -> `replaceDraft(null)` -> `focus("end")`) is the only
- * focus mutation in the feature.
+ * collapsing the selection. Within the same active chat pane, the composer
+ * focusing on quote (via `appendQuoteToDraft` -> `replaceDraft(null)` when
+ * active and focused) is the only focus mutation in the feature; cross-tile
+ * quotes update an inactive target draft without stealing focus.
  */
 export function QuoteSelectionPopover(props: QuoteSelectionPopoverProps) {
   const {

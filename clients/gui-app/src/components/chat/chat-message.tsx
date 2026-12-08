@@ -55,6 +55,7 @@ interface ChatMessageProps {
 export type ChatForkMode = "plain" | "cross-question" | "ab-worktree";
 
 export interface ChatMessageEditing {
+  readonly isActive: boolean;
   readonly initialContent: JsonContent;
   readonly currentContent: JsonContent;
   readonly pending: boolean;

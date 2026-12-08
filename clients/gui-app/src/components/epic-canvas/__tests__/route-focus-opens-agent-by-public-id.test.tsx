@@ -1132,6 +1132,28 @@ describe("a route that names an agent by its public id", () => {
       store.setActiveTab(TAB_ID);
     }
 
+    it("opens the listed chat in the destination tab when its connection cannot check the public ID", async () => {
+      seedChatOnlyInAnotherTab(OWNER_KEY);
+      recordNegotiatedStreamMethodVersions(
+        HOST_ID,
+        new Map([
+          [
+            "chat.subscribe",
+            { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1 },
+          ],
+        ]),
+      );
+      answerNow(agentAnswer(EPIC_ID));
+
+      mountWith(INTENT, listTheChat);
+
+      await waitFor(() => expect(activeArtifactId()).toBe(CHAT_ID));
+      expect(instancesIn(OTHER_TAB_ID)).toEqual([OTHER_TAB_TILE]);
+      expect(instancesIn(TAB_ID)).toHaveLength(2);
+      expect(expectationOfTheChat()).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
     it("installs the expectation for the new tile where it opens, once, though the other tab's tile closed after the answer was published", async () => {
       seedChatOnlyInAnotherTab(OWNER_KEY);
       tileLeaves.armed = {

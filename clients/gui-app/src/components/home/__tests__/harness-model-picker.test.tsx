@@ -835,6 +835,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ALL_PERMISSION_MODES } from "@traycer/protocol/persistence/epic/foundation";
 
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
+import { ComposerFocusSurfaceContext } from "@/components/home/composer/composer-focus-surface-context";
 import { registerComposerFocus } from "@/lib/composer/composer-focus-registry";
 import { resetActiveModelPickerForTests } from "@/lib/commands/active-model-picker-registry";
 import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
@@ -5563,7 +5564,7 @@ describe("<HarnessModelPicker />", () => {
       }
     });
 
-    it("does not fall back to an unfocused split partner on Esc when no composer is active", async () => {
+    it("does not fall back to an inactive split partner in the focused surface on Esc when no composer is active", async () => {
       const partnerFocus = vi.fn();
       const partner = document.createElement("textarea");
       document.body.append(partner);
@@ -5578,7 +5579,7 @@ describe("<HarnessModelPicker />", () => {
           isEligible: () => partner.isConnected,
         },
         false,
-        () => false,
+        () => true,
       );
 
       try {
@@ -5595,6 +5596,67 @@ describe("<HarnessModelPicker />", () => {
       } finally {
         unregister();
         partner.remove();
+        resetPrimaryFocusCoordinatorForTests();
+      }
+    });
+
+    it("returns focus to its owning composer surface on Esc even when another active composer is registered ahead of it", async () => {
+      const inlineEditFocus = vi.fn();
+      const owningFocus = vi.fn();
+      const inlineEdit = document.createElement("textarea");
+      const owningComposer = document.createElement("textarea");
+      document.body.append(inlineEdit, owningComposer);
+      const unregisterInlineEdit = registerComposerFocus(
+        "inline-edit-surface",
+        {
+          focus: (isCurrent) => {
+            inlineEditFocus();
+            if (isCurrent()) inlineEdit.focus();
+          },
+          containsActiveElement: (activeElement) =>
+            activeElement === inlineEdit,
+          isEligible: () => inlineEdit.isConnected,
+        },
+        true,
+        () => true,
+      );
+      const unregisterOwning = registerComposerFocus(
+        "owning-composer-surface",
+        {
+          focus: (isCurrent) => {
+            owningFocus();
+            if (isCurrent()) owningComposer.focus();
+          },
+          containsActiveElement: (activeElement) =>
+            activeElement === owningComposer,
+          isEligible: () => owningComposer.isConnected,
+        },
+        true,
+        () => true,
+      );
+
+      try {
+        const harness = pickerHarness(undefined);
+        render(
+          <ComposerFocusSurfaceContext value="owning-composer-surface">
+            {harness.element(false, undefined)}
+          </ComposerFocusSurfaceContext>,
+        );
+        const composerInput = await openPicker();
+        fireEvent.keyDown(composerInput, { key: "Escape" });
+        await waitFor(() => {
+          expect(
+            screen.queryByRole("dialog", { name: "Select model" }),
+          ).toBeNull();
+        });
+        expect(owningFocus).toHaveBeenCalledTimes(1);
+        expect(inlineEditFocus).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(owningComposer);
+      } finally {
+        unregisterInlineEdit();
+        unregisterOwning();
+        inlineEdit.remove();
+        owningComposer.remove();
         resetPrimaryFocusCoordinatorForTests();
       }
     });

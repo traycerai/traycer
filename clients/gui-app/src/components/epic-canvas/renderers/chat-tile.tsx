@@ -4124,6 +4124,7 @@ function useChatTileSessionViewModel(
       slashCatalog,
       mentionRoots: nextSendMentionRoots,
       fallbackToGlobalMentionRoots: !isFolderlessWorkspace,
+      isActive,
       currentEpicId,
       node,
       chatTitle: projectedChatTitle ?? state.chat?.title ?? null,
