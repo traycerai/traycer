@@ -6,6 +6,7 @@ import type {
 } from "@traycer/protocol/host/browser/contracts";
 import {
   cookieDomainInScope,
+  cookieJarHost,
   registrableDomain,
 } from "@traycer/protocol/host/browser/registrable-domain";
 import {
@@ -653,7 +654,7 @@ export class BrowserCookieChangeObserver {
     // this whole delta - the removedKeys that carry the logout evidence
     // included - would otherwise be lost to one unrepresentable cookie.
     const cookies = browserStorageCookies(
-      await this.options.cookies.get({ domain }),
+      await this.options.cookies.get({ domain: cookieJarHost(domain) }),
     ).filter((cookie) => cookieDomainInScope(cookie.domain, domain));
     return {
       domain,

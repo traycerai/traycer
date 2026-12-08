@@ -791,6 +791,48 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     expect(networks.visitedOriginsOf(notRemote)).toEqual([]);
   });
 
+  it("clears an IPv6-literal site in a cold partition and carries its removal home, the jar spelling the host in brackets", async () => {
+    const delivered: RemotePartitionObservedDelta[] = [];
+    makeNetworks({
+      userId: () => "user-a",
+      entries: new Map(),
+      delivered,
+      online: () => true,
+      onPortOpen: () => undefined,
+    });
+    const coldPartition = remotePartitionFor("user-a", "cold-home");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "cold-home",
+      partition: coldPartition,
+    });
+    const coldSession = getOrCreateSession(coldPartition);
+    coldSession.seed(makeCookie({ name: "dev_sid", domain: "[::1]" }));
+    coldSession.seed(makeCookie({ name: "dev_live", domain: "[::1]" }));
+    coldSession.seed(makeCookie({ name: "cold_keep", domain: "keep-me.test" }));
+    // A page that writes `dev_live` straight back: it is still there after
+    // the clear, so the home must hear it is present, not that it went.
+    const remove = coldSession.cookies.remove;
+    coldSession.cookies.remove = async (url, name) => {
+      if (name !== "dev_live") await remove(url, name);
+    };
+
+    await clearRemoteSiteForUser("user-a", "::1");
+
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toMatchObject({
+      hostId: "cold-home",
+      delta: {
+        domain: "::1",
+        cookies: [{ domain: "[::1]", name: "dev_live" }],
+        removedKeys: [{ domain: "[::1]", name: "dev_sid", path: "/" }],
+      },
+    });
+    expect(
+      (await coldSession.cookies.get({})).map((cookie) => cookie.name).sort(),
+    ).toEqual(["cold_keep", "dev_live"]);
+  });
+
   it("carries a clear's removals to the home inside the observer's first minute, when the observer withholds them", async () => {
     const entries = new Map<string, HostDirectoryEntry>([
       [

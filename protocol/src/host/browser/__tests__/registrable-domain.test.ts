@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   canonicalCookieHost,
   cookieDomainInScope,
+  cookieJarHost,
   registrableDomain,
   registrableDomainForUrl,
 } from "../registrable-domain";
@@ -125,6 +126,23 @@ describe("canonicalCookieHost", () => {
     // The RFC 6265 wire form of a domain cookie. The POLICY of what a leading
     // dot means is the desktop callers' - this is just the stripping.
     expect(canonicalCookieHost(".example.com")).toBe("example.com");
+  });
+});
+
+describe("cookieJarHost", () => {
+  it("brackets an IPv6 literal the canonicaliser left bare, as the jar and a URL spell it", () => {
+    expect(cookieJarHost("::1")).toBe("[::1]");
+    expect(cookieJarHost("2001:db8::1")).toBe("[2001:db8::1]");
+    expect(cookieJarHost(canonicalCookieHost("[::1]") ?? "")).toBe("[::1]");
+    expect(new URL(`http://${cookieJarHost("::1")}/`).hostname).toBe("[::1]");
+  });
+
+  it("leaves an already bracketed literal and every other host as they are", () => {
+    expect(cookieJarHost("[::1]")).toBe("[::1]");
+    expect(cookieJarHost("127.0.0.1")).toBe("127.0.0.1");
+    expect(cookieJarHost("example.com")).toBe("example.com");
+    expect(cookieJarHost(".example.com")).toBe(".example.com");
+    expect(cookieJarHost("localhost")).toBe("localhost");
   });
 });
 
