@@ -1673,6 +1673,7 @@ import {
   providersStartLoginRequestSchemaV11,
   providersStartLoginRequestSchemaV14,
   providersStartLoginRequestSchemaV15,
+  providersStartLoginRequestSchemaV18,
   providersStartLoginResponseSchemaV10,
   providersStartLoginResponseSchemaV11,
   providersStartLoginResponseSchemaV12,
@@ -5074,6 +5075,24 @@ export const providersStartLoginUpgradeV16ToV17 = defineUpgradePath<
   to: { major: 1, minor: 7 },
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => ({ ...response, acceptsCode: null }),
+});
+
+// v1.8 selects an explicit Antigravity CLI sign-in method.
+export const providersStartLoginV18 = defineRpcContract({
+  method: "providers.startLogin",
+  schemaVersion: { major: 1, minor: 8 } as const,
+  requestSchema: providersStartLoginRequestSchemaV18,
+  responseSchema: providersStartLoginResponseSchemaV17,
+});
+
+export const providersStartLoginUpgradeV17ToV18 = defineUpgradePath<
+  typeof providersStartLoginV17,
+  typeof providersStartLoginV18
+>({
+  from: { major: 1, minor: 7 },
+  to: { major: 1, minor: 8 },
+  upgradeRequest: (request) => ({ ...request, antigravityMethod: null }),
+  upgradeResponse: (response) => response,
 });
 
 export const providersAwaitLoginV10 = defineRpcContract({
@@ -13401,7 +13420,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   },
   "providers.startLogin": {
     1: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         0: {
           contract: providersStartLoginV10,
@@ -13434,6 +13453,10 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
         7: {
           contract: providersStartLoginV17,
           upgradeFromPreviousVersion: providersStartLoginUpgradeV16ToV17,
+        },
+        8: {
+          contract: providersStartLoginV18,
+          upgradeFromPreviousVersion: providersStartLoginUpgradeV17ToV18,
         },
       },
       downgradePathsFromLatest: {},

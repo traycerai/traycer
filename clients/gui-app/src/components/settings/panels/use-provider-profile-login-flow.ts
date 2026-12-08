@@ -20,6 +20,7 @@ import type {
 } from "@/hooks/providers/use-providers-await-login-mutation";
 import {
   providerProfileSchema,
+  type AntigravityLoginMethod,
   type ProviderCliState,
   type ProviderLoginCapability,
   type ProviderLoginProfileOutcome,
@@ -668,6 +669,7 @@ export interface ProviderProfileLoginFlow {
   readonly start: (options: {
     readonly label: string | null;
     readonly shareSkillsAndPlugins: boolean;
+    readonly antigravityMethod?: AntigravityLoginMethod | null;
   }) => void;
   readonly cancel: () => void;
   /** Never starts a sign-in. */
@@ -870,6 +872,7 @@ export function useProviderDestinationLoginFlow(
   const lastStartOptionsRef = useRef<{
     readonly label: string | null;
     readonly shareSkillsAndPlugins: boolean;
+    readonly antigravityMethod?: AntigravityLoginMethod | null;
   }>({ label: null, shareSkillsAndPlugins: false });
   // Forwarding ref breaks the `restart` <-> `beginLogin` cycle: `restart`
   // must be declared before `beginLogin` (which depends on it), so it can't
@@ -879,6 +882,7 @@ export function useProviderDestinationLoginFlow(
       options: {
         readonly label: string | null;
         readonly shareSkillsAndPlugins: boolean;
+        readonly antigravityMethod?: AntigravityLoginMethod | null;
       },
       notice: string | null,
       retryPackFirst: boolean,
@@ -1296,6 +1300,7 @@ export function useProviderDestinationLoginFlow(
       options: {
         readonly label: string | null;
         readonly shareSkillsAndPlugins: boolean;
+        readonly antigravityMethod?: AntigravityLoginMethod | null;
       },
       notice: string | null,
       retryPackFirst: boolean,
@@ -1378,6 +1383,10 @@ export function useProviderDestinationLoginFlow(
                   shareSkillsAndPlugins: options.shareSkillsAndPlugins,
                 }
               : null,
+          ...(options.antigravityMethod !== undefined &&
+          options.antigravityMethod !== null
+            ? { antigravityMethod: options.antigravityMethod }
+            : {}),
         },
         startLogin: (request) => startLogin.mutateAsync(request),
         ensurePack: () => ensurePack.mutateAsync({ providerId }),
@@ -1714,11 +1723,15 @@ export function useProviderDestinationLoginFlow(
             });
             return;
           }
+          const unsupportedHost =
+            error instanceof HostMethodVersionUnsatisfiedError;
           fail(
-            failureMessages.notStarted,
+            unsupportedHost
+              ? HOST_UNSUPPORTED_MESSAGE
+              : failureMessages.notStarted,
             analyticsBlockerFromError(error),
             null,
-            false,
+            unsupportedHost,
           );
         },
       );
@@ -1768,6 +1781,7 @@ export function useProviderDestinationLoginFlow(
     (options: {
       readonly label: string | null;
       readonly shareSkillsAndPlugins: boolean;
+      readonly antigravityMethod?: AntigravityLoginMethod | null;
     }): void => {
       if (target !== null && !providerLoginDestinationSupported(targetClient)) {
         setState({

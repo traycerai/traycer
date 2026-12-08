@@ -4296,6 +4296,41 @@ export type ProvidersStartLoginRequestV15 = z.infer<
 /** The first start line that validates a listed target at its route claim. */
 export const PROVIDERS_LISTED_SIGN_IN_START_MINOR = 6;
 
+export const ANTIGRAVITY_LOGIN_METHODS = [
+  "oauth-personal",
+  "oauth-business",
+  "agent-platform",
+] as const;
+
+export const antigravityLoginMethodSchema = lazySchema(() =>
+  z.enum(ANTIGRAVITY_LOGIN_METHODS),
+);
+export type AntigravityLoginMethod = z.infer<
+  typeof antigravityLoginMethodSchema
+>;
+
+/** The first `providers.startLogin` minor that accepts `antigravityMethod`. */
+export const PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR = 8;
+export const PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_MIN_VERSION = {
+  major: 1,
+  minor: PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR,
+} as const;
+
+/**
+ * `providers.startLogin@1.8` request - adds `antigravityMethod` so an
+ * Antigravity CLI sign-in can choose personal Google OAuth, Gemini Enterprise,
+ * or Google Cloud Application Default Credentials. Null/absent preserves
+ * personal OAuth (or an existing profile's stored method).
+ */
+export const providersStartLoginRequestSchemaV18 = lazySchema(() =>
+  providersStartLoginRequestSchemaV15.extend({
+    antigravityMethod: antigravityLoginMethodSchema.nullable().optional(),
+  }),
+);
+export type ProvidersStartLoginRequestV18 = z.infer<
+  typeof providersStartLoginRequestSchemaV18
+>;
+
 /** A listed sign-in repeats its selected ID in the environment destination. */
 export function listedProviderSignInTarget(
   request: ProvidersStartLoginRequestV15,
