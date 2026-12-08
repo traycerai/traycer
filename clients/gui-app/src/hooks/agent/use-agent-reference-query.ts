@@ -1,5 +1,10 @@
 import { useMemo } from "react";
-import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
+import type {
+  QueryClient,
+  UseMutationResult,
+  UseQueryResult,
+} from "@tanstack/react-query";
+import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   HostRpcError,
@@ -10,15 +15,32 @@ import {
   useCloudChatHasCloudAuthorization,
   useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
-import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
-import { useHostMutation, useHostQuery } from "@/hooks/host/use-host-query";
-import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import {
+  readHostMethodSupport,
+  useHostMethodSupport,
+} from "@/hooks/host/use-host-supports-method";
+import {
+  hostQueryEntryKey,
+  useHostMutation,
+  useHostQuery,
+} from "@/hooks/host/use-host-query";
+import {
+  readHostReadiness,
+  useReactiveHostReadiness,
+} from "@/hooks/host/use-reactive-host-readiness";
 import type {
   ChatOpenAddress,
   ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
 import type { HostRpcRegistry } from "@/lib/host";
+import { readAppServingDecision } from "@/lib/host/app-serving-decision";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
+import { titleOrUntitled } from "@/markdown/components/agent-chip-label";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
+import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 
 const METHOD = "agent.resolveReference";
 
@@ -57,16 +79,96 @@ export function useAgentReferenceQuery(args: {
     params,
     preflight: cloudVerdictPreflight(METHOD),
     options: {
-      enabled:
-        taskId !== null &&
-        supported &&
-        cloudAuthorized &&
-        viewerUserId.length > 0,
+      enabled: isAgentReferenceQueryAllowed({
+        taskId,
+        supported,
+        cloudAuthorized,
+        viewerUserId,
+      }),
       refetchOnWindowFocus: false,
       // A refusal is the answer; only a transport failure can recover.
       retry: (_failureCount, error) => isTransientHostRpcFailure(error),
     },
   });
+}
+
+function isAgentReferenceQueryAllowed(args: {
+  readonly taskId: string | null;
+  readonly supported: boolean;
+  readonly cloudAuthorized: boolean;
+  readonly viewerUserId: string;
+}): boolean {
+  return (
+    args.taskId !== null &&
+    args.supported &&
+    args.cloudAuthorized &&
+    args.viewerUserId.length > 0
+  );
+}
+
+/**
+ * The agent an {@link useAgentReferenceQuery} result draws, or `null` when the
+ * lookup cannot run now, its last read failed, or it found no agent.
+ */
+export function locatedAgentFromLookup(args: {
+  readonly enabled: boolean;
+  readonly isError: boolean;
+  readonly data:
+    | ResponseOfMethod<HostRpcRegistry, "agent.resolveReference">
+    | undefined;
+}): ReferencedAgent | null {
+  const result = args.enabled && !args.isError ? args.data?.result : undefined;
+  return result?.match === "agent" ? result.agent : null;
+}
+
+/**
+ * The chip label {@link useAgentReferenceQuery}'s cached answer would draw for
+ * `text` under `taskId`, or `null` when the lookup would not run now, failed,
+ * or holds no matching agent. Reads the query cache synchronously and sends no
+ * host request.
+ */
+export function readCachedLocatedAgentLabel(args: {
+  readonly queryClient: QueryClient;
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly taskId: string | null;
+  readonly text: string;
+}): string | null {
+  const { queryClient, client, taskId, text } = args;
+  if (taskId === null) return null;
+  const readiness = readHostReadiness(client);
+  const supported = readHostMethodSupport(readiness.hostId, METHOD) === true;
+  const authState = useAuthStore.getState();
+  const viewerUserId = authState.contextMetadata?.userId ?? "";
+  const cloudAuthorized = authorizesCloudCapability(authState.status);
+  const enabled =
+    readiness.canExecute &&
+    isAgentReferenceQueryAllowed({
+      taskId,
+      supported,
+      cloudAuthorized,
+      viewerUserId,
+    });
+  if (!enabled) return null;
+  const queryKey = hostQueryEntryKey<HostRpcRegistry, typeof METHOD>({
+    hostId: readiness.hostId,
+    effectiveHostId: readEffectiveHostIdSnapshot(),
+    method: METHOD,
+    params: { taskId, text },
+    cacheKeyIdentity: [viewerUserId],
+    serving: readAppServingDecision(),
+  });
+  const query = queryClient
+    .getQueryCache()
+    .find<ResponseOfMethod<HostRpcRegistry, typeof METHOD>, HostRpcError>({
+      queryKey,
+      exact: true,
+    });
+  const agent = locatedAgentFromLookup({
+    enabled,
+    isError: query?.state.status === "error",
+    data: query?.state.data,
+  });
+  return agent === null ? null : titleOrUntitled(agent.title);
 }
 
 /**

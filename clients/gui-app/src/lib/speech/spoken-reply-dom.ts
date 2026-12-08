@@ -1,3 +1,4 @@
+import { currentBotLifetime } from "@/lib/bots/bot-lifetime";
 import { FIND_BLOCK_ATTR } from "@/lib/find-engine/find-blocks";
 import { SPOKEN_BLOCK_TAGS } from "./spoken-block-tags";
 
@@ -31,9 +32,11 @@ const SKIPPED_SELECTOR = [
 const CONTROL_SELECTOR =
   'button, input, select, textarea, [role="button"], [role="menuitem"]';
 
-/** Controls that show prose: agent and artifact chips, next-step options. */
+/** Controls that show prose: agent, task, thread and artifact chips, next-step options. */
 const READ_CONTROL_SELECTOR = [
   "[data-agent-reference]",
+  "[data-task-reference]",
+  "[data-thread-reference]",
   "[data-traycer-ref]",
   `[${SPOKEN_CONTROL_ATTR}]`,
 ].join(",");
@@ -83,10 +86,40 @@ class ParagraphReader {
         this.current += " ";
         continue;
       }
+      if (child.matches("[data-thread-reference]")) {
+        if (
+          child.getAttribute("data-bot-lifetime") ===
+          String(currentBotLifetime())
+        ) {
+          this.readSpaced(child);
+        } else {
+          this.current += child.getAttribute("data-thread-token") ?? "";
+        }
+        continue;
+      }
       const block = child.matches(BLOCK_SELECTOR);
       if (block) this.flush();
       this.read(child);
       if (block) this.flush();
+    }
+  }
+
+  private readSpaced(element: Element): void {
+    const parts: string[] = [];
+    for (const child of shownChildren(element)) {
+      const partReader = new ParagraphReader();
+      if (child.nodeType === Node.TEXT_NODE) {
+        partReader.current += child.textContent ?? "";
+      } else if (child instanceof Element && shown(child)) {
+        partReader.read(child);
+      }
+      partReader.flush();
+      if (partReader.paragraphs.length > 0) {
+        parts.push(partReader.paragraphs.join(" "));
+      }
+    }
+    if (parts.length > 0) {
+      this.current += parts.join(" ");
     }
   }
 }
