@@ -2,7 +2,14 @@ import {
   HostMethodVersionUnsatisfiedError,
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   AddToPersonalButton,
   PersonalEntryMark,
@@ -321,14 +328,33 @@ function ProviderSkillsTabBody({
     setComposerOpen(true);
   }
 
+  // Kept in a layout effect, so it is committed before any later event or
+  // continuation reads it.
+  const liveWrites = useRef({
+    canAuthor: canAuthorHere,
+    accountWritable,
+    accountReadOnly,
+  });
+  useLayoutEffect(() => {
+    liveWrites.current = {
+      canAuthor: canAuthorHere,
+      accountWritable,
+      accountReadOnly,
+    };
+  });
+
   /**
-   * An open dialog outlives the gate that opened it: the account can turn
-   * read-only while it is open, and then its send is refused here, with the
-   * reason, rather than by the host.
+   * The refusal a write meets now, read from the latest committed render. An
+   * open dialog outlives the gate that opened it, and a composer import
+   * waiting on its inspect or an edit waiting on its hash continues in a
+   * closure from the render that started it: the account can turn read-only
+   * in between, and then the send is refused here, with the reason, rather
+   * than by the host.
    */
   function accountWriteRefusal(fallback: string): string | null {
-    if (accountWritable) return null;
-    return accountReadOnly
+    const live = liveWrites.current;
+    if (live.accountWritable) return null;
+    return live.accountReadOnly
       ? ANTIGRAVITY_SERVER_SKILLS_READ_ONLY_NOTICE
       : fallback;
   }
@@ -342,8 +368,10 @@ function ProviderSkillsTabBody({
     if (refusal !== null) return Promise.resolve(false);
     setPendingKey(`edit:${skill.path}`);
     return fileContentRevision(target.baseline)
-      .then((expectedHash) =>
-        mutate.mutateAsync({
+      .then((expectedHash) => {
+        const late = accountWriteRefusal("Couldn't edit this skill.");
+        if (late !== null) throw new Error(late);
+        return mutate.mutateAsync({
           providerId,
           environmentId: source.kind === "pool" ? source.environmentId : null,
           scope: effectiveScope,
@@ -358,8 +386,8 @@ function ProviderSkillsTabBody({
             body: target.body,
           },
           suppressToast: true,
-        }),
-      )
+        });
+      })
       .then((data) => {
         const next = skillAfterEdit(data, skill, target.name);
         if (next !== null) setOpenSkill(next);
@@ -377,11 +405,11 @@ function ProviderSkillsTabBody({
   async function onComposerMutate(
     mutation: ProvidersSkillsMutateAction,
   ): Promise<SkillsMutateData> {
-    // An open composer outlives the gate that opened it: the account can
-    // turn read-only while it is open, and then nothing is sent.
-    if (!canAuthorHere) {
+    // Asked on every send, an import's automatic follow-up included.
+    const live = liveWrites.current;
+    if (!live.canAuthor) {
       throw new Error(
-        accountReadOnly
+        live.accountReadOnly
           ? ANTIGRAVITY_SERVER_SKILLS_READ_ONLY_NOTICE
           : "Couldn't add this skill.",
       );

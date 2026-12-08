@@ -1207,6 +1207,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
   function renderSkillsTabAnswering(
     answer: () => Promise<boolean> | boolean,
     skills: readonly ProviderSkill[],
+    handlers: MockHandlerMap<HostRpcRegistry>,
   ) {
     const provider = antigravityProviderState([ambientProfile]);
     const host = setupLivePanelHost({
@@ -1225,6 +1226,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
                 }
               : null,
         }),
+        ...handlers,
       },
     });
     render(
@@ -1255,7 +1257,11 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
 
   it("offers no skill writes while the account's list is pending, and none once it answers read-only", async () => {
     const answer = Promise.withResolvers<boolean>();
-    const { messenger } = renderSkillsTabAnswering(() => answer.promise, []);
+    const { messenger } = renderSkillsTabAnswering(
+      () => answer.promise,
+      [],
+      {},
+    );
 
     await waitFor(() =>
       expect(
@@ -1280,6 +1286,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     const { messenger, queryClient } = renderSkillsTabAnswering(
       () => readOnly,
       [],
+      {},
     );
     fireEvent.click(await screen.findByRole("button", { name: /^Add skill/ }));
     fireEvent.click(
@@ -1321,6 +1328,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
           source: "provider",
         },
       ],
+      {},
     );
     fireEvent.click(
       await screen.findByRole("button", { name: /^Open late-skill/ }),
@@ -1350,6 +1358,62 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
         (call) => call.method === "providers.nativeMutate",
       ),
     ).toEqual([]);
+  });
+
+  it("an import that turns into an install after its inspect sends nothing once the account turns read-only", async () => {
+    let readOnly = false;
+    const inspect = Promise.withResolvers<NativeMutationResult>();
+    let mutations = 0;
+    const { messenger, queryClient } = renderSkillsTabAnswering(
+      () => readOnly,
+      [],
+      {
+        // The inspect waits on the test; anything after it lands at once.
+        "providers.nativeMutate": async () => {
+          mutations += 1;
+          return mutations === 1
+            ? { result: await inspect.promise }
+            : { result: { ok: true, kind: "skills", skills: [] } };
+        },
+      },
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /^Add skill/ }));
+    const composer = screen.getByRole("dialog");
+    fireEvent.change(within(composer).getByLabelText("Skill source"), {
+      target: { value: "owner/repo" },
+    });
+    fireEvent.click(
+      within(composer).getByRole("button", { name: "Add skill" }),
+    );
+    const mutateCalls = () =>
+      messenger.calls.filter(
+        (call) => call.method === "providers.nativeMutate",
+      );
+    await waitFor(() => expect(mutateCalls()).toHaveLength(1));
+
+    readOnly = true;
+    await queryClient.refetchQueries();
+    await screen.findByTestId("antigravity-server-skills-read-only-notice");
+    // One uninstalled candidate: the composer installs it on its own.
+    inspect.resolve({
+      ok: true,
+      kind: "skillsInspect",
+      token: "inspect-token",
+      commitSha: "abc123",
+      candidates: [
+        {
+          name: "late-skill",
+          description: null,
+          relPath: "late-skill",
+          installed: false,
+        },
+      ],
+    });
+
+    expect(
+      await within(composer).findByText(/its skills are read-only here/u),
+    ).toBeTruthy();
+    expect(mutateCalls()).toHaveLength(1);
   });
 
   it("renders blocking MCP upgrade notice and hides Add MCP server for server-runtime accounts", async () => {
