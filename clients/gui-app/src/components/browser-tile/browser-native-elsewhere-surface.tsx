@@ -30,7 +30,7 @@ export interface BrowserNativeElsewhereSurfaceProps {
 function refusalMessage(reason: BrowserReopenTabHereRefusalReason): string {
   switch (reason) {
     case "not_owner":
-      return "Only the person who opened this tab can continue it here.";
+      return "Only the person who owns this browser can continue it here.";
     case "tab_not_found":
       return "This tab is no longer open.";
     case "agent_busy_timeout":
@@ -41,19 +41,93 @@ function refusalMessage(reason: BrowserReopenTabHereRefusalReason): string {
 }
 
 /**
- * A tab drawn in a desktop app on another device, and the one action that
- * reopens it where this device can reach it. Looking moves nothing; the action
- * asks first, because the page reloads and does not go back by itself.
+ * The one action that reopens a tab where this device can reach it: "Continue
+ * on phone" in the phone app, "Continue here" elsewhere. It asks first,
+ * because the page reloads and does not go back by itself.
  *
  * Success needs no handling here: the host moves the session, and the tile
- * re-renders from the session's new runtime.
+ * re-renders from the session's new runtime. `onFailure` is told `null` when a
+ * request starts and the reader's message when one fails.
+ */
+export function BrowserContinueHereButton(props: {
+  readonly sessionId: string;
+  readonly tabId: string;
+  /** This desktop window, when the tab can open here as a real tab; else `null`. */
+  readonly targetWindowId: string | null;
+  readonly reopenTabHere: BrowserReopenTabHere;
+  readonly size: "sm" | "xs";
+  readonly onFailure: (message: string | null) => void;
+}) {
+  const { sessionId, tabId, targetWindowId, reopenTabHere, onFailure } = props;
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const actionLabel = isMobileApp() ? "Continue on phone" : "Continue here";
+
+  const confirm = (): void => {
+    setConfirmOpen(false);
+    onFailure(null);
+    setPending(true);
+    reopenTabHere(sessionId, tabId, targetWindowId).then(
+      (outcome) => {
+        setPending(false);
+        if (!outcome.ok) onFailure(refusalMessage(outcome.reason));
+      },
+      () => {
+        setPending(false);
+        onFailure("Connection lost. Try again once reconnected.");
+      },
+    );
+  };
+
+  return (
+    <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+      <DialogTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          size={props.size}
+          disabled={pending}
+        >
+          {pending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId="browser-continue-here-spinner"
+              variant={undefined}
+            />
+          ) : null}
+          {actionLabel}
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{`${actionLabel}?`}</DialogTitle>
+          <DialogDescription>
+            The page reloads here and stays here. Anything not saved on it is
+            lost.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button type="button" variant="outline" size="sm">
+              Cancel
+            </Button>
+          </DialogClose>
+          <Button type="button" size="sm" onClick={confirm}>
+            Reload and continue
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * A tab drawn in a desktop app on another device, and the one action that
+ * reopens it where this device can reach it. Looking moves nothing.
  */
 export function BrowserNativeElsewhereSurface(
   props: BrowserNativeElsewhereSurfaceProps,
 ) {
-  const { sessionId, tabId, targetWindowId, reopenTabHere } = props;
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [pending, setPending] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const deviceLabel = props.nativePlacement?.deviceLabel?.trim() ?? "";
@@ -61,24 +135,6 @@ export function BrowserNativeElsewhereSurface(
     deviceLabel.length > 0
       ? `Open on ${deviceLabel}`
       : "Open in the desktop app on another device";
-  const onPhone = isMobileApp();
-  const actionLabel = onPhone ? "Continue on phone" : "Continue here";
-
-  const confirm = (): void => {
-    setConfirmOpen(false);
-    setErrorMessage(null);
-    setPending(true);
-    reopenTabHere(sessionId, tabId, targetWindowId).then(
-      (outcome) => {
-        setPending(false);
-        if (!outcome.ok) setErrorMessage(refusalMessage(outcome.reason));
-      },
-      () => {
-        setPending(false);
-        setErrorMessage("Connection lost. Try again once reconnected.");
-      },
-    );
-  };
 
   return (
     <div
@@ -91,39 +147,14 @@ export function BrowserNativeElsewhereSurface(
       <p className="max-w-md text-ui-sm text-muted-foreground">
         Continuing reloads the page.
       </p>
-      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <DialogTrigger asChild>
-          <Button type="button" variant="outline" size="sm" disabled={pending}>
-            {pending ? (
-              <AgentSpinningDots
-                className={undefined}
-                testId="browser-continue-here-spinner"
-                variant={undefined}
-              />
-            ) : null}
-            {actionLabel}
-          </Button>
-        </DialogTrigger>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{`${actionLabel}?`}</DialogTitle>
-            <DialogDescription>
-              The page reloads here and stays here. Anything not saved on it is
-              lost.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <DialogClose asChild>
-              <Button type="button" variant="outline" size="sm">
-                Cancel
-              </Button>
-            </DialogClose>
-            <Button type="button" size="sm" onClick={confirm}>
-              Reload and continue
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <BrowserContinueHereButton
+        sessionId={props.sessionId}
+        tabId={props.tabId}
+        targetWindowId={props.targetWindowId}
+        reopenTabHere={props.reopenTabHere}
+        size="sm"
+        onFailure={setErrorMessage}
+      />
       {errorMessage !== null ? (
         <p role="alert" className="max-w-md text-ui-sm text-destructive">
           {errorMessage}

@@ -372,7 +372,9 @@ vi.mock("@/components/browser-tile/browser-peek-tile", async () => {
           data-session={props.node.sessionId}
           data-tab={props.node.tabId}
           data-complete-means={props.completeMeans}
-        />
+        >
+          {props.completeMeans === "native-handoff" ? "Going native" : null}
+        </button>
       );
     },
   };
@@ -2682,6 +2684,7 @@ describe("BrowserSessionTile a tab drawn on another device", () => {
     harness.openTabOnWindow.mockImplementation(() =>
       Promise.reject(new Error("not stubbed")),
     );
+    harness.frameOrder.length = 0;
     reopenTabHere.mockReset();
     reopenTabHere.mockImplementation(() =>
       Promise.reject(new Error("not stubbed")),
@@ -2782,44 +2785,158 @@ describe("BrowserSessionTile a tab drawn on another device", () => {
   });
 
   it("never wakes a dormant sibling tab here while its session is live on another device", async () => {
-    harness.remoteDesktopAcceptance = {
-      desktopWindowId: "window-a",
-      accepted: true,
-      refusalReason: null,
-    };
-    harness.items = [
-      electronSession(null, [
-        ["tab-1", "dormant", null],
-        ["tab-2", "ready", "window-b"],
-      ]),
-    ];
-
-    renderTile();
-    await act(() => Promise.resolve());
-
-    expect(harness.openTabOnWindow).not.toHaveBeenCalled();
-    expect(harness.attachTab).not.toHaveBeenCalled();
-  });
-
-  it("hides the demotion note when reopenTabHere is offered and keeps it when it is not", () => {
-    for (const offered of [true, false]) {
-      harness.reopenTabHere = offered ? reopenTabHere : null;
-      harness.binding = binding();
-      harness.items = [session("ready", "electron")];
-      const view = render(tileElement("pane-1"));
-
+    for (const [siblingPlacement, expectedHeading] of [
+      [REMOTE_PLACEMENT, "Open on Studio Mac"],
+      [null, "Open in the desktop app on another device"],
+    ] as const) {
+      cleanup();
+      harness.frameOrder.length = 0;
+      harness.openTabOnWindow.mockClear();
+      harness.attachTab.mockClear();
+      reopenTabHere.mockReset();
+      reopenTabHere.mockResolvedValue({
+        ok: true,
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        runtimeKind: "electron",
+        alreadyReachable: false,
+      });
+      harness.remoteDesktopAcceptance = {
+        desktopWindowId: "window-a",
+        accepted: true,
+        refusalReason: null,
+      };
       harness.items = [
         {
-          ...session("ready", "headless"),
-          runtime: { kind: "headless", revision: 2 },
+          ...session("ready", "electron"),
+          tabs: [
+            tabInfo({
+              tabId: "tab-1",
+              url: "https://example.com/page",
+              status: "dormant",
+              boundWindowId: null,
+              nativePlacement: null,
+            }),
+            tabInfo({
+              tabId: "tab-2",
+              url: "https://example.com/page",
+              status: "ready",
+              boundWindowId: "window-b",
+              nativePlacement: siblingPlacement,
+            }),
+          ],
         },
       ];
-      view.rerender(tileElement("pane-1"));
 
+      renderTile();
+      await act(() => Promise.resolve());
+
+      expect(screen.getByText(expectedHeading)).toBeTruthy();
       expect(
-        screen.queryByTestId("browser-runtime-demotion-note") === null,
-      ).toBe(offered);
-      view.unmount();
+        screen.getByRole("button", { name: "Continue here" }),
+      ).toBeTruthy();
+      expect(screen.queryByText("Going native")).toBeNull();
+      expect(screen.queryByTestId("headless-browser-tab")).toBeNull();
+      expect(harness.frameOrder).not.toContain("screencastSubscribe");
+      expect(harness.openTabOnWindow).not.toHaveBeenCalled();
+      expect(harness.attachTab).not.toHaveBeenCalled();
+
+      await confirmContinue();
+      expect(reopenTabHere).toHaveBeenCalledTimes(1);
+      expect(reopenTabHere).toHaveBeenCalledWith("sess-1", "tab-1", "window-a");
     }
+  });
+
+  type RuntimeKind = BrowserSessionInfo["runtime"]["kind"];
+
+  function showRuntime(kind: RuntimeKind, revision: number): void {
+    harness.binding = kind === "electron" ? binding() : null;
+    harness.items = [
+      {
+        ...session(kind === "dormant" ? "dormant" : "ready", kind),
+        runtime: { kind, revision },
+      },
+    ];
+  }
+
+  function demotionNoteShown(): boolean {
+    return screen.queryByTestId("browser-runtime-demotion-note") !== null;
+  }
+
+  /**
+   * Whether the note is up after each runtime frame the host sends, starting
+   * from a live Electron tab and bumping the revision on every frame.
+   */
+  function noteAfterElectron(next: readonly RuntimeKind[]): boolean[] {
+    showRuntime("electron", 1);
+    const view = render(tileElement("pane-1"));
+    const shown = [demotionNoteShown()];
+    next.forEach((kind, index) => {
+      showRuntime(kind, index + 2);
+      view.rerender(tileElement("pane-1"));
+      shown.push(demotionNoteShown());
+    });
+    return shown;
+  }
+
+  it("shows Continuing streamed from on a co-located desktop when a released phone's open demotes its tab, as today", () => {
+    expect(noteAfterElectron(["headless"])).toEqual([false, true]);
+    expect(
+      screen.getByTestId("browser-runtime-demotion-note").textContent,
+    ).toContain("Continuing streamed from");
+  });
+
+  it("shows it on the headless frame of a 2.5 Continue on phone from a co-located desktop, not on the dormant one", () => {
+    expect(noteAfterElectron(["dormant", "headless"])).toEqual([
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  it("never shows it on a remote desktop, accepted or not", () => {
+    for (const remote of [
+      {
+        canMaterializeElectron: true,
+        acceptance: {
+          desktopWindowId: "window-remote",
+          accepted: true,
+          refusalReason: null,
+        },
+      },
+      {
+        canMaterializeElectron: false,
+        acceptance: {
+          desktopWindowId: "window-remote",
+          accepted: false,
+          refusalReason: "host_disallows_remote_runtime",
+        },
+      },
+    ] as const) {
+      for (const next of [["headless"], ["dormant", "headless"]] as const) {
+        cleanup();
+        desktopWindowIdHarness.windowId = "window-remote";
+        harness.canMaterializeElectron = remote.canMaterializeElectron;
+        harness.remoteDesktopAcceptance = remote.acceptance;
+        expect(noteAfterElectron(next)).not.toContain(true);
+      }
+    }
+  });
+
+  it("keeps today's note on a phone", () => {
+    desktopWindowIdHarness.windowId = null;
+    harness.canMaterializeElectron = false;
+
+    expect(noteAfterElectron(["headless"])).toEqual([false, true]);
+  });
+
+  it("never shows it for a dormant frame alone", () => {
+    expect(noteAfterElectron(["dormant"])).toEqual([false, false]);
+    cleanup();
+    expect(noteAfterElectron(["dormant", "electron"])).toEqual([
+      false,
+      false,
+      false,
+    ]);
   });
 });
