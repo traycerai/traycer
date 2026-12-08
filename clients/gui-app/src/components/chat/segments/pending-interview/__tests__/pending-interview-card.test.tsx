@@ -2693,9 +2693,12 @@ describe("PendingInterviewCard keyboard navigation", () => {
     expect(document.activeElement).not.toBe(cardEl);
   });
 
-  it("does not steal focus into an inactive split partner when mounted with isActive in an unfocused pane", async () => {
+  it("does not steal focus into an inactive split partner when mounted with isActive in an unfocused pane", () => {
+    vi.useFakeTimers();
+    const externalControl = document.createElement("button");
     const partner = document.createElement("textarea");
-    document.body.append(partner);
+    document.body.append(externalControl, partner);
+    externalControl.focus();
     const partnerFocus = vi.fn();
     const unregisterPartner = registerComposerFocus(
       "inactive-split-partner",
@@ -2731,21 +2734,18 @@ describe("PendingInterviewCard keyboard navigation", () => {
         </PaneFocusProbeContext.Provider>,
       );
 
-      await act(async () => {
-        await new Promise<void>((resolve) =>
-          window.requestAnimationFrame(() => resolve()),
-        );
+      act(() => {
+        vi.advanceTimersByTime(100);
       });
 
       expect(partnerFocus).not.toHaveBeenCalled();
-      expect(document.activeElement).not.toBe(partner);
-      expect(document.activeElement).not.toBe(
-        screen.getByTestId("interview-card"),
-      );
+      expect(document.activeElement).toBe(externalControl);
     } finally {
       unregisterPartner();
+      externalControl.remove();
       partner.remove();
       resetPrimaryFocusCoordinatorForTests();
+      vi.useRealTimers();
     }
   });
 

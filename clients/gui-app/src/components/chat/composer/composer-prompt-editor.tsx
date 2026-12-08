@@ -644,6 +644,24 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
           } else if (isSafari()) {
             editor.view.dom.focus({ preventScroll: true });
           }
+          if (editor.view.hasFocus()) {
+            // Synchronous focus already satisfied and retired the composer
+            // intent, so `isCurrent()` is false by the next frame. Keep
+            // syncing ProseMirror selection and revealing the caret only while
+            // this editor still owns focus.
+            window.requestAnimationFrame(() => {
+              if (
+                editor.isDestroyed ||
+                !isEditorDomEligible(editor) ||
+                !editor.view.hasFocus()
+              ) {
+                return;
+              }
+              editor.view.focus();
+              editor.commands.scrollIntoView();
+            });
+            return;
+          }
           window.requestAnimationFrame(() => {
             if (editor.isDestroyed || !isCurrent()) return;
             editor.view.focus();
