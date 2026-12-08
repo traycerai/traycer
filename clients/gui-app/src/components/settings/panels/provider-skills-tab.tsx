@@ -242,10 +242,16 @@ function ProviderSkillsTabBody({
   const updatePending = isUpdatePending(isMutating, pendingKey);
   const editPending = isEditPending(isMutating, pendingKey);
   const accountReadOnly = listQuery.data?.readOnly === true;
+  // An account's list is what says whether it can be written, so its writes
+  // wait for that answer: while the list is pending, a read-only account
+  // would otherwise offer Add skill.
+  const accountWritable = requiresAccount
+    ? listQuery.data !== undefined && !accountReadOnly
+    : !accountReadOnly;
   const allowed = skillWrites({
     caps,
     scope: effectiveScope,
-    canEdit: canEdit && accountReady && !accountReadOnly,
+    canEdit: canEdit && accountReady && accountWritable,
     team,
     needsWorkspace: projectNeedsWorkspace,
   });
@@ -355,6 +361,15 @@ function ProviderSkillsTabBody({
   async function onComposerMutate(
     mutation: ProvidersSkillsMutateAction,
   ): Promise<SkillsMutateData> {
+    // An open composer outlives the gate that opened it: the account can
+    // turn read-only while it is open, and then nothing is sent.
+    if (!canAuthorHere) {
+      throw new Error(
+        accountReadOnly
+          ? ANTIGRAVITY_SERVER_SKILLS_READ_ONLY_NOTICE
+          : "Couldn't add this skill.",
+      );
+    }
     setPendingKey(`composer:${mutation.action}`);
     try {
       return await mutate.mutateAsync({

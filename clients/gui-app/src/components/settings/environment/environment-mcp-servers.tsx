@@ -851,7 +851,10 @@ function ToolReadNotices(props: {
 }): ReactNode {
   return (
     <>
-      {props.lists.some((list) => list.isPending) ? (
+      {/* `isLoading`, not `isPending`: a read disabled on purpose (Antigravity's)
+          with nothing cached stays pending for good, and the list keeps its
+          slot so it lines up with `providers`. */}
+      {props.lists.some((list) => list.isLoading) ? (
         <MutedAgentSpinner />
       ) : null}
       {props.lists.map((list, index) => {

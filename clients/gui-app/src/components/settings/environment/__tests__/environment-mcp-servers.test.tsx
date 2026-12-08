@@ -52,6 +52,14 @@ import {
   type TeamPageHarness,
 } from "./team-configuration-test-support";
 
+// The tool-read spinner is decorative (`aria-hidden`), so it gets a test id here.
+vi.mock("@/components/ui/agent-spinning-dots", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/ui/agent-spinning-dots")
+  >()),
+  MutedAgentSpinner: () => <span data-testid="muted-agent-spinner" />,
+}));
+
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => requireTeamHostClient(),
@@ -170,6 +178,8 @@ function handlers(options: {
   readonly hostServersByProvider?: Partial<
     Record<ProviderId, readonly ProviderMcpServer[]>
   >;
+  /** The MCP-capable providers the viewing host lists; `CAPABLE` by default. */
+  readonly providers?: readonly ProviderId[];
 }): MockHandlerMap<HostRpcRegistry> {
   return {
     "environment.configuration.mcpServers.list": () => ({
@@ -196,7 +206,7 @@ function handlers(options: {
     "providers.list": (request) =>
       request.native === null
         ? {
-            providers: CAPABLE.map((id) =>
+            providers: (options.providers ?? CAPABLE).map((id) =>
               providerState(id, { mcp: true, skills: false }),
             ),
             native: null,
@@ -483,6 +493,30 @@ describe("The MCP servers page", () => {
     expect(
       await screen.findByText(openDetailsLine("all providers", null, [])),
     ).toBeTruthy();
+  });
+
+  it("stops the tools spinner once the enabled reads answer, though Antigravity's read is off", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "github" })],
+        hostServers: [hostMcpServer("github", ["search"])],
+        providers: ["claude-code", "antigravity"],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+
+    await screen.findByText("github");
+    await openServerCard("github");
+    // Claude Code's read has answered: its tool is listed.
+    expect(await screen.findByText("search")).toBeTruthy();
+    expect(screen.queryByTestId("muted-agent-spinner")).toBeNull();
+    expect(
+      harness
+        .paramsOf("providers.list")
+        .some((params) => JSON.stringify(params).includes("antigravity")),
+    ).toBe(false);
   });
 
   it("labels a stdio server's command when its card is open", async () => {

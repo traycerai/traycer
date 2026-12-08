@@ -15,8 +15,6 @@ import {
   type Mock,
 } from "vitest";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { toast } from "sonner";
 import { ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS } from "@traycer/protocol/host/registry";
 import type {
   ProviderAdvisory,
@@ -201,12 +199,6 @@ vi.mock("@/hooks/providers/use-providers-detect-version-query", () => ({
     isFetching: false,
     data: mocks.detectVersionData ?? undefined,
   }),
-}));
-
-// The toast library is the boundary: `toast` is callable as well as a
-// namespace, as `host-error-toast.test.ts` mocks it.
-vi.mock("sonner", () => ({
-  toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }),
 }));
 
 // CliBinaryMissingNotice opens install URLs through this seam.
@@ -2273,7 +2265,6 @@ describe("ProviderCliCandidatesSection: a refused Antigravity custom path", () =
     mocks.methodSchemaVersions = null;
     mocks.detectVersionData = null;
     mocks.addCustomPathMutate.mockReset();
-    vi.mocked(toast.error).mockClear();
   });
 
   function openDraft(path: string): void {
@@ -2302,30 +2293,5 @@ describe("ProviderCliCandidatesSection: a refused Antigravity custom path", () =
 
     expect(screen.getByText(REFUSAL)).toBeDefined();
     expect(screen.queryByText(/^Detected/u)).toBeNull();
-  });
-
-  it("toasts the host's refusal reason when the save is refused", () => {
-    mocks.addCustomPathMutate.mockImplementation(
-      (
-        _request: unknown,
-        options: { readonly onError: (error: HostRpcError) => void },
-      ) => {
-        options.onError(
-          new HostRpcError({
-            code: "RPC_ERROR",
-            message: REFUSAL,
-            requestId: "req-add-custom-path",
-            method: "providers.addCustomPath",
-            fatalDetails: null,
-          }),
-        );
-      },
-    );
-    openDraft("/tmp/fake/agy");
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-
-    expect(vi.mocked(toast.error).mock.calls).toEqual([
-      [`Couldn't add custom CLI path. ${REFUSAL}`],
-    ]);
   });
 });

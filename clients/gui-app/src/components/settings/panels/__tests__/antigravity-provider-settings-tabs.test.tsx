@@ -1199,6 +1199,105 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     ).toBeNull();
   });
 
+  /** Renders the Terminal account's Skills tab over a host whose skills list `answer` gives. */
+  function renderSkillsTabAnswering(answer: () => Promise<boolean> | boolean) {
+    const provider = antigravityProviderState([ambientProfile]);
+    const host = setupLivePanelHost({
+      listVersion: { major: 10, minor: 16 },
+      mutateVersion: { major: 1, minor: 6 },
+      handlers: {
+        "providers.list": async (req) => ({
+          providers: [provider],
+          native:
+            req.native?.kind === "skills"
+              ? {
+                  ok: true,
+                  kind: "skills",
+                  skills: [],
+                  readOnly: await answer(),
+                }
+              : null,
+        }),
+      },
+    });
+    render(
+      <QueryClientProvider client={host.queryClient}>
+        <RunnerHostProvider runnerHost={host.runnerHost}>
+          <TooltipProvider>
+            <ProviderSkillsTab
+              state={provider}
+              accountContext={{
+                state: provider,
+                selectedProfileId: null,
+                onSelectedProfileIdChange: () => undefined,
+                onAddProfile: null,
+                canAddProfile: false,
+                addProfileDisabledReason: null,
+                profileEnablementAvailable: false,
+                profileEnablementPending: () => false,
+                onSetProfileEnabled: () => undefined,
+              }}
+            />
+          </TooltipProvider>
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+    return host;
+  }
+
+  it("offers no skill writes while the account's list is pending, and none once it answers read-only", async () => {
+    const answer = Promise.withResolvers<boolean>();
+    const { messenger } = renderSkillsTabAnswering(() => answer.promise);
+
+    await waitFor(() =>
+      expect(
+        messenger.calls.some(
+          (call) =>
+            call.method === "providers.list" &&
+            JSON.stringify(call.params).includes('"skills"'),
+        ),
+      ).toBe(true),
+    );
+    expect(screen.queryByRole("button", { name: /add skill/i })).toBeNull();
+
+    answer.resolve(true);
+    expect(
+      await screen.findByTestId("antigravity-server-skills-read-only-notice"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /add skill/i })).toBeNull();
+  });
+
+  it("an open composer sends nothing once the account turns read-only", async () => {
+    let readOnly = false;
+    const { messenger, queryClient } = renderSkillsTabAnswering(() => readOnly);
+    fireEvent.click(await screen.findByRole("button", { name: /^Add skill/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "or write one from scratch" }),
+    );
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "late-skill" },
+    });
+    fireEvent.change(screen.getByLabelText("Description"), {
+      target: { value: "Written before the account turned read-only." },
+    });
+
+    readOnly = true;
+    await queryClient.refetchQueries();
+    await screen.findByTestId("antigravity-server-skills-read-only-notice");
+    fireEvent.click(screen.getByRole("button", { name: "Create skill" }));
+
+    expect(
+      await within(screen.getByRole("dialog")).findByText(
+        /its skills are read-only here/u,
+      ),
+    ).toBeTruthy();
+    expect(
+      messenger.calls.filter(
+        (call) => call.method === "providers.nativeMutate",
+      ),
+    ).toEqual([]);
+  });
+
   it("renders blocking MCP upgrade notice and hides Add MCP server for server-runtime accounts", async () => {
     const provider = antigravityProviderState([ambientProfile]);
     const { queryClient, runnerHost } = setupLivePanelHost({
