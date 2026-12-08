@@ -63,6 +63,7 @@ import {
   providersListResponseSchemaV1013Preimage,
   providersListResponseSchemaV1014Preimage,
   providersListResponseSchemaV1015Preimage,
+  providersListResponseSchemaV1016Preimage,
   providersListResponseSchemaV100Preimage,
   providersListResponseSchemaV101Preimage,
   providersListResponseSchemaV102Preimage,
@@ -260,8 +261,11 @@ const FIXTURES = {
   "providers.list@10.13": dump(providersListResponseSchemaV1013Preimage),
   // 10.14 froze when the list began naming each act's environment item.
   "providers.list@10.14": dump(providersListResponseSchemaV1014Preimage),
+  // 10.15 froze when account-scoped Antigravity tabs and read-only skills opened 10.16.
   "providers.list@10.15": dump(providersListResponseSchemaV1015Preimage),
-  "providers.list@10.16": dump(providersListResponseSchema),
+  // 10.16 froze when the Antigravity row began stating whether it projects the CLI picker.
+  "providers.list@10.16": dump(providersListResponseSchemaV1016Preimage),
+  "providers.list@10.17": dump(providersListResponseSchema),
   "providers.usePackVersion@1.0": dump(providersUsePackVersionResponseSchemaV10),
   "providers.usePackVersion@1.1": dump(providersUsePackVersionResponseSchema),
   // The REQUEST lines carry their own freeze history (`native` grew the

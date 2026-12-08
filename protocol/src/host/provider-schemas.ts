@@ -2294,11 +2294,20 @@ const providerCliStateSchemaV1012Preimage = lazySchema(() =>
   }),
 );
 /** List-only record routing; absent means the computer reports legacy key custody. */
-export const providerCliStateSchema = lazySchema(() =>
+export const providerCliStateSchemaV1015Preimage = lazySchema(() =>
   providerCliStateSchemaV1012Preimage.extend({
     apiKey: providerApiKeyStateSchema.extend({
       recordEnvironmentId: z.string().min(1).nullable().optional(),
     }),
+  }),
+);
+export const providerCliStateSchema = lazySchema(() =>
+  providerCliStateSchemaV1015Preimage.extend({
+    // True when this row projects Antigravity's `agy` CLI picker table
+    // (`antigravity-cli` pack, PATH `agy`, custom `agy` paths) rather than the
+    // legacy `agy_acp_server` table (`false`, e.g. on a team computer even when
+    // `packId` is `null`); absent on older hosts and on every other provider row.
+    antigravityCliPicker: z.boolean().optional(),
   }),
 );
 export type ProviderCliState = z.infer<typeof providerCliStateSchema>;
@@ -2841,7 +2850,7 @@ export const providersListResponseSchemaV1012Preimage = lazySchema(() =>
 export const providersListResponseSchemaV1013Preimage = lazySchema(() =>
   providersListResponseSchemaV1012Preimage.extend({
     providers: z.array(
-      providerCliStateSchema.extend({
+      providerCliStateSchemaV1015Preimage.extend({
         usageReporting: z.boolean().optional(),
         profiles: z.array(providerProfileProjectionSchema).catch([]),
       }),
@@ -2925,12 +2934,23 @@ export const providersListResponseSchemaV1015Preimage = lazySchema(() =>
 );
 
 /**
- * Carries, on a full list (`native: null`), the environment item each act edits,
- * and on `@10.16` native skills reads, optional `readOnly`.
+ * Frozen `providers.list@10.16` response: carries, on `@10.16` native skills
+ * reads, optional `readOnly`, before 10.17 added `antigravityCliPicker` on the
+ * row.
  */
-export const providersListResponseSchema = lazySchema(() =>
+export const providersListResponseSchemaV1016Preimage = lazySchema(() =>
   providersListResponseSchemaV1015Preimage.extend({
     native: nativeListResultSchemaV1016.nullable().default(null),
+  }),
+);
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1016Preimage.extend({
+    providers: z.array(
+      providerCliStateSchema.extend({
+        usageReporting: z.boolean().optional(),
+        profiles: z.array(providerProfileProjectionSchema).catch([]),
+      }),
+    ),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
@@ -5416,6 +5436,23 @@ export type ProvidersEnsurePackRequest = z.infer<
 >;
 
 /**
+ * `providers.ensurePack@1.1` adds an optional `pack` filter so a multi-pack
+ * provider picker (such as Antigravity's `agy` CLI table, which manages only
+ * `antigravity-cli`) can retry that specific pack without touching the legacy
+ * `antigravity` server pack. Omitting `pack` preserves `@1.0`'s meaning
+ * ("ensure every eligible pack owned by `providerId`").
+ */
+export const providersEnsurePackRequestSchemaV11 = lazySchema(() =>
+  z.object({
+    providerId: providerIdSchema,
+    pack: z.string().min(1).optional(),
+  }),
+);
+export type ProvidersEnsurePackRequestV11 = z.infer<
+  typeof providersEnsurePackRequestSchemaV11
+>;
+
+/**
  * The pack's state as of the kick, in the same vocabulary `providers.list`
  * carries. `null` where that field is null there: the provider has no managed
  * pack on this host (store not managed, or a provider the staged rollout has
@@ -6150,6 +6187,8 @@ export type DowngradableToV10ProviderState = (
   // (v10.10) the model providers hidden from Traycer's pickers, absent from
   // earlier rows.
   hiddenModelProviders?: ProviderCliState["hiddenModelProviders"];
+  // (v10.17) which Antigravity table the row projects, absent from earlier rows.
+  antigravityCliPicker?: ProviderCliState["antigravityCliPicker"];
   // `V70` is named explicitly rather than left to ride the `V10` arm on the
   // strength of structural width: the v7.0 and v8.0 list lines are pinned to
   // `providerLoginCapabilitySchemaV70`, so that is the concrete shape those
@@ -6188,6 +6227,8 @@ export function downgradeProviderCliStateToV10(
   //   native-memory switch and its enforceability.
   // - `hiddenModelProviders` (v10.10) — the model providers hidden from
   //   Traycer's pickers.
+  // - `antigravityCliPicker` (v10.17) — which Antigravity table the row
+  //   projects.
   // - `packId` / `managedVersions` / `managedVersionsUnavailable` /
   //   `nextRunBinary` (v7.0) — the version manager. Same trap, and it is worth
   //   restating rather than assuming the list above covers it: this parse is
@@ -6236,6 +6277,8 @@ export function downgradeProviderCliStateToV10(
     nativeMemorySupported: _nativeMemorySupported,
     // (v10.10) the model providers hidden from Traycer's pickers.
     hiddenModelProviders: _hiddenModelProviders,
+    // (v10.17) which Antigravity table the row projects.
+    antigravityCliPicker: _antigravityCliPicker,
     ...rest
   } = state;
   const parsed = providerCliStateSchemaV10.safeParse({
