@@ -20,6 +20,8 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
 import java.io.IOException;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -187,10 +189,19 @@ public class HostPageViewPlugin extends Plugin {
      */
     static String loadedUrl(String url) {
         Uri uri = Uri.parse(url);
-        String host = uri.getHost();
+        // Host and port from java.net.URI, which keeps an IPv6 host's brackets
+        // on every Android version. Only the authority: the whole URL would be
+        // refused for path or query characters a browser allows.
+        URI server;
+        try {
+            server = new URI("http://" + uri.getEncodedAuthority());
+        } catch (URISyntaxException e) {
+            return url;
+        }
+        String host = server.getHost();
         if (!"0.0.0.0".equals(host) && !"[::]".equals(host)) return url;
         String userInfo = uri.getEncodedUserInfo();
-        int port = uri.getPort();
+        int port = server.getPort();
         String authority = (userInfo == null ? "" : userInfo + "@") + "localhost"
             + (port == -1 ? "" : ":" + port);
         return uri.buildUpon().encodedAuthority(authority).build().toString();
