@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
 import {
   cleanup,
   fireEvent,
@@ -628,5 +636,57 @@ describe("ComposerShell focus layout", () => {
     expect(shell().hasAttribute("data-composer-expanded")).toBe(true);
     expect(shell().hasAttribute("data-composer-focus-row")).toBe(false);
     expect(screen.getByRole("status").textContent).toBe("false");
+  });
+});
+
+describe("ComposerShell browser keyboard", () => {
+  class FakeVisualViewport extends EventTarget {
+    height = 500;
+    offsetTop = 0;
+    scale = 1;
+  }
+
+  function installKeyboardOverBrowser(): {
+    readonly clientHeightReads: Mock<() => number>;
+    readonly viewport: FakeVisualViewport;
+  } {
+    const clientHeightReads = vi.fn(() => 800);
+    Object.defineProperty(document.documentElement, "clientHeight", {
+      get: clientHeightReads,
+      configurable: true,
+    });
+    const viewport = new FakeVisualViewport();
+    Object.defineProperty(window, "visualViewport", {
+      value: viewport,
+      configurable: true,
+    });
+    return { clientHeightReads, viewport };
+  }
+
+  function slotOf(): HTMLElement | null {
+    return document.querySelector("[data-composer-sheet-slot]");
+  }
+
+  afterEach(() => {
+    viewportMock.phone = false;
+    Reflect.deleteProperty(document.documentElement, "clientHeight");
+    Reflect.deleteProperty(window, "visualViewport");
+  });
+
+  it("measures no cover and listens to no visual viewport while the sheet is closed", () => {
+    viewportMock.phone = true;
+    const { clientHeightReads, viewport } = installKeyboardOverBrowser();
+    const listen = vi.spyOn(viewport, "addEventListener");
+    renderShellWithEditor(makeExpansion(false), FITTING_EDITOR);
+    expect(slotOf()).toBeNull();
+    expect(clientHeightReads).not.toHaveBeenCalled();
+    expect(listen).not.toHaveBeenCalled();
+  });
+
+  it("lifts the open sheet's slot by the cover a browser keyboard measures", () => {
+    viewportMock.phone = true;
+    installKeyboardOverBrowser();
+    renderShellWithEditor(makeExpansion(true), FITTING_EDITOR);
+    expect(slotOf()?.style.bottom).toBe("calc(300px + 1rem)");
   });
 });

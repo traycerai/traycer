@@ -111,7 +111,6 @@ function renderLocalDown(options: {
               label: "Update required",
               detail: null,
               tone: "warn" as const,
-              live: false,
             },
           }
         : {}),

@@ -188,7 +188,7 @@ describe("<EpicConnectionPill />", () => {
     expect(screen.getByTestId("epic-connection-pill").innerHTML).toContain(
       "bg-emerald-500",
     );
-    expect(screen.getByTestId("epic-connection-pill").innerHTML).toContain(
+    expect(screen.getByTestId("epic-connection-pill").innerHTML).not.toContain(
       "status-ping",
     );
     expect(
@@ -406,6 +406,15 @@ describe("<EpicConnectionPill />", () => {
     expect(
       screen.getByTestId("epic-connection-pill").getAttribute("aria-label"),
     ).toBe("Saving changes");
+  });
+
+  it("keeps the green dot still for a task stored only on this host", () => {
+    renderPill("storedLocally");
+
+    const pill = screen.getByTestId("epic-connection-pill");
+    expect(pill.getAttribute("aria-label")).toBe("Saved. Not synced yet.");
+    expect(pill.innerHTML).toContain("bg-emerald-500");
+    expect(pill.innerHTML).not.toContain("status-ping");
   });
 
   it("keeps ordinary host-pending churn quiet indefinitely", () => {
@@ -1234,7 +1243,7 @@ describe("<EpicConnectionPill />", () => {
       ]);
     });
 
-    it("selects an activity durability plane over a synced artifact leg, with the idle pulse and no amber/red dot class", () => {
+    it("selects an activity durability plane over a synced artifact leg, with a still grey dot and no amber/red dot class", () => {
       vi.useFakeTimers();
       mocks.durability = {
         severity: "activity",
@@ -1255,6 +1264,21 @@ describe("<EpicConnectionPill />", () => {
       expect(pill.innerHTML).toContain("bg-muted-foreground/50");
       expect(pill.innerHTML).not.toContain("bg-amber-500");
       expect(pill.innerHTML).not.toContain("bg-red-500");
+      expect(pill.innerHTML).not.toContain("status-ping");
+    });
+
+    it("keeps the green dot still under a steady durability plane", () => {
+      vi.useFakeTimers();
+      mocks.durability = { severity: "steady", sentence: "Not synced yet" };
+      renderPill("synced");
+
+      act(() => {
+        vi.advanceTimersByTime(750);
+      });
+
+      const pill = screen.getByRole<HTMLButtonElement>("button");
+      expect(pill.innerHTML).toContain("bg-emerald-500");
+      expect(pill.innerHTML).not.toContain("status-ping");
     });
   });
 });

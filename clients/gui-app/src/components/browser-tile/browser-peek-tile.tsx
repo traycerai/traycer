@@ -11,6 +11,7 @@ import {
   useState,
   type ReactNode,
   type RefObject,
+  type SyntheticEvent,
 } from "react";
 import {
   isDocumentVisible,
@@ -302,6 +303,14 @@ interface BrowserPeekViewerProps extends BrowserPeekTileProps {
   readonly onFreshPixels: (() => void) | undefined;
 }
 
+/** A press on the streamed page itself, which the screencast takes as input. */
+function isScreencastSurfacePress(event: SyntheticEvent): boolean {
+  return (
+    event.target instanceof Element &&
+    event.target.closest("[data-screencast-surface]") !== null
+  );
+}
+
 function retryDocumentVisible(owner: Document): boolean {
   return owner === document
     ? isDocumentVisible()
@@ -561,20 +570,33 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     tileRef,
     focusAddress: chrome.controller.focusAddress,
   });
+  // Taking Fit re-lays the page out. A press still on its way to the host
+  // would then land on a layout that is gone, and the host refuses it, so the
+  // claim waits for that press.
+  const claimFitOn = (event: SyntheticEvent): void => {
+    session.afterPressReachesHost(() => viewport.onInteraction(event));
+  };
 
   return (
     <div
       ref={tileRef}
       className="flex h-full w-full flex-col bg-canvas text-foreground"
-      onPointerDownCapture={viewport.onInteraction}
+      onPointerDownCapture={(event) => {
+        // A press on the page claims once the surface has taken it
+        // (`onPointerDown`), so that the claim waits for that press too.
+        if (!isScreencastSurfacePress(event)) claimFitOn(event);
+      }}
+      onPointerDown={(event) => {
+        if (isScreencastSurfacePress(event)) claimFitOn(event);
+      }}
       onFocusCapture={(event) => {
         // Focus the window hands around on its way back is nobody using the
         // tile; only a press or a key is.
         if (isWindowFocusRestore(event.target) || isWindowBackWithoutInput())
           return;
-        viewport.onInteraction(event);
+        claimFitOn(event);
       }}
-      onKeyDownCapture={viewport.onInteraction}
+      onKeyDownCapture={claimFitOn}
       data-testid={`browser-peek-tile-${node.instanceId}`}
     >
       {coarsePointer ? (
@@ -742,6 +764,7 @@ function ScreencastPeekSurface(props: {
         className={SCREENCAST_SURFACE_CLASS}
         aria-label="Browser screencast controls"
         data-history-gesture-owner=""
+        data-screencast-surface=""
         {...session.overlayHandlers}
       >
         <ScreencastSurface session={session} />

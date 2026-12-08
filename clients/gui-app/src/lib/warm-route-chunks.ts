@@ -1,5 +1,9 @@
 import { isMobileApp } from "@/lib/mobile-app";
 import { appLogger, describeLogErrorSummary } from "@/lib/logger";
+import {
+  preloadDraftSurfaceProvider,
+  preloadLandingDraftSurface,
+} from "@/stores/tabs/kinds/draft";
 
 /**
  * Eagerly warm the heavy epic route component chunks shortly after startup so
@@ -26,7 +30,10 @@ import { appLogger, describeLogErrorSummary } from "@/lib/logger";
 let warmed = false;
 
 export interface RouteChunkWarmer {
-  /** The warmed module's specifier, as written in `load`. */
+  /**
+   * The warmed module's specifier: the one `load` imports, or the one the tab
+   * kind's deferred component behind `load` loads.
+   */
   readonly module: string;
   readonly load: () => Promise<unknown>;
 }
@@ -67,13 +74,16 @@ const DESKTOP_ONLY_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
     module: "@/components/home-focus/home-focus-view",
     load: () => import("@/components/home-focus/home-focus-view"),
   },
+  // The Start Page's two halves load through their deferred components, which
+  // keep the loaded components: the next Start Page then renders in the
+  // commit that opens it rather than behind a Suspense fallback.
   {
     module: "@/components/home/landing-draft-surface",
-    load: () => import("@/components/home/landing-draft-surface"),
+    load: () => preloadLandingDraftSurface(),
   },
   {
     module: "@/providers/draft-surface-provider",
-    load: () => import("@/providers/draft-surface-provider"),
+    load: () => preloadDraftSurfaceProvider(),
   },
   {
     module: "@/components/epics/history-surface",

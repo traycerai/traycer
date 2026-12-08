@@ -815,7 +815,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", async (importOriginal) => {
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
   useLatestConversationWorkspaceSeed: (_epicId: unknown, pin: unknown) => {
     testState.latestSeedPins.push(pin);
-    return null;
+    return { seed: null, pending: false };
   },
   latestCreatedConversationOwner: () => null,
 }));

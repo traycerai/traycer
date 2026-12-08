@@ -6,6 +6,8 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { useComposerTileId } from "@/components/home/composer/composer-tile-hooks";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 
 interface ComposerAttachImageButtonProps {
   readonly onAttachImages: (files: ReadonlyArray<File>) => void;
@@ -28,6 +30,8 @@ export function ComposerAttachImageButton(
   props: ComposerAttachImageButtonProps,
 ) {
   const tileId = useComposerTileId();
+  const hostStarting =
+    useHostReadinessController().startPageAwaitingHost && tileId === "landing";
   const { ref: hotspotRef, ghost } = useLayoutRegion({
     regionId: "attachImage",
     instanceId: tileId,
@@ -48,12 +52,18 @@ export function ComposerAttachImageButton(
     <>
       {picker.input}
       <TooltipWrapper
-        label="Attach"
+        label={hostStarting ? HOST_PROGRESS_IDLE_HEADING : "Attach"}
         side="top"
         sideOffset={undefined}
         align={undefined}
       >
-        <ComposerAttachImageTrigger ref={hotspotRef} onClick={picker.open} />
+        {hostStarting ? (
+          <span className="inline-flex">
+            <ComposerAttachImageTrigger ref={hotspotRef} disabled />
+          </span>
+        ) : (
+          <ComposerAttachImageTrigger ref={hotspotRef} onClick={picker.open} />
+        )}
       </TooltipWrapper>
     </>
   );

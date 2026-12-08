@@ -158,6 +158,7 @@ function StartCardLiveClusterContent(props: {
       <LivePulse
         size="xs"
         tone="active"
+        running
         ariaLabel="Shell starting"
         className={undefined}
       />
@@ -174,6 +175,7 @@ function StartCardLiveClusterContent(props: {
       <LivePulse
         size="xs"
         tone="active"
+        running
         ariaLabel="Shell running"
         className={undefined}
       />

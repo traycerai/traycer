@@ -464,6 +464,13 @@ vi.mock("@/lib/worktree/random-friendly-name", () => ({
 }));
 
 function renderControl(layout: "inline" | "stacked") {
+  return renderControlWithDisabled(layout, false);
+}
+
+function renderControlWithDisabled(
+  layout: "inline" | "stacked",
+  disabled: boolean,
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -472,7 +479,7 @@ function renderControl(layout: "inline" | "stacked") {
       <TooltipProvider>
         <ActiveHostWorkspaceControls
           sandboxStaging={null}
-          disabled={false}
+          disabled={disabled}
           stagingKey={{
             surface: "landing",
             hostId: "host-home",
@@ -1462,6 +1469,34 @@ describe("landing workspace summary empty state", () => {
       "Locate on this host",
     );
     expect(screen.queryByTestId("folder-location-trigger")).toBeNull();
+
+    queryClient.clear();
+  });
+
+  it("withholds Locate on an absent folder while the workspace row is disabled", () => {
+    mocks.resolvedWorkspace.current = {
+      folders: [
+        {
+          kind: "unresolved",
+          path: "/workspace/app",
+          name: "app",
+          repoIdentifier: { owner: "acme", repo: "app" },
+        },
+      ],
+    };
+    mocks.summariesQuery.current = {
+      data: { workspaces: [ABSENT_SUMMARY] },
+      isFetching: false,
+      isPending: false,
+      isLoading: false,
+    };
+
+    const queryClient = renderControlWithDisabled("stacked", true);
+
+    expect(
+      screen.getByTestId("folder-row-not-available").textContent,
+    ).toContain("Not available on");
+    expect(screen.queryByTestId("folder-row-locate")).toBeNull();
 
     queryClient.clear();
   });

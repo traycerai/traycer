@@ -44,6 +44,7 @@ import {
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
+import { chatDraftPrestartSubscribeV10 } from "./agent/gui/draft-prestart";
 import { PROFILE_SYNC_LINK_RPC_METHODS } from "./profile-sync-link-contracts";
 import { ENVIRONMENT_RPC_METHODS } from "./environment-contracts";
 import type { NativeListResult } from "./provider-native-schemas";
@@ -805,8 +806,10 @@ import {
   draftsDeleteV10,
   draftsListV10,
   draftsListV20,
+  draftsListV21,
   draftsListUpgradeV10ToV20,
-  draftsListDowngradeV20ToV10,
+  draftsListUpgradeV20ToV21,
+  draftsListDowngradeV21ToV10,
   draftsPutBlobUpgradeV10ToV11,
   draftsPutBlobUpgradeV11ToV12,
   draftsPutBlobV10,
@@ -14273,15 +14276,19 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: draftsListV20,
           upgradeFromPreviousVersion: draftsListUpgradeV10ToV20,
         },
+        1: {
+          contract: draftsListV21,
+          upgradeFromPreviousVersion: draftsListUpgradeV20ToV21,
+        },
       },
       downgradePathsFromLatest: {
-        1: draftsListDowngradeV20ToV10,
+        1: draftsListDowngradeV21ToV10,
       },
     },
   },
@@ -16166,6 +16173,14 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
   },
+  "chat.draftPrestart.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: chatDraftPrestartSubscribeV10 },
+      },
+    },
+  },
   "organization.subscribe": {
     1: {
       latestMinor: 1,
@@ -17301,12 +17316,12 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         19: {
           contract: chatSubscribeV119,
         },
-        // @1.20 is the Claude-parity line: the suggested prompt, the
-        // thinking-token estimate and its light frame, the `cron` background
-        // kind, and the approval card's display facts / `cautious` /
-        // `ruleForced`. All live-only; the host PROJECTS every one of them
-        // away below this minor (keys deleted, the frame dropped, the item
-        // omitted) rather than refusing the subscribe.
+        // @1.20 is the Claude-parity line: the suggested prompt (no current
+        // host sets it), the thinking-token estimate and its light frame, the
+        // `cron` background kind, and the approval card's display facts /
+        // `cautious` / `ruleForced`. All live-only; the host PROJECTS each one
+        // it sets away below this minor (keys deleted, the frame dropped, the
+        // item omitted) rather than refusing the subscribe.
         20: {
           contract: chatSubscribeV120,
         },

@@ -82,7 +82,7 @@ import {
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import { STABLE_TILE_SURFACE_HOST_ENABLED } from "@/components/epic-canvas/surface-host/stable-tile-surface-host-switch";
 import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-host/hosted-chat-surface-body";
-import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import { useRemeasureMovedSurfaces } from "@/components/epic-canvas/surface-host/use-remeasure-moved-surfaces";
 import {
   activateHostedTopLevelSurface,
   refIsFocused,
@@ -190,23 +190,20 @@ export function TopLevelTabHost() {
       },
     ];
   });
-  // Hosted chat bodies (`StableTileSurfaceHost`) are positioned by rects the
-  // geometry coordinator reads inside a ResizeObserver callback, and a
-  // ResizeObserver reports SIZE changes only. A placement change here can move
-  // a surface without resizing it - "Reverse views" swaps the two sides'
-  // `left` offsets while each side keeps its width (`1 - leftRatio` on the
-  // other side is the same width it already had) - so without this the two
-  // hosted bodies stay painted at their pre-swap rects while the tab strips
-  // and sidebars around them have already crossed over. Layout effect, not
-  // effect: the surface styles above are applied in this same commit and the
-  // re-read has to see them before paint. Parent layout effects run after the
-  // children's, so every record's own registration already exists by now.
-  const placementSignature = mounts
-    .map((mount) => surfacePlacementKey(mount.tab, mount.placement))
-    .join("\u001f");
-  useLayoutEffect(() => {
-    remeasureTileSurfaceGeometry();
-  }, [placementSignature]);
+  useRemeasureMovedSurfaces(
+    new Map(
+      mounts.flatMap((mount) =>
+        mount.placement.kind === "hidden"
+          ? []
+          : [
+              [
+                tabRefKey(mount.tab),
+                surfacePlacementKey(mount.tab, mount.placement),
+              ] as const,
+            ],
+      ),
+    ),
+  );
 
   return (
     <div

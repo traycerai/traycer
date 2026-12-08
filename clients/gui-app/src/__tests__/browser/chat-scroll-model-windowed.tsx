@@ -1587,6 +1587,7 @@ export function WindowedFixture(): ReactElement {
                 systemOverlayActive={false}
                 scrollRequest={null}
                 onScrollRequestSettled={null}
+                layoutHandleRef={null}
                 composerOverlayHeight={NO_DOCK ? 0 : dockHeightFor(draftLines)}
                 onReaderMoved={noteReaderMoved}
                 subagentDrillIn={subagentDrillIn}

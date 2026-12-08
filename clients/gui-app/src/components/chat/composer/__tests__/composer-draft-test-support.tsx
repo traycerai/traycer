@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { recordComposerAuthoredEdit } from "@/stores/composer/composer-draft-store";
 import { useChatComposerDraft } from "../use-chat-composer-draft";
 import { ComposerPromptEditor } from "../composer-prompt-editor";
 import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
@@ -52,16 +53,18 @@ export function ComposerDraftEditorHarness(
       ingestPastedComposerImages={null}
       stabilizeImageAttachmentCaret={false}
       onDocumentChange={draft.handleDocumentChange}
-      onSelectionChange={(selection) => {
+      onAuthoredDocumentChange={() => {
+        recordComposerAuthoredEdit({ epicId, chatId });
+      }}
+      onSelectionChange={(selection, documentChanged) => {
         selectionRef.current = selection;
-        draft.handleSelectionChange(selection);
+        draft.handleSelectionChange(selection, documentChanged);
       }}
       onSubmit={() => undefined}
       onPaste={() => undefined}
       onDragOver={() => undefined}
       onDrop={() => undefined}
       onKeyDown={undefined}
-      interceptKeyDown={null}
       onFocus={() => undefined}
       onBlur={() => undefined}
       onEditorReady={() => {

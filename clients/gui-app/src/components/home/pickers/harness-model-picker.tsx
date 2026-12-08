@@ -162,6 +162,8 @@ import {
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { withoutHiddenModelProviderRows } from "@/lib/providers/provider-hidden-model-providers";
 import { isClaudeDefaultModel } from "@/lib/model-label";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 
 export type { ReasoningFooterConfig, ServiceTierFooterConfig };
 
@@ -450,6 +452,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   } = props;
   const activityEnabled = useSurfaceActivity();
   const paneActivationFocusIntent = usePaneActivationFocusIntent();
+  const tileId = useComposerTileId();
+  const hostStarting = useLandingModelPickerHostStarting(embedding, tileId);
   const selection = useStore(store, (s) => s.selection);
   const defaultsAccount = useStore(
     store,
@@ -598,11 +602,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // than doing nothing.
   const handleRetryPack = useCallback(
     (harnessId: ProviderId) => {
+      if (hostStarting) return;
       const providerId = guiHarnessIdToProviderId(harnessId);
       if (providerId === null) return;
       ensurePackMutate({ providerId });
     },
-    [ensurePackMutate],
+    [ensurePackMutate, hostStarting],
   );
   const profilesByHarnessId = useMemo(
     () =>
@@ -823,12 +828,13 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const runTargetReachability = useHostReachability(
     runTargetHostId ?? UNKNOWN_HOST_PLACEHOLDER,
   );
-  const hostUnavailableLabel = modelPickerHostUnavailableLabel(
-    runTargetHostId,
-    runTargetReadiness.hasRpcEndpoint,
-    runTargetReachability,
-    sandboxPick.target,
-  );
+  const hostUnavailableLabel = modelPickerHostUnavailableLabel({
+    hostId: runTargetHostId,
+    hasRpcEndpoint: runTargetReadiness.hasRpcEndpoint,
+    reachability: runTargetReachability,
+    sandboxRunTarget: sandboxPick.target,
+    hostStarting,
+  });
   const handleRefreshCatalog = useCallback(async () => {
     await refreshCatalog();
   }, [refreshCatalog]);
@@ -916,7 +922,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // has it turned on and has a CLI to run for it.
   // A tab-bound composer gates on the TAB's host locality (`createProfileHostIsLocal`,
   // resolved from `createProfileHostId`), never the renderer-default host.
-  const createProfileGate = resolveCreateProfileGate(
+  const createProfileGate = resolvePickerCreateProfileGate(
+    hostStarting,
     createProfileHostIsLocal,
     createProfileStateByHarnessId.get(resolvedActiveProviderId),
   );
@@ -1405,7 +1412,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     registerActivation,
     activityEnabled,
   );
-  const tileId = useComposerTileId();
   const { ref: modelHotspotRef } = useLayoutRegion({
     regionId: "model",
     instanceId: tileId,
@@ -1507,7 +1513,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         onOpenHostUpdates={openHostUpdates}
         onClosePicker={closeOnly}
         onSignInProfile={signInBrowsedProfile}
-        onRetryModels={retryModels}
+        onRetryModels={retryModelsWhenReady(hostStarting, retryModels)}
         listRef={listRef}
         listKey={listKey}
         visibleRows={visibleRows}
@@ -2389,21 +2395,49 @@ function modelRowsListKey(input: ModelRowsListKeyInput): string {
   return `${openVersion}:${modeKey}`;
 }
 
-function modelPickerHostUnavailableLabel(
-  hostId: string | null,
-  hasRpcEndpoint: boolean,
-  reachability: HostReachability,
-  sandboxRunTarget: SandboxRunTarget,
-): string | null {
+function useLandingModelPickerHostStarting(
+  embedding: HarnessModelPickerEmbedding | null,
+  tileId: string,
+): boolean {
+  const { startPageAwaitingHost } = useHostReadinessController();
+  return startPageAwaitingHost && embedding === null && tileId === "landing";
+}
+
+function resolvePickerCreateProfileGate(
+  hostStarting: boolean,
+  hostIsLocal: boolean,
+  state: ProviderCliState | undefined,
+): { readonly disabled: boolean; readonly reason: string | undefined } {
+  if (hostStarting) {
+    return { disabled: true, reason: HOST_PROGRESS_IDLE_HEADING };
+  }
+  return resolveCreateProfileGate(hostIsLocal, state);
+}
+
+function retryModelsWhenReady(
+  hostStarting: boolean,
+  retryModels: (() => void) | null,
+): (() => void) | null {
+  return hostStarting ? null : retryModels;
+}
+
+function modelPickerHostUnavailableLabel(args: {
+  readonly hostId: string | null;
+  readonly hasRpcEndpoint: boolean;
+  readonly reachability: HostReachability;
+  readonly sandboxRunTarget: SandboxRunTarget;
+  readonly hostStarting: boolean;
+}): string | null {
+  if (args.hostStarting) return HOST_PROGRESS_IDLE_HEADING;
   // A resting sandbox is not an offline host: its next message wakes it.
-  if (sandboxRunTarget === "resting") return null;
-  if (hasRpcEndpoint && reachability.status !== "unreachable") {
+  if (args.sandboxRunTarget === "resting") return null;
+  if (args.hasRpcEndpoint && args.reachability.status !== "unreachable") {
     return null;
   }
-  if (hostId === null) return "No device available";
-  if (reachability.status === "checking") return "Checking device";
-  if (reachability.status === "unreachable") {
-    return `${hostLabelAtSentenceStart(reachability.hostLabel)} is offline`;
+  if (args.hostId === null) return "No device available";
+  if (args.reachability.status === "checking") return "Checking device";
+  if (args.reachability.status === "unreachable") {
+    return `${hostLabelAtSentenceStart(args.reachability.hostLabel)} is offline`;
   }
-  return `${hostLabelAtSentenceStart(reachability.hostLabel)} is starting`;
+  return `${hostLabelAtSentenceStart(args.reachability.hostLabel)} is starting`;
 }

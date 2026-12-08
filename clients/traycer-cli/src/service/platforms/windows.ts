@@ -5183,7 +5183,7 @@ function launcherRunsInvocation(
   cli: CliInvocation,
 ): boolean {
   if (previous === null) return false;
-  const text = previous.toString("utf16le").replace(/^﻿/, "");
+  const text = previous.toString("utf16le").replace(/^\uFEFF/, "");
   const literal = quoteVbsString(launcherCommandLine(cli));
   return (
     text.includes(`commandLine = ${literal}\r\n`) ||

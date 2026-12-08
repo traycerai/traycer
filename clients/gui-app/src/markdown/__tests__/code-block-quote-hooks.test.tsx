@@ -1,37 +1,30 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { CodeBlock } from "@/markdown/components/code-block";
+import { getOrCreateHighlighter } from "@/markdown/shiki-highlighter";
+import { waitForHighlighterReady } from "@/markdown/test-support/wait-for-highlighter-ready";
 
-const highlightState = vi.hoisted((): { nodes: ReactNode | null } => ({
-  nodes: null,
-}));
-
-vi.mock("@tailmark/react", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@tailmark/react")>();
-  return {
-    ...actual,
-    useThrottledHighlight: () => highlightState.nodes,
-  };
+beforeAll(async () => {
+  await getOrCreateHighlighter();
+  await waitForHighlighterReady();
 });
 
 describe("<CodeBlock /> quote hooks", () => {
   afterEach(() => {
-    highlightState.nodes = null;
     cleanup();
   });
 
   it("adds quote code-block hooks on the highlighted DOM path", () => {
-    highlightState.nodes = <span data-testid="highlighted">highlighted</span>;
+    const { container } = render(
+      <CodeBlock className="language-ts">{"const x = 1;\n"}</CodeBlock>,
+    );
 
-    render(<CodeBlock className="language-ts">{"const x = 1;\n"}</CodeBlock>);
-
-    const root = screen
-      .getByTestId("highlighted")
-      .closest<HTMLElement>("[data-quote-code-block]");
-    expect(root).not.toBeNull();
+    const root = container
+      .querySelector("pre.shiki")
+      ?.closest<HTMLElement>("[data-quote-code-block]");
+    expect(root).not.toBe(undefined);
     expect(root?.getAttribute("data-language")).toBe("ts");
-    expect(root?.querySelector("pre")).toBeNull();
+    expect(root?.querySelectorAll("pre")).toHaveLength(1);
   });
 
   it("adds quote code-block hooks on the plain fallback DOM path", () => {

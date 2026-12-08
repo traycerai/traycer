@@ -1400,7 +1400,6 @@ describe("the offline notice: gated on unreachable-for-a-reason-other-than-resta
           label: "Restarting…",
           detail: "Expected restart — reconnecting.",
           tone: "idle",
-          live: false,
         },
       }),
       status: "unreachable" as const,

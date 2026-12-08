@@ -921,14 +921,14 @@ jobs:
             /^protocol\/src\/persistence\/chat-transcript\/skeleton-resume\.ts$/ ||
             /^protocol\/src\/persistence\/epic\/(artifacts|chat-events|chat|checkpoint-manifests|content-blocks|foundation|images)\.ts$/ ||
             /^protocol\/src\/persistence\/epic\/(markdown-revision|messages|open-harness-records|role-claims|schemas|senders|tui-agents)\.ts$/ ||
-            /^protocol\/src\/host\/agent\/gui\/(agent-runtime|message-delivery|open-harness-pre-mcp-app|open-harness-wire|subscribe-windowed|subscribe)\.ts$/ ||
+            /^protocol\/src\/host\/agent\/gui\/(agent-runtime|message-delivery|open-harness-pre-mcp-app|open-harness-wire|subscribe-windowed|subscribe|unary-schemas)\.ts$/ ||
             /^protocol\/src\/host\/agent\/shared\.ts$/ ||
             /^protocol\/src\/host\/auto-mode\/contracts\.ts$/ ||
             /^protocol\/src\/host\/bot\/(colors|schemas)\.ts$/ ||
             /^protocol\/src\/host\/managed-command\/unary-schemas\.ts$/ ||
             /^protocol\/src\/host\/rate-limit\/(contracts|index|schemas|semantics)\.ts$/ ||
-            /^protocol\/src\/host\/(agent-session-state|frozen-line-projection|host-status|last-known-connectivity|port-forward|provider-(credential-home-schemas|ids|native-schemas|profile-inheritance|schemas)|released-executable-write-grant|sandbox-(control|secrets|setup)|slack-app|worktree-schemas)\.ts$/ ||
-            /^protocol\/src\/host-transport\/remote\/rpc-types\.ts$/ ||
+            /^protocol\/src\/host\/(agent-session-state|frozen-line-projection|host-status|last-known-connectivity|loopback-tunnel|port-forward|provider-(credential-home-schemas|ids|native-schemas|profile-inheritance|schemas)|released-executable-write-grant|sandbox-(control|secrets|setup)|slack-app|tunnel-stream|worktree-schemas)\.ts$/ ||
+            /^protocol\/src\/host-transport\/(chunking|mux|remote\/(logical-stream|rpc-types|tunnel-client|tunnel-stream))\.ts$/ ||
             /^protocol\/src\/host\/(browser\/|lifecycle|resource-scope|version-order)/ ||
             /^protocol\/utils\/text\// ||
             /^patches\/app-builder-lib@/ ||

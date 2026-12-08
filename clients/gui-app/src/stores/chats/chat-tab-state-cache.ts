@@ -108,6 +108,15 @@ export function savedChatTabAnchorRowKey(
   return owner;
 }
 
+/** The mode `restoreChatTabState` answers with, whatever rows it is given:
+ *  it re-anchors a saved position but never changes its mode. */
+export function savedChatTabScrollMode(
+  identity: ChatTabPersistenceIdentity,
+): ChatTabScrollMode {
+  return (peekSavedChatTabState(identity) ?? DEFAULT_CHAT_TAB_SCROLL_STATE)
+    .mode;
+}
+
 /**
  * @param rowKeys The LIST's row keys in render order - `TranscriptListRow.key`
  * values (which on the windowed line include unhydrated placeholder rows, so a

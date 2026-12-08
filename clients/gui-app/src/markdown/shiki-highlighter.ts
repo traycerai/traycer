@@ -1,11 +1,16 @@
-import type { HighlighterCore, ThemeRegistrationRaw } from "shiki/core";
+import type { Root } from "hast";
+import type {
+  GrammarState,
+  HighlighterCore,
+  ThemeRegistrationRaw,
+} from "shiki/core";
 import type { ThemePreset } from "@/lib/theme-presets";
 import { getActiveThemePreset } from "@/lib/theme-applier";
 import { getActiveSyntaxTheme } from "@/lib/themes/syntax-theme";
 
 /**
  * Content longer than this (in characters) skips syntax highlighting -
- * Shiki's `codeToHtml` is synchronous and runs on the main thread; above
+ * Shiki's highlighting is synchronous and runs on the main thread; above
  * this size it would freeze the UI for seconds. Callers fall back to a
  * plain `<pre>` instead.
  */
@@ -217,27 +222,74 @@ export function ensureActiveThemePair(
 const BUILTIN_ALIASES = new Set(["text", "txt", "plain", "plaintext"]);
 
 /**
- * Synchronous highlight against the curated core highlighter. Returns `null`
- * when the requested theme pair hasn't finished loading (transient - the
- * hook's `themesVersion` bump re-renders consumers when it lands) or when the
+ * Shiki stops tokenizing a line after this long and carries on from wherever
+ * the grammar stood, so a cold grammar (its regexes compile on first use) can
+ * cut a line short and colour the lines after it from the wrong state.
+ */
+const TOKENIZE_TIME_LIMIT_MS = 500;
+
+/** A run of code highlighted from where the grammar stood before it. */
+export interface HighlightedRun {
+  /** Shiki's tree, what `codeToHtml` would serialize. */
+  readonly tree: Root;
+  /**
+   * Where the grammar stood after the run's last line, to highlight the next
+   * run from; null for plaintext, which has no grammar.
+   */
+  readonly endState: GrammarState | null;
+  /**
+   * Whether the run took less than {@link TOKENIZE_TIME_LIMIT_MS} on the clock
+   * the tokenizer times lines with, so that no line of it can have been cut.
+   */
+  readonly complete: boolean;
+}
+
+/** What to highlight: `code`, from `startState` (null: the start of the code). */
+export interface CodeRun {
+  readonly code: string;
+  readonly lang: string;
+  readonly theme: string;
+  readonly startState: GrammarState | null;
+}
+
+/**
+ * Synchronous highlight of a run against the curated core highlighter. Returns
+ * `null` when the
+ * requested theme pair hasn't finished loading (transient - the hook's
+ * `themesVersion` bump re-renders consumers when it lands) or when the
  * language is outside the curated set (permanent - the caller's plain `<pre>`
  * fallback is the final rendering).
  */
 export function highlightCode(
   highlighter: HighlighterCore,
-  code: string,
-  lang: string,
-  theme: string,
-): string | null {
+  { code, lang, theme, startState }: CodeRun,
+): HighlightedRun | null {
   if (!highlighter.getLoadedThemes().includes(theme)) return null;
-  if (
-    !BUILTIN_ALIASES.has(lang) &&
-    !highlighter.getLoadedLanguages().includes(lang)
-  ) {
-    return null;
+  if (BUILTIN_ALIASES.has(lang)) {
+    try {
+      return {
+        tree: highlighter.codeToHast(code, { lang, theme }),
+        endState: null,
+        complete: true,
+      };
+    } catch {
+      return null;
+    }
   }
+  if (!highlighter.getLoadedLanguages().includes(lang)) return null;
   try {
-    return highlighter.codeToHtml(code, { lang, theme });
+    const startedAt = Date.now();
+    const tree = highlighter.codeToHast(code, {
+      lang,
+      theme,
+      grammarState: startState ?? undefined,
+      tokenizeTimeLimit: TOKENIZE_TIME_LIMIT_MS,
+    });
+    return {
+      tree,
+      endState: highlighter.getLastGrammarState(tree) ?? null,
+      complete: Date.now() - startedAt < TOKENIZE_TIME_LIMIT_MS,
+    };
   } catch {
     return null;
   }

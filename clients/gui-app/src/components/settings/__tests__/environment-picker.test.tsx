@@ -834,7 +834,6 @@ describe("<EnvironmentPicker />", () => {
           label: "Offline",
           detail: null,
           tone: "idle",
-          live: false,
         },
       });
       openMenu();

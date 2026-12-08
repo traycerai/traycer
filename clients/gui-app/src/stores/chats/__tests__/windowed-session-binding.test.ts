@@ -10,6 +10,7 @@ import { createImageResolutionUpdatedFrame } from "@traycer/protocol/host/agent/
 import {
   assistantRowId,
   assistantSliceRowId,
+  projectTranscriptRows,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
   createChatSessionStore,
@@ -2030,6 +2031,240 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
       ],
     });
   }
+
+  it("a catch-up answer content-equal to the held provisional body closes the gap without another request", () => {
+    vi.useFakeTimers();
+    const harness = createWindowedHarness();
+    try {
+      seatedTail(harness);
+      raiseActiveTurn(harness.callbacks(), "t-9");
+      harness.handle.store.getState().reportVisibleTranscriptRange({
+        fromOrdinal: 10,
+        toOrdinal: 11,
+      });
+      const firstRequestId = harness.lastRangeRequestId();
+
+      // The write was observed while the body was unheld. The host slices
+      // the outstanding request after that write, so it already includes it.
+      harness.callbacks().onIndexChanged(streamingRowEcho(1));
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: firstRequestId,
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantRowId("t-9")],
+          messages: [turnBodyAt("already includes the write", 2)],
+        }),
+      );
+      expect(harness.rangeRequests).toHaveLength(2);
+      const catchUpRequestId = harness.lastRangeRequestId();
+
+      // No write overtakes the catch-up. Its body equals the provisional
+      // body, and must certify it rather than asking for another copy.
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: catchUpRequestId,
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantRowId("t-9")],
+          messages: [turnBodyAt("already includes the write", 2)],
+        }),
+      );
+
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(
+        harness.handle.store
+          .getState()
+          .transcriptWindow.spans.some((span) => span.fromOrdinal === 10),
+      ).toBe(true);
+    } finally {
+      harness.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("an unchanged sibling record does not veto a changed catch-up record", () => {
+    vi.useFakeTimers();
+    const harness = createWindowedHarness();
+    const prefix = (): OpenMessage =>
+      assistantWithBlocks("assistant-prefix", 9, "t-9", [
+        textBlock("b-prefix", "constant prefix"),
+      ]);
+    try {
+      seatedTail(harness);
+      raiseActiveTurn(harness.callbacks(), "t-9");
+      harness.handle.store.getState().reportVisibleTranscriptRange({
+        fromOrdinal: 10,
+        toOrdinal: 11,
+      });
+      const firstRequestId = harness.lastRangeRequestId();
+      harness.callbacks().onIndexChanged(streamingRowEcho(1));
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: firstRequestId,
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantRowId("t-9")],
+          messages: [prefix(), turnBodyAt("before", 1)],
+        }),
+      );
+      expect(harness.rangeRequests).toHaveLength(2);
+      const catchUpRequestId = harness.lastRangeRequestId();
+
+      // The last contributing record is repaired. The earlier record in the
+      // same turn did not change and must not veto certification of the set.
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: catchUpRequestId,
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantRowId("t-9")],
+          messages: [prefix(), turnBodyAt("before missed", 2)],
+        }),
+      );
+
+      expect(publishedTurnText(harness)).toBe("before missed");
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(
+        harness.handle.store
+          .getState()
+          .transcriptWindow.spans.some((span) => span.fromOrdinal === 10),
+      ).toBe(true);
+    } finally {
+      harness.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("an incomplete steer answer carrying only an unchanged prefix leaves the repair owed", () => {
+    const harness = createWindowedHarness();
+    try {
+      seatedTail(harness);
+      harness.callbacks().onSkeletonChunk(splitTurnSkeleton());
+      raiseActiveTurn(harness.callbacks(), "t-9");
+
+      // The prefix records project to slice / steer:q-9 / slice; the versionless
+      // body is the one the missed write never reached.
+      const steerPrefix = () =>
+        assistantWithBlocks("assistant-09", 9, "t-9", [
+          textBlock("a-1", "constant prefix"),
+          {
+            type: "steer",
+            blockId: "steer-q-9",
+            status: "completed",
+            timestamp: 9,
+            queueItemId: "q-9",
+            messageId: "absent-steered-user",
+            content: { type: "doc" },
+            mode: "safe_point",
+            sender: null,
+          },
+        ]);
+
+      expect(
+        projectTranscriptRows({
+          messages: [steerPrefix(), versionlessTurnBody("torn")],
+          events: [],
+          activeTurnId: null,
+          chatId: "",
+        }).map((row) => row.rowId),
+      ).toEqual([
+        assistantSliceRowId("t-9", 0, true),
+        "steer:q-9",
+        assistantSliceRowId("t-9", 1, true),
+      ]);
+
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 10, toOrdinal: 11 });
+      const firstRequestId = harness.lastRangeRequestId();
+
+      harness.callbacks().onIndexChanged(
+        indexChangedFrame({
+          epoch: 1,
+          rowCount: 40,
+          indexRevision: 1,
+          changes: [
+            {
+              type: "updated",
+              entries: [
+                {
+                  ordinal: 10,
+                  entry: {
+                    rowId: assistantSliceRowId("t-9", 0, true),
+                    createdAt: 10,
+                    role: "assistant",
+                    byteLength: 4096,
+                    bodyDigest: "d10-echo",
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      );
+
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: firstRequestId,
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantSliceRowId("t-9", 0, true)],
+          messages: [steerPrefix(), versionlessTurnBody("torn")],
+        }),
+      );
+      expect(harness.rangeRequests).toHaveLength(2);
+      const repairRequestId = harness.lastRangeRequestId();
+      expect(publishedTurnText(harness)).toBe("torn");
+
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 11, toOrdinal: 12 });
+      expect(harness.rangeRequests).toHaveLength(3);
+      const steerRequest = harness.rangeRequests[2];
+      expect(steerRequest.fromOrdinal).toBeLessThanOrEqual(11);
+      expect(steerRequest.toOrdinal).toBeGreaterThanOrEqual(11);
+
+      const records = () =>
+        harness.handle.store.getState().transcriptWindow.records.messages;
+      const servedAtBefore = {
+        a: records().get("assistant-09")?.servedAt,
+        b: records().get("assistant-10")?.servedAt,
+      };
+      expect(servedAtBefore.a).toBeDefined();
+      expect(servedAtBefore.b).toBeDefined();
+
+      // The host serves only the prefix and lists the steer row incomplete.
+      const steerFrame = rangeFrame({
+        requestId: steerRequest.requestId,
+        epoch: 1,
+        fromOrdinal: 11,
+        rowIds: ["steer:q-9"],
+        messages: [steerPrefix()],
+      });
+      harness.callbacks().onRange({
+        ...steerFrame,
+        range: { ...steerFrame.range, incompleteRowIds: ["steer:q-9"] },
+      });
+
+      expect(records().get("assistant-09")?.servedAt).toBe(servedAtBefore.a);
+      expect(records().get("assistant-10")?.servedAt).toBe(servedAtBefore.b);
+
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: repairRequestId,
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantSliceRowId("t-9", 0, true)],
+          messages: [steerPrefix(), versionlessTurnBody("full host body")],
+        }),
+      );
+
+      expect(publishedTurnText(harness)).toBe("full host body");
+    } finally {
+      harness.handle.dispose();
+    }
+  });
 
   it("a storm of streaming echoes against an UNHELD turn seats the row, catches it up, and then leaves it alone", () => {
     // The loop that left a tool-heavy turn's own row as a placeholder for the
