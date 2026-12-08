@@ -142,6 +142,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-runway-warning", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-refresh-sandbox-costs", () => ({
   useRefreshSandboxCosts: () => undefined,
+  useSandboxCostsObserver: () => undefined,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-egress-events", () => ({
   useSandboxEgressEvents: () => [],

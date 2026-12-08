@@ -70,6 +70,22 @@ function formatSandboxDollarsRequired(mc: number): string {
   return `$${formatCreditsRequired(mc)}`;
 }
 
+/**
+ * `$12.34`: a charge still to be taken, rounded up to the cent at every size,
+ * so the figure shown is never below what is taken.
+ */
+export function formatSandboxChargeRoundedUp(mc: number): string {
+  return `$${(Math.ceil(mc / MC_PER_CENT) / 100).toFixed(2)}`;
+}
+
+/** The Costs row with a frozen sandbox's storage, taken at the next top-up. */
+export const SANDBOX_KEPT_FILES_LABEL = "Kept files";
+
+/** `Kept files $1.23.`: the frozen tile's line between its cause and removal date. */
+export function sandboxKeptFilesLine(mc: number): string {
+  return `${SANDBOX_KEPT_FILES_LABEL} ${formatSandboxChargeRoundedUp(mc)}.`;
+}
+
 /** `Linux` / `Windows`. */
 export function sandboxOsLabel(os: SandboxOs): string {
   return os === "windows" ? "Windows" : "Linux";
