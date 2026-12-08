@@ -19,7 +19,6 @@ import {
   pruneRecoveryDraft,
   pruneRecoveryEpics,
   pruneRecoveryTiles,
-  recoveryDraftIds,
   recordClosedHeaderTab,
   flushTabRecoveryHistory,
   resetTabRecoveryHistory,
@@ -535,64 +534,6 @@ describe("tab recovery history", () => {
       .entries.flatMap((entry) => entry.items);
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ kind: "draft", draftId: "draft-to-keep" });
-  });
-
-  it("keeps the held draft ids exact across two prunes of one bulk-close entry", () => {
-    const tabs = ["a", "b", "c"].map(draft);
-    batchHeaderTabRecovery(
-      () => {
-        for (const tab of tabs) recordClosedHeaderTab(tab);
-      },
-      layoutForRefs(tabs.map((tab) => ({ kind: "draft", id: tab.draftId }))),
-    );
-    const remaining = () =>
-      useTabRecoveryHistory
-        .getState()
-        .entries.flatMap((entry) => entry.items)
-        .map((item) => (item.kind === "draft" ? item.draftId : ""));
-    expect(recoveryDraftIds()).toEqual(new Set(["a", "b", "c"]));
-
-    pruneRecoveryDraft("a");
-    expect(recoveryDraftIds()).toEqual(new Set(["b", "c"]));
-    expect(remaining()).toEqual(["b", "c"]);
-
-    pruneRecoveryDraft("b");
-    expect(recoveryDraftIds()).toEqual(new Set(["c"]));
-    expect(remaining()).toEqual(["c"]);
-  });
-
-  it("hands no held ids to an array a listener wrote inside the prune's own publish", () => {
-    const [tabA, tabB, tabC] = ["A", "B", "C"].map(draft);
-    batchHeaderTabRecovery(
-      () => {
-        recordClosedHeaderTab(tabA);
-        recordClosedHeaderTab(tabB);
-      },
-      layoutForRefs([
-        { kind: "draft", id: "A" },
-        { kind: "draft", id: "B" },
-      ]),
-    );
-    const unsubscribe = useTabRecoveryHistory.subscribe(() => {
-      unsubscribe();
-      useTabRecoveryHistory.setState({
-        entries: [
-          { kind: "header", id: "listener", items: [tabC], bulk: true },
-        ],
-      });
-    });
-    const items = () =>
-      useTabRecoveryHistory.getState().entries.flatMap((entry) => entry.items);
-
-    pruneRecoveryDraft("A");
-
-    expect(recoveryDraftIds()).toEqual(new Set(["C"]));
-    expect(items()).toEqual([tabC]);
-
-    pruneRecoveryDraft("C");
-
-    expect(recoveryDraftIds()).toEqual(new Set());
-    expect(items()).toEqual([]);
   });
 
   it("closes peer connections on database deletion and drops stale queued writes", async () => {

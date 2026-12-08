@@ -797,8 +797,10 @@ import {
   draftsDeleteV10,
   draftsListV10,
   draftsListV20,
+  draftsListV21,
   draftsListUpgradeV10ToV20,
-  draftsListDowngradeV20ToV10,
+  draftsListUpgradeV20ToV21,
+  draftsListDowngradeV21ToV10,
   draftsPutBlobUpgradeV10ToV11,
   draftsPutBlobUpgradeV11ToV12,
   draftsPutBlobV10,
@@ -14228,15 +14230,19 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: draftsListV20,
           upgradeFromPreviousVersion: draftsListUpgradeV10ToV20,
         },
+        1: {
+          contract: draftsListV21,
+          upgradeFromPreviousVersion: draftsListUpgradeV20ToV21,
+        },
       },
       downgradePathsFromLatest: {
-        1: draftsListDowngradeV20ToV10,
+        1: draftsListDowngradeV21ToV10,
       },
     },
   },

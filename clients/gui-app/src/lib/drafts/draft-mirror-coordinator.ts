@@ -67,8 +67,9 @@ import {
 import {
   isDraftDeleteAbsent,
   isDraftsCapabilityMissing,
+  DRAFT_LIST_OPTIONS,
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-  RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
+  RELEASED_DRAFT_UPSERT_OPTIONS,
 } from "./draft-capability";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 
@@ -84,7 +85,6 @@ import {
   deleteLandingDraftOnHost,
   dropForeignLandingMirrorsAbsent,
   dropLandingAbsentFromList,
-  findLandingDraftById,
   landingDraftIsDirty,
   landingDraftRememberSynced,
   landingDraftsUseDesktopProjection,
@@ -123,6 +123,7 @@ import {
   findInterviewByDraftId,
   interviewDraftIsDirty,
   interviewDraftRememberSynced,
+  useInterviewDraftStore,
 } from "@/stores/composer/interview-draft-store";
 import {
   applyNewChatHostDelete,
@@ -175,13 +176,16 @@ import {
   completeLandingDraftDelete,
   landingDraftIsRetired,
   landingDraftMayRestore,
+  landingDraftPresentation,
   pendingLandingDraftDeleteHostId,
   pendingLandingDraftDeletesForHost,
   pendingLandingDraftRetractHostId,
   retireLandingDraft,
   retireLandingDraftForRetract,
   resolveLandingDraftRetirementOwner,
+  unsettledLandingDraftRetirementIds,
 } from "./landing-draft-retirement";
+import { recoveryDraftIds } from "@/lib/tab-recovery/history";
 
 type SessionEntry = {
   readonly accountId: string | null;
@@ -202,6 +206,7 @@ const sessionClients = new Map<
   VersionedHostRequester<HostRpcRegistry>
 >();
 const knownLandingDraftIds = new Set<string>();
+const applyingDraftIds = new Map<string, number>();
 
 /**
  * The draft lines host deletes took off chat-composer rows: by deleted id,
@@ -672,7 +677,59 @@ export function unbindNewChatDraftHost(epicId: string, hostId: string): void {
   }
 }
 
+function addHeldStoreDraftIds(ids: Set<string>): void {
+  const composer = useComposerDraftStore.getState();
+  for (const draft of Object.values(composer.drafts)) {
+    if (draft !== undefined && draft.draftId !== null) ids.add(draft.draftId);
+  }
+  for (const draftId of Object.keys(composer.pendingSubmittedDraftDeletes)) {
+    ids.add(draftId);
+  }
+  for (const draft of useLandingDraftStore.getState().drafts) {
+    ids.add(draft.id);
+  }
+  for (const chatDrafts of Object.values(
+    useInterviewDraftStore.getState().draftsByAddress,
+  )) {
+    if (chatDrafts === undefined) continue;
+    for (const draft of Object.values(chatDrafts)) {
+      if (draft !== undefined) ids.add(draft.draftId);
+    }
+  }
+  for (const patch of Object.values(
+    useNewConversationModalStore.getState().draftPatchesByEpicId,
+  )) {
+    if (patch !== undefined && patch.draftId !== null) ids.add(patch.draftId);
+  }
+}
+
+function collectHeldDraftIds(): ReadonlySet<string> {
+  const ids = new Set<string>();
+  addHeldStoreDraftIds(ids);
+  for (const draftId of unsettledLandingDraftRetirementIds()) {
+    ids.add(draftId);
+  }
+  if (!desktopLandingSends()) {
+    for (const draftId of recoveryDraftIds()) ids.add(draftId);
+  }
+  for (const draftId of applyingDraftIds.keys()) {
+    ids.add(draftId);
+  }
+  for (const draftId of knownLandingDraftIds) {
+    if (ids.has(draftId)) continue;
+    if (landingDraftPresentation(draftId, undefined) === "retired") {
+      knownLandingDraftIds.delete(draftId);
+      continue;
+    }
+    ids.add(draftId);
+  }
+  return ids;
+}
+
 const sink: DraftMirrorSink = {
+  heldDraftIds() {
+    return collectHeldDraftIds();
+  },
   isDirty(draftId) {
     return (
       landingDraftIsDirty(draftId) ||
@@ -747,8 +804,9 @@ const sink: DraftMirrorSink = {
     if (
       !desktopLandingSends() ||
       knownLanding ||
-      findLandingDraftById(useLandingDraftStore.getState().drafts, draftId) !==
-        undefined
+      useLandingDraftStore
+        .getState()
+        .drafts.some((draft) => draft.id === draftId)
     )
       applyLandingHostDelete(draftId);
     applyComposerLineDelete(draftId, revision, hostId);
@@ -1046,7 +1104,7 @@ function rejectRetiredDraftDocument(document: DraftDocument): boolean {
  */
 function rememberInheritableLandingTab(draftId: string): void {
   const { drafts, activeDraftId } = useLandingDraftStore.getState();
-  const row = findLandingDraftById(drafts, draftId);
+  const row = drafts.find((draft) => draft.id === draftId);
   if (row === undefined || row.closed) {
     inheritableLandingTabs.delete(draftId);
     return;
@@ -1073,10 +1131,9 @@ function rekeyLandingTabInPlace(
   document: Extract<DraftDocument, { kind: "landing" }>,
 ): boolean {
   if (document.supersedes === null) return false;
-  const ancestor = findLandingDraftById(
-    useLandingDraftStore.getState().drafts,
-    document.supersedes,
-  );
+  const ancestor = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === document.supersedes);
   if (ancestor === undefined || ancestor.closed) return false;
   let replaced: TabRef | null;
   try {
@@ -1125,7 +1182,7 @@ function inheritLandingTab(
 ): void {
   if (document.supersedes === null) return;
   const { drafts, activeDraftId } = useLandingDraftStore.getState();
-  const ancestor = findLandingDraftById(drafts, document.supersedes);
+  const ancestor = drafts.find((draft) => draft.id === document.supersedes);
   let view: { readonly active: boolean } | undefined;
   if (ancestor === undefined) {
     view = inheritableLandingTabs.get(document.supersedes);
@@ -1293,6 +1350,13 @@ async function applyHostDocument(
 ): Promise<boolean> {
   if (!stillCurrent()) return false;
   const holderId = holdDocumentBlobs(document);
+  const trackApplying = document.kind !== "stash-entry";
+  if (trackApplying) {
+    applyingDraftIds.set(
+      document.draftId,
+      (applyingDraftIds.get(document.draftId) ?? 0) + 1,
+    );
+  }
   try {
     return await applyHeldHostDocument(
       document,
@@ -1301,6 +1365,14 @@ async function applyHostDocument(
       stillCurrent,
     );
   } finally {
+    if (trackApplying) {
+      const remaining = (applyingDraftIds.get(document.draftId) ?? 0) - 1;
+      if (remaining > 0) {
+        applyingDraftIds.set(document.draftId, remaining);
+      } else {
+        applyingDraftIds.delete(document.draftId);
+      }
+    }
     if (holderId !== null) releasePendingIngestImageHashes(holderId);
   }
 }
@@ -1564,10 +1636,9 @@ export function captureLocalOrdinaryDraft(
 }
 
 function readLocalOrdinaryDraft(draftId: string): LocalOrdinaryDraft | null {
-  const landing = findLandingDraftById(
-    useLandingDraftStore.getState().drafts,
-    draftId,
-  );
+  const landing = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === draftId);
   if (landing !== undefined) {
     if (landing.namedHostId !== null || !landingDraftMayRestore(draftId))
       return null;
@@ -1684,10 +1755,9 @@ function hostIdForDraft(draftId: string): string | null {
   if (landingDeleteHostId !== null) return landingDeleteHostId;
   const pendingDeleteHostId = pendingSubmittedDraftDeleteHostId(draftId);
   if (pendingDeleteHostId !== null) return pendingDeleteHostId;
-  const landing = findLandingDraftById(
-    useLandingDraftStore.getState().drafts,
-    draftId,
-  );
+  const landing = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === draftId);
   if (landing !== undefined) {
     return landing.adoption.state === "adopted"
       ? landing.adoption.hostId
@@ -1719,10 +1789,9 @@ function sessionForDraft(draftId: string): DraftMirrorSession | null {
 }
 
 function routeLocalEdit(draftId: string): void {
-  const landing = findLandingDraftById(
-    useLandingDraftStore.getState().drafts,
-    draftId,
-  );
+  const landing = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === draftId);
   // A foreign row is never written through its adoption host's session:
   // that host is not the placement (a replica's owner, or a host the
   // placement auto-followed away from). Its edit forked it onto a fresh row
@@ -1748,10 +1817,9 @@ function routeLocalDelete(draftId: string): void {
     void retractDraftThroughHost(explicitHostId, draftId);
     return;
   }
-  const landing = findLandingDraftById(
-    useLandingDraftStore.getState().drafts,
-    draftId,
-  );
+  const landing = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === draftId);
   // A foreign row (still in the store: the notice precedes its removal) is
   // not this placement's to `drafts.delete`. Its cloud row is retracted on
   // the user's authority through the placement host instead; the owner
@@ -1846,10 +1914,9 @@ function settleLandingDeleteOutcome(
 }
 
 function routeLocalFlush(draftId: string): void {
-  const landing = findLandingDraftById(
-    useLandingDraftStore.getState().drafts,
-    draftId,
-  );
+  const landing = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === draftId);
   if (landing !== undefined && landing.adoption.state === "unadopted") {
     if (landingAdoptionHostId === null) return;
     const session = sessions.get(landingAdoptionHostId)?.session;
@@ -2012,7 +2079,7 @@ export function upsertMirroredDraft(
     "drafts.upsert",
     { draft },
     {
-      ...RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
+      ...RELEASED_DRAFT_UPSERT_OPTIONS,
       signal,
       dispatchSignal,
     },
@@ -2094,11 +2161,11 @@ function openDraftMirrorSession(
   const session = new DraftMirrorSession({
     hostId: args.hostId,
     rpc: {
-      list: async () => {
+      list: async (draftIds) => {
         const listed = await args.client.requestAsVersion(
           "drafts.list",
-          {},
-          RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
+          draftIds === null ? {} : { draftIds: [...draftIds] },
+          DRAFT_LIST_OPTIONS,
         );
         if (sessions.get(args.hostId)?.session === session) {
           setCloudScopeId(args.hostId, listed.scopeId ?? null);
@@ -2284,6 +2351,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   drainingWrites.clear();
   sessionClients.clear();
   knownLandingDraftIds.clear();
+  applyingDraftIds.clear();
   deletedComposerLines.clear();
   cloudScopeIdByHost.clear();
   composerHostByDraftKey.clear();
@@ -2806,10 +2874,9 @@ export function cloudDraftHeadSettled(summary: CloudChatSummary): boolean {
     return true;
   }
   const mirrorId = record.mirrorId;
-  const mirror = findLandingDraftById(
-    useLandingDraftStore.getState().drafts,
-    mirrorId,
-  );
+  const mirror = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === mirrorId);
   // Present AND this row's. Cloud ids are host-minted, so another owner's
   // row under the same id installs over this mirror's id; the record is
   // keyed per row and would otherwise keep answering "settled" for a mirror

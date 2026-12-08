@@ -79,7 +79,6 @@ import {
   recordDesktopLandingDraftRetirement,
   retireLandingDraft,
 } from "@/lib/drafts/landing-draft-retirement";
-import { DraftIdIndex } from "@/lib/drafts/draft-id-index";
 import {
   resolvePrimaryPath,
   trimFoldersPreservingPrimary,
@@ -1140,7 +1139,8 @@ function destroyLandingDraft(
   id: string,
   cause: "discard" | "host-delete" | "pending-launch",
 ): void {
-  const closing = findLandingDraftById(get().drafts, id);
+  const { drafts, activeDraftId } = get();
+  const closing = drafts.find((d) => d.id === id);
   if (closing === undefined) {
     if (cause === "host-delete") {
       if (!desktopLandingSends()) completeLandingDraftDelete(id);
@@ -1166,12 +1166,9 @@ function destroyLandingDraft(
   ) {
     notifyDraftLocalDelete(id);
   }
-  // From the store as it stands: closing the row's runtime flushed its
-  // pending edit into it.
-  const flushed = get();
   set({
-    drafts: withoutLandingDrafts(flushed.drafts, new Set([id])),
-    activeDraftId: flushed.activeDraftId === id ? null : flushed.activeDraftId,
+    drafts: drafts.filter((d) => d.id !== id),
+    activeDraftId: activeDraftId === id ? null : activeDraftId,
   });
   scheduleLandingImageReconcile();
 }
@@ -1433,24 +1430,13 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         };
         if (input.displacedRecovery !== undefined)
           return projectDisplacedRecovery(next, input.displacedRecovery);
-        if (findLandingDraftById(get().drafts, input.id) !== undefined)
-          return false;
+        if (get().drafts.some((draft) => draft.id === input.id)) return false;
         const before = get().drafts;
         try {
           // Partial set: `activeDraftId` is deliberately left where it is.
-          set((state) => {
-            const unique = uniqueLandingDrafts(state.drafts);
-            const drafts = [...unique, next];
-            // Rows the dedupe removed are not told to the index, which the
-            // next lookup then builds.
-            if (unique.length === state.drafts.length)
-              landingIndex.carry(state.drafts, drafts, {
-                left: [],
-                arrived: { draftId: next.id, location: next },
-                moved: [],
-              });
-            return { drafts };
-          });
+          set((state) => ({
+            drafts: [...uniqueLandingDrafts(state.drafts), next],
+          }));
         } catch (error: unknown) {
           // persist sets memory first, then writes storage, and a refused
           // write throws out of `set` with the row already in memory. For a
@@ -1597,25 +1583,22 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       dropLocalMirror: (id) => {
-        const current = findLandingDraftById(get().drafts, id);
+        const { drafts, activeDraftId } = get();
+        const current = drafts.find((d) => d.id === id);
         if (current === undefined || current.adoption.state !== "adopted") {
           return;
         }
         draftRuntimeRegistry.close(id);
-        // From the store as it stands: closing the row's runtime flushed its
-        // pending edit into it.
-        const flushed = get();
         set({
-          drafts: withoutLandingDrafts(flushed.drafts, new Set([id])),
-          activeDraftId:
-            flushed.activeDraftId === id ? null : flushed.activeDraftId,
+          drafts: drafts.filter((d) => d.id !== id),
+          activeDraftId: activeDraftId === id ? null : activeDraftId,
         });
         scheduleLandingImageReconcile();
       },
 
       setActiveDraft: (id) => {
         if (!landingDraftMayRestore(id)) return;
-        const draft = findLandingDraftById(get().drafts, id);
+        const draft = get().drafts.find((d) => d.id === id);
         if (draft === undefined || !isOpenLandingDraft(draft)) return;
         set({ activeDraftId: id });
       },
@@ -1626,7 +1609,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       setDraftContent: (id, content, selection) => {
-        const draft = findLandingDraftById(get().drafts, id);
+        const draft = get().drafts.find((d) => d.id === id);
         if (!draft) return;
         // The in-memory draft content is CANONICAL: it is both the source the
         // serializers read AND the source `openDraft` re-seeds the keyed remount
@@ -1645,18 +1628,23 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           ? landingContentEdit(draft)
           : { generation: draft.generation + 1 };
         set((state) => ({
-          drafts: withLandingDraftUpdated(state.drafts, id, () => ({
-            content,
-            selection,
-            lastTouchedAt: Date.now(),
-            ...edit,
-          })),
+          drafts: state.drafts.map((d) =>
+            d.id === id
+              ? {
+                  ...d,
+                  content,
+                  selection,
+                  lastTouchedAt: Date.now(),
+                  ...edit,
+                }
+              : d,
+          ),
         }));
         notifyDraftLocalEdit(id);
       },
 
       setDraftSelection: (id, selection) => {
-        const draft = findLandingDraftById(get().drafts, id);
+        const draft = get().drafts.find((d) => d.id === id);
         if (!draft) return;
         if (sameDraftSelection(draft.selection, selection)) return;
         // A caret move on a row this host does not own (or whose owner the
@@ -1665,11 +1653,16 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         // the owner's later documents and has no queued flush).
         const local = landingRowIsForeign(draft);
         set((state) => ({
-          drafts: withLandingDraftUpdated(state.drafts, id, (d) => ({
-            selection,
-            lastTouchedAt: Date.now(),
-            generation: local ? d.generation : d.generation + 1,
-          })),
+          drafts: state.drafts.map((d) =>
+            d.id === id
+              ? {
+                  ...d,
+                  selection,
+                  lastTouchedAt: Date.now(),
+                  generation: local ? d.generation : d.generation + 1,
+                }
+              : d,
+          ),
         }));
         if (!local) notifyDraftLocalEdit(id);
       },
@@ -2986,101 +2979,10 @@ function nonNegativeNumber(value: unknown): number {
     : 0;
 }
 
-/** Each draft id's row in the current `drafts` array. */
-const landingIndex = new DraftIdIndex<
-  ReadonlyArray<LandingDraftTab>,
-  LandingDraftTab
->((drafts, add) => {
-  for (const draft of drafts) add(draft.id, draft);
-});
-useLandingDraftStore.subscribe((state) => {
-  landingIndex.release(state.drafts);
-});
-
-/** The row `drafts` holds for `draftId`, the first where two carry it. */
-export function findLandingDraftById(
-  drafts: ReadonlyArray<LandingDraftTab>,
-  draftId: string,
-): LandingDraftTab | undefined {
-  return landingIndex.find(drafts, draftId);
-}
-
-/**
- * `drafts` with `update`'s fields written onto each row carrying `draftId`,
- * telling the id index about the row it replaced so a lookup after it builds
- * nothing.
- */
-function withLandingDraftUpdated(
-  drafts: ReadonlyArray<LandingDraftTab>,
-  draftId: string,
-  update: (draft: LandingDraftTab) => Omit<Partial<LandingDraftTab>, "id">,
-): ReadonlyArray<LandingDraftTab> {
-  const next: LandingDraftTab[] = [];
-  let first: LandingDraftTab | null = null;
-  for (const draft of drafts) {
-    if (draft.id !== draftId) {
-      next.push(draft);
-      continue;
-    }
-    const row = { ...draft, ...update(draft) };
-    first ??= row;
-    next.push(row);
-  }
-  landingIndex.carry(
-    drafts,
-    next,
-    first === null
-      ? { left: [], arrived: null, moved: [] }
-      : {
-          left: [draftId],
-          arrived: { draftId, location: first },
-          moved: [],
-        },
-  );
-  return next;
-}
-
-function withLandingDraftFields(
-  drafts: ReadonlyArray<LandingDraftTab>,
-  draftId: string,
-  fields: Omit<Partial<LandingDraftTab>, "id">,
-): ReadonlyArray<LandingDraftTab> {
-  return withLandingDraftUpdated(drafts, draftId, () => fields);
-}
-
-/** `drafts` with `row` last, in place of any row carrying its id. */
-function withLandingDraftLast(
-  drafts: ReadonlyArray<LandingDraftTab>,
-  row: LandingDraftTab,
-): ReadonlyArray<LandingDraftTab> {
-  const next = [...drafts.filter((draft) => draft.id !== row.id), row];
-  landingIndex.carry(drafts, next, {
-    left: [row.id],
-    arrived: { draftId: row.id, location: row },
-    moved: [],
-  });
-  return next;
-}
-
-/** `drafts` without the rows carrying `draftIds`. */
-function withoutLandingDrafts(
-  drafts: ReadonlyArray<LandingDraftTab>,
-  draftIds: ReadonlySet<string>,
-): ReadonlyArray<LandingDraftTab> {
-  const next = drafts.filter((draft) => !draftIds.has(draft.id));
-  landingIndex.carry(drafts, next, {
-    left: [...draftIds],
-    arrived: null,
-    moved: [],
-  });
-  return next;
-}
-
 export function landingDraftIsDirty(draftId: string): boolean {
-  const draft = findLandingDraftById(
-    useLandingDraftStore.getState().drafts,
-    draftId,
-  );
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === draftId);
   return (
     draft !== undefined &&
     draft.generation > draft.syncedGeneration &&
@@ -3124,10 +3026,9 @@ export function landingDraftRememberSynced(
   // `setState` here re-renders every reader of the drafts and writes the whole
   // store where local persistence is on (web, mobile), so a row this leaves
   // as it was is not written.
-  const draft = findLandingDraftById(
-    useLandingDraftStore.getState().drafts,
-    draftId,
-  );
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === draftId);
   if (draft === undefined) return;
   // A revision numbers a row on ONE host, so the clamp below belongs to
   // one numbering line and must not outlive it. `adoptLandingDraft` moves
@@ -3176,7 +3077,9 @@ export function landingDraftRememberSynced(
   };
   if (shallow({ ...draft, ...synced }, draft)) return;
   useLandingDraftStore.setState((state) => ({
-    drafts: withLandingDraftFields(state.drafts, draftId, synced),
+    drafts: state.drafts.map((entry) =>
+      entry.id === draftId ? { ...entry, ...synced } : entry,
+    ),
   }));
 }
 
@@ -3243,23 +3146,26 @@ export function followSandboxSetupStage(
  * own row on the placement host follows the host's portable value.
  */
 export function reopenLandingDraftView(draftId: string): void {
-  const draft = findLandingDraftById(
-    useLandingDraftStore.getState().drafts,
-    draftId,
-  );
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === draftId);
   if (draft === undefined || !draft.closed || !landingRowIsForeign(draft)) {
     return;
   }
   useLandingDraftStore.setState((state) => ({
-    drafts: withLandingDraftFields(state.drafts, draftId, { closed: false }),
+    drafts: state.drafts.map((d) =>
+      d.id === draftId ? { ...d, closed: false } : d,
+    ),
   }));
 }
 
 export function adoptLandingDraft(draftId: string, hostId: string): void {
   useLandingDraftStore.setState((state) => ({
-    drafts: withLandingDraftFields(state.drafts, draftId, {
-      adoption: { state: "adopted", hostId },
-    }),
+    drafts: state.drafts.map((draft) =>
+      draft.id === draftId
+        ? { ...draft, adoption: { state: "adopted", hostId } }
+        : draft,
+    ),
   }));
 }
 
@@ -3375,10 +3281,9 @@ function runSettingsKeyForHostDocument(
     projectedLandingLineage[previous]?.status === "retired"
   )
     return undefined;
-  const ancestor = findLandingDraftById(
-    useLandingDraftStore.getState().drafts,
-    previous,
-  );
+  const ancestor = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === previous);
   return (
     ancestor?.runSettingsKey ?? lineageKey(projectedLandingLineage, previous)
   );
@@ -3454,10 +3359,9 @@ export function applyLandingHostDocument(
 ): boolean {
   if (document.kind !== "landing" || !landingDraftMayRestore(document.draftId))
     return false;
-  const existing = findLandingDraftById(
-    useLandingDraftStore.getState().drafts,
-    document.draftId,
-  );
+  const existing = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === document.draftId);
   // Image reads can finish out of order after subscribe-frame admission.
   // Cloud heads use synthetic revision 0 (unknown), even for a newer head
   // fetched while the owner is offline. Compare only actual host revisions;
@@ -3480,7 +3384,9 @@ export function applyLandingHostDocument(
     if (importedEdit) {
       const edit = landingContentEdit(existing);
       useLandingDraftStore.setState((state) => ({
-        drafts: withLandingDraftFields(state.drafts, document.draftId, edit),
+        drafts: state.drafts.map((draft) =>
+          draft.id === document.draftId ? { ...draft, ...edit } : draft,
+        ),
       }));
     }
     // A local edit in flight wins on content; the host wins on placement.
@@ -3498,9 +3404,8 @@ export function applyLandingHostDocument(
   }
   const next = landingRowFromHostDocument(document, content, existing);
   useLandingDraftStore.setState((state) => {
-    const drafts = evictAdoptedLandingMirrors(
-      withLandingDraftLast(state.drafts, next),
-    );
+    const without = state.drafts.filter((draft) => draft.id !== next.id);
+    const drafts = evictAdoptedLandingMirrors([...without, next]);
     const activeDraftId =
       next.closed && state.activeDraftId === next.id
         ? null
@@ -3527,10 +3432,9 @@ function rememberHostDocumentRunSettingsSuccessor(
 ): void {
   if (document.supersedes === null || draft.runSettingsKey === undefined)
     return;
-  const predecessor = findLandingDraftById(
-    useLandingDraftStore.getState().drafts,
-    document.supersedes,
-  );
+  const predecessor = useLandingDraftStore
+    .getState()
+    .drafts.find((row) => row.id === document.supersedes);
   publishLandingLineage({
     kind: "link",
     predecessor: document.supersedes,
@@ -3543,7 +3447,7 @@ function rememberHostDocumentRunSettingsSuccessor(
 
 export function applyLandingHostDelete(draftId: string): void {
   const store = useLandingDraftStore.getState();
-  const prior = findLandingDraftById(store.drafts, draftId);
+  const prior = store.drafts.find((draft) => draft.id === draftId);
   if (
     desktopLandingSends() &&
     !recordDesktopLandingDraftRetirement(draftId, null, true)
@@ -3678,10 +3582,11 @@ export function rememberLandingBlobsOnHost(
 ): void {
   if (hashes.length === 0) return;
   useLandingDraftStore.setState((state) => ({
-    drafts: withLandingDraftUpdated(state.drafts, draftId, (draft) => {
+    drafts: state.drafts.map((draft) => {
+      if (draft.id !== draftId) return draft;
       const next = new Set(draft.confirmedHostBlobHashes);
       for (const hash of hashes) next.add(hash);
-      return { confirmedHostBlobHashes: [...next] };
+      return { ...draft, confirmedHostBlobHashes: [...next] };
     }),
   }));
 }
@@ -3712,7 +3617,7 @@ function evictAdoptedLandingMirrors(
       .slice(0, overflow)
       .map((draft) => draft.id),
   );
-  return withoutLandingDrafts(drafts, evictIds);
+  return drafts.filter((draft) => !evictIds.has(draft.id));
 }
 
 /**

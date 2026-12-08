@@ -14,11 +14,12 @@ import type {
   StatusChangeHandler,
   StreamConnectionStatus,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
-import type {
-  DraftDocument,
-  DraftWrite,
-  DraftsListResponse,
-  DraftsSubscribeServerFrameV11,
+import {
+  DRAFTS_LIST_NAMED_IDS_MAX,
+  type DraftDocument,
+  type DraftWrite,
+  type DraftsListResponse,
+  type DraftsSubscribeServerFrameV11,
 } from "@traycer/protocol/host";
 import {
   DraftMirrorSession,
@@ -221,7 +222,9 @@ function createStreamHarness(): {
 }
 
 function createRpc(handlers: {
-  readonly list: () => Promise<DraftsListResponse>;
+  readonly list: (
+    draftIds: ReadonlySet<string> | null,
+  ) => Promise<DraftsListResponse>;
   readonly upsert: (
     write: DraftWrite,
   ) => Promise<{ readonly draft: DraftDocument }>;
@@ -282,6 +285,7 @@ function createSink(options: {
   readonly dirty: Set<string>;
   readonly writes: DraftDirtyWrite[];
   readonly pendingDeletes?: Set<string>;
+  readonly heldDraftIds?: () => ReadonlySet<string>;
   readonly prepareWrite?: DraftMirrorSink["prepareWrite"];
   readonly collectDirtyWrites?: DraftMirrorSink["collectDirtyWrites"];
   readonly rememberSynced?: DraftMirrorSink["rememberSynced"];
@@ -330,6 +334,13 @@ function createSink(options: {
     scopes,
     synced,
     settles,
+    heldDraftIds:
+      options.heldDraftIds ??
+      (() =>
+        new Set([
+          ...options.dirty,
+          ...options.writes.map((entry) => entry.write.draftId),
+        ])),
     isDirty: (draftId) => options.dirty.has(draftId),
     isDeletePending: (draftId) => options.pendingDeletes?.has(draftId) ?? false,
     pendingDeletesForHost: () =>
@@ -401,6 +412,7 @@ function createRetractTrackingSink(
   };
   return {
     settles,
+    heldDraftIds: () => new Set(),
     isDirty: (_draftId) => {
       void _draftId;
       return false;
@@ -1702,6 +1714,7 @@ describe("DraftMirrorSession", () => {
       return Promise.resolve();
     };
     const sink: DraftMirrorSink = {
+      heldDraftIds: () => new Set(["draft-x"]),
       isDirty: (draftId) => composerDraftIsDirty(draftId),
       isDeletePending: () => false,
       pendingDeletesForHost: () => [],
@@ -1860,6 +1873,7 @@ describe("DraftMirrorSession", () => {
       return Promise.resolve();
     };
     const sink: DraftMirrorSink = {
+      heldDraftIds: () => new Set(["draft-x"]),
       isDirty: (draftId) => composerDraftIsDirty(draftId),
       isDeletePending: () => false,
       pendingDeletesForHost: () => [],
@@ -2066,6 +2080,7 @@ describe("DraftMirrorSession", () => {
     bindLandingAdoptionHost(HOST_ID);
     const upserted: string[] = [];
     const sink: DraftMirrorSink = {
+      heldDraftIds: () => new Set(),
       isDeletePending: () => false,
       pendingDeletesForHost: () => [],
       settleDelete: (_hostId, _draftId, _outcome) => {
@@ -2760,5 +2775,282 @@ describe("DraftMirrorSession", () => {
     expect(
       isDraftBlobConfirmed("host-close-fence-control", hash, BLOB_OWNER),
     ).toBe(true);
+  });
+
+  it("sends the named set at DRAFTS_LIST_NAMED_IDS_MAX when held count equals the cap", async () => {
+    const heldIds = new Set<string>();
+    for (let index = 0; index < DRAFTS_LIST_NAMED_IDS_MAX; index += 1) {
+      heldIds.add(`held-${index}`);
+    }
+    const listCalls: Array<ReadonlySet<string> | null> = [];
+    let markBootDone: () => void = () => undefined;
+    const bootDone = new Promise<void>((resolve) => {
+      markBootDone = resolve;
+    });
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      rpc: createRpc({
+        list: (draftIds) => {
+          listCalls.push(draftIds === null ? null : new Set(draftIds));
+          return Promise.resolve(listResponse([], 5, EMPTY_LIST_TOMBSTONES));
+        },
+        upsert: (write) =>
+          Promise.resolve({
+            draft: landingDocument({
+              draftId: write.draftId,
+              revision: write.revision,
+            }),
+          }),
+        delete: () => Promise.resolve({ deleted: true }),
+      }),
+      streamClient: createStreamHarness().client,
+      sink: createSink({
+        dirty: new Set(),
+        writes: [],
+        heldDraftIds: () => new Set(heldIds),
+        collectDirtyWrites: () => {
+          markBootDone();
+          return Promise.resolve([]);
+        },
+      }),
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+      now: () => 0,
+    });
+
+    session.start();
+    await bootDone;
+    session.close();
+
+    expect(listCalls).toHaveLength(1);
+    expect(listCalls[0]?.size).toBe(DRAFTS_LIST_NAMED_IDS_MAX);
+  });
+
+  it("omits draftIds and skips the delta list when held count exceeds DRAFTS_LIST_NAMED_IDS_MAX", async () => {
+    const heldIds = new Set<string>();
+    for (let index = 0; index < DRAFTS_LIST_NAMED_IDS_MAX + 1; index += 1) {
+      heldIds.add(`held-${index}`);
+    }
+    const listCalls: Array<ReadonlySet<string> | null> = [];
+    let releaseList: () => void = () => undefined;
+    const listPending = new Promise<void>((resolve) => {
+      releaseList = resolve;
+    });
+    let markListStarted: () => void = () => undefined;
+    const listStarted = new Promise<void>((resolve) => {
+      markListStarted = resolve;
+    });
+    let markBootDone: () => void = () => undefined;
+    const bootDone = new Promise<void>((resolve) => {
+      markBootDone = resolve;
+    });
+    const sink = createSink({
+      dirty: new Set(),
+      writes: [],
+      heldDraftIds: () => new Set(heldIds),
+      collectDirtyWrites: () => {
+        markBootDone();
+        return Promise.resolve([]);
+      },
+    });
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      rpc: createRpc({
+        list: async (draftIds) => {
+          listCalls.push(draftIds === null ? null : new Set(draftIds));
+          markListStarted();
+          await listPending;
+          return listResponse([], 9, [
+            { draftId: "held-0", revision: 2 },
+            { draftId: "gained-mid-list", revision: 1 },
+          ]);
+        },
+        upsert: (write) =>
+          Promise.resolve({
+            draft: landingDocument({
+              draftId: write.draftId,
+              revision: write.revision,
+            }),
+          }),
+        delete: () => Promise.resolve({ deleted: true }),
+      }),
+      streamClient: createStreamHarness().client,
+      sink,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+      now: () => 0,
+    });
+
+    session.start();
+    await listStarted;
+    heldIds.add("gained-mid-list");
+    releaseList();
+    await bootDone;
+    session.close();
+
+    expect(listCalls).toEqual([null]);
+    expect(sink.deletes).toEqual(["held-0", "gained-mid-list"]);
+  });
+
+  it("preserves a newer delete subscribe tombstone when an older listed tombstone applies afterwards", async () => {
+    const stream = createStreamHarness();
+    let listCallCount = 0;
+    let markApplyingRow: () => void = () => undefined;
+    const applyingRow = new Promise<void>((resolve) => {
+      markApplyingRow = resolve;
+    });
+    let releaseApplyRow: () => void = () => undefined;
+    const applyRowGate = new Promise<void>((resolve) => {
+      releaseApplyRow = resolve;
+    });
+    let markSubscribed: () => void = () => undefined;
+    const subscribed = new Promise<void>((resolve) => {
+      markSubscribed = resolve;
+    });
+    let markCanaryApplied: () => void = () => undefined;
+    const canaryApplied = new Promise<void>((resolve) => {
+      markCanaryApplied = resolve;
+    });
+    let markRev7Applied: () => void = () => undefined;
+    const rev7Applied = new Promise<void>((resolve) => {
+      markRev7Applied = resolve;
+    });
+    let markDeleteFrameApplied: () => void = () => undefined;
+    const deleteFrameApplied = new Promise<void>((resolve) => {
+      markDeleteFrameApplied = resolve;
+    });
+
+    const baseSink = createSink({
+      dirty: new Set(),
+      writes: [],
+      heldDraftIds: () => new Set(["tomb-race"]),
+      applyUpsert: async (document) => {
+        baseSink.upserts.push(document);
+        if (document.draftId === "yielding-row") {
+          markApplyingRow();
+          await applyRowGate;
+        }
+        if (document.draftId === "canary") {
+          markCanaryApplied();
+        }
+        if (document.draftId === "tomb-race" && document.revision === 7) {
+          markRev7Applied();
+        }
+      },
+    });
+    const sink: DraftMirrorSink & {
+      readonly upserts: DraftDocument[];
+      readonly deletes: string[];
+    } = {
+      ...baseSink,
+      applyDelete: (draftId, revision, hostId) => {
+        baseSink.applyDelete(draftId, revision, hostId);
+        if (draftId === "tomb-race" && revision === 6) {
+          markDeleteFrameApplied();
+        }
+      },
+    };
+    const streamClient: DraftsStreamSubscribe = {
+      subscribeAtVersion: (method, version, params) => {
+        const subscribedSession = stream.client.subscribeAtVersion?.(
+          method,
+          version,
+          params,
+        );
+        if (subscribedSession === undefined) {
+          throw new Error("expected stream session");
+        }
+        markSubscribed();
+        return subscribedSession;
+      },
+    };
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      rpc: createRpc({
+        list: () => {
+          listCallCount += 1;
+          if (listCallCount === 1) {
+            return Promise.resolve(listResponse([], 1, EMPTY_LIST_TOMBSTONES));
+          }
+          return Promise.resolve(
+            listResponse(
+              [landingDocument({ draftId: "yielding-row", revision: 1 })],
+              10,
+              [{ draftId: "tomb-race", revision: 4 }],
+            ),
+          );
+        },
+        upsert: (write) =>
+          Promise.resolve({
+            draft: landingDocument({
+              draftId: write.draftId,
+              revision: write.revision,
+            }),
+          }),
+        delete: () => Promise.resolve({ deleted: true }),
+      }),
+      streamClient,
+      sink,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+      now: () => 0,
+    });
+
+    session.start();
+    await subscribed;
+    const secondBoot = session.refresh();
+    await applyingRow;
+
+    stream.emit({
+      kind: "delete",
+      hasBinaryPayload: false,
+      storeSeq: 11,
+      draftId: "tomb-race",
+      revision: 6,
+    });
+    await deleteFrameApplied;
+
+    releaseApplyRow();
+    await secondBoot;
+
+    // Revision 5 beats the stale rev-4 tombstone from the list response, so
+    // only preserving rev 6 from the subscribe delete keeps rev 5 rejected.
+    stream.emit({
+      kind: "upsert",
+      hasBinaryPayload: false,
+      storeSeq: 12,
+      draftId: "tomb-race",
+      revision: 5,
+      draft: landingDocument({ draftId: "tomb-race", revision: 5 }),
+    });
+    stream.emit({
+      kind: "upsert",
+      hasBinaryPayload: false,
+      storeSeq: 13,
+      draftId: "canary",
+      revision: 1,
+      draft: landingDocument({ draftId: "canary", revision: 1 }),
+    });
+    await canaryApplied;
+
+    stream.emit({
+      kind: "upsert",
+      hasBinaryPayload: false,
+      storeSeq: 14,
+      draftId: "tomb-race",
+      revision: 7,
+      draft: landingDocument({ draftId: "tomb-race", revision: 7 }),
+    });
+    await rev7Applied;
+    session.close();
+
+    expect(sink.deletes).toEqual(["tomb-race"]);
+    expect(
+      sink.upserts.map((draft) => ({
+        draftId: draft.draftId,
+        revision: draft.revision,
+      })),
+    ).toEqual([
+      { draftId: "yielding-row", revision: 1 },
+      { draftId: "canary", revision: 1 },
+      { draftId: "tomb-race", revision: 7 },
+    ]);
   });
 });

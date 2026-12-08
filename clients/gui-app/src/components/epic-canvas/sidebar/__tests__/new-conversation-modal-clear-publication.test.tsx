@@ -33,6 +33,7 @@ it("drops the queued modal write when another window Clears before the host is a
       retract: () => Promise.resolve({ retracted: false }),
     },
     sink: {
+      heldDraftIds: () => new Set(),
       applyUpsert: () => Promise.resolve(),
       openListing: () => ({
         queueUpsert: () => Promise.resolve({ installed: Promise.resolve() }),
