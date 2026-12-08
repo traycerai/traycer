@@ -495,7 +495,6 @@ function ProviderSkillsTabBody({
                 ? PERSONAL_ENTRY_LOCKED_TEXT
                 : SKILL_EDIT_REVOKED_TEXT
             }
-            onDraftHeldChange={null}
             canUpdate={openSkillUpdatable}
             origin={skillOriginDisplay(openSkill)}
             updatePending={updatePending}

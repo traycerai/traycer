@@ -1023,7 +1023,6 @@ function EnvironmentSkillDetail(props: {
       lockedNote={null}
       canEdit={false}
       editRevokedNote={null}
-      onDraftHeldChange={null}
       canUpdate={props.canUpdate}
       origin={skillOriginLine(props.skill)}
       updatePending={props.updatePending}

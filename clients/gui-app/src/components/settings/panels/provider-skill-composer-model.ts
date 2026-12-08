@@ -147,17 +147,6 @@ export interface SkillDestination {
 export type SkillAudience = "shared" | "provider";
 
 /**
- * The environment this host serves: the one whose views reach this host's
- * harnesses, so the one a skill written here has to land in. `name` is
- * "Personal" or the team's.
- */
-export interface ServedSkillEnvironment {
-  readonly environmentId: string;
-  readonly name: string;
-  readonly team: boolean;
-}
-
-/**
  * The audiences the composer offers, the default first.
  *
  * A host that runs environments takes no write to the shared folder; one that

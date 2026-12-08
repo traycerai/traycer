@@ -18,7 +18,6 @@ const shared = vi.hoisted(() => ({
   skills: [] as ProviderSkill[],
   scope: "global" as ProviderNativeScope,
   promotions: [] as Array<{ scope: string; name: string }>,
-  importDialogs: [] as string[],
   importTargets: [] as unknown[],
   served: { environmentId: "env_me", name: "Personal", team: false } as {
     environmentId: string;
@@ -105,15 +104,6 @@ vi.mock(
     },
   }),
 );
-vi.mock(
-  "@/components/settings/environment/environment-skill-import-dialog",
-  () => ({
-    EnvironmentSkillImportDialog: (props: { initialSource: string }) => {
-      shared.importDialogs.push(props.initialSource);
-      return <div data-testid="environment-import" />;
-    },
-  }),
-);
 
 const HAND_PLACED: ProviderSkill = {
   name: "hand-placed",
@@ -174,7 +164,6 @@ beforeEach(() => {
   shared.skills = [HAND_PLACED, OWN];
   shared.scope = "global";
   shared.promotions = [];
-  shared.importDialogs = [];
 });
 
 afterEach(cleanup);
