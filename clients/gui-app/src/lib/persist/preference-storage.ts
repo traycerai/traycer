@@ -3025,7 +3025,16 @@ class DesktopPreferences implements PreferenceBackend {
     copy: PreferenceCopy,
     record: PreferenceRecord,
   ): void {
-    if (record.revision <= Math.max(copy.revision, this.snapshotRevision)) {
+    const floor = Math.max(copy.revision, this.snapshotRevision);
+    if (record.revision < floor) return;
+    if (
+      record.revision === floor &&
+      !(
+        record.draftProjection === true &&
+        record.revision === copy.revision &&
+        record.revision > this.snapshotRevision
+      )
+    ) {
       return;
     }
     this.apply(key, copy, record);
@@ -3116,6 +3125,14 @@ function hold(copy: PreferenceCopy, record: PreferenceRecord): void {
       copy.held?.draftProjection === true
         ? { ...record, draftProjection: true }
         : record;
+    return;
+  }
+  if (
+    record.draftProjection === true &&
+    record.revision >= copy.revision &&
+    copy.held.draftProjection !== true
+  ) {
+    copy.held = { ...copy.held, draftProjection: true };
   }
 }
 
