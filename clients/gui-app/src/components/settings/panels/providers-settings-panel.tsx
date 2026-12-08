@@ -10,13 +10,16 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import {
   PROVIDER_DISPLAY_NAMES,
   type ProviderCliState,
 } from "@traycer/protocol/host/provider-schemas";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { HostQueryResult } from "@/hooks/host/use-host-query";
+import type {
+  HostRpcError,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import {
@@ -162,7 +165,7 @@ type ProvidersListResponse = ResponseOfMethod<
   HostRpcRegistry,
   "providers.list"
 >;
-type ProvidersListQuery = HostQueryResult<ProvidersListResponse>;
+type ProvidersListQuery = UseQueryResult<ProvidersListResponse, HostRpcError>;
 
 // Wire ids (`providerSettingsTabSchema`) are NOT display strings: they ride
 // `supportedTabs`, which a released client decodes through a single

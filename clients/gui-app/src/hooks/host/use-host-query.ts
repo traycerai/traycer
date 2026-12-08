@@ -205,30 +205,6 @@ export interface UseHostQueryWithResponseMapOptions<
 }
 
 /**
- * A host read's result. `computerNeeded` is set beside the error when the
- * method is a computer's own and the client it is read on is Traycer cloud,
- * which refused it before sending (`E_COMPUTER_NEEDED`): a surface that knows
- * shows "Connect a computer" in its place.
- */
-export type HostQueryResult<TData> = UseQueryResult<TData, HostRpcError> & {
-  readonly computerNeeded: boolean;
-};
-
-/**
- * Adds `computerNeeded` as a getter, so `result.error` is read, and tracked
- * by the query observer, only by a consumer that reads the flag.
- */
-function attachComputerNeeded<TData>(
-  result: UseQueryResult<TData, HostRpcError>,
-): asserts result is HostQueryResult<TData> {
-  Object.defineProperty(result, "computerNeeded", {
-    configurable: true,
-    enumerable: true,
-    get: () => result.error?.code === "E_COMPUTER_NEEDED",
-  });
-}
-
-/**
  * `useHostQuery`'s options, derived from `UseHostQueryWithResponseMapOptions`
  * (dropping `mapResponse`, which `useHostQuery` fixes to the identity) so the
  * two option shapes can't drift out of sync.
@@ -400,7 +376,7 @@ export function useHostQuery<
   Method extends keyof Registry & keyof HostRpcRegistry & string,
 >(
   args: UseHostQueryOptions<Registry, Method>,
-): HostQueryResult<ResponseOfMethod<Registry, Method>> {
+): UseQueryResult<ResponseOfMethod<Registry, Method>, HostRpcError> {
   return useHostQueryWithResponseMap<
     Registry,
     Method,
@@ -429,7 +405,7 @@ export function useHostQueryWithResponseMap<
     TData,
     TRequestContext
   >,
-): HostQueryResult<TData> {
+): UseQueryResult<TData, HostRpcError> {
   const { client, method, params, mapResponse } = args;
   const queryClient = useQueryClient();
   const conditionPollCoordinator =
@@ -535,7 +511,7 @@ export function useHostQueryWithResponseMap<
       }
     });
 
-  const result = useQuery<TData, HostRpcError, TData>(
+  return useQuery<TData, HostRpcError, TData>(
     queryOptions<TData, HostRpcError, TData>({
       ...queryOptionsWithoutReservedFields,
       ...tablePollingOptions,
@@ -572,8 +548,6 @@ export function useHostQueryWithResponseMap<
       },
     }),
   );
-  attachComputerNeeded(result);
-  return result;
 }
 
 function shareHostStatus(previous: unknown, next: unknown): unknown {

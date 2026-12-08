@@ -53,7 +53,6 @@ import {
   PROVIDER_SETTINGS_UNREADABLE_MESSAGE_PREFIX,
 } from "@/lib/providers/provider-settings-unreadable-error";
 import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostScopeStatus } from "@/components/settings/host-scope/host-scope-status";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -1340,10 +1339,11 @@ vi.mock("@/components/ui/select", async () => {
  */
 type ScopeClientStub = { readonly getActiveHostId: () => string };
 
-/** The window's effective host: the pool when Traycer cloud is serving. */
-const effectiveHost = vi.hoisted((): { id: string | null } => ({ id: null }));
-vi.mock("@/hooks/host/use-effective-host-id", () => ({
-  useEffectiveHostId: () => effectiveHost.id,
+/** Traycer cloud serving with no computer to query. */
+const cloud = vi.hoisted(() => ({ withoutComputer: false }));
+vi.mock("@/lib/host/serving-decision", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/serving-decision")>()),
+  usePoolWithoutComputer: () => cloud.withoutComputer,
 }));
 
 const hostScopeMocks: {
@@ -3085,7 +3085,7 @@ describe("<ProvidersSettingsPanel />", () => {
     hostScopeMocks.host = undefined;
     hostScopeMocks.hosts = undefined;
     providerMocks.listReads = 0;
-    effectiveHost.id = null;
+    cloud.withoutComputer = false;
     // Reset alongside the rest: a test that pins an unusable status would
     // otherwise leave every later one scoped to a host with no client.
     hostScopeMocks.status = undefined;
@@ -4577,7 +4577,7 @@ describe("<ProvidersSettingsPanel />", () => {
   });
 
   it("shows one Connect a computer button and reads no providers when Traycer cloud has no computer to read", () => {
-    effectiveHost.id = POOL_HOST_ID;
+    cloud.withoutComputer = true;
     hostScopeMocks.host = null;
 
     render(
