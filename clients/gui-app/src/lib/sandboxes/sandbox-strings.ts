@@ -7,6 +7,8 @@
  * Amounts are millicredits; a credit is a dollar, so a price reads `$0.12`.
  */
 import type {
+  SandboxAmountDue,
+  SandboxDuePayerScope,
   SandboxGrowth,
   SandboxLifecycleVerb,
   SandboxCreditSource,
@@ -612,6 +614,75 @@ function potCreditShortLine(
   const amount = formatSandboxDollarsRequired(shortfallMc);
   return `${pot} ${allowance ? "is" : "are"} short ${amount}. ${amount} more ${action} for an hour.`;
 }
+
+// ── Amount due ────────────────────────────────────────────────────────────
+
+/**
+ * Who owes, as the sentence starts: the reader on a personal payer; a team
+ * by its name, or `your team` where the app does not know the name.
+ */
+function payerOwes(
+  payerScope: SandboxDuePayerScope,
+  teamName: string | null,
+  context: SandboxCreditLineOptions["context"],
+): string {
+  if (payerScope.kind === "team" && teamName !== null) {
+    return `${teamName} owes`;
+  }
+  const owes = payerScope.kind === "personal" ? "You owe" : "Your team owes";
+  return context === "sentence" ? owes : owes.toLowerCase();
+}
+
+/** `You owe` / `Acme owes`: the Costs label beside what the payer owes. */
+export function amountDueLabel(
+  payerScope: SandboxDuePayerScope,
+  teamName: string | null,
+): string {
+  return payerOwes(payerScope, teamName, "sentence");
+}
+
+/**
+ * `You owe $0.37 for sandbox usage.` / `Acme owes $0.37 for sandbox usage.`;
+ * after `·` (`clause`) the reader's own reads `you owe …`. Rounded up, so
+ * paying it clears it.
+ */
+export function amountDueLine(
+  amountDue: SandboxAmountDue,
+  teamName: string | null,
+  context: SandboxCreditLineOptions["context"],
+): string {
+  return `${payerOwes(amountDue.payerScope, teamName, context)} ${formatSandboxDollarsRequired(amountDue.payerDueMillicredits)} for sandbox usage.`;
+}
+
+/**
+ * A credit refusal's sentence: what the payer owes when the gate refused for
+ * unpaid usage, else what the pot is short ({@link sandboxCreditShortLine}).
+ */
+export function sandboxCreditRefusalLine(
+  configuration: SandboxConfigurationCopy | null,
+  refusal: {
+    readonly creditSource: SandboxCreditSource | null;
+    readonly shortfallMc: number | null;
+    readonly amountDue: SandboxAmountDue | null;
+  },
+  options: SandboxCreditLineOptions,
+): string {
+  const { amountDue } = refusal;
+  if (amountDue === null) {
+    return sandboxCreditShortLine(
+      configuration,
+      refusal.creditSource,
+      refusal.shortfallMc,
+      options,
+    );
+  }
+  const teamName =
+    configuration?.kind === "team" ? configuration.teamName : null;
+  return amountDueLine(amountDue, teamName, options.context);
+}
+
+/** The Costs row with this sandbox's unpaid charges. */
+export const SANDBOX_DUE_LABEL = "Due";
 
 export const COULDNT_VERIFY_BALANCE = "Couldn't verify your balance.";
 

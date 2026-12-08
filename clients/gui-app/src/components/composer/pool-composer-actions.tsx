@@ -39,7 +39,7 @@ import {
 import {
   COULDNT_VERIFY_BALANCE,
   SANDBOXES_UNAVAILABLE,
-  sandboxCreditShortLine,
+  sandboxCreditRefusalLine,
   sandboxShapeLabel,
   shapeNotOfferedLine,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -395,10 +395,13 @@ function createFailureLine(
     case "unverified":
       return COULDNT_VERIFY_BALANCE;
     case "credits":
-      return sandboxCreditShortLine(
+      return sandboxCreditRefusalLine(
         stageConfigurationCopy(configuration),
-        failure.creditSource ?? null,
-        failure.shortfallMc,
+        {
+          creditSource: failure.creditSource ?? null,
+          shortfallMc: failure.shortfallMc,
+          amountDue: failure.amountDue ?? null,
+        },
         { waking: false, context: "sentence" },
       );
     case "shape": {

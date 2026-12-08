@@ -46,7 +46,7 @@ import {
   configurationLabel,
   couldntResumeLine,
   couldntStartLine,
-  sandboxCreditShortLine,
+  sandboxCreditRefusalLine,
   shapeNotOfferedLine,
   readyButNotSentLine,
   readySecondsLabel,
@@ -329,11 +329,15 @@ function SandboxRefusalLine(props: {
   let sentence: string;
   let remedies: ReactNode;
   switch (failure.kind) {
-    case "credits":
-      sentence = sandboxCreditShortLine(
+    case "credits": {
+      const amountDue = failure.amountDue ?? null;
+      sentence = sandboxCreditRefusalLine(
         configuration,
-        failure.creditSource ?? null,
-        failure.shortfallMc,
+        {
+          creditSource: failure.creditSource ?? null,
+          shortfallMc: failure.shortfallMc,
+          amountDue,
+        },
         {
           waking: props.stage.target.kind === "existing",
           context: "sentence",
@@ -348,7 +352,8 @@ function SandboxRefusalLine(props: {
               onClick={() => void openLink(billingUrl, "account", null)}
             />
           ) : null}
-          {props.facts.smallerShapeAffordable ? (
+          {/* A smaller shape does not clear what is owed. */}
+          {amountDue === null && props.facts.smallerShapeAffordable ? (
             <LineButton
               label={CHOOSE_A_SMALLER_SHAPE}
               testId="sandbox-refusal-smaller-shape"
@@ -358,6 +363,7 @@ function SandboxRefusalLine(props: {
         </>
       );
       break;
+    }
     case "unverified":
       sentence = COULDNT_VERIFY_BALANCE;
       remedies = (

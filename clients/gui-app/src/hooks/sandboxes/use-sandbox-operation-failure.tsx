@@ -6,7 +6,7 @@ import type {
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import {
   ADD_CREDITS_LINK,
-  sandboxCreditShortLine,
+  sandboxCreditRefusalLine,
   DETAILS,
   RETRY,
   sandboxVerbFailureLine,
@@ -68,7 +68,15 @@ export function useSandboxOperationFailure(
           configuration,
           offersAddCredits,
         )
-      : `Couldn't ${operation.verb} ${props.name} · ${sandboxCreditShortLine(configuration, creditFailure.creditSource ?? null, creditFailure.shortfallMc, { waking: true, context: "clause" })}`;
+      : `Couldn't ${operation.verb} ${props.name} · ${sandboxCreditRefusalLine(
+          configuration,
+          {
+            creditSource: creditFailure.creditSource ?? null,
+            shortfallMc: creditFailure.shortfallMc,
+            amountDue: creditFailure.amountDue,
+          },
+          { waking: true, context: "clause" },
+        )}`;
   return (
     <div
       role="alert"

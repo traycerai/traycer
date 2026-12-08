@@ -153,6 +153,7 @@ function operationFailureMessage(
     !ownerKnown &&
     failure.kind === "refused" &&
     failure.code === SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT &&
+    failure.amountDue === null &&
     failure.reason !== "unverified" &&
     failure.reason !== "unsupported-subscription" &&
     failure.creditSource !== "team"

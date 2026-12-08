@@ -23,6 +23,7 @@ import { authQueryKeys, sandboxMutationKeys } from "@/lib/query-keys";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { formatCreditsRequired } from "@/lib/sandboxes/sandbox-pricing";
 import {
+  amountDueLine,
   sandboxCreditShortLine,
   teamPossessive,
   type SandboxConfigurationCopy,
@@ -262,6 +263,12 @@ function toastWakeOutcome(
       });
       return;
     case "credit-gate": {
+      if (outcome.amountDue !== null) {
+        const teamName =
+          configuration?.kind === "team" ? configuration.teamName : null;
+        toast.warning(amountDueLine(outcome.amountDue, teamName, "sentence"));
+        return;
+      }
       const description = creditGateDescription(outcome, configuration);
       if (description === null) {
         toast.warning(NOT_ENOUGH_CREDITS_TO_WAKE);

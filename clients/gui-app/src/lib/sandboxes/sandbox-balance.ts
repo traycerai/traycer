@@ -2,6 +2,8 @@ import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import {
   SANDBOX_FROZEN_RETENTION_DAYS,
   type SandboxCost,
+  type SandboxDuePayerScope,
+  type SandboxPayerDue,
 } from "@traycer/protocol/host/sandbox-control";
 import { creditBreakdown } from "@/lib/auth/traycer-subscription-content";
 
@@ -120,4 +122,20 @@ export function sandboxCostTodayMc(cost: SandboxCost, now: number): number {
     total += (segment.millicredits * (segment.toAt - start)) / span;
   }
   return Math.round(total);
+}
+
+/**
+ * What a payer owes for sandbox usage, from the cost list: `0` when the list
+ * names no debt for it, `null` when the server could not total it.
+ */
+export function sandboxPayerDueMc(
+  payerDue: SandboxPayerDue | null,
+  payerScope: SandboxDuePayerScope,
+): number | null {
+  if (payerDue === null) return 0;
+  if (payerScope.kind === "personal") return payerDue.personalMillicredits;
+  const team = payerDue.teams.find(
+    (entry) => entry.environmentId === payerScope.environmentId,
+  );
+  return team === undefined ? 0 : team.dueMillicredits;
 }
