@@ -66,11 +66,13 @@ import {
   SESSION_CAPABILITY_BODY_COMPRESSION,
   SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
   SESSION_CAPABILITY_CREDENTIAL_UPDATE,
+  SESSION_CAPABILITY_TUNNEL_STREAMS,
   OPEN_AUTHZ_SESSION_GRANT_VERSION,
   type EncodeMuxFrameInput,
   type MuxFrameTypeValue,
   type QosClassValue,
 } from "@traycer/protocol/host-transport/mux";
+import { loopbackTunnelOpenV10 } from "@traycer/protocol/host/loopback-tunnel";
 import {
   isTargetAnswer,
   wasRequestNotSent,
@@ -9717,7 +9719,195 @@ describe("RemoteSession per-stream retryable FATAL recovery", () => {
         expect(session.streamReopenStateForTests()).toEqual({
           timers: 0,
           attempts: 0,
+          capacityStreaks: 0,
         });
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  // A capacity FATAL puts a stream in the re-open regime with an entry in
+  // BOTH ledgers; every later way a stream ends must empty them.
+  const CAPACITY_FATAL: FatalErrorDetails = {
+    code: "EPIC_NOT_FOUND",
+    reason: "pool replica at capacity",
+    retryable: true,
+    taskUnavailable: "capacity",
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+  };
+  const noReopenState = { timers: 0, attempts: 0, capacityStreaks: 0 };
+
+  it(
+    "clears the per-stream retry state when an inbound frame of the reopened stream fails",
+    async () => {
+      const relay = new FakeRelayHost();
+      relay.streamManifest = buildStreamManifest(
+        cursorStreamRegistry,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        streamRegistry: cursorStreamRegistry,
+      });
+      const stream = session.subscribe("cursor.subscribe", { cursor: null });
+      const statuses: string[] = [];
+      stream.onStatusChange((status) => {
+        statuses.push(status);
+      });
+      try {
+        await vi.waitFor(
+          () => expect(relay.subscribeStreamIds).toHaveLength(1),
+          WAIT,
+        );
+        await relay.sendStreamFatal(
+          relay.subscribeStreamIds[0],
+          CAPACITY_FATAL,
+        );
+        await vi.waitFor(
+          () => expect(relay.subscribeStreamIds.length).toBeGreaterThan(1),
+          WAIT,
+        );
+        const reopenedId =
+          relay.subscribeStreamIds[relay.subscribeStreamIds.length - 1];
+        expect(session.streamReopenStateForTests()).toEqual({
+          timers: 0,
+          attempts: 1,
+          capacityStreaks: 1,
+        });
+
+        // A final chunk with no CHUNK_FIRST before it: the reassembler
+        // rejects it and the session fails this stream alone.
+        const orphanFinalChunk = await relay.encryptFrame({
+          type: MuxFrameType.STREAM_FRAME,
+          streamId: reopenedId,
+          seq: 2,
+          qos: QosClass.INTERACTIVE,
+          chunked: true,
+          chunkFirst: false,
+          chunkLast: true,
+          compressed: false,
+          json: null,
+          binary: new Uint8Array([1, 2, 3]),
+        });
+        relay.deliverToClient(orphanFinalChunk);
+        await vi.waitFor(() => expect(statuses).toContain("closed"), WAIT);
+
+        expect(session.streamReopenStateForTests()).toEqual(noReopenState);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "clears the per-stream retry state when a redial finds a host without tunnel streams",
+    async () => {
+      const relay = new FakeRelayHost();
+      relay.openAckCapabilities = [SESSION_CAPABILITY_TUNNEL_STREAMS];
+      const tunnelStreamRegistry = defineVersionedStreamRpcRegistry({
+        "loopbackTunnel.open": {
+          1: {
+            latestMinor: 0,
+            versions: { 0: { contract: loopbackTunnelOpenV10 } },
+          },
+        },
+      });
+      relay.streamManifest = buildStreamManifest(
+        tunnelStreamRegistry,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        streamRegistry: tunnelStreamRegistry,
+      });
+      const stream = session.subscribe("loopbackTunnel.open", {
+        epicId: "epic",
+        grantId: "grant",
+        port: 3000,
+        address: "localhost",
+      });
+      const statuses: string[] = [];
+      stream.onStatusChange((status) => {
+        statuses.push(status);
+      });
+      try {
+        await vi.waitFor(
+          () => expect(relay.subscribeStreamIds).toHaveLength(1),
+          WAIT,
+        );
+        await relay.sendStreamFatal(
+          relay.subscribeStreamIds[0],
+          CAPACITY_FATAL,
+        );
+        await vi.waitFor(
+          () =>
+            expect(session.streamReopenStateForTests()).toMatchObject({
+              attempts: 1,
+              capacityStreaks: 1,
+            }),
+          WAIT,
+        );
+
+        // The host the session redials no longer advertises tunnel streams.
+        relay.openAckCapabilities = [];
+        relay.dropCurrentConnection();
+        await vi.waitFor(() => expect(statuses).toContain("closed"), WAIT);
+
+        expect(session.streamReopenStateForTests()).toEqual(noReopenState);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "clears the per-stream retry state when a redial finds a host that no longer serves the stream's method",
+    async () => {
+      const relay = new FakeRelayHost();
+      relay.streamManifest = buildStreamManifest(
+        cursorStreamRegistry,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        streamRegistry: cursorStreamRegistry,
+      });
+      const stream = session.subscribe("cursor.subscribe", { cursor: null });
+      const statuses: string[] = [];
+      stream.onStatusChange((status) => {
+        statuses.push(status);
+      });
+      try {
+        await vi.waitFor(
+          () => expect(relay.subscribeStreamIds).toHaveLength(1),
+          WAIT,
+        );
+        await relay.sendStreamFatal(
+          relay.subscribeStreamIds[0],
+          CAPACITY_FATAL,
+        );
+        await vi.waitFor(
+          () =>
+            expect(session.streamReopenStateForTests()).toMatchObject({
+              attempts: 1,
+              capacityStreaks: 1,
+            }),
+          WAIT,
+        );
+
+        relay.streamManifest = {};
+        relay.dropCurrentConnection();
+        await vi.waitFor(() => expect(statuses).toContain("closed"), WAIT);
+
+        expect(session.streamReopenStateForTests()).toEqual(noReopenState);
       } finally {
         session.close();
       }
@@ -9802,15 +9992,6 @@ describe("RemoteSession per-stream retryable FATAL recovery", () => {
       await finishNoise();
     }
   }
-
-  const CAPACITY_FATAL: FatalErrorDetails = {
-    code: "EPIC_NOT_FOUND",
-    reason: "pool replica at capacity",
-    retryable: true,
-    taskUnavailable: "capacity",
-    incompatibleMethods: null,
-    upgradeGuidance: null,
-  };
 
   it(
     "climbs the per-stream reopen backoff across consecutive capacity fatals even when frames arrive in between",
