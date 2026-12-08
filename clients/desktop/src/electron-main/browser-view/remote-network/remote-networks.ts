@@ -6,7 +6,10 @@ import type {
   BrowserRemotePartitionCookiesDelta,
   BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
-import { cookieDomainInScope } from "@traycer/protocol/host/browser/registrable-domain";
+import {
+  cookieDomainInScope,
+  cookieJarHost,
+} from "@traycer/protocol/host/browser/registrable-domain";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isPersonalRemoteHost } from "@traycer-clients/shared/host-client/personal-remote-host";
 import {
@@ -953,12 +956,12 @@ async function clearSiteCarryingRemovals(
   deliver: (delta: BrowserRemotePartitionCookiesDelta) => Promise<void>,
 ): Promise<void> {
   const before = browserStorageCookies(
-    await partitionSession.cookies.get({ domain }),
+    await partitionSession.cookies.get({ domain: cookieJarHost(domain) }),
   ).filter((cookie) => cookieDomainInScope(cookie.domain, domain));
   await clearBrowserSite(domain, partitionSession, () => []);
   if (before.length === 0) return;
   const after = browserStorageCookies(
-    await partitionSession.cookies.get({ domain }),
+    await partitionSession.cookies.get({ domain: cookieJarHost(domain) }),
   ).filter((cookie) => cookieDomainInScope(cookie.domain, domain));
   const afterIds = new Set(after.map((cookie) => cookieKeyId(cookie)));
   const seenRemoved = new Map<string, BrowserCookieKey>();

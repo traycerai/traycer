@@ -335,6 +335,26 @@ describe("BrowserCookieChangeObserver coalescing", () => {
 
     observer.dispose();
   });
+
+  it("carries an IPv6-literal site's cookies in its delta, which the jar files under the bracketed host", async () => {
+    const source = new FakeCookieChangeSource();
+    const deltas: BrowserPrimaryProfileDelta[] = [];
+    const observer = makeObserver(source, deltas);
+
+    source.set(makeCookie({ name: "dev-sid", domain: "[::1]" }));
+
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+
+    // The scope is the canonical `::1`; its picture has to hold the cookie,
+    // or the host reads the slice as emptied and drops it.
+    expect(deltas).toHaveLength(1);
+    expect(deltas[0]?.domain).toBe("::1");
+    expect(deltas[0]?.cookies.map((cookie) => cookie.name)).toEqual([
+      "dev-sid",
+    ]);
+
+    observer.dispose();
+  });
 });
 
 describe("BrowserCookieChangeObserver quiet timer and max-wait cap", () => {
