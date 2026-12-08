@@ -915,18 +915,37 @@ function readFleetMembership(input: unknown): {
   };
 }
 
+function readHostIds(value: unknown): readonly string[] | null {
+  return Array.isArray(value) &&
+    value.every((id): id is string => typeof id === "string")
+    ? value
+    : null;
+}
+
 function readDepartures(value: unknown): {
   departedHostIds?: readonly string[];
 } {
-  return Array.isArray(value) &&
-    value.every((id): id is string => typeof id === "string")
-    ? { departedHostIds: value }
-    : {};
+  const departedHostIds = readHostIds(value);
+  return departedHostIds === null ? {} : { departedHostIds };
+}
+
+function readReturnWatches(value: unknown): {
+  returnWatchHostIds?: readonly string[];
+} {
+  const returnWatchHostIds = readHostIds(value);
+  return returnWatchHostIds === null ? {} : { returnWatchHostIds };
 }
 
 export interface SelectionChange {
   returnedToDepartedHost?: true;
   departedHostIds?: readonly string[];
+  /**
+   * The computers a window keeps one connection open to, so that one coming
+   * back is heard: the target while something else serves, and while Traycer
+   * cloud or nothing serves, every computer the engine may fall back to that
+   * is not ready. Absent when there is none.
+   */
+  returnWatchHostIds?: readonly string[];
   fleetMembership?: SelectionFleetMembership;
   preferredHostId: string | null;
   /**
@@ -978,6 +997,7 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
       ? { returnedToDepartedHost: true }
       : {}),
     ...readDepartures(record.departedHostIds),
+    ...readReturnWatches(record.returnWatchHostIds),
     ...readFleetMembership(record.fleetMembership),
     preferredHostId,
     targetHostId,
@@ -1050,6 +1070,7 @@ export function parseActivateResult(raw: unknown): ActivateResult {
  */
 export interface SelectionAuthoritySnapshot {
   departedHostIds?: readonly string[];
+  returnWatchHostIds?: readonly string[];
   fleetMembership?: SelectionFleetMembership;
   contractVersion: number;
   revision: number;
@@ -1166,6 +1187,7 @@ export function parseSelectionAttachResult(
       incarnationId,
       snapshot: {
         ...readDepartures(snapshot.departedHostIds),
+        ...readReturnWatches(snapshot.returnWatchHostIds),
         ...readFleetMembership(snapshot.fleetMembership),
         contractVersion: snapshot["contractVersion"],
         revision: snapshot["revision"],
