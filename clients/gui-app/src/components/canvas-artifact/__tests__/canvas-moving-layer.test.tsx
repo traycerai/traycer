@@ -1,4 +1,9 @@
-import { act, cleanup, render } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  type RenderResult,
+} from "@testing-library/react";
 import { useRef } from "react";
 import { createPortal } from "react-dom";
 import { toast, Toaster } from "sonner";
@@ -1331,5 +1336,124 @@ describe("<CanvasMovingLayer /> making its touch map", () => {
 
     expect(measured).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+const HOLDS_HOLE = "data-holds-canvas-hole";
+
+function boxesHoldingHoles(): Element[] {
+  return [...document.querySelectorAll(`[${HOLDS_HOLE}]`)];
+}
+
+function ancestorsOf(element: Element): Element[] {
+  const ancestors: Element[] = [];
+  for (let box = element.parentElement; box !== null; box = box.parentElement)
+    ancestors.push(box);
+  return ancestors;
+}
+
+function holeOf(id: string): Element {
+  const hole = stageOf(id).firstElementChild;
+  if (hole === null) throw new Error(`no hole in ${id}`);
+  return hole;
+}
+
+/** Shows a canvas in a box of its own under the app's root. */
+function showInOwnParent(root: HTMLElement, id: string) {
+  const parent = document.createElement("section");
+  root.append(parent);
+  const view = render(canvases([{ id, zoom: 1 }]), { container: parent });
+  show(id, new DOMRect(10, 20, 300, 400));
+  return { parent, view };
+}
+
+const WAYS_TO_STOP = [
+  {
+    how: "hidden",
+    stop: (_view: RenderResult, id: string) => {
+      show(id, new DOMRect(0, 0, 0, 0));
+      remeasure();
+    },
+  },
+  {
+    how: "unmounted",
+    stop: (view: RenderResult) => view.unmount(),
+  },
+];
+
+describe("<CanvasMovingLayer /> marking the boxes that hold its hole", () => {
+  it("marks every box above the hole of a shown canvas, and nothing else", () => {
+    installPage();
+    const root = appRoot();
+    const beside = document.createElement("div");
+    root.append(beside);
+    render(canvases([{ id: "a", zoom: 1 }]), { container: root });
+    show("a", new DOMRect(10, 20, 300, 400));
+
+    remeasure();
+
+    const hole = holeOf("a");
+    expect(hole.hasAttribute("data-canvas-hole")).toBe(true);
+    expect(ancestorsOf(hole)).toContain(document.documentElement);
+    expect(new Set(boxesHoldingHoles())).toEqual(new Set(ancestorsOf(hole)));
+    expect(beside.hasAttribute(HOLDS_HOLE)).toBe(false);
+  });
+
+  it.each(WAYS_TO_STOP)(
+    "leaves no box marked once its canvas is $how",
+    ({ stop }) => {
+      installPage();
+      const view = render(canvases([{ id: "a", zoom: 1 }]), {
+        container: appRoot(),
+      });
+      show("a", new DOMRect(10, 20, 300, 400));
+      remeasure();
+      expect(boxesHoldingHoles()).not.toEqual([]);
+
+      stop(view, "a");
+
+      expect(boxesHoldingHoles()).toEqual([]);
+    },
+  );
+
+  it.each(WAYS_TO_STOP)(
+    "keeps the boxes two canvases share marked, and clears the other's own, once one is $how",
+    ({ stop }) => {
+      installPage();
+      const root = appRoot();
+      const first = showInOwnParent(root, "a");
+      const second = showInOwnParent(root, "b");
+      remeasure();
+      expect(first.parent.hasAttribute(HOLDS_HOLE)).toBe(true);
+
+      stop(first.view, "a");
+
+      for (const shared of [root, document.body, document.documentElement])
+        expect(shared.hasAttribute(HOLDS_HOLE)).toBe(true);
+      expect(second.parent.hasAttribute(HOLDS_HOLE)).toBe(true);
+      expect(stageOf("b").hasAttribute(HOLDS_HOLE)).toBe(true);
+      expect(first.parent.hasAttribute(HOLDS_HOLE)).toBe(false);
+    },
+  );
+
+  it("writes no mark when a measurement changes nothing", () => {
+    installPage();
+    render(canvases([{ id: "a", zoom: 1 }]), { container: appRoot() });
+    show("a", new DOMRect(10, 20, 300, 400));
+    remeasure();
+    const measured = vi.fn(() => new DOMRect(10, 20, 300, 400));
+    stageOf("a").getBoundingClientRect = measured;
+    const marks = new MutationObserver(() => undefined);
+    marks.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: [HOLDS_HOLE],
+      subtree: true,
+    });
+
+    remeasure();
+
+    expect(measured).toHaveBeenCalled();
+    expect(marks.takeRecords()).toEqual([]);
+    marks.disconnect();
   });
 });
