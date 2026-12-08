@@ -205,6 +205,8 @@ export class RemoteNetworks {
     PartitionObserverRecord
   >();
   private readonly pendingEmitWrites = new Map<string, Set<Promise<void>>>();
+  /** The relay address and key each link's current session was opened with. */
+  private readonly openedTransportKeys = new WeakMap<RemoteHostLink, string>();
   /**
    * Partitions whose removal is closing their guests, counted per partition.
    * A removal runs under the index store's chain, and a write this
@@ -383,7 +385,18 @@ export class RemoteNetworks {
       network.link = link;
     }
     network.ownerKey = ownerKeyOf(liveTarget);
-    network.transportKey = transportKeyOf(liveTarget);
+    // The session that passed the probe was opened with the row as it was
+    // then, and a refresh in between found no network to follow it. A key
+    // or address that has changed since is followed here the way
+    // `followDirectory` follows it for a live network: the stale session is
+    // dropped, and the next connection opens one with the current row.
+    network.transportKey = this.openedTransportKeys.get(link) ?? null;
+    if (
+      network.transportKey !== null &&
+      network.transportKey !== transportKeyOf(liveTarget)
+    ) {
+      link.replaceSession();
+    }
     network.credential = mintProxyCredential();
     await network.proxyReady;
     if (
@@ -505,9 +518,11 @@ export class RemoteNetworks {
         if (this.deps.userId() !== userId) return null;
         const row = asRemoteEntry(this.deps.directory.peek(hostId));
         if (row === null) return null;
+        const transportKey = transportKeyOf(row);
+        this.openedTransportKeys.set(link, transportKey);
         const network = this.networks.get(partition);
         if (network !== undefined && network.link === link) {
-          network.transportKey = transportKeyOf(row);
+          network.transportKey = transportKey;
         }
         return this.deps.openSession(row, userId);
       },
