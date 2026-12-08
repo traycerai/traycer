@@ -4,6 +4,7 @@ import type {
   UpdateChatRunSettingsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { appLogger } from "@/lib/logger";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 type UpdateChatRunSettingsMutateAsync = (
   params: UpdateChatRunSettingsRequestV12,
@@ -79,7 +80,7 @@ async function runPendingWrite(
   try {
     await mutateAsync(latest);
   } catch (error) {
-    if (error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED") {
+    if (error instanceof HostRpcError && isUnservedMethodCode(error.code)) {
       return;
     }
     try {

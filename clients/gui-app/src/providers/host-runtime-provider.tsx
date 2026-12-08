@@ -24,21 +24,13 @@ import {
   noteHostTokenRefusal,
   noteHostTokenRenewal,
 } from "@/lib/host/host-door-observer";
-import { refreshReturnParks } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
-import { authEpochFor } from "@traycer-clients/shared/host-transport/remote/create-remote-transport";
-import {
-  retireAllRemoteSessions,
-  subscribeRemoteSessionReadiness,
-} from "@traycer-clients/shared/host-transport/remote/index";
+import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/index";
 import {
   createDoorAwareRetryingMessenger,
   DEFAULT_TRANSPORT_RETRY_POLICY,
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { hostNobodySignedIn } from "@/stores/host/host-door-state-store";
-import {
-  isRemoteHostDirectoryEntry,
-  type RemoteHostFetcher,
-} from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { HostBindingAuthorityRegistry } from "@traycer-clients/shared/host-client/host-binding-authority-registry";
 import { HostRequestCoordinator } from "@traycer-clients/shared/host-client/host-request-coordinator";
@@ -59,6 +51,7 @@ import { subscribeTaskHostRefusalReset } from "@/hooks/epic/use-task-hosts-query
 import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { recordingRefusedHost } from "@/lib/host/refused-host";
+import { mountReturnWatch } from "@/lib/host/return-watch";
 import { acquireRendererSelectionKernel } from "@/lib/host/renderer-selection-kernel";
 import {
   mountSelectionAuthorityBridge,
@@ -569,42 +562,28 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           runtime.hostClient.invalidateHostScopeAfterKeyRotation(hostId);
         },
       });
-      const updateParks = (): void => {
-        const snapshot = selectionKernel.snapshot();
-        const context = requestContextProvider.current();
-        refreshReturnParks((identity) => {
-          if (
-            context === null ||
-            identity.userId !== context.identity.userId ||
-            identity.authEpoch !== authEpochFor(context.credentials)
-          )
-            return null;
-          const row = directory.findById(identity.hostId);
-          if (
-            !row ||
-            !isRemoteHostDirectoryEntry(row) ||
-            row.publicKey !== identity.hostPublicKey ||
-            row.websocketUrl !== identity.relayAttachUrl
-          )
-            return null;
-          if (snapshot.departedHostIds?.includes(identity.hostId))
-            return "departed";
-          return snapshot.servingPeer?.kind === "computer" &&
-            snapshot.servingPeer.hostId === identity.hostId
-            ? "serving"
-            : null;
-        });
-      };
-      const parkSelection = selectionKernel.onChange(updateParks);
-      const parkReadiness = subscribeRemoteSessionReadiness(updateParks);
-      updateParks();
+      // A computer that comes back is reached only through a session someone
+      // holds; see `mountReturnWatch`. Mock mode substitutes the messenger
+      // and dials nothing, so it watches nothing either.
+      const returnWatch =
+        messengerFactory === null
+          ? mountReturnWatch({
+              kernel: selectionKernel,
+              directory,
+              requestContextProvider,
+              registry,
+              auth: createStreamAuthRevalidator(auth),
+              authnBaseUrl: runnerHost.authnBaseUrl,
+              hostTokens: runnerHost.hostTokens,
+              requestId,
+            })
+          : null;
       const rotationSweepSubscription = directory.onChange(
         sweepRotatedHostScopes,
       );
       // The same directory signal resumes reads cancelled below the minimum
       // after a local or remote update, and drops thawed sandbox verdicts.
       const thawedVerdictSubscription = directory.onChange(() => {
-        updateParks();
         runtimeMessenger?.hostListChanged();
       });
       void (async () => {
@@ -689,9 +668,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           runtimeTransportUnsubscribe();
           taskHostRefusalResetSubscription();
           signInReadsReaskSubscription();
-          parkSelection.dispose();
-          parkReadiness();
-          refreshReturnParks(() => null);
+          returnWatch?.dispose();
           rotationSweepSubscription.dispose();
           thawedVerdictSubscription.dispose();
           auth.dispose();
@@ -720,9 +697,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         runtimeTransportUnsubscribe();
         taskHostRefusalResetSubscription();
         signInReadsReaskSubscription();
-        parkSelection.dispose();
-        parkReadiness();
-        refreshReturnParks(() => null);
+        returnWatch?.dispose();
         rotationSweepSubscription.dispose();
         thawedVerdictSubscription.dispose();
         activeRuntime.dispose();

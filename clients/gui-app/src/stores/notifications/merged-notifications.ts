@@ -144,6 +144,7 @@ import {
   type SecretsNotificationDetail,
 } from "@/lib/notifications/secrets-notification-detail";
 import { isDroppedNotification } from "@/lib/notifications/dropped-notification-kinds";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 export type MergedNotificationSource =
   | "host"
@@ -198,7 +199,7 @@ export interface MergedNotificationRow {
 }
 
 function isHostUnsupportedError(error: unknown): boolean {
-  return error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED";
+  return error instanceof HostRpcError && isUnservedMethodCode(error.code);
 }
 
 export interface MergedNotificationsActions {

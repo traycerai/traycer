@@ -298,9 +298,6 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: () => mocks.entry,
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-control-unavailable-reason", () => ({
-  useSandboxControlUnavailableReason: () => null,
-}));
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-session-report",
   async (importOriginal) => {

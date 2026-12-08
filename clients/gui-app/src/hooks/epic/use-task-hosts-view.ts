@@ -7,6 +7,7 @@ import {
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { SharedTaskHostsContext } from "@/hooks/epic/task-shared-reads-context";
 import { useTaskHosts } from "@/hooks/epic/use-task-hosts-query";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /** What the task's hosts read as: nothing, a retryable failure, or the hosts. */
 export type TaskHostsView =
@@ -34,7 +35,7 @@ export function useTaskHostsView(epicId: string): TaskHostsView {
   // No viewer, no grouping (Personal is the viewer's): no hosts.
   const withheld = !cloudAuthorized || viewerUserId.length === 0;
   const { data, refetch } = hosts;
-  const failed = hosts.isError && hosts.error.code !== "E_HOST_UNSUPPORTED";
+  const failed = hosts.isError && !isUnservedMethodCode(hosts.error.code);
   // The same state gives the same object, so a context carrying the view
   // re-renders its readers only when the view changes.
   const own = useMemo<TaskHostsView>(() => {

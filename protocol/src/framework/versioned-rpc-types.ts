@@ -24,6 +24,11 @@ export const RPC_ERROR_CODES = [
   // RPC_ERROR while preserving the response status and message.
   "VERB_NOT_ALLOWED",
   "E_HOST_UNSUPPORTED",
+  // Client-only, never on the wire: the app's own routing refuses a method
+  // only a computer of the person's own answers (a `target-host` or
+  // `sender-host` route) on a requester aimed at Traycer cloud, before
+  // anything is sent. A surface shows "Connect a computer" in its place.
+  "E_COMPUTER_NEEDED",
   "WORKTREE_BUSY",
   "WORKTREE_HOLDERS_CHANGED",
   "WORKTREE_REBIND_BLOCKED",

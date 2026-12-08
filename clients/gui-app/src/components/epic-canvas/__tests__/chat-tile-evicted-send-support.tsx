@@ -492,7 +492,7 @@ function mountEvictedTile(source: ChatSourceFixture): Mounted {
   hydrateBoundary.client = buildHydrateClient(queryClient);
   const witnessClient = new FakeStreamClient(true);
   const witness = new PoolChatServingWitness();
-  witness.setStreamClient(witnessClient);
+  witness.setStreamClient(witnessClient, null);
   render(
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>

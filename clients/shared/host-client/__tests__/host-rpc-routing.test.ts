@@ -583,9 +583,8 @@ describe("decideHostRpcDispatch", () => {
                       : target === poolEntry
                         ? {
                             kind: "refuse",
-                            code: "E_HOST_UNSUPPORTED",
-                            message:
-                              "The server pool does not serve this method",
+                            code: "E_COMPUTER_NEEDED",
+                            message: "This needs one of your computers",
                           }
                         : { kind: "dispatch", entry: target };
                   break;
@@ -837,7 +836,7 @@ describe("decideHostRpcDispatch", () => {
   );
 
   it.each(["target-host", "sender-host"] as const)(
-    "refuses a %s call on the pool with E_HOST_UNSUPPORTED",
+    "refuses a %s call on the pool with E_COMPUTER_NEEDED",
     (route) => {
       const decision = decideHostRpcDispatch(
         "test.method",
@@ -851,7 +850,7 @@ describe("decideHostRpcDispatch", () => {
       );
       expect(decision.kind).toBe("refuse");
       if (decision.kind === "refuse") {
-        expect(decision.code).toBe("E_HOST_UNSUPPORTED");
+        expect(decision.code).toBe("E_COMPUTER_NEEDED");
       }
       expect(
         decideHostRpcDispatch(

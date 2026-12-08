@@ -10,6 +10,7 @@ import {
   type SandboxListResponse,
 } from "@traycer/protocol/host/sandbox-control";
 import { Button } from "@/components/ui/button";
+import { ConnectComputerAction } from "@/components/host/connect-computer-action";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -53,8 +54,6 @@ import {
 import { toastWakeFailed } from "@/lib/sandboxes/sandbox-wake";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HandoffOwnerWatch } from "@/stores/composer/staged-sandbox-store";
-import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
-import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import {
   newRowFacts,
   newRowPresentation,
@@ -152,31 +151,13 @@ export function PoolComposerActions(
   props: PoolComposerActionsProps,
 ): ReactNode {
   const binding = useHostBinding();
-  const { openSettings } = useSystemTabModalActions();
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {binding !== null &&
-      binding.auth.sandboxControlUnavailableReason() === null ? (
-        <StartSandbox {...props} binding={binding} />
-      ) : null}
-      <Button
-        type="button"
-        variant="outline"
-        onClick={() => {
-          if (props.releaseNamedHost?.() === false) return;
-          const knownHostIds = binding?.directory.knownHostIds() ?? [];
-          useAddHostDialogStore.getState().openDialog(knownHostIds);
-          openSettings({
-            section: null,
-            resetToGeneral: false,
-            tab: null,
-            draft: null,
-            hostId: null,
-          });
-        }}
-      >
-        Connect a computer
-      </Button>
+      {binding !== null ? <StartSandbox {...props} binding={binding} /> : null}
+      <ConnectComputerAction
+        beforeOpen={props.releaseNamedHost ?? null}
+        size="default"
+      />
     </div>
   );
 }
