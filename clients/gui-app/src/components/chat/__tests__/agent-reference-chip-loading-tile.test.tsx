@@ -758,6 +758,22 @@ describe("a chip for an agent whose tile in the visible header has no current ba
     expectNothingOpenedOrFiled();
   });
 
+  it("says it is a different agent when the public id changes after a matching baseline, on the tile still selected", async () => {
+    const { chip, handle, stream } = await mountHiddenTile({
+      state: "loading",
+      behind: "pane",
+    });
+    await clickToPendingTile(chip);
+    await baselineArrives(stream, OWNER);
+    expect(screen.queryByText(MISMATCH)).toBeNull();
+
+    listAs(handle, "9f9f9f9f-8888-4777-8666-555544443333");
+
+    expect(await screen.findByText(MISMATCH)).toBeDefined();
+    expect(selectedTargetInstance()).toBe(INSTANCE);
+    expectNothingOpenedOrFiled();
+  });
+
   it("says nothing when the same owner's chat has no public id listed", async () => {
     const { chip, handle, stream } = await mountHiddenTile({
       state: "loading",

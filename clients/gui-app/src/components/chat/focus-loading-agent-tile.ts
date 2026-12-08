@@ -236,7 +236,7 @@ function observeSelection(
           publicIdsEqual(row.publicId, publicId),
       )
     )
-      stop();
+      setMismatch(null);
   };
   const subscriptions = [
     useEpicCanvasStore.subscribe(evaluate),
