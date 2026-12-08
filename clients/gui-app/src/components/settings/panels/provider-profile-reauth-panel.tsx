@@ -151,9 +151,11 @@ export function ProviderProfileReauthPanel({
   );
   const antigravityChooserSupported = supportsAntigravitySignInMethodChooser({
     providerId: state.providerId,
+    antigravityCli: state.antigravityCli,
     credentialRefusal,
     loginVersion,
     isManagedProfile: entryProfile.kind === "managed",
+    isEnvironmentTarget: environmentId !== null,
   });
   const [antigravityMethod, setAntigravityMethod] =
     useState<AntigravityLoginMethod>(() =>
@@ -217,16 +219,9 @@ export function ProviderProfileReauthPanel({
       antigravityMethod: antigravityMethodForStartRequest({
         chooserSupported: antigravityChooserSupported,
         selectedMethod: antigravityMethod,
-        previousProfile: entryProfile,
       }),
     });
-  }, [
-    antigravityChooserSupported,
-    antigravityMethod,
-    credentialRefusal,
-    entryProfile,
-    flow,
-  ]);
+  }, [antigravityChooserSupported, antigravityMethod, credentialRefusal, flow]);
 
   const cancel = (): void => {
     flow.cancel();

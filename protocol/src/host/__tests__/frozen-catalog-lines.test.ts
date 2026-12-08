@@ -39,6 +39,7 @@ import {
   providersListResponseSchema,
   providersListResponseSchemaV1013Preimage,
   providersListResponseSchemaV1014Preimage,
+  providersListResponseSchemaV1015Preimage,
   providersListResponseSchemaV108Preimage,
   providersListResponseSchemaV109Preimage,
   providersListResponseSchemaV1010Preimage,
@@ -329,7 +330,9 @@ const LIVE_FROZEN_EXPORTS = {
   "providers.list@10.13": providersListResponseSchemaV1013Preimage,
   // 10.14 froze when the list began naming each act's environment item.
   "providers.list@10.14": providersListResponseSchemaV1014Preimage,
-  "providers.list@10.15": providersListResponseSchema,
+  "providers.list@10.15": providersListResponseSchemaV1015Preimage,
+  // 10.15 froze when 10.16 opened for `antigravityCli` and `antigravityAuthMethod`.
+  "providers.list@10.16": providersListResponseSchema,
   // 1.0 is hand-frozen at the three-code failure arm when `macos-ineligible`
   // opened 1.1; its dump did not change by the freeze.
   "providers.usePackVersion@1.0": providersUsePackVersionResponseSchemaV10,

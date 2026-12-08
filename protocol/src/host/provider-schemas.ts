@@ -1723,26 +1723,55 @@ const providerProfileProjectionSchemaV1010 = lazySchema(() =>
   ),
 );
 
+export const ANTIGRAVITY_LOGIN_METHODS = [
+  "oauth-personal",
+  "oauth-business",
+  "agent-platform",
+] as const;
+
+export const antigravityLoginMethodSchema = lazySchema(() =>
+  z.enum(ANTIGRAVITY_LOGIN_METHODS),
+);
+export type AntigravityLoginMethod = z.infer<
+  typeof antigravityLoginMethodSchema
+>;
+
+/** Frozen 10.11..10.15 read projection, before per-profile `antigravityAuthMethod`. */
+const providerProfileProjectionObjectSchemaV1015 = lazySchema(() =>
+  providerProfileProjectionObjectSchemaV1010.extend({
+    // The ids of its folded duplicates, so a chat, bot or interview pinned to one finds it.
+    aliases: z.array(z.string().min(1)).optional().catch(undefined),
+    personNotice: providerProfilePersonNoticeSchema
+      .nullable()
+      .optional()
+      .catch(undefined),
+    // Whether this computer's Terminal login is this row's account.
+    terminalOnThisComputer: z.boolean().optional().catch(undefined),
+    // Empty once a person has chosen one (`providers.answerProfileName`).
+    otherNames: z.array(z.string().min(1)).optional().catch(undefined),
+  }),
+);
+
+const providerProfileProjectionSchemaV1015 = lazySchema(() =>
+  providerProfileProjectionObjectSchemaV1015.catch((context) =>
+    unreadableProjectedProfile(context.input),
+  ),
+);
+
 /**
  * Read projection: a future row is one disabled, explained row, never a lost
  * inventory.
  *
- * The four 10.11 keys live only here, so mutation echoes and released lines never carry them; each
+ * The 10.11+ keys live only here, so mutation echoes and released lines never carry them; each
  * falls back at its own field.
  */
 export const providerProfileProjectionSchema = lazySchema(() =>
-  providerProfileProjectionObjectSchemaV1010
+  providerProfileProjectionObjectSchemaV1015
     .extend({
-      // The ids of its folded duplicates, so a chat, bot or interview pinned to one finds it.
-      aliases: z.array(z.string().min(1)).optional().catch(undefined),
-      personNotice: providerProfilePersonNoticeSchema
+      antigravityAuthMethod: antigravityLoginMethodSchema
         .nullable()
         .optional()
         .catch(undefined),
-      // Whether this computer's Terminal login is this row's account.
-      terminalOnThisComputer: z.boolean().optional().catch(undefined),
-      // Empty once a person has chosen one (`providers.answerProfileName`).
-      otherNames: z.array(z.string().min(1)).optional().catch(undefined),
     })
     .catch((context) => unreadableProjectedProfile(context.input)),
 );
@@ -2290,12 +2319,26 @@ const providerCliStateSchemaV1012Preimage = lazySchema(() =>
     ),
   }),
 );
-/** List-only record routing; absent means the computer reports legacy key custody. */
-export const providerCliStateSchema = lazySchema(() =>
+/** Frozen 10.13..10.15 provider row, before `antigravityCli`. */
+const providerCliStateSchemaV1015 = lazySchema(() =>
   providerCliStateSchemaV1012Preimage.extend({
     apiKey: providerApiKeyStateSchema.extend({
       recordEnvironmentId: z.string().min(1).nullable().optional(),
     }),
+  }),
+);
+
+/** List-only record routing and observed Antigravity CLI binary identity. */
+export const providerCliStateSchema = lazySchema(() =>
+  providerCliStateSchemaV1015.extend({
+    antigravityCli: z
+      .object({
+        path: z.string().min(1),
+        version: z.string().min(1),
+      })
+      .nullable()
+      .optional()
+      .catch(undefined),
   }),
 );
 export type ProviderCliState = z.infer<typeof providerCliStateSchema>;
@@ -2794,7 +2837,7 @@ export const providersListResponseSchemaV1011Preimage = lazySchema(() =>
       providerCliStateSchemaV1012Preimage.extend({
         // Older hosts omit the key; current hosts report adapter capability.
         usageReporting: z.boolean().optional(),
-        profiles: z.array(providerProfileProjectionSchema).catch([]),
+        profiles: z.array(providerProfileProjectionSchemaV1015).catch([]),
       }),
     ),
     // The ids a person removed, never rows: the only source of "Was removed". An id in no
@@ -2823,9 +2866,9 @@ export const providersListResponseSchemaV1012Preimage = lazySchema(() =>
 export const providersListResponseSchemaV1013Preimage = lazySchema(() =>
   providersListResponseSchemaV1012Preimage.extend({
     providers: z.array(
-      providerCliStateSchema.extend({
+      providerCliStateSchemaV1015.extend({
         usageReporting: z.boolean().optional(),
-        profiles: z.array(providerProfileProjectionSchema).catch([]),
+        profiles: z.array(providerProfileProjectionSchemaV1015).catch([]),
       }),
     ),
   }),
@@ -2896,12 +2939,29 @@ export type ProvidersListEnvironmentItems = z.infer<
 >;
 
 /**
- * Carries, on a full list (`native: null`), the environment item each act edits.
+ * Frozen `providers.list@10.15` response: carries `environmentItems` before
+ * 10.16 added `antigravityCli` on the provider row and `antigravityAuthMethod`
+ * on the profile row.
+ */
+export const providersListResponseSchemaV1015Preimage = lazySchema(() =>
+  providersListResponseSchemaV1014Preimage.extend({
+    environmentItems: providersListEnvironmentItemsSchema.optional(),
+  }),
+);
+
+/**
+ * Carries, on a full list (`native: null`), the environment item each act edits,
+ * plus Antigravity CLI availability and stored per-profile sign-in method.
  * Absent from an older computer and on a native poll.
  */
 export const providersListResponseSchema = lazySchema(() =>
-  providersListResponseSchemaV1014Preimage.extend({
-    environmentItems: providersListEnvironmentItemsSchema.optional(),
+  providersListResponseSchemaV1015Preimage.extend({
+    providers: z.array(
+      providerCliStateSchema.extend({
+        usageReporting: z.boolean().optional(),
+        profiles: z.array(providerProfileProjectionSchema).catch([]),
+      }),
+    ),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
@@ -4295,19 +4355,6 @@ export type ProvidersStartLoginRequestV15 = z.infer<
 
 /** The first start line that validates a listed target at its route claim. */
 export const PROVIDERS_LISTED_SIGN_IN_START_MINOR = 6;
-
-export const ANTIGRAVITY_LOGIN_METHODS = [
-  "oauth-personal",
-  "oauth-business",
-  "agent-platform",
-] as const;
-
-export const antigravityLoginMethodSchema = lazySchema(() =>
-  z.enum(ANTIGRAVITY_LOGIN_METHODS),
-);
-export type AntigravityLoginMethod = z.infer<
-  typeof antigravityLoginMethodSchema
->;
 
 /** The first `providers.startLogin` minor that accepts `antigravityMethod`. */
 export const PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR = 8;

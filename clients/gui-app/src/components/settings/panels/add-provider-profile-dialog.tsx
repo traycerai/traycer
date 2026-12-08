@@ -254,9 +254,11 @@ function ProviderProfileSignInDialog({
   );
   const antigravityChooserSupported = supportsAntigravitySignInMethodChooser({
     providerId: state.providerId,
+    antigravityCli: state.antigravityCli,
     credentialRefusal,
     loginVersion,
     isManagedProfile: true,
+    loginTarget: target,
   });
   const [accentColor, setAccentColor] = useState<ProviderProfileAccentColor>(
     () => nextAvailableAccentColor(state.profiles),
@@ -474,7 +476,6 @@ function ProviderProfileSignInDialog({
       antigravityMethod: antigravityMethodForStartRequest({
         chooserSupported: antigravityChooserSupported,
         selectedMethod: antigravityMethod,
-        previousProfile: null,
       }),
     });
   };
