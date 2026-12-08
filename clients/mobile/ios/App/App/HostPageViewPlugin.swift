@@ -395,7 +395,10 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
             return
         }
         decisionHandler(.cancel)
-        webView.load(URLRequest(url: moved))
+        // The page's own request, method, body and headers kept: only the host moves.
+        var request = navigationAction.request
+        request.url = moved
+        webView.load(request)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

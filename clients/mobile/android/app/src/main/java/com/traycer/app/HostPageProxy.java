@@ -45,7 +45,8 @@ final class HostPageProxy {
      * under reverse bypass ({@code HostPageActivity}): this computer's loopback
      * names, and the unspecified addresses a server listening on every interface
      * prints, which the host dials on its own loopback. {@link Target#isLoopback}
-     * admits exactly these hosts; everything else goes direct.
+     * admits the same hosts ({@code HostPageProxyTest} keeps the two in step);
+     * everything else goes direct.
      */
     static final List<String> PROXIED_HOST_RULES = Collections.unmodifiableList(Arrays.asList(
         "localhost", "*.localhost", "127.0.0.1", "[::1]", "0.0.0.0", "[::]"));
