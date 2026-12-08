@@ -824,6 +824,7 @@ describe("downgradeProviderCliStateToV10 strips every later-than-v1.0 field", ()
       },
       cliBinaryResolved: false,
       antigravityCliPicker: true,
+      antigravityCli: { path: "/usr/local/bin/agy", version: "1.5.23" },
       autoJudge: "traycer",
       nativeSubagents: true,
       managedLines: [

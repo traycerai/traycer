@@ -1726,26 +1726,55 @@ const providerProfileProjectionSchemaV1010 = lazySchema(() =>
   ),
 );
 
+export const ANTIGRAVITY_LOGIN_METHODS = [
+  "oauth-personal",
+  "oauth-business",
+  "agent-platform",
+] as const;
+
+export const antigravityLoginMethodSchema = lazySchema(() =>
+  z.enum(ANTIGRAVITY_LOGIN_METHODS),
+);
+export type AntigravityLoginMethod = z.infer<
+  typeof antigravityLoginMethodSchema
+>;
+
+/** Frozen 10.11..10.15 read projection, before per-profile `antigravityAuthMethod`. */
+const providerProfileProjectionObjectSchemaV1015 = lazySchema(() =>
+  providerProfileProjectionObjectSchemaV1010.extend({
+    // The ids of its folded duplicates, so a chat, bot or interview pinned to one finds it.
+    aliases: z.array(z.string().min(1)).optional().catch(undefined),
+    personNotice: providerProfilePersonNoticeSchema
+      .nullable()
+      .optional()
+      .catch(undefined),
+    // Whether this computer's Terminal login is this row's account.
+    terminalOnThisComputer: z.boolean().optional().catch(undefined),
+    // Empty once a person has chosen one (`providers.answerProfileName`).
+    otherNames: z.array(z.string().min(1)).optional().catch(undefined),
+  }),
+);
+
+const providerProfileProjectionSchemaV1015 = lazySchema(() =>
+  providerProfileProjectionObjectSchemaV1015.catch((context) =>
+    unreadableProjectedProfile(context.input),
+  ),
+);
+
 /**
  * Read projection: a future row is one disabled, explained row, never a lost
  * inventory.
  *
- * The four 10.11 keys live only here, so mutation echoes and released lines never carry them; each
+ * The 10.11+ keys live only here, so mutation echoes and released lines never carry them; each
  * falls back at its own field.
  */
 export const providerProfileProjectionSchema = lazySchema(() =>
-  providerProfileProjectionObjectSchemaV1010
+  providerProfileProjectionObjectSchemaV1015
     .extend({
-      // The ids of its folded duplicates, so a chat, bot or interview pinned to one finds it.
-      aliases: z.array(z.string().min(1)).optional().catch(undefined),
-      personNotice: providerProfilePersonNoticeSchema
+      antigravityAuthMethod: antigravityLoginMethodSchema
         .nullable()
         .optional()
         .catch(undefined),
-      // Whether this computer's Terminal login is this row's account.
-      terminalOnThisComputer: z.boolean().optional().catch(undefined),
-      // Empty once a person has chosen one (`providers.answerProfileName`).
-      otherNames: z.array(z.string().min(1)).optional().catch(undefined),
     })
     .catch((context) => unreadableProjectedProfile(context.input)),
 );
@@ -2301,13 +2330,29 @@ export const providerCliStateSchemaV1015Preimage = lazySchema(() =>
     }),
   }),
 );
-export const providerCliStateSchema = lazySchema(() =>
+
+/** Frozen 10.16..10.17 provider row, before 10.18 added `antigravityCli`. */
+const providerCliStateSchemaV1017Preimage = lazySchema(() =>
   providerCliStateSchemaV1015Preimage.extend({
     // True when this row projects Antigravity's `agy` CLI picker table
     // (`antigravity-cli` pack, PATH `agy`, custom `agy` paths) rather than the
     // legacy `agy_acp_server` table (`false`, e.g. on a team computer even when
     // `packId` is `null`); absent on older hosts and on every other provider row.
     antigravityCliPicker: z.boolean().optional(),
+  }),
+);
+
+/** List-only record routing, the CLI picker flag and the observed Antigravity CLI. */
+export const providerCliStateSchema = lazySchema(() =>
+  providerCliStateSchemaV1017Preimage.extend({
+    antigravityCli: z
+      .object({
+        path: z.string().min(1),
+        version: z.string().min(1),
+      })
+      .nullable()
+      .optional()
+      .catch(undefined),
   }),
 );
 export type ProviderCliState = z.infer<typeof providerCliStateSchema>;
@@ -2821,7 +2866,7 @@ export const providersListResponseSchemaV1011Preimage = lazySchema(() =>
       providerCliStateSchemaV1012Preimage.extend({
         // Older hosts omit the key; current hosts report adapter capability.
         usageReporting: z.boolean().optional(),
-        profiles: z.array(providerProfileProjectionSchema).catch([]),
+        profiles: z.array(providerProfileProjectionSchemaV1015).catch([]),
       }),
     ),
     // The ids a person removed, never rows: the only source of "Was removed". An id in no
@@ -2852,7 +2897,7 @@ export const providersListResponseSchemaV1013Preimage = lazySchema(() =>
     providers: z.array(
       providerCliStateSchemaV1015Preimage.extend({
         usageReporting: z.boolean().optional(),
-        profiles: z.array(providerProfileProjectionSchema).catch([]),
+        profiles: z.array(providerProfileProjectionSchemaV1015).catch([]),
       }),
     ),
   }),
@@ -2943,8 +2988,28 @@ export const providersListResponseSchemaV1016Preimage = lazySchema(() =>
     native: nativeListResultSchemaV1016.nullable().default(null),
   }),
 );
-export const providersListResponseSchema = lazySchema(() =>
+
+/**
+ * Frozen `providers.list@10.17` response: carries `antigravityCliPicker` on the
+ * row, before 10.18 added `antigravityCli` on the row and
+ * `antigravityAuthMethod` on the profile.
+ */
+export const providersListResponseSchemaV1017Preimage = lazySchema(() =>
   providersListResponseSchemaV1016Preimage.extend({
+    providers: z.array(
+      providerCliStateSchemaV1017Preimage.extend({
+        usageReporting: z.boolean().optional(),
+        profiles: z.array(providerProfileProjectionSchemaV1015).catch([]),
+      }),
+    ),
+  }),
+);
+/**
+ * Carries Antigravity CLI availability on the row and each profile's stored
+ * sign-in method.
+ */
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1017Preimage.extend({
     providers: z.array(
       providerCliStateSchema.extend({
         usageReporting: z.boolean().optional(),
@@ -4344,6 +4409,28 @@ export type ProvidersStartLoginRequestV15 = z.infer<
 
 /** The first start line that validates a listed target at its route claim. */
 export const PROVIDERS_LISTED_SIGN_IN_START_MINOR = 6;
+
+/** The first `providers.startLogin` minor that accepts `antigravityMethod`. */
+export const PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR = 8;
+export const PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_MIN_VERSION = {
+  major: 1,
+  minor: PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR,
+} as const;
+
+/**
+ * `providers.startLogin@1.8` request - adds `antigravityMethod` so an
+ * Antigravity CLI sign-in can choose personal Google OAuth, Gemini Enterprise,
+ * or Google Cloud Application Default Credentials. Null/absent preserves
+ * personal OAuth (or an existing profile's stored method).
+ */
+export const providersStartLoginRequestSchemaV18 = lazySchema(() =>
+  providersStartLoginRequestSchemaV15.extend({
+    antigravityMethod: antigravityLoginMethodSchema.nullable().optional(),
+  }),
+);
+export type ProvidersStartLoginRequestV18 = z.infer<
+  typeof providersStartLoginRequestSchemaV18
+>;
 
 /** A listed sign-in repeats its selected ID in the environment destination. */
 export function listedProviderSignInTarget(
@@ -6189,6 +6276,8 @@ export type DowngradableToV10ProviderState = (
   hiddenModelProviders?: ProviderCliState["hiddenModelProviders"];
   // (v10.17) which Antigravity table the row projects, absent from earlier rows.
   antigravityCliPicker?: ProviderCliState["antigravityCliPicker"];
+  // (v10.18) the observed Antigravity CLI, absent from earlier rows.
+  antigravityCli?: ProviderCliState["antigravityCli"];
   // `V70` is named explicitly rather than left to ride the `V10` arm on the
   // strength of structural width: the v7.0 and v8.0 list lines are pinned to
   // `providerLoginCapabilitySchemaV70`, so that is the concrete shape those
@@ -6229,6 +6318,7 @@ export function downgradeProviderCliStateToV10(
   //   Traycer's pickers.
   // - `antigravityCliPicker` (v10.17) — which Antigravity table the row
   //   projects.
+  // - `antigravityCli` (v10.18) — the observed Antigravity CLI.
   // - `packId` / `managedVersions` / `managedVersionsUnavailable` /
   //   `nextRunBinary` (v7.0) — the version manager. Same trap, and it is worth
   //   restating rather than assuming the list above covers it: this parse is
@@ -6279,6 +6369,8 @@ export function downgradeProviderCliStateToV10(
     hiddenModelProviders: _hiddenModelProviders,
     // (v10.17) which Antigravity table the row projects.
     antigravityCliPicker: _antigravityCliPicker,
+    // (v10.18) the observed Antigravity CLI.
+    antigravityCli: _antigravityCli,
     ...rest
   } = state;
   const parsed = providerCliStateSchemaV10.safeParse({

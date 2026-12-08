@@ -4,6 +4,7 @@ import {
   providersEnsurePackResponseSchema,
   providersListResponseSchema,
   providersListResponseSchemaV1016Preimage,
+  providersListResponseSchemaV1017Preimage,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS,
@@ -46,14 +47,16 @@ describe("ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS", () => {
 });
 
 describe("providers.list@10.17", () => {
-  it("registers 10.17 as the latest minor and upgrades cleanly from 10.16", () => {
+  it("registers 10.17 below the 10.18 head and upgrades cleanly from 10.16", () => {
     const line = hostRpcRegistry["providers.list"][10];
-    expect(line.latestMinor).toBe(17);
+    expect(line.latestMinor).toBe(18);
     expect(providersListV1017.schemaVersion).toEqual({
       major: 10,
       minor: 17,
     });
-    expect(providersListV1017.responseSchema).toBe(providersListResponseSchema);
+    expect(providersListV1017.responseSchema).toBe(
+      providersListResponseSchemaV1017Preimage,
+    );
 
     const request = { forceAuthRefresh: false, native: null };
     const upgradedReq =

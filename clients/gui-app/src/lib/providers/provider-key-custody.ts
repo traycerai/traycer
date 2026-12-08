@@ -40,12 +40,18 @@ export function providerKeyIsPersonalSecret(
   );
 }
 
-/** The record's custody applies to every computer running its environment. */
+/**
+ * The record's custody applies to every computer running its environment,
+ * except Antigravity's, whose key only sandboxes use.
+ */
 export function recordKeyCustodyLine(
   providerId: ProviderId,
   environmentName: string | null,
 ): string {
   const environment = environmentName?.trim() || "this environment";
+  if (providerId === "antigravity") {
+    return `Stored encrypted in Traycer's cloud. Sandboxes running ${environment} use it without seeing it.`;
+  }
   const sandbox = PERSONAL_SECRET_KEY_PROVIDERS.has(providerId)
     ? "; sandboxes use it without seeing it."
     : ".";

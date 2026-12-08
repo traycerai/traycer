@@ -64,6 +64,7 @@ import {
   providersListResponseSchemaV1014Preimage,
   providersListResponseSchemaV1015Preimage,
   providersListResponseSchemaV1016Preimage,
+  providersListResponseSchemaV1017Preimage,
   providersListResponseSchemaV100Preimage,
   providersListResponseSchemaV101Preimage,
   providersListResponseSchemaV102Preimage,
@@ -265,7 +266,9 @@ const FIXTURES = {
   "providers.list@10.15": dump(providersListResponseSchemaV1015Preimage),
   // 10.16 froze when the Antigravity row began stating whether it projects the CLI picker.
   "providers.list@10.16": dump(providersListResponseSchemaV1016Preimage),
-  "providers.list@10.17": dump(providersListResponseSchema),
+  // 10.17 froze when the row began carrying the observed Antigravity CLI.
+  "providers.list@10.17": dump(providersListResponseSchemaV1017Preimage),
+  "providers.list@10.18": dump(providersListResponseSchema),
   "providers.usePackVersion@1.0": dump(providersUsePackVersionResponseSchemaV10),
   "providers.usePackVersion@1.1": dump(providersUsePackVersionResponseSchema),
   // The REQUEST lines carry their own freeze history (`native` grew the
