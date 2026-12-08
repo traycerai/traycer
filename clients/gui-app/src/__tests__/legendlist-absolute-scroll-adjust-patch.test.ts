@@ -214,7 +214,11 @@ function loadPrepareEdgePass(source: string): {
 }
 
 /** Drives the installed re-take scheduler, using real guards and edge capture. */
-function loadRetakeScheduler(source: string): {
+function loadRetakeScheduler(
+  source: string,
+  now: () => number,
+): {
+  cancelScroll: (ctx: unknown) => void;
   request: (ctx: unknown, anchor: unknown) => void;
   reset: (ctx: unknown) => void;
   record: (ctx: unknown) => void;
@@ -239,20 +243,32 @@ function loadRetakeScheduler(source: string): {
   ]
     .map((name) => sliceFunction(source, name))
     .join("\n");
-  const factory: unknown = runInNewContext(`(function () {
+  const cancelStart = source.indexOf("    cancelPendingScroll: () => {");
+  const cancelEnd = source.indexOf("\n    },", cancelStart);
+  const cancelBody = source.slice(cancelStart, cancelEnd + 6);
+  const factory: unknown = runInNewContext(
+    `(function () {
     const invalidateContainerFixedItemSizes = () => {};
     const calculateItemsInView = () => {};
     const checkThresholds = () => {};
     ${body}
-    return [requestEdgeAnchorRetake, checkResetContainers, recordEdgeAnchor];
-  })`);
+    const cancelScroll = (ctx) => {
+      const state = ctx.state;
+      return ({ ${cancelBody} }).cancelPendingScroll();
+    };
+    return [requestEdgeAnchorRetake, checkResetContainers, recordEdgeAnchor, cancelScroll];
+  })`,
+    { Date: { now } },
+  );
   if (typeof factory !== "function") throw new Error("no factory");
   const handlers: unknown = Reflect.apply(factory, undefined, []);
   if (!Array.isArray(handlers)) throw new Error("no edge anchor handlers");
   const request: unknown = handlers[0];
   const reset: unknown = handlers[1];
   const record: unknown = handlers[2];
+  const cancelScroll: unknown = handlers[3];
   if (
+    typeof cancelScroll !== "function" ||
     typeof request !== "function" ||
     typeof reset !== "function" ||
     typeof record !== "function"
@@ -260,6 +276,9 @@ function loadRetakeScheduler(source: string): {
     throw new Error("missing edge anchor handler");
   }
   return {
+    cancelScroll: (ctx) => {
+      Reflect.apply(cancelScroll, undefined, [ctx]);
+    },
     record: (ctx) => {
       Reflect.apply(record, undefined, [ctx]);
     },
@@ -859,15 +878,37 @@ describe("@legendapp/list web patch", () => {
     });
 
     it.each([
-      { change: "detached element", detached: true, adjustment: 30 },
+      {
+        change: "detached element",
+        detached: true,
+        adjustment: 30,
+        fractional: false,
+        bootstrap: false,
+      },
+      {
+        change: "fractional detached extent",
+        detached: true,
+        adjustment: 30,
+        fractional: true,
+        bootstrap: false,
+      },
+      {
+        change: "bootstrap layout",
+        detached: true,
+        adjustment: 80,
+        fractional: false,
+        bootstrap: true,
+      },
       {
         change: "changed text in the same element",
         detached: false,
         adjustment: 80,
+        fractional: false,
+        bootstrap: false,
       },
     ])(
       `${file} preserves the expected anchor after $change`,
-      ({ detached, adjustment }) => {
+      ({ detached, adjustment, fractional, bootstrap }) => {
         const source = readFileSync(join(packageDir, file), "utf8");
         const { prepare, adjustments } = loadPrepareEdgePass(source);
         const row = document.createElement("div");
@@ -879,7 +920,7 @@ describe("@legendapp/list web patch", () => {
         }
         const scroller = document.createElement("div");
         row.getBoundingClientRect = () =>
-          DOMRect.fromRect({ y: 90, height: 200 });
+          DOMRect.fromRect({ y: fractional ? 19.875 : 90, height: 200 });
         scroller.getBoundingClientRect = () =>
           DOMRect.fromRect({ y: 100, height: 400 });
         const state = {
@@ -895,19 +936,38 @@ describe("@legendapp/list web patch", () => {
           ]),
           containerItemKeys: new Map([["edge", 1]]),
           refScroller: { current: { getScrollableNode: () => scroller } },
-          remeasuredKeys: new Map([["edge", 100]]),
+          remeasuredKeys: fractional ? undefined : new Map([["edge", 100]]),
+          sizesKnown: new Map([["edge", 80]]),
+          startBuffered: 0,
+          endBuffered: 1,
           edgeAnchor: {
             key: "edge",
             node: oldNode,
             head: "old",
             rowSize: detached ? 1 : 100,
             offset: 0,
+            measuredExtent: 80.375,
           },
           didContainersLayout: true,
           scroll: 100,
           scrollLength: 400,
         };
         const ctx = { state, viewRefs: new Map([[1, { current: row }]]) };
+        if (fractional) {
+          loadApplyItemSize(source)(ctx, "edge", 200);
+          loadApplyItemSize(source)(ctx, "edge", 210);
+        }
+        if (bootstrap) {
+          const finishBootstrap: unknown = runInNewContext(`(function (ctx) {
+            const state = ctx.state;
+            const suppressInitialScrollSideEffects = true;
+            const evaluateBootstrapInitialScroll = () => {};
+            ${source.match(/ {4}if \(suppressInitialScrollSideEffects\) {\n(?:[^\n]*\n)*? {6}evaluateBootstrapInitialScroll\(ctx\);\n {6}return;\n {4}}/)?.[0] ?? ""}
+          })`);
+          if (typeof finishBootstrap !== "function")
+            throw new Error("missing bootstrap branch");
+          Reflect.apply(finishBootstrap, undefined, [ctx]);
+        }
         const pass = prepare(ctx);
         expect(pass).toBeDefined();
         state.positions[0] += 30;
@@ -921,7 +981,12 @@ describe("@legendapp/list web patch", () => {
 
     it(`${file} retries a re-take only after its layout and scroll gates clear`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { request, reset } = loadRetakeScheduler(source);
+      let time = 0;
+      const { request, reset, cancelScroll } = loadRetakeScheduler(
+        source,
+        () => time,
+      );
+      const timers: Array<() => void> = [];
       const anchor = { key: "edge", cross: 300, retakeInvalidated: false };
       const row = document.createElement("div");
       row.getBoundingClientRect = () => new DOMRect(0, -10, 300, 200);
@@ -948,7 +1013,7 @@ describe("@legendapp/list web patch", () => {
         indexByKey: new Map([["edge", 0]]),
         containerItemKeys: new Map([["edge", 1]]),
         refScroller: { current: { getScrollableNode: () => scroller } },
-        mvcpAnchorLock: undefined as object | undefined,
+        mvcpAnchorLock: undefined as { expiresAt: number } | undefined,
         mvcpDeferredSizePassRunning: false,
         scrollingTo: undefined as
           | { animated: boolean; targetOffset: number }
@@ -960,6 +1025,9 @@ describe("@legendapp/list web patch", () => {
           has: (key: string) => key === "mvcpRecalculate" && pendingSizeFrame,
           frame: (callback: () => void) => {
             frames.push(callback);
+          },
+          timeout: (callback: () => void) => {
+            timers.push(callback);
           },
           cancel: () => {},
         },
@@ -977,7 +1045,8 @@ describe("@legendapp/list web patch", () => {
         "top",
         "scroll",
       ] as const) {
-        state.mvcpAnchorLock = blocked === "lock" ? {} : undefined;
+        state.mvcpAnchorLock =
+          blocked === "lock" ? { expiresAt: 300 } : undefined;
         pendingSizeFrame = blocked === "size";
         state.mvcpDeferredSizePassRunning = blocked === "running";
         state.scrollingTo =
@@ -1001,6 +1070,33 @@ describe("@legendapp/list web patch", () => {
       attempt?.();
       expect(state.edgeAnchor).toMatchObject({ key: "edge", node: row });
       expect(state.edgeAnchor).not.toBe(anchor);
+
+      const beforeCancel = { ...anchor };
+      state.edgeAnchor = beforeCancel;
+      state.mvcpAnchorLock = { expiresAt: 300 };
+      request(ctx, beforeCancel);
+      frames.shift()?.();
+      cancelScroll(ctx);
+      frames.shift()?.();
+      const wokeOnCancel = state.edgeAnchor !== beforeCancel;
+
+      const beforeExpiry = { ...anchor };
+      state.edgeAnchor = beforeExpiry;
+      state.edgeAnchorRetake = undefined;
+      state.mvcpAnchorLock = { expiresAt: 300 };
+      request(ctx, beforeExpiry);
+      frames.shift()?.();
+      time = 301;
+      for (const timer of timers.splice(0)) timer();
+      frames.shift()?.();
+      expect({
+        wokeOnCancel,
+        wokeOnExpiry: state.edgeAnchor !== beforeExpiry,
+      }).toEqual({
+        wokeOnCancel: true,
+        wokeOnExpiry: true,
+      });
+      state.mvcpAnchorLock = undefined;
 
       const beforeResize = { ...anchor };
       state.edgeAnchor = beforeResize;
@@ -1042,7 +1138,7 @@ describe("@legendapp/list web patch", () => {
 
     it(`${file} replaces an invalidated edge record on a clamp report`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { record } = loadRetakeScheduler(source);
+      const { record } = loadRetakeScheduler(source, () => 0);
       const oldRecord = { key: "old", retakeInvalidated: true };
       const row = document.createElement("div");
       let rowTop = -10;
@@ -1806,7 +1902,7 @@ describe("@legendapp/list web patch", () => {
     it(`${file} leaves a lock a deferred size pass waits on to that pass`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(
-        'cancelPendingScroll: () => {\n      // Patched: a lock that a deferred size pass waits on is released by that\n      // pass, once it has compensated (`resolveAnchorLock`), rather than here\n      // with the size change still uncompensated.\n      if (state.mvcpAnchorLock !== void 0 && deferredSizePassWaits(state)) {\n        state.mvcpAnchorLock.releaseRequested = true;\n      } else {\n        state.mvcpAnchorLock = void 0;\n      }\n      if (!state.scheduledWork.has("imperativeScrollReady")',
+        'cancelPendingScroll: () => {\n      // Patched: a lock that a deferred size pass waits on is released by that\n      // pass, once it has compensated (`resolveAnchorLock`), rather than here\n      // with the size change still uncompensated.\n      if (state.mvcpAnchorLock !== void 0 && deferredSizePassWaits(state)) {\n        state.mvcpAnchorLock.releaseRequested = true;\n      } else {\n        state.mvcpAnchorLock = void 0;\n      }\n      scheduleEdgeAnchorRetake(ctx);\n      if (!state.scheduledWork.has("imperativeScrollReady")',
       );
     });
   }
