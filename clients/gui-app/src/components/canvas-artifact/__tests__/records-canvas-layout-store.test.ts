@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type {
   IStreamSession,
+  StatusChangeHandler,
+  StreamConnectionStatus,
+  StreamContinuity,
   StreamFrameEnvelope,
 } from "@traycer/protocol/host-transport/stream-session";
 import {
@@ -18,6 +21,10 @@ interface CapturedSession {
   readonly params: CanvasSubscribeOpenRequestV10;
   readonly sent: StreamFrameEnvelope[];
   readonly emit: (frame: CanvasSubscribeServerFrameV10) => void;
+  readonly emitStatus: (
+    status: StreamConnectionStatus,
+    continuity: StreamContinuity,
+  ) => void;
   closed: boolean;
 }
 
@@ -31,12 +38,16 @@ function createFakeStreamClient(): {
       let frameHandler:
         | ((envelope: StreamFrameEnvelope, binary: Uint8Array | null) => void)
         | null = null;
+      let statusHandler: StatusChangeHandler | null = null;
       const captured: CapturedSession = {
         method,
         params,
         sent: [],
         emit: (frame) => {
           frameHandler?.(frame, null);
+        },
+        emitStatus: (status, continuity) => {
+          statusHandler?.(status, null, null, continuity);
         },
         closed: false,
       };
@@ -48,7 +59,9 @@ function createFakeStreamClient(): {
         onServerFrame: (handler) => {
           frameHandler = handler;
         },
-        onStatusChange: () => undefined,
+        onStatusChange: (handler) => {
+          statusHandler = handler;
+        },
         requestReconnect: () => undefined,
         hasSentOpenRequest: () => true,
         getNegotiatedSchemaVersion: () => ({ major: 1, minor: 0 }),
@@ -414,5 +427,94 @@ describe("RecordsCanvasLayoutStore", () => {
         seq: 2,
       },
     ]);
+  });
+
+  it("blocks edits while reconnecting until a fresh snapshot arrives and resumes held streams on continued open", () => {
+    const { client, sessions } = createFakeStreamClient();
+    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    const listener = vi.fn<() => void>();
+    store.subscribe(listener);
+
+    sessions[0].emit(
+      baseSnapshotFrame({
+        tooLarge: false,
+        readOnly: false,
+        byteLength: 512,
+        canUndo: false,
+        canRedo: false,
+      }),
+    );
+    expect(store.getSnapshot().readOnly).toBe(false);
+
+    // Ordinary reconnect makes the store read-only and blocks mutations.
+    sessions[0].emitStatus("reconnecting", null);
+    expect(store.getSnapshot().readOnly).toBe(true);
+    store.setNoteText("n1", "lost during reconnect");
+    expect(
+      store.resizeBoard("a.html", { x: 0, y: 0, w: 320, h: 500 }, false),
+    ).toBe(false);
+    expect(sessions[0].sent).toHaveLength(0);
+
+    // Fresh open without continuity stays read-only until the fresh snapshot arrives.
+    sessions[0].emitStatus("open", null);
+    expect(store.getSnapshot().readOnly).toBe(true);
+    store.setNoteText("n1", "still awaiting snapshot");
+    expect(sessions[0].sent).toHaveLength(0);
+
+    // Fresh snapshot restores writability.
+    sessions[0].emit(
+      baseSnapshotFrame({
+        tooLarge: false,
+        readOnly: false,
+        byteLength: 512,
+        canUndo: false,
+        canRedo: false,
+      }),
+    );
+    expect(store.getSnapshot().readOnly).toBe(false);
+    store.setNoteText("n1", "delivered after snapshot");
+    expect(sessions[0].sent).toHaveLength(1);
+
+    // Held reconnect blocks edits while offline and resumes immediately on continued open.
+    sessions[0].emitStatus("reconnecting", "held");
+    expect(store.getSnapshot().readOnly).toBe(true);
+    store.renameBoard("a.html", "blocked while held");
+    expect(sessions[0].sent).toHaveLength(1);
+
+    sessions[0].emitStatus("open", "continued");
+    expect(store.getSnapshot().readOnly).toBe(false);
+    store.renameBoard("a.html", "delivered after resume");
+    expect(sessions[0].sent).toHaveLength(2);
+
+    // Terminal closed keeps the store read-only.
+    sessions[0].emitStatus("closed", null);
+    expect(store.getSnapshot().readOnly).toBe(true);
+    store.renameBoard("a.html", "blocked after close");
+    expect(sessions[0].sent).toHaveLength(2);
+
+    store.dispose();
+  });
+
+  it("preserves host readOnly when a stream reconnects", () => {
+    const { client, sessions } = createFakeStreamClient();
+    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    sessions[0].emit(
+      baseSnapshotFrame({
+        tooLarge: false,
+        readOnly: true,
+        byteLength: 512,
+        canUndo: false,
+        canRedo: false,
+      }),
+    );
+    expect(store.getSnapshot().readOnly).toBe(true);
+
+    sessions[0].emitStatus("reconnecting", "held");
+    sessions[0].emitStatus("open", "continued");
+    expect(store.getSnapshot().readOnly).toBe(true);
+    store.renameBoard("a.html", "still viewer read-only");
+    expect(sessions[0].sent).toHaveLength(0);
+
+    store.dispose();
   });
 });

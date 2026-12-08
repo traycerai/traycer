@@ -1,6 +1,10 @@
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
 import { isUnsyncedExitFenceHeld } from "@/lib/windows/unsynced-exit-fence";
-import type { IStreamSession } from "@traycer/protocol/host-transport/stream-session";
+import type {
+  IStreamSession,
+  StreamConnectionStatus,
+  StreamContinuity,
+} from "@traycer/protocol/host-transport/stream-session";
 import {
   CANVAS_SUBSCRIBE_METHOD,
   canvasSubscribeServerFrameSchemaV10,
@@ -67,6 +71,10 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   private presenceState: CanvasPresenceSnapshot = EMPTY_PRESENCE;
   private ready = false;
   private disposed = false;
+  private hostReadOnly = false;
+  private streamWritable = true;
+  private streamClosed = false;
+  private awaitingFreshSnapshot = false;
   private cursorSeq = 0;
   private dragSeq = 0;
   private cursorPublished = false;
@@ -93,7 +101,7 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
         y: number,
         user: CollabUser,
       ): void => {
-        if (this.disposed) return;
+        if (this.disposed || !this.streamWritable) return;
         this.cursorSeq += 1;
         this.cursorPublished = true;
         this.sendRaw({
@@ -123,7 +131,13 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
         user: CollabUser,
         items: readonly CanvasDragItemWire[],
       ): void => {
-        if (this.disposed || this.state.readOnly || items.length === 0) return;
+        if (
+          this.disposed ||
+          !this.streamWritable ||
+          this.state.readOnly ||
+          items.length === 0
+        )
+          return;
         this.dragSeq += 1;
         this.activeDragPage = page;
         this.sendRaw({
@@ -163,13 +177,18 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
       const frame = parsed.data;
       if (frame.kind === "snapshot") {
         this.ready = true;
+        this.hostReadOnly = frame.readOnly;
+        this.awaitingFreshSnapshot = false;
+        if (!this.streamClosed) {
+          this.streamWritable = true;
+        }
         this.state = {
           layout: frame.snapshot,
           canUndo: frame.canUndo,
           canRedo: frame.canRedo,
           tooLarge: frame.tooLarge,
           byteLength: frame.byteLength,
-          readOnly: frame.readOnly,
+          readOnly: this.hostReadOnly || !this.streamWritable,
           writeRefusal: frame.tooLarge ? this.state.writeRefusal : null,
         };
         this.notify();
@@ -215,6 +234,80 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
         this.notify();
       }
     });
+
+    this.session.onStatusChange(
+      (
+        status: StreamConnectionStatus,
+        _reason,
+        _retryCause,
+        continuity: StreamContinuity,
+      ) => {
+        if (this.disposed) return;
+        this.handleStreamStatus(status, continuity);
+      },
+    );
+  }
+
+  private clearRemotePresence(): void {
+    if (
+      this.presenceState.cursors.length === 0 &&
+      this.presenceState.drags.length === 0
+    ) {
+      return;
+    }
+    this.presenceState = EMPTY_PRESENCE;
+    this.notifyPresence();
+  }
+
+  private syncReadOnly(): void {
+    const nextReadOnly = this.hostReadOnly || !this.streamWritable;
+    if (nextReadOnly === this.state.readOnly) return;
+    this.state = {
+      ...this.state,
+      readOnly: nextReadOnly,
+    };
+    this.notify();
+  }
+
+  private handleStreamStatus(
+    status: StreamConnectionStatus,
+    continuity: StreamContinuity,
+  ): void {
+    if (status === "open") {
+      this.streamClosed = false;
+      if (continuity === "continued" || !this.awaitingFreshSnapshot) {
+        this.streamWritable = true;
+      }
+      this.syncReadOnly();
+      return;
+    }
+    if (status === "connecting") {
+      this.streamClosed = false;
+      this.streamWritable = false;
+      this.awaitingFreshSnapshot = true;
+      this.syncReadOnly();
+      return;
+    }
+    if (status === "reconnecting") {
+      this.streamClosed = false;
+      this.streamWritable = false;
+      if (continuity !== "held" || !this.ready) {
+        this.awaitingFreshSnapshot = true;
+        this.cursorPublished = false;
+        this.activeDragPage = null;
+        this.clearRemotePresence();
+      }
+      this.syncReadOnly();
+      return;
+    }
+    // status === "closed"
+    this.streamClosed = true;
+    this.streamWritable = false;
+    this.awaitingFreshSnapshot = true;
+    this.cursorPublished = false;
+    this.activeDragPage = null;
+    this.clearRemotePresence();
+    this.syncReadOnly();
   }
 
   private notify(): void {
@@ -226,12 +319,17 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   }
 
   private sendRaw(frame: CanvasSubscribeClientFrameV10): void {
-    if (this.disposed) return;
+    if (this.disposed || !this.streamWritable) return;
     this.session.sendClientFrame(frame, null);
   }
 
   private canMutate(): boolean {
-    return !this.disposed && !this.state.readOnly && !isUnsyncedExitFenceHeld();
+    return (
+      !this.disposed &&
+      this.streamWritable &&
+      !this.state.readOnly &&
+      !isUnsyncedExitFenceHeld()
+    );
   }
 
   private clearRefusalIfPresent(): void {
