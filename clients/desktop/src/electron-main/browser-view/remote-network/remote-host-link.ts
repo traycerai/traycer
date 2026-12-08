@@ -32,11 +32,20 @@ export interface LoopbackTarget {
  */
 export interface TunnelSessionPort {
   isReady(): boolean;
+  /**
+   * Ready with the host attached right now. Unlike `isReady()` this is false
+   * inside the session's resume mask, where the host is away and a new
+   * tunnel would be dropped at the mask's end.
+   */
+  isHostAttached(): boolean;
   isClosed(): boolean;
   /** The tunnel method against this connection's manifest and capabilities. */
   tunnelSupport(): StreamMethodSupport;
   openTunnelStream(target: LoopbackTarget): IStreamSession;
-  /** Every ready boundary: a first open, a resume, a replacement session. */
+  /**
+   * Every edge where `isHostAttached()` turns true: a first open, a resume
+   * (one inside the resume mask included), a replacement session.
+   */
   onReady(listener: () => void): () => void;
   onSupportChange(listener: () => void): () => void;
   /** The terminal close, with the verdict when the host gave one. */
@@ -109,12 +118,13 @@ interface Connection {
  * One (account, computer)'s connections, each one tunnel stream on main's
  * relay session to that computer.
  *
- * A connection that arrives while the session is down, not yet opened or
- * reconnecting is HELD, never refused at once and never dialled direct. It
- * ends on the session's own outcome first: it opens its stream the moment the
- * session is usable again (resumed or replaced), and fails at once when the
- * session ends for good. While the session is still redialling it also has
- * the page's connect timeout.
+ * A connection that arrives while the session is down, not yet opened,
+ * reconnecting, or ready with its host away inside the resume mask is HELD,
+ * never refused at once and never dialled direct. It ends on the session's
+ * own outcome first: it opens its stream the moment the host is attached
+ * again (resumed or replaced), and fails at once when the session ends for
+ * good. While the session is still redialling it also has the page's connect
+ * timeout.
  *
  * Nothing is held between connections: no grant, no task, no count.
  */
@@ -389,6 +399,11 @@ export class RemoteHostLink {
   }
 }
 
+/**
+ * A new tunnel opens only with the host attached. `isReady()` also answers
+ * true inside the resume mask, and a tunnel opened there is reset when the
+ * mask ends before the host returns: held instead, it opens on the resume.
+ */
 function isUsable(session: TunnelSessionPort): boolean {
-  return session.isReady() && session.tunnelSupport() === "supported";
+  return session.isHostAttached() && session.tunnelSupport() === "supported";
 }

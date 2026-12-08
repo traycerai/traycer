@@ -1533,6 +1533,43 @@ describe("RemoteSession host-leg resume", () => {
       expect(host.subscribedStreams).toHaveLength(1);
     });
 
+    it("answers isHostAttached false inside the mask while isReady holds, and reports the host back on a resume inside it with no availability edge", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { host, session } = fixture;
+      const attached = vi.fn<() => void>();
+      session.subscribeHostAttached(attached);
+      expect(session.isHostAttached()).toBe(true);
+
+      host.detach();
+      await step(1_000);
+      expect(session.isReady()).toBe(true);
+      expect(session.isHostAttached()).toBe(false);
+      expect(attached).not.toHaveBeenCalled();
+
+      host.attach();
+      await until(() => session.isHostAttached());
+      expect(attached).toHaveBeenCalledTimes(1);
+      expect(fixture.recovered).not.toHaveBeenCalled();
+      expect(fixture.readinessLost).not.toHaveBeenCalled();
+    });
+
+    it("reports the host back once on a resume from down, with the availability edge", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { host, session } = fixture;
+      const attached = vi.fn<() => void>();
+      session.subscribeHostAttached(attached);
+
+      host.detach();
+      await step(RESUME_MASK_MS);
+      expect(session.isReady()).toBe(false);
+      expect(session.isHostAttached()).toBe(false);
+
+      host.attach();
+      await until(() => session.isHostAttached());
+      expect(attached).toHaveBeenCalledTimes(1);
+      expect(fixture.recovered).toHaveBeenCalledTimes(1);
+    });
+
     it("turns streams reconnecting exactly when the hold passes, with no host_attached, and a later host_attached rebuilds without a RESUME", async () => {
       const fixture = await readyFixture(LIVE);
       const { host, session } = fixture;

@@ -281,6 +281,7 @@ function qosForStreamMethod(method: string): QosClassValue {
  *   live:     `hostAttached`, no exchange.
  *   masked:   `masked`. Readiness holds for `RESUME_MASK_MS` from the detach,
  *             so a heal inside it is not an outage to anyone above.
+ *             `isHostAttached()` does not hold: it is true when live alone.
  *   down:     neither. The mask expired and today's down edge ran.
  *   resuming: a {@link ResumeExchange}. Readiness stays what it was.
  */
@@ -967,6 +968,27 @@ export interface IRemoteSession<
    */
   subscribeReadinessLost(listener: () => void): () => void;
   /**
+   * Whether the host is attached at the relay on this ready session right
+   * now: {@link isReady} without the resume mask. Inside the mask `isReady()`
+   * keeps answering true so a heal is not an outage to anyone above, yet
+   * nothing crosses until the host is back, and a stream opened there that
+   * has nothing to keep turns `reconnecting` if the mask ends first. A
+   * consumer about to open something NEW that would rather wait for the host
+   * than lose it at the mask's end reads this one.
+   *
+   * Optional, like {@link observeRelayPark}: a session with no resume mask
+   * may leave it out, and `isReady()` is then the same answer.
+   */
+  isHostAttached?(): boolean;
+  /**
+   * Every edge where {@link isHostAttached} turns true: each ready boundary,
+   * and each completed resume, the one inside the mask included. That last
+   * one is no availability evidence (nothing was lost to anyone above), so
+   * `subscribeAvailabilityRecovered` does not report it; this does. Optional
+   * with {@link isHostAttached}.
+   */
+  subscribeHostAttached?(listener: () => void): () => void;
+  /**
    * The stream method's compatibility against the manifest from this
    * connection's most recent `openAck`. Until that acknowledgement arrives,
    * the remote session has no capability evidence and answers `"unknown"`.
@@ -1430,6 +1452,7 @@ export class RemoteSession<
   private readonly closedListeners = new Set<() => void>();
   private readonly availabilityRecoveredListeners = new Set<() => void>();
   private readonly readinessLostListeners = new Set<() => void>();
+  private readonly hostAttachedListeners = new Set<() => void>();
   private readonly methodSupportListeners = new Set<() => void>();
   /**
    * Last readiness this session PUBLISHED, not last readiness it had.
@@ -1784,6 +1807,11 @@ export class RemoteSession<
       this.connection !== null &&
       (this.connection.hostAttached || this.connection.masked)
     );
+  }
+
+  /** See {@link IRemoteSession.isHostAttached}. */
+  isHostAttached(): boolean {
+    return this.isReady() && this.connection?.hostAttached === true;
   }
 
   getReadyPoolStreamHandshake(): ReadonlyMap<string, SchemaVersion> | null {
@@ -2710,6 +2738,17 @@ export class RemoteSession<
     this.readinessLostListeners.add(listener);
     return () => {
       this.readinessLostListeners.delete(listener);
+    };
+  }
+
+  /** See {@link IRemoteSession.subscribeHostAttached}. */
+  subscribeHostAttached(listener: () => void): () => void {
+    if (this.phase === "closed") {
+      return () => undefined;
+    }
+    this.hostAttachedListeners.add(listener);
+    return () => {
+      this.hostAttachedListeners.delete(listener);
     };
   }
 
@@ -5483,6 +5522,9 @@ export class RemoteSession<
       // A relink stood the probation down without the session going down.
       this.armStableResetTimer();
     }
+    // From down or inside the mask, the host is back: whatever waited for it
+    // to be attached, rather than for the session to be ready, waits no more.
+    this.emitHostAttached();
   }
 
   /**
@@ -7734,6 +7776,7 @@ export class RemoteSession<
     // contract). Delaying forgiveness must never mean delaying the data
     // coming back.
     this.emitAvailabilityRecovered();
+    this.emitHostAttached();
   }
 
   private clientStreamCanonical(method: string): SchemaVersion {
@@ -7892,6 +7935,7 @@ export class RemoteSession<
     this.closedListeners.clear();
     this.availabilityRecoveredListeners.clear();
     this.readinessLostListeners.clear();
+    this.hostAttachedListeners.clear();
     // Retired AFTER its last notification, not before: both terminal paths
     // (`close`, `goTerminalFatal`) run `teardownConnection` first, and that is
     // where the final `unknown` publish is delivered. A retired session can
@@ -7953,6 +7997,21 @@ export class RemoteSession<
           "[remote-session] availability-recovered listener threw",
           error,
         );
+      }
+    }
+  }
+
+  /** The UP edge of {@link isHostAttached}; see `subscribeHostAttached`. */
+  private emitHostAttached(): void {
+    if (!this.isHostAttached()) {
+      return;
+    }
+    // Guarded per listener, same reason as the recovered emitter.
+    for (const listener of Array.from(this.hostAttachedListeners)) {
+      try {
+        listener();
+      } catch (error) {
+        console.error("[remote-session] host-attached listener threw", error);
       }
     }
   }

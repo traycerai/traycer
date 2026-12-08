@@ -668,6 +668,10 @@ export function acquireRemoteSession<
       session.subscribeAvailabilityRecovered(listener),
     subscribeReadinessLost: (listener) =>
       session.subscribeReadinessLost(listener),
+    isHostAttached: () => session.isHostAttached?.() ?? session.isReady(),
+    subscribeHostAttached: (listener) =>
+      session.subscribeHostAttached?.(listener) ??
+      session.subscribeAvailabilityRecovered(listener),
     getMethodSupport: (method) => session.getMethodSupport(method),
     getMethodSchemaVersion: (method) => session.getMethodSchemaVersion(method),
     getReadyPoolStreamHandshake: () =>
