@@ -739,6 +739,32 @@ describe("<CanvasMovingLayer /> with a canvas page", () => {
     expect(asked.at(-1)).toBe(1);
   });
 
+  it("restores ancestor fills only when their last visible cutout closes", () => {
+    installPage();
+    const root = appRoot();
+    const first = { id: "a", zoom: 1 };
+    const second = { id: "b", zoom: 1 };
+    const view = render(canvases([first, second]), { container: root });
+    const firstStage = stageOf("a");
+    const secondStage = stageOf("b");
+    const cleared = () =>
+      Array.from(document.querySelectorAll("[data-canvas-clear-fill]"));
+
+    expect(cleared()).toEqual([]);
+    show("a", new DOMRect(0, 0, 300, 200));
+    show("b", new DOMRect(0, 200, 300, 200));
+    remeasure();
+    const shared = [document.documentElement, document.body, root];
+    expect(cleared()).toEqual([...shared, firstStage, secondStage]);
+
+    show("a", new DOMRect(0, 0, 0, 0));
+    remeasure();
+    expect(cleared()).toEqual([...shared, secondStage]);
+
+    view.unmount();
+    expect(cleared()).toEqual([]);
+  });
+
   it("paints for the sharpest canvas shown, and takes touches for all of them", () => {
     const { page } = installPage();
     const far = { id: "a", zoom: 0.25 };

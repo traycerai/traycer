@@ -85,6 +85,43 @@ async function openCanvas(page: Page): Promise<Area> {
   return boxOf(page.getByTestId("stage"));
 }
 
+test("the canvas cutout clears its ancestor fills and preserves the adjacent pane", async ({
+  page,
+}) => {
+  await openCanvas(page);
+  const colours = await page.getByTestId("stage").evaluate((stage) => {
+    if (!(stage instanceof HTMLElement)) throw new Error("no canvas stage");
+    const adjacent = stage.previousElementSibling;
+    if (!(adjacent instanceof HTMLElement)) throw new Error("no adjacent pane");
+
+    const ancestors: HTMLElement[] = [];
+    for (
+      let element: HTMLElement | null = stage;
+      element !== null;
+      element = element.parentElement
+    ) {
+      ancestors.push(element);
+    }
+    for (const element of [...ancestors, adjacent]) {
+      element.style.backgroundColor = "rgb(40, 60, 80)";
+      element.style.backgroundImage = "linear-gradient(red, blue)";
+    }
+    return {
+      ancestors: ancestors.map((element) => {
+        const style = getComputedStyle(element);
+        return [style.backgroundColor, style.backgroundImage];
+      }),
+      adjacent: getComputedStyle(adjacent).backgroundColor,
+    };
+  });
+
+  expect(colours.ancestors.length).toBeGreaterThan(2);
+  expect(colours.ancestors).toEqual(
+    colours.ancestors.map(() => ["rgba(0, 0, 0, 0)", "none"]),
+  );
+  expect(colours.adjacent).toBe("rgb(40, 60, 80)");
+});
+
 test("a wide table and a long code line scrolled in the chat claim none of the canvas", async ({
   page,
 }) => {

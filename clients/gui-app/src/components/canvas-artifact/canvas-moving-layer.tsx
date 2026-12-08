@@ -154,7 +154,37 @@ function InCanvasPage({
   );
 }
 
-const HOLE_ATTRIBUTE = "data-canvas-hole";
+const CLEAR_FILL_ATTRIBUTE = "data-canvas-clear-fill";
+const canvasCutoutCounts = new WeakMap<HTMLElement, number>();
+
+/** A visible cutout clears its ancestor fills until their last cutout closes. */
+function trackCanvasCutout(hole: HTMLElement): (visible: boolean) => void {
+  let previous = new Set<HTMLElement>();
+  return (visible) => {
+    const next = new Set<HTMLElement>();
+    for (
+      let ancestor = visible ? hole.parentElement : null;
+      ancestor !== null;
+      ancestor = ancestor.parentElement
+    ) {
+      next.add(ancestor);
+      if (previous.delete(ancestor)) continue;
+      const count = canvasCutoutCounts.get(ancestor) ?? 0;
+      if (count === 0) ancestor.setAttribute(CLEAR_FILL_ATTRIBUTE, "");
+      canvasCutoutCounts.set(ancestor, count + 1);
+    }
+    for (const ancestor of previous) {
+      const count = canvasCutoutCounts.get(ancestor) ?? 1;
+      if (count === 1) {
+        canvasCutoutCounts.delete(ancestor);
+        ancestor.removeAttribute(CLEAR_FILL_ATTRIBUTE);
+      } else {
+        canvasCutoutCounts.set(ancestor, count - 1);
+      }
+    }
+    previous = next;
+  };
+}
 
 /**
  * Keeps a box in the canvas page over the hole, and tells the page where its
@@ -198,6 +228,7 @@ function placeInCanvasPage(
   page.body.append(clip);
   const unregister = standInForCanvasPageBox(clip, hole);
   const stage = hole.parentElement ?? hole;
+  const updateCutout = trackCanvasCutout(hole);
   let zoom = 1;
   let shown = false;
   let frame: number | null = null;
@@ -219,7 +250,7 @@ function placeInCanvasPage(
     const box = stage.getBoundingClientRect();
     const own = hole.getBoundingClientRect();
     const visible = shown && box.width > 0 && box.height > 0;
-    hole.toggleAttribute(HOLE_ATTRIBUTE, visible);
+    updateCutout(visible);
     clip.style.display = visible ? "block" : "none";
     if (visible) {
       const overflow = window.getComputedStyle(stage);
@@ -330,7 +361,7 @@ function placeInCanvasPage(
       frame = null;
       unwatch?.();
       unwatch = null;
-      hole.removeAttribute(HOLE_ATTRIBUTE);
+      updateCutout(false);
       lease.show(null);
       unregister();
       clip.remove();
