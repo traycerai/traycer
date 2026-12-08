@@ -258,7 +258,7 @@ describe("a window on a computer that loses its serving peer", () => {
   const TAB = "tab-computer-gone";
 
   /** The window shows computer A's session; nothing else is scripted yet. */
-  async function openOnComputer(pool: "ready" | "offline") {
+  async function openOnComputer(pool: "ready" | "offline" | "disabled") {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const authority = mountTestSelectionAuthority({
       hosts: [
@@ -288,13 +288,18 @@ describe("a window on a computer that loses its serving peer", () => {
     };
   }
 
-  it("keeps the displayed session behind `establishing` while a server may come back, and fails when none will", async () => {
+  it("keeps the displayed session behind `establishing` while no server serves, whether the authority reads connecting or offline", async () => {
     const { authority, controller, registry, displayed } =
       await openOnComputer("offline");
+    const seen: string[] = [];
+    const stop = controller.subscribe(() => {
+      seen.push(controller.readTabSnapshot(EPIC, TAB).presentation.kind);
+    });
 
     act(() => {
       authority.goCold("host-a");
     });
+    expect(authority.snapshot().noPeerPresentation).toBe("connecting");
     expect(controller.readTabSnapshot(EPIC, TAB).presentation).toMatchObject({
       kind: "establishing",
       targetHostId: null,
@@ -304,9 +309,29 @@ describe("a window on a computer that loses its serving peer", () => {
     act(() => {
       authority.advance(HOST_STARTING_BUDGET_MS);
     });
-    const failed = controller.readTabSnapshot(EPIC, TAB).presentation;
-    expect(failed).toMatchObject({ kind: "failed", targetHostId: null });
-    expect(failed).not.toMatchObject({ successorPending: true });
+    expect(authority.snapshot().noPeerPresentation).toBe("offline");
+    expect(controller.readTabSnapshot(EPIC, TAB).presentation).toMatchObject({
+      kind: "establishing",
+      targetHostId: null,
+    });
+    expect(registry.peek(EPIC)).toBe(displayed);
+    stop();
+    expect(seen).not.toContain("failed");
+  });
+
+  it("fails at once when the authority presents nothing, as without Traycer cloud", async () => {
+    const { authority, controller, registry, displayed } =
+      await openOnComputer("disabled");
+
+    act(() => {
+      authority.goCold("host-a");
+    });
+    expect(authority.snapshot().noPeerPresentation).toBeNull();
+    expect(controller.readTabSnapshot(EPIC, TAB).presentation).toMatchObject({
+      kind: "failed",
+      targetHostId: null,
+    });
+    expect(registry.peek(EPIC)).toBe(displayed);
   });
 
   it("presents a definite refusal of the pool at once, and no attempt is pending", async () => {

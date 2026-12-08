@@ -9,6 +9,7 @@ import {
 } from "@/components/bots/__tests__/bot-mention-host-test-support";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotConversationSendRequest } from "@traycer/protocol/host/bot/conversation-schemas";
+import { editorOf } from "@/__tests__/tiptap-editor-of";
 import {
   BOT_ID,
   CHANNEL,
@@ -115,7 +116,7 @@ describe("<BotMessageComposer /> and its draft on the device", () => {
 
     it("leaves the focus, the selected range and the scroll of a focused box as they are when an answer moves into it, and adds the answer after a blank line", async () => {
       const box = await mountedWithText("Hello wide world");
-      const editor = ui.box.editorOf(box);
+      const editor = editorOf(box);
       ui.rtl.act(() => {
         box.focus();
         editor.commands.setTextSelection({ from: 7, to: 11 });
@@ -138,7 +139,7 @@ describe("<BotMessageComposer /> and its draft on the device", () => {
 
     it("leaves the focus on the other field, the caret in the box and the scroll as they are when an answer moves into the unfocused box", async () => {
       const box = await mountedWithText("Hello wide world");
-      const editor = ui.box.editorOf(box);
+      const editor = editorOf(box);
       const other = ui.rtl.screen.getByLabelText("Other field");
       ui.rtl.act(() => {
         editor.commands.setTextSelection(6);
