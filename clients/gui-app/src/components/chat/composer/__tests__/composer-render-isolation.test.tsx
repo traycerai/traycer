@@ -31,12 +31,14 @@ import {
 } from "@/lib/terminals/terminal-focus-registry";
 import {
   focusActiveComposer,
+  focusRegisteredActiveComposer,
   registerComposerFocus,
 } from "@/lib/composer/composer-focus-registry";
 import { PrimaryFocusCoordinatorProvider } from "@/lib/focus/primary-focus-coordinator-provider";
 import {
   handlePrimaryFocus,
   hasPrimaryFocusIntent,
+  reconcilePrimaryFocus,
   resetPrimaryFocusCoordinatorForTests,
 } from "@/lib/focus/primary-focus-coordinator";
 
@@ -188,11 +190,17 @@ describe("ComposerPromptEditor render isolation", () => {
     expect(viewFocus).not.toHaveBeenCalled();
 
     expect(focusActiveComposer()).toBe(true);
+    expect(hasPrimaryFocusIntent((target) => target.kind === "composer")).toBe(
+      true,
+    );
     expect(frames).toHaveLength(2);
     act(() => {
       frames[1]?.(0);
     });
     expect(viewFocus).toHaveBeenCalledTimes(1);
+    expect(hasPrimaryFocusIntent((target) => target.kind === "composer")).toBe(
+      false,
+    );
   });
 
   it("reveals the caret on the next frame after synchronous Safari focus retires the composer intent, unless focus moves away", async () => {
@@ -276,7 +284,7 @@ describe("ComposerPromptEditor render isolation", () => {
         isEligible: () => partner.isConnected,
       },
       false,
-      () => false,
+      () => true,
     );
     const handleRef: { current: ComposerPromptEditorHandle | null } = {
       current: null,
@@ -328,6 +336,96 @@ describe("ComposerPromptEditor render isolation", () => {
       partner.remove();
       vi.useRealTimers();
     }
+  });
+
+  it("treats disabled editors and unfocused panes as ineligible and cancels pending focus when disabled", async () => {
+    let paneFocused = true;
+    const probe = (): boolean => paneFocused;
+    const handleRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const pickerStore = createComposerPickerStore();
+    const renderEditor = (disabled: boolean) => (
+      <PaneFocusProbeContext.Provider value={probe}>
+        <ComposerPromptEditor
+          ref={(instance) => {
+            handleRef.current = instance;
+          }}
+          initialContent={emptyContent()}
+          initialSelection={null}
+          pickerStore={pickerStore}
+          placeholder="test"
+          editorClassName={undefined}
+          isActive
+          disabled={disabled}
+          slashProviderId="claude"
+          hasPastedImageBytes={null}
+          ingestPastedComposerImages={null}
+          stabilizeImageAttachmentCaret={false}
+          onDocumentChange={() => undefined}
+          onSelectionChange={() => undefined}
+          onSubmit={() => undefined}
+          onPaste={() => undefined}
+          onDragOver={() => undefined}
+          onDrop={() => undefined}
+          onKeyDown={undefined}
+          interceptKeyDown={null}
+          onFocus={() => undefined}
+          onBlur={() => undefined}
+          onEditorReady={null}
+        />
+      </PaneFocusProbeContext.Provider>
+    );
+
+    const view = render(renderEditor(true));
+    await waitFor(() => expect(handleRef.current?.isReady()).toBe(true));
+
+    expect(hasPrimaryFocusIntent((target) => target.kind === "composer")).toBe(
+      false,
+    );
+    expect(focusRegisteredActiveComposer()).toBe(false);
+    expect(focusActiveComposer()).toBe(false);
+    expect(hasPrimaryFocusIntent((target) => target.kind === "composer")).toBe(
+      false,
+    );
+
+    view.rerender(renderEditor(false));
+    const competingSurface = document.createElement("button");
+    view.container.append(competingSurface);
+    competingSurface.focus();
+
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    const viewFocus = vi.spyOn(EditorView.prototype, "focus");
+
+    expect(focusRegisteredActiveComposer()).toBe(true);
+    expect(hasPrimaryFocusIntent((target) => target.kind === "composer")).toBe(
+      true,
+    );
+    expect(frames).toHaveLength(1);
+
+    // Losing pane focus while an intent is parked makes the endpoint ineligible
+    // on direct reconcile and skips its queued focus frame.
+    paneFocused = false;
+    expect(reconcilePrimaryFocus()).toBe(false);
+    act(() => {
+      frames[0]?.(0);
+    });
+    expect(viewFocus).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(competingSurface);
+
+    // Disabling the editor cancels any still-parked intent instead of leaving
+    // it attached to the coordinator.
+    paneFocused = true;
+    view.rerender(renderEditor(true));
+    expect(hasPrimaryFocusIntent((target) => target.kind === "composer")).toBe(
+      false,
+    );
+    expect(reconcilePrimaryFocus()).toBe(false);
+    expect(viewFocus).not.toHaveBeenCalled();
   });
 
   it("does not overwrite restored terminal focus after its delayed editor mount", async () => {

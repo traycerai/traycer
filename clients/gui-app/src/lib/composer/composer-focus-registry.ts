@@ -6,8 +6,13 @@ import {
   type PrimaryFocusTarget,
 } from "@/lib/focus/primary-focus-coordinator";
 
+type ComposerFocusTarget = Extract<
+  PrimaryFocusTarget,
+  { readonly kind: "composer" }
+>;
+
 interface Entry {
-  readonly target: PrimaryFocusTarget;
+  readonly target: ComposerFocusTarget;
   readonly isActive: boolean;
   readonly isSurfaceFocusedNow: () => boolean;
 }
@@ -89,6 +94,22 @@ export function focusActiveComposer(): boolean {
  */
 export function focusRegisteredActiveComposer(): boolean {
   for (const entry of entries) {
+    if (!ownsFocusNow(entry)) continue;
+    if (requestPrimaryFocusIfEligible(entry.target)) return true;
+  }
+  return false;
+}
+
+/**
+ * Focuses only the active registered composer matching `surfaceId`.
+ *
+ * Composer-owned pickers hand focus back to their own editor instead of
+ * picking whichever active entry sits earliest in the global registry (such as
+ * an open inline message edit in the same pane).
+ */
+export function focusRegisteredComposerSurface(surfaceId: string): boolean {
+  for (const entry of entries) {
+    if (entry.target.surfaceId !== surfaceId) continue;
     if (!ownsFocusNow(entry)) continue;
     if (requestPrimaryFocusIfEligible(entry.target)) return true;
   }

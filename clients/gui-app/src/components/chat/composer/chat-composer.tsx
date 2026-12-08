@@ -778,6 +778,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const focused = chatComposerFocused(isActive, paneFocused, tabSelected);
   useEffect(() => {
     if (focused) return;
+    editorRef.current?.dismissActiveSuggestion();
     pickerStore.getState().close();
   }, [focused, pickerStore]);
 

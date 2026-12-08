@@ -1,6 +1,7 @@
 import {
   memo,
   use,
+  useId,
   useRef,
   type DragEventHandler,
   type PointerEvent,
@@ -13,6 +14,7 @@ import { FILE_DROP_OVERLAY_CONTENT } from "@/components/home/composer/composer-d
 import { ComposerMenu } from "@/components/chat/composer/menu/composer-menu";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
+import { ComposerFocusSurfaceContext } from "@/components/home/composer/composer-focus-surface-context";
 import { ComposerNarrowProvider } from "@/components/home/composer/composer-narrow-context";
 import { useComposerNarrowObserver } from "@/components/home/composer/composer-narrow-hooks";
 import { useComposerEditorOverflow } from "@/components/home/composer/use-composer-editor-overflow";
@@ -351,6 +353,7 @@ function ComposerAreaImpl({
   toolbar,
   expansion,
 }: ComposerAreaProps): ReactNode {
+  const composerSurfaceId = useId();
   const expanded = expansion?.expanded === true;
   // One row, the editor beside Send. A draft pulled open as a sheet keeps the
   // sheet, which is how a long draft gets its room back. The same elements
@@ -371,93 +374,95 @@ function ComposerAreaImpl({
     expansion !== null,
   );
   return (
-    <div className="relative">
-      <ComposerMenu
-        pickerStore={pickerStore}
-        replyRow={focusRow ? sheetRef : null}
-        menuCopy={mentionProviderRegistry.menuCopy}
-        listboxId={null}
-      />
-      {/* The dim behind the sheet. A sibling rather than the sheet's own
+    <ComposerFocusSurfaceContext value={composerSurfaceId}>
+      <div className="relative">
+        <ComposerMenu
+          pickerStore={pickerStore}
+          replyRow={focusRow ? sheetRef : null}
+          menuCopy={mentionProviderRegistry.menuCopy}
+          listboxId={null}
+        />
+        {/* The dim behind the sheet. A sibling rather than the sheet's own
           pseudo-element: a negative-z child paints above its parent's
           background. Same layer as the sheet, earlier in the DOM, so the
           sheet paints over it. */}
-      {expanded ? (
-        <div
-          aria-hidden
-          data-composer-sheet-backdrop=""
-          className="fixed inset-0 z-40 bg-canvas/60"
-        >
+        {expanded ? (
           <div
-            ref={slotRef}
-            data-composer-sheet-slot=""
-            style={sheetStyle}
-            className="absolute inset-x-4 top-2 bottom-[calc(max(0px,var(--safe-area-inset-bottom)-var(--keyboard-inset))+1rem)]"
-          />
-        </div>
-      ) : null}
-      <div
-        ref={sheetRef}
-        data-composer-shell=""
-        data-composer-expanded={expanded ? "" : undefined}
-        data-composer-focus-row={focusRow ? "" : undefined}
-        {...pull.carry}
-        className={cn(
-          "group/composer-shell relative rounded-lg bg-foreground/3 ring-1 ring-border ring-inset focus-within:ring-ring/30",
-          focusRow && "flex items-center",
-          // The sheet fills the SURFACE the card sits on, by taking the box
-          // of the slot above (`useComposerSheetPin`). The slot is `fixed`, so
-          // it does not depend on the positioned wrappers between it and
-          // that surface, and both surfaces that mount it are layout roots -
-          // the canvas tile host transforms its tile, the landing surface is
-          // `contain-layout` - so "fixed" resolves against them, under the
-          // app header, rather than against the viewport. The bottom clears
-          // the home indicator only while the keyboard is down: with it up,
-          // the surface already ends at the keyboard (the shell's
-          // safe-height tokens subtract it), and the inset dwarfs the
-          // indicator's, so the max is 0. The frame takes the scroll so the
-          // toolbar stays put. The top eases to where a released pull sends
-          // it, and keeps up with the finger while the pull lasts.
-          expanded &&
-            "absolute z-40 flex flex-col bg-card shadow-lg transition-[top] duration-200 data-composer-pulling:transition-none",
-        )}
-      >
-        {overlay}
-        {expansion === null ? null : (
-          <>
-            <ComposerGrabber
-              pull={pull}
-              focusRow={focusRow}
-              expanded={expanded}
-              overflows={overflows}
+            aria-hidden
+            data-composer-sheet-backdrop=""
+            className="fixed inset-0 z-40 bg-canvas/60"
+          >
+            <div
+              ref={slotRef}
+              data-composer-sheet-slot=""
+              style={sheetStyle}
+              className="absolute inset-x-4 top-2 bottom-[calc(max(0px,var(--safe-area-inset-bottom)-var(--keyboard-inset))+1rem)]"
             />
-            <ComposerExpandButton {...expansion} />
-          </>
-        )}
+          </div>
+        ) : null}
         <div
-          data-composer-utility-overlay=""
+          ref={sheetRef}
+          data-composer-shell=""
+          data-composer-expanded={expanded ? "" : undefined}
+          data-composer-focus-row={focusRow ? "" : undefined}
+          {...pull.carry}
           className={cn(
-            "absolute right-3 top-0 z-40 -translate-y-1/2 empty:hidden",
-            expanded && "hidden",
+            "group/composer-shell relative rounded-lg bg-foreground/3 ring-1 ring-border ring-inset focus-within:ring-ring/30",
+            focusRow && "flex items-center",
+            // The sheet fills the SURFACE the card sits on, by taking the box
+            // of the slot above (`useComposerSheetPin`). The slot is `fixed`, so
+            // it does not depend on the positioned wrappers between it and
+            // that surface, and both surfaces that mount it are layout roots -
+            // the canvas tile host transforms its tile, the landing surface is
+            // `contain-layout` - so "fixed" resolves against them, under the
+            // app header, rather than against the viewport. The bottom clears
+            // the home indicator only while the keyboard is down: with it up,
+            // the surface already ends at the keyboard (the shell's
+            // safe-height tokens subtract it), and the inset dwarfs the
+            // indicator's, so the max is 0. The frame takes the scroll so the
+            // toolbar stays put. The top eases to where a released pull sends
+            // it, and keeps up with the finger while the pull lasts.
+            expanded &&
+              "absolute z-40 flex flex-col bg-card shadow-lg transition-[top] duration-200 data-composer-pulling:transition-none",
           )}
         >
-          {utilityRail}
+          {overlay}
+          {expansion === null ? null : (
+            <>
+              <ComposerGrabber
+                pull={pull}
+                focusRow={focusRow}
+                expanded={expanded}
+                overflows={overflows}
+              />
+              <ComposerExpandButton {...expansion} />
+            </>
+          )}
+          <div
+            data-composer-utility-overlay=""
+            className={cn(
+              "absolute right-3 top-0 z-40 -translate-y-1/2 empty:hidden",
+              expanded && "hidden",
+            )}
+          >
+            {utilityRail}
+          </div>
+          <ComposerEditorFrame
+            ref={frameRef}
+            focusRow={focusRow}
+            expanded={expanded}
+            attachmentsStrip={attachmentsStrip}
+            editor={editor}
+            draftGrabber={
+              expansion === null ? null : <ComposerDraftGrabber pull={pull} />
+            }
+          />
+          <ComposerFocusLayoutContext value={focusRow}>
+            {toolbar}
+          </ComposerFocusLayoutContext>
         </div>
-        <ComposerEditorFrame
-          ref={frameRef}
-          focusRow={focusRow}
-          expanded={expanded}
-          attachmentsStrip={attachmentsStrip}
-          editor={editor}
-          draftGrabber={
-            expansion === null ? null : <ComposerDraftGrabber pull={pull} />
-          }
-        />
-        <ComposerFocusLayoutContext value={focusRow}>
-          {toolbar}
-        </ComposerFocusLayoutContext>
       </div>
-    </div>
+    </ComposerFocusSurfaceContext>
   );
 }
 

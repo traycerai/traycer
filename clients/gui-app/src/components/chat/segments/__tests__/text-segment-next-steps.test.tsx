@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
   fireEvent,
@@ -8,8 +9,10 @@ import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { TextSegment } from "@/components/chat/segments/text-segment";
+import type { EpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   openStoreForTest,
@@ -22,7 +25,9 @@ const FIRST_AMBIGUOUS_ID = "abcdef12-1111-4111-8111-111111111111";
 const SECOND_AMBIGUOUS_ID = "abcdef12-2222-4222-8222-222222222222";
 const FIRST_NEXT_STEP = "Use /implementation-validation to validate the work";
 const tileNavigationMocks = vi.hoisted(() => ({
-  openTile: vi.fn(),
+  openTileReportingPlacement: vi.fn<
+    EpicTileNavigation["openTileReportingPlacement"]
+  >(() => ({ target: null, placement: TILE_NOT_PLACED })),
 }));
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
@@ -75,7 +80,7 @@ vi.mock("@/components/ui/tooltip-wrapper", () => ({
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({
-    openTile: tileNavigationMocks.openTile,
+    openTileReportingPlacement: tileNavigationMocks.openTileReportingPlacement,
   }),
 }));
 
@@ -104,11 +109,19 @@ const noopStreamClientFactory: EpicStreamClientFactory = () => ({
 let epicHandle: OpenedStoreForTest;
 
 function render(ui: ReactElement) {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
   return testingRender(ui, {
     wrapper: ({ children }) => (
-      <EpicSessionContext.Provider value={epicHandle}>
-        {children}
-      </EpicSessionContext.Provider>
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={epicHandle}>
+          {children}
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>
     ),
   });
 }
@@ -164,7 +177,7 @@ describe("TextSegment next steps rendering", () => {
         byId: Object.fromEntries(projectedChats.map((chat) => [chat.id, chat])),
       },
     });
-    tileNavigationMocks.openTile.mockClear();
+    tileNavigationMocks.openTileReportingPlacement.mockClear();
     const clipboard = {
       writeText: vi.fn((value: string) => {
         copiedText = value;
@@ -431,7 +444,7 @@ describe("TextSegment next steps rendering", () => {
       );
     }
     fireEvent.click(roleReferences[0]);
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         node: expect.objectContaining({
           id: KNOWN_AGENT_ID,
