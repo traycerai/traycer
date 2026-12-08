@@ -630,7 +630,7 @@ export class BrowserViewManager {
       !this.isCurrentPrimaryPartition(entry.partition)
     ) {
       await this.closeEntry(entry).catch((error: unknown) => {
-        log.warn("[browser-view] browser tile recreate failed", {
+        log.warn("[browser-view] closing a tab accepted on an old jar failed", {
           error: describeLogError(error),
           guestKey: entry.guestKey,
         });
