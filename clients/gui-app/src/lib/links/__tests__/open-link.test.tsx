@@ -28,6 +28,7 @@ const EPIC_ID = "epic-links";
 const VIEW_TAB_ID = "view-tab-links";
 const HOST_ID = "host-links";
 const DOCS_URL = "https://example.test/docs";
+const LOOPBACK_URL = "http://localhost:8428/";
 
 interface ToastAction {
   readonly label: string;
@@ -289,6 +290,31 @@ describe("useOpenLink in the installed mobile app", () => {
     expect(harness.bridged).toEqual([DOCS_URL]);
     expect(openTab).not.toHaveBeenCalled();
   });
+
+  // The phone's own browser can never reach the chat's computer, so not even
+  // an "external" value synced from a desktop sends it there.
+  it.each(["in-app", "external"] as const)(
+    "opens a loopback link on the chat's computer with the hidden setting at %s",
+    async (mode) => {
+      useSettingsStore.setState({
+        linkOpen: {
+          default: "per-kind",
+          markdown: mode,
+          terminal: "in-app",
+          github: "in-app",
+          image: "in-app",
+        },
+      });
+      const { current: openLink } = renderOpenLink();
+
+      void openLink(LOOPBACK_URL, "markdown", null);
+
+      await waitFor(() => expect(harness.intents).toHaveLength(1));
+      expect(openTab).toHaveBeenCalledWith(null, LOOPBACK_URL);
+      expect(harness.intents[0].node).toMatchObject({ hostId: HOST_ID });
+      expect(harness.bridged).toEqual([]);
+    },
+  );
 });
 
 describe("useOpenLink", () => {
@@ -734,6 +760,104 @@ describe("useOpenLink on the open host", () => {
     expect(openTab).not.toHaveBeenCalled();
     await waitFor(() => expect(harness.intents).toHaveLength(1));
   });
+});
+
+describe("useOpenLink on a loopback address", () => {
+  // `harness.sessions` is the computer the chat runs on, the tile's host;
+  // `harness.openSessions` is where every other link opens: this machine's
+  // own host, or the Browsers panel's pin.
+  beforeEach(() => {
+    harness.openSessions = openHostSessions([]);
+  });
+
+  it.each([
+    LOOPBACK_URL,
+    "http://127.0.0.1:8428/preview?q=1",
+    "http://[::1]:8428/",
+    "https://app.localhost/",
+  ])(
+    "opens %s on the chat's computer, not where other links open",
+    async (url) => {
+      const { current: openLink } = renderOpenLink();
+
+      void openLink(url, "markdown", null);
+
+      await waitFor(() => expect(harness.intents).toHaveLength(1));
+      expect(openTab).toHaveBeenCalledWith(null, url);
+      expect(openTabOnOpenHost).not.toHaveBeenCalled();
+      expect(harness.intents[0].node).toMatchObject({
+        type: "browser-session",
+        hostId: HOST_ID,
+      });
+    },
+  );
+
+  it("opens a real tab when the chat's computer draws its tabs on this desktop", async () => {
+    const openTabOnWindow = vi.fn<BrowserSessionsState["openTabOnWindow"]>(() =>
+      Promise.resolve({
+        ok: true,
+        placement: "placed",
+        sessionId: "session-native",
+        tabId: "tab-native",
+        handoffToken: null,
+      }),
+    );
+    harness.sessions = {
+      ...liveSessions([]),
+      remoteDesktopAcceptance: {
+        desktopWindowId: "window-1",
+        accepted: true,
+        refusalReason: null,
+      },
+      openTabOnWindow,
+    };
+    const { current: openLink } = renderOpenLink();
+
+    void openLink(LOOPBACK_URL, "markdown", null);
+
+    await waitFor(() => expect(harness.intents).toHaveLength(1));
+    expect(openTabOnWindow).toHaveBeenCalledWith(
+      null,
+      null,
+      LOOPBACK_URL,
+      "window-1",
+    );
+    expect(openTab).not.toHaveBeenCalled();
+    expect(harness.intents[0].node).toMatchObject({
+      hostId: HOST_ID,
+      sessionId: "session-native",
+      tabId: "tab-native",
+    });
+  });
+
+  it("opens a loopback link from a chat on this computer in this computer's browser", async () => {
+    // No pin: this machine's host is both the chat's computer and where
+    // every other link opens.
+    harness.openSessions = harness.sessions;
+    const { current: openLink } = renderOpenLink();
+
+    void openLink(LOOPBACK_URL, "markdown", null);
+
+    await waitFor(() => expect(harness.intents).toHaveLength(1));
+    expect(openTab).toHaveBeenCalledTimes(1);
+    expect(openTab).toHaveBeenCalledWith(null, LOOPBACK_URL);
+    expect(harness.intents[0].node).toMatchObject({ hostId: HOST_ID });
+    expect(harness.bridged).toEqual([]);
+  });
+
+  it.each(["http://localhost.example.test:8428/", "http://192.168.1.20:8428/"])(
+    "opens %s, which only looks like a dev server, where other links open",
+    async (url) => {
+      const { current: openLink } = renderOpenLink();
+
+      void openLink(url, "markdown", null);
+
+      await waitFor(() => expect(harness.intents).toHaveLength(1));
+      expect(openTabOnOpenHost).toHaveBeenCalledWith(null, url);
+      expect(openTab).not.toHaveBeenCalled();
+      expect(harness.intents[0].node).toMatchObject({ hostId: OPEN_HOST_ID });
+    },
+  );
 });
 
 describe("useOpenLinkIn", () => {

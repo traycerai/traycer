@@ -3,7 +3,7 @@ import { parseHttpUrl } from "@/lib/browser-view/browser-tab-display";
 import { isConfigurableLinkKind, type LinkKind } from "@/lib/links/link-kind";
 import { useLinkTarget } from "@/lib/links/link-target-context";
 import { isMobileApp } from "@/lib/mobile-app";
-import { useOpenBrowserUrl } from "@/lib/links/open-browser-url";
+import { isLoopbackUrl, useOpenBrowserUrl } from "@/lib/links/open-browser-url";
 import { useOpenExternalLink } from "@/lib/links/open-external-link";
 import type { TileOpenModifiers } from "@/lib/canvas/tile-open/intent";
 import {
@@ -35,7 +35,8 @@ export type OpenLink = (
  * 2. `ctrl`/`meta` forces external, `alt` inverts the configured mode;
  * 3. otherwise the per-kind setting decides, and an in-app open goes through
  *    {@link useOpenBrowserUrl} - except in the installed mobile app, where
- *    every web link lands in the phone's own browser (see `useLinkOpeners`).
+ *    every web link but a loopback one lands in the phone's own browser (see
+ *    `useLinkOpeners`).
  *
  * Terminal links additionally record their dev-server origin, which is what
  * populates the detected-origins list in settings.
@@ -68,7 +69,8 @@ export interface OpenLinkWithPending {
  * alone.
  */
 export function useOpenLinkWithPending(): OpenLinkWithPending {
-  const { openWebUrlIn, openInOsBrowser, isPending } = useLinkOpeners();
+  const { openWebUrlIn, openInOsBrowser, onPhone, isPending } =
+    useLinkOpeners();
 
   const openLink = useCallback(
     (
@@ -96,15 +98,18 @@ export function useOpenLinkWithPending(): OpenLinkWithPending {
         kind,
       );
       // `alt` is consumed here and does NOT also invert tile placement (A3).
+      // On the phone a loopback link has one place to go, whatever the
+      // setting hidden there says.
       const inApp =
-        event?.altKey === true ? mode === "external" : mode === "in-app";
+        (onPhone && isLoopbackUrl(parsed.href)) ||
+        (event?.altKey === true ? mode === "external" : mode === "in-app");
       return openWebUrlIn(
         parsed.href,
         inApp ? "in-app" : "external",
         modifiersOf(event),
       );
     },
-    [openInOsBrowser, openWebUrlIn],
+    [onPhone, openInOsBrowser, openWebUrlIn],
   );
 
   return { isPending, openLink };
@@ -162,6 +167,8 @@ interface LinkOpeners {
     modifiers: TileOpenModifiers,
   ) => Promise<void>;
   readonly canOpenInApp: boolean;
+  /** The installed mobile app, read at render. */
+  readonly onPhone: boolean;
   readonly isPending: boolean;
 }
 
@@ -179,7 +186,11 @@ function useLinkOpeners(): LinkOpeners {
   // inversion both collapse to the OS browser, exactly as on a surface with
   // no canvas behind it. Read at render, like every `isMobileApp()` reader:
   // the Capacitor entry sets it before the first render.
-  const target = isMobileApp() ? null : linkTarget;
+  //
+  // A loopback link is the exception: it names the computer the surface runs
+  // on, which the phone's own browser can never reach, so it opens there.
+  const onPhone = isMobileApp();
+  const target = onPhone ? null : linkTarget;
   const openBrowserUrl = useOpenBrowserUrl();
   const { isPending, mutateAsync } = useOpenExternalLink();
 
@@ -204,25 +215,28 @@ function useLinkOpeners(): LinkOpeners {
       modifiers: TileOpenModifiers,
     ): Promise<void> => {
       if (destination === "external") return openInOsBrowser(webUrl);
-      if (target === null) {
+      const inAppTarget =
+        onPhone && isLoopbackUrl(webUrl) ? linkTarget : target;
+      if (inAppTarget === null) {
         // This surface has no in-app destination, including the mobile app.
         return openInOsBrowser(webUrl);
       }
       openBrowserUrl({
         url: webUrl,
         modifiers,
-        epicId: target.epicId,
-        viewTabId: target.viewTabId,
+        epicId: inAppTarget.epicId,
+        viewTabId: inAppTarget.viewTabId,
       });
       return Promise.resolve();
     },
-    [openBrowserUrl, openInOsBrowser, target],
+    [linkTarget, onPhone, openBrowserUrl, openInOsBrowser, target],
   );
 
   return {
     openInOsBrowser,
     openWebUrlIn,
     canOpenInApp: target !== null,
+    onPhone,
     isPending,
   };
 }
