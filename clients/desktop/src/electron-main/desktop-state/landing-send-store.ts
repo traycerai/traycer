@@ -983,11 +983,7 @@ export class LandingSendStore {
   ): LandingSendsAnswer {
     if (request.kind === "author-draft") {
       const { edit, accountId } = request;
-      const previousOwner = this.knownDraftOwner(
-        edit.draftId,
-        accountId,
-        edit.row,
-      );
+      const previousOwner = this.knownDraftOwner(edit.draftId, accountId);
       const authored =
         !this.isCurrentDraftAccount(accountId) ||
         this.isRetiredAccount(accountId) ||
@@ -1003,7 +999,7 @@ export class LandingSendStore {
             edit.draftId,
             authored.draftId,
             accountId,
-            previousOwner,
+            previousOwner ?? this.draftRowOwner(edit.row),
             null,
           );
         }
@@ -1263,7 +1259,6 @@ export class LandingSendStore {
         const preTakeOwner = this.knownDraftOwner(
           delivery.draftId,
           send.accountId,
-          source.row,
         );
         const take = this.options.ledger.prepareChatDraftTake?.(source);
         if (take == null || !this.canUseComposerDraft(take.draftId))
@@ -1275,7 +1270,7 @@ export class LandingSendStore {
           pendingSuperseded.push({
             supersededId: delivery.draftId,
             replacementId: take.draftId,
-            knownOwner: preTakeOwner,
+            knownOwner: preTakeOwner ?? this.draftRowOwner(source.row),
             fallbackTarget: delivery.target,
           });
         }
@@ -1286,11 +1281,7 @@ export class LandingSendStore {
             pendingSuperseded.push({
               supersededId,
               replacementId: take.draftId,
-              knownOwner: this.knownDraftOwner(
-                supersededId,
-                send.accountId,
-                null,
-              ),
+              knownOwner: this.knownDraftOwner(supersededId, send.accountId),
               fallbackTarget: delivery.target,
             });
           }
@@ -1360,15 +1351,13 @@ export class LandingSendStore {
     };
   }
 
-  private knownDraftOwner(
-    draftId: string,
-    accountId: string,
-    rawRow: string | null,
-  ): string | null {
+  private knownDraftOwner(draftId: string, accountId: string): string | null {
     const publishingTo = this.publishingDrafts.get(draftId);
     if (publishingTo?.accountId === accountId) return publishingTo.hostId;
-    const mirroredOwner = this.options.ledger.mirroredDraftOwner?.(draftId);
-    if (mirroredOwner != null) return mirroredOwner;
+    return this.options.ledger.mirroredDraftOwner?.(draftId) ?? null;
+  }
+
+  private draftRowOwner(rawRow: string): string | null {
     const parsed = parseMirroredDraftRow(rawRow);
     return typeof parsed?.ownerHostId === "string" &&
       parsed.ownerHostId.length > 0

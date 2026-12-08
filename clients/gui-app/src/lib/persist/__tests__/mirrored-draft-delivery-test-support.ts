@@ -23,6 +23,18 @@ export const address = { epicId: identity.epicId, chatId: identity.chatId };
 export const base = { hasBinaryPayload: false as const, ...address };
 export const target = { hostId: identity.hostId, accountId: identity.userId };
 
+export function composerDoc(text: string) {
+  return {
+    type: "doc" as const,
+    content: [
+      {
+        type: "paragraph" as const,
+        content: [{ type: "text" as const, text }],
+      },
+    ],
+  };
+}
+
 export interface Renderer {
   readonly landingSends: LandingSendsBridge;
   readonly session: import("@/stores/chats/__tests__/chat-session-test-support").LegacyChatSessionHarness;
@@ -149,12 +161,12 @@ export function dispatchCaptured(first: Renderer) {
   return dispatched.messageId;
 }
 
-export function parkComposerProjection(
+export function holdComposerProjections(
   main: DesktopStateTestMain,
   windowId: string,
 ) {
   const pending: Array<() => void> = [];
-  let parked = true;
+  let holding = false;
   const open = main.openWindow.bind(main);
   const spy = vi.spyOn(main, "openWindow").mockImplementation((id) => {
     const bridge = open(id);
@@ -162,18 +174,40 @@ export function parkComposerProjection(
     const receive = bridge.receive.bind(bridge);
     bridge.receive = (change) => {
       if (
-        parked &&
+        holding &&
         change.kind === "record" &&
         change.id.key === "traycer-gui-app:composer-drafts-by-task"
-      )
+      ) {
         pending.push(() => receive(change));
-      else receive(change);
+        return;
+      }
+      receive(change);
     };
     return bridge;
   });
-  return () => {
-    parked = false;
-    spy.mockRestore();
-    for (const apply of pending.splice(0)) apply();
+  return {
+    hold(): void {
+      holding = true;
+    },
+    count(): number {
+      return pending.length;
+    },
+    deliver(count: number): void {
+      for (const apply of pending.splice(0, count)) apply();
+    },
+    release(): void {
+      holding = false;
+      spy.mockRestore();
+      for (const apply of pending.splice(0)) apply();
+    },
   };
+}
+
+export function parkComposerProjection(
+  main: DesktopStateTestMain,
+  windowId: string,
+) {
+  const held = holdComposerProjections(main, windowId);
+  held.hold();
+  return () => held.release();
 }
