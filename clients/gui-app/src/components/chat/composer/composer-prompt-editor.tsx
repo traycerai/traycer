@@ -1037,7 +1037,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   );
 
   const dismissActiveSuggestion = useCallback((): boolean => {
-    if (editor === null) return false;
+    if (editor === null || editor.isDestroyed) return false;
     // The store's `open` flips with the suggestion plugin's active state (the
     // render's onStart/onExit drive it), so this gates on a picker actually
     // showing. Dispatch the suggestion-exit meta to every plugin key; the

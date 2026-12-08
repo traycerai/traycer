@@ -776,6 +776,7 @@ function InlineUserMessageEditor({
   editing: ChatMessageEditing;
 }): ReactNode {
   const [pickerStore] = useState(() => createComposerPickerStore());
+  const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const paneFocused = usePaneFocused();
   const tabSelected = useTabBodySelected();
   const focused = chatTileCatalogActivity(
@@ -789,6 +790,7 @@ function InlineUserMessageEditor({
   }, [focused]);
   useEffect(() => {
     if (focused) return;
+    editorRef.current?.dismissActiveSuggestion();
     pickerStore.getState().close();
   }, [focused, pickerStore]);
   const hostClient = useTabHostClient();
@@ -798,7 +800,6 @@ function InlineUserMessageEditor({
     editing.fallbackToGlobalMentionRoots,
     tabHostId,
   );
-  const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const epicImagePresence = useEpicAttachmentBytesPresence();
   // Local partition OR epic replica. The epic map answers for a SENT image
   // only, so on its own it strips a pasted hash-only node whose bytes are
