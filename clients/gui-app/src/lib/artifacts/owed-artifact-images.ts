@@ -62,47 +62,143 @@ export function findArtifactImageByPasteId(
   );
 }
 
-export function removeArtifactImageByPasteId(
-  fragment: Y.XmlFragment,
-  pasteId: string,
-): boolean {
-  const image = findArtifactImageByPasteId(fragment, pasteId);
-  const parent = image?.parent;
-  if (
-    image === null ||
-    !(parent instanceof Y.XmlFragment || parent instanceof Y.XmlElement)
-  )
+function removeElement(element: Y.XmlElement): boolean {
+  const parent = element.parent;
+  if (!(parent instanceof Y.XmlFragment || parent instanceof Y.XmlElement))
     return false;
-  const index = parent.toArray().indexOf(image);
+  const index = parent.toArray().indexOf(element);
   if (index < 0) return false;
   parent.delete(index, 1);
   return true;
 }
 
-/**
- * Removes the image a refusal rolls back: the node naming `pasteId`, or, when
- * no node does because a writer that does not keep the attribute dropped it,
- * the last image showing `src`.
- */
-export function removeOwedArtifactImage(
+export function removeArtifactImageByPasteId(
   fragment: Y.XmlFragment,
   pasteId: string,
-  src: string,
 ): boolean {
-  if (removeArtifactImageByPasteId(fragment, pasteId)) return true;
-  const image = artifactImageElements(fragment)
-    .filter((element) => element.getAttribute("src") === src)
-    .at(-1);
-  const parent = image?.parent;
-  if (
-    image === undefined ||
-    !(parent instanceof Y.XmlFragment || parent instanceof Y.XmlElement)
-  )
-    return false;
-  const index = parent.toArray().indexOf(image);
-  if (index < 0) return false;
-  parent.delete(index, 1);
-  return true;
+  const image = findArtifactImageByPasteId(fragment, pasteId);
+  return image !== null && removeElement(image);
+}
+
+/** Where an owed image was inserted, to aim at it once its pasteId is gone. */
+export interface OwedArtifactImageAnchor {
+  /** Inside the image node: resolves while the body keeps that item. */
+  readonly node: Y.RelativePosition;
+  /** At the top-level block that held it: outlives the image's own item. */
+  readonly place: Y.RelativePosition;
+}
+
+/** `image`'s anchor, captured as it enters `fragment`. */
+export function anchorArtifactImage(
+  fragment: Y.XmlFragment,
+  image: Y.XmlElement,
+): OwedArtifactImageAnchor | null {
+  const index = topLevelIndexOf(fragment, image);
+  return index === null
+    ? null
+    : {
+        node: Y.createRelativePositionFromTypeIndex(image, 0),
+        place: Y.createRelativePositionFromTypeIndex(fragment, index),
+      };
+}
+
+function topLevelIndexOf(
+  fragment: Y.XmlFragment,
+  element: Y.XmlElement,
+): number | null {
+  let block: unknown = element;
+  while (block instanceof Y.XmlElement && block.parent !== fragment)
+    block = block.parent;
+  if (!(block instanceof Y.XmlElement)) return null;
+  const index = fragment.toArray().indexOf(block);
+  return index < 0 ? null : index;
+}
+
+/** What a rollback needs to find the image it removes. */
+export type RefusedArtifactImage = Pick<
+  OwedArtifactImage,
+  "pasteId" | "src" | "anchor"
+>;
+
+/**
+ * The node to remove for a refused image that no node names any more (a
+ * writer that does not keep `pasteId` dropped it): of the images showing its
+ * `src` that name no paste, since one that does is another owed image, the one
+ * nearest where it was inserted.
+ */
+function aimedUnnamedImage(
+  fragment: Y.XmlFragment,
+  image: RefusedArtifactImage,
+): Y.XmlElement | null {
+  const eligible = artifactImageElements(fragment).filter(
+    (element) =>
+      element.getAttribute("src") === image.src &&
+      (element.getAttribute(ARTIFACT_IMAGE_PASTE_ID_ATTR) ?? null) === null,
+  );
+  const last = eligible.at(-1) ?? null;
+  const { doc } = fragment;
+  if (last === null || image.anchor === null || doc === null) return last;
+  const own: unknown = Y.createAbsolutePositionFromRelativePosition(
+    image.anchor.node,
+    doc,
+  )?.type;
+  const named = eligible.find((element) => element === own);
+  if (named !== undefined) return named;
+  const place = Y.createAbsolutePositionFromRelativePosition(
+    image.anchor.place,
+    doc,
+  );
+  if (place === null || place.type !== fragment) return last;
+  const distance = (element: Y.XmlElement): number =>
+    Math.abs((topLevelIndexOf(fragment, element) ?? Infinity) - place.index);
+  return eligible.reduce((nearest, element) =>
+    distance(element) < distance(nearest) ? element : nearest,
+  );
+}
+
+/**
+ * Whether `client`'s server holds the image's bytes. Read failures answer yes,
+ * so a rollback that cannot tell never removes an image that may render.
+ */
+export function attachmentHeldBy(
+  client: ArtifactImageClient,
+  image: Pick<OwedArtifactImage, "epicId" | "artifactId" | "attachmentHash">,
+): Promise<boolean> {
+  if (client === null) return Promise.resolve(true);
+  return client
+    .request("epic.fetchArtifactAttachment", {
+      epicId: image.epicId,
+      artifactId: image.artifactId,
+      hash: image.attachmentHash,
+    })
+    .then(
+      (response) => response.ok,
+      () => true,
+    );
+}
+
+/**
+ * Removes the image a refusal rolls back: the node naming its paste. When no
+ * node does, every image at its `src` shows the same bytes, so one is removed
+ * only if the server holds none of them, which leaves no working image behind;
+ * the one removed is the nearest unnamed image to where it was inserted.
+ */
+export async function removeRefusedArtifactImage(
+  fragment: Y.XmlFragment,
+  image: RefusedArtifactImage,
+  attachmentHeld: () => Promise<boolean>,
+): Promise<void> {
+  if (findArtifactImageByPasteId(fragment, image.pasteId) !== null) {
+    rollbackAdmittedBodyWrite(() => {
+      removeArtifactImageByPasteId(fragment, image.pasteId);
+    });
+    return;
+  }
+  if (await attachmentHeld()) return;
+  rollbackAdmittedBodyWrite(() => {
+    const target = aimedUnnamedImage(fragment, image);
+    if (target !== null) removeElement(target);
+  });
 }
 
 /** The commit landed: the node is an ordinary image from now on. */
@@ -145,6 +241,8 @@ export interface OwedArtifactImage {
   readonly alt: string;
   readonly attachmentHash: string;
   readonly mediaType: string;
+  /** Where it was inserted, when known; aims a rollback that lost the paste. */
+  readonly anchor: OwedArtifactImageAnchor | null;
 }
 
 /**
@@ -505,9 +603,9 @@ async function settleRound(
     result.outcome === "refused" ||
     (result.outcome === "lost" && !state.mayRetryLost)
   )
-    rollbackAdmittedBodyWrite(() => {
-      removeOwedArtifactImage(fragment, image.pasteId, image.src);
-    });
+    await removeRefusedArtifactImage(fragment, image, () =>
+      attachmentHeldBy(serving.client, image),
+    );
   return result;
 }
 

@@ -39,6 +39,7 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { EpicArtifactRoomAvailability } from "@/stores/epics/open-epic/types";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
+  anchorArtifactImage,
   finishOwedArtifactImage,
   observeOwedArtifactImages,
   type OwedArtifactImage,
@@ -53,7 +54,11 @@ const ARTIFACT_ID = "artifact-owed-image";
 const SRC = "images/shot.png";
 const HASH = "b".repeat(64);
 const TODAYS_MESSAGE = "Couldn't add the image to this artifact.";
-const methods = ["epic.prepareArtifactImage", "epic.finishArtifactImage"];
+const methods = [
+  "epic.prepareArtifactImage",
+  "epic.finishArtifactImage",
+  "epic.fetchArtifactAttachment",
+];
 
 interface ServerCall {
   readonly method: "prepare" | "commit" | "abort";
@@ -72,6 +77,8 @@ interface FakeServer {
   commit: () =>
     | CommitArtifactImageResponse
     | Promise<CommitArtifactImageResponse>;
+  /** Whether the server holds the attachment when asked for it. */
+  attachmentExists: boolean;
 }
 
 function fakeServer(isServing: () => boolean): FakeServer {
@@ -89,6 +96,10 @@ function fakeServer(isServing: () => boolean): FakeServer {
         });
         return server.prepare();
       },
+      "epic.fetchArtifactAttachment": () =>
+        server.attachmentExists
+          ? { ok: true, bytesBase64: "AQID", mediaType: "image/png" }
+          : { ok: false, reason: "missing" },
       "epic.finishArtifactImage": (request: FinishArtifactImageRequest) => {
         calls.push({
           method: request.commit ? "commit" : "abort",
@@ -124,6 +135,7 @@ function fakeServer(isServing: () => boolean): FakeServer {
       src: SRC,
     }),
     commit: () => artifactImageFinishResponseFixtures.commit.committed,
+    attachmentExists: false,
   };
   return server;
 }
@@ -176,6 +188,7 @@ function owedImage(pasteId: string): OwedArtifactImage {
     alt: "shot.png",
     attachmentHash: HASH,
     mediaType: "image/png",
+    anchor: null,
   };
 }
 
@@ -320,15 +333,51 @@ describe("finishOwedArtifactImage", () => {
     );
   });
 
-  it("a refused commit removes the image whose pasteId a writer dropped", async () => {
+  it.each([
+    ["is absent from the server", false, ["images/unrelated.png"]],
+    ["exists on the server", true, ["images/unrelated.png", SRC]],
+  ] as const)(
+    "a refused commit whose pasteId a writer dropped, with the attachment %s, leaves the right images",
+    async (_state, attachmentExists, expectedSrcs) => {
+      const server = fakeServer(() => true);
+      server.attachmentExists = attachmentExists;
+      server.prepare = () => ({
+        ok: false,
+        state: "invalid-image",
+        message: "The image could not be read.",
+      });
+      const { handle, body } = sessionWithBody([
+        imageElementAt("images/unrelated.png", null),
+        imageElement(null),
+      ]);
+      openedHandles.push(handle);
+      mountEpicSession(handle);
+      serve(handle, server);
+
+      await expect(
+        finishOwedArtifactImage(owedImage("paste-1"), true),
+      ).resolves.toBe("refused");
+
+      expect(srcsInBody(body)).toEqual(expectedSrcs);
+      expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+      expect(reportableErrorToast).toHaveBeenCalledWith(
+        TODAYS_MESSAGE,
+        expect.anything(),
+        expect.anything(),
+      );
+    },
+  );
+
+  it("a refused image whose pasteId was dropped leaves a later committed copy of the same picture in place", async () => {
     const server = fakeServer(() => true);
+    server.attachmentExists = true;
     server.prepare = () => ({
       ok: false,
       state: "invalid-image",
       message: "The image could not be read.",
     });
     const { handle, body } = sessionWithBody([
-      imageElementAt("images/unrelated.png", null),
+      imageElement(null),
       imageElement(null),
     ]);
     openedHandles.push(handle);
@@ -339,13 +388,74 @@ describe("finishOwedArtifactImage", () => {
       finishOwedArtifactImage(owedImage("paste-1"), true),
     ).resolves.toBe("refused");
 
-    expect(srcsInBody(body)).toEqual(["images/unrelated.png"]);
+    expect(srcsInBody(body)).toEqual([SRC, SRC]);
     expect(reportableErrorToast).toHaveBeenCalledTimes(1);
-    expect(reportableErrorToast).toHaveBeenCalledWith(
-      TODAYS_MESSAGE,
-      expect.anything(),
-      expect.anything(),
+  });
+
+  it("a refused image whose pasteId was dropped leaves a later pending copy alone, and that copy still commits", async () => {
+    const server = fakeServer(() => true);
+    server.attachmentExists = false;
+    let prepares = 0;
+    const committable = server.prepare;
+    server.prepare = () => {
+      prepares += 1;
+      return prepares === 1
+        ? {
+            ok: false,
+            state: "invalid-image",
+            message: "The image could not be read.",
+          }
+        : committable();
+    };
+    const { handle, body } = sessionWithBody([
+      imageElement(null),
+      imageElement("p2"),
+    ]);
+    openedHandles.push(handle);
+    mountEpicSession(handle);
+    serve(handle, server);
+
+    await expect(
+      finishOwedArtifactImage(owedImage("paste-1"), true),
+    ).resolves.toBe("refused");
+    expect(pasteIdsInBody(body)).toEqual(["p2"]);
+
+    await expect(finishOwedArtifactImage(owedImage("p2"), true)).resolves.toBe(
+      "committed",
     );
+    expect(pasteIdsInBody(body)).toEqual([null]);
+    expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+  });
+
+  it("a refused image whose pasteId was dropped removes the copy nearest where it was inserted", async () => {
+    const server = fakeServer(() => true);
+    server.attachmentExists = false;
+    server.prepare = () => ({
+      ok: false,
+      state: "invalid-image",
+      message: "The image could not be read.",
+    });
+    const owed = imageElement("paste-1");
+    const later = imageElement(null);
+    later.setAttribute("alt", "later.png");
+    const { handle, body } = sessionWithBody([owed, later]);
+    openedHandles.push(handle);
+    mountEpicSession(handle);
+    serve(handle, server);
+    const anchor = anchorArtifactImage(body, owed);
+    owed.removeAttribute("pasteId");
+
+    await expect(
+      finishOwedArtifactImage({ ...owedImage("paste-1"), anchor }, true),
+    ).resolves.toBe("refused");
+
+    expect(
+      body
+        .toArray()
+        .map((node) =>
+          node instanceof Y.XmlElement ? node.getAttribute("alt") : null,
+        ),
+    ).toEqual(["later.png"]);
   });
 
   it("settles as removed, and prepares nothing, when no image with its src is left in the body", async () => {

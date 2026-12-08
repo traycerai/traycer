@@ -54,7 +54,10 @@ import {
   finishOwedArtifactImageAfter,
   type ArtifactImageCommitOutcome,
   type OwedArtifactImage,
-  removeOwedArtifactImage,
+  anchorArtifactImage,
+  attachmentHeldBy,
+  removeRefusedArtifactImage,
+  type OwedArtifactImageAnchor,
   reportArtifactImageFailure,
 } from "@/lib/artifacts/owed-artifact-images";
 
@@ -102,10 +105,13 @@ const insertedArtifactImages = new WeakMap<
   PreparedArtifactImage,
   {
     readonly position: Y.RelativePosition;
+    readonly anchor: OwedArtifactImageAnchor | null;
     readonly doc: Y.Doc;
     readonly undo: Y.UndoManager | null;
   }
 >();
+/** Where an image entered an editor with no collaborative body. */
+const insertedAtPositions = new WeakMap<PreparedArtifactImage, number>();
 const pendingImageSettlements = new WeakMap<
   PreparedArtifactImage,
   () => void
@@ -267,10 +273,11 @@ function forgetImageRestoration(
   }
 }
 
-function removeArtifactImage(
+async function removeArtifactImage(
   editor: Editor | null,
   image: PreparedArtifactImage,
-): void {
+  attachmentHeld: () => Promise<boolean>,
+): Promise<void> {
   const inserted = insertedArtifactImages.get(image);
   if (inserted !== undefined) {
     insertedArtifactImages.delete(image);
@@ -287,42 +294,80 @@ function removeArtifactImage(
     )?.type;
     if (current instanceof Y.XmlElement) {
       const node = current as Y.XmlElement;
-      if (!removeYImage(node)) {
-        forgetImageRestoration(inserted.undo, node);
-        for (const undo of bodyUndoManagers.get(doc) ?? [])
-          forgetImageRestoration(undo, node);
-      }
+      rollbackAdmittedBodyWrite(() => {
+        if (!removeYImage(node)) {
+          forgetImageRestoration(inserted.undo, node);
+          for (const undo of bodyUndoManagers.get(doc) ?? [])
+            forgetImageRestoration(undo, node);
+        }
+      });
       return;
     }
     // The editor now shows another document, whose copy of the image the
     // move did not carry as the same item: it is found by its paste.
     if (body !== null && doc !== inserted.doc)
-      removeOwedArtifactImage(body, image.pasteId, image.src);
+      await removeRefusedArtifactImage(
+        body,
+        { pasteId: image.pasteId, src: image.src, anchor: inserted.anchor },
+        attachmentHeld,
+      );
     return;
   }
   if (editor === null || editor.isDestroyed) return;
-  removeFromEditor(editor, image);
+  await removeFromEditor(editor, image, attachmentHeld);
 }
 
 /**
- * Removes `image` from `editor` by its paste, or, when a writer dropped the
- * attribute, the last image showing its `src`.
+ * Removes `image` from `editor` by its paste. When a writer dropped the
+ * attribute, one image showing its `src` and naming no paste goes, the one
+ * nearest where it was inserted, and only if the server holds none of those
+ * bytes, so no working image is removed.
  */
-function removeFromEditor(editor: Editor, image: PreparedArtifactImage): void {
-  const found: { byPaste: number | null; bySrc: number | null } = {
-    byPaste: null,
-    bySrc: null,
+async function removeFromEditor(
+  editor: Editor,
+  image: PreparedArtifactImage,
+  attachmentHeld: () => Promise<boolean>,
+): Promise<void> {
+  const named = imagePositionsIn(editor, image).named;
+  if (named === null) {
+    if (await attachmentHeld()) return;
+    if (editor.isDestroyed) return;
+  }
+  const { named: now, unnamed } = imagePositionsIn(editor, image);
+  const at = insertedAtPositions.get(image) ?? Infinity;
+  const position =
+    now ??
+    unnamed.reduce<number | null>(
+      (nearest, candidate) =>
+        nearest === null || Math.abs(candidate - at) < Math.abs(nearest - at)
+          ? candidate
+          : nearest,
+      null,
+    );
+  if (position === null) return;
+  rollbackAdmittedBodyWrite(() => {
+    editor.view.dispatch(editor.state.tr.delete(position, position + 1));
+  });
+}
+
+/** The image naming `image`'s paste, and the images at its `src` naming none. */
+function imagePositionsIn(
+  editor: Editor,
+  image: PreparedArtifactImage,
+): { readonly named: number | null; readonly unnamed: number[] } {
+  const found: { named: number | null; unnamed: number[] } = {
+    named: null,
+    unnamed: [],
   };
   editor.state.doc.descendants((node, pos) => {
     if (node.type.name !== "image") return true;
-    if (node.attrs[ARTIFACT_IMAGE_PASTE_ID_ATTR] === image.pasteId)
-      found.byPaste = pos;
-    else if (node.attrs.src === image.src) found.bySrc = pos;
-    return found.byPaste === null;
+    const pasteId: unknown = node.attrs[ARTIFACT_IMAGE_PASTE_ID_ATTR];
+    if (pasteId === image.pasteId) found.named = pos;
+    else if ((pasteId ?? null) === null && node.attrs.src === image.src)
+      found.unnamed.push(pos);
+    return true;
   });
-  const position = found.byPaste ?? found.bySrc;
-  if (position === null) return;
-  editor.view.dispatch(editor.state.tr.delete(position, position + 1));
+  return found;
 }
 
 /** Images whose first commit their tile gave up to the owner when it closed. */
@@ -343,6 +388,7 @@ function owedImage(
     alt: image.alt,
     attachmentHash: image.attachmentHash,
     mediaType: image.mediaType,
+    anchor: insertedArtifactImages.get(image)?.anchor ?? null,
   };
 }
 
@@ -379,6 +425,7 @@ function insertImages(
       [ARTIFACT_IMAGE_PASTE_ID_ATTR]: image.pasteId,
     },
   }));
+  const insertedAt = editor.state.selection.from;
   const selectionParent = editor.state.selection.$from.parent;
   const replacesEmptyTextblock =
     editor.state.selection.empty &&
@@ -395,6 +442,8 @@ function insertImages(
       )
       .run(),
   );
+  if (inserted)
+    for (const image of images) insertedAtPositions.set(image, insertedAt);
   if (inserted && fragment !== null) {
     artifactImageElements(fragment)
       .filter((image) => !existingImages.has(image))
@@ -405,6 +454,7 @@ function insertImages(
           insertedArtifactImages.set(prepared, {
             doc: image.doc,
             position: Y.createRelativePositionFromTypeIndex(image, 0),
+            anchor: anchorArtifactImage(fragment, image),
             undo: editorUndoManager(editor),
           });
       });
@@ -529,11 +579,14 @@ export function useArtifactImagePaste(
         );
         image.abortPending = false;
       };
-      const rollBack = (image: PreparedArtifactImage): void => {
-        rollbackAdmittedBodyWrite(() =>
-          removeArtifactImage(live.current.editor, image),
+      const rollBack = (image: PreparedArtifactImage): Promise<void> =>
+        removeArtifactImage(live.current.editor, image, () =>
+          attachmentHeldBy(image.client, {
+            epicId,
+            artifactId,
+            attachmentHash: image.attachmentHash,
+          }),
         );
-      };
       const clearPasteId = (image: PreparedArtifactImage): void => {
         const { editor: body } = live.current;
         const fragment =
@@ -730,12 +783,12 @@ export function useArtifactImagePaste(
                 return outcome;
               }),
             );
-            settled.forEach((outcome, index) => {
+            for (const [index, outcome] of settled.entries()) {
               const image = accepted[index];
-              if (!ownedHere(image)) return;
-              if (outcome.kind === "refused") rollBack(image);
+              if (!ownedHere(image)) continue;
+              if (outcome.kind === "refused") await rollBack(image);
               if (outcome.kind === "committed") clearPasteId(image);
-            });
+            }
             return settled;
           }).finally(() => {
             // A first commit that never ran (the write was refused before it)

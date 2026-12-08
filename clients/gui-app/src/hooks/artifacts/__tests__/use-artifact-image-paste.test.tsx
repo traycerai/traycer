@@ -1434,7 +1434,14 @@ describe("useArtifactImagePaste", () => {
     editor.destroy();
   });
 
-  it("the tile's own refused commit removes the image when its pasteId was dropped", async () => {
+  /**
+   * Pastes one image into an editor with no collaborative document, lets a
+   * host rewrite strip its pasteId, then adds `later` (another image at the
+   * same src, below it) before the server refuses the commit.
+   */
+  async function refuseStrippedPaste(
+    later: { readonly pasteId: string | null } | null,
+  ): Promise<Editor> {
     const refusal = HostRpcError.fromWireEnvelope(
       { code: "E_READ_ONLY", message: "This artifact is read-only." },
       "finish-image-refused",
@@ -1443,8 +1450,6 @@ describe("useArtifactImagePaste", () => {
     markTargetAnswer(refusal);
     const refuse = Promise.withResolvers<never>();
     commit.mockReturnValueOnce(refuse.promise);
-    // An editor with no collaborative document, so the image is found again
-    // in the editor itself.
     const editor = new Editor({
       extensions: [StarterKit, ArtifactImageNode],
       content: "<p></p>",
@@ -1472,12 +1477,68 @@ describe("useArtifactImagePaste", () => {
         return false;
       });
     });
-    expect(imagePasteIds(editor)).toEqual([null]);
-
+    if (later !== null) {
+      act(() => {
+        const copy = editor.schema.nodes.image.create({
+          src: "images/hash-1.png",
+          alt: "later.png",
+          attachmentHash: "hash-1",
+          mediaType: "image/png",
+          pasteId: later.pasteId,
+        });
+        editor.view.dispatch(
+          editor.state.tr.insert(editor.state.doc.content.size, copy),
+        );
+      });
+    }
     refuse.reject(refusal);
-
     await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
-    await waitFor(() => expect(countImages(editor)).toBe(0));
+    return editor;
+  }
+
+  it.each([
+    ["is absent from the server", false, 0],
+    ["exists on the server", true, 1],
+  ] as const)(
+    "the tile's own refused commit whose pasteId was dropped, with the attachment %s, leaves the right images",
+    async (_state, attachmentExists, remaining) => {
+      sessionHost.request.mockResolvedValue({ ok: attachmentExists });
+
+      const editor = await refuseStrippedPaste(null);
+
+      expect(sessionHost.request).toHaveBeenCalledWith(
+        "epic.fetchArtifactAttachment",
+        { epicId: "epic-1", artifactId: "artifact-1", hash: "hash-1" },
+      );
+      expect(countImages(editor)).toBe(remaining);
+      editor.destroy();
+    },
+  );
+
+  it("a refused image whose pasteId was dropped leaves a later committed copy of the same picture in place", async () => {
+    sessionHost.request.mockResolvedValue({ ok: true });
+
+    const editor = await refuseStrippedPaste({ pasteId: null });
+
+    expect(imagePasteIds(editor)).toEqual([null, null]);
+    editor.destroy();
+  });
+
+  it("a refused image whose pasteId was dropped removes the copy nearest where it was inserted", async () => {
+    sessionHost.request.mockResolvedValue({ ok: false });
+
+    const editor = await refuseStrippedPaste({ pasteId: null });
+
+    expect(imageAlts(editor)).toEqual(["later.png"]);
+    editor.destroy();
+  });
+
+  it("a refused image whose pasteId was dropped leaves a later pending copy alone", async () => {
+    sessionHost.request.mockResolvedValue({ ok: false });
+
+    const editor = await refuseStrippedPaste({ pasteId: "p2" });
+
+    expect(imagePasteIds(editor)).toEqual(["p2"]);
     editor.destroy();
   });
 
