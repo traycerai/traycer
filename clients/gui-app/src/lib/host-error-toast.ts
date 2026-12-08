@@ -72,7 +72,7 @@ export function showPreSendTransportNotice(message: string): void {
 const TRANSPORT_UNKNOWN_OUTCOME_TOAST_ID = "host-transport-notice-unknown";
 
 const HOST_UNKNOWN_OUTCOME_MAY_STILL_APPEAR_NOTICE =
-  "No reply came back from the Traycer host, so this may or may not have gone through, and it may still appear.";
+  "No reply came back, so this may or may not have gone through, and it may still appear.";
 
 /**
  * Whether this failure is the transport itself, and therefore says nothing

@@ -29,7 +29,7 @@ vi.mock("@/lib/reportable-error-toast", () => ({
 
 /** The notice for a write whose answer never came back. */
 const NO_REPLY_NOTICE =
-  "No reply came back from the Traycer host, so this may or may not have gone through.";
+  "No reply came back, so this may or may not have gone through.";
 
 /**
  * A mounted session with a title rename queued and never answered, as when

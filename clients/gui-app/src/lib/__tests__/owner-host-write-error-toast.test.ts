@@ -41,7 +41,7 @@ import {
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 
 const UNKNOWN_OUTCOME_NOTICE =
-  "No reply came back from the Traycer host, so this may or may not have gone through.";
+  "No reply came back, so this may or may not have gone through.";
 
 const UNREACHABLE_NOTICE =
   "Traycer can't reach that host right now, so nothing on it was changed. Try again once it is reachable.";
@@ -713,7 +713,7 @@ describe("batch notice spec (traycerai/traycer#2546, round 10): one test per row
     );
 
     expect(noticesRaised()).toEqual([
-      "No reply came back from the Traycer host, so this may or may not have gone through.",
+      "No reply came back, so this may or may not have gone through.",
     ]);
   });
 
