@@ -1103,6 +1103,36 @@ describe("createHostPageViewBridge", () => {
     void opened;
   });
 
+  it("hands native every spelling of an unspecified host the way the gate read it", async () => {
+    const plugin = new FakeHostPagePlugin();
+    const bridge = createHostPageViewBridge(plugin);
+    const seen: HostPageConnectionTarget[] = [];
+    const connect: HostPageConnector = (target) => {
+      seen.push(target);
+      return new Promise<HostTunnel>(() => undefined);
+    };
+
+    const ipv6 = bridge.open("http://[0:0:0:0:0:0:0:0]:5173/app", connect);
+    await untilOpened(plugin, 1);
+    plugin.emitViewOpened("view-1", "http://localhost:5173/app");
+    plugin.emitConnection({
+      connectionId: 1,
+      viewId: "view-1",
+      host: "localhost",
+      port: 5173,
+    });
+    const ipv4 = bridge.open("http://0:8000/", connect);
+    await untilOpened(plugin, 2);
+
+    expect(plugin.opens).toEqual([
+      "http://[::]:5173/app",
+      "http://0.0.0.0:8000/",
+    ]);
+    expect(seen).toEqual([{ host: "[::]", port: 5173 }]);
+    void ipv6;
+    void ipv4;
+  });
+
   it("rewrites the loaded origin of an IPv6 page back to the bracketed page host", async () => {
     const plugin = new FakeHostPagePlugin();
     const bridge = createHostPageViewBridge(plugin);
