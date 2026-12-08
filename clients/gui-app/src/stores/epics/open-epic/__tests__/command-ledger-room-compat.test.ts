@@ -69,7 +69,8 @@ describe("the app's projection of a room carrying a command ledger", () => {
     for (const handle of opened.splice(0)) handle.dispose();
   });
 
-  it("is the projection of the room without it", async () => {
+  /** An open store seeded with the root room and the artifact room, and its means to change them. */
+  async function openRig(epicId: string) {
     let callbacks: EpicStreamCallbacks | null = null;
     const factory: EpicStreamClientFactory = (_epicId, cbs) => {
       callbacks = cbs;
@@ -83,7 +84,7 @@ describe("the app's projection of a room carrying a command ledger", () => {
       };
     };
     const handle = openStoreForTest({
-      epicId: "epic-command-ledger-compat",
+      epicId,
       userId: null,
       factories: { streamClientFactory: factory, laneSelection: null },
       writeCommand: null,
@@ -132,33 +133,73 @@ describe("the app's projection of a room carrying a command ledger", () => {
     );
     await settle();
 
-    const project = () => {
-      const state = handle.store.getState();
-      return {
-        epic: state.epic,
-        artifacts: state.artifacts,
-        deletedArtifacts: state.deletedArtifacts,
-        tree: state.tree,
-        body: state.getArtifactFragment(ARTIFACT)?.toJSON() ?? null,
-        availability: state.getArtifactBodyAvailability(ARTIFACT),
-      };
+    return {
+      release,
+      project: () => {
+        const state = handle.store.getState();
+        return {
+          epic: state.epic,
+          artifacts: state.artifacts,
+          deletedArtifacts: state.deletedArtifacts,
+          tree: state.tree,
+          body: state.getArtifactFragment(ARTIFACT)?.toJSON() ?? null,
+          availability: state.getArtifactBodyAvailability(ARTIFACT),
+        };
+      },
+      async deliverLedger(): Promise<void> {
+        live().onUpdate(
+          deltaOf(root, () => writeLedger(root, ["entry-one", "entry-two"])),
+        );
+        const roomDelta = deltaOf(room, () =>
+          writeLedger(room, ["entry-three"]),
+        );
+        live().onArtifactRoomUpdate(
+          ROOM,
+          roomDelta,
+          encodeDocStateVectorBase64(room),
+        );
+        await settle();
+      },
+      /** The host's snapshot of the root again, as a reconnect delivers it: a full projection. */
+      async resnapshot(): Promise<void> {
+        live().onSnapshot(buildMeta(), Y.encodeStateAsUpdate(root));
+        await settle();
+      },
+      /** An ordinary change to the epic: its title and the artifact's. */
+      async rename(title: string): Promise<void> {
+        live().onUpdate(
+          deltaOf(root, () => {
+            root.getMap<unknown>("epic").set("title", title);
+            entry.set("title", title);
+          }),
+        );
+        await settle();
+      },
     };
-    const before = project();
+  }
+
+  it("is the projection of the room without it", async () => {
+    const withLedger = await openRig("epic-command-ledger-compat");
+    const control = await openRig("epic-command-ledger-control");
+    const before = withLedger.project();
     expect(before.body).toContain("body words");
     expect(before.artifacts.byId[ARTIFACT]).toBeDefined();
 
-    live().onUpdate(
-      deltaOf(root, () => writeLedger(root, ["entry-one", "entry-two"])),
-    );
-    const roomDelta = deltaOf(room, () => writeLedger(room, ["entry-three"]));
-    live().onArtifactRoomUpdate(
-      ROOM,
-      roomDelta,
-      encodeDocStateVectorBase64(room),
-    );
-    await settle();
+    await withLedger.deliverLedger();
+    expect(withLedger.project()).toEqual(before);
 
-    expect(project()).toEqual(before);
-    release();
+    // An ordinary change after the ledger lands projects as it does in a room
+    // that never had one, so the projection does not depend on the ledger.
+    await withLedger.rename("Renamed spec");
+    await control.rename("Renamed spec");
+    await withLedger.resnapshot();
+    await control.resnapshot();
+    const renamed = control.project();
+    expect(renamed.artifacts.byId[ARTIFACT]?.title).toBe("Renamed spec");
+    expect(renamed.epic.title).toBe("Renamed spec");
+    expect(withLedger.project()).toEqual(renamed);
+
+    withLedger.release();
+    control.release();
   });
 });
