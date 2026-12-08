@@ -43,7 +43,9 @@ import {
   nativeAuthPollContextSchema,
   nativeAuthResultSchema,
   nativeListQuerySchema,
+  nativeListQuerySchemaV1016,
   nativeListResultSchema,
+  nativeListResultSchemaV1016,
   nativeListResultSchemaBeforeMcpRemedies,
   nativeListResultSchemaV101Preimage,
   nativeListResultSchemaV70Preimage,
@@ -56,6 +58,7 @@ import {
   nativeMutationSchemaV12,
   nativeMutationSchemaV15,
   nativeMutationSchemaV10Preimage,
+  providerNativeAccountSelectorSchema,
   providerNativeCapabilitiesSchema,
   providerNativeCapabilitiesSchemaBeforeOpenChatPlugins,
   providerNativeCapabilitiesSchemaBeforeMcpRemedies,
@@ -71,9 +74,12 @@ import {
   type NativeAuthPollContext,
   type NativeAuthResult,
   type NativeListQuery,
+  type NativeListQueryV1016,
   type NativeListResult,
+  type NativeListResultV1016,
   type NativeMutation,
   type NativeMutationResult,
+  type ProviderNativeAccountSelector,
   type ProviderNativeCapabilities,
   type ProviderNativeCapabilitiesBeforeOpenChatPlugins,
   type ProviderNativeCapabilitiesV70Preimage,
@@ -2679,6 +2685,21 @@ export const providersListRequestSchema = lazySchema(() =>
 export type ProvidersListRequest = z.infer<typeof providersListRequestSchema>;
 
 /**
+ * `providers.list@10.16` request: adds optional per-account targeting on the
+ * `native` query arms while leaving `providersListRequestSchema` frozen for
+ * `@7.0..@10.15`.
+ */
+export const providersListRequestSchemaV1016 = lazySchema(() =>
+  z.object({
+    forceAuthRefresh: z.boolean().optional(),
+    native: nativeListQuerySchemaV1016.nullable().default(null),
+  }),
+);
+export type ProvidersListRequestV1016 = z.infer<
+  typeof providersListRequestSchemaV1016
+>;
+
+/**
  * Frozen request shape for every released `providers.list` line before v7.0
  * (v1.0 through v6.0 all shipped exactly this). Hand-pinned rather than
  * derived from the live schema via `.omit()` so a future request field cannot
@@ -2896,12 +2917,23 @@ export type ProvidersListEnvironmentItems = z.infer<
 >;
 
 /**
- * Carries, on a full list (`native: null`), the environment item each act edits.
- * Absent from an older computer and on a native poll.
+ * Frozen `providers.list@10.15` response: carries `environmentItems` before
+ * 10.16 added `readOnly` to the `skills` native list result and per-account
+ * Antigravity native tabs.
  */
-export const providersListResponseSchema = lazySchema(() =>
+export const providersListResponseSchemaV1015Preimage = lazySchema(() =>
   providersListResponseSchemaV1014Preimage.extend({
     environmentItems: providersListEnvironmentItemsSchema.optional(),
+  }),
+);
+
+/**
+ * Carries, on a full list (`native: null`), the environment item each act edits,
+ * and on `@10.16` native skills reads, optional `readOnly`.
+ */
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1015Preimage.extend({
+    native: nativeListResultSchemaV1016.nullable().default(null),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
@@ -4992,6 +5024,20 @@ export type ProvidersNativeMutateRequestV15 = z.infer<
 >;
 
 /**
+ * `providers.nativeMutate@1.6` request: adds optional per-account targeting so
+ * account-scoped providers (Antigravity) never fall through to an implicit
+ * Terminal account.
+ */
+export const providersNativeMutateRequestSchemaV16 = lazySchema(() =>
+  providersNativeMutateRequestSchemaV15.extend({
+    account: providerNativeAccountSelectorSchema.nullable().optional(),
+  }),
+);
+export type ProvidersNativeMutateRequestV16 = z.infer<
+  typeof providersNativeMutateRequestSchemaV16
+>;
+
+/**
  * `providers.nativeMutate@1.0` response. Returns only the mutated native
  * collection: the old `setEnabled` carrier also echoed the full
  * `ProviderCliState`, but no client ever read it on the native arm, and
@@ -6416,15 +6462,37 @@ export function downgradeProviderCliStateListToV80(
 }
 
 /**
+ * Resets Antigravity's `nativeCapabilities` to the pre-10.16 default
+ * (`["general", "env", "usage"]`, `mcp/plugins/skills: null`) so peers below
+ * `providers.list@10.16` never render accountless MCP/Plugins/Skills tabs that
+ * cannot pass an explicit `account` selector.
+ */
+export function stripAntigravityNativeCapabilitiesForPreV1016<
+  T extends {
+    readonly providerId: unknown;
+    readonly nativeCapabilities?: unknown;
+  },
+>(state: T): T {
+  if (state.providerId !== "antigravity") return state;
+  return {
+    ...state,
+    nativeCapabilities: DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
+  };
+}
+
+/**
  * Drop the providers major 9 cannot spell for an already-shipped major-9
- * client. Nothing else differs from the head row, so the reparse is a pure row
- * filter - an id outside the frozen enum fails the parse and the row is
- * dropped, exactly as the v8.0 helper drops a post-v8.0 one.
+ * client, and keep Antigravity's pre-10.16 tab set.
  */
 export function downgradeProviderCliStateListToV92(
   states: readonly unknown[],
 ): ProviderCliStateV92[] {
-  return projectRowsOntoFrozenLine(providerCliStateSchemaV92, states);
+  const projected = states.map((row) =>
+    row !== null && typeof row === "object" && "providerId" in row
+      ? stripAntigravityNativeCapabilitiesForPreV1016(row)
+      : row,
+  );
+  return projectRowsOntoFrozenLine(providerCliStateSchemaV92, projected);
 }
 
 /**

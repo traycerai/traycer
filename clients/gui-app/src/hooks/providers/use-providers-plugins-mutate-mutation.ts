@@ -1,8 +1,10 @@
 import type { UseMutationResult } from "@tanstack/react-query";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type {
   ProvidersPluginsMutateAction,
+  ProviderNativeAccountSelector,
   ProviderNativeScope,
 } from "@traycer/protocol/host/provider-native-schemas";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -21,6 +23,7 @@ export type PluginsMutateVariables = {
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
+  readonly account?: ProviderNativeAccountSelector | null;
   readonly mutation: ProvidersPluginsMutateAction;
   /**
    * When true, the hook skips the global toast so the caller can render the
@@ -38,6 +41,7 @@ interface PluginsMutateContext {
     readonly providerId: ProviderId;
     readonly scope: ProviderNativeScope;
     readonly workspaceRoot: string | null;
+    readonly account?: ProviderNativeAccountSelector | null;
   };
 }
 
@@ -57,17 +61,29 @@ export function useProvidersPluginsMutate(): UseMutationResult<
   >({
     mutationKey: providersMutationKeys.pluginsMutate(),
     mutationFn: async (variables) => {
-      const response = await client.request("providers.nativeMutate", {
+      const hasAccount =
+        variables.account !== undefined && variables.account !== null;
+      const request = {
         providerId: variables.providerId,
         executableWriteGrant: null,
         expectedEnvironmentId: null,
+        ...(hasAccount ? { account: variables.account } : {}),
         mutation: {
-          kind: "plugins",
+          kind: "plugins" as const,
           scope: variables.scope,
           workspaceRoot: variables.workspaceRoot,
           mutation: variables.mutation,
         },
-      });
+      };
+      const response =
+        hasAccount || variables.providerId === "antigravity"
+          ? await client.requestWithSignalRequiringHostMethodVersion(
+              "providers.nativeMutate",
+              request,
+              undefined,
+              ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+            )
+          : await client.request("providers.nativeMutate", request);
       return mapNativeMutateToPluginsMutate({ response });
     },
     onMutate: (variables) => ({
@@ -76,6 +92,7 @@ export function useProvidersPluginsMutate(): UseMutationResult<
         providerId: variables.providerId,
         scope: variables.scope,
         workspaceRoot: variables.workspaceRoot,
+        account: variables.account,
       },
     }),
     onSuccess: (data, _variables, ctx) => {
