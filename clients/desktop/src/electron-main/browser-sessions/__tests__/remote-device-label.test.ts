@@ -52,12 +52,14 @@ describe("readRemoteDesktopDeviceLabel", () => {
           return [
             "# system info",
             "ICON_NAME=computer-laptop",
-            'PRETTY_HOSTNAME="Build\\tVM \\"West\\"\\nNode"',
+            'PRETTY_HOSTNAME="Build\\tVM \\"West\\"\\nNode \\\\ \\$5 \\`x\\`"',
           ].join("\n");
         },
       }),
     );
-    expect(doubleQuoted).toBe('Build VM "West" Node');
+    // As systemd reads it: only `"`, `\`, `$` and backquote are escapes
+    // inside double quotes; `\t` and `\n` stay a backslash and a letter.
+    expect(doubleQuoted).toBe('Build\\tVM "West"\\nNode \\ $5 `x`');
 
     const singleQuoted = await readRemoteDesktopDeviceLabel(
       makeDeps({
@@ -70,10 +72,11 @@ describe("readRemoteDesktopDeviceLabel", () => {
     const unquoted = await readRemoteDesktopDeviceLabel(
       makeDeps({
         platform: "linux",
-        readFile: async () => "PRETTY_HOSTNAME=Studio\\ Desktop\n",
+        readFile: async () => "PRETTY_HOSTNAME=Studio\\ Desktop\\tTwo\n",
       }),
     );
-    expect(unquoted).toBe("Studio Desktop");
+    // Unquoted, a backslash escapes whatever follows it.
+    expect(unquoted).toBe("Studio DesktoptTwo");
   });
 
   it("returns null on Linux when /etc/machine-info is missing or lacks PRETTY_HOSTNAME", async () => {
@@ -142,6 +145,36 @@ describe("readRemoteDesktopDeviceLabel", () => {
     );
     expect(label).toBe("Work Mac Studio");
   });
+
+  it.each([
+    [
+      "a hostname",
+      `${"x".repeat(REMOTE_DESKTOP_LABEL_MAX_CHARS - 12)}.example.com Lab`,
+      "other-host",
+    ],
+    [
+      "a .local name",
+      `${"y".repeat(REMOTE_DESKTOP_LABEL_MAX_CHARS - 6)}.local Lab`,
+      "other-host",
+    ],
+    [
+      "this computer's hostname",
+      `${"z".repeat(REMOTE_DESKTOP_LABEL_MAX_CHARS)} Lab`,
+      "z".repeat(REMOTE_DESKTOP_LABEL_MAX_CHARS),
+    ],
+  ])(
+    "rejects a name the truncation would cut down to %s",
+    async (_caseLabel, candidate, osHostname) => {
+      const label = await readRemoteDesktopDeviceLabel(
+        makeDeps({
+          platform: "darwin",
+          hostname: () => osHostname,
+          execFile: async () => candidate,
+        }),
+      );
+      expect(label).toBeNull();
+    },
+  );
 
   it("truncates to REMOTE_DESKTOP_LABEL_MAX_CHARS without splitting a UTF-16 surrogate pair", async () => {
     const prefix = "a".repeat(REMOTE_DESKTOP_LABEL_MAX_CHARS - 1);
