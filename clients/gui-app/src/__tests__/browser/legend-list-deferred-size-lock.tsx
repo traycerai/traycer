@@ -212,6 +212,7 @@ const DRAW_DISTANCE = Number(searchParams.get("draw") ?? "500");
 // A placeholder and its loaded content can have the same height while their
 // elements differ; their text reflows when the view width changes.
 const WRAP_HYDRATION = searchParams.has("wrapHydration");
+const SHRINK_HYDRATION = searchParams.has("shrinkHydration");
 const WRAP_TEXT = "A paragraph for a long reading row. ".repeat(90);
 
 const MVCP_WITH_DATA: MaintainVisibleContentPositionConfig<Row> = {
@@ -586,7 +587,16 @@ export function Harness() {
               {WRAP_TEXT}
             </div>
           ) : null}
-          {!(WRAP_HYDRATION && item.id === "row-30") &&
+          {SHRINK_HYDRATION && item.id === "row-30" ? (
+            <div
+              key={item.kind}
+              data-shrink-kind={item.kind}
+              style={{ height: "100%" }}
+            >
+              {item.kind === "placeholder" ? "Loading" : item.label}
+            </div>
+          ) : null}
+          {!((WRAP_HYDRATION || SHRINK_HYDRATION) && item.id === "row-30") &&
             (item.kind === "placeholder" ? (
               <span data-placeholder="" />
             ) : (
