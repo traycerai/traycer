@@ -14,6 +14,7 @@ import {
 } from "@/lib/sandboxes/sandbox-row-lines";
 import type {
   SandboxCardOffer,
+  SandboxCardWake,
   SandboxStatusDot,
   SandboxStatusPill,
   SandboxStatusTimer,
@@ -204,23 +205,26 @@ function SandboxStatusDetails(props: {
 }
 
 /**
- * Open, Suspend (or Stop in its place) and Destroy as the row's actions draw
- * them, reading nothing: the listed row wires them to a sandbox, and a
- * surface with sample data draws the same buttons over handlers of its own.
+ * Open, Suspend (or Stop in its place) or Resume (Start for a stopped
+ * sandbox), and Destroy as the row's actions draw them, reading nothing: the
+ * listed row wires them to a sandbox, and a surface with sample data draws
+ * the same buttons over handlers of its own.
  */
 export function SandboxStatusRowButtonsView(props: {
   readonly name: string;
   readonly offer: SandboxCardOffer;
   /**
    * The lifecycle operation in flight: its button shows it, and Suspend,
-   * Stop and Destroy wait for it.
+   * Stop, Resume, Start and Destroy wait for it.
    */
   readonly pendingVerb: SandboxRowVerb | null;
   readonly onOpen: () => void;
   readonly onRest: () => void;
+  readonly onWake: (verb: SandboxCardWake) => void;
   readonly onDestroy: () => void;
 }): ReactNode {
   const { offer, pendingVerb } = props;
+  const wake = offer.wake;
   return (
     <>
       {offer.open ? (
@@ -245,6 +249,14 @@ export function SandboxStatusRowButtonsView(props: {
           onClick={props.onRest}
         />
       )}
+      {wake === null ? null : (
+        <SandboxVerbButton
+          verb={wake}
+          name={props.name}
+          pendingVerb={pendingVerb}
+          onClick={() => props.onWake(wake)}
+        />
+      )}
       {offer.destroy ? (
         <SandboxVerbButton
           verb="destroy"
@@ -258,7 +270,7 @@ export function SandboxStatusRowButtonsView(props: {
 }
 
 function SandboxVerbButton(props: {
-  readonly verb: "suspend" | "stop" | "destroy";
+  readonly verb: "suspend" | "stop" | SandboxCardWake | "destroy";
   readonly name: string;
   readonly pendingVerb: SandboxRowVerb | null;
   readonly onClick: () => void;
