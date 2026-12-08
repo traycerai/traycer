@@ -1147,7 +1147,7 @@ it.each([
   },
 );
 
-it("refuses host publication for a superseded draft ID and retires an already-published remapped ID on take", async () => {
+it("refuses admission for a superseded draft ID and retires an already-published remapped ID without retiring active takes", async () => {
   const clock = new FakeClock(10_000);
   const logger = new LinesLogger();
   const ledger = new DesktopStateService({
@@ -1239,14 +1239,47 @@ it("refuses host publication for a superseded draft ID and retires an already-pu
     expect(leasedId).not.toBe(supersededId);
     expect(
       store.call(
+        { kind: "check-draft", draftId: supersededId },
+        "w1",
+        NO_COPIES,
+      ).response,
+    ).toEqual({ kind: "unavailable", reason: "draft id superseded" });
+    expect(
+      store.call(
         { kind: "check-draft", draftId: supersededId, writingTo: target },
         "w1",
         NO_COPIES,
       ).response,
     ).toEqual({ kind: "unavailable", reason: "draft id superseded" });
 
+    // Remapping an already-taken in-flight draft from a stale sibling must not
+    // retire it ahead of its own send confirmation.
+    const siblingAuthored = store.call(
+      {
+        kind: "author-draft",
+        accountId: scope.accountId,
+        edit: {
+          address,
+          draftId: firstId,
+          editorId: "editor-2",
+          sequence: 1,
+          clearRevision: 0,
+          row: JSON.stringify({ draftId: firstId, content: "sibling" }),
+        },
+      },
+      "w2",
+      NO_COPIES,
+    );
+    expect(siblingAuthored.response).toEqual({
+      kind: "draft-authored",
+      draftId: leasedId,
+    });
+    expect(siblingAuthored.changed).toBe(false);
+    expect(store.view()?.deliveries).toEqual([]);
+
     // If a local draft ID was already published before author-draft remapped it,
-    // taking the leased slot must also retire and schedule host deletion for it.
+    // remapping retires and schedules host deletion even when the renderer
+    // rehydrates the leased ID before submitting.
     const allocPublished = store.call(
       { kind: "allocate-draft" },
       "w1",
@@ -1284,11 +1317,20 @@ it("refuses host publication for a superseded draft ID and retires an already-pu
       },
       "w1",
       NO_COPIES,
-    ).response;
-    expect(authoredPublished).toEqual({
+    );
+    expect(authoredPublished.response).toEqual({
       kind: "draft-authored",
       draftId: leasedId,
     });
+    expect(authoredPublished.changed).toBe(true);
+    expect(store.retiredState(publishedRemappedId)).toBe("retired");
+    expect(store.view()?.deliveries).toContainEqual(
+      expect.objectContaining({
+        draftId: publishedRemappedId,
+        deleteTarget: target,
+      }),
+    );
+
     expect(
       store.call(
         {
@@ -1298,7 +1340,7 @@ it("refuses host publication for a superseded draft ID and retires an already-pu
             messageId: "msg-2",
             drafts: [
               {
-                draftId: publishedRemappedId,
+                draftId: leasedId,
                 target: { hostId: scope.hostId, accountId: scope.accountId },
                 source: {
                   address,

@@ -36,6 +36,26 @@ function isSupersededOwnEdit(
   return sequence > 0 && sequence <= edit.sequence;
 }
 
+function matchesLatestEdit(
+  latest: LatestEdit,
+  draftId: string,
+  clearRevision: number,
+  projectedEditId: string | null,
+): boolean {
+  if (latest.edit.clearRevision !== clearRevision) return false;
+  if (latest.admittedId === null) {
+    return (
+      latest.edit.draftId === draftId && latest.baseEditId === projectedEditId
+    );
+  }
+  const matchesId =
+    latest.edit.draftId === draftId || latest.admittedId === draftId;
+  const matchesEdit =
+    latest.baseEditId === projectedEditId ||
+    isSupersededOwnEdit(projectedEditId, latest.edit);
+  return matchesId && matchesEdit;
+}
+
 export function occupyComposerDraft(address: DraftTakeAddress): void {
   const accountId = useAuthStore.getState().profile?.userId;
   if (accountId !== undefined)
@@ -87,21 +107,29 @@ export function desktopDraftTakeSource(
     typeof row.draftEditId === "string" ? row.draftEditId : null;
   if (
     latest !== undefined &&
-    (latest.edit.draftId === draftId || latest.admittedId === draftId) &&
-    latest.edit.clearRevision === clearRevision &&
-    (latest.baseEditId === projectedEditId ||
-      isSupersededOwnEdit(projectedEditId, latest.edit))
+    matchesLatestEdit(latest, draftId, clearRevision, projectedEditId)
   ) {
+    if (latest.admittedId === null) {
+      return {
+        address,
+        draftId,
+        row: JSON.stringify(row),
+        clearRevision,
+        observedEditId: projectedEditId,
+        pendingEdit: latest.edit,
+      };
+    }
+    const latestEditId = authoredDraftEditId(latest.edit);
+    const supersededProjection =
+      projectedEditId !== latestEditId &&
+      (projectedEditId !== latest.baseEditId ||
+        latest.admittedId === latest.edit.draftId);
     return {
       address,
-      draftId: latest.admittedId ?? draftId,
-      row: JSON.stringify(row),
+      draftId: latest.admittedId,
+      row: supersededProjection ? latest.edit.row : JSON.stringify(row),
       clearRevision,
-      observedEditId:
-        latest.admittedId === null
-          ? projectedEditId
-          : authoredDraftEditId(latest.edit),
-      pendingEdit: latest.admittedId === null ? latest.edit : undefined,
+      observedEditId: latestEditId,
     };
   }
   return {
