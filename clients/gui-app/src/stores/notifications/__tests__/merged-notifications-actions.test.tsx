@@ -2634,9 +2634,22 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     });
   });
 
-  it("refuses cloud clearAll when the store version advanced past the rendered closure", () => {
+  it("refuses cloud clearAll when the store version advanced past the rendered closure", async () => {
     bindHostClient();
     notificationFeedMode.value = "cloud";
+    const clearAllParams: unknown[] = [];
+    let signalClearAllDispatched: (() => void) | null = null;
+    const clearAllDispatched = new Promise<void>((resolve) => {
+      signalClearAllDispatched = resolve;
+    });
+    hostRequestMock.mockImplementation((method: string, params: unknown) => {
+      if (method === "host.notifications.cloudFeed.clearAll") {
+        clearAllParams.push(params);
+        signalClearAllDispatched?.();
+        return Promise.resolve({ status: "applied", version: 12 });
+      }
+      return defaultHostRequest(method);
+    });
     useCloudNotificationsStore.getState().applySnapshot({
       rows: [cloudDone("entry-a", 1, null)],
       summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
@@ -2655,15 +2668,16 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
       });
     });
 
-    act(() => {
+    // Invoke the stale v10 closure first, then the fresh v11 closure through
+    // the same async mutation pipeline and await dispatch completion. If the
+    // stale guard were absent, observedVersion: 10 would dispatch ahead of 11.
+    await act(async () => {
       staleClearAll();
+      result.current.clearAll();
+      await clearAllDispatched;
     });
 
-    expect(
-      hostRequestMock.mock.calls.filter(
-        ([method]) => method === "host.notifications.cloudFeed.clearAll",
-      ),
-    ).toEqual([]);
+    expect(clearAllParams).toEqual([{ observedVersion: 11 }]);
   });
 
   it("keeps pending individual reads eligible for unsupported markAllRead fallback and continues past a removed row", async () => {
@@ -2672,6 +2686,10 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     const firstManualRead: { resolve: ((value: unknown) => void) | null } = {
       resolve: null,
     };
+    let signalFinalFallbackDispatched: (() => void) | null = null;
+    const finalFallbackDispatched = new Promise<void>((resolve) => {
+      signalFinalFallbackDispatched = resolve;
+    });
     const markReadCalls: string[] = [];
     hostRequestMock.mockImplementation((method: string, params: unknown) => {
       if (method === "host.notifications.cloudFeed.markAllRead") {
@@ -2702,6 +2720,9 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
             version: 11,
           });
         }
+        if (entryId === "entry-c") {
+          signalFinalFallbackDispatched?.();
+        }
         return Promise.resolve({ status: "applied", version: 12 });
       }
       return defaultHostRequest(method);
@@ -2727,16 +2748,15 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     if (rowA === null) throw new Error("expected entry-a");
 
     // Start an in-flight manual read on entry-a, then click markAllAsRead.
-    act(() => {
-      result.current.actions.markAsRead(rowA);
-      result.current.actions.markAllAsRead();
-    });
-
     // Fallback must still cover entry-a (pending, unconfirmed), skip entry-b
     // once it disappears, and continue to entry-c.
-    await waitFor(() => {
-      expect(markReadCalls).toEqual(["entry-a", "entry-a", "entry-c"]);
+    await act(async () => {
+      result.current.actions.markAsRead(rowA);
+      result.current.actions.markAllAsRead();
+      await finalFallbackDispatched;
     });
+
+    expect(markReadCalls).toEqual(["entry-a", "entry-a", "entry-c"]);
     firstManualRead.resolve?.({ status: "unavailable", version: null });
   });
 });

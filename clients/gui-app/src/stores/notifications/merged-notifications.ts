@@ -74,6 +74,7 @@ import {
 import {
   captureCloudBulkClearScope,
   cloudNotificationFeedId,
+  hasConfirmedCloudEntryReadOverlay,
   isCloudEntryClearedInOverlay,
   type CloudBulkClearScope,
   type CloudNotificationsState,
@@ -389,8 +390,10 @@ function selectFallbackCloudUnreadEntryIds(
           row.entryId,
           cloudState.mutationOverlay,
         ) &&
-        (cloudState.mutationOverlay.entryReads[row.entryId]?.confirmed ??
-          null) === null,
+        !hasConfirmedCloudEntryReadOverlay(
+          row.entryId,
+          cloudState.mutationOverlay,
+        ),
     )
     .map((row) => row.entryId);
 }

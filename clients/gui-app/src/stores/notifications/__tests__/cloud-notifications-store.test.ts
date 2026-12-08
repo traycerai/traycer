@@ -29,6 +29,8 @@ import {
 import {
   captureCloudBulkClearScope,
   CLOUD_MUTATION_OVERLAY_TTL_MS,
+  hasConfirmedCloudEntryReadOverlay,
+  isCloudEntryClearedInOverlay,
   cloudNotificationFeedId,
   openCloudNotificationsStream,
   selectCloudEntityReadTargets,
@@ -1690,6 +1692,150 @@ describe("cloud notifications store", () => {
         useCloudNotificationsStore.getState().mutationOverlay.bulkClears[0]
           ?.floor,
       ).toBe(15);
+    });
+
+    it("handles Object.prototype property names like constructor and __proto__ in entry overlays", () => {
+      const store = useCloudNotificationsStore.getState();
+      const constructorRow = cloudFailureRow("constructor", 10);
+      const protoRow = cloudFailureRow("__proto__", 11);
+      store.applySnapshot({
+        rows: [constructorRow, protoRow],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+        version: 10,
+      });
+
+      const initialOverlay =
+        useCloudNotificationsStore.getState().mutationOverlay;
+      expect(isCloudEntryClearedInOverlay("constructor", initialOverlay)).toBe(
+        false,
+      );
+      expect(
+        hasConfirmedCloudEntryReadOverlay("constructor", initialOverlay),
+      ).toBe(false);
+      expect(isCloudEntryClearedInOverlay("__proto__", initialOverlay)).toBe(
+        false,
+      );
+
+      const overlayEpoch = useCloudNotificationsStore.getState().overlayEpoch;
+      store.markReadLocally("constructor", 100);
+      store.beginEntryReadOverlay({
+        entryId: "constructor",
+        readAt: 100,
+        token: "req-constructor",
+        accountId: null,
+        overlayEpoch,
+      });
+      store.confirmEntryReadOverlay({
+        entryId: "constructor",
+        version: 12,
+        readAt: 100,
+        token: "req-constructor",
+        accountId: null,
+        overlayEpoch,
+      });
+      store.confirmEntryClearOverlay({
+        entryId: "__proto__",
+        version: 12,
+        accountId: null,
+        overlayEpoch,
+      });
+
+      // Stale snapshot below v12 must keep constructor read and __proto__ cleared.
+      store.applySnapshot({
+        rows: [constructorRow, protoRow],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+        version: 11,
+      });
+      const stateAt11 = useCloudNotificationsStore.getState();
+      expect(
+        hasConfirmedCloudEntryReadOverlay(
+          "constructor",
+          stateAt11.mutationOverlay,
+        ),
+      ).toBe(true);
+      expect(
+        isCloudEntryClearedInOverlay("__proto__", stateAt11.mutationOverlay),
+      ).toBe(true);
+      expect(
+        stateAt11.rows[cloudNotificationFeedId("constructor")]?.entry.readAt,
+      ).toBe(100);
+      expect(
+        stateAt11.rows[cloudNotificationFeedId("__proto__")],
+      ).toBeUndefined();
+      expect(Object.prototype).not.toHaveProperty("floor");
+
+      // Snapshot at v12 settles both overlays cleanly.
+      store.applySnapshot({
+        rows: [
+          {
+            ...constructorRow,
+            entry: { ...constructorRow.entry, readAt: 100 },
+          },
+        ],
+        summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
+        version: 12,
+      });
+      const stateAt12 = useCloudNotificationsStore.getState();
+      expect(Object.keys(stateAt12.mutationOverlay.entryReads)).toEqual([]);
+      expect(Object.keys(stateAt12.mutationOverlay.entryClears)).toEqual([]);
+    });
+
+    it("retainRowsForNewSession drops unsent entity-read claims while keeping in-flight request and confirmed overlays", () => {
+      const store = useCloudNotificationsStore.getState();
+      const rowSent = cloudFailureRow("entry-sent", 10);
+      const rowUnsent = cloudFailureRow("entry-unsent", 11);
+      const rowConfirmed = cloudFailureRow("entry-confirmed", 12);
+      store.applySnapshot({
+        rows: [rowSent, rowUnsent, rowConfirmed],
+        summary: { totalCount: 3, unreadCount: 3, attentionCount: 3 },
+        version: 10,
+      });
+      const overlayEpoch = useCloudNotificationsStore.getState().overlayEpoch;
+
+      // Driver claims both entry-sent and entry-unsent; only entry-sent has an
+      // in-flight RPC token before the relay switches sessions.
+      store.beginEntityRead(["entry-sent", "entry-unsent"], 500);
+      store.beginEntryReadOverlay({
+        entryId: "entry-sent",
+        readAt: 500,
+        token: "cloud-entry-read-1",
+        accountId: null,
+        overlayEpoch,
+      });
+      store.confirmEntryReadOverlay({
+        entryId: "entry-confirmed",
+        version: 12,
+        readAt: 400,
+        token: null,
+        accountId: null,
+        overlayEpoch,
+      });
+
+      store.retainRowsForNewSession();
+
+      // Replacement session lands v11 where all three rows are still unread.
+      // entry-unsent must return to unread so the replacement driver retries it;
+      // entry-sent (in-flight RPC) and entry-confirmed (v12 floor) stay read.
+      store.applySnapshot({
+        rows: [rowSent, rowUnsent, rowConfirmed],
+        summary: { totalCount: 3, unreadCount: 3, attentionCount: 3 },
+        version: 11,
+      });
+      const state = useCloudNotificationsStore.getState();
+      expect(
+        state.rows[cloudNotificationFeedId("entry-unsent")]?.entry.readAt,
+      ).toBeNull();
+      expect(
+        state.rows[cloudNotificationFeedId("entry-sent")]?.entry.readAt,
+      ).toBe(500);
+      expect(
+        state.rows[cloudNotificationFeedId("entry-confirmed")]?.entry.readAt,
+      ).toBe(400);
+      expect(state.summary).toEqual({
+        totalCount: 3,
+        unreadCount: 1,
+        attentionCount: 1,
+      });
     });
   });
 });

@@ -1120,8 +1120,20 @@ function NotificationsSessionBody(
     clearNotificationIndicatorCaches(queryClient);
   }, [queryClient, resetCloudRelaySession]);
 
+  // A lost binding, a replacement stream client, or a serving-host switch for
+  // the same account starts a new relay session: a new ownership epoch,
+  // non-authoritative until its own snapshot lands. The rows and account
+  // overlays stay until that snapshot replaces or settles them, so a reconnect
+  // or host move neither blanks the list nor lets a lagging peer resurrect a
+  // confirmed mutation.
+  const retainCloudRelayRows = useCallback((): void => {
+    useCloudNotificationsStore.getState().retainRowsForNewSession();
+    resetCloudEntityReadDriver();
+  }, []);
+
   // A host switch only invalidates host-owned truth. Collaboration/system
-  // rows are not scoped to a host and must survive the swap untouched.
+  // rows and the account-scoped cloud copy survive the swap untouched; a
+  // cloud-to-local capability downgrade still resets the cloud lane below.
   const resetHostReplica = useCallback(
     (departedHostId: string): void => {
       activeEntityRef.current = null;
@@ -1133,10 +1145,10 @@ function NotificationsSessionBody(
       // their state merely because this store was cleared, so running agents
       // vanished - or a dead host's agents lingered - until the next frame.
       useAgentActivityStore.getState().resetHost(departedHostId);
-      resetCloudRelaySession();
+      retainCloudRelayRows();
       clearNotificationIndicatorCaches(queryClient);
     },
-    [queryClient, resetCloudRelaySession],
+    [queryClient, retainCloudRelayRows],
   );
 
   // The host replica alone, for a change of PROJECTION rather than of host.
@@ -1149,16 +1161,6 @@ function NotificationsSessionBody(
     useHostNotificationsStore.getState().reset();
     clearNotificationIndicatorCaches(queryClient);
   }, [queryClient]);
-
-  // A lost binding or a replacement stream client for the same account starts
-  // a new relay session: a new ownership epoch, non-authoritative until its
-  // own snapshot lands. The rows on screen stay until that snapshot replaces
-  // them, so a reconnect neither blanks the list nor rebuilds it piece by
-  // piece.
-  const retainCloudRelayRows = useCallback((): void => {
-    useCloudNotificationsStore.getState().retainRowsForNewSession();
-    resetCloudEntityReadDriver();
-  }, []);
 
   /**
    * Reconcile the open lanes with the CLOUD VERDICT.
