@@ -195,6 +195,15 @@ let active: RemoteNetworks | null = null;
 export class RemoteNetworks {
   private readonly networks = new Map<string, PartitionNetwork>();
   private readonly networksByPort = new Map<number, PartitionNetwork>();
+  /**
+   * Ports whose listener has closed while its partition's session may still
+   * point at them, by partition. A session names its port until its next
+   * `setProxy`, and a page still in it keeps dialling there. A challenge is
+   * answered by port alone, so a new listener on one of these ports would
+   * answer that page with its own network's credential and carry it to that
+   * network's home. No listener takes one until its session points elsewhere.
+   */
+  private readonly releasedPorts = new Map<number, string>();
   private readonly pending = new Map<string, Promise<RemoteNetworkAnswer>>();
   private readonly pendingIsolatedReleases = new Map<string, Promise<void>>();
   private readonly sessions = new WeakMap<object, Session>();
@@ -488,17 +497,31 @@ export class RemoteNetworks {
   ): Promise<PartitionNetwork | null> {
     const mode = egressModeFor(target);
     const networkRef: { current: PartitionNetwork | null } = { current: null };
-    const listener = new RemoteProxyListener({
-      partition,
-      mode,
-      credential: () => networkRef.current?.credential ?? null,
-      connectHome: (connectTarget, handlers) =>
-        (networkRef.current?.link ?? link).connect(connectTarget, handlers),
-      lookup: this.deps.lookup,
-    });
+    const newListener = (): RemoteProxyListener =>
+      new RemoteProxyListener({
+        partition,
+        mode,
+        credential: () => networkRef.current?.credential ?? null,
+        connectHome: (connectTarget, handlers) =>
+          (networkRef.current?.link ?? link).connect(connectTarget, handlers),
+        lookup: this.deps.lookup,
+      });
+    let listener = newListener();
     let port: number;
     try {
-      port = await listener.listen();
+      // A port a session still points at is passed over. It stays bound
+      // until a clear one is found, so the OS cannot hand it back meanwhile.
+      const passedOver: RemoteProxyListener[] = [];
+      try {
+        port = await listener.listen();
+        while (this.releasedPorts.has(port)) {
+          passedOver.push(listener);
+          listener = newListener();
+          port = await listener.listen();
+        }
+      } finally {
+        for (const passed of passedOver) passed.close();
+      }
       if (this.disposed || this.deps.userId() !== userId) {
         listener.close();
         return null;
@@ -539,6 +562,21 @@ export class RemoteNetworks {
         partitionSession,
       );
     }
+    // Loopback is not bypassed and there is no direct fallback: every request
+    // of the partition, loopback included, goes to this listener.
+    const proxyReady = partitionSession.setProxy({
+      mode: "fixed_servers",
+      proxyRules: `127.0.0.1:${port}`,
+      proxyBypassRules: "<-loopback>",
+    });
+    // Once the session points here, the ports it named before are free.
+    const boundPort = port;
+    void proxyReady.then(
+      () => {
+        this.forgetReleasedPortsOf(partition, boundPort);
+      },
+      () => undefined,
+    );
     const network: PartitionNetwork = {
       partition,
       userId,
@@ -547,13 +585,7 @@ export class RemoteNetworks {
       mode,
       listener,
       port,
-      // Loopback is not bypassed and there is no direct fallback: every
-      // request of the partition, loopback included, goes to this listener.
-      proxyReady: partitionSession.setProxy({
-        mode: "fixed_servers",
-        proxyRules: `127.0.0.1:${port}`,
-        proxyBypassRules: "<-loopback>",
-      }),
+      proxyReady,
       credential: null,
       link,
       ownerKey: ownerKeyOf(target),
@@ -904,12 +936,29 @@ export class RemoteNetworks {
     }
   }
 
-  /** The listener stops accepting and its port names no partition again. */
+  /**
+   * The listener stops accepting and its port names no partition again. The
+   * partition's session still points there, so the port is kept from every
+   * new listener until that session is pointed elsewhere.
+   */
   private retireListener(network: PartitionNetwork): void {
     this.disposeObserver(network.partition);
     this.networks.delete(network.partition);
     this.networksByPort.delete(network.port);
+    this.releasedPorts.set(network.port, network.partition);
     network.listener.close();
+  }
+
+  /**
+   * `partition`'s session points at `current` now: the other ports it was
+   * kept from are free for any listener.
+   */
+  private forgetReleasedPortsOf(partition: string, current: number): void {
+    for (const [port, owner] of this.releasedPorts) {
+      if (owner === partition && port !== current) {
+        this.releasedPorts.delete(port);
+      }
+    }
   }
 
   /** Quit: every network ends, every observer stops, and every listener closes; data stays on disk. */
