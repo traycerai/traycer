@@ -9728,6 +9728,7 @@ describe("RemoteSession per-stream retryable FATAL recovery", () => {
   async function measureCapacityFatalReopenDelays(
     fatals: readonly FatalErrorDetails[],
     signal: AbortSignal,
+    stableMsBeforeFatal: ReadonlyMap<number, number>,
   ): Promise<number[]> {
     const finishNoise = beginFakeNoiseClock();
     const jitterPin = vi.spyOn(Math, "random").mockReturnValue(1);
@@ -9774,6 +9775,12 @@ describe("RemoteSession per-stream retryable FATAL recovery", () => {
         );
         await settleUntil(() => framesDelivered === expectedFrames);
 
+        const stableMs = stableMsBeforeFatal.get(delays.length) ?? 0;
+        for (let elapsed = 0; elapsed < stableMs; elapsed += 1000) {
+          signal.throwIfAborted();
+          await advanceNoiseClock(1000);
+        }
+
         const expectedBackoffs = backoffs + 1;
         const expectedSubscribes = relay.subscribeStreamIds.length + 1;
         await relay.sendStreamFatal(streamId, fatal);
@@ -9811,12 +9818,32 @@ describe("RemoteSession per-stream retryable FATAL recovery", () => {
       const delays = await measureCapacityFatalReopenDelays(
         [CAPACITY_FATAL, CAPACITY_FATAL, CAPACITY_FATAL],
         signal,
+        new Map(),
       );
 
       expect(delays).toEqual([
         RECONNECT_INITIAL_BACKOFF_MS,
         RECONNECT_INITIAL_BACKOFF_MS * 2,
         RECONNECT_INITIAL_BACKOFF_MS * 4,
+      ]);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "starts a new capacity streak once the re-opened stream stayed subscribed past the stable reset",
+    async ({ signal }) => {
+      const delays = await measureCapacityFatalReopenDelays(
+        [CAPACITY_FATAL, CAPACITY_FATAL, CAPACITY_FATAL, CAPACITY_FATAL],
+        signal,
+        new Map([[3, RECONNECT_STABLE_RESET_MS + 1000]]),
+      );
+
+      expect(delays).toEqual([
+        RECONNECT_INITIAL_BACKOFF_MS,
+        RECONNECT_INITIAL_BACKOFF_MS * 2,
+        RECONNECT_INITIAL_BACKOFF_MS * 4,
+        RECONNECT_INITIAL_BACKOFF_MS,
       ]);
     },
     TEST_BUDGET_MS,
@@ -9835,6 +9862,7 @@ describe("RemoteSession per-stream retryable FATAL recovery", () => {
       const delays = await measureCapacityFatalReopenDelays(
         [CAPACITY_FATAL, CAPACITY_FATAL, nonCapacityFatal, CAPACITY_FATAL],
         signal,
+        new Map(),
       );
 
       expect(delays).toEqual([
@@ -12046,6 +12074,7 @@ describe("RemoteSession task unavailable capability declaration", () => {
         session.start();
         await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
 
+        expect(relay.openCapabilities).toHaveLength(1);
         expect(relay.openCapabilities[0]).toEqual(
           expect.not.arrayContaining([CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1]),
         );

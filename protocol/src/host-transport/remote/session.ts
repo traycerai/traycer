@@ -1273,6 +1273,12 @@ interface ReadyWaiter {
   readonly dispose: () => void;
 }
 
+interface CapacityStreak {
+  readonly count: number;
+  /** When the stream's latest SUBSCRIBE went out. */
+  subscribedAt: number;
+}
+
 export class RemoteSession<
   RpcRegistry extends VersionedRpcRegistry,
   StreamRegistry extends VersionedStreamRpcRegistry,
@@ -1604,12 +1610,14 @@ export class RemoteSession<
    * Consecutive retryable fatals on a stream that said the pool's memory was
    * full (`taskUnavailable: "capacity"`), keyed and re-keyed like
    * `streamReopenAttempts`. Unlike that count, a delivered frame does NOT
-   * clear it: a full replica answers the re-open's snapshot and then ends the
-   * task again, and a reset on that snapshot re-opened the whole task at the
-   * first rung every time. Any other retryable fatal, and the stream's end,
-   * clear it. A re-open waits on whichever of the two has climbed further.
+   * end a streak: a full replica answers the re-open's snapshot and then ends
+   * the task again, and a reset on that snapshot re-opened the whole task at
+   * the first rung every time. A stream that stayed subscribed for
+   * `RECONNECT_STABLE_RESET_MS` has recovered, so its next capacity end starts
+   * a new streak. Any other retryable fatal, and the stream's end, clear it.
+   * A re-open waits on whichever of the two has climbed further.
    */
-  private readonly streamCapacityStreaks = new Map<number, number>();
+  private readonly streamCapacityStreaks = new Map<number, CapacityStreak>();
   /**
    * The silence probe in flight, or `null`. Single-flight by construction: a
    * candidate raised while this is non-null is dropped, so at most one verdict
@@ -3904,8 +3912,7 @@ export class RemoteSession<
         this.traffic?.end(message.streamId, true);
         const reopenAttempts = this.streamReopenAttempts.get(message.streamId);
         this.streamReopenAttempts.delete(message.streamId);
-        const capacityStreak =
-          this.streamCapacityStreaks.get(message.streamId) ?? 0;
+        const capacityStreak = this.streamCapacityStreaks.get(message.streamId);
         this.streamCapacityStreaks.delete(message.streamId);
         const freshStreamId = this.allocateStreamId();
         // The verdict answers THIS attempt; it says nothing about the next
@@ -3925,7 +3932,16 @@ export class RemoteSession<
           this.streamReopenAttempts.set(freshStreamId, reopenAttempts);
         }
         if (details.taskUnavailable === "capacity") {
-          this.streamCapacityStreaks.set(freshStreamId, capacityStreak + 1);
+          const endedAt = Date.now();
+          this.streamCapacityStreaks.set(freshStreamId, {
+            count:
+              capacityStreak !== undefined &&
+              endedAt - capacityStreak.subscribedAt < RECONNECT_STABLE_RESET_MS
+                ? capacityStreak.count + 1
+                : 1,
+            // Replaced when the re-open's SUBSCRIBE goes out.
+            subscribedAt: endedAt,
+          });
         }
         this.scheduleStreamReopen(stream, details);
         return;
@@ -4824,6 +4840,8 @@ export class RemoteSession<
       },
       binary: null,
     });
+    const capacityStreak = this.streamCapacityStreaks.get(stream.streamId);
+    if (capacityStreak !== undefined) capacityStreak.subscribedAt = Date.now();
     // EVERY subscribe, not only the stall-reopened ones below: this deadline's
     // verdict is a session-level candidate, not a stream reopen, so an
     // event-only stream with nothing to say costs at most one probe on an
@@ -8245,7 +8263,8 @@ export class RemoteSession<
     }
     // The first capacity end keeps the stream's own rung; each one after it
     // climbs past it, whatever the snapshots in between reset.
-    const capacityRung = (this.streamCapacityStreaks.get(streamId) ?? 0) - 1;
+    const capacityRung =
+      (this.streamCapacityStreaks.get(streamId)?.count ?? 0) - 1;
     const delay = jitteredBackoffFor(
       Math.max(attempt, capacityRung),
       RECONNECT_INITIAL_BACKOFF_MS,
