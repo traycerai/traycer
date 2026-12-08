@@ -816,7 +816,7 @@ export function servingPeerEquals(
  * Missing or malformed fields use the effective computer, if any. An
  * explicit null is the authority's verdict that no peer serves.
  */
-function parseServingPeer(
+export function normalizeServingPeer(
   raw: unknown,
   effectiveHostId: string | null,
 ): ServingPeer | null {
@@ -842,7 +842,7 @@ export function normalizeSelectionServing(
   noPeerPresentation: NoPeerPresentation | null;
 } {
   return {
-    servingPeer: parseServingPeer(servingPeer, effectiveHostId),
+    servingPeer: normalizeServingPeer(servingPeer, effectiveHostId),
     noPeerPresentation:
       noPeerPresentation === "connecting" || noPeerPresentation === "offline"
         ? noPeerPresentation
@@ -940,6 +940,11 @@ export interface SelectionChange {
   /** The previous effective host, for re-point bookkeeping. */
   previousEffectiveHostId: string | null;
   servingPeer: ServingPeer | null;
+  /**
+   * The serving peer before this change, so a window can tell a computer
+   * taking over service from an effective-host move that left service alone.
+   */
+  previousServingPeer: ServingPeer | null;
   noPeerPresentation: NoPeerPresentation | null;
   cause: SelectionChangeCause;
 }
@@ -987,6 +992,10 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
       effectiveHostId,
       record["servingPeer"],
       record["noPeerPresentation"],
+    ),
+    previousServingPeer: normalizeServingPeer(
+      record["previousServingPeer"],
+      previousEffectiveHostId,
     ),
     cause: safeCause,
   };

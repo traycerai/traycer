@@ -40,6 +40,7 @@ function selectionChangeStub(): SelectionChange {
     targetHostId: null,
     effectiveHostId: null,
     servingPeer: null,
+    previousServingPeer: null,
     noPeerPresentation: null,
     previousEffectiveHostId: null,
     cause: "failover",
