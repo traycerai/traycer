@@ -262,6 +262,32 @@ export function registerBrowserViewIpc(
     primaryProfileSnapshots.forgetOriginsUnder(domain);
   };
   /**
+   * The jar plane's principal, and the ONE reading of it.
+   *
+   * A signed-in session whose bearer main VERIFIED itself, never one a renderer
+   * merely declared. `authSessionSet` is shape-checked and reachable from any
+   * code running in a renderer, so an XSS could push an attacker's token and
+   * profile and this process would dial the attacker's host and answer a
+   * capture with the user's whole jar. Everything the plane speaks for - the
+   * dial, the relay attach grant, the store-key wrap, the forget ledger's
+   * per-user match - reads from here, so an unverified session is not a
+   * degraded principal but no principal at all.
+   *
+   * Declared ahead of the forget below, which reads it before its first
+   * await: the boot reconciliation further down runs that forget while this
+   * function is still declaring everything after it.
+   */
+  const jarPlanePrincipal = (): {
+    readonly token: string;
+    readonly userId: string;
+  } | null => {
+    const snapshot = bridge.authSession.get();
+    const token = snapshot.token;
+    const profile = snapshot.profile;
+    if (!snapshot.verified || token === null || profile === null) return null;
+    return { token, userId: profile.userId };
+  };
+  /**
    * "Forget all browser logins", the jar half only - the ledger write is the
    * caller's, because a boot reconciliation re-runs this without recording
    * anything new.
@@ -748,28 +774,6 @@ export function registerBrowserViewIpc(
    * is about; the renderer says which streams should exist and sees a
    * cookie-free projection of them.
    */
-  /**
-   * The jar plane's principal, and the ONE reading of it.
-   *
-   * A signed-in session whose bearer main VERIFIED itself, never one a renderer
-   * merely declared. `authSessionSet` is shape-checked and reachable from any
-   * code running in a renderer, so an XSS could push an attacker's token and
-   * profile and this process would dial the attacker's host and answer a
-   * capture with the user's whole jar. Everything the plane speaks for - the
-   * dial, the relay attach grant, the store-key wrap, the forget ledger's
-   * per-user match - reads from here, so an unverified session is not a
-   * degraded principal but no principal at all.
-   */
-  const jarPlanePrincipal = (): {
-    readonly token: string;
-    readonly userId: string;
-  } | null => {
-    const snapshot = bridge.authSession.get();
-    const token = snapshot.token;
-    const profile = snapshot.profile;
-    if (!snapshot.verified || token === null || profile === null) return null;
-    return { token, userId: profile.userId };
-  };
 
   // This process's released-host memory learns each local host's process
   // instance, as its pid. The same id under another pid is a restarted host,
