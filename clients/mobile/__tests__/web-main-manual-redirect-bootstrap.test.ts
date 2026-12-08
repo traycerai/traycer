@@ -332,7 +332,6 @@ describe("a staging entry's runner host", () => {
     if (typeof options !== "object" || options === null) {
       throw new Error("the host was not built with options");
     }
-    expect(options).not.toHaveProperty("sandboxControlUnavailableReason");
     expect(options).toMatchObject({
       iapAudience: "fixture-audience.apps.example.invalid",
     });

@@ -112,13 +112,7 @@ export type SandboxControlFailure =
       /** A server-composed sentence for the person, shown verbatim. */
       readonly message: string | null;
     }
-  | { readonly kind: "network-error"; readonly detail: string }
-  /**
-   * Never sent: this build cannot reach the control plane at all
-   * (`IRunnerHost.sandboxControlUnavailableReason`). `reason` is the
-   * user-facing line.
-   */
-  | { readonly kind: "unavailable"; readonly reason: string };
+  | { readonly kind: "network-error"; readonly detail: string };
 
 export type SandboxListFetchResult =
   | { readonly kind: "ok"; readonly response: SandboxListResponse }
@@ -1171,17 +1165,6 @@ const WAKE_TIMED_OUT: SandboxWakeOutcome = {
   detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
 };
 
-/**
- * Why a staging build that holds no IAP credential offers no sandbox surfaces
- * (`IRunnerHost.sandboxControlUnavailableReason`). Staging's traycer-server,
- * which serves the sandbox control plane, is fronted by Google IAP, and a
- * call that carries the user's bearer alone is refused before it reaches the
- * server. The staging desktop, CLI and phone hold a packaged IAP credential
- * (see {@link call}).
- */
-export const SANDBOXES_UNAVAILABLE_IN_STAGING =
-  "Sandboxes aren't available in staging builds.";
-
 export const SANDBOX_FROZEN_MESSAGE =
   "This sandbox is paused because your credits ran out. Add credits to wake it.";
 
@@ -1308,9 +1291,6 @@ function outcomeOfWakeFailure(
   }
   if (failure.kind === "network-error") {
     return { kind: "failed", detail: failure.detail };
-  }
-  if (failure.kind === "unavailable") {
-    return { kind: "failed", detail: failure.reason };
   }
   if (failure.code === SANDBOX_REFUSAL_CODE_VERB_NOT_AVAILABLE) {
     return { kind: "wake-not-available" };

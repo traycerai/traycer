@@ -21,15 +21,11 @@ import type {
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 let auth: AuthService | null = null;
-let unavailable: string | null = null;
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => (auth === null ? null : { auth }),
 }));
 vi.mock("@/hooks/sandboxes/use-team-environment-query", () => ({
   useTeamEnvironment: () => ({ data: undefined }),
-}));
-vi.mock("@/hooks/sandboxes/use-sandbox-control-unavailable-reason", () => ({
-  useSandboxControlUnavailableReason: () => unavailable,
 }));
 import { useSandboxGetReadiness } from "@/hooks/sandboxes/use-sandbox-get-readiness-query";
 
@@ -41,7 +37,6 @@ afterEach(() => {
   cleanup();
   useAuthStore.setState(originalAuth);
   auth = null;
-  unavailable = null;
 });
 
 const OFFLINE: SandboxCatalogueFetchResult = {
@@ -139,17 +134,6 @@ it("exposes a first read that failed as an error with no sentence", async () => 
     data: undefined,
   });
   expect(hook.result.current.error).toBeInstanceOf(Error);
-  hook.unmount();
-  hook.client.clear();
-});
-
-it("selects no sentence once control-plane admission is disabled, and reads nothing more", async () => {
-  const hook = fixture(served(WARM), READINESS_SIZE);
-  await waitFor(() => expect(hook.result.current.data).toBe(READY_SENTENCE));
-  unavailable = "unavailable";
-  hook.rerender({ shape: READINESS_SIZE });
-  expect(hook.result.current.data).toBeNull();
-  expect(hook.read).toHaveBeenCalledTimes(1);
   hook.unmount();
   hook.client.clear();
 });

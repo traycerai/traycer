@@ -517,7 +517,6 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly environmentTransport = nativeEnvironmentTransport;
   private readonly serverBaseUrl: string;
   private readonly iapProxyToken: IapProxyTokenProvider;
-  readonly sandboxControlUnavailableReason = null;
   readonly relayBaseUrl: string;
   readonly poolBaseUrl: string;
   readonly hasLocalHost = false;

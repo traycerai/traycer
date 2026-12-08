@@ -197,7 +197,6 @@ const poolComposerActionsTestState = vi.hoisted(() => {
       readonly teamId: string;
     }>,
     auth: {
-      sandboxControlUnavailableReason: () => null,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
       fetchAuthenticatedUser: () => Promise.resolve(account.user),
       getTeamEnvironment:

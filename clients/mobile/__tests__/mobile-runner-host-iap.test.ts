@@ -457,10 +457,6 @@ describe("a staging phone's traycer-server calls", () => {
       headerMap(nativeMocks.httpRequests[0]?.headers).get(PROXY_HEADER),
     ).toBe(`Bearer ${IAP_TOKEN}`);
   });
-
-  it("has no sandbox control gate", () => {
-    expect(host({ staging: true }).sandboxControlUnavailableReason).toBeNull();
-  });
 });
 
 describe("a production phone", () => {
