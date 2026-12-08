@@ -10,6 +10,7 @@ import type { NativeCaptureDrawSignal } from "./capture/cdp-screencast-source";
 import type { NativeCaptureSource } from "./capture/native-capture-source";
 import type { RelayedDialog } from "./capture/native-dialog-relay";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
+import { BROWSER_VIEW_CERTIFICATE_ERROR_REASON } from "@traycer-clients/shared/platform/browser-view";
 import type {
   BrowserViewAttachSurface,
   BrowserViewCapturePageResult,
@@ -1530,7 +1531,7 @@ export class BrowserViewManager {
       RunnerHostEvent.browserViewCertificateError,
       tileChange,
     );
-    this.setStatus(entry, "dead", "Certificate error");
+    this.setStatus(entry, "dead", BROWSER_VIEW_CERTIFICATE_ERROR_REASON);
   }
 
   /**

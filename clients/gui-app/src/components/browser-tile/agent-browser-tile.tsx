@@ -50,8 +50,13 @@ import {
   focusBrowserGuestOnceShown,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { resolveTileOverlay } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
-import type { TileOverlaySurface } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type {
+  TileOverlaySurface,
+  TileOverlayView,
+} from "@/components/epic-canvas/renderers/resolve-tile-overlay";
+import { BROWSER_VIEW_CERTIFICATE_ERROR_REASON } from "@traycer-clients/shared/platform/browser-view";
+import type {
+  BrowserViewCertificateErrorChange,
   BrowserViewNativeTabStatusChange,
   BrowserViewStatus,
   BrowserViewViewportPresetId,
@@ -684,11 +689,19 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
   }, [bindSurface, bindingId, registrationId, showStartPage, tileKey, visible]);
 
   const remoteComputerName = useRemoteBrowserComputerName(hostId);
-  const overlay = resolveTileOverlay(
+  const shownCertificateError = reportedCertificateError(
+    certificateError,
     effectiveStatus,
-    surfaceReady,
-    navigationStalled,
-    reading.documentCommitted,
+    effectiveStatusReason,
+  );
+  const overlay = withCertificateCard(
+    shownCertificateError !== null,
+    resolveTileOverlay(
+      effectiveStatus,
+      surfaceReady,
+      navigationStalled,
+      reading.documentCommitted,
+    ),
   );
 
   return (
@@ -767,7 +780,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
         />
         <OverGuestPage registrationId={registrationId}>
           <BrowserTileCertificateInterstitial
-            certificateError={certificateError}
+            certificateError={shownCertificateError}
             proceeding={certificateProceeding}
             onProceed={proceedCertificate}
           />
@@ -775,6 +788,37 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
       </BrowserViewportFrame>
     </div>
   );
+}
+
+/**
+ * The certificate card, while the tab's status still reports its error. Main
+ * leaves that status only through another one - a navigation that commits, a
+ * new load, a crash - whoever drove the tab, so a card the tile's own
+ * controls never cleared stops showing then, and cannot hide a later dead
+ * surface.
+ */
+function reportedCertificateError(
+  certificateError: BrowserViewCertificateErrorChange | null,
+  status: BrowserViewStatus,
+  reason: string | null,
+): BrowserViewCertificateErrorChange | null {
+  if (status !== "dead") return null;
+  if (reason !== BROWSER_VIEW_CERTIFICATE_ERROR_REASON) return null;
+  return certificateError;
+}
+
+/**
+ * A certificate error arrives as a `dead` status and as its own card, which
+ * names the error and carries Proceed. The card is the whole surface for it:
+ * the tile's overlay is neither drawn nor in the way while the card is up, or
+ * its dead surface would sit over the card.
+ */
+function withCertificateCard(
+  certificateCardShown: boolean,
+  overlay: TileOverlayView,
+): TileOverlayView {
+  if (!certificateCardShown) return overlay;
+  return { visible: false, blocking: false, surface: "loading" };
 }
 
 /**
