@@ -22,7 +22,9 @@ import {
   HOST_ID,
   TYPED,
   WORK_PROFILE,
+  composerPlacedHostId,
   mountComposer,
+  setComposerPlacementFollowsEffective,
   sharedComposerMocks,
   toolbar,
 } from "./landing-composer-real-actions-harness";
@@ -98,6 +100,7 @@ async function waitForSendEnabled(): Promise<void> {
 }
 
 beforeEach(() => {
+  setComposerPlacementFollowsEffective(true);
   useAddHostDialogStore.getState().closeDialog();
   host.useRealSend = true;
   host.activate.mockResolvedValue("saved");
@@ -186,6 +189,7 @@ describe("a draft named for an away Mac on Traycer cloud", () => {
     );
     await waitFor(() => expect(namedHostOf("mac-reopened-sandbox")).toBeNull());
     await waitForSendEnabled();
+    expect(composerPlacedHostId()).toBe(SANDBOX_HOST_ID);
     expect(host.poolCreateSandbox).toHaveBeenCalledOnce();
   });
 
@@ -217,6 +221,7 @@ describe("a draft named for an away Mac on Traycer cloud", () => {
     expect(authority.snapshot().effectiveHostId).toBe(HOST_ID);
 
     await waitForSendEnabled();
+    expect(composerPlacedHostId()).toBe(HOST_ID);
     expect(
       screen.queryByRole("button", { name: "Start a sandbox" }),
     ).toBeNull();
