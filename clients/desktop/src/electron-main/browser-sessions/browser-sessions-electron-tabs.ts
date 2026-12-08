@@ -247,6 +247,14 @@ export interface ElectronTabs {
   ): void;
   hasDemand(): boolean;
   replayBindings(): void;
+  /**
+   * The account this stream was opened for has left - another signed in, or
+   * the person signed out. Every guest it holds closes, accepted or not, the
+   * way a window close takes them: one account's work must never go on as
+   * the next's. Its home, losing the stream, suspends the tabs to dormant,
+   * and places them again when that account is back.
+   */
+  closeEveryGuest(): void;
   connect(): void;
   disconnect(): void;
   dispose(): void;
@@ -1263,6 +1271,12 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       retireEveryBirth();
       closedPrimaryRegistrationIds.clear();
       guestsClosedBeforeAccept.clear();
+    },
+    closeEveryGuest: () => {
+      for (const birth of Array.from(birthByRequestId.values())) {
+        retireBirth(birth, false);
+        void releaseBirth(birth).catch(() => undefined);
+      }
     },
     dispose: () => {
       disposed = true;
