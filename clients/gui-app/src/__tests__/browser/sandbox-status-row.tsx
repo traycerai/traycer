@@ -30,9 +30,30 @@ const WINDOWS = ["Windows", "8 vCPU", "16 GB"];
 const IDLE = ["Destroys itself after 45 idle min"];
 
 // What the card offers its owner, as `sandboxCardOffer` answers for each state.
-const AWAKE: SandboxCardOffer = { open: true, rest: "suspend", destroy: true };
-const RESTING: SandboxCardOffer = { open: true, rest: null, destroy: true };
-const OPEN_ONLY: SandboxCardOffer = { open: true, rest: null, destroy: false };
+const AWAKE: SandboxCardOffer = {
+  open: true,
+  rest: "suspend",
+  wake: null,
+  destroy: true,
+};
+const SUSPENDED: SandboxCardOffer = {
+  open: true,
+  rest: null,
+  wake: "resume",
+  destroy: true,
+};
+const RESTING: SandboxCardOffer = {
+  open: true,
+  rest: null,
+  wake: null,
+  destroy: true,
+};
+const OPEN_ONLY: SandboxCardOffer = {
+  open: true,
+  rest: null,
+  wake: null,
+  destroy: false,
+};
 
 interface Case {
   readonly id: string;
@@ -78,7 +99,7 @@ const CASES: readonly Case[] = [
     pills: [{ word: "Suspended", tone: "muted", dot: "ring" }],
     timer: null,
     details: LINUX,
-    actions: RESTING,
+    actions: SUSPENDED,
     quiet: false,
   },
   {
@@ -175,6 +196,7 @@ function actionsOf(offer: Case["actions"], name: string): ReactNode | null {
       pendingVerb={null}
       onOpen={() => undefined}
       onRest={() => undefined}
+      onWake={() => undefined}
       onDestroy={() => undefined}
     />
   );
