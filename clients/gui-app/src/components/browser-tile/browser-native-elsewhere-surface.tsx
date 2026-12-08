@@ -1,10 +1,12 @@
 import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import type {
   BrowserReopenTabHereRefusalReason,
   BrowserTabNativePlacement,
 } from "@traycer/protocol/host/browser/contracts";
 import type { BrowserReopenTabHere } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import { isMobileApp } from "@/lib/mobile-app";
+import { browserMutationKeys } from "@/lib/query-keys";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,6 +19,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { openNativelyElsewhereSentence } from "./browser-native-elsewhere";
 
 export interface BrowserNativeElsewhereSurfaceProps {
   readonly sessionId: string;
@@ -47,7 +50,9 @@ function refusalMessage(reason: BrowserReopenTabHereRefusalReason): string {
  *
  * Success needs no handling here: the host moves the session, and the tile
  * re-renders from the session's new runtime. `onFailure` is told `null` when a
- * request starts and the reader's message when one fails.
+ * request starts and the reader's message when one fails: a refusal names
+ * its reason, and anything else is the stream going away, which only a
+ * reconnect answers. These are the surface's own words, not a host error's.
  */
 export function BrowserContinueHereButton(props: {
   readonly sessionId: string;
@@ -60,23 +65,23 @@ export function BrowserContinueHereButton(props: {
 }) {
   const { sessionId, tabId, targetWindowId, reopenTabHere, onFailure } = props;
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [pending, setPending] = useState(false);
   const actionLabel = isMobileApp() ? "Continue on phone" : "Continue here";
+  const reopen = useMutation({
+    mutationKey: browserMutationKeys.reopenTabHere(sessionId, tabId),
+    retry: false,
+    mutationFn: () => reopenTabHere(sessionId, tabId, targetWindowId),
+    onSuccess: (outcome) => {
+      if (!outcome.ok) onFailure(refusalMessage(outcome.reason));
+    },
+    onError: () => {
+      onFailure("Connection lost. Try again once reconnected.");
+    },
+  });
 
   const confirm = (): void => {
     setConfirmOpen(false);
     onFailure(null);
-    setPending(true);
-    reopenTabHere(sessionId, tabId, targetWindowId).then(
-      (outcome) => {
-        setPending(false);
-        if (!outcome.ok) onFailure(refusalMessage(outcome.reason));
-      },
-      () => {
-        setPending(false);
-        onFailure("Connection lost. Try again once reconnected.");
-      },
-    );
+    reopen.mutate();
   };
 
   return (
@@ -86,9 +91,9 @@ export function BrowserContinueHereButton(props: {
           type="button"
           variant="outline"
           size={props.size}
-          disabled={pending}
+          disabled={reopen.isPending}
         >
-          {pending ? (
+          {reopen.isPending ? (
             <AgentSpinningDots
               className={undefined}
               testId="browser-continue-here-spinner"
@@ -118,6 +123,28 @@ export function BrowserContinueHereButton(props: {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * A tab drawn in a desktop app on another device that is not offered here
+ * (see {@link offersContinueHere}): where it is, and nothing to press.
+ */
+export function BrowserNativeElsewhereNote(props: {
+  readonly nativePlacement: BrowserTabNativePlacement | null;
+}) {
+  const deviceLabel = props.nativePlacement?.deviceLabel?.trim() ?? "";
+  return (
+    <div
+      data-testid="browser-native-elsewhere-note"
+      className="flex h-full w-full items-center justify-center px-6 text-center"
+    >
+      <p role="status" className="max-w-md text-ui-sm text-muted-foreground">
+        {openNativelyElsewhereSentence(
+          deviceLabel.length > 0 ? deviceLabel : "another device",
+        )}
+      </p>
+    </div>
   );
 }
 

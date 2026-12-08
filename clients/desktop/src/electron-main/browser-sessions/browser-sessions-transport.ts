@@ -63,6 +63,13 @@ const streamWebSocketFactory = createWhatwgStreamWebSocketFactory();
 
 export interface BrowserSessionsHostTransport {
   readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
+  /**
+   * Whether the host is attached right now. `false` inside a relay session's
+   * resume mask: the stream still reads `open`, but a frame sent there only
+   * queues, and a relink that finds a fresh session discards the queue. A
+   * direct stream has no mask, so it always answers `true`.
+   */
+  readonly isHostAttached: () => boolean;
   readonly close: () => void;
 }
 
@@ -426,6 +433,7 @@ export function openBrowserSessionsTransport(
     remote.session.start();
     return {
       wsStreamClient: remote.streamClient,
+      isHostAttached: () => remote.session.isHostAttached(),
       close: () => {
         remote.session.close();
       },
@@ -485,6 +493,7 @@ export function openBrowserSessionsTransport(
   });
   return {
     wsStreamClient: client,
+    isHostAttached: () => true,
     close: () => {
       stopRenewals();
       client.close("browser-sessions-stream-closed");

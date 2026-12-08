@@ -10,8 +10,8 @@
     the manual fallback for when the reverse tunnels are not in place.
 
     It replaces ../../../main/res/xml/network_security_config.xml in debug
-    builds, so it repeats that file's loopback names (`*.localhost` and `[::1]`
-    included) for the host page view.
+    builds, so it repeats that file's loopback names (`*.localhost`, `[::1]`,
+    `0.0.0.0` and `[::]` included) for the host page view.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
@@ -21,6 +21,10 @@
         <!-- Bracketed: the WebView checks the URL's host as written, and a
              bare `::1` entry does not match it. -->
         <domain includeSubdomains="false">[::1]</domain>
+        <!-- The unspecified addresses a server listening on every interface
+             prints; the view proxies them to the host's loopback. -->
+        <domain includeSubdomains="false">0.0.0.0</domain>
+        <domain includeSubdomains="false">[::]</domain>
         <domain includeSubdomains="false">10.0.2.2</domain>
     </domain-config>
 </network-security-config>

@@ -155,13 +155,17 @@ export function BrowserTileComputerName(props: {
   if (props.name === null) return null;
   return (
     <TooltipWrapper label={props.name} side="top" sideOffset={6} align="center">
-      <span
+      {/* A real button, not `tabIndex` on a span
+          (jsx-a11y/no-noninteractive-tabindex), so a keyboard can reach the
+          full name of a truncated computer. No `onClick`: focus is its job. */}
+      <button
+        type="button"
         data-testid="browser-tile-computer-name"
         aria-label={props.name}
-        className="min-w-0 max-w-[30%] shrink truncate text-ui-xs text-muted-foreground"
+        className="min-w-0 max-w-[30%] shrink cursor-default truncate rounded-sm bg-transparent text-left text-ui-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
         {props.name}
-      </span>
+      </button>
     </TooltipWrapper>
   );
 }

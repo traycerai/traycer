@@ -41,6 +41,8 @@ import type {
 } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import type { ElectronTabBinding } from "@/lib/browser-view/sessions/electron-tab-directory";
 import { setMobileApp } from "@/lib/mobile-app";
+import { browserMutationKeys } from "@/lib/query-keys";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   sessionInfo,
   tabInfo,
@@ -106,9 +108,14 @@ const AWAKE = { kind: "headless", revision: 2 } as const;
 interface TileExtras {
   readonly reopenTabHere: BrowserReopenTabHere | null;
   readonly nativePlacement: BrowserTabInfo["nativePlacement"];
+  readonly openedBy: BrowserSessionOpener;
 }
 
-const NO_EXTRAS: TileExtras = { reopenTabHere: null, nativePlacement: null };
+const NO_EXTRAS: TileExtras = {
+  reopenTabHere: null,
+  nativePlacement: null,
+  openedBy: "agent",
+};
 
 /** What the tile's client may do with a native tab on this host. */
 interface TileClient {
@@ -189,6 +196,7 @@ function tileWith(runtime: BrowserSessionInfo["runtime"], extras: TileExtras) {
   const session = sessionInfo({
     hostId: "host-test",
     runtime,
+    openedBy: extras.openedBy,
     tabs: [
       tabInfo({
         url: PAGE,
@@ -455,24 +463,44 @@ it.each(["batched", "version first", "stop first"])(
 const ELECTRON = { kind: "electron", revision: 1 } as const;
 const SESSION_ID = "session-1";
 
-function elsewhereTile(
+function elsewhereTileOpenedBy(
+  openedBy: BrowserSessionOpener,
   reopenTabHere: BrowserReopenTabHere | null,
   deviceLabel: string | null,
 ) {
   return tileWith(ELECTRON, {
     reopenTabHere,
     nativePlacement: { locality: "remote", deviceLabel },
+    openedBy,
   });
+}
+
+/** A session the person opened: the only kind Continue is offered on. */
+function elsewhereTile(
+  reopenTabHere: BrowserReopenTabHere | null,
+  deviceLabel: string | null,
+) {
+  return elsewhereTileOpenedBy("user", reopenTabHere, deviceLabel);
+}
+
+function mountElsewhereOpenedBy(
+  openedBy: BrowserSessionOpener,
+  reopenTabHere: BrowserReopenTabHere | null,
+  deviceLabel: string | null,
+) {
+  const mounted = mountFake(ELECTRON, true);
+  mounted.view.rerender(
+    elsewhereTileOpenedBy(openedBy, reopenTabHere, deviceLabel),
+  );
+  end(mounted.stream);
+  return mounted;
 }
 
 function mountElsewhere(
   reopenTabHere: BrowserReopenTabHere | null,
   deviceLabel: string | null,
 ) {
-  const mounted = mountFake(ELECTRON, true);
-  mounted.view.rerender(elsewhereTile(reopenTabHere, deviceLabel));
-  end(mounted.stream);
-  return mounted;
+  return mountElsewhereOpenedBy("user", reopenTabHere, deviceLabel);
 }
 
 /** A `reopenTabHere` whose answer the test settles itself. */
@@ -522,6 +550,25 @@ it.each([null, "   "])(
     ).toBeTruthy();
     const surface = screen.getByTestId("browser-native-elsewhere");
     expect(within(surface).queryByText(/Studio Mac/)).toBeNull();
+  },
+);
+
+it.each([false, true])(
+  "offers no Continue on a session an agent opened and keeps today's explanation (phone app: %s)",
+  (phone) => {
+    setMobileApp(phone);
+    const { calls, reopenTabHere } = pendingReopen();
+    mountElsewhereOpenedBy("agent", reopenTabHere, "Studio Mac");
+
+    expect(screen.queryByTestId("browser-native-elsewhere")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Continue/ })).toBeNull();
+    expect(screen.getByText("Open natively")).toBeTruthy();
+    expect(
+      screen.getByText(
+        /^This tab is open in the Traycer desktop app on .+, so it can't be streamed here\.$/,
+      ),
+    ).toBeTruthy();
+    expect(calls).toEqual([]);
   },
 );
 
@@ -579,8 +626,11 @@ it("sends one reopenTabHere with a null window for a viewer, spinning and disabl
   await confirmReload();
 
   expect(calls).toEqual([[SESSION_ID, "tab-1", null]]);
-  const button = screen.getByRole("button", { name: "Continue here" });
-  expect(button).toHaveProperty("disabled", true);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByRole("button", { name: "Continue here" })).toHaveProperty(
+    "disabled",
+    true,
+  );
   expect(screen.getByTestId("browser-continue-here-spinner")).toBeTruthy();
   await act(() => {
     settle.resolve({
@@ -593,6 +643,7 @@ it("sends one reopenTabHere with a null window for a viewer, spinning and disabl
     return Promise.resolve();
   });
   expect(screen.queryByRole("alert")).toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(0));
   expect(screen.queryByTestId("browser-continue-here-spinner")).toBeNull();
   expect(screen.getByRole("button", { name: "Continue here" })).toHaveProperty(
     "disabled",
@@ -626,6 +677,38 @@ it.each([
   },
 );
 
+function ReopenInFlight() {
+  const count = useIsMutatingOf({
+    mutationKey: browserMutationKeys.reopenTabHere(SESSION_ID, "tab-1"),
+  });
+  return <div data-testid="reopen-in-flight">{count}</div>;
+}
+
+it("runs Continue here as the tab's reopen mutation, in flight until the host answers", async () => {
+  const { settle, reopenTabHere } = pendingReopen();
+  const mounted = mountElsewhere(reopenTabHere, "Studio Mac");
+  mounted.view.rerender(
+    <>
+      {elsewhereTile(reopenTabHere, "Studio Mac")}
+      <ReopenInFlight />
+    </>,
+  );
+  expect(screen.getByTestId("reopen-in-flight").textContent).toBe("0");
+
+  pressContinue("Continue here");
+  await confirmReload();
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByTestId("reopen-in-flight").textContent).toBe("1");
+
+  await act(async () => {
+    settle.resolve({ ok: false, reason: "tab_not_found" });
+    await Promise.resolve();
+  });
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByTestId("reopen-in-flight").textContent).toBe("0");
+  expect(screen.getByText("This tab is no longer open.")).toBeTruthy();
+});
+
 it("tells the reader to try again once reconnected when the request is rejected", async () => {
   const { settle, reopenTabHere } = pendingReopen();
   mountElsewhere(reopenTabHere, "Studio Mac");
@@ -653,7 +736,11 @@ it("streams the page again, not Open on, once the session's runtime moves to hea
   view.rerender(
     tileWith(
       { kind: "headless", revision: 2 },
-      { reopenTabHere: pendingReopen().reopenTabHere, nativePlacement: null },
+      {
+        reopenTabHere: pendingReopen().reopenTabHere,
+        nativePlacement: null,
+        openedBy: "user",
+      },
     ),
   );
 
@@ -674,6 +761,7 @@ it("resolves a dormant sibling tab's Open on label from its holding sibling when
   const session = sessionInfo({
     hostId: "host-test",
     runtime: ELECTRON,
+    openedBy: "user",
     tabs: [
       tabInfo({
         tabId: "tab-1",
@@ -919,6 +1007,7 @@ it("toasts a refused Continue here from the streamed tile and stops spinning", a
   expect(toastError).toHaveBeenCalledWith(
     "An agent is still using this tab. Try again in a moment.",
   );
+  await act(() => vi.advanceTimersByTimeAsync(0));
   expect(screen.queryByTestId("browser-continue-here-spinner")).toBeNull();
   toastError.mockRestore();
 });

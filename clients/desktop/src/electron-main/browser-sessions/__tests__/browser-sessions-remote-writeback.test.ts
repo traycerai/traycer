@@ -1781,4 +1781,182 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(v25.framesOfKind("remotePartitionReleaseFlushed")).toEqual([]);
   });
+  describe("with the host away (the resume mask)", () => {
+    function storeBackedPartitions(
+      harness: RegistryHarness,
+      captureCookies: () => Promise<readonly BrowserStorageCookie[] | null>,
+    ): void {
+      harness.deps = {
+        ...harness.deps,
+        remotePartitions: {
+          flushPartition: async () => undefined,
+          forgetEpoch: () => 0,
+          captureCookies,
+          flushPendingWriteBack: (userId, hostId, send) =>
+            flushPendingRemotePartitionWriteBack(userId, hostId, (pending) =>
+              send({
+                pendingForgetAt: pending.pendingForgetAt,
+                pendingRemovalDeltas: pending.pendingRemovalDeltas,
+              }),
+            ),
+          recordPendingRemovals: async ({ userId, hostId, delta }) => {
+            await recordPendingRemotePartitionRemovals({
+              userId,
+              hostId,
+              domain: delta.domain,
+              removedKeys: delta.removedKeys,
+              presentCookies: delta.cookies,
+              capturedAt: delta.capturedAt,
+            });
+          },
+        },
+      };
+    }
+
+    function pendingRemovalDomains(hostId: string): readonly string[] {
+      return (
+        remotePartitionEntryFor("user-1", hostId)?.pendingRemovals.map(
+          (removal) => removal.domain,
+        ) ?? []
+      );
+    }
+
+    it("sends a live delta but answers false, so the caller keeps its removals", async () => {
+      const harness = createRegistryHarness();
+      const remoteEntry = makeRemoteDirectoryEntry({
+        hostId: "remote-masked",
+        kind: "personal",
+        ownerId: "user-1",
+        ownerKind: "user",
+      });
+      harness.publishDirectoryEntry("remote-masked", remoteEntry);
+      harness.resolveHost = async () => remoteEntry;
+      storeBackedPartitions(harness, async () => []);
+      const registry = new BrowserSessionsRegistry(harness.deps);
+      registries.push(registry);
+      const { session } = await openAcceptedPrimaryRemoteStream(
+        harness,
+        registry,
+        {
+          windowId: "win-masked",
+          hostId: "remote-masked",
+          minor: 6,
+          tabId: "tab-masked",
+        },
+      );
+      await vi.waitFor(() =>
+        expect(
+          session.framesOfKind("remotePartitionCookiesSnapshot"),
+        ).toHaveLength(1),
+      );
+      const removal = makeDelta(
+        "masked.test",
+        [],
+        [{ domain: "masked.test", name: "sid", path: "/" }],
+        4_000,
+      );
+
+      harness.hostAttached = false;
+      expect(
+        registry.sendRemotePartitionCookiesDelta(
+          "user-1",
+          "remote-masked",
+          removal,
+        ),
+      ).toBe(false);
+      // Still sent once, on that stream: a resume delivers it in order.
+      expect(session.framesOfKind("remotePartitionCookiesDelta")).toEqual([
+        expect.objectContaining({ domain: "masked.test" }),
+      ]);
+
+      harness.hostAttached = true;
+      expect(
+        registry.sendRemotePartitionCookiesDelta(
+          "user-1",
+          "remote-masked",
+          removal,
+        ),
+      ).toBe(true);
+    });
+
+    it("keeps on disk the removals an attach sync sends, flushed and buffered alike", async () => {
+      const harness = createRegistryHarness();
+      const remoteEntry = makeRemoteDirectoryEntry({
+        hostId: "remote-masked-sync",
+        kind: "personal",
+        ownerId: "user-1",
+        ownerKind: "user",
+      });
+      harness.publishDirectoryEntry("remote-masked-sync", remoteEntry);
+      harness.resolveHost = async () => remoteEntry;
+      await recordRemotePartition({
+        userId: "user-1",
+        hostId: "remote-masked-sync",
+        partition: remotePartitionFor("user-1", "remote-masked-sync"),
+      });
+      await recordPendingRemotePartitionRemovals({
+        userId: "user-1",
+        hostId: "remote-masked-sync",
+        domain: "offline.test",
+        removedKeys: [{ domain: "offline.test", name: "old_sid", path: "/" }],
+        presentCookies: [],
+        capturedAt: 1_000,
+      });
+      const captureGate =
+        Promise.withResolvers<readonly BrowserStorageCookie[]>();
+      storeBackedPartitions(harness, () => captureGate.promise);
+      const registry = new BrowserSessionsRegistry(harness.deps);
+      registries.push(registry);
+      const session = await openRemoteStream(harness, registry, {
+        windowId: "win-masked-sync",
+        hostId: "remote-masked-sync",
+        minor: 6,
+        scope: OPEN_BASE.scope,
+      });
+      await acceptRemoteDesktop(session, "win-masked-sync", true);
+      await provisionRemoteTab(session, {
+        hostId: "remote-masked-sync",
+        requestId: "req-masked-sync",
+        sessionId: "sess-masked-sync",
+        tabId: "tab-masked-sync",
+        requestedUrl: "https://masked.test/",
+        profile: "primary",
+        accept: true,
+      });
+      // Buffered behind the attach sync's snapshot read.
+      expect(
+        registry.sendRemotePartitionCookiesDelta(
+          "user-1",
+          "remote-masked-sync",
+          makeDelta(
+            "buffered.test",
+            [],
+            [{ domain: "buffered.test", name: "sid", path: "/" }],
+            2_000,
+          ),
+        ),
+      ).toBe(true);
+
+      harness.hostAttached = false;
+      captureGate.resolve([]);
+
+      await vi.waitFor(() =>
+        expect(
+          session
+            .framesOfKind("remotePartitionCookiesDelta")
+            .map((frame) => frame.domain),
+        ).toEqual(["offline.test", "buffered.test"]),
+      );
+      await vi.waitFor(() =>
+        expect([...pendingRemovalDomains("remote-masked-sync")].sort()).toEqual(
+          ["buffered.test", "offline.test"],
+        ),
+      );
+      await initRemotePartitionStore(browserRemotePartitionsFilePath());
+      expect([...pendingRemovalDomains("remote-masked-sync")].sort()).toEqual([
+        "buffered.test",
+        "offline.test",
+      ]);
+    });
+  });
 });

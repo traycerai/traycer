@@ -1725,6 +1725,124 @@ describe("RemoteSession relink on an own-leg loss", () => {
     });
   });
 
+  describe("a stream that has not opened, across a relink", () => {
+    function subscribeUnopened(fixture: Fixture): {
+      readonly stream: IStreamSession;
+      readonly events: StatusEvent[];
+    } {
+      fixture.relay.autoTick = false;
+      const stream = fixture.session.subscribe(STREAM_METHOD, { cursor: null });
+      const events: StatusEvent[] = [];
+      stream.onStatusChange((status, _reason, _retryCause, continuity) => {
+        events.push({ status, continuity });
+      });
+      return { stream, events };
+    }
+
+    it("turns it with a plain reconnecting once the relink outlasts the opening budget, and leaves the open stream held", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, grants } = fixture;
+      const unopened = subscribeUnopened(fixture);
+      await until(() => relay.subscribedStreams.length === 2);
+      grants.mockImplementation(() =>
+        Promise.resolve({
+          kind: "unavailable",
+          detail: "authn temporarily unavailable",
+          context: "",
+        }),
+      );
+
+      relay.dropLeg(1006, "net");
+      await step(RESUME_HOLD_MS - 1_000);
+      expect(unopened.events.length).toBeGreaterThan(0);
+      expect(
+        unopened.events.every((event) => event.continuity === "held"),
+      ).toBe(true);
+
+      await step(2_000);
+      expect(unopened.events.at(-1)).toEqual(REBUILDING);
+      // A later failed mint of the same relink does not hold it again.
+      const atBudget = unopened.events.length;
+      await advanceUntil(() => unopened.events.length > atBudget, 60_000);
+      expect(
+        unopened.events.slice(atBudget).map((event) => event.continuity),
+      ).not.toContain("held");
+      expect(fixture.statuses).toEqual([HELD]);
+    });
+
+    it("opens it on its first frame when the relink resumes after the budget turned it", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, grants } = fixture;
+      const unopened = subscribeUnopened(fixture);
+      await until(() => relay.subscribedStreams.length === 2);
+      grants.mockImplementation(() =>
+        Promise.resolve({
+          kind: "unavailable",
+          detail: "authn temporarily unavailable",
+          context: "",
+        }),
+      );
+
+      relay.dropLeg(1006, "net");
+      await step(RESUME_HOLD_MS + 1_000);
+      expect(unopened.events.at(-1)).toEqual(REBUILDING);
+      grants.mockImplementation(() => Promise.resolve(OK_GRANT));
+      await untilResumed(fixture, 1);
+
+      expect(fixture.statuses).toEqual([HELD, CONTINUED]);
+      const streamId = relay.subscribedStreams[1];
+      if (streamId === undefined) {
+        throw new Error("the unopened stream was never subscribed");
+      }
+      const frames: number[] = [];
+      unopened.stream.onServerFrame((envelope) => {
+        frames.push(typeof envelope.n === "number" ? envelope.n : -1);
+      });
+      await relay.tickStream(streamId, 7);
+      await until(() => frames.length === 1);
+      expect(frames).toEqual([7]);
+      expect(unopened.events.at(-1)).toEqual(OPENED);
+    });
+
+    it("keeps it waiting through a short relink that resumes, past the budget too, until its first frame opens it", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, grants } = fixture;
+      const unopened = subscribeUnopened(fixture);
+      await until(() => relay.subscribedStreams.length === 2);
+      const retryGrant = deferred<AttachGrantProvision>();
+      grants.mockImplementationOnce(() =>
+        Promise.resolve({
+          kind: "unavailable",
+          detail: "authn temporarily unavailable",
+          context: "",
+        }),
+      );
+      grants.mockImplementationOnce(() => retryGrant.promise);
+
+      relay.dropLeg(1006, "net");
+      await advanceUntil(() => grants.mock.calls.length >= 3, 5_000);
+      retryGrant.resolve(OK_GRANT);
+      await untilResumed(fixture, 1);
+      await step(RESUME_HOLD_MS + 1_000);
+
+      expect(unopened.events.map((event) => event.continuity)).not.toContain(
+        null,
+      );
+      const streamId = relay.subscribedStreams[1];
+      if (streamId === undefined) {
+        throw new Error("the unopened stream was never subscribed");
+      }
+      const frames: number[] = [];
+      unopened.stream.onServerFrame((envelope) => {
+        frames.push(typeof envelope.n === "number" ? envelope.n : -1);
+      });
+      await relay.tickStream(streamId, 7);
+      await until(() => frames.length === 1);
+      expect(frames).toEqual([7]);
+      expect(unopened.events.at(-1)).toEqual(OPENED);
+    });
+  });
+
   describe("the claim is answered with a different session id", () => {
     it("rebuilds on the leg it just opened: one extra socket, one extra grant, a handshake there, never closed", async () => {
       const fixture = await readyFixture(LIVE);

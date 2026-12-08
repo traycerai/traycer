@@ -27,6 +27,9 @@ export const browserMutationKeys = {
     `browser.openTab:${hostId ?? "none"}`,
   closeTab: (hostId: string, sessionId: string, tabId: string) =>
     ["browser.closeTab", hostId, sessionId, tabId] as const,
+  /** "Continue here" / "Continue on phone" for one tab of one session. */
+  reopenTabHere: (sessionId: string, tabId: string) =>
+    ["browser.reopenTabHere", sessionId, tabId] as const,
   /** "Open on this phone": one opened view, held until it closes. */
   openOnPhone: (hostId: string) => ["browser.openOnPhone", hostId] as const,
   /**

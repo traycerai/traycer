@@ -20,7 +20,11 @@ import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contract
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
 import { isBrowserSessionsV1NoWindowBindingRefusal } from "@traycer-clients/shared/host-transport/browser-contracts-v1-bridge";
 import { ElectronTabSurface } from "./agent-browser-tile";
-import { BrowserNativeElsewhereSurface } from "./browser-native-elsewhere-surface";
+import {
+  BrowserNativeElsewhereNote,
+  BrowserNativeElsewhereSurface,
+} from "./browser-native-elsewhere-surface";
+import { offersContinueHere } from "./browser-native-elsewhere";
 import {
   BrowserPeekTile,
   type BrowserPeekCompleteMeaning,
@@ -554,13 +558,18 @@ function BrowserTabMissingBindingSurface(props: {
     props.remoteDesktopAcceptance,
   );
   if (props.reopenTabHere !== null && holdingTab !== null) {
+    const nativePlacement =
+      props.tab.nativePlacement ?? holdingTab.nativePlacement;
+    // An agent's session stays where it is: the note says where, and the
+    // other-window and wake branches below would each misread it.
+    if (!offersContinueHere(props.session)) {
+      return <BrowserNativeElsewhereNote nativePlacement={nativePlacement} />;
+    }
     return (
       <BrowserNativeElsewhereSurface
         sessionId={props.session.sessionId}
         tabId={props.tab.tabId}
-        nativePlacement={
-          props.tab.nativePlacement ?? holdingTab.nativePlacement
-        }
+        nativePlacement={nativePlacement}
         targetWindowId={
           props.remoteDesktopAcceptance?.accepted === true
             ? props.remoteDesktopAcceptance.desktopWindowId
@@ -1125,6 +1134,12 @@ function useRemoteDormantSessionWake(args: {
       : null;
   const placedExpired = placedKey !== null && placedExpiredKey === placedKey;
   const wakeSentKeyRef = useRef<string | null>(null);
+  /**
+   * The wake still unanswered, by key. Hiding the tile ends its target but not
+   * the request, so the sent key outlives the hide while this is set: coming
+   * back to the same tab, connection and revision must not ask again.
+   */
+  const wakeInFlightKeyRef = useRef<string | null>(null);
 
   if (args.binding !== null && wakeState !== null) {
     setWakeState(null);
@@ -1142,7 +1157,11 @@ function useRemoteDormantSessionWake(args: {
 
   useLayoutEffect(() => {
     if (wakeTarget === null || wakeOutcome !== null) {
-      if (wakeTarget === null && wakeOutcome === null) {
+      if (
+        wakeTarget === null &&
+        wakeOutcome === null &&
+        wakeInFlightKeyRef.current === null
+      ) {
         wakeSentKeyRef.current = null;
       }
       return;
@@ -1150,6 +1169,12 @@ function useRemoteDormantSessionWake(args: {
     const wakeKey = `${args.tabId}:${connectionGeneration}:${wakeTarget.dormantRevision}`;
     if (wakeSentKeyRef.current === wakeKey) return;
     wakeSentKeyRef.current = wakeKey;
+    wakeInFlightKeyRef.current = wakeKey;
+    const answered = (): void => {
+      if (wakeInFlightKeyRef.current === wakeKey) {
+        wakeInFlightKeyRef.current = null;
+      }
+    };
     const sentOnGeneration = connectionGeneration;
     const sentAtRevision = wakeTarget.dormantRevision;
     const targetTabId = args.tabId;
@@ -1162,6 +1187,7 @@ function useRemoteDormantSessionWake(args: {
       )
       .then(
         (outcome) => {
+          answered();
           const nextOutcome =
             outcome.ok && outcome.tabId === targetTabId ? "placed" : "stream";
           setWakeState((previous) =>
@@ -1174,6 +1200,7 @@ function useRemoteDormantSessionWake(args: {
           );
         },
         () => {
+          answered();
           setWakeState((previous) =>
             recordMonotonicRemoteWakeOutcome(previous, {
               tabId: targetTabId,
