@@ -1144,6 +1144,7 @@ function makeRemoteObserverAtAttach(
     monotonicNow: () => Date.now(),
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
     includeSessionCookieRemovals: true,
+    startupRemovalGrace: false,
     onLocalCookieWrite: (key) => localWrites.push(key),
   });
   observer.attach();
@@ -1200,49 +1201,55 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
     observer.dispose();
   });
 
-  it("drops a session cookie removal when re-set inside the coalescing window and suppresses grace-window or housekeeping removals", async () => {
+  it("drops a session cookie removal re-set inside the coalescing window, and from the first event withholds only housekeeping removals", async () => {
     const source = new FakeCookieChangeSource();
     const refreshed = makeSessionCookie({
       name: "sess-refresh",
       domain: "refresh-site.test",
     });
-    const graceDropped = makeSessionCookie({
-      name: "sess-grace",
-      domain: "grace-site.test",
+    const signedOut = makeSessionCookie({
+      name: "sess-signout",
+      domain: "signout-site.test",
     });
+    const expired = makeCookie({ name: "stale", domain: "expired-site.test" });
     const evicted = makeSessionCookie({
       name: "sess-evicted",
       domain: "evicted-site.test",
     });
     source.seed(refreshed);
-    source.seed(graceDropped);
+    source.seed(signedOut);
+    source.seed(expired);
     source.seed(evicted);
 
     const deltas: BrowserPrimaryProfileDelta[] = [];
     const observer = makeRemoteObserverAtAttach(source, deltas);
+    // No startup window: straight after attach is where a store's first load
+    // runs its cleanup, and that cleanup is `expired` or `evicted`.
+    expect(observer.withholdsRemovalsNow()).toBe(false);
 
-    source.removeWithCause(graceDropped, "explicit");
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
-    expect(deltas).toHaveLength(1);
-    expect(deltas[0]?.removedKeys).toEqual([]);
-
-    vi.setSystemTime(Date.now() + BROWSER_COOKIE_REMOVAL_GRACE_MS);
+    source.removeWithCause(expired, "expired");
+    source.removeWithCause(evicted, "evicted");
+    source.removeWithCause(signedOut, "explicit");
     source.removeWithCause(refreshed, "overwrite");
     source.set(refreshed);
-    source.removeWithCause(evicted, "evicted");
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
 
-    expect(deltas).toHaveLength(3);
+    expect(deltas).toHaveLength(4);
+    expect(
+      Object.fromEntries(deltas.map((d) => [d.domain, d.removedKeys])),
+    ).toEqual({
+      "expired-site.test": [],
+      "evicted-site.test": [],
+      "signout-site.test": [
+        { domain: "signout-site.test", name: "sess-signout", path: "/" },
+      ],
+      "refresh-site.test": [],
+    });
     const refreshDelta = deltas.find((d) => d.domain === "refresh-site.test");
     if (refreshDelta === undefined) throw new Error("expected refresh delta");
-    expect(refreshDelta.removedKeys).toEqual([]);
     expect(refreshDelta.cookies.map((c) => c.name)).toEqual(["sess-refresh"]);
-    const evictedDelta = deltas.find((d) => d.domain === "evicted-site.test");
-    if (evictedDelta === undefined) throw new Error("expected evicted delta");
-    expect(evictedDelta.removedKeys).toEqual([]);
     observer.dispose();
   });
-
   it("suppresses announced self-seed writes including overwrite removals, and restores observation on forgetAppliedKeys", async () => {
     const source = new FakeCookieChangeSource();
     const existing = makeCookie({ name: "sid", domain: "example.com" });

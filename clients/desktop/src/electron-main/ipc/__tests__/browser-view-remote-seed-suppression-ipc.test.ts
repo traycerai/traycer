@@ -365,6 +365,7 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
       monotonicNow: () => performance.now(),
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
       includeSessionCookieRemovals: true,
+      startupRemovalGrace: false,
       onLocalCookieWrite: () => undefined,
     });
     observer.attach();

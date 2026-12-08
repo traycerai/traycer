@@ -34,7 +34,8 @@ import { browserStorageCookies, cookieKeyId } from "./browser-storage-state";
  * What counts as WITNESSED is narrower than what counts as changed
  * (universal-sign-in decision 7). A removal reaches `removedKeys` only when it
  * has a non-housekeeping cause, the jar has been attached past the grace
- * window, and - when `includeSessionCookieRemovals` is `false` (the shared
+ * window where it takes one (the shared `primary` jar does, a remote partition
+ * does not), and - when `includeSessionCookieRemovals` is `false` (the shared
  * `primary` jar) - it is not a session cookie.
  */
 
@@ -91,14 +92,12 @@ export interface BrowserCookieChangeObserverOptions {
    */
   readonly includeSessionCookieRemovals: boolean;
   /**
-   * When an earlier observer of this SAME already-loaded jar attached in this
-   * process, on {@link monotonicNow}'s clock. The startup grace window guards
-   * a store's first load, which happens once per jar per process, so an
-   * observer rebuilt over that jar - a remote partition's network ended and
-   * built again - starts its window from here and not from its own attach.
-   * Absent for the first observer of a jar.
+   * Whether removals inside {@link BROWSER_COOKIE_REMOVAL_GRACE_MS} of attach
+   * are withheld. Absent means `true`, the shared `primary` jar's setting; a
+   * persisted personal remote partition passes `false` (the constant says
+   * why).
    */
-  readonly graceAnchor?: number;
+  readonly startupRemovalGrace?: boolean;
 }
 
 // ponytail: quiet time trades login latency for fewer deltas; tune from live traffic.
@@ -150,6 +149,20 @@ const HOUSEKEEPING_REMOVAL_CAUSES: ReadonlySet<string> = new Set([
  * what a boot actually emits. **Once those causes confirm the documented
  * semantics, this window and its constant should be deleted**, leaving the
  * deterministic filter alone.
+ *
+ * A persisted personal remote partition does not take the window
+ * (`startupRemovalGrace: false`): for its jar the residual is closed from
+ * source. Chromium 148's `CookieMonster` (Electron 42) labels every removal it
+ * starts by itself `EXPIRED` (the expiry sweeps, the one at first load
+ * included) or `EVICTED` (capacity eviction, and the first load's purge of
+ * control-character cookies), or does not report it at all (duplicates
+ * trimmed at load, aliases); cookies read from disk insert with no event.
+ * `explicit`, `overwrite` and `expired-overwrite` come only from a caller's
+ * delete or set, and a remote partition's callers are its own pages and this
+ * app, whose seed only sets and announces each write and whose clears suppress
+ * or end the observer first unless the user asked for them. The `primary` jar
+ * keeps the window: its incident happened there, and it has writers a remote
+ * partition does not.
  *
  * Sized with margin over the observed 18 s (3.3x). The cost is bounded but it
  * is not free: see {@link BrowserCookieChangeObserver.attach} for what the
@@ -272,11 +285,14 @@ export class BrowserCookieChangeObserver {
   }
 
   /**
-   * Idempotent: a partition is subscribed exactly once per process.
+   * Idempotent: an observer subscribes once. The `primary` jar has one for the
+   * process; a remote partition gets a new one each time its network is built.
    *
-   * This is also where {@link BROWSER_COOKIE_REMOVAL_GRACE_MS} starts, and the
-   * anchor is worth being honest about. The caller attaches on the first
-   * `ensureBrowserViewSession` for the durable partition, which is LAZY: it is
+   * For the `primary` jar this is also where
+   * {@link BROWSER_COOKIE_REMOVAL_GRACE_MS} starts (a remote partition takes
+   * no window), and the anchor is worth being honest about. The caller
+   * attaches on the first `ensureBrowserViewSession` for the durable
+   * partition, which is LAZY: it is
    * the user's first browser tile of the run, not app start, and it can happen
    * an hour in. So the blind minute is the first minute of BROWSING, and the
    * shape it swallows is real - a restored tab that comes back signed in, and
@@ -296,9 +312,7 @@ export class BrowserCookieChangeObserver {
       this.recordChange(cookie, cause, removed);
     };
     this.listener = listener;
-    const now = this.options.monotonicNow();
-    const anchor = this.options.graceAnchor;
-    this.attachedAt = anchor === undefined ? now : Math.min(anchor, now);
+    this.attachedAt = this.options.monotonicNow();
     this.options.cookies.on("changed", listener);
   }
 
@@ -377,8 +391,9 @@ export class BrowserCookieChangeObserver {
    */
   withholdsRemovalsNow(): boolean {
     const attachedAt = this.attachedAt;
+    if (attachedAt === null) return true;
+    if (this.options.startupRemovalGrace === false) return false;
     return (
-      attachedAt === null ||
       this.options.monotonicNow() - attachedAt < BROWSER_COOKIE_REMOVAL_GRACE_MS
     );
   }

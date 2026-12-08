@@ -695,6 +695,49 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     ]);
   });
 
+  it("witnesses a page's sign-out straight after a partition's first attach, and still no boot-time expiry or eviction", async () => {
+    const entries = new Map<string, HostDirectoryEntry>([
+      [
+        "home-1",
+        makeRemoteEntry({
+          hostId: "home-1",
+          label: "Home One",
+          kind: "personal",
+          ownerId: "user-a",
+          ownerKind: "user",
+        }),
+      ],
+    ]);
+    const delivered: RemotePartitionObservedDelta[] = [];
+    const networks = makeNetworks({
+      userId: () => "user-a",
+      entries,
+      delivered,
+      online: () => true,
+      onPortOpen: () => undefined,
+    });
+    const ready = await networks.ensure("home-1");
+    if (ready.kind !== "ready") throw new Error("expected ready");
+
+    // The store's first load cleans up now: its sweep and its eviction stay
+    // housekeeping, and the page's sign-out beside them is a sign-out.
+    const sess = getOrCreateSession(ready.partition);
+    const stale = makeCookie({ name: "stale", domain: "login.test" });
+    const crowded = makeCookie({ name: "crowded", domain: "login.test" });
+    const signedIn = makeCookie({ name: "e2e_persist", domain: "login.test" });
+    sess.seed(stale);
+    sess.seed(crowded);
+    sess.seed(signedIn);
+    sess.removeLocalWithCause(stale, "expired");
+    sess.removeLocalWithCause(crowded, "evicted");
+    sess.removeLocalWithCause(signedIn, "explicit");
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+
+    expect(delivered.map((event) => event.delta.removedKeys)).toEqual([
+      [{ domain: "login.test", name: "e2e_persist", path: "/" }],
+    ]);
+  });
+
   it("emits unsuppressed removals on clearSiteInTab and clearRemoteSiteForUser (including cold persisted entries and session cookies)", async () => {
     const entries = new Map<string, HostDirectoryEntry>([
       [
@@ -878,7 +921,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     ).toEqual(["cold_keep", "dev_live"]);
   });
 
-  it("carries a clear's removals to the home inside the observer's first minute, when the observer withholds them", async () => {
+  it("carries a clear's removals to the home straight after the partition's first attach, through its observer", async () => {
     const entries = new Map<string, HostDirectoryEntry>([
       [
         "fresh-home",
@@ -911,10 +954,11 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
         domain: "settings-clear.test",
       }),
     );
-    // Still inside the grace window: the observer witnesses no removal.
+    // A remote partition takes no startup window, so its observer witnesses
+    // the clear's removals itself.
     expect(
       networks.observerForPartition(fresh.partition)?.withholdsRemovalsNow(),
-    ).toBe(true);
+    ).toBe(false);
 
     const removalsFor = (domain: string): readonly unknown[] =>
       delivered
