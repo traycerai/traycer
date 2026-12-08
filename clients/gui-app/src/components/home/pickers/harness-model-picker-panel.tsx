@@ -1,6 +1,6 @@
 import { PopoverContent } from "@/components/ui/popover";
 import { useCoarsePointerOpenAutoFocus } from "@/hooks/ui/use-coarse-pointer-open-autofocus";
-import { focusActiveComposer } from "@/lib/composer/composer-focus-registry";
+import { focusRegisteredActiveComposer } from "@/lib/composer/composer-focus-registry";
 import { LEADER_SCOPE_MODEL_PICKER } from "@/lib/keybindings/leader-scope";
 import { HarnessModelPickerSearch } from "@/components/home/pickers/harness-model-picker-search";
 import { HarnessModelPickerList } from "@/components/home/pickers/harness-model-picker-list";
@@ -217,15 +217,15 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
           : "max-h-[var(--radix-popover-content-available-height)]",
         "w-[min(86vw,30rem)]",
       )}
-      // Return focus to the composer editor (not the trigger pill) on close so
-      // the user can keep typing after picking a model. No-op on surfaces with
-      // no registered composer (e.g. the terminal launcher), where Radix's
-      // default focus restore stands. An embedded picker never asks: the
-      // registry falls back to ANY registered composer, which from outside
-      // one would pull an unrelated chat to the front.
+      // Return focus to the active composer editor (not the trigger pill) on
+      // close so the user can keep typing after picking a model. No-op when no
+      // composer currently owns focus (e.g. the terminal launcher, or a split
+      // partner whose editor is not active), where Radix's default focus
+      // restore stands. An embedded picker never asks, keeping focus on its own
+      // trigger instead of pulling an active chat composer to the front.
       onCloseAutoFocus={(event) => {
         if (!closeFocusesComposer) return;
-        if (focusActiveComposer()) event.preventDefault();
+        if (focusRegisteredActiveComposer()) event.preventDefault();
       }}
       ref={contentRef}
       // The search field is the first tabbable descendant, so Radix's own

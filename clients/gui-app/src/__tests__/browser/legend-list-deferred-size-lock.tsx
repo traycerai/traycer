@@ -99,6 +99,9 @@ declare global {
     __structuralPrepend?: () => void;
     /** One content-only commit: the last row's label changes, keys unchanged. */
     __contentCommit?: () => void;
+    /** The element held at the view edge, for observing hydration. */
+    __edgeNode?: () => Element | null;
+    __lastListLabel?: () => string | null;
     /** Sets one row's height on its element, with no React commit. */
     __resizeRow?: (index: number, height: number) => void;
     /** One-shot: runs `plan` when `plan.rowIndex`'s size change is measured. */
@@ -206,6 +209,11 @@ const searchParams = new URLSearchParams(window.location.search);
  *  `drawDistance` (400 and 500 by default). */
 const SCROLLER_HEIGHT = Number(searchParams.get("height") ?? "400");
 const DRAW_DISTANCE = Number(searchParams.get("draw") ?? "500");
+// A placeholder and its loaded content can have the same height while their
+// elements differ; their text reflows when the view width changes.
+const WRAP_HYDRATION = searchParams.has("wrapHydration");
+const SHRINK_HYDRATION = searchParams.has("shrinkHydration");
+const WRAP_TEXT = "A paragraph for a long reading row. ".repeat(90);
 
 const MVCP_WITH_DATA: MaintainVisibleContentPositionConfig<Row> = {
   data: true,
@@ -511,6 +519,24 @@ export function Harness() {
       );
     };
     window.__contentCommit = contentCommit;
+    window.__lastListLabel = () => {
+      const node = scrollerNode();
+      const state = node === null ? null : listState(node);
+      const props = state?.props;
+      if (!isRecord(props) || !Array.isArray(props.data)) return null;
+      const last: unknown = props.data.at(-1);
+      return isRecord(last) && typeof last.label === "string"
+        ? last.label
+        : null;
+    };
+    window.__edgeNode = () => {
+      const node = scrollerNode();
+      const state = node === null ? null : listState(node);
+      const anchor = state?.edgeAnchor;
+      return isRecord(anchor) && anchor.node instanceof Element
+        ? anchor.node
+        : null;
+    };
     window.__resizeRow = (index, height) => {
       const row = document.querySelector<HTMLElement>(
         `[data-row="row-${String(index)}"]`,
@@ -546,7 +572,8 @@ export function Harness() {
           data-row={item.id}
           data-kind={item.kind}
           style={{
-            height: item.height,
+            height:
+              WRAP_HYDRATION && item.id === "row-30" ? "auto" : item.height,
             boxSizing: "border-box",
             // A row of no height has no padding and no border either, or it
             // would still measure 17px.
@@ -555,11 +582,26 @@ export function Harness() {
             overflow: item.height === 0 ? "hidden" : "visible",
           }}
         >
-          {item.kind === "placeholder" ? (
-            <span data-placeholder="" />
-          ) : (
-            item.label
-          )}
+          {WRAP_HYDRATION && item.id === "row-30" ? (
+            <div key={item.kind} data-wrap-kind={item.kind}>
+              {WRAP_TEXT}
+            </div>
+          ) : null}
+          {SHRINK_HYDRATION && item.id === "row-30" ? (
+            <div
+              key={item.kind}
+              data-shrink-kind={item.kind}
+              style={{ height: "100%" }}
+            >
+              {item.kind === "placeholder" ? "Loading" : item.label}
+            </div>
+          ) : null}
+          {!((WRAP_HYDRATION || SHRINK_HYDRATION) && item.id === "row-30") &&
+            (item.kind === "placeholder" ? (
+              <span data-placeholder="" />
+            ) : (
+              item.label
+            ))}
         </div>
       )}
       getItemType={(item) => item.kind}

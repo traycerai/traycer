@@ -13,36 +13,13 @@ import {
   type ChatOpenAddress,
   type ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
-import {
-  AGENT_NOT_CHECKED_NOTICE,
-  AGENT_NOT_IDENTIFIED_NOTICE,
-} from "./located-agent-open";
+import { AGENT_NOT_IDENTIFIED_NOTICE } from "./located-agent-open";
 
 /**
  * The fatal close the transport raises itself when a session pinned at a
  * version meets a peer that cannot serve it, among other incompatibilities.
  */
 const INCOMPATIBLE_CODE = "INCOMPATIBLE";
-
-/**
- * The notice for a fatal close of a tile opened by address, or `null` when the
- * close is not a refusal of the expectation. The host's mismatch is "could not
- * be identified" and its "cannot confirm" is "couldn't check". An
- * incompatibility is not a refusal of the expectation: it closes with the
- * ordinary error and the expectation stays.
- */
-export function addressOpenRefusalNotice(
-  fatalCode: string | null,
-): string | null {
-  switch (fatalCode) {
-    case CHAT_EXPECTATION_MISMATCH_CODE:
-      return AGENT_NOT_IDENTIFIED_NOTICE;
-    case CHAT_EXPECTATION_UNCONFIRMED_CODE:
-      return AGENT_NOT_CHECKED_NOTICE;
-    default:
-      return null;
-  }
-}
 
 /**
  * Whether a fatal close states that the peer's `chat.subscribe` line is on
@@ -104,20 +81,15 @@ export function useCloseRefusedAddressOpen(input: {
     input;
   const { epicId, chatId, hostId } = input.address;
   const fatalCode = input.fatalClose?.code ?? null;
-  const notice =
-    expectation === null || poolIdentityMismatch
-      ? null
-      : addressOpenRefusalNotice(fatalCode);
+  const contradicted = fatalCode === CHAT_EXPECTATION_MISMATCH_CODE;
+  const unconfirmed = fatalCode === CHAT_EXPECTATION_UNCONFIRMED_CODE;
   const unpin =
     expectation !== null &&
     expectation.checked &&
     closeVerifiesLineBelowExpectation(input.fatalClose);
   const token = expectation?.token ?? null;
-  const poolNotice = poolIdentityMismatch
-    ? (addressOpenRefusalNotice(fatalCode) ?? AGENT_NOT_IDENTIFIED_NOTICE)
-    : null;
   useEffect(() => {
-    if (token === null || poolNotice === null || tagged) return;
+    if (token === null || !poolIdentityMismatch || tagged) return;
     const retired = retireUnmatchedChatOpenInstance(
       { epicId, chatId, hostId },
       token,
@@ -125,17 +97,29 @@ export function useCloseRefusedAddressOpen(input: {
     );
     if (retired === null) return;
     retire(retired);
-    toast.error(poolNotice, {
-      id: `address-open-refused:${token}:${instanceId}`,
-    });
-  }, [poolNotice, token, retire, epicId, chatId, hostId, instanceId, tagged]);
+    if (!unconfirmed) {
+      toast.error(AGENT_NOT_IDENTIFIED_NOTICE, {
+        id: `address-open-refused:${token}:${instanceId}`,
+      });
+    }
+  }, [
+    poolIdentityMismatch,
+    unconfirmed,
+    token,
+    retire,
+    epicId,
+    chatId,
+    hostId,
+    instanceId,
+    tagged,
+  ]);
   useEffect(() => {
     if (token === null) return;
     if (unpin) {
       reissueCheckedChatOpenExpectation({ epicId, chatId, hostId }, token);
       return;
     }
-    if (notice === null) return;
+    if (poolIdentityMismatch || (!contradicted && !unconfirmed)) return;
     const sealed = sealRefusedChatOpenExpectation(
       { epicId, chatId, hostId },
       token,
@@ -144,8 +128,21 @@ export function useCloseRefusedAddressOpen(input: {
     if (sealed === null) return;
     retire(sealed.members);
     sealed.announce();
-    // Keyed by the expectation, so every observer of the same refusal shows
-    // one notice.
-    toast.error(notice, { id: `address-open-refused:${token}` });
-  }, [notice, unpin, token, retire, epicId, chatId, hostId, instanceId]);
+    if (contradicted) {
+      toast.error(AGENT_NOT_IDENTIFIED_NOTICE, {
+        id: `address-open-refused:${token}`,
+      });
+    }
+  }, [
+    contradicted,
+    unconfirmed,
+    poolIdentityMismatch,
+    unpin,
+    token,
+    retire,
+    epicId,
+    chatId,
+    hostId,
+    instanceId,
+  ]);
 }

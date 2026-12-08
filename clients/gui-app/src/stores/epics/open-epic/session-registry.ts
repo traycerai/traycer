@@ -1,4 +1,4 @@
-import type { ArtifactSeedRequirement } from "./runtime/artifact-seed-coverage";
+import { OwedBodyWork } from "./runtime/worker/owed-body-work";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
@@ -13,10 +13,14 @@ import {
   type BodyProgressHeldContext,
   type BodyProgressStatus,
 } from "./artifact-body-convergence";
-import type { BodyTarget } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
-  RendererBodyCutEvent,
-  RendererBodyCutRef,
+  BodyTarget,
+  WriteBinding,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import {
+  archiveBodyCut,
+  type RendererBodyCutEvent,
+  type RendererBodyCutRef,
 } from "./runtime/worker/renderer-body-cut";
 import { isUncoveredBodyCarry } from "./runtime/worker/body-carry-coverage";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -760,6 +764,8 @@ interface RetainedUnsyncedBuffer {
   readonly seq: number;
   readonly handle: OpenEpicStoreHandle;
   readonly keepsBodyCarrySource: boolean;
+  /** Coverage of released bodies that this retained source can still offer. */
+  readonly coveredBodyWork: Map<string, OwedBodyWork>;
   /** Summed on merge; frozen otherwise. */
   queueSize: number;
 }
@@ -805,10 +811,8 @@ export interface RetainedHandleIdentity {
 export interface HeldArtifactBody {
   readonly artifactId: string;
   readonly source: OpenEpicStoreHandle;
+  readonly binding: WriteBinding | undefined;
   readonly ownsBinding: () => boolean;
-  readonly readRequirement: (
-    isCurrent: () => boolean,
-  ) => Promise<ArtifactSeedRequirement | null>;
   readonly release: () => void;
 }
 
@@ -897,6 +901,7 @@ type RegistryBodyDestination = BodyProgressDestination<
 >;
 
 interface RegistryBodyProgress {
+  readonly work: OwedBodyWork;
   readonly userId: string;
   readonly carrySources: Set<OpenEpicStoreHandle>;
   heldBody: HeldArtifactBody | null;
@@ -991,6 +996,8 @@ export class OpenEpicSessionRegistry {
    */
   private readonly bodyCutRevisions = new Map<string, number>();
   private readonly bodyProgressFences = new Set<string>();
+  private readonly bodyHandoffs = new Set<string>();
+  private readonly bodyHandoffWaiters = new Map<string, Set<() => void>>();
   private readonly bodyCarryScans = new Map<
     OpenEpicStoreHandle,
     { readonly abort: AbortController; requested: boolean }
@@ -1249,9 +1256,25 @@ export class OpenEpicSessionRegistry {
     if (room.destination?.handle === handle) return room.destination.port;
     const port =
       handle.bodyProgressDestination?.(artifactId, {
+        work: room.work,
         getHeldBody: () => room.heldBody,
-        adoptHeldBody: (held, publish) =>
-          this.releaseHeldArtifactBody(held, handle, publish),
+        adoptHeldBody: (held, publish, accept) => {
+          const adopted = this.releaseHeldArtifactBody(
+            held,
+            handle,
+            publish,
+            accept,
+          );
+          if (!adopted && this.bodyHandoffs.has(epicId)) {
+            // Another body's synchronous install can wake this driver before
+            // the epic handoff releases its guard. Its refusal must be woken
+            // when the guard ends, even if no further server frame arrives.
+            this.onBodyHandoffReleased(epicId, () =>
+              room.driver.notify("proof"),
+            );
+          }
+          return adopted;
+        },
         readCarrySources: () =>
           this.peek(epicId) === handle && !this.isBodyProgressFenced(epicId)
             ? [...room.carrySources].filter(
@@ -1282,6 +1305,14 @@ export class OpenEpicSessionRegistry {
       this.bodyProgress.get(epicId) ?? new Map<string, RegistryBodyProgress>();
     const room = rooms.get(artifactId);
     if (room !== undefined) return room.userId === userId ? room : null;
+    const coveredWork = this.retained
+      .get(epicId)
+      ?.find(
+        (buffer) =>
+          buffer.handle.userId === userId &&
+          buffer.coveredBodyWork.has(artifactId),
+      )
+      ?.coveredBodyWork.get(artifactId);
     let ownershipAnnounced = false;
     const driver = createArtifactBodyConvergence<
       RendererBodyCutRef,
@@ -1324,6 +1355,7 @@ export class OpenEpicSessionRegistry {
       },
     });
     const created: RegistryBodyProgress = {
+      work: coveredWork ?? new OwedBodyWork(),
       userId,
       driver,
       heldBody: null,
@@ -1350,6 +1382,20 @@ export class OpenEpicSessionRegistry {
       room.refusedInstall !== null;
     room.driver.setTakeoverPending(pending);
     if (!pending && room.driver.cuts().length === 0) {
+      // A sibling can keep the source alive after this body settles. Keep its
+      // coverage with the retained source so the same cut is not rediscovered.
+      if (!this.isBodyProgressFenced(epicId)) {
+        for (const buffer of this.retained.get(epicId) ?? []) {
+          const binding = buffer.handle.getBodyWriteBinding?.();
+          if (
+            buffer.keepsBodyCarrySource &&
+            buffer.handle.userId === room.userId &&
+            binding !== undefined &&
+            room.work.hasBinding(binding)
+          )
+            buffer.coveredBodyWork.set(artifactId, room.work);
+        }
+      }
       rooms.delete(artifactId);
       if (rooms.size === 0) this.bodyProgress.delete(epicId);
       this.publishBodyProgressOwnership(epicId, artifactId, false);
@@ -1396,6 +1442,26 @@ export class OpenEpicSessionRegistry {
           rooms?.get(event.cut.artifactId)?.driver.retire([event.cut]);
         }
         return;
+      case "archives-covered": {
+        const room = rooms?.get(event.artifactId);
+        if (room !== undefined)
+          room.driver.retire(
+            room.driver
+              .cuts()
+              .filter(
+                (cut) =>
+                  cut.archived &&
+                  cut.binding === event.binding &&
+                  this.bodyCutOrigins.get(cut) === handle &&
+                  event.uses.some(
+                    (use) =>
+                      use.cutId === cut.cutId &&
+                      use.throughLocalSequence >= cut.sequence,
+                  ),
+              ),
+          );
+        return;
+      }
       case "capture-ready":
         this.wakeBodyCapture(handle, event);
         return;
@@ -1403,19 +1469,51 @@ export class OpenEpicSessionRegistry {
         this.applyUnreadableInstall(handle, event);
         return;
       case "fenced":
-        for (const [artifactId, room] of rooms ?? []) {
-          const { driver } = room;
-          driver.retire(
-            driver
-              .cuts()
-              .filter(
-                (cut) =>
-                  cut.binding === event.binding &&
-                  this.bodyCutOrigins.get(cut) === handle,
-              ),
-          );
-          this.endRefusedInstall(handle.epicId, artifactId, room, handle);
-        }
+        this.discardBodyBinding(handle, event.binding);
+    }
+  }
+
+  private discardBodyBinding(
+    handle: OpenEpicStoreHandle,
+    binding: WriteBinding,
+  ): void {
+    const { epicId } = handle;
+    this.discardBodyCoverage(epicId, binding);
+    for (const [artifactId, room] of this.bodyProgress.get(epicId) ?? []) {
+      const { driver } = room;
+      driver.retire(
+        driver
+          .cuts()
+          .filter(
+            (cut) =>
+              cut.binding === binding &&
+              this.bodyCutOrigins.get(cut) === handle,
+          ),
+      );
+      this.endRefusedInstall(epicId, artifactId, room, handle);
+      const held = room.heldBody;
+      if (held?.source === handle && held.binding === binding) {
+        room.heldBody = null;
+        room.carrySources.delete(handle);
+        held.release();
+        this.updateBodyProgress(epicId, artifactId, room);
+        driver.notify("proof");
+        this.scanBodyCarrySource(handle);
+      }
+    }
+  }
+
+  private discardBodyCoverage(epicId: string, binding: WriteBinding): void {
+    for (const room of this.bodyProgress.get(epicId)?.values() ?? []) {
+      room.work.discard(binding);
+    }
+    for (const buffer of this.retained.get(epicId) ?? []) {
+      const retainedBinding = buffer.handle.getBodyWriteBinding?.();
+      for (const [artifactId, work] of buffer.coveredBodyWork) {
+        work.discard(binding);
+        if (retainedBinding === undefined || !work.hasBinding(retainedBinding))
+          buffer.coveredBodyWork.delete(artifactId);
+      }
     }
   }
 
@@ -1480,7 +1578,10 @@ export class OpenEpicSessionRegistry {
       const ownsSource =
         room.carrySources.has(handle) &&
         handle.getBodyWriteBinding?.() === event.binding;
-      if (ownsCut || ownsSource) room.driver.notify("capture");
+      if (ownsCut || ownsSource) {
+        room.driver.notify("capture");
+        if (event.proofChanged === true) room.driver.notify("proof");
+      }
     }
     if (this.bodyCarrySources(handle.epicId).includes(handle))
       this.scanBodyCarrySource(handle);
@@ -1496,6 +1597,35 @@ export class OpenEpicSessionRegistry {
       unsubscribe: null,
     };
     this.bodyCutObservers.set(handle, observer);
+    handle.bindOwedBodyWork?.((artifactId, sources, target, binding) => {
+      if (
+        handle.userId === null ||
+        this.bodyCutObservers.get(handle) !== observer ||
+        this.isBodyProgressFenced(handle.epicId)
+      )
+        throw new Error("The body source binding has ended");
+      const existing = this.bodyProgress.get(handle.epicId)?.get(artifactId);
+      const refs = (existing?.driver.cuts() ?? []).filter(
+        (cut) =>
+          cut.binding === binding && this.bodyCutOrigins.get(cut) === handle,
+      );
+      for (const source of sources) {
+        const archive = archiveBodyCut(source, refs, {
+          artifactId,
+          binding,
+          target: target.attachment,
+        });
+        if (archive !== null) {
+          refs.push(archive);
+          this.addBodyCut(handle, archive);
+        }
+      }
+      const room = this.bodyProgress.get(handle.epicId)?.get(artifactId);
+      if (room === undefined) return null;
+      if (room.userId !== handle.userId)
+        throw new Error("The body source belongs to a different user");
+      return room.work;
+    });
     const unsubscribe = handle.observeBodyCuts((event) => {
       if (this.bodyCutObservers.get(handle) !== observer) return;
       this.sessions.transact(() => this.applyBodyCutEvent(handle, event));
@@ -2011,6 +2141,7 @@ export class OpenEpicSessionRegistry {
     nextHandle: OpenEpicStoreHandle,
     previousDisposition: ReplacedHandleDisposition,
   ): boolean {
+    if (this.bodyHandoffs.has(epicId)) return false;
     return this.sessions.transact(() => {
       const entry = this.sessions.peekEntry(epicId);
       if (entry === null || entry.session.handle !== previousHandle) {
@@ -2314,6 +2445,7 @@ export class OpenEpicSessionRegistry {
       seq: this.nextRetentionSeq,
       handle: session.handle,
       keepsBodyCarrySource: identity.keepsBodyCarrySource === true,
+      coveredBodyWork: new Map(),
       queueSize,
     });
     this.retained.set(session.epicId, bucket);
@@ -2336,33 +2468,79 @@ export class OpenEpicSessionRegistry {
     );
   }
 
+  /** Subscribe only while a synchronous body handoff owns this epic. */
+  onBodyHandoffReleased(
+    epicId: string,
+    listener: () => void,
+  ): (() => void) | null {
+    if (!this.bodyHandoffs.has(epicId)) return null;
+    const listeners = this.bodyHandoffWaiters.get(epicId) ?? new Set();
+    listeners.add(listener);
+    this.bodyHandoffWaiters.set(epicId, listeners);
+    return () => {
+      listeners.delete(listener);
+      if (
+        listeners.size === 0 &&
+        this.bodyHandoffWaiters.get(epicId) === listeners
+      )
+        this.bodyHandoffWaiters.delete(epicId);
+    };
+  }
+
   releaseHeldArtifactBody(
     body: HeldArtifactBody,
     successor: OpenEpicStoreHandle,
     publish: () => void,
+    accept: (() => boolean) | undefined,
   ): boolean {
     const epicId = body.source.epicId;
-    return this.sessions.transact(() => {
-      const room = this.bodyProgress.get(epicId)?.get(body.artifactId);
-      if (
-        this.peek(epicId) !== successor ||
-        room?.heldBody !== body ||
-        !body.ownsBinding() ||
-        this.isBodyProgressFenced(epicId)
-      ) {
-        return false;
+    if (this.bodyHandoffs.has(epicId)) return false;
+    this.bodyHandoffs.add(epicId);
+    try {
+      return this.sessions.transact(() => {
+        const room = this.bodyProgress.get(epicId)?.get(body.artifactId);
+        if (
+          this.peek(epicId) !== successor ||
+          room?.heldBody !== body ||
+          !body.ownsBinding() ||
+          this.isBodyProgressFenced(epicId)
+        ) {
+          return false;
+        }
+        if (accept !== undefined && !accept()) return false;
+        room.heldBody = null;
+        try {
+          publish();
+        } finally {
+          try {
+            body.release();
+          } finally {
+            this.updateBodyProgress(epicId, body.artifactId, room);
+          }
+        }
+        return true;
+      });
+    } finally {
+      this.bodyHandoffs.delete(epicId);
+      const listeners = this.bodyHandoffWaiters.get(epicId);
+      this.bodyHandoffWaiters.delete(epicId);
+      for (const listener of listeners ?? []) {
+        // Finish the entire synchronous commit before another replacement or
+        // body handoff enters. A disposer can still cancel this queued wake.
+        queueMicrotask(() => {
+          if (listeners?.delete(listener) !== true) return;
+          try {
+            listener();
+          } catch {
+            appLogger.error(
+              "[open-epic-session-registry] deferred replacement failed",
+              { epicId },
+              new Error("Synthetic deferred handoff fault"),
+            );
+          }
+        });
       }
-      room.heldBody = null;
-      // Publish after removing the exact hold. Synchronous document observers
-      // can replace the session, and then see the authorized successor.
-      try {
-        publish();
-      } finally {
-        body.release();
-        this.updateBodyProgress(epicId, body.artifactId, room);
-      }
-      return true;
-    });
+    }
   }
 
   bodyCarrySources(epicId: string): readonly OpenEpicStoreHandle[] {
@@ -2381,10 +2559,13 @@ export class OpenEpicSessionRegistry {
 
   private scanBodyCarrySource(source: OpenEpicStoreHandle): void {
     const { epicId, userId } = source;
+    const buffer = this.retained
+      .get(epicId)
+      ?.find((item) => item.handle === source && item.keepsBodyCarrySource);
     if (
       userId === null ||
       this.isBodyProgressFenced(epicId) ||
-      !this.bodyCarrySources(epicId).includes(source)
+      buffer === undefined
     )
       return;
     const active = this.bodyCarryScans.get(source);
@@ -2414,12 +2595,19 @@ export class OpenEpicSessionRegistry {
             this.isBodyProgressFenced(epicId) ||
             successor?.userId !== userId ||
             !pin.isCurrent() ||
-            !this.bodyCarrySources(epicId).includes(source)
+            this.retained.get(epicId)?.includes(buffer) !== true
           )
             return;
           const outstanding = new Set(
             manifest.bodies
-              .filter((cut) => isUncoveredBodyCarry(source, pin.binding, cut))
+              .filter((cut) =>
+                isUncoveredBodyCarry(
+                  this.bodyProgress.get(epicId)?.get(cut.artifactId)?.work ??
+                    buffer.coveredBodyWork.get(cut.artifactId),
+                  pin.binding,
+                  cut,
+                ),
+              )
               .map((cut) => cut.artifactId),
           );
           this.registerScannedBodyCarry(source, userId, outstanding);
@@ -2462,12 +2650,14 @@ export class OpenEpicSessionRegistry {
         return;
       const room = this.ensureBodyProgress(epicId, artifactId, userId);
       if (room === null) continue;
+      const knownSource = room.carrySources.has(source);
       room.carrySources.add(source);
       room.driver.repoint(
         this.bodyProgressDestination(epicId, artifactId, room, successor),
       );
       this.updateBodyProgress(epicId, artifactId, room);
-      room.driver.notify("capture");
+      // Qualification freezes source membership before reading the seed.
+      room.driver.notify(knownSource ? "capture" : "proof");
     }
   }
 
@@ -2483,8 +2673,11 @@ export class OpenEpicSessionRegistry {
         room.heldBody?.source !== source &&
         !excluded.has(artifactId) &&
         room.carrySources.delete(source)
-      )
+      ) {
         this.updateBodyProgress(epicId, artifactId, room);
+        if (this.bodyProgress.get(epicId)?.get(artifactId) === room)
+          room.driver.notify("proof");
+      }
     }
   }
 
@@ -2521,6 +2714,8 @@ export class OpenEpicSessionRegistry {
         this.retained.delete(epicId);
         setRetainedUnsyncedEdits(successor, this.bodyProgress.has(epicId));
       }
+      const binding = source.getBodyWriteBinding?.();
+      if (binding !== undefined) this.discardBodyCoverage(epicId, binding);
       this.disposeHandle(source);
       this.sessions.notify();
       return true;

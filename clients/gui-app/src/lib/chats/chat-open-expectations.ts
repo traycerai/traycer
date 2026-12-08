@@ -1,5 +1,4 @@
 import { createContext, useMemo, useSyncExternalStore } from "react";
-import { toast } from "sonner";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatTitleOwner } from "@/lib/epic-selectors";
 import type {
@@ -8,10 +7,7 @@ import type {
   DeferredChatFiling,
 } from "./chat-placement-authority";
 import { readChatTileSurfaceOwner } from "./chat-tile-surface-owner";
-import {
-  AGENT_NOT_CHECKED_NOTICE,
-  chatOpenRefusalNoticeId,
-} from "@/lib/chats/address-open-notices";
+import { AGENT_OCCUPIED_ADDRESS_NOTICE } from "@/lib/chats/address-open-notices";
 import {
   TILE_NOT_PLACED,
   type TilePlacement,
@@ -273,6 +269,7 @@ export function chatPlacementAuthority(args: {
   readonly token: string | null;
   readonly ownerUserId: string;
   readonly focusOnly: boolean;
+  readonly joinConnection?: true;
   readonly deferredFiling?: DeferredChatFiling;
   readonly checkDestination: ChatPlacementAuthority["allows"];
 }): ChatPlacementAuthority {
@@ -294,7 +291,9 @@ export function chatPlacementAuthority(args: {
     allows: (state, tabId, placement) =>
       (!focusOnly || placement.kind === "focused-existing") &&
       ((deferredFiling !== undefined && placement.kind === "created") ||
-        !hasUnprovenChatOccupant(state, address, ownerUserId)) &&
+        (args.joinConnection === true && placement.kind === "created"
+          ? mayJoinChatOpen(state, address, ownerUserId, token)
+          : !hasUnprovenChatOccupant(state, address, ownerUserId))) &&
       checkDestination(state, tabId, placement),
   };
 }
@@ -451,6 +450,54 @@ export function hasUnprovenChatOccupant(
       .get(keyOf(address))
       ?.tiles.some((tile) => !surfaceMatches(tile, owner)) ?? false
   );
+}
+
+/** Unknown surface evidence alone does not identify a conflicting agent. */
+export function conflictingChatOpenNotice(
+  state: CanvasTiles,
+  address: ChatOpenAddress,
+  expected: ChatOpenExpectation,
+): string | undefined {
+  const tiles = openChatTiles(state).get(keyOf(address))?.tiles ?? [];
+  const held = readChatOpenExpectation(address);
+  const differentOwner = tiles.some((tile) => {
+    if (
+      tile.ownerUserId !== undefined &&
+      tile.ownerUserId !== expected.ownerUserId
+    )
+      return true;
+    const owner = readChatTileSurfaceOwner(tile);
+    return owner !== null && owner !== expected.ownerUserId;
+  });
+  if (
+    !differentOwner &&
+    openAgreesWithHeldExpectation(held?.expected ?? null, expected)
+  ) {
+    return undefined;
+  }
+  return tiles.length === 1
+    ? `${AGENT_OCCUPIED_ADDRESS_NOTICE} Close it to open this one.`
+    : AGENT_OCCUPIED_ADDRESS_NOTICE;
+}
+
+function mayJoinChatOpen(
+  state: CanvasTiles,
+  address: ChatOpenAddress,
+  owner: string,
+  token: string | null,
+): boolean {
+  const key = keyOf(address);
+  return (openChatTiles(state).get(key)?.tiles ?? []).every((tile) => {
+    if (tile.ownerUserId !== undefined && tile.ownerUserId !== owner)
+      return false;
+    const surfaceOwner = readChatTileSurfaceOwner(tile);
+    if (surfaceOwner !== null && surfaceOwner !== owner) return false;
+    return (
+      token === null ||
+      surfaceOwner === owner ||
+      instancesUnder.get(key)?.has(tile.instanceId) === true
+    );
+  });
 }
 
 function admittedOnCanvas(
@@ -685,7 +732,6 @@ function forfeitOnForeignArrival(
   const { plans, protectedIds } = resolved;
   const closed = closedHeadersForRuling(previous, candidate);
   const retire: Array<{ epicId: string; members: ReadonlySet<string> }> = [];
-  const forfeited: string[] = [];
   let membersChanged = false;
   let dropped = false;
   for (const plan of plans) {
@@ -721,25 +767,12 @@ function forfeitOnForeignArrival(
       : new Set([...members].filter((id) => !isConfirmed(id)));
     forgetEntry(plan.key);
     dropped = true;
-    if (forfeit) forfeited.push(plan.entry.token);
     markRetiredChatTileInstances(retiring);
     if (retiring.size > 0) {
       retire.push({ epicId: plan.epicId, members: retiring });
     }
   }
-  return dropped || membersChanged
-    ? { retire, afterPublish: () => announceForfeits(forfeited) }
-    : null;
-}
-
-/** Notify readers after the rest of the publication, with one notice per forfeit. */
-function announceForfeits(tokens: readonly string[]): void {
-  notify();
-  for (const token of tokens) {
-    toast.error(AGENT_NOT_CHECKED_NOTICE, {
-      id: chatOpenRefusalNoticeId(token),
-    });
-  }
+  return dropped || membersChanged ? { retire, afterPublish: notify } : null;
 }
 
 let watchingCanvas = false;

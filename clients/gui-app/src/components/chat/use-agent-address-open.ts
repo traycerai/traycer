@@ -26,6 +26,7 @@ import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import { useTracyTranscriptOrigin } from "@/components/bots/tracy-transcript-origin-context";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useAgentReferenceReask } from "@/hooks/agent/use-agent-reference-query";
+import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
@@ -38,11 +39,9 @@ import {
 import {
   openTileExistingInstanceId,
   openTileLandsOnOpenTile,
-  opensPendingMove,
 } from "@/lib/canvas/tile-open/open-tile";
 import {
   CHAT_OPEN_EXPECTATION_UNCHANGED,
-  chatOpenInstallStillHeld,
   chatOpenPlacementBinding,
   chatPlacementAuthority,
   deferOccupiedChatOpenExpectation,
@@ -52,6 +51,7 @@ import {
   openAgreesWithHeldExpectation,
   placeChatOpenTile,
   readChatOpenExpectation,
+  conflictingChatOpenNotice,
   type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
 import {
@@ -65,7 +65,12 @@ import {
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { useSharedSessionAttempt } from "@/lib/host/use-durable-stream-transport";
 import { toastFromHostError } from "@/lib/host-error-toast";
-import { chatOpenRefusalNoticeId } from "@/lib/chats/address-open-notices";
+import {
+  AGENT_LOOKUP_UNAVAILABLE_NOTICE,
+  AGENT_LOOKUP_UNSUPPORTED_NOTICE,
+  AGENT_MATCH_UNAVAILABLE_NOTICE,
+  AGENT_NOT_LISTED_NOTICE,
+} from "@/lib/chats/address-open-notices";
 import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
@@ -76,8 +81,6 @@ import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-regist
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { isTileInstanceLive } from "@/stores/epics/canvas/canvas-state";
 import {
-  AGENT_NOT_CHECKED_NOTICE,
-  AGENT_NOT_IDENTIFIED_NOTICE,
   decideAgentChipClick,
   decideAgentOpen,
   decideOfflineAgentChipClick,
@@ -86,6 +89,11 @@ import {
   type AgentOpenVerdict,
   type OpenTaskView,
 } from "./located-agent-open";
+
+import {
+  focusLoadingAgentTile,
+  observeOpenedAgentTile,
+} from "./focus-loading-agent-tile";
 
 const METHOD = "agent.resolveReference";
 
@@ -245,13 +253,14 @@ export function useAgentAddressOpen(args: {
    * press ignored while another is asking cannot change what the first
    * stands on.
    */
-  readLegacyWinner: () => boolean,
+  readListedWinner: (allowPublicId: boolean) => boolean,
 ) => void {
   const { source, askedTaskId, askedText, hostClient, label } = args;
   const handle = useMaybeOpenEpicHandle();
   const canvasHostId = useCanvasHostId();
   const { openTileReportingPlacement } = useEpicTileNavigation();
   const navigate = useNavigate();
+  const navigateNested = useEpicNestedFocusNavigation();
   const tracyOrigin = useTracyTranscriptOrigin();
   const readiness = useReactiveHostReadiness(hostClient);
   const servingWitness = use(ChatServingWitnessContext);
@@ -305,12 +314,22 @@ export function useAgentAddressOpen(args: {
     (
       event: MouseEvent<HTMLButtonElement>,
       shown: ReferencedAgent,
-      readLegacyWinner: () => boolean,
+      readListedWinner: (allowPublicId: boolean) => boolean,
     ): void => {
       event.preventDefault();
       event.stopPropagation();
       if (asking.current) return;
       const modifiers = modifiersFromMouseEvent(event);
+      if (
+        focusLoadingAgentTile({
+          agent: shown,
+          task: handle,
+          canvasHostId,
+          modifiers,
+          navigate: navigateNested,
+        })
+      )
+        return;
       const click = new AbortController();
       // The tile instance this click placed: the serving state the open was
       // decided on is parked for it until it reads.
@@ -336,13 +355,43 @@ export function useAgentAddressOpen(args: {
         source: "direct_ui",
         addressOwnerUserId: agent.identity.ownerUserId,
       });
+      const conflictNotice = (agent: ReferencedAgent) =>
+        conflictingChatOpenNotice(
+          useEpicCanvasStore.getState(),
+          addressOf(agent),
+          { ownerUserId: agent.identity.ownerUserId, publicId: agent.publicId },
+        );
+      const taskHostNow = (): string | null =>
+        handle === null
+          ? null
+          : (getEpicSessionHandleHostId(handle) ?? canvasHostId);
+      const unavailableOpenNotice = reachable
+        ? AGENT_MATCH_UNAVAILABLE_NOTICE
+        : AGENT_LOOKUP_UNAVAILABLE_NOTICE;
+      const connectNotice = (fallback: string): string => {
+        const conflict = conflictNotice(shown);
+        if (conflict !== undefined) return conflict;
+        const host = taskHostNow();
+        if (
+          handle !== null &&
+          handle.epicId === shown.identity.taskId &&
+          host !== null &&
+          listedAgentMatch(handle.store.getState(), shown, host) === "absent"
+        ) {
+          return AGENT_NOT_LISTED_NOTICE;
+        }
+        if (support === false) return AGENT_LOOKUP_UNSUPPORTED_NOTICE;
+        return fallback;
+      };
       const openHere = (
         verdict: Extract<AgentOpenVerdict, { kind: "open-here" }>,
+        joinConnection: boolean,
       ): void => {
         const { agent } = verdict;
         const address = addressOf(agent);
         if (!agreesWithHeldAgentExpectation(address, verdict)) {
-          toast.error(AGENT_NOT_CHECKED_NOTICE);
+          const notice = conflictNotice(agent);
+          if (notice !== undefined) toast.error(notice);
           return;
         }
         const intent = revealAgentDestination(
@@ -362,7 +411,8 @@ export function useAgentAddressOpen(args: {
         // A different expectation held at the address is another check
         // of the one session there: this open could not be checked.
         if (install.kind === "refused") {
-          toast.error(AGENT_NOT_CHECKED_NOTICE);
+          const notice = conflictNotice(agent);
+          if (notice !== undefined) toast.error(notice);
           return;
         }
         const existing = openTileExistingInstanceId(intent);
@@ -371,6 +421,7 @@ export function useAgentAddressOpen(args: {
           ...chatOpenPlacementBinding(install, verdict.heldToken ?? null),
           ownerUserId: agent.identity.ownerUserId,
           focusOnly: verdict.focusOnly === true,
+          ...(joinConnection ? { joinConnection: true as const } : {}),
           checkDestination: (canvasState, tabId, placement) => {
             const host =
               handle === null
@@ -388,10 +439,14 @@ export function useAgentAddressOpen(args: {
               host,
             );
             if (placement.kind === "created") {
-              return verdict.expected === null
-                ? listed === "same" && readLegacyWinner()
-                : listed !== "collides";
+              if (verdict.expected !== null) return listed !== "collides";
+              return (
+                listed === "same" &&
+                ((joinConnection && source === "host") ||
+                  readListedWinner(joinConnection))
+              );
             }
+            if (joinConnection) return false;
             const canvas = canvasState.canvasByTabId[tabId];
             return (
               listed === "same" &&
@@ -404,24 +459,10 @@ export function useAgentAddressOpen(args: {
         const { placement } = placeChatOpenTile(install, () =>
           openTileReportingPlacement({ ...intent, addressAuthority }, "user"),
         );
-        const forfeited = !chatOpenInstallStillHeld(install);
-        discardUnplacedChatOpenExpectation(install, placement);
-        // An open decided here that placed nothing, other than a chat
-        // still converting (refused before the canvas) or one whose
-        // filing was forfeited (noticed then), is never silent.
-        if (
-          placement.kind === "authority-refused" ||
-          (placement.kind === "not-placed" &&
-            !opensPendingMove(intent) &&
-            !forfeited)
-        ) {
-          const token =
-            addressAuthority.deferredFiling?.token ?? addressAuthority.token;
-          toast.error(
-            AGENT_NOT_CHECKED_NOTICE,
-            token === null ? undefined : { id: chatOpenRefusalNoticeId(token) },
-          );
+        if (joinConnection && placement.kind === "created" && handle !== null) {
+          observeOpenedAgentTile(handle, agent, placement.instanceId);
         }
+        discardUnplacedChatOpenExpectation(install, placement);
         // Placed only when the open created a tile, under the id the
         // canvas gave it: a tile already open (focused instead), an open
         // that placed nothing, or one that joins the address's held
@@ -435,17 +476,43 @@ export function useAgentAddressOpen(args: {
           placed.instanceId = placement.instanceId;
         }
       };
+      const joinWhileConnecting = (): boolean => {
+        const host = taskHostNow();
+        if (
+          handle === null ||
+          handle.epicId !== shown.identity.taskId ||
+          host === null ||
+          conflictNotice(shown) !== undefined ||
+          (source === "list" && !readListedWinner(true)) ||
+          listedAgentMatch(handle.store.getState(), shown, host) !== "same" ||
+          openTileLandsOnOpenTile(chatOpenIntent(shown))
+        )
+          return false;
+        const held = heldExpectationAt(shown);
+        openHere(
+          {
+            kind: "open-here",
+            agent: shown,
+            expected: null,
+            joinsHeldExpectation: held !== null,
+            ...(held === null ? {} : { heldToken: held.token }),
+          },
+          true,
+        );
+        return true;
+      };
       const act = (verdict: AgentOpenVerdict): void => {
         if (click.signal.aborted) return;
         switch (verdict.kind) {
           case "not-identified":
-            toast.error(AGENT_NOT_IDENTIFIED_NOTICE);
+            toast.error(AGENT_MATCH_UNAVAILABLE_NOTICE);
             return;
           case "not-checked":
-            toast.error(AGENT_NOT_CHECKED_NOTICE);
+            if (!joinWhileConnecting())
+              toast.error(connectNotice(unavailableOpenNotice));
             return;
           case "open-here":
-            openHere(verdict);
+            openHere(verdict, false);
             return;
           case "open-elsewhere":
             // The request names the public id and never the address: the task
@@ -471,16 +538,10 @@ export function useAgentAddressOpen(args: {
         }
       };
       if (askClient === null && !offline) {
-        toast.error(AGENT_NOT_CHECKED_NOTICE);
+        if (!joinWhileConnecting())
+          toast.error(connectNotice(unavailableOpenNotice));
         return;
       }
-      // The task as it stands when asked, not at the click: the re-check,
-      // and the wait for the serving peer below, may outlast a move of the
-      // session to another host.
-      const taskHostNow = (): string | null =>
-        handle === null
-          ? null
-          : (getEpicSessionHandleHostId(handle) ?? canvasHostId);
       // `null` while the open task's list cannot be read against a host not
       // yet known: the collision rule needs it.
       const openTaskNow = (): OpenTaskView | null | "unknown" => {
@@ -510,7 +571,7 @@ export function useAgentAddressOpen(args: {
         return decideAgentChipClick({
           shown,
           source,
-          legacyWinner: readLegacyWinner(),
+          legacyWinner: readListedWinner(false),
           now,
           openTask,
           servingChatSubscribeVersion,
@@ -525,7 +586,7 @@ export function useAgentAddressOpen(args: {
         return decideAgentOpen({
           agent: shown,
           source,
-          legacyWinner: readLegacyWinner(),
+          legacyWinner: readListedWinner(false),
           openTask,
           servingChatSubscribeVersion: null,
         });
@@ -533,19 +594,27 @@ export function useAgentAddressOpen(args: {
       // What a click does when no lookup answered and a computer serves the
       // chat: the committed rule for each.
       const actWithoutLookup = (lookup: WithoutLookup): void => {
+        if (
+          click.signal.aborted ||
+          (lookup.kind !== "offline" && joinWhileConnecting())
+        )
+          return;
         if (lookup.kind === "fault") {
-          toastFromHostError(lookup.error, AGENT_NOT_CHECKED_NOTICE);
+          toastFromHostError(
+            lookup.error,
+            connectNotice(AGENT_LOOKUP_UNAVAILABLE_NOTICE),
+          );
           return;
         }
         if (lookup.kind === "unchecked") {
-          toast.error(AGENT_NOT_CHECKED_NOTICE);
+          toast.error(connectNotice(AGENT_LOOKUP_UNAVAILABLE_NOTICE));
           return;
         }
         act(
           decideOfflineAgentChipClick({
             shown,
             source,
-            legacyWinner: readLegacyWinner(),
+            legacyWinner: readListedWinner(false),
             heldExpectation: heldExpectationAt(shown),
             heldByOtherOwner: hasUnprovenAgentOccupant(shown),
             listed:
@@ -713,6 +782,8 @@ export function useAgentAddressOpen(args: {
       askClient,
       reask,
       offline,
+      reachable,
+      support,
       handle,
       canvasHostId,
       servingWitness,
@@ -720,6 +791,7 @@ export function useAgentAddressOpen(args: {
       directory,
       openTileReportingPlacement,
       navigate,
+      navigateNested,
       tracyOrigin,
     ],
   );

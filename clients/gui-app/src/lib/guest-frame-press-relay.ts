@@ -1,3 +1,5 @@
+import { inAppPage } from "@/lib/canvas-page";
+
 /**
  * Makes a press inside a guest frame count as a press on the frame element
  * for every overlay on the page.
@@ -31,27 +33,31 @@
  * fires again - and anything the frame does with the press itself.
  *
  * `readFrame` is read at each signal, so a frame element that is replaced in
- * place (a reloaded iframe) stays covered. Returns the detach.
+ * place (a reloaded iframe) stays covered. `page` is the document the frame
+ * is in, where those signals arrive; the press is replayed where the app's
+ * page hears about the frame (`inAppPage`). Returns the detach.
  */
 export function attachGuestFramePressRelay(
   readFrame: () => Element | null,
+  page: Document,
 ): () => void {
+  const view = page.defaultView ?? window;
   const onWindowBlur = (): void => {
     const frame = readFrame();
-    if (frame === null || document.activeElement !== frame) return;
-    if (!document.hasFocus()) return;
-    relayGuestFramePress(frame);
+    if (frame === null || page.activeElement !== frame) return;
+    if (!page.hasFocus()) return;
+    relayGuestFramePress(inAppPage(frame));
   };
   const onFocus = (event: FocusEvent): void => {
     const frame = readFrame();
     if (frame === null || event.target !== frame) return;
-    relayGuestFramePress(frame);
+    relayGuestFramePress(inAppPage(frame));
   };
-  window.addEventListener("blur", onWindowBlur);
-  document.addEventListener("focus", onFocus, true);
+  view.addEventListener("blur", onWindowBlur);
+  page.addEventListener("focus", onFocus, true);
   return () => {
-    window.removeEventListener("blur", onWindowBlur);
-    document.removeEventListener("focus", onFocus, true);
+    view.removeEventListener("blur", onWindowBlur);
+    page.removeEventListener("focus", onFocus, true);
   };
 }
 

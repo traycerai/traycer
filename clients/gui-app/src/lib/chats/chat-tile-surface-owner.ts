@@ -64,6 +64,15 @@ interface ChatTileSurfaces {
   hidden: Extract<ChatTileSurface, { kind: "hidden" }> | null;
 }
 
+export interface MountedChatTileBinding {
+  readonly occurrence: ChatTileOccurrence;
+  readonly handle: ChatSessionStoreHandle;
+  readonly address: ChatSessionAddress;
+}
+
+const mountedBindings = new Map<string, MountedChatTileBinding>();
+const mountedBindingListeners = new Set<() => void>();
+
 const surfaces = new Map<string, ChatTileSurfaces>();
 const lastProofs = new Map<string, ChatTileSurface>();
 const handleWatches = new Map<string, () => void>();
@@ -306,8 +315,37 @@ export function readChatTileSurfaceOwner(query: {
   return readSurface(surface);
 }
 
+export function subscribeMountedChatTileBindings(
+  listener: () => void,
+): () => void {
+  mountedBindingListeners.add(listener);
+  return () => {
+    mountedBindingListeners.delete(listener);
+  };
+}
+
+function notifyMountedBindings(): void {
+  for (const listener of [...mountedBindingListeners]) listener();
+}
+
+export function readMountedChatTileBinding(
+  instanceId: string,
+): MountedChatTileBinding | null {
+  const binding = mountedBindings.get(instanceId);
+  const surface = shownSurface(instanceId);
+  if (
+    binding === undefined ||
+    binding.occurrence.viewerUserId !== currentViewerUserId() ||
+    surface?.kind === "copy" ||
+    surface?.kind === "hidden"
+  ) {
+    return null;
+  }
+  return binding;
+}
+
 /** Called whenever any tile's {@link readChatTileSurfaceOwner} answer may have changed. */
-function subscribeChatTileSurface(listener: () => void): () => void {
+export function subscribeChatTileSurface(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -352,6 +390,39 @@ export function useChatTileLiveSurface(input: {
   const { epicId, chatId, hostId, instanceId, ownerTag, handle, address } =
     input;
   const viewerUserId = useAuthStore((s) => s.profile?.userId ?? null);
+  useLayoutEffect(() => {
+    if (handle === null || address === null || viewerUserId === null) {
+      return undefined;
+    }
+    const binding: MountedChatTileBinding = {
+      occurrence: {
+        epicId,
+        chatId,
+        hostId,
+        instanceId,
+        ownerTag,
+        viewerUserId,
+      },
+      handle,
+      address,
+    };
+    mountedBindings.set(instanceId, binding);
+    notifyMountedBindings();
+    return () => {
+      if (mountedBindings.get(instanceId) !== binding) return;
+      mountedBindings.delete(instanceId);
+      notifyMountedBindings();
+    };
+  }, [
+    epicId,
+    chatId,
+    hostId,
+    instanceId,
+    ownerTag,
+    viewerUserId,
+    handle,
+    address,
+  ]);
   const subscribe = useCallback(
     (onChange: () => void) =>
       handle === null ? () => undefined : handle.store.subscribe(onChange),

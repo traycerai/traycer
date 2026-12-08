@@ -14,7 +14,7 @@ import { NarrowOnlyTooltip } from "@/components/home/toolbar/narrow-only-tooltip
 import { ToolbarPillButton } from "@/components/home/toolbar/toolbar-buttons";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Badge } from "@/components/ui/badge";
-import { focusActiveComposer } from "@/lib/composer/composer-focus-registry";
+import { focusRegisteredActiveComposer } from "@/lib/composer/composer-focus-registry";
 import { cn } from "@/lib/utils";
 import { useRegionValue } from "@/lib/layout-overrides";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
@@ -211,7 +211,7 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
             return;
           }
           if (closeFocus !== "composer") return;
-          if (focusActiveComposer()) event.preventDefault();
+          if (focusRegisteredActiveComposer()) event.preventDefault();
         }}
       >
         <DropdownMenuRadioGroup
