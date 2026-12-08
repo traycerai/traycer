@@ -133,19 +133,40 @@ function loadFlushItemSizeUpdates(source: string): {
 
 /** Runs the installed measurement entry point with its surrounding scheduling
  * and averaging boundaries stubbed; sizesKnown still changes between reports. */
-function loadApplyItemSize(
-  source: string,
-): (ctx: unknown, key: string, height: number) => void {
+function loadApplyItemSize(source: string): {
+  apply: (
+    ctx: unknown,
+    key: string,
+    height: number,
+    measuredCross: number | undefined,
+  ) => void;
+  measure: (ctx: unknown) => void;
+} {
   const body = sliceFunction(source, "applyItemSize");
+  const coordinator = [
+    "updateItemSizesBatch",
+    "mergeItemSizeUpdateResult",
+    "measureContainersInLayoutEffect",
+    ...(source.includes("function readMeasuredListCross(")
+      ? ["readMeasuredListCross"]
+      : []),
+  ]
+    .map((name) => sliceFunction(source, name))
+    .join("\n");
   const factory: unknown = runInNewContext(`(function (updateOneItemSize) {
     const isItemSizeOscillating = () => false;
     const updateOtherAxisSizeIfNeeded = () => {};
     const roundSize = (size) => size;
+    const setContainerLayoutBaseline = () => {};
+    const flushItemSizeUpdates = () => {};
+    const resolveContainerItemMetadata = () => undefined;
+    const peek$ = (ctx, field) => ctx.signals.get(field);
     ${body}
-    return applyItemSize;
+    ${coordinator}
+    return { apply: applyItemSize, measure: measureContainersInLayoutEffect };
   })`);
   if (typeof factory !== "function") throw new Error("no factory");
-  const apply: unknown = Reflect.apply(factory, undefined, [
+  const functions: unknown = Reflect.apply(factory, undefined, [
     (
       ctx: { state: { sizesKnown: Map<string, number> } },
       key: string,
@@ -156,14 +177,24 @@ function loadApplyItemSize(
       return size.height - (before ?? 0);
     },
   ]);
-  if (typeof apply !== "function") throw new Error("no applyItemSize");
-  return (ctx, key, height) => {
-    Reflect.apply(apply, undefined, [
-      ctx,
-      key,
-      { height, width: 300 },
-      undefined,
-    ]);
+  if (!isRecord(functions)) throw new Error("no measurement functions");
+  const { apply, measure } = functions;
+  if (typeof apply !== "function" || typeof measure !== "function") {
+    throw new Error("no measurement functions");
+  }
+  return {
+    apply: (ctx, key, height, measuredCross) => {
+      Reflect.apply(apply, undefined, [
+        ctx,
+        key,
+        { height, width: 300 },
+        undefined,
+        measuredCross,
+      ]);
+    },
+    measure: (ctx) => {
+      Reflect.apply(measure, undefined, [ctx]);
+    },
   };
 }
 
@@ -861,7 +892,7 @@ describe("@legendapp/list web patch", () => {
   ]) {
     it(`${file} keeps the first known size across measurements before layout`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const apply = loadApplyItemSize(source);
+      const { apply } = loadApplyItemSize(source);
       const state = {
         sizesKnown: new Map([["k", 0]]),
         remeasuredKeys: undefined as LayoutState["remeasuredKeys"],
@@ -873,11 +904,72 @@ describe("@legendapp/list web patch", () => {
         props: { data: [{}], horizontal: false },
       };
       const ctx = { state };
-      apply(ctx, "k", 20);
-      apply(ctx, "k", 40);
+      apply(ctx, "k", 20, undefined);
+      apply(ctx, "k", 40, undefined);
       expect(Array.from(state.remeasuredKeys ?? [])).toEqual([
         ["k", { extent: 0 }],
       ]);
+    });
+
+    it(`${file} keeps the width sampled before an earlier row's size callback`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { measure } = loadApplyItemSize(source);
+      let width = 900;
+      const scroller = {
+        getBoundingClientRect: () => DOMRect.fromRect({ width }),
+      };
+      const edgeAnchor = {
+        key: "edge",
+        measuredExtent: 240,
+        measuredCross: 900,
+      };
+      const ctx = {
+        state: {
+          edgeAnchor,
+          sizesKnown: new Map([
+            ["earlier", 100],
+            ["edge", 240],
+          ]),
+          indexByKey: new Map([
+            ["earlier", 0],
+            ["edge", 1],
+          ]),
+          containerItemKeys: new Map([
+            ["earlier", 0],
+            ["edge", 1],
+          ]),
+          didContainersLayout: true,
+          startBuffered: 0,
+          endBuffered: 1,
+          refScroller: { current: { getScrollableNode: () => scroller } },
+          props: {
+            data: [{}, {}],
+            horizontal: false,
+            onItemSizeChanged: (info: { itemKey: string }) => {
+              if (info.itemKey === "earlier") width = 600;
+            },
+          },
+        },
+        signals: new Map([
+          ["containerItemKey0", "earlier"],
+          ["containerItemKey1", "edge"],
+        ]),
+        viewRefs: new Map(
+          [0, 1].map((id) => [
+            id,
+            {
+              current: {
+                getBoundingClientRect: () =>
+                  DOMRect.fromRect({ height: 150, width }),
+              },
+            },
+          ]),
+        ),
+      };
+      measure(ctx);
+      expect(width).toBe(600);
+      expect(ctx.state.sizesKnown.get("edge")).toBe(150);
+      expect(edgeAnchor.measuredCross).toBe(900);
     });
 
     it.each([
@@ -968,8 +1060,9 @@ describe("@legendapp/list web patch", () => {
         };
         const ctx = { state, viewRefs: new Map([[1, { current: row }]]) };
         if (fractional) {
-          loadApplyItemSize(source)(ctx, "edge", 200);
-          loadApplyItemSize(source)(ctx, "edge", 210);
+          const { apply } = loadApplyItemSize(source);
+          apply(ctx, "edge", 200, 900);
+          apply(ctx, "edge", 210, 900);
         }
         const pass = prepare(ctx);
         expect(pass).toBeDefined();

@@ -548,11 +548,13 @@ test.describe("a hydrated row at the view edge", () => {
       page,
     }) => {
       await openAt(page, "?shrinkHydration");
+      const placeholderFrom = await sizeLogLength(page);
       await page.evaluate(() => {
         if (window.__makePlaceholders === undefined)
           throw new Error("no fixture");
         window.__makePlaceholders([{ index: 30, height: 240 }]);
       });
+      await waitForRowSize(page, "row-30", 240, placeholderFrom);
       await viewSettled(page);
       const top = await rowTop(page, "row-30");
       const scroll = await scrollTop(page);
@@ -575,6 +577,7 @@ test.describe("a hydrated row at the view edge", () => {
       expect(
         await page.evaluate(() => window.__listView?.()?.lock ?? null),
       ).toBeNull();
+      const shrinkFrom = await sizeLogLength(page);
       const loaded = await page.evaluate((sameType) => {
         if (window.__loadRows === undefined) throw new Error("no fixture");
         const old = window.__edgeNode?.();
@@ -602,6 +605,7 @@ test.describe("a hydrated row at the view edge", () => {
         ),
       ).toBe(false);
       await edge.dispose();
+      await waitForRowSize(page, "row-30", 150, shrinkFrom);
       await viewSettled(page);
       await expectRowTopAt(page, "row-31", 160);
     });
@@ -656,12 +660,17 @@ test.describe("a hydrated row at the view edge", () => {
       const wideHeight = await row.evaluate(
         (element) => element.getBoundingClientRect().height,
       );
+      const narrowFrom = await sizeLogLength(page);
       await page.setViewportSize({ width: 600, height: 700 });
       await expect
         .poll(() =>
           row.evaluate((element) => element.getBoundingClientRect().height),
         )
         .toBeGreaterThan(wideHeight);
+      const narrowHeight = await row.evaluate(
+        (element) => element.getBoundingClientRect().height,
+      );
+      await waitForRowSize(page, "row-30", narrowHeight, narrowFrom);
       await viewSettled(page);
       await expectRowTopAt(page, "row-30", -80);
       if (stream) {
@@ -681,7 +690,9 @@ test.describe("a hydrated row at the view edge", () => {
           await viewSettled(page);
         }
       }
+      const widenFrom = await sizeLogLength(page);
       await page.setViewportSize({ width: 900, height: 700 });
+      await waitForRowSize(page, "row-30", wideHeight, widenFrom);
       await viewSettled(page);
       await expectRowTopAt(page, "row-30", -80);
       await edge.dispose();
