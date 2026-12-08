@@ -552,6 +552,9 @@ export class FakePoolEndpoint {
   private readonly streamVersionOverrides: Readonly<
     Record<string, { readonly major: number; readonly minor: number }>
   >;
+  private readonly omittedRpcMethodsByBackend: Readonly<
+    Record<string, readonly string[]>
+  >;
   private acknowledgeOpen: boolean;
   /** A scripted server's view of the frames; none for a rig that only reads sockets. */
   observer: PoolWireObserver | null = null;
@@ -571,6 +574,10 @@ export class FakePoolEndpoint {
       readonly streamVersionOverrides?: Readonly<
         Record<string, { readonly major: number; readonly minor: number }>
       >;
+      /** RPC methods a backend's answer leaves out; one the app's floor needs ends the session on `INCOMPATIBLE`. */
+      readonly omittedRpcMethodsByBackend?: Readonly<
+        Record<string, readonly string[]>
+      >;
       readonly acknowledgeOpen: boolean;
       readonly backendForPhysicalDial?: (dialIndex: number) => string;
     },
@@ -587,6 +594,7 @@ export class FakePoolEndpoint {
       options.omittedStreamMethodsByBackend ?? {};
     this.statusSnapshotsByBackend = options.statusSnapshotsByBackend ?? {};
     this.streamVersionOverrides = options.streamVersionOverrides ?? {};
+    this.omittedRpcMethodsByBackend = options.omittedRpcMethodsByBackend ?? {};
     this.acknowledgeOpen = options.acknowledgeOpen;
   }
 
@@ -699,7 +707,14 @@ export class FakePoolEndpoint {
     ]);
     return {
       manifest: {
-        rpc: this.rpcManifests.manifest,
+        rpc: Object.fromEntries(
+          Object.entries(this.rpcManifests.manifest).filter(
+            ([method]) =>
+              !(this.omittedRpcMethodsByBackend[backendId] ?? []).includes(
+                method,
+              ),
+          ),
+        ),
         optionalRpc: this.rpcManifests.optionalManifest,
         stream: Object.fromEntries(
           Object.entries({

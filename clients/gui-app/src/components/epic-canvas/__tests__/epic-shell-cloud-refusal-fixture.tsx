@@ -6,6 +6,7 @@ import {
   assertTestFixture,
   type FakePoolEndpoint,
   type PoolEndpointSocket,
+  type PoolTransportForTest,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { installRealPoolEndpointEnvironment } from "@/lib/registries/test-support/real-pool-endpoint-environment";
 import { renderSessionSurface } from "./epic-shell-typing-render";
@@ -17,13 +18,15 @@ export interface PoolTaskOnShell {
   readonly result: RenderResult;
   readonly presentationKind: () => string;
   readonly socketAt: (index: number) => PoolEndpointSocket;
+  /** Another real transport the app opens to the pool: a later dial. */
+  readonly dialPoolAgain: () => PoolTransportForTest;
 }
 
 /** Opens the task on a pool that answers as `endpoint` scripts, under the real shell. */
 export function openPoolTaskOnShell(
   endpoint: FakePoolEndpoint,
 ): PoolTaskOnShell {
-  installRealPoolEndpointEnvironment(endpoint, null);
+  const environment = installRealPoolEndpointEnvironment(endpoint, null);
   const controller = getEpicSessionController();
   mountTestSelectionAuthority({ hosts: [] });
   openTestEpicTab(TAB_ID, EPIC_ID, "");
@@ -33,6 +36,7 @@ export function openPoolTaskOnShell(
     result: renderSessionSurface(rig),
     presentationKind: () =>
       controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind,
+    dialPoolAgain: () => environment.openPoolTransport(endpoint),
     socketAt: (index) => {
       const socket = endpoint.sockets.at(index);
       assertTestFixture(socket, `expected pool socket ${index}`);

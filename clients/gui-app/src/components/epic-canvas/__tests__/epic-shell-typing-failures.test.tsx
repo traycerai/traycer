@@ -1,4 +1,5 @@
-import { act, waitFor } from "@testing-library/react";
+import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
+import { act, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetEpicSessionControllerForTests } from "@/lib/registries/epic-session-controller";
 import {
@@ -6,6 +7,7 @@ import {
   sendPoolTaskSnapshots,
   type PoolEndpointSocket,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
+import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 import { useWaitRigHooks } from "@/lib/registries/test-support/epic-session-wait-rig";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { openPoolTaskOnShell } from "./epic-shell-cloud-refusal-fixture";
@@ -121,12 +123,49 @@ describe("the card when Traycer cloud cannot open a task", () => {
     });
   });
 
-  it("opens the task by redialing once the cloud has memory again after a capacity refusal", async () => {
+  it("clears the card by itself when a served task's pool session ended on a missing RPC floor and a later dial is compatible", async () => {
+    const endpoint = new FakePoolEndpoint("wss://pool.test/rpc-floor", {
+      omittedStreamMethods: [],
+      omittedRpcMethodsByBackend: { "no-floor": RELEASED_FLOOR_METHOD_NAMES },
+      acknowledgeOpen: true,
+      backendForPhysicalDial: (dial) => (dial === 1 ? "no-floor" : "complete"),
+    });
+    const { result, presentationKind, socketAt, dialPoolAgain } =
+      openPoolTaskOnShell(endpoint);
+    await waitFor(() =>
+      expect(socketAt(0).subscriptions.map(({ method }) => method)).toContain(
+        "epic.state.subscribe",
+      ),
+    );
+    sendPoolTaskSnapshots(socketAt(0), "before-floor-loss", "Task");
+    await waitFor(() => expect(presentationKind()).toBe("ready"));
+
+    act(() => socketAt(0).closeFromServer());
+    await waitFor(() => expect(result.getByText(COMPUTER_COPY)).toBeTruthy(), {
+      timeout: 10_000,
+    });
+    expect(result.queryByRole("button", { name: "Retry" })).toBeNull();
+
+    dialPoolAgain();
+    await waitFor(
+      () =>
+        expect(socketAt(2).subscriptions.map(({ method }) => method)).toContain(
+          "epic.state.subscribe",
+        ),
+      { timeout: 10_000 },
+    );
+    sendPoolTaskSnapshots(socketAt(2), "floor-met", "Task");
+    await waitFor(() => expect(presentationKind()).toBe("ready"));
+    expect(result.queryByText(COMPUTER_COPY)).toBeNull();
+  });
+
+  it("shows Retry, not the unserved copy, when a retryable capacity refusal outlasts the establishing deadline, and Retry opens the task once memory is free", async () => {
     const endpoint = new FakePoolEndpoint("wss://pool.test/capacity", {
       omittedStreamMethods: [],
       acknowledgeOpen: true,
     });
-    const { presentationKind, socketAt } = openPoolTaskOnShell(endpoint);
+    const { result, presentationKind, socketAt } =
+      openPoolTaskOnShell(endpoint);
     await waitFor(() =>
       expect(socketAt(0).subscriptions.length).toBeGreaterThan(0),
     );
@@ -134,16 +173,26 @@ describe("the card when Traycer cloud cannot open a task", () => {
       retryable: true,
       taskUnavailable: "capacity",
     });
-    await waitFor(
-      () =>
-        expect(
-          socketAt(0).subscriptions.filter(
-            ({ method }) => method === "epic.status.subscribe",
-          ),
-        ).toHaveLength(2),
-      { timeout: 10_000 },
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
+    });
+    const retry = await waitFor(() =>
+      result.getByRole("button", { name: "Retry" }),
     );
-    sendPoolTaskSnapshots(socketAt(0), "memory-freed", "Task");
+    expect(
+      result.getByText("Couldn't load this task from Traycer cloud."),
+    ).toBeTruthy();
+    expect(result.queryByText(COMPUTER_COPY)).toBeNull();
+    expect(result.queryByText("Update to open this task.")).toBeNull();
+
+    fireEvent.click(retry);
+    await waitFor(() => expect(presentationKind()).toBe("establishing"));
+    await waitFor(() =>
+      expect(socketAt(-1).subscriptions.map(({ method }) => method)).toContain(
+        "epic.state.subscribe",
+      ),
+    );
+    sendPoolTaskSnapshots(socketAt(-1), "memory-freed", "Task");
     await waitFor(() => expect(presentationKind()).toBe("ready"));
   });
 

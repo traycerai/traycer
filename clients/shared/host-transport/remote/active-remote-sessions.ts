@@ -1001,6 +1001,31 @@ export function hasReadyRemoteSession(hostId: string): boolean {
   return false;
 }
 
+/**
+ * Whether a ready session to `hostId` serves every one of `methods`, read off
+ * that session's current `openAck`. With no ready session the answer is no.
+ * A session that ended terminally serves nothing, so a caller waiting on one
+ * reads a later dial through this and {@link subscribeRemoteSessionReadiness}.
+ */
+export function readyRemoteSessionServes(
+  hostId: string,
+  methods: readonly string[],
+): boolean {
+  for (const entry of entriesByKey.values()) {
+    if (
+      entry.identity.hostId === hostId &&
+      !entry.superseded &&
+      entry.session.isReady() &&
+      methods.every(
+        (method) => entry.session.getMethodSupport(method) === "supported",
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Read the exact pool identity a new acquire would use, without dialing. */
 export function readReadyPoolSessionHandshake(identity: RemoteSessionIdentity) {
   const entry = entriesByKey.get(remoteSessionCacheKey(identity));

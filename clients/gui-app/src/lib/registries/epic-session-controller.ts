@@ -138,6 +138,7 @@ import { streamPresentsSignIn } from "@/lib/host/stream-presents-sign-in";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
   hasReadyRemoteSession,
+  readyRemoteSessionServes,
   subscribeRemoteSessionReadiness,
 } from "@traycer-clients/shared/host-transport/remote";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -872,10 +873,12 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   /**
-   * An unserved task clears by itself. Once the pool connection that refused
-   * it serves the task lanes again - the reconnect a redeploy produces - the
-   * entry rebuilds exactly as Retry does. Read off the refused handle's own
-   * transport, which stays open for as long as the caller keeps the handle.
+   * An unserved task clears by itself. Once the pool serves the task lanes
+   * again - the reconnect a redeploy produces - the entry rebuilds exactly as
+   * Retry does. Read off the refused handle's own transport, which stays open
+   * for as long as the caller keeps the handle. A transport that ended on its
+   * own fatal (a pool missing this app's RPC floor) reports nothing again, so
+   * then the answer is the next ready session to the pool.
    */
   function watchUnservedLift(
     entry: ControllerEntry,
@@ -884,18 +887,28 @@ function createEpicSessionController(): EpicSessionController {
     const client = handleStreamClients.get(handle);
     if (client === undefined) return () => undefined;
     const lanesServed = (): boolean =>
-      EPIC_LANE_METHODS.every(
-        (method) => client.getMethodSupport(method) === "supported",
-      );
-    let served = lanesServed();
-    return client.subscribeMethodSupport(() => {
+      client.isClosed()
+        ? readyRemoteSessionServes(POOL_HOST_ID, EPIC_LANE_METHODS)
+        : EPIC_LANE_METHODS.every(
+            (method) => client.getMethodSupport(method) === "supported",
+          );
+    // A transport that already ended served nothing this entry saw, so the
+    // first ready session that serves the lanes is the change.
+    let served = !client.isClosed() && lanesServed();
+    const check = (): void => {
       const wasServed = served;
       served = lanesServed();
       if (wasServed || !served || entries.get(entry.epicId) !== entry) return;
       const { presentation } = entry;
       if (presentation.kind === "failed" && presentation.unserved !== undefined)
         retry(entry.epicId);
-    });
+    };
+    const stopSupport = client.subscribeMethodSupport(check);
+    const stopReadiness = subscribeRemoteSessionReadiness(check);
+    return () => {
+      stopSupport();
+      stopReadiness();
+    };
   }
 
   function present(
