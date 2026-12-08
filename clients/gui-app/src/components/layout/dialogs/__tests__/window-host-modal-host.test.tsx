@@ -25,6 +25,7 @@ import {
 } from "@testing-library/react";
 import { useEffect, useRef, type ReactNode } from "react";
 import { toast } from "sonner";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -451,6 +452,14 @@ function narratorSurface(): HTMLElement | null {
     screen.queryByTestId("window-host-modal") ??
     screen.queryByTestId("window-host-startup-card")
   );
+}
+
+/** The title of whichever presentation the narrator drew. */
+function narratorTitle(surface: HTMLElement): string | null {
+  return (
+    within(surface).queryByTestId("window-host-modal-title") ??
+    within(surface).getByTestId("window-host-startup-card-title")
+  ).textContent;
 }
 
 function applySnapshot(overrides: Partial<SelectionKernelSnapshot>): void {
@@ -1200,13 +1209,13 @@ describe("<WindowHostModalHost />", () => {
       expect(useSelectionAuthorityStore.getState().targetHostId).toBe(hostId);
       if (poolConfigured) {
         expect(narratorSurface()).toBeNull();
-        expect(screen.queryByTestId("window-host-modal")).toBeNull();
+        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
         expect(
           screen.queryByTestId("client-update-required-download-page"),
         ).toBeNull();
       } else {
         expect(
-          (await screen.findByTestId("window-host-modal")).textContent,
+          (await screen.findByTestId("window-host-startup-card")).textContent,
         ).toContain("Update Traycer to continue");
         expect(
           screen.getByTestId("client-update-required-download-page"),
@@ -1391,7 +1400,8 @@ describe("<WindowHostModalHost />", () => {
         expect(narratorSurface()).toBeNull();
       } else {
         expect(
-          (await screen.findByTestId("window-host-modal-title")).textContent,
+          (await screen.findByTestId("window-host-startup-card-title"))
+            .textContent,
         ).toBe("Host update needed");
         expect(
           screen.getByTestId("window-host-modal-update-host").textContent,
@@ -1708,12 +1718,14 @@ describe("<WindowHostModalHost />", () => {
         </HostRuntimeContext.Provider>
       </RunnerHostProvider>,
     );
-    const surface = (): HTMLElement => screen.getByTestId("window-host-modal");
+    const surface = (): HTMLElement => {
+      const drawn = narratorSurface();
+      if (drawn === null) throw new Error("the narrator draws nothing");
+      return drawn;
+    };
     const expectRefusedCover = (doorCase: RemoteDoorCase): void => {
       expect(hostDoorStateFor(hostId)?.kind).toBe(doorCase.state);
-      expect(
-        within(surface()).getByTestId("window-host-modal-title").textContent,
-      ).toBe(doorCase.coverTitle);
+      expect(narratorTitle(surface())).toBe(doorCase.coverTitle);
       expect(within(surface()).getByText(doorCase.coverLine)).toBeTruthy();
       expect(document.body.textContent).not.toContain("traycer login");
     };
@@ -1772,9 +1784,7 @@ describe("<WindowHostModalHost />", () => {
 
     await reached(log.opened.nth(1));
     expect(hostDoorStateFor(hostId)).toBeNull();
-    const titleBeforeRefusal = within(surface()).getByTestId(
-      "window-host-modal-title",
-    ).textContent;
+    const titleBeforeRefusal = narratorTitle(surface());
 
     // The host ends the connection it admitted at its recheck, refuses the
     // next three opens, then admits one. Nobody presses anything.
@@ -1810,9 +1820,7 @@ describe("<WindowHostModalHost />", () => {
     await reached(log.opened.nth(2));
 
     expect(hostDoorStateFor(hostId)).toBeNull();
-    expect(
-      within(surface()).getByTestId("window-host-modal-title").textContent,
-    ).toBe(titleBeforeRefusal);
+    expect(narratorTitle(surface())).toBe(titleBeforeRefusal);
     expect(peer.openCount).toBe(5);
     expect(peer.errors).toEqual([]);
     expect(log.closed.count()).toBe(0);
@@ -2595,9 +2603,7 @@ describe("<WindowHostModalHost />", () => {
 
       await reached(log.opened.nth(1));
       expect(hostDoorStateFor(hostId)).toBeNull();
-      const titleBeforeRefusal = within(surface()).getByTestId(
-        "window-host-modal-title",
-      ).textContent;
+      const titleBeforeRefusal = narratorTitle(surface());
 
       peer.refuseNextOpens([refusal, refusal, refusal]);
       await peer.sendSessionFatal(refusal);
@@ -2628,9 +2634,7 @@ describe("<WindowHostModalHost />", () => {
 
       expect(hostDoorStateFor(hostId)).toBeNull();
       // For host_claimed the title alone cannot tell cleared from not cleared: the store assertion above does.
-      expect(
-        within(surface()).getByTestId("window-host-modal-title").textContent,
-      ).toBe(titleBeforeRefusal);
+      expect(narratorTitle(surface())).toBe(titleBeforeRefusal);
       const waitedSinceClose = (instants: readonly number[]): number[] =>
         instants.slice(1).map((at, index) => at - log.closedAt[index]);
       expect(waitedSinceClose(log.builtAt)).toEqual(delaysMs);
@@ -2665,7 +2669,8 @@ describe("<WindowHostModalHost />", () => {
         expect(hostDoorStateFor(hostId)?.kind).toBe("older-host"),
       );
       expect(
-        (await screen.findByTestId("window-host-modal-title")).textContent,
+        (await screen.findByTestId("window-host-startup-card-title"))
+          .textContent,
       ).toBe("Host update needed");
       expect(
         screen.getByTestId("window-host-modal-update-host").textContent,
@@ -2712,7 +2717,7 @@ describe("<WindowHostModalHost />", () => {
       // That refusal is the person's sign-in's: recovery is asked, and the door is told nothing.
       await waitFor(() => expect(stream.signInRecoveryCalls()).toBe(1));
       expect(hostDoorStateFor(hostId)).toBeNull();
-      expect(screen.queryByTestId("window-host-modal")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
       expect(stream.mintCalls()).toBe(0);
     } finally {
       stream.close();
@@ -2738,7 +2743,7 @@ describe("<WindowHostModalHost />", () => {
       GATE_OPEN,
     );
 
-    expect(screen.queryByTestId("window-host-modal")).toBeNull();
+    expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
     const narrationInstanceId = narrationRound2Harness.activeInstanceId;
     expect(narrationInstanceId).not.toBe(0);
     const atFloor = fixture.directory.findById(REMOTE_HOST_ID);
@@ -2756,7 +2761,7 @@ describe("<WindowHostModalHost />", () => {
       await fixture.directory.refresh();
     });
 
-    const surface = await screen.findByTestId("window-host-modal");
+    const surface = await screen.findByTestId("window-host-startup-card");
     expect(narrationRound2Harness.activeInstanceId).toBe(narrationInstanceId);
     const belowFloor = fixture.directory.findById(REMOTE_HOST_ID);
     if (belowFloor === null || !isRemoteHostDirectoryEntry(belowFloor)) {
@@ -2770,10 +2775,11 @@ describe("<WindowHostModalHost />", () => {
     expect(surface.getAttribute("data-cause")).toBe("no-usable-host");
     expect(surface.getAttribute("data-variant")).toBe("update-host");
     expect(
-      within(surface).getByTestId("window-host-modal-title").textContent,
+      within(surface).getByTestId("window-host-startup-card-title").textContent,
     ).toBe("Host update needed");
     expect(
-      within(surface).getByTestId("window-host-modal-description").textContent,
+      within(surface).getByTestId("window-host-startup-card-description")
+        .textContent,
     ).toBe(
       "That computer's Traycer Host is running a version this app can't talk to. Update it to continue - its agents and history are untouched.",
     );
@@ -2801,7 +2807,7 @@ describe("<WindowHostModalHost />", () => {
       false,
       GATE_OPEN,
     );
-    expect(screen.queryByTestId("window-host-modal")).toBeNull();
+    expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
 
     const hostTokens = createHostTokenSource({
       persistence: createMemoryHostTokenPersistence(),
@@ -2953,14 +2959,15 @@ describe("<WindowHostModalHost />", () => {
       await fixture.directory.refresh();
     });
 
-    const surface = await screen.findByTestId("window-host-modal");
+    const surface = await screen.findByTestId("window-host-startup-card");
     expect(surface.getAttribute("data-cause")).toBe("no-usable-host");
     expect(surface.getAttribute("data-variant")).toBe("update-host");
     expect(
-      within(surface).getByTestId("window-host-modal-title").textContent,
+      within(surface).getByTestId("window-host-startup-card-title").textContent,
     ).toBe("Host update needed");
     expect(
-      within(surface).getByTestId("window-host-modal-description").textContent,
+      within(surface).getByTestId("window-host-startup-card-description")
+        .textContent,
     ).toBe(
       "That computer's Traycer Host is running a version this app can't talk to. Update it to continue - its agents and history are untouched.",
     );
@@ -2999,14 +3006,15 @@ describe("<WindowHostModalHost />", () => {
     }
     expect(belowFloor.remoteStatus.appVersion).toBe("1.5.4");
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(hostId);
-    expect(screen.getByTestId("window-host-modal")).toBe(surface);
+    expect(screen.getByTestId("window-host-startup-card")).toBe(surface);
     expect(surface.getAttribute("data-cause")).toBe("no-usable-host");
     expect(surface.getAttribute("data-variant")).toBe("update-host");
     expect(
-      within(surface).getByTestId("window-host-modal-title").textContent,
+      within(surface).getByTestId("window-host-startup-card-title").textContent,
     ).toBe("Host update needed");
     expect(
-      within(surface).getByTestId("window-host-modal-description").textContent,
+      within(surface).getByTestId("window-host-startup-card-description")
+        .textContent,
     ).toBe(
       "That computer's Traycer Host is running a version this app can't talk to. Update it to continue - its agents and history are untouched.",
     );
@@ -3035,13 +3043,14 @@ describe("<WindowHostModalHost />", () => {
       GATE_OPEN,
     );
 
-    const surface = await screen.findByTestId("window-host-modal");
+    const surface = await screen.findByTestId("window-host-startup-card");
     expect(surface.getAttribute("data-variant")).toBe("update-host");
     expect(
-      within(surface).getByTestId("window-host-modal-title").textContent,
+      within(surface).getByTestId("window-host-startup-card-title").textContent,
     ).toBe("Host update needed");
     expect(
-      within(surface).getByTestId("window-host-modal-description").textContent,
+      within(surface).getByTestId("window-host-startup-card-description")
+        .textContent,
     ).toBe(
       "That computer's Traycer Host is running a version this app can't talk to. Update it to continue - its agents and history are untouched.",
     );
@@ -3070,7 +3079,7 @@ describe("<WindowHostModalHost />", () => {
       GATE_OPEN,
     );
 
-    const surface = await screen.findByTestId("window-host-modal");
+    const surface = await screen.findByTestId("window-host-startup-card");
     expect(surface.getAttribute("data-variant")).toBe("update-host");
     expect(buttonsOf(surface)).toEqual(["Open settings"]);
     expect(within(surface).getByText("Update pending")).toBeTruthy();
@@ -3103,7 +3112,7 @@ describe("<WindowHostModalHost />", () => {
       GATE_OPEN,
     );
 
-    const surface = await screen.findByTestId("window-host-modal");
+    const surface = await screen.findByTestId("window-host-startup-card");
     expect(buttonsOf(surface)).toEqual(["Update now", "Open settings"]);
     fireEvent.click(
       within(surface).getByTestId("window-host-modal-update-host"),
@@ -3162,10 +3171,10 @@ describe("<WindowHostModalHost />", () => {
     // also satisfy every "absent" assertion below, and that exact shape has
     // already bitten this branch three times.
     await waitFor(() => {
-      expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
     expect(
-      screen.getByTestId("window-host-modal").getAttribute("data-cause"),
+      screen.getByTestId("window-host-startup-card").getAttribute("data-cause"),
     ).toBe("no-usable-host");
     const openSettings = screen.getByTestId("window-host-modal-open-settings");
     expect(openSettings).toBeTruthy();
@@ -3190,7 +3199,7 @@ describe("<WindowHostModalHost />", () => {
     expect(screen.getByTestId("window-host-modal-retry")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
     expect(openSettings.getAttribute("data-emphasis")).toBe("button");
-    expect(buttonsOf(screen.getByTestId("window-host-modal"))).toEqual([
+    expect(buttonsOf(screen.getByTestId("window-host-startup-card"))).toEqual([
       "Show details",
       "Retry",
       "Open settings",
@@ -3226,7 +3235,7 @@ describe("<WindowHostModalHost />", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
     const messageEl = screen.queryByTestId("host-ensure-failure-message");
     expect(messageEl).not.toBeNull();
@@ -3257,7 +3266,7 @@ describe("<WindowHostModalHost />", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
     expect(screen.queryByTestId("host-ensure-failure-message")).toBeNull();
     // Today's attempt body, unchanged by the new field's absence.
@@ -3286,7 +3295,7 @@ describe("<WindowHostModalHost />", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
     expect(screen.queryByTestId("local-host-loading-stage")).toBeNull();
     expect(screen.queryByTestId("local-host-bootstrap-log-path")).toBeNull();
@@ -3434,7 +3443,7 @@ describe("<WindowHostModalHost />", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
     expect(screen.queryByTestId("local-host-bootstrap-details")).toBeNull();
     expect(screen.queryByTestId("local-host-bootstrap-log-path")).toBeNull();
@@ -3685,10 +3694,10 @@ describe("<WindowHostModalHost />", () => {
       undefined,
     );
 
-    expect(screen.queryByTestId("window-host-modal")).toBeNull();
+    expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
   });
 
-  it("closes by re-derivation: a later snapshot naming a ready effective host makes the modal disappear with no user interaction", async () => {
+  it("closes by re-derivation: a later snapshot naming a ready effective host makes the card disappear with no user interaction", async () => {
     applySnapshot({
       attached: true,
       effectiveHostId: null,
@@ -3703,7 +3712,7 @@ describe("<WindowHostModalHost />", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
 
     applySnapshot({
@@ -3716,7 +3725,7 @@ describe("<WindowHostModalHost />", () => {
     });
 
     await waitFor(() => {
-      expect(screen.queryByTestId("window-host-modal")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
     });
   });
 
@@ -3786,7 +3795,7 @@ describe("<WindowHostModalHost />", () => {
     });
   });
 
-  it("narrates a NON-ensure mutation lane: the modal reads the lane's own kind", async () => {
+  it("narrates a NON-ensure mutation lane: the card reads the lane's own kind", async () => {
     // Actor- AND kind-agnostic. Filtering the lane to `ensure` is the shape the
     // legacy install card used, and it is why a restart or an update running
     // under a window that nothing can serve rendered a silent card.
@@ -3811,7 +3820,7 @@ describe("<WindowHostModalHost />", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
     expect(
       screen.getByTestId("window-host-modal-progress").textContent,
@@ -3848,12 +3857,14 @@ describe("<WindowHostModalHost />", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
     expect(
-      screen.getByTestId("window-host-modal").getAttribute("data-variant"),
+      screen
+        .getByTestId("window-host-startup-card")
+        .getAttribute("data-variant"),
     ).toBe("update-host");
-    expect(buttonsOf(screen.getByTestId("window-host-modal"))).toEqual([
+    expect(buttonsOf(screen.getByTestId("window-host-startup-card"))).toEqual([
       "Update now",
       "Open settings",
     ]);
@@ -3901,24 +3912,26 @@ describe("<WindowHostModalHost />", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
 
     // Premise, positively: the narration really is arm 2 - `update-host`, and
     // quoting the REMOTE lease's version rather than the target's. Without
     // this the assertion below could pass on an arm-1 render.
     expect(
-      screen.getByTestId("window-host-modal").getAttribute("data-variant"),
+      screen
+        .getByTestId("window-host-startup-card")
+        .getAttribute("data-variant"),
     ).toBe("update-host");
-    expect(screen.getByTestId("window-host-modal").textContent).toContain(
-      "0.9.0",
-    );
+    expect(
+      screen.getByTestId("window-host-startup-card").textContent,
+    ).toContain("0.9.0");
 
     expect(
       screen.getByTestId("window-host-modal-update-host").textContent,
     ).toBe("Update now");
     expect(
-      screen.getByTestId("window-host-modal-description").textContent,
+      screen.getByTestId("window-host-startup-card-description").textContent,
     ).toBe(
       "That computer's Traycer Host is running a version this app can't talk to. Update it to continue - its agents and history are untouched.",
     );
@@ -3958,7 +3971,7 @@ describe("<WindowHostModalHost />", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
     expect(screen.queryByTestId("window-host-modal-update-host")).toBeNull();
   });
@@ -4080,10 +4093,12 @@ describe("<WindowHostModalHost />", () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+        expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
       });
       expect(
-        screen.getByTestId("window-host-modal").getAttribute("data-cause"),
+        screen
+          .getByTestId("window-host-startup-card")
+          .getAttribute("data-cause"),
       ).toBe("no-usable-host");
       expect(screen.getAllByTestId("local-host-body")).toHaveLength(1);
       const emptyArmBody = screen.getByTestId("local-host-body");
@@ -4124,7 +4139,7 @@ describe("<WindowHostModalHost />", () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+        expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
       });
       const panel = screen.getByTestId("local-host-bootstrap-details");
       const toggle = screen.getByTestId("local-host-loading-toggle-details");
@@ -4245,7 +4260,11 @@ describe("<WindowHostModalHost />", () => {
       GATE_OPEN,
     );
     return {
-      surface: await screen.findByTestId("window-host-modal"),
+      surface: await waitFor(() => {
+        const drawn = narratorSurface();
+        if (drawn === null) throw new Error("the narrator draws nothing");
+        return drawn;
+      }),
       runnerHost,
     };
   }
@@ -4345,7 +4364,7 @@ describe("<WindowHostModalHost />", () => {
       ),
     );
     expect(rebuildNow).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId("window-host-modal")).toBe(surface);
+    expect(narratorSurface()).toBe(surface);
     stopHearing();
   });
 
@@ -4703,11 +4722,9 @@ describe("<WindowHostModalHost />", () => {
       expect(document.body.style.pointerEvents).not.toBe("none");
     });
 
-    // The novelty guard: a narrator that had simply stopped drawing the dialog
-    // everywhere would pass the case above just as well as one that forks on
-    // the product signal, and the dialog is still the honest form on a shell
-    // whose app is driven with a pointer.
-    it("leaves the dialog in place on every other shell", async () => {
+    // The card is the form on every shell: a dialog over a document that is
+    // still editable takes the caret from it.
+    it("draws the card on every other shell too, and never the dialog", async () => {
       setMobileApp(false);
       applyPostLatchEmptyFleet();
 
@@ -4718,8 +4735,109 @@ describe("<WindowHostModalHost />", () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+        expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
       });
+      expect(screen.queryByTestId("window-host-modal")).toBeNull();
+      expect(screen.queryByTestId("window-host-modal-overlay")).toBeNull();
+    });
+  });
+  describe("over a mounted app with an editable document", () => {
+    function mountApp(): HTMLInputElement {
+      render(
+        <div data-testid="app-root">
+          <input aria-label="document" data-testid="app-editor" />
+        </div>,
+      );
+      const editor = screen.getByTestId("app-editor");
+      if (!(editor instanceof HTMLInputElement))
+        throw new Error("the app's editor must be an input");
+      editor.focus();
+      return editor;
+    }
+
+    function applyServing(): void {
+      applySnapshot({
+        attached: true,
+        effectiveHostId: REMOTE_HOST_ID,
+        targetHostId: REMOTE_HOST_ID,
+        leases: [
+          lease({ hostId: REMOTE_HOST_ID, status: "ready", dead: null }),
+        ],
+      });
+    }
+
+    function applyNoUsableHost(): void {
+      applySnapshot({
+        attached: true,
+        effectiveHostId: null,
+        targetHostId: REMOTE_HOST_ID,
+        leases: [deadLease(REMOTE_HOST_ID, { reason: "offline" })],
+        selectionRevision: 2,
+      });
+    }
+
+    it("a no-usable-host verdict over a mounted app leaves focus where it was and draws the card", async () => {
+      const user = userEvent.setup();
+      applyServing();
+      const editor = mountApp();
+      renderHost(
+        { ...EMPTY_PRESENTATION, targetKind: "remote" },
+        false,
+        undefined,
+      );
+      expect(document.activeElement).toBe(editor);
+
+      applyNoUsableHost();
+
+      const card = await screen.findByTestId("window-host-startup-card");
+      expect(card.getAttribute("data-cause")).toBe("no-usable-host");
+      expect(within(card).getByTestId("window-host-modal-retry")).toBeTruthy();
+      expect(screen.queryByTestId("window-host-modal")).toBeNull();
+      expect(document.activeElement).toBe(editor);
+      expect(document.body.style.pointerEvents).not.toBe("none");
+      expect(
+        getComputedStyle(screen.getByTestId("app-root")).pointerEvents,
+      ).not.toBe("none");
+
+      await user.keyboard("kept");
+      expect(editor.value).toBe("kept");
+    });
+
+    it("when a peer serves again, the card goes away and focus is still in the editor", async () => {
+      applyServing();
+      const editor = mountApp();
+      renderHost(
+        { ...EMPTY_PRESENTATION, targetKind: "remote" },
+        false,
+        undefined,
+      );
+      applyNoUsableHost();
+      await screen.findByTestId("window-host-startup-card");
+
+      applySnapshot({
+        attached: true,
+        effectiveHostId: REMOTE_HOST_ID,
+        targetHostId: REMOTE_HOST_ID,
+        leases: [
+          lease({ hostId: REMOTE_HOST_ID, status: "ready", dead: null }),
+        ],
+        selectionRevision: 3,
+      });
+
+      await waitFor(() => expect(narratorSurface()).toBeNull());
+      expect(document.activeElement).toBe(editor);
+    });
+
+    it("a door cover over a mounted app is still the modal", async () => {
+      mountApp();
+
+      const { surface } = await renderDoorCover({
+        hostId: LOCAL_HOST_ID,
+        kind: "token-unavailable",
+        detail: null,
+      });
+
+      expect(surface.getAttribute("data-testid")).toBe("window-host-modal");
       expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
     });
   });
