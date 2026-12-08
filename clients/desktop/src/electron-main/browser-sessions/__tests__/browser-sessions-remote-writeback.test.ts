@@ -185,6 +185,18 @@ function acceptanceFrame(
   };
 }
 
+function releaseFrame(
+  capability: BrowserViewNativeTabCapability,
+): BrowserSessionsServerFrame {
+  return {
+    kind: "releaseElectronTab",
+    hasBinaryPayload: false,
+    sessionId: capability.sessionId,
+    tabId: capability.tabId,
+    registrationId: capability.registrationId,
+  };
+}
+
 async function openRemoteStream(
   harness: RegistryHarness,
   registry: BrowserSessionsRegistry,
@@ -1584,5 +1596,189 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     expect(
       remotePartitionEntryFor("user-1", "remote-v25")?.pendingForgetAt,
     ).toBe(777);
+  });
+
+  it("sends a released primary tab's owed write-back on the releasing stream, ahead of that release's remotePartitionReleaseFlushed", async () => {
+    const harness = createRegistryHarness();
+    const home = makeRemoteDirectoryEntry({
+      hostId: "remote-home",
+      kind: "personal",
+      ownerId: "user-1",
+      ownerKind: "user",
+    });
+    harness.publishDirectoryEntry("remote-home", home);
+    harness.resolveHost = async () => home;
+
+    // What the real flush does with a sign-in still in its coalescing window:
+    // hands the partition's owed change to the registry to route.
+    const signIn = makeDelta(
+      "app.test",
+      [makeCookie("app_sid", "app.test")],
+      [],
+      5_000,
+    );
+    let routeTo: BrowserSessionsRegistry | null = null;
+    let owed: BrowserRemotePartitionCookiesDelta | null = null;
+    const flushed: string[] = [];
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: async () => [makeCookie("attach_sid", "app.test")],
+        flushPartition: async (userId, hostId) => {
+          flushed.push(hostId);
+          const delta = owed;
+          owed = null;
+          if (delta !== null) {
+            routeTo?.sendRemotePartitionCookiesDelta(userId, hostId, delta);
+          }
+        },
+      },
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    registries.push(registry);
+    routeTo = registry;
+
+    // Two windows on one home, each holding a primary tab: either could carry
+    // the change, and each connection reaches the home on its own transport.
+    const { session: other } = await openAcceptedPrimaryRemoteStream(
+      harness,
+      registry,
+      { windowId: "win-1", hostId: "remote-home", minor: 6, tabId: "tab-1" },
+    );
+    const { session: releasing, capability } =
+      await openAcceptedPrimaryRemoteStream(harness, registry, {
+        windowId: "win-2",
+        hostId: "remote-home",
+        minor: 6,
+        tabId: "tab-2",
+      });
+    await vi.waitFor(() => {
+      expect(other.framesOfKind("remotePartitionCookiesSnapshot")).toHaveLength(
+        1,
+      );
+      expect(
+        releasing.framesOfKind("remotePartitionCookiesSnapshot"),
+      ).toHaveLength(1);
+    });
+
+    // The sign-in is still owed when the home releases the tab.
+    flushed.length = 0;
+    owed = signIn;
+    releasing.emit(releaseFrame(capability), null);
+    await vi.waitFor(() =>
+      expect(
+        releasing.framesOfKind("remotePartitionReleaseFlushed"),
+      ).toHaveLength(1),
+    );
+
+    expect(flushed).toEqual(["remote-home"]);
+    expect(
+      releasing.sentFrames.filter(
+        (frame) =>
+          frame.kind === "remotePartitionCookiesDelta" ||
+          frame.kind === "remotePartitionReleaseFlushed",
+      ),
+    ).toEqual([
+      {
+        kind: "remotePartitionCookiesDelta",
+        hasBinaryPayload: false,
+        ...signIn,
+      },
+      {
+        kind: "remotePartitionReleaseFlushed",
+        hasBinaryPayload: false,
+        sessionId: capability.sessionId,
+        tabId: capability.tabId,
+        registrationId: capability.registrationId,
+      },
+    ]);
+    expect(other.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
+    expect(other.framesOfKind("remotePartitionReleaseFlushed")).toEqual([]);
+  });
+
+  it("answers a release of an isolated tab without a flush, and sends no answer below @2.6", async () => {
+    const harness = createRegistryHarness();
+    const home26 = makeRemoteDirectoryEntry({
+      hostId: "remote-26",
+      kind: "personal",
+      ownerId: "user-1",
+      ownerKind: "user",
+    });
+    const home25 = makeRemoteDirectoryEntry({
+      hostId: "remote-25",
+      kind: "personal",
+      ownerId: "user-1",
+      ownerKind: "user",
+    });
+    const entries = new Map<string, RemoteHostDirectoryEntry>([
+      ["remote-26", home26],
+      ["remote-25", home25],
+    ]);
+    harness.publishDirectoryEntry("remote-26", home26);
+    harness.publishDirectoryEntry("remote-25", home25);
+    harness.resolveHost = async (hostId) => entries.get(hostId) ?? null;
+    const flushed: string[] = [];
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: async () => [makeCookie("attach_sid", "app.test")],
+        flushPartition: async (_userId, hostId) => {
+          flushed.push(hostId);
+        },
+      },
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    registries.push(registry);
+
+    const isolated = await openRemoteStream(harness, registry, {
+      windowId: "win-iso",
+      hostId: "remote-26",
+      minor: 6,
+      scope: OPEN_BASE.scope,
+    });
+    await acceptRemoteDesktop(isolated, "win-iso", true);
+    const isolatedTab = await provisionRemoteTab(isolated, {
+      hostId: "remote-26",
+      requestId: "req-iso",
+      sessionId: "sess-iso",
+      tabId: "tab-iso",
+      requestedUrl: "https://app.test/",
+      profile: "isolated",
+      accept: true,
+    });
+    await vi.waitFor(() =>
+      expect(
+        isolated.framesOfKind("remotePartitionCookiesSnapshot"),
+      ).toHaveLength(1),
+    );
+    flushed.length = 0;
+    isolated.emit(releaseFrame(isolatedTab), null);
+    await vi.waitFor(() =>
+      expect(isolated.framesOfKind("remotePartitionReleaseFlushed")).toEqual([
+        {
+          kind: "remotePartitionReleaseFlushed",
+          hasBinaryPayload: false,
+          sessionId: isolatedTab.sessionId,
+          tabId: isolatedTab.tabId,
+          registrationId: isolatedTab.registrationId,
+        },
+      ]),
+    );
+    expect(flushed).toEqual([]);
+
+    const { session: v25, capability: v25Tab } =
+      await openAcceptedPrimaryRemoteStream(harness, registry, {
+        windowId: "win-25",
+        hostId: "remote-25",
+        minor: 5,
+        tabId: "tab-25",
+      });
+    flushed.length = 0;
+    v25.emit(releaseFrame(v25Tab), null);
+    await vi.waitFor(() => expect(flushed).toEqual(["remote-25"]));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(v25.framesOfKind("remotePartitionReleaseFlushed")).toEqual([]);
   });
 });

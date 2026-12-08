@@ -167,6 +167,23 @@ export interface ElectronTabsOptions {
    */
   readonly onTabBound: (capability: BrowserViewNativeTabCapability) => void;
   readonly onTabReleased: (capability: BrowserViewNativeTabCapability) => void;
+  /**
+   * A host-requested release of an accepted `primary` tab closed its guest:
+   * send the write-back its partition still owes. Awaited while the tab still
+   * counts as held ({@link ElectronTabs.hasLivePrimaryTab}), so that write-back
+   * is admitted and routed as the tab's own. Never rejects.
+   */
+  readonly flushPrimaryRelease: () => Promise<void>;
+  /**
+   * A `releaseElectronTab` from the host has settled, its write-back flush
+   * included, whether or not it found a guest to close.
+   */
+  readonly onReleaseSettled: (
+    frame: Extract<
+      BrowserSessionsServerFrame,
+      { readonly kind: "releaseElectronTab" }
+    >,
+  ) => void;
   readonly onDemandChanged: () => void;
   /** `null` where this desktop offers no capture. */
   readonly nativeCapture: ElectronTabsNativeCapture | null;
@@ -202,6 +219,8 @@ export interface ElectronTabs {
   liveTabs(): readonly BrowserViewNativeTabCapability[];
   /** Whether this stream owns a host-accepted primary tab (or is finishing its close). */
   hasLivePrimaryTab(): boolean;
+  /** Whether a host-requested release of a `primary` tab is still settling here. */
+  isReleasingPrimaryTab(): boolean;
   /** Marks a closed primary tab registration retired after last-tab cookie flush completes. */
   retireClosedPrimaryRegistration(
     capability: BrowserViewNativeTabCapability,
@@ -776,9 +795,11 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       retireBirth(birth, false);
       const pendingRelease = releaseBirth(birth);
       return keepPrimaryDuringRelease
-        ? pendingRelease.finally(() => {
-            primaryReleasesInFlight -= 1;
-          })
+        ? pendingRelease
+            .finally(() => options.flushPrimaryRelease())
+            .finally(() => {
+              primaryReleasesInFlight -= 1;
+            })
         : pendingRelease;
     };
     return birth.provisioned === null
@@ -1036,7 +1057,11 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           if (connected && !disposed) void acceptCreate(frame);
           return;
         case "releaseElectronTab":
-          if (connected && !disposed) void release(frame);
+          if (connected && !disposed) {
+            void release(frame).finally(() => {
+              options.onReleaseSettled(frame);
+            });
+          }
           return;
         case "releaseStaleElectronGuest":
           if (connected && !disposed) releaseStale(frame);
@@ -1094,6 +1119,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           ? []
           : [provisioned];
       }),
+    isReleasingPrimaryTab: () => !disposed && primaryReleasesInFlight > 0,
     hasLivePrimaryTab: () => {
       if (disposed) return false;
       if (primaryReleasesInFlight > 0) return true;

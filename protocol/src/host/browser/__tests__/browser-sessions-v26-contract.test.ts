@@ -55,6 +55,13 @@ const v26ClientFrames = [
     hasBinaryPayload: false,
     forgottenAt: 3_000,
   },
+  {
+    kind: "remotePartitionReleaseFlushed",
+    hasBinaryPayload: false,
+    sessionId: "browser-session-1",
+    tabId: "browser-tab-1",
+    registrationId: "registration-1",
+  },
 ] as const;
 
 describe("browser.sessions@2.6 contract", () => {
@@ -148,6 +155,15 @@ describe("browser.sessions@2.6 contract", () => {
       browserSessionsClientFrameSchema.safeParse({
         kind: "forgetRemotePartitionCookies",
         hasBinaryPayload: false,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      browserSessionsClientFrameSchema.safeParse({
+        kind: "remotePartitionReleaseFlushed",
+        hasBinaryPayload: false,
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
       }).success,
     ).toBe(false);
 

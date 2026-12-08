@@ -2085,6 +2085,22 @@ const browserSessionsClientFrameV26Arms = [
       })
       .strict(),
   ),
+  lazySchema(() =>
+    z
+      .object({
+        // Answers a host-requested `releaseElectronTab` on a remote desktop
+        // route once the release has settled: every write-back the released
+        // tab's remote partition owed was sent on this connection before this
+        // frame. A page the home reopens in that tab's place is seeded after
+        // it ("Continue on phone").
+        kind: z.literal("remotePartitionReleaseFlushed"),
+        ...textFrameFields,
+        sessionId: z.string(),
+        tabId: z.string(),
+        registrationId: z.string(),
+      })
+      .strict(),
+  ),
 ] as const;
 
 /** The live `browser.sessions` client line, `@2.6`. */
@@ -2147,6 +2163,7 @@ export const BROWSER_SESSIONS_V26_CLIENT_FRAME_KINDS = [
   "remotePartitionCookiesSnapshot",
   "remotePartitionCookiesDelta",
   "forgetRemotePartitionCookies",
+  "remotePartitionReleaseFlushed",
 ] as const satisfies readonly BrowserSessionsClientFrame["kind"][];
 
 export function projectBrowserTabInfoToV24(
@@ -2215,6 +2232,7 @@ export function projectBrowserSessionsClientFrameToV25(
     case "remotePartitionCookiesSnapshot":
     case "remotePartitionCookiesDelta":
     case "forgetRemotePartitionCookies":
+    case "remotePartitionReleaseFlushed":
       return null;
     default:
       return frame;
@@ -2554,7 +2572,9 @@ export const browserSessionsV25 = defineStreamRpcContract({
 
 /**
  * Per-account remote-partition cookie write-back (`remotePartitionCookiesSnapshot`,
- * `remotePartitionCookiesDelta`, `forgetRemotePartitionCookies`).
+ * `remotePartitionCookiesDelta`, `forgetRemotePartitionCookies`) and the
+ * release-flush answer that orders a reopen after it
+ * (`remotePartitionReleaseFlushed`).
  */
 export const browserSessionsV26 = defineStreamRpcContract({
   method: "browser.sessions",

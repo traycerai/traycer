@@ -558,6 +558,11 @@ export class BrowserSessionsRegistry {
    * holds a live `primary` tab and whose attach sync has completed (or
    * queues behind an attach sync currently reading its initial snapshot).
    * Returns `false` otherwise so the caller queues removals offline.
+   *
+   * A stream still settling a host-requested release of a `primary` tab is
+   * tried first. The home seeds the page it reopens in that tab's place only
+   * after the release's `remotePartitionReleaseFlushed`, and that answer
+   * follows this delta only on the same connection.
    */
   sendRemotePartitionCookiesDelta(
     userId: string,
@@ -565,7 +570,11 @@ export class BrowserSessionsRegistry {
     delta: BrowserRemotePartitionCookiesDelta,
   ): boolean {
     let bufferingCandidate: BrowserSessionsStream | null = null;
-    for (const stream of this.streams.values()) {
+    const releasingFirst = [...this.streams.values()].sort(
+      (a, b) =>
+        Number(b.isReleasingPrimaryTab()) - Number(a.isReleasingPrimaryTab()),
+    );
+    for (const stream of releasingFirst) {
       if (!stream.matchesRemotePartitionDeltaTarget(userId, hostId)) continue;
       if (stream.sendRemotePartitionCookiesDeltaIfSynced(delta)) return true;
       if (
@@ -795,6 +804,8 @@ class BrowserSessionsStream {
   private remotePartitionAttachBufferingConnectionId: string | null = null;
   private readonly remotePartitionAttachQueue: BrowserRemotePartitionCookiesDelta[] =
     [];
+  /** The latest attach sync, which a release's flush waits behind. */
+  private remotePartitionAttachSyncRun: Promise<void> | null = null;
 
   /** A registry refresh retires the old owner before another frame is used. */
   retireIfOwnerChanged(): void {
@@ -1014,6 +1025,10 @@ class BrowserSessionsStream {
       onTabReleased: (capability) => {
         this.emit({ kind: "tabReleased", capability });
       },
+      flushPrimaryRelease: () => this.flushRemotePartitionForRelease(),
+      onReleaseSettled: (frame) => {
+        this.answerReleaseFlushed(frame);
+      },
       // Restore can replace the last birth in one synchronous step. Observe
       // the completed transition, not its temporary empty bookkeeping.
       onDemandChanged: () => queueMicrotask(() => this.releaseIfUnused()),
@@ -1131,6 +1146,10 @@ class BrowserSessionsStream {
 
   holdsLivePrimaryTab(): boolean {
     return this.electronTabs?.hasLivePrimaryTab() ?? false;
+  }
+
+  isReleasingPrimaryTab(): boolean {
+    return this.electronTabs?.isReleasingPrimaryTab() ?? false;
   }
 
   matchesRemotePartitionDeltaTarget(userId: string, hostId: string): boolean {
@@ -1689,7 +1708,8 @@ class BrowserSessionsStream {
         this.remotePartitionAttachSyncStartedConnectionId !== connectionId
       ) {
         this.remotePartitionAttachSyncStartedConnectionId = connectionId;
-        void this.runRemotePartitionAttachSync(connectionId);
+        this.remotePartitionAttachSyncRun =
+          this.runRemotePartitionAttachSync(connectionId);
       }
       return;
     }
@@ -1831,6 +1851,50 @@ class BrowserSessionsStream {
           );
         });
     }
+  }
+
+  /**
+   * The home released one of this route's `primary` tabs, usually to reopen
+   * its page elsewhere ("Continue on phone"). What this home's partition still
+   * owes is sent now, behind any attach sync in progress and while the tab
+   * still counts as held, so it is admitted and routed here as the tab's own
+   * write-back. Never rejects: the release's answer follows either way.
+   */
+  private async flushRemotePartitionForRelease(): Promise<void> {
+    const userId = this.openedUserId;
+    if (userId === null || !this.openedPersonalRemote) return;
+    try {
+      await this.remotePartitionAttachSyncRun;
+      await this.deps.remotePartitions.flushPartition(userId, this.hostId);
+    } catch (error) {
+      log.warn(
+        "[browser-sessions] flushing a remote partition after a release failed",
+        {
+          hostId: this.hostId,
+          error: describeLogError(error),
+        },
+      );
+    }
+  }
+
+  /**
+   * A remote route's answer to a settled `releaseElectronTab`: everything the
+   * release owed has gone out on this connection ahead of it. Sent for every
+   * release, flushed or not, so a home waiting on it never waits out its bound
+   * for a tab this desktop had nothing to send for.
+   */
+  private answerReleaseFlushed(
+    frame: Extract<
+      BrowserSessionsServerFrame,
+      { readonly kind: "releaseElectronTab" }
+    >,
+  ): void {
+    if (this.disposed || this.openedLocally !== false) return;
+    this.client?.sendRemotePartitionReleaseFlushed({
+      sessionId: frame.sessionId,
+      tabId: frame.tabId,
+      registrationId: frame.registrationId,
+    });
   }
 
   private async runRemotePartitionAttachSync(
