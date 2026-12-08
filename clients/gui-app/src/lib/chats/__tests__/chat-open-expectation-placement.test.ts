@@ -182,7 +182,7 @@ describe("several ordinary arrivals in one desktop snapshot while an entry is he
       }
       // Applying the desktop's snapshot writes nothing back to the desktop.
       expect(desktopWrites).toHaveLength(writesBefore);
-      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(toastError).not.toHaveBeenCalled();
     });
   });
 });
