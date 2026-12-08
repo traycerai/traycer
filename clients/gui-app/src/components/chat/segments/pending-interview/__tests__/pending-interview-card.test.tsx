@@ -2711,7 +2711,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
         isEligible: () => partner.isConnected,
       },
       false,
-      () => false,
+      () => true,
     );
 
     try {

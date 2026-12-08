@@ -254,6 +254,7 @@ function baseInput(
     slashCatalog: null,
     mentionRoots: [],
     fallbackToGlobalMentionRoots: false,
+    isActive: true,
     currentEpicId: "epic-1",
     node: { id: "chat-1", instanceId: "tile-1", name: "Chat" },
     chatTitle: null,
