@@ -26,6 +26,7 @@ import {
   type AccountContext,
 } from "@traycer/protocol/common/schemas";
 import type { RateLimitChatCredential } from "@traycer/protocol/host";
+import type { ProviderId } from "@traycer/protocol/host/provider-ids";
 import type { ProvidersConsumeRateLimitResetCreditRequest } from "@traycer/protocol/host/rate-limit";
 import type {
   ProviderAuthStatus,
@@ -811,11 +812,12 @@ const CHAT_CREDENTIAL_COPY: ReadonlyArray<
 ];
 
 function chatCredentialEnvelope(
+  provider: ProviderId,
   chatCredential: RateLimitChatCredential,
 ): ProviderRateLimitEnvelope {
   return {
     latest: {
-      provider: "claude-code",
+      provider,
       available: false,
       reason: "rate_limits_not_available",
       chatCredential,
@@ -3202,7 +3204,7 @@ describe("<RateLimitPopover /> per-provider states", () => {
       ];
       mocks.results = {
         "claude-code": {
-          data: chatCredentialEnvelope(credential),
+          data: chatCredentialEnvelope("claude-code", credential),
           isPending: false,
           isFetching: false,
           isError: false,
@@ -3223,6 +3225,37 @@ describe("<RateLimitPopover /> per-provider states", () => {
       expect(screen.queryByText(/Usage limits unavailable/)).toBeNull();
     },
   );
+
+  it("names the Antigravity plan when an Antigravity account's chats use GEMINI_API_KEY", () => {
+    mocks.configured = [
+      {
+        providerId: "antigravity",
+        lane: "ephemeralProcess",
+        profiles: undefined,
+      },
+    ];
+    mocks.results = {
+      antigravity: {
+        data: chatCredentialEnvelope("antigravity", {
+          kind: "api-key",
+          source: "GEMINI_API_KEY",
+        }),
+        isPending: false,
+        isFetching: false,
+        isError: false,
+        dataUpdatedAt: NOW - 90_000,
+        refetch: vi.fn(() => Promise.resolve({})),
+      },
+    };
+    renderPopover();
+    const notice = screen.getByText(
+      (_content, element) =>
+        element?.tagName === "P" &&
+        element.textContent ===
+          "Chats here are billed to GEMINI_API_KEY, not your Antigravity plan, so there are no plan limits to show.",
+    );
+    expect(notice.querySelector("code")?.textContent).toBe("GEMINI_API_KEY");
+  });
 
   it("shows Refreshing instead of an updated timestamp while this target is fetching", () => {
     // The label's `refreshing` state is this exact target's own

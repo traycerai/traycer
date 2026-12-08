@@ -3175,7 +3175,12 @@ function RateLimitProviderBody({
       );
     case "unavailable":
       if (state.chatCredential !== null) {
-        return <ChatCredentialNotice credential={state.chatCredential} />;
+        return (
+          <ChatCredentialNotice
+            provider={state.provider}
+            credential={state.chatCredential}
+          />
+        );
       }
       return (
         <div className="flex flex-col items-start gap-1.5">
