@@ -17,6 +17,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { openNativelyElsewhereSentence } from "./browser-native-elsewhere";
 
 export interface BrowserNativeElsewhereSurfaceProps {
   readonly sessionId: string;
@@ -118,6 +119,28 @@ export function BrowserContinueHereButton(props: {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * A tab drawn in a desktop app on another device that is not offered here
+ * (see {@link offersContinueHere}): where it is, and nothing to press.
+ */
+export function BrowserNativeElsewhereNote(props: {
+  readonly nativePlacement: BrowserTabNativePlacement | null;
+}) {
+  const deviceLabel = props.nativePlacement?.deviceLabel?.trim() ?? "";
+  return (
+    <div
+      data-testid="browser-native-elsewhere-note"
+      className="flex h-full w-full items-center justify-center px-6 text-center"
+    >
+      <p role="status" className="max-w-md text-ui-sm text-muted-foreground">
+        {openNativelyElsewhereSentence(
+          deviceLabel.length > 0 ? deviceLabel : "another device",
+        )}
+      </p>
+    </div>
   );
 }
 

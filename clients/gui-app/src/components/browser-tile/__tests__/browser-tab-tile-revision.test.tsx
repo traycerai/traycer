@@ -106,9 +106,14 @@ const AWAKE = { kind: "headless", revision: 2 } as const;
 interface TileExtras {
   readonly reopenTabHere: BrowserReopenTabHere | null;
   readonly nativePlacement: BrowserTabInfo["nativePlacement"];
+  readonly openedBy: BrowserSessionOpener;
 }
 
-const NO_EXTRAS: TileExtras = { reopenTabHere: null, nativePlacement: null };
+const NO_EXTRAS: TileExtras = {
+  reopenTabHere: null,
+  nativePlacement: null,
+  openedBy: "agent",
+};
 
 /** What the tile's client may do with a native tab on this host. */
 interface TileClient {
@@ -189,6 +194,7 @@ function tileWith(runtime: BrowserSessionInfo["runtime"], extras: TileExtras) {
   const session = sessionInfo({
     hostId: "host-test",
     runtime,
+    openedBy: extras.openedBy,
     tabs: [
       tabInfo({
         url: PAGE,
@@ -455,24 +461,44 @@ it.each(["batched", "version first", "stop first"])(
 const ELECTRON = { kind: "electron", revision: 1 } as const;
 const SESSION_ID = "session-1";
 
-function elsewhereTile(
+function elsewhereTileOpenedBy(
+  openedBy: BrowserSessionOpener,
   reopenTabHere: BrowserReopenTabHere | null,
   deviceLabel: string | null,
 ) {
   return tileWith(ELECTRON, {
     reopenTabHere,
     nativePlacement: { locality: "remote", deviceLabel },
+    openedBy,
   });
+}
+
+/** A session the person opened: the only kind Continue is offered on. */
+function elsewhereTile(
+  reopenTabHere: BrowserReopenTabHere | null,
+  deviceLabel: string | null,
+) {
+  return elsewhereTileOpenedBy("user", reopenTabHere, deviceLabel);
+}
+
+function mountElsewhereOpenedBy(
+  openedBy: BrowserSessionOpener,
+  reopenTabHere: BrowserReopenTabHere | null,
+  deviceLabel: string | null,
+) {
+  const mounted = mountFake(ELECTRON, true);
+  mounted.view.rerender(
+    elsewhereTileOpenedBy(openedBy, reopenTabHere, deviceLabel),
+  );
+  end(mounted.stream);
+  return mounted;
 }
 
 function mountElsewhere(
   reopenTabHere: BrowserReopenTabHere | null,
   deviceLabel: string | null,
 ) {
-  const mounted = mountFake(ELECTRON, true);
-  mounted.view.rerender(elsewhereTile(reopenTabHere, deviceLabel));
-  end(mounted.stream);
-  return mounted;
+  return mountElsewhereOpenedBy("user", reopenTabHere, deviceLabel);
 }
 
 /** A `reopenTabHere` whose answer the test settles itself. */
@@ -522,6 +548,25 @@ it.each([null, "   "])(
     ).toBeTruthy();
     const surface = screen.getByTestId("browser-native-elsewhere");
     expect(within(surface).queryByText(/Studio Mac/)).toBeNull();
+  },
+);
+
+it.each([false, true])(
+  "offers no Continue on a session an agent opened and keeps today's explanation (phone app: %s)",
+  (phone) => {
+    setMobileApp(phone);
+    const { calls, reopenTabHere } = pendingReopen();
+    mountElsewhereOpenedBy("agent", reopenTabHere, "Studio Mac");
+
+    expect(screen.queryByTestId("browser-native-elsewhere")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Continue/ })).toBeNull();
+    expect(screen.getByText("Open natively")).toBeTruthy();
+    expect(
+      screen.getByText(
+        /^This tab is open in the Traycer desktop app on .+, so it can't be streamed here\.$/,
+      ),
+    ).toBeTruthy();
+    expect(calls).toEqual([]);
   },
 );
 
@@ -653,7 +698,11 @@ it("streams the page again, not Open on, once the session's runtime moves to hea
   view.rerender(
     tileWith(
       { kind: "headless", revision: 2 },
-      { reopenTabHere: pendingReopen().reopenTabHere, nativePlacement: null },
+      {
+        reopenTabHere: pendingReopen().reopenTabHere,
+        nativePlacement: null,
+        openedBy: "user",
+      },
     ),
   );
 
@@ -674,6 +723,7 @@ it("resolves a dormant sibling tab's Open on label from its holding sibling when
   const session = sessionInfo({
     hostId: "host-test",
     runtime: ELECTRON,
+    openedBy: "user",
     tabs: [
       tabInfo({
         tabId: "tab-1",

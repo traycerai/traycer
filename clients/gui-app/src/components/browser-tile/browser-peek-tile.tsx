@@ -30,6 +30,10 @@ import {
   BrowserContinueHereButton,
   BrowserNativeElsewhereSurface,
 } from "./browser-native-elsewhere-surface";
+import {
+  offersContinueHere,
+  openNativelyElsewhereSentence,
+} from "./browser-native-elsewhere";
 import { BrowserStartPage } from "./browser-start-page";
 import { OpenOnThisPhoneButton } from "./open-on-this-phone-button";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
@@ -451,7 +455,13 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
         details: session.details,
         completeMeans: props.completeMeans,
         hostLabel,
-        canReopenTabHere: (browserSessions?.reopenTabHere ?? null) !== null,
+        canReopenTabHere:
+          (browserSessions?.reopenTabHere ?? null) !== null &&
+          offersContinueHere(
+            browserSessions?.items.find(
+              (item) => item.sessionId === node.sessionId,
+            ),
+          ),
       }),
     [
       session.details,
@@ -460,6 +470,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
       props.completeMeans,
       hostLabel,
       browserSessions,
+      node.sessionId,
     ],
   );
 
@@ -655,7 +666,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
 /**
  * The stream's children, or Continue here in their place once the host has
  * answered that this tab is drawn in a desktop app elsewhere and offers to
- * reopen it here.
+ * reopen it here, on a session the person opened.
  */
 function PeekNativeElsewhereGate(props: {
   readonly sessionId: string;
@@ -666,16 +677,17 @@ function PeekNativeElsewhereGate(props: {
 }) {
   const browserSessions = useMaybeBrowserSessionsContext();
   const reopenTabHere = browserSessions?.reopenTabHere ?? null;
-  if (
-    !props.streamComplete ||
-    props.completeMeans !== "native-elsewhere" ||
-    reopenTabHere === null
-  ) {
-    return props.children;
-  }
   const session = browserSessions?.items.find(
     (item) => item.sessionId === props.sessionId,
   );
+  if (
+    !props.streamComplete ||
+    props.completeMeans !== "native-elsewhere" ||
+    reopenTabHere === null ||
+    !offersContinueHere(session)
+  ) {
+    return props.children;
+  }
   const tab = session?.tabs.find(
     (candidate) => candidate.tabId === props.tabId,
   );
@@ -861,7 +873,7 @@ function HeadlessContinueHere(props: {
   );
   if (
     session?.runtime.kind !== "headless" ||
-    session.openedBy !== "user" ||
+    !offersContinueHere(session) ||
     reopenTabHere === null ||
     !browserSessions.canMaterializeElectron ||
     remoteDesktopAcceptance === null ||
@@ -956,7 +968,7 @@ function browserPeekStatus(args: {
       }
       return {
         label: "Open natively",
-        overlay: `This tab is open in the Traycer desktop app on ${hostLabel}, so it can't be streamed here.`,
+        overlay: openNativelyElsewhereSentence(hostLabel),
         tone: "muted",
         Icon: Monitor,
       };

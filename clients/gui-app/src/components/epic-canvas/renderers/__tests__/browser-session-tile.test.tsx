@@ -2657,6 +2657,7 @@ describe("BrowserSessionTile a tab drawn on another device", () => {
   ): BrowserSessionInfo {
     return {
       ...session("ready", "electron"),
+      openedBy: "user",
       tabs: rows.map(([tabId, status, boundWindowId]) =>
         tabInfo({
           tabId,
@@ -2809,6 +2810,7 @@ describe("BrowserSessionTile a tab drawn on another device", () => {
       harness.items = [
         {
           ...session("ready", "electron"),
+          openedBy: "user",
           tabs: [
             tabInfo({
               tabId: "tab-1",
@@ -2844,6 +2846,44 @@ describe("BrowserSessionTile a tab drawn on another device", () => {
       await confirmContinue();
       expect(reopenTabHere).toHaveBeenCalledTimes(1);
       expect(reopenTabHere).toHaveBeenCalledWith("sess-1", "tab-1", "window-a");
+    }
+  });
+
+  it("offers no Continue here on a session an agent opened, says where it is open, and neither moves nor wakes it", async () => {
+    harness.remoteDesktopAcceptance = {
+      desktopWindowId: "window-a",
+      accepted: true,
+      refusalReason: null,
+    };
+    const live = electronSession(REMOTE_PLACEMENT, [
+      ["tab-1", "ready", "window-b"],
+    ]);
+    const dormantSibling = electronSession(null, [
+      ["tab-1", "dormant", null],
+      ["tab-2", "ready", "window-b"],
+    ]);
+    for (const [agentSession, place] of [
+      [live, "Studio Mac"],
+      [dormantSibling, "another device"],
+    ] as const) {
+      cleanup();
+      harness.items = [{ ...agentSession, openedBy: "agent" }];
+
+      renderTile();
+      await act(() => Promise.resolve());
+
+      expect(
+        screen.getByText(
+          `This tab is open in the Traycer desktop app on ${place}, so it can't be streamed here.`,
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Continue/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Show here" })).toBeNull();
+      expect(screen.queryByText("Going native")).toBeNull();
+      expect(harness.frameOrder).not.toContain("screencastSubscribe");
+      expect(harness.openTabOnWindow).not.toHaveBeenCalled();
+      expect(harness.attachTab).not.toHaveBeenCalled();
+      expect(reopenTabHere).not.toHaveBeenCalled();
     }
   });
 

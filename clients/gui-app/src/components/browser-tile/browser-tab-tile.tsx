@@ -20,7 +20,11 @@ import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contract
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
 import { isBrowserSessionsV1NoWindowBindingRefusal } from "@traycer-clients/shared/host-transport/browser-contracts-v1-bridge";
 import { ElectronTabSurface } from "./agent-browser-tile";
-import { BrowserNativeElsewhereSurface } from "./browser-native-elsewhere-surface";
+import {
+  BrowserNativeElsewhereNote,
+  BrowserNativeElsewhereSurface,
+} from "./browser-native-elsewhere-surface";
+import { offersContinueHere } from "./browser-native-elsewhere";
 import {
   BrowserPeekTile,
   type BrowserPeekCompleteMeaning,
@@ -554,13 +558,18 @@ function BrowserTabMissingBindingSurface(props: {
     props.remoteDesktopAcceptance,
   );
   if (props.reopenTabHere !== null && holdingTab !== null) {
+    const nativePlacement =
+      props.tab.nativePlacement ?? holdingTab.nativePlacement;
+    // An agent's session stays where it is: the note says where, and the
+    // other-window and wake branches below would each misread it.
+    if (!offersContinueHere(props.session)) {
+      return <BrowserNativeElsewhereNote nativePlacement={nativePlacement} />;
+    }
     return (
       <BrowserNativeElsewhereSurface
         sessionId={props.session.sessionId}
         tabId={props.tab.tabId}
-        nativePlacement={
-          props.tab.nativePlacement ?? holdingTab.nativePlacement
-        }
+        nativePlacement={nativePlacement}
         targetWindowId={
           props.remoteDesktopAcceptance?.accepted === true
             ? props.remoteDesktopAcceptance.desktopWindowId
