@@ -66,9 +66,9 @@ import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { useSharedSessionAttempt } from "@/lib/host/use-durable-stream-transport";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
-  AGENT_MATCH_UNAVAILABLE_NOTICE,
   AGENT_LOOKUP_UNAVAILABLE_NOTICE,
   AGENT_LOOKUP_UNSUPPORTED_NOTICE,
+  AGENT_MATCH_UNAVAILABLE_NOTICE,
   AGENT_NOT_LISTED_NOTICE,
 } from "@/lib/chats/address-open-notices";
 import {
@@ -90,7 +90,10 @@ import {
   type OpenTaskView,
 } from "./located-agent-open";
 
-import { focusLoadingAgentTile } from "./focus-loading-agent-tile";
+import {
+  focusLoadingAgentTile,
+  observeOpenedAgentTile,
+} from "./focus-loading-agent-tile";
 
 const METHOD = "agent.resolveReference";
 
@@ -250,7 +253,7 @@ export function useAgentAddressOpen(args: {
    * press ignored while another is asking cannot change what the first
    * stands on.
    */
-  readLegacyWinner: () => boolean,
+  readListedWinner: (allowPublicId: boolean) => boolean,
 ) => void {
   const { source, askedTaskId, askedText, hostClient, label } = args;
   const handle = useMaybeOpenEpicHandle();
@@ -311,7 +314,7 @@ export function useAgentAddressOpen(args: {
     (
       event: MouseEvent<HTMLButtonElement>,
       shown: ReferencedAgent,
-      readLegacyWinner: () => boolean,
+      readListedWinner: (allowPublicId: boolean) => boolean,
     ): void => {
       event.preventDefault();
       event.stopPropagation();
@@ -382,6 +385,7 @@ export function useAgentAddressOpen(args: {
       };
       const openHere = (
         verdict: Extract<AgentOpenVerdict, { kind: "open-here" }>,
+        joinConnection: boolean,
       ): void => {
         const { agent } = verdict;
         const address = addressOf(agent);
@@ -417,6 +421,7 @@ export function useAgentAddressOpen(args: {
           ...chatOpenPlacementBinding(install, verdict.heldToken ?? null),
           ownerUserId: agent.identity.ownerUserId,
           focusOnly: verdict.focusOnly === true,
+          ...(joinConnection ? { joinConnection: true as const } : {}),
           checkDestination: (canvasState, tabId, placement) => {
             const host =
               handle === null
@@ -434,10 +439,14 @@ export function useAgentAddressOpen(args: {
               host,
             );
             if (placement.kind === "created") {
-              return verdict.expected === null
-                ? listed === "same" && readLegacyWinner()
-                : listed !== "collides";
+              if (verdict.expected !== null) return listed !== "collides";
+              return (
+                listed === "same" &&
+                ((joinConnection && source === "host") ||
+                  readListedWinner(joinConnection))
+              );
             }
+            if (joinConnection) return false;
             const canvas = canvasState.canvasByTabId[tabId];
             return (
               listed === "same" &&
@@ -450,6 +459,9 @@ export function useAgentAddressOpen(args: {
         const { placement } = placeChatOpenTile(install, () =>
           openTileReportingPlacement({ ...intent, addressAuthority }, "user"),
         );
+        if (joinConnection && placement.kind === "created" && handle !== null) {
+          observeOpenedAgentTile(handle, agent, placement.instanceId);
+        }
         discardUnplacedChatOpenExpectation(install, placement);
         // Placed only when the open created a tile, under the id the
         // canvas gave it: a tile already open (focused instead), an open
@@ -464,6 +476,31 @@ export function useAgentAddressOpen(args: {
           placed.instanceId = placement.instanceId;
         }
       };
+      const joinWhileConnecting = (): boolean => {
+        const host = taskHostNow();
+        if (
+          handle === null ||
+          handle.epicId !== shown.identity.taskId ||
+          host === null ||
+          conflictNotice(shown) !== undefined ||
+          (source === "list" && !readListedWinner(true)) ||
+          listedAgentMatch(handle.store.getState(), shown, host) !== "same" ||
+          openTileLandsOnOpenTile(chatOpenIntent(shown))
+        )
+          return false;
+        const held = heldExpectationAt(shown);
+        openHere(
+          {
+            kind: "open-here",
+            agent: shown,
+            expected: null,
+            joinsHeldExpectation: held !== null,
+            ...(held === null ? {} : { heldToken: held.token }),
+          },
+          true,
+        );
+        return true;
+      };
       const act = (verdict: AgentOpenVerdict): void => {
         if (click.signal.aborted) return;
         switch (verdict.kind) {
@@ -471,10 +508,11 @@ export function useAgentAddressOpen(args: {
             toast.error(AGENT_MATCH_UNAVAILABLE_NOTICE);
             return;
           case "not-checked":
-            toast.error(connectNotice(unavailableOpenNotice));
+            if (!joinWhileConnecting())
+              toast.error(connectNotice(unavailableOpenNotice));
             return;
           case "open-here":
-            openHere(verdict);
+            openHere(verdict, false);
             return;
           case "open-elsewhere":
             // The request names the public id and never the address: the task
@@ -500,7 +538,8 @@ export function useAgentAddressOpen(args: {
         }
       };
       if (askClient === null && !offline) {
-        toast.error(connectNotice(unavailableOpenNotice));
+        if (!joinWhileConnecting())
+          toast.error(connectNotice(unavailableOpenNotice));
         return;
       }
       // `null` while the open task's list cannot be read against a host not
@@ -532,7 +571,7 @@ export function useAgentAddressOpen(args: {
         return decideAgentChipClick({
           shown,
           source,
-          legacyWinner: readLegacyWinner(),
+          legacyWinner: readListedWinner(false),
           now,
           openTask,
           servingChatSubscribeVersion,
@@ -547,7 +586,7 @@ export function useAgentAddressOpen(args: {
         return decideAgentOpen({
           agent: shown,
           source,
-          legacyWinner: readLegacyWinner(),
+          legacyWinner: readListedWinner(false),
           openTask,
           servingChatSubscribeVersion: null,
         });
@@ -555,6 +594,11 @@ export function useAgentAddressOpen(args: {
       // What a click does when no lookup answered and a computer serves the
       // chat: the committed rule for each.
       const actWithoutLookup = (lookup: WithoutLookup): void => {
+        if (
+          click.signal.aborted ||
+          (lookup.kind !== "offline" && joinWhileConnecting())
+        )
+          return;
         if (lookup.kind === "fault") {
           toastFromHostError(
             lookup.error,
@@ -570,7 +614,7 @@ export function useAgentAddressOpen(args: {
           decideOfflineAgentChipClick({
             shown,
             source,
-            legacyWinner: readLegacyWinner(),
+            legacyWinner: readListedWinner(false),
             heldExpectation: heldExpectationAt(shown),
             heldByOtherOwner: hasUnprovenAgentOccupant(shown),
             listed:
