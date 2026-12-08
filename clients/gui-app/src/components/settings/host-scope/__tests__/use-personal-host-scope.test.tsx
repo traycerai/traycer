@@ -158,6 +158,8 @@ const harness = vi.hoisted(() => ({
   hosts: [] as HostScopeOption[],
   pageDefault: null as string | null,
   activeHostId: null as string | null,
+  /** The window's effective host; `undefined` reads the selection store. */
+  effectiveHostId: undefined as string | null | undefined,
   ambientClient: null as HostClient<HostRpcRegistry> | null,
   overrideClient: null as HostClient<HostRpcRegistry> | null,
   realSelection: false,
@@ -207,6 +209,19 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
+vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/host/use-effective-host-id")>();
+  return {
+    useEffectiveHostId: () => {
+      const stored = actual.useEffectiveHostId();
+      return harness.effectiveHostId === undefined
+        ? stored
+        : harness.effectiveHostId;
+    },
+  };
+});
+
 vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: (entry: HostDirectoryEntry | null) => {
     if (!harness.realSelection) return harness.overrideClient;
@@ -224,8 +239,10 @@ import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-sc
 import {
   useAccountHostScope,
   useHostScopeFor,
+  usePersonalComputerScope,
   usePersonalHostScope,
 } from "@/components/settings/host-scope/use-host-scope";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { SettingsDefaultHost } from "@/components/settings/settings-default-host";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { SettingsSurface } from "@/components/settings/settings-surface";
@@ -357,6 +374,7 @@ afterEach(() => {
     defaultPick: PERSONAL_PICK,
   });
   harness.pageDefault = null;
+  harness.effectiveHostId = undefined;
   harness.realSelection = false;
   harness.clients = {};
   harness.requests = [];
@@ -487,6 +505,61 @@ describe("usePersonalHostScope", () => {
 
     expect(result.current.personal.hostId).toBe(PICKED_HOST_ID);
     expect(result.current.personal.status).toBe("following");
+  });
+});
+
+describe("usePersonalComputerScope on Traycer cloud", () => {
+  it("reads no computer when none is listed, and offers no pool", () => {
+    harness.effectiveHostId = POOL_HOST_ID;
+    harness.activeHostId = POOL_HOST_ID;
+    harness.hosts = [];
+    harness.ambientClient = makeClient(POOL_HOST_ID);
+
+    const { result } = renderHookWithQueryClient(() =>
+      usePersonalComputerScope(),
+    );
+
+    expect(result.current.host).toBeNull();
+    expect(result.current.hostId).toBeNull();
+    expect(result.current.client).toBeNull();
+    expect(result.current.hosts).toEqual([]);
+  });
+
+  it("reads the first listed computer through its own requester, where the personal scope reads none", () => {
+    harness.effectiveHostId = POOL_HOST_ID;
+    harness.activeHostId = POOL_HOST_ID;
+    harness.hosts = [
+      hostRow(WINDOW_HOST_ID, false),
+      hostRow(PICKED_HOST_ID, false),
+    ];
+    harness.ambientClient = makeClient(POOL_HOST_ID);
+    harness.overrideClient = makeClient(WINDOW_HOST_ID);
+
+    const { result } = renderHookWithQueryClient(() => ({
+      computer: usePersonalComputerScope(),
+      personal: usePersonalHostScope(),
+    }));
+
+    expect(result.current.computer.hostId).toBe(WINDOW_HOST_ID);
+    expect(result.current.computer.client?.getActiveHostId()).toBe(
+      WINDOW_HOST_ID,
+    );
+    expect(
+      result.current.computer.hosts.map((host) => host.hostId),
+    ).not.toContain(POOL_HOST_ID);
+    expect(result.current.personal.hostId).toBeNull();
+  });
+
+  it("follows the window's own computer when the cloud is not serving", () => {
+    installTwoHosts();
+    harness.effectiveHostId = WINDOW_HOST_ID;
+
+    const { result } = renderHookWithQueryClient(() =>
+      usePersonalComputerScope(),
+    );
+
+    expect(result.current.hostId).toBe(WINDOW_HOST_ID);
+    expect(result.current.status).toBe("following");
   });
 });
 

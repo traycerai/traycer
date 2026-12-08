@@ -53,6 +53,7 @@ import {
   PROVIDER_SETTINGS_UNREADABLE_MESSAGE_PREFIX,
 } from "@/lib/providers/provider-settings-unreadable-error";
 import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostScopeStatus } from "@/components/settings/host-scope/host-scope-status";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -317,11 +318,9 @@ const providerMocks = vi.hoisted(() => {
         | { message: string; code: string }
         | undefined,
       refetch: vi.fn(() => Promise.resolve({})),
-      // Derived as `useHostQuery` derives it, so a test sets only the error.
-      get computerNeeded(): boolean {
-        return this.error?.code === "E_COMPUTER_NEEDED";
-      },
     },
+    /** Renders of the Providers list read, which is what sends `providers.list`. */
+    listReads: 0,
     liveList: false,
     liveClient: null as HostClient<HostRpcRegistry> | null,
     useRealProfileEnablementMutation: false,
@@ -491,10 +490,12 @@ vi.mock(
       useProvidersList: (activity: {
         readonly enabled: boolean;
         readonly subscribed: boolean;
-      }) =>
-        providerMocks.liveList
+      }) => {
+        providerMocks.listReads += 1;
+        return providerMocks.liveList
           ? actual.useProvidersList(activity)
-          : providerMocks.listResult,
+          : providerMocks.listResult;
+      },
     };
   },
 );
@@ -1339,11 +1340,17 @@ vi.mock("@/components/ui/select", async () => {
  */
 type ScopeClientStub = { readonly getActiveHostId: () => string };
 
+/** The window's effective host: the pool when Traycer cloud is serving. */
+const effectiveHost = vi.hoisted((): { id: string | null } => ({ id: null }));
+vi.mock("@/hooks/host/use-effective-host-id", () => ({
+  useEffectiveHostId: () => effectiveHost.id,
+}));
+
 const hostScopeMocks: {
   status: HostScopeStatus | undefined;
   client: ScopeClientStub | null;
   hostId: string;
-  host: HostScopeOption | undefined;
+  host: HostScopeOption | null | undefined;
   /** The window's computers; `undefined` lists only `host`. */
   hosts: HostScopeOption[] | undefined;
 } = vi.hoisted(() => ({
@@ -1361,7 +1368,10 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
     await import("@/components/settings/host-scope/host-scope-fixture");
   const { useEnvironmentPick } =
     await import("@/stores/settings/settings-environment-pick-store");
-  const scopeOn = (host: HostScopeOption | undefined, hostId: string) => ({
+  const scopeOn = (
+    host: HostScopeOption | null | undefined,
+    hostId: string,
+  ) => ({
     ...hostScopeFixture({
       hostId,
       // `host: undefined` must be OMITTED, not passed: the fixture's final
@@ -1381,6 +1391,14 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
     client: hostScopeMocks.client,
   });
   const caseScope = () => scopeOn(hostScopeMocks.host, hostScopeMocks.hostId);
+  const usePersonalHostScope = () => {
+    const pick = useEnvironmentPick();
+    const picked =
+      pick.kind === "local"
+        ? hostScopeMocks.hosts?.find((host) => host.hostId === pick.hostId)
+        : undefined;
+    return picked === undefined ? caseScope() : scopeOn(picked, picked.hostId);
+  };
   return {
     useHostScope: caseScope,
     useHostScopeFor: caseScope,
@@ -1390,16 +1408,10 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
     },
     // A Local pick names the computer its page reads, so a page moves with
     // the pick to any computer the case lists.
-    usePersonalHostScope: () => {
-      const pick = useEnvironmentPick();
-      const picked =
-        pick.kind === "local"
-          ? hostScopeMocks.hosts?.find((host) => host.hostId === pick.hostId)
-          : undefined;
-      return picked === undefined
-        ? caseScope()
-        : scopeOn(picked, picked.hostId);
-    },
+    usePersonalHostScope,
+    // The per-machine view's scope; its pool default has its own suite
+    // (`use-personal-host-scope.test.tsx`), so here it is the same fixture.
+    usePersonalComputerScope: usePersonalHostScope,
   };
 });
 
@@ -3072,6 +3084,8 @@ describe("<ProvidersSettingsPanel />", () => {
     hostScopeMocks.hostId = "host-a";
     hostScopeMocks.host = undefined;
     hostScopeMocks.hosts = undefined;
+    providerMocks.listReads = 0;
+    effectiveHost.id = null;
     // Reset alongside the rest: a test that pins an unusable status would
     // otherwise leave every later one scoped to a host with no client.
     hostScopeMocks.status = undefined;
@@ -4562,12 +4576,9 @@ describe("<ProvidersSettingsPanel />", () => {
     ).toBeNull();
   });
 
-  it("shows only Connect a computer, not the host-update message, when Traycer cloud refuses providers.list", () => {
-    providerMocks.listResult.isError = true;
-    providerMocks.listResult.error = {
-      message: "This needs one of your computers",
-      code: "E_COMPUTER_NEEDED",
-    };
+  it("shows one Connect a computer button and reads no providers when Traycer cloud has no computer to read", () => {
+    effectiveHost.id = POOL_HOST_ID;
+    hostScopeMocks.host = null;
 
     render(
       <TooltipProvider>
@@ -4576,11 +4587,11 @@ describe("<ProvidersSettingsPanel />", () => {
     );
 
     expect(
-      screen.getByRole("button", { name: "Connect a computer" }),
-    ).toBeDefined();
+      screen.getAllByRole("button", { name: "Connect a computer" }),
+    ).toHaveLength(1);
     expect(screen.queryByText(HOST_UNSUPPORTED_MESSAGE)).toBeNull();
-    expect(screen.queryByText(/Couldn't load provider state/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(providerMocks.listReads).toBe(0);
   });
 
   describe("Reset provider settings", () => {
