@@ -11,7 +11,7 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { Editor } from "@tiptap/core";
+import { Editor } from "@tiptap/core";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { expect, onTestFinished, vi } from "vitest";
@@ -45,6 +45,8 @@ import {
   poolStatusLaneSnapshot,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { seedLanes } from "@/lib/registries/test-support/pool-task-tab-fixture";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { openTestEpicTab } from "@/lib/registries/test-support/epic-session-controller-test-support";
@@ -106,11 +108,28 @@ const router: KeybindingRouter = {
   canGoForward: () => false,
 };
 
+/** The real document editor's element: it carries its Tiptap editor. */
+function isEditorElement(
+  element: HTMLElement,
+): element is HTMLElement & { readonly editor: Editor } {
+  return "editor" in element && element.editor instanceof Editor;
+}
+
+/** The Tiptap editor behind the real document editor's element. */
+function editorOf(element: HTMLElement): Editor {
+  if (!isEditorElement(element))
+    throw new Error("Expected the real document editor's element");
+  return element.editor;
+}
+
 /** What the surface needs of a task: its tab and the controller that serves it. */
 type SessionTarget = Pick<WaitRig, "epicId" | "tabId" | "controller">;
 
 /** The real shell over the real providers, following the tab's session. */
-function renderSessionSurface(target: SessionTarget): RenderResult {
+function renderSessionSurface(
+  target: SessionTarget,
+  remoteHosts: readonly RemoteHostDirectoryEntry[],
+): RenderResult {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -133,7 +152,7 @@ function renderSessionSurface(target: SessionTarget): RenderResult {
             invalidator={null}
             requestId={null}
             remoteFetcher={() =>
-              Promise.resolve({ kind: "hosts", entries: [] })
+              Promise.resolve({ kind: "hosts", entries: [...remoteHosts] })
             }
             fallback={null}
           >
@@ -205,7 +224,7 @@ async function mountMovingDocument(loss: string) {
     openTabOrder: [rig.tabId],
     activeTabId: rig.tabId,
   });
-  const result = renderSessionSurface(rig);
+  const result = renderSessionSurface(rig, []);
   const editor = () => {
     const element = result.container.querySelector<HTMLElement>(
       "[data-artifact-editor]",
@@ -238,7 +257,7 @@ async function mountMovingDocument(loss: string) {
   };
   expectFence(false);
   const selectAndComment = () => {
-    const instance = (editor() as HTMLElement & { editor: Editor }).editor;
+    const instance = editorOf(editor());
     act(() => {
       instance.commands.focus();
       instance.commands.setTextSelection({ from: 1, to: 5 });
@@ -326,7 +345,7 @@ async function exerciseConcurrentFailure({
   // The shared setup opens a comment composer, which takes focus on its next frame.
   act(() => useCommentThreadsStore.getState().clearDraft(rig.epicId));
   const held = editor();
-  const instance = (held as HTMLElement & { editor: Editor }).editor;
+  const instance = editorOf(held);
   act(() => {
     instance.view.focus();
     instance.commands.setTextSelection(instance.state.doc.content.size - 1);
@@ -406,7 +425,7 @@ async function exerciseSlowPoolFallback(
 ): Promise<void> {
   const { rig, result, editor, expectFence, docId, loss } = options;
   const held = editor();
-  const instance = (held as HTMLElement & { editor: Editor }).editor;
+  const instance = editorOf(held);
   act(() => {
     held.focus();
     instance.commands.focus("end");
@@ -550,7 +569,7 @@ export async function exerciseMountedMove(loss: string): Promise<void> {
     expect(liveEditor.isConnected).toBe(true);
     expectFence(true);
     expect(liveEditor.getAttribute("contenteditable")).toBe("true");
-    const boundEditor = (liveEditor as HTMLElement & { editor: Editor }).editor;
+    const boundEditor = editorOf(liveEditor);
     act(() => {
       boundEditor.commands.insertContent("synthetic key");
     });
@@ -628,7 +647,7 @@ export async function exerciseMountedMove(loss: string): Promise<void> {
   expect(pastedText).toContain("synthetic paste");
   expect(pastedText.split("synthetic paste")).toHaveLength(2);
   expect(editor().querySelector("img")).toBeNull();
-  const editorInstance = (editor() as HTMLElement & { editor: Editor }).editor;
+  const editorInstance = editorOf(editor());
   expect(editorInstance.state.selection.$from.parent.textContent).toContain(
     "synthetic paste",
   );
@@ -751,7 +770,11 @@ function mountScriptedTab(options: {
     spy,
     fatals,
     authority,
-    render: () => renderSessionSurface(target),
+    render: () =>
+      renderSessionSurface(
+        target,
+        options.hosts.map((hostId) => remoteEntry(hostId, null)),
+      ),
     advance,
   };
 }
@@ -874,10 +897,17 @@ export async function exerciseMoveToSlowComputer(): Promise<void> {
   const sessionB = spy.sessions.at(1);
   assertTestFixture(sessionB, "expected computer B's session");
   act(() => fatals.at(0)?.());
-  await advance(16_000);
+  // A's runtime ended under the move: the move keeps its display and names B,
+  // and before the deadline nothing says it is slow.
+  await advance(1_000);
+  expect(
+    controller.readTabSnapshot(OPEN_EPIC_ID, OPEN_TAB_ID).presentation,
+  ).toMatchObject({ kind: "establishing", targetHostId: "host-b" });
+  expect(result.queryByText(/Still connecting to/)).toBeNull();
+  await advance(15_000);
 
   expect(result.queryByTestId("epic-repoint-failure")).toBeNull();
-  expect(result.getByText(/Still connecting to .+…/)).toBeTruthy();
+  expect(result.getByText("Still connecting to label-host-b…")).toBeTruthy();
   // The displayed canvas stays and nothing around it is made inert.
   const canvas = result.container.querySelector(
     "[data-epic-repoint-read-only]",
@@ -886,7 +916,7 @@ export async function exerciseMoveToSlowComputer(): Promise<void> {
   expect(canvas?.closest("[inert]")).toBeNull();
   expect(registry.peek(OPEN_EPIC_ID)).toBe(outgoing);
   const held = editor();
-  const instance = (held as HTMLElement & { editor: Editor }).editor;
+  const instance = editorOf(held);
   expect(held.getAttribute("contenteditable")).toBe("true");
   await act(async () => {
     instance.commands.focus("end");
