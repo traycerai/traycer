@@ -1454,27 +1454,11 @@ describe("RemoteNetworks", () => {
     await networks.endNetworksOffCurrentPartition();
     expect(inMemoryView?.closeCalls).toBe(1);
     isolatedStaysLive();
-    // The in-memory jar, and whatever was signed in on it while saving was
-    // off, is cleared and its record dropped.
-    expect(getOrCreateSession(inMemory).clearStorageDataCalls).toBe(1);
-    expect(remotePartitionsOfUser("user-a")).toEqual([persisted]);
     expect(await networks.ensure("host-a")).toMatchObject({
       kind: "ready",
       partition: persisted,
     });
     expect(getOrCreateSession(persisted).clearStorageDataCalls).toBe(0);
-
-    // Off again: the same in-memory name, starting from that empty jar. A
-    // home that placed its tab on it before this toggle's own teardown ran
-    // keeps it: the in-memory partition saving names now is never cleared.
-    await setBrowserSavedLoginsEnabled(false);
-    expect(await networks.ensure("host-a")).toMatchObject({
-      kind: "ready",
-      partition: inMemory,
-    });
-    await networks.endNetworksOffCurrentPartition();
-    expect(getOrCreateSession(inMemory).clearStorageDataCalls).toBe(1);
-    expect(remotePartitionsOfUser("user-a")).toEqual([persisted, inMemory]);
   });
 
   it("keeps the port a retired network's session still points at from the next listener, even when the OS hands it straight back", async () => {

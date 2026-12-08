@@ -73,6 +73,8 @@ const state = vi.hoisted(() => ({
   guestsBySession: new Map<object, readonly BrowserViewNativeTabCapability[]>(),
   /** What the next `recreateNativeTabsOnCurrentPartition` answers. */
   recreated: [] as BrowserViewNativeTabCapability[],
+  /** Holds the next `recreateNativeTabsOnCurrentPartition` until it settles. */
+  recreateHold: null as Promise<void> | null,
   /**
    * Partitions whose removal closes guests, and whether their account is still
    * the signed-in one - what `RemoteNetworks.removePartition` hands
@@ -220,6 +222,9 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
     async recreateNativeTabsOnCurrentPartition(): Promise<
       readonly BrowserViewNativeTabCapability[]
     > {
+      const hold = state.recreateHold;
+      state.recreateHold = null;
+      if (hold !== null) await hold;
       return state.recreated.splice(0);
     }
 
@@ -564,6 +569,7 @@ describe("remote-network IPC wiring", () => {
     state.primaryObservedUrls.length = 0;
     state.guestsBySession.clear();
     state.recreated.length = 0;
+    state.recreateHold = null;
     state.guestPartitions.clear();
     state.remoteDeps = null;
     state.reported.length = 0;
@@ -979,7 +985,7 @@ describe("remote-network IPC wiring", () => {
     expect(state.endedOffCurrentPartition).toEqual([1]);
   });
 
-  it("starts every saving-off period signed out: what one signed in on a throwaway jar is cleared once saving is back on", async () => {
+  it("starts every saving-off period signed out: its throwaway jars are emptied before any of its tabs is placed", async () => {
     const bridge = makeBridge({
       userId: "user-a",
       token: "tok-a",
@@ -1002,28 +1008,131 @@ describe("remote-network IPC wiring", () => {
       hostId: "host-1",
       partition: inMemory,
     });
-    expect(throwaway.clearStorageDataCalls).toBe(0);
+    const clearedBefore = throwaway.clearStorageDataCalls;
 
-    // On: both tabs move to the saved jars, and both throwaway jars are
-    // cleared, the in-memory partition's record with it.
+    // On: the tabs move to the saved jars. Nothing is cleared yet.
     const local = guest("local-host", "local-tab");
     const real = guest("host-1", "real-tab");
-    state.reported.length = 0;
     state.recreated.push(local, real);
     await setSavedLogins({}, true);
-    expect(reportedGuests()).toEqual([local, real]);
-    expect(getOrCreateSession(inMemory).clearStorageDataCalls).toBe(1);
-    expect(throwaway.clearStorageDataCalls).toBe(1);
-    expect(remotePartitionsOfUser("user-a")).toEqual([]);
+    expect(getOrCreateSession(inMemory).clearStorageDataCalls).toBe(0);
+    expect(throwaway.clearStorageDataCalls).toBe(clearedBefore);
 
-    // Off again: the tabs reload on the same names, emptied - signed out.
+    // Off again: the same names, emptied before the tabs are placed on them.
     state.reported.length = 0;
     state.recreated.push(local, real);
     await setSavedLogins({}, false);
     expect(reportedGuests()).toEqual([local, real]);
     expect(remotePartitionFor("user-a", "host-1")).toBe(inMemory);
+    expect(state.reported[0]?.wipes.get(inMemory)).toBe(1);
+    expect(state.reported[0]?.wipes.get("traycer-browser-ephemeral")).toBe(
+      clearedBefore + 1,
+    );
+    expect(remotePartitionsOfUser("user-a")).toEqual([]);
+
+    // Off once more while already off: the period goes on, nothing cleared.
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: inMemory,
+    });
+    await setSavedLogins({}, false);
     expect(getOrCreateSession(inMemory).clearStorageDataCalls).toBe(1);
-    expect(throwaway.clearStorageDataCalls).toBe(1);
+    expect(throwaway.clearStorageDataCalls).toBe(clearedBefore + 1);
+    expect(remotePartitionsOfUser("user-a")).toEqual([inMemory]);
+  });
+
+  it("starts a saving-off period signed out even when it is turned off while turning saving on is still under way", async () => {
+    const bridge = makeBridge({
+      userId: "user-a",
+      token: "tok-a",
+      verified: true,
+    });
+    registerBrowserViewIpc(bridge as never);
+    disposers.push(...bridge.disposeFns);
+    const setSavedLogins = bridge.handlers.get(
+      RunnerHostInvoke.browserViewSaveLoginsSet,
+    );
+    if (setSavedLogins === undefined) throw new Error("missing toggle");
+    const throwaway = getOrCreateSession("traycer-browser-ephemeral");
+    await setSavedLogins({}, false);
+    const inMemory = remotePartitionFor("user-a", "host-1");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: inMemory,
+    });
+    const clearedBefore = throwaway.clearStorageDataCalls;
+
+    // On, held while it moves the tabs; off arrives meanwhile.
+    const real = guest("host-1", "real-tab");
+    state.recreated.push(real);
+    state.reported.length = 0;
+    const held = Promise.withResolvers<void>();
+    state.recreateHold = held.promise;
+    const turningOn = setSavedLogins({}, true);
+    await vi.waitFor(() => expect(isBrowserSavedLoginsEnabled()).toBe(true));
+    const turningOff = setSavedLogins({}, false);
+    // Off gets every chance to run ahead before on is let go.
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    held.resolve();
+    await expect(turningOn).resolves.toBe(true);
+    await expect(turningOff).resolves.toBe(false);
+
+    // On ran to its end - its tabs reported before off cleared anything -
+    // and the off period's tabs were placed only once both jars were empty.
+    expect(state.reported.map((report) => report.capabilities)).toEqual([
+      [real],
+      [],
+    ]);
+    expect(state.reported[0]?.wipes.get(inMemory) ?? 0).toBe(0);
+    expect(state.reported[1]?.wipes.get(inMemory)).toBe(1);
+    expect(state.reported[1]?.wipes.get("traycer-browser-ephemeral")).toBe(
+      clearedBefore + 1,
+    );
+    expect(isBrowserSavedLoginsEnabled()).toBe(false);
+  });
+
+  it("empties the throwaway jar when another account is signed in or none is, but not on the same account's refresh", async () => {
+    const bridge = makeBridge({
+      userId: "user-a",
+      token: "tok-a",
+      verified: true,
+    });
+    registerBrowserViewIpc(bridge as never);
+    disposers.push(...bridge.disposeFns);
+    const throwaway = getOrCreateSession("traycer-browser-ephemeral");
+    const signedIn = (userId: string, token: string) => ({
+      status: "signed-in" as const,
+      token,
+      profile: {
+        userId,
+        email: `${userId}@example.com`,
+        name: userId,
+        avatarUrl: null,
+      },
+      verified: true,
+    });
+
+    // The same account's refresh queues nothing: a clear would have run on
+    // the next turns of the event loop.
+    bridge.setAuth(signedIn("user-a", "tok-a2"));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(throwaway.clearStorageDataCalls).toBe(0);
+    bridge.setAuth(signedIn("user-b", "tok-b"));
+    await vi.waitFor(() => expect(throwaway.clearStorageDataCalls).toBe(1));
+    bridge.setAuth({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      verified: false,
+    });
+    await vi.waitFor(() => expect(throwaway.clearStorageDataCalls).toBe(2));
+    expect(throwaway.clearCacheCalls).toBe(2);
   });
 
   it("tells the homes of every guest Forget saved logins recreated", async () => {

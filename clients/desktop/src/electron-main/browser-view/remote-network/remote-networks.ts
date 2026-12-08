@@ -853,34 +853,22 @@ export class RemoteNetworks {
    * partitions the pref no longer names. Each home network still on one ends
    * once its cookie observer has flushed: its credential, its listener, its
    * observer, and its hold on main's session to that home, which would
-   * otherwise keep that session connected with nothing using it. A
-   * persisted jar stays on disk as it is, and turning saving back on builds
-   * a network for it again on demand.
-   *
-   * An in-memory jar lives for one saving-off period only. Its name is the
-   * same in every period of a run, so once saving is on each one is cleared
-   * and its record dropped - whether or not a network was still on it - and
-   * the next period starts signed out, as the person was told.
+   * otherwise keep that session connected with nothing using it. Its jar
+   * stays as it is: a persisted one on disk, for turning saving back on to
+   * build a network for again on demand, and an in-memory one until the next
+   * saving-off period starts, which clears it before any tab is on it.
    */
   async endNetworksOffCurrentPartition(): Promise<void> {
-    const isStale = (entry: {
-      readonly partition: string;
-      readonly userId: string;
-      readonly hostId: string;
-    }): boolean =>
-      remotePartitionFor(entry.userId, entry.hostId) !== entry.partition;
-    const endsHere = (network: PartitionNetwork): boolean =>
-      !network.isolated && isStale(network);
-    for (const network of [...this.networks.values()].filter(endsHere)) {
+    const isStale = (network: PartitionNetwork): boolean =>
+      !network.isolated &&
+      remotePartitionFor(network.userId, network.hostId) !== network.partition;
+    for (const network of [...this.networks.values()].filter(isStale)) {
       await this.flushPartition(network.partition).catch(() => undefined);
       if (this.networks.get(network.partition) !== network) continue;
-      if (!endsHere(network)) continue;
+      if (!isStale(network)) continue;
       this.tearDown(network, "saving-toggled");
       this.retireListener(network);
     }
-    await removeRemotePartitions(
-      (entry) => !isPersistedRemotePartition(entry.partition) && isStale(entry),
-    );
   }
 
   /**
