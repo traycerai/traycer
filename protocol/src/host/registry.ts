@@ -1122,6 +1122,7 @@ import {
   artifactSubscribeV15,
   artifactSubscribeV16,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import { canvasSubscribeV10 } from "@traycer/protocol/host/epic/canvas-subscribe";
 import {
   epicGetWorkspaceContextV10,
   epicRetryMigrationV10,
@@ -3225,10 +3226,9 @@ export const providersListV104 = defineRpcContract({
 });
 
 /**
- * `providers.list@10.5` - the envelope's `credentialsManagedInAccount`
- * (this host is a sandbox, stores no provider credential, and the user's keys
- * and logins are managed in their account), `scope` and `onHostOnly`, and the
- * row's `nativeSubagents` switch (added while 10.5 was still unreleased, so
+ * `providers.list@10.5` - the envelope's legacy `credentialsManagedInAccount`
+ * flag, `scope` and `onHostOnly`, and the row's `nativeSubagents` switch
+ * (added while 10.5 was still unreleased, so
  * it widened this line rather than opening 10.6).
  *
  * A MINOR, with no `responseGrowthProjectionGated`: each is a new KEY, which the
@@ -16323,6 +16323,16 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         6: {
           contract: artifactSubscribeV16,
+        },
+      },
+    },
+  },
+  "canvas.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: canvasSubscribeV10,
         },
       },
     },

@@ -3657,7 +3657,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   - **API-key providers (Cursor).** Cursor authenticates with an API key rather
     than a CLI login, so it renders an `ApiKeySection` (masked input +
     Save/Clear) when `state.apiKey.supported` — **as the body of Account**
-    (`ProviderApiKeySection` inside `CredentialsManagedInAccountOr`). Cursor
+    (`ProviderApiKeySection`). Cursor
     also has a usage tab; that tab does not hold the key. The key used to sit ABOVE the tab
     bar as its own pre-tab region, which put a provider's only real setting
     outside the tabs that were supposed to hold its settings. Nothing renders
@@ -6723,14 +6723,11 @@ set-state-in-effect` forbids the effect form, and an effect would also
   show Not billing.
   Installation omits the other rate during transitions.
 
-  The header offers one primary action and one More menu. A sandbox's existing
-  lifecycle verbs move here from the former sandbox card: Suspend while awake,
-  Resume while suspended, Start while stopped, or Repair setup when settings
-  did not apply. Other verbs, including Destroy, live in More alongside host
-  maintenance. An out-of-credits sandbox keeps only Destroy. Ordinary hosts
-  offer Update now when due or Make active; maintenance remains in More.
-  Update now uses the same installation gates and callback as the Updates body
-  formerly did and appears exactly once. CLI-floor remedies remain in Updates.
+  The header offers Update now when due and Active or Activate where the host
+  can be selected. A sandbox also offers its lifecycle action: Suspend while
+  awake, Resume while suspended, Start while stopped, or Repair setup when
+  settings did not apply. Other lifecycle and maintenance actions are in More.
+  CLI-floor remedies stay on Updates.
 
   Exceptions sit below the state: offline, update required, settings failure,
   out of credits with whose credits ran out and the removal date, withdrawal and update progress.
@@ -7830,10 +7827,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
   - **Danger zone** (`host-scope/host-danger-zone.tsx`) contains only removal:
     Remove Traycer (local CLI bridge, local host only, never gated on
     reachability), or **Remove from account** (an account write, remote +
-    registered only). A sandbox host is never removed here: one short line
-    points to More in the header to destroy it. Its membership follows the
-    sandbox's lifecycle and the account refuses account removal. Without a
-    removal action or sandbox instruction, the group is absent.
+    registered only), or **Destroy** (the sandbox lifecycle action, with its
+    typed-name confirmation). The group is absent when no removal action is
+    available.
     The account removal action is NEVER called "deregister" in copy - this app
     already uses that word for OS-SERVICE deregistration on the same tab,
     and two destructive controls sharing a verb is how someone reaches for the

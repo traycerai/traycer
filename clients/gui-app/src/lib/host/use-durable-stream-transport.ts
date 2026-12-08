@@ -7,6 +7,11 @@ import {
   type AttributableDurableStreamTransport,
 } from "@/lib/host/durable-stream-transport";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
+import { settleSharedSessionAttempt } from "@/hooks/host/use-host-stream-client-for";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 
 /**
  * Returns a referentially-STABLE opener that a session store calls to build the
@@ -82,5 +87,51 @@ export function useDurableStreamTransportFactory(): (
           kind,
         ),
     });
+  }, []);
+}
+
+/**
+ * Returns a stable function that brings the shared session the durable
+ * transport for `hostId` would ride on to the end of one attach attempt
+ * ({@link settleSharedSessionAttempt}), built from the same live inputs as
+ * {@link useDurableStreamTransportFactory}. A host with no directory entry or
+ * no signed-in user has no session to bring up: `"settled"`, with nothing
+ * recorded.
+ */
+export function useSharedSessionAttempt(): (
+  hostId: string,
+  signal: AbortSignal,
+) => Promise<"settled" | "not-shared"> {
+  const directory = useHostDirectory();
+  const globalClient = useHostClient();
+  const runnerHost = useRunnerHost();
+  const auth = useStreamAuthRevalidator();
+  const liveRef = useRef({ directory, globalClient, runnerHost, auth });
+  useEffect(() => {
+    liveRef.current = { directory, globalClient, runnerHost, auth };
+  });
+  return useCallback(async (hostId: string, signal: AbortSignal) => {
+    const target = liveRef.current.directory.findById(hostId);
+    const userId = liveRef.current.globalClient.getRequestContextUserId();
+    if (target === null || userId === null) return "settled";
+    return settleSharedSessionAttempt(
+      {
+        target,
+        endpoint: () =>
+          dialableHostEndpoint(liveRef.current.directory.findById(hostId)),
+        bearer: () =>
+          liveRef.current.globalClient.getRequestContext()?.credentials ?? null,
+        cloudAuthorized: () =>
+          authorizesCloudCapability(useAuthStore.getState().status),
+        authnBaseUrl: liveRef.current.runnerHost.authnBaseUrl,
+        auth: liveRef.current.auth,
+        hostTokens: liveRef.current.runnerHost.hostTokens,
+        userId,
+        proactiveWakeEligible: true,
+        autoStart: true,
+        watchHostTokens: true,
+      },
+      signal,
+    );
   }, []);
 }

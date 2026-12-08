@@ -1,4 +1,5 @@
 import {
+  cancelPrimaryFocusIntent,
   registerPrimaryFocusEndpoint,
   requestPrimaryFocusIfEligible,
   type PrimaryFocusEndpoint,
@@ -37,6 +38,11 @@ export function registerComposerFocus(
     isActive,
     isSurfaceFocusedNow,
   };
+  if (!isActive) {
+    cancelPrimaryFocusIntent(
+      (target) => target.kind === "composer" && target.surfaceId === surfaceId,
+    );
+  }
   entries.add(entry);
   const unregister = registerPrimaryFocusEndpoint(entry.target, endpoint);
   return () => {
@@ -56,26 +62,30 @@ function ownsFocusNow(entry: Entry): boolean {
 }
 
 export function focusActiveComposer(): boolean {
-  let fallback: Entry | null = null;
   for (const entry of entries) {
-    if (entry.isActive) {
-      if (ownsFocusNow(entry) && requestPrimaryFocusIfEligible(entry.target)) {
-        return true;
-      }
-      continue;
+    if (ownsFocusNow(entry) && requestPrimaryFocusIfEligible(entry.target)) {
+      return true;
     }
-    fallback = entry;
   }
-  if (fallback === null) return false;
-  return requestPrimaryFocusIfEligible(fallback.target);
+  for (const entry of entries) {
+    if (
+      !entry.isActive &&
+      entry.isSurfaceFocusedNow() &&
+      requestPrimaryFocusIfEligible(entry.target)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
  * Focuses a composer only when one has explicitly registered as active.
  *
- * Mount-time autofocus must not use `focusActiveComposer`'s inactive fallback:
- * the newly active Tiptap editor registers asynchronously, so a retained split
- * partner may temporarily be the only endpoint in the registry.
+ * Mount-time autofocus and picker close hand-offs must not use
+ * `focusActiveComposer`'s inactive fallback: a newly active Tiptap editor
+ * registers asynchronously, so a retained split partner may temporarily be the
+ * only endpoint in the registry.
  */
 export function focusRegisteredActiveComposer(): boolean {
   for (const entry of entries) {

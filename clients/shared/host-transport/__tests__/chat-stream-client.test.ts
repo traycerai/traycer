@@ -2324,6 +2324,7 @@ describe("ChatStreamClient open expectation", () => {
     expect(reported).toBe(0);
 
     session.deliver({ kind: "frame-for-test", hasBinaryPayload: false });
+    expect(reported).toBe(1);
     session.deliver({ kind: "frame-for-test", hasBinaryPayload: false });
 
     expect(reported).toBe(1);
@@ -2576,7 +2577,11 @@ describe("ChatStreamClient open expectation", () => {
         method: "chat.subscribe",
         schemaVersion: { major: 1, minor: LINE - 1 },
       });
-      expect(isRecord(frame.params) && "expected" in frame.params).toBe(false);
+      expect(frame.params).toEqual({
+        epicId: "epic-1",
+        chatId: "chat-1",
+        resume: null,
+      });
       expect(socket.closed).toBeNull();
       expect(closes).toEqual([]);
       client.close();

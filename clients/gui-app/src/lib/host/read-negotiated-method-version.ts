@@ -37,3 +37,29 @@ export function readNegotiatedMethodVersion(
   if (!methods.has(method)) return false;
   return getNegotiatedHostMethodVersion(hostId, method);
 }
+
+/** The initial message's capture sidecar is part of epic.createChat@1.5. */
+export const CREATE_CHAT_ANNOTATION_REQUIREMENT = {
+  method: "epic.createChat",
+  version: { major: 1, minor: 5 },
+} as const;
+
+export function hostCreatesChatWithAnnotations(hostId: string): boolean {
+  return supportsCreateChatAnnotations(
+    readNegotiatedMethodVersion(
+      hostId,
+      CREATE_CHAT_ANNOTATION_REQUIREMENT.method,
+    ),
+  );
+}
+
+export function supportsCreateChatAnnotations(
+  version: NegotiatedMethodVersion,
+): boolean {
+  return (
+    version !== null &&
+    version !== false &&
+    version.major === CREATE_CHAT_ANNOTATION_REQUIREMENT.version.major &&
+    version.minor >= CREATE_CHAT_ANNOTATION_REQUIREMENT.version.minor
+  );
+}

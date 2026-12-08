@@ -87,6 +87,7 @@ function RouteEffects() {
     focusThreadId: undefined,
     focusPaneId: undefined,
     focusTileInstanceId: undefined,
+    focusAgentPublicId: undefined,
   });
   return null;
 }

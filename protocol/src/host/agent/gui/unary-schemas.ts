@@ -53,27 +53,9 @@ export type GuiHarnessUnavailableReason = z.infer<
   typeof guiHarnessUnavailableReasonSchema
 >;
 
-// How a harness reaches its provider on a SANDBOX host, where no user
-// credential is ever stored (`SANDBOX_HOST_REFUSES_CREDENTIALS`). The host
-// reads it off its launch-state table, one row per adapter:
-//
-//  - `placeholder`: the harness is launched with a placeholder in place of the
-//    key, and the egress gateway swaps the real credential in on the wire.
-//    This is the only way a harness reaches its provider: no credential is
-//    handed to a sandbox as its own text.
-//  - `unsupported`: the way this harness authenticates cannot be brokered. The
-//    row stays in the catalog so the picker can say why; the mechanism is in
-//    `sandboxCredentialNote`.
-//
-// A harness the host does not offer on a sandbox at all is absent from the
-// catalog, so it has no member here.
-//
-// `process-scoped` is retired - no harness is handed a token file of its own
-// any more - and stays a declared member because `@10.1` is released and a
-// member may not leave it: this is a catalog method, where growth and
-// shrinkage both freeze the shipped line (`compat-exceptions.json` says so of
-// these three methods by name). Nothing emits it; the host's launch-state
-// table has no such row left.
+// Legacy sandbox authentication modes retained for released 10.1 peers.
+// Current hosts omit this field and report harness availability through
+// the same discovery and credential checks on sandboxes and computers.
 export const guiHarnessSandboxCredentialModeSchema = lazySchema(() =>
   z.enum(["placeholder", "process-scoped", "unsupported"]),
 );
@@ -185,10 +167,7 @@ export const guiHarnessOptionSchema = lazySchema(() =>
     // the old-host path it already supports. See the fuller note on the same pair
     // in `provider-schemas.ts`.
     authStatus: PROVIDER_AUTH_STATUS_SCHEMA.optional().catch(undefined),
-    // How this harness reaches its provider on a sandbox host; see
-    // `guiHarnessSandboxCredentialModeSchema`. `null` or absent on every host
-    // that is not a sandbox, and on a host that predates the field: the picker
-    // then says nothing, which is the pre-feature rendering.
+    // Legacy sandbox authentication mode. Current hosts omit it.
     //
     // Two new KEYS on `agent.gui.listHarnesses@10.1`. The frozen 10.0 row
     // strips them on the within-major re-parse, so no emission gate is needed
@@ -203,8 +182,7 @@ export const guiHarnessOptionSchema = lazySchema(() =>
       .nullable()
       .optional()
       .catch(null),
-    // For `unsupported`, the mechanism that cannot be brokered, as the host's
-    // launch-state row words it; `null` otherwise. Shown verbatim.
+    // Legacy host detail for the `unsupported` mode.
     sandboxCredentialNote: z.string().nullable().optional(),
   }),
 );

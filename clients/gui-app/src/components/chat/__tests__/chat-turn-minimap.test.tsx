@@ -42,14 +42,18 @@ function makeTranscript(turnCount: number): ChatMessageModel[] {
 function makeListRef(input: {
   readonly scroll: number;
   readonly scrollLength: number;
+  readonly length?: number;
+  readonly rowSize?: number;
 }): RefObject<LegendListRef | null> {
+  const rowSize = input.rowSize ?? 100;
   const list: Pick<LegendListRef, "getState"> = {
     getState: () =>
       ({
         scroll: input.scroll,
         scrollLength: input.scrollLength,
-        positionAtIndex: (index: number) => index * 100,
-        sizeAtIndex: () => 100,
+        data: { length: input.length ?? Number.MAX_SAFE_INTEGER },
+        positionAtIndex: (index: number) => index * rowSize,
+        sizeAtIndex: () => rowSize,
       }) as never,
   };
   return { current: list as LegendListRef };
@@ -68,6 +72,10 @@ function renderMinimap(
     | {
         readonly messages?: ReadonlyArray<ChatMessageModel>;
         readonly scroll?: number;
+        readonly scrollLength?: number;
+        readonly listStart?: number;
+        readonly listLength?: number;
+        readonly rowSize?: number;
         readonly viewportHeight?: number;
         readonly viewportWidth?: number;
         readonly shown?: boolean;
@@ -99,9 +107,12 @@ function renderMinimap(
     <ChatTurnMinimap
       bottomInset={0}
       inViewRefreshRef={refreshRef}
+      listStartRef={{ current: options.listStart ?? 0 }}
       listRef={makeListRef({
         scroll: options.scroll ?? 1050,
-        scrollLength: 160,
+        scrollLength: options.scrollLength ?? 160,
+        length: options.listLength,
+        rowSize: options.rowSize,
       })}
       atEndRef={atEndRef}
       rows={transcriptListRows({
@@ -147,6 +158,7 @@ function renderRegisteredMinimap(input: {
       <ChatTurnMinimap
         bottomInset={0}
         inViewRefreshRef={{ current: () => undefined }}
+        listStartRef={{ current: 0 }}
         listRef={makeListRef({ scroll: 0, scrollLength: 160 })}
         atEndRef={{ current: false }}
         rows={transcriptListRows({
@@ -362,6 +374,77 @@ describe("ChatTurnMinimap", () => {
     expect(rows[0].textContent).toContain("First question");
     expect(rows[1].textContent).toContain("Second question");
   });
+
+  it("translates slice-local list indices with a non-zero start and excludes out-of-slice turns", async () => {
+    // 12 turns = 24 rows (message-0..message-23). Slice holds rows [6, 12) = turns 3, 4, 5.
+    // Slice-local index 2 (y=200..300) is full-chat row 8 = message-8 (turn 4).
+    renderMinimap({
+      messages: makeTranscript(12),
+      listStart: 6,
+      listLength: 6,
+      scroll: 200,
+      scrollLength: 160,
+    });
+    await flushFrame();
+
+    expect(activeTickMessageId()).toBe("message-8");
+
+    // Scrolling past the end of the slice never activates turns after the slice (6..11).
+    cleanup();
+    renderMinimap({
+      messages: makeTranscript(12),
+      listStart: 6,
+      listLength: 6,
+      scroll: 900,
+      scrollLength: 160,
+    });
+    await flushFrame();
+
+    expect(activeTickMessageId()).toBe("message-10");
+  });
+
+  it("keeps a turn that starts before the slice eligible while its assistant reply is in view", async () => {
+    // Slice starts at row 5 (assistant reply of turn 2, whose user row message-4 is before the slice).
+    // Row size 300px, viewport 0..200 shows only row 5 (slice-local index 0), with turn 3 starting at y=300.
+    renderMinimap({
+      messages: makeTranscript(12),
+      listStart: 5,
+      listLength: 6,
+      rowSize: 300,
+      scroll: 0,
+      scrollLength: 200,
+    });
+    await flushFrame();
+
+    expect(activeTickMessageId()).toBe("message-4");
+  });
+
+  it("keeps a turn whose reply extends past the slice end eligible across its visible rows", async () => {
+    // Turn 2 has user row 4 plus two assistant rows 5 and 6; slice [4, 6) cuts off row 6.
+    // Viewport 110..190 shows row 5 (the in-slice reply row of turn 2) below its user query.
+    const messages = [
+      user(0, "Question 0"),
+      assistant(1, "Reply 0"),
+      user(2, "Question 1"),
+      assistant(3, "Reply 1"),
+      user(4, "Question 2"),
+      assistant(5, "Reply 2a"),
+      assistant(6, "Reply 2b"),
+      user(7, "Question 3"),
+      assistant(8, "Reply 3"),
+    ];
+    renderMinimap({
+      messages,
+      listStart: 4,
+      listLength: 2,
+      rowSize: 100,
+      scroll: 110,
+      scrollLength: 80,
+    });
+    await flushFrame();
+
+    expect(activeTickMessageId()).toBe("message-4");
+  });
 });
 
 describe("ChatTurnMinimap publication under a hidden rail", () => {
@@ -376,6 +459,7 @@ describe("ChatTurnMinimap publication under a hidden rail", () => {
         <ChatTurnMinimap
           bottomInset={0}
           inViewRefreshRef={{ current: () => undefined }}
+          listStartRef={{ current: 0 }}
           listRef={makeListRef({ scroll: 0, scrollLength: 160 })}
           atEndRef={{ current: false }}
           rows={transcriptListRows({

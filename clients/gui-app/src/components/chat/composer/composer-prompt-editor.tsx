@@ -31,10 +31,12 @@ import type {
 } from "@/lib/composer/file-attachments";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
+import { registerComposerFocus } from "@/lib/composer/composer-focus-registry";
 import {
-  focusActiveComposer,
-  registerComposerFocus,
-} from "@/lib/composer/composer-focus-registry";
+  cancelPrimaryFocusIntent,
+  handlePrimaryFocus,
+  requestPrimaryFocusIfEligible,
+} from "@/lib/focus/primary-focus-coordinator";
 import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import { usePaneFocusProbe } from "@/components/epic-tabs/pane-visibility-context";
@@ -81,6 +83,13 @@ const composerEditorIncarnations = new WeakMap<
   Editor,
   ComposerEditorIncarnation
 >();
+
+function isEditorDomEligible(editor: Editor): boolean {
+  return (
+    editor.view.dom.isConnected &&
+    editor.view.dom.closest('[aria-hidden="true"], [inert]') === null
+  );
+}
 
 function focusComposerAtEnd(
   editor: Editor,
@@ -448,6 +457,12 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const interceptKeyDownRef = useRef(interceptKeyDown);
   const initialSelectionRef = useRef(normalizedInitial.selection);
   const initialAutofocusSelectionPreparedRef = useRef(false);
+  const isActiveRef = useRef(isActive);
+  const isPaneFocusedNowRef = useRef(isPaneFocusedNow);
+  useLayoutEffect(() => {
+    isActiveRef.current = isActive;
+    isPaneFocusedNowRef.current = isPaneFocusedNow;
+  }, [isActive, isPaneFocusedNow]);
   useEffect(() => {
     onSubmitRef.current = onSubmit;
     onDocumentChangeRef.current = onDocumentChange;
@@ -629,10 +644,31 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
           } else if (isSafari()) {
             editor.view.dom.focus({ preventScroll: true });
           }
+          if (editor.view.hasFocus()) {
+            // Synchronous focus already satisfied and retired the composer
+            // intent, so `isCurrent()` is false by the next frame. Keep
+            // syncing ProseMirror selection and revealing the caret only while
+            // this editor still owns focus.
+            window.requestAnimationFrame(() => {
+              if (
+                editor.isDestroyed ||
+                !isEditorDomEligible(editor) ||
+                !editor.view.hasFocus()
+              ) {
+                return;
+              }
+              editor.view.focus();
+              editor.commands.scrollIntoView();
+            });
+            return;
+          }
           window.requestAnimationFrame(() => {
             if (editor.isDestroyed || !isCurrent()) return;
             editor.view.focus();
             editor.commands.scrollIntoView();
+            if (editor.view.hasFocus()) {
+              handlePrimaryFocus(editor.view.dom);
+            }
           });
         },
         containsActiveElement: (activeElement) =>
@@ -643,18 +679,27 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         // claim `isActive` in the same pane; the hidden one's DOM is connected
         // but cannot own keyboard focus. Let the registry skip it so a picker
         // closing in the dialog returns focus to the dialog's editor.
-        isEligible: () =>
-          editor.view.dom.isConnected &&
-          editor.view.dom.closest('[aria-hidden="true"], [inert]') === null,
+        isEligible: () => isEditorDomEligible(editor),
       },
       isActive,
       isPaneFocusedNow,
     );
   }, [composerSurfaceId, editor, isActive, isPaneFocusedNow]);
 
+  useEffect(
+    () => () => {
+      cancelPrimaryFocusIntent(
+        (target) =>
+          target.kind === "composer" && target.surfaceId === composerSurfaceId,
+      );
+    },
+    [composerSurfaceId],
+  );
+
   useEffect(() => {
     if (editor === null) return;
     if (!isActive) return;
+    if (!isPaneFocusedNow()) return;
     // Becoming the active composer is not a user gesture. On the installed
     // mobile app that alone must not raise the software keyboard; the explicit
     // focus paths (tapping the composer, restoring a draft, editing a message)
@@ -679,8 +724,17 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       editor.commands.setTextSelection(editor.state.doc.content.size);
     }
     initialAutofocusSelectionPreparedRef.current = true;
-    focusActiveComposer();
-  }, [editor, isActive, paneActivationFocusIntent]);
+    requestPrimaryFocusIfEligible({
+      kind: "composer",
+      surfaceId: composerSurfaceId,
+    });
+  }, [
+    composerSurfaceId,
+    editor,
+    isActive,
+    isPaneFocusedNow,
+    paneActivationFocusIntent,
+  ]);
 
   useEffect(() => {
     if (editor === null) return;
@@ -734,15 +788,26 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     [editor],
   );
 
+  const canFocusEditor = useCallback(
+    (liveEditor: Editor): boolean =>
+      isActiveRef.current &&
+      isPaneFocusedNowRef.current() &&
+      isEditorDomEligible(liveEditor),
+    [],
+  );
+
   const clear = useCallback(() => {
     if (editor === null) return;
     // Whatever async work was filling THIS draft (a cross-host tab screenshot
     // still in flight) must not write into the empty one that replaces it.
     bumpComposerDraftGeneration(editor);
-    withEditorGuard(applyingContentRef, () =>
-      editor.chain().clearContent().focus().run(),
-    );
-  }, [editor]);
+    withEditorGuard(applyingContentRef, () => {
+      editor.commands.clearContent();
+    });
+    if (canFocusEditor(editor)) {
+      focusComposerAtEnd(editor, "reveal-caret");
+    }
+  }, [canFocusEditor, editor]);
 
   const applyContent = useCallback(
     (
@@ -764,11 +829,15 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
           from: normalized.selection.from,
           to: normalized.selection.to,
         });
-      } else {
+      } else if (canFocusEditor(editor)) {
         focusComposerAtEnd(editor, "reveal-caret");
+      } else {
+        editor.view.dispatch(
+          editor.state.tr.setSelection(Selection.atEnd(editor.state.doc)),
+        );
       }
     },
-    [editor],
+    [canFocusEditor, editor],
   );
 
   const setContent = useCallback(

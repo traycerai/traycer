@@ -120,11 +120,6 @@ import {
   HostOverviewUpdateAction,
   type HostOverviewVersionAnswer,
 } from "@/components/settings/panels/host-overview-updates";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { HostOverviewUpdatesTab } from "@/components/settings/panels/host-overview-updates-tab";
 import type { VersionPickerProps } from "@/components/settings/panels/host-overview-version-picker";
 import { describeCliFloorRemedy } from "@/components/settings/panels/host-overview-cli-floor-remedy";
@@ -598,7 +593,7 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
           answer={answer}
           inFlight={false}
         />
-        {HostOverviewUpdateAction(answer, false, false)}
+        {HostOverviewUpdateAction(answer, false)}
       </>,
     );
 
@@ -615,28 +610,11 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
           answer={answer}
           inFlight={false}
         />
-        {HostOverviewUpdateAction(answer, false, false)}
+        {HostOverviewUpdateAction(answer, false)}
       </>,
     );
 
     expect(screen.queryByTestId("host-overview-update-now")).toBeNull();
-  });
-
-  it("offers a due Update now menu item for a sandbox More menu", () => {
-    const answer = answerWithUpdatable();
-    render(
-      <DropdownMenu>
-        <DropdownMenuTrigger>More</DropdownMenuTrigger>
-        <DropdownMenuContent>
-          {HostOverviewUpdateAction(answer, false, true)}
-        </DropdownMenuContent>
-      </DropdownMenu>,
-    );
-    fireEvent.pointerDown(screen.getByRole("button", { name: "More" }), {
-      button: 0,
-    });
-
-    expect(screen.getByRole("menuitem", { name: "Update now" })).toBeTruthy();
   });
 
   it("hides both the moment inFlight is true, though the same updatable version is on offer", () => {

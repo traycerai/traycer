@@ -14,7 +14,7 @@ import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic
 import type { ChatQueueDeliveryPolicy } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
-  CreateChatRequestV14,
+  CreateChatRequestV15,
   CreateChatForkSourceV11,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
@@ -82,6 +82,7 @@ export type PendingSandboxSendRequest =
       readonly kind: "chat";
       readonly parentId: string | null;
       readonly placement: ExplicitTilePlacement | null;
+      readonly browserAnnotations?: readonly BrowserAnnotationRecord[];
     }
   /**
    * A terminal on the sandbox, in place of an agent (`Open terminal
@@ -112,7 +113,7 @@ export interface PendingSandboxSendDelivery {
 
 /** The exact request remains replayable even after the account's stage is cleared. */
 export interface PendingSandboxSendDispatch {
-  readonly input: CreateChatRequestV14 & { readonly settings: ChatRunSettings };
+  readonly input: CreateChatRequestV15 & { readonly settings: ChatRunSettings };
   readonly delivery: PendingSandboxSendDelivery;
   /** A transport failure cannot say whether the host accepted the request. */
   readonly status: "sending" | "uncertain";
@@ -977,10 +978,20 @@ export const usePendingSandboxSendStore =
           )
             return false;
           try {
+            const { request } = send;
+            const receiptRequest =
+              request.kind === "chat" || request.kind === "message"
+                ? { ...request, browserAnnotations: undefined }
+                : request;
             set({
               sends: withoutOldDeliveries({
                 ...sends,
-                [id]: { ...send, dispatch: null, delivery },
+                [id]: {
+                  ...send,
+                  request: receiptRequest,
+                  dispatch: null,
+                  delivery,
+                },
               }),
             });
             const stored = storedSend(id);
@@ -1158,7 +1169,8 @@ registerExtraImageRootSource({
         send.delivery === null
           ? [
               ...blobHashesFromContent(send.content),
-              ...(send.request.kind === "message"
+              ...(send.request.kind === "message" ||
+              send.request.kind === "chat"
                 ? collectAnnotationImageHashes(
                     send.request.browserAnnotations ?? [],
                   )

@@ -1,7 +1,5 @@
 import type { ReactNode, RefObject } from "react";
 import {
-  ArrowRightLeft,
-  Check,
   Copy,
   Info,
   MoreHorizontal,
@@ -377,61 +375,6 @@ function HostOverviewInlineActivate(props: {
   );
 }
 
-/**
- * The window binding as the menu's first item, for a phone's name row.
- *
- * Same two states as the inline control, in the same slot: `Activate` until
- * this window starts new work here, then `Active`. The sentence the inline
- * control carries as its tooltip is written under the item instead - a menu
- * item has no hover to hang it on, and a second line is where every other
- * item here puts its reason. An item that cannot activate stays focusable and
- * inert, as the degraded maintenance verbs do, so its reason can be read.
- */
-function HostOverviewMenuActivate(props: {
-  readonly isActive: boolean;
-  /** Activate can be offered now; `reason` says why when it cannot. */
-  readonly available: boolean;
-  readonly activateBusy: boolean;
-  readonly reason: string;
-  /** `null`: the row is not offered as the window's host (`hostOptionCanActivate`). */
-  readonly onMakeActive: (() => void) | null;
-}): ReactNode {
-  if (props.isActive) {
-    return (
-      <DropdownMenuItem disabled data-testid="host-active-in-window">
-        <Check className="size-3.5" aria-hidden />
-        Active
-      </DropdownMenuItem>
-    );
-  }
-  const onMakeActive = props.onMakeActive;
-  if (onMakeActive === null) return null;
-  return (
-    <DropdownMenuItem
-      disabled={props.activateBusy}
-      aria-disabled={!props.available || props.activateBusy ? true : undefined}
-      onSelect={(event) => {
-        if (!props.available) {
-          event.preventDefault();
-          return;
-        }
-        onMakeActive();
-      }}
-      data-testid="host-make-active"
-      className="flex-col items-start gap-0.5"
-      variant={props.available ? "default" : "muted"}
-    >
-      <span className="flex items-center gap-2">
-        <ArrowRightLeft className="size-3.5" aria-hidden />
-        Activate
-      </span>
-      <span className="max-w-[36ch] pl-5.5 text-ui-xs text-muted-foreground">
-        {props.reason}
-      </span>
-    </DropdownMenuItem>
-  );
-}
-
 /** The sentence Activate carries: why it is disabled, or what it changes. */
 function hostOverviewActivateReason(
   hostName: string,
@@ -446,37 +389,6 @@ function hostOverviewActivateReason(
   // still reloads open tabs today, so that promise would be
   // false. This only says what IS true.
   return "Switching changes where new work starts.";
-}
-
-/**
- * Activate's slot. The bound computer shows Active here. `activateInMenu`
- * leaves the slot empty because a sandbox lifecycle already owns it and More
- * carries the binding.
- */
-function hostOverviewInlineBinding(props: {
-  readonly isActive: boolean;
-  readonly activateInMenu: boolean;
-  readonly available: boolean;
-  readonly activateBusy: boolean;
-  readonly reason: string;
-  readonly onMakeActive: (() => void) | null;
-}): ReactNode {
-  if (props.isActive && !props.activateInMenu) {
-    return (
-      <Badge variant="accent" data-testid="host-active-in-window">
-        Active
-      </Badge>
-    );
-  }
-  if (props.activateInMenu) return null;
-  return (
-    <HostOverviewInlineActivate
-      available={props.available}
-      activateBusy={props.activateBusy}
-      reason={props.reason}
-      onMakeActive={props.onMakeActive}
-    />
-  );
 }
 
 /**
@@ -496,9 +408,8 @@ function hostOverviewInlineBinding(props: {
  * button in the footer, so nothing connected them. And the WORD: the verb used
  * to be "Use in this window" while the state said "Active", which named one
  * binding twice and left it to the reader to guess they were the same thing.
- * One root word, one place. The bound state is a badge in that slot. More
- * carries the binding only when `activateInMenu` is set. It is also not a
- * host RPC and has no degrade reason — it is an
+ * One root word, one place. The bound state is a badge in that slot.
+ * Selection does not go through host RPC — it is an
  * account-side selection this shell makes — which is why it sits apart from
  * the capability-gated verbs in the menu and carries only a reachability gate.
  */
@@ -544,12 +455,6 @@ export function HostOverviewHeaderActions(props: {
   /** An Activate is already in flight - see `HostScope.isActivating`. */
   readonly activateBusy: boolean;
   readonly onCopyHostId: () => void;
-  /**
-   * The binding lives in More. A sandbox sets this because its lifecycle owns
-   * the inline slot. A computer passes false: Active or Activate sits inline,
-   * beside Update now when that button is there.
-   */
-  readonly activateInMenu: boolean;
 }): ReactNode {
   const { hostName } = props;
   const activateAvailable = props.connectable && !props.teamOwned;
@@ -561,14 +466,18 @@ export function HostOverviewHeaderActions(props: {
   return (
     <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
       {props.primaryAction}
-      {hostOverviewInlineBinding({
-        isActive: props.isActive,
-        activateInMenu: props.activateInMenu,
-        available: activateAvailable,
-        activateBusy: props.activateBusy,
-        reason: activateReason,
-        onMakeActive: props.onMakeActive,
-      })}
+      {props.isActive ? (
+        <Badge variant="accent" data-testid="host-active-in-window">
+          Active
+        </Badge>
+      ) : (
+        <HostOverviewInlineActivate
+          available={activateAvailable}
+          activateBusy={props.activateBusy}
+          reason={activateReason}
+          onMakeActive={props.onMakeActive}
+        />
+      )}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -584,19 +493,6 @@ export function HostOverviewHeaderActions(props: {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-56">
           {props.menuItems}
-          {props.activateInMenu &&
-          (props.isActive || props.onMakeActive !== null) ? (
-            <>
-              <HostOverviewMenuActivate
-                isActive={props.isActive}
-                available={activateAvailable}
-                activateBusy={props.activateBusy}
-                reason={activateReason}
-                onMakeActive={props.onMakeActive}
-              />
-              <DropdownMenuSeparator />
-            </>
-          ) : null}
           <HostOverviewMenuAction
             label="Restart host"
             hostName={hostName}

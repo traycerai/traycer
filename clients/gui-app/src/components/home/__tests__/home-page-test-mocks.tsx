@@ -291,7 +291,6 @@ vi.mock("@/components/home/composer/landing-composer", () => ({
         editor: editorHandleForPrompt("Plan the GUI migration"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: {
           ultracode: false,

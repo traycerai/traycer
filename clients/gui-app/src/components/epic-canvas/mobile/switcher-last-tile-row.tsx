@@ -1,3 +1,4 @@
+import { useChatTitleOwner } from "@/lib/chats/chat-open-expectations";
 import type { ReactNode } from "react";
 import { TabIcon } from "@/components/epic-canvas/canvas/tab-strip";
 import { SwitcherListRow } from "@/components/epic-canvas/mobile/switcher-list-row";
@@ -44,12 +45,20 @@ function SwitcherLastTileRowBody(props: {
   const { epicId, tabId, current, last, onClose } = props;
   const { openTile } = useEpicTileNavigation();
   const setSecondary = useEpicCanvasStore((s) => s.setMobileSecondaryTile);
+  const titleOwner = useChatTitleOwner(
+    last.ref.type === "chat"
+      ? { epicId, chatId: last.ref.id, hostId: last.ref.hostId }
+      : null,
+    last.ref.instanceId,
+    last.ref.type === "chat" ? last.ref.ownerUserId : undefined,
+  );
   const title = useEpicTabDisplayTitle(
     {
       id: last.ref.id,
       name: last.ref.name,
       type: last.ref.type,
       hostId: last.ref.hostId,
+      titleOwner,
     },
     epicId,
     null,
@@ -68,7 +77,7 @@ function SwitcherLastTileRowBody(props: {
             browserPresentation={null}
           />
         }
-        label={title}
+        label={title.display}
         secondaryLabel="Last open"
         badge={null}
         active={false}

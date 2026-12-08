@@ -9,7 +9,6 @@ export const BROWSER_TAB_AGENT_ACTIVITY_MS = 400;
 export interface SettledTabIdentity {
   readonly title: string;
   readonly url: string;
-  readonly faviconUrl: string | null;
   readonly hasDocumentTitle: boolean;
 }
 
@@ -31,14 +30,7 @@ export function browserTabHostname(url: string): string | null {
   return hostname.length > 0 ? hostname : null;
 }
 
-export function browserTabFaviconUrl(url: string): string | null {
-  const parsed = parseHttpUrl(url);
-  return parsed === null
-    ? null
-    : new URL("/favicon.ico", parsed.origin).toString();
-}
-
-export function browserTabOrigin(url: string): string | null {
+function browserTabOrigin(url: string): string | null {
   return parseHttpUrl(url)?.origin ?? null;
 }
 
@@ -59,7 +51,6 @@ export function nextSettledTabIdentity(
       return {
         title: "Browser",
         url: tab.url,
-        faviconUrl: null,
         hasDocumentTitle: false,
       };
     }
@@ -70,7 +61,6 @@ export function nextSettledTabIdentity(
     return {
       title,
       url: tab.url,
-      faviconUrl: browserTabFaviconUrl(tab.url),
       hasDocumentTitle: true,
     };
   }
@@ -85,7 +75,6 @@ export function nextSettledTabIdentity(
   return {
     title: browserTabHostname(tab.url) ?? "Browser",
     url: tab.url,
-    faviconUrl: browserTabFaviconUrl(tab.url),
     hasDocumentTitle: false,
   };
 }

@@ -43,11 +43,6 @@ export function useHostOwnerTeamId(hostId: string | null): string | null {
   return owner?.kind === "team" ? owner.id : null;
 }
 
-/** Whether a host is a team's sandbox. */
-export function useOnTeamSandbox(hostId: string | null): boolean {
-  return useSandboxHostConfiguration(hostId)?.kind === "team";
-}
-
 /**
  * The configuration a sandbox host was created in, from the person's host
  * directory, or `null` for a host that is not a sandbox and while the

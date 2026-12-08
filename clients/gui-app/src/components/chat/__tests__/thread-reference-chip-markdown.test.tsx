@@ -25,13 +25,13 @@ import {
   holdThreads,
   threadSummary,
 } from "@/components/chat/__tests__/thread-reference-chip-support";
+import {
+  disposeOpenEpicListings,
+  openEpicListing,
+} from "@/components/chat/__tests__/agent-reference-chip-support";
 import { TextSegment } from "@/components/chat/segments/text-segment";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import {
-  EpicSessionContext,
-  handleHostIds,
-} from "@/lib/registries/epic-session-registry";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 
 // No host behind the markdown: a token that is no held thread reaches the
 // task chip, which keeps it as written without one.
@@ -67,6 +67,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  disposeOpenEpicListings();
 });
 
 function Providers(props: { readonly children: ReactNode }): ReactNode {
@@ -93,8 +94,7 @@ function renderMarkdown(markdown: string): HTMLElement {
 
 /** An open epic behind the markdown, none of whose agents the token names. */
 function renderInOpenEpic(markdown: string): HTMLElement {
-  const handle = {} as OpenEpicStoreHandle;
-  handleHostIds.set(handle, HOST_ID);
+  const handle = openEpicListing({ chats: [] });
   return render(
     <EpicSessionContext value={handle}>
       <TextSegment

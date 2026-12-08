@@ -90,6 +90,7 @@ const BODY_PROPS = {
   tabId: "tab-a",
   focusedAt: 123,
   focusArtifactId: "artifact-a",
+  focusAgentPublicId: undefined,
   focusThreadId: "thread-a",
   focusPaneId: "pane-a",
   focusTileInstanceId: "tile-a",
