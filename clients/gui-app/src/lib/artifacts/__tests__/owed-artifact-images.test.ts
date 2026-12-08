@@ -36,6 +36,7 @@ import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ArtifactBodyResidentLease } from "@/stores/epics/open-epic/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { EpicArtifactRoomAvailability } from "@/stores/epics/open-epic/types";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   finishOwedArtifactImage,
@@ -182,16 +183,38 @@ function serveBodyOn<Handle extends OpenEpicStoreHandle>(
   body.insert(0, [...initialBody]);
   const state = handle.store.getState;
   const release = vi.fn<() => void>();
+  /** Whether the artifact was marked read-only at each lease taken. */
+  const readOnlyAtAcquire: boolean[] = [];
+  const control: { availability: EpicArtifactRoomAvailability } = {
+    availability: "ready",
+  };
   vi.spyOn(handle.store, "getState").mockImplementation(() => ({
     ...state(),
-    acquireResidentArtifactBodyLease: (): ArtifactBodyResidentLease => ({
-      release,
-      resident: Promise.resolve(),
-    }),
+    acquireResidentArtifactBodyLease: (): ArtifactBodyResidentLease => {
+      readOnlyAtAcquire.push(
+        state().artifactRooms.readOnlyByArtifactId?.[ARTIFACT_ID] === true,
+      );
+      return { release, resident: Promise.resolve() };
+    },
     getArtifactFragment: () => body,
-    getArtifactBodyAvailability: () => "ready",
+    getArtifactBodyAvailability: () => control.availability,
   }));
-  return { handle, body, release };
+  return { handle, body, release, readOnlyAtAcquire, control };
+}
+
+/** Marks the artifact read-only, or clears the mark, on `handle`. */
+function setReadOnly(handle: OpenEpicStoreHandle, readOnly: boolean): void {
+  const { artifactRooms } = handle.store.getState();
+  const { [ARTIFACT_ID]: _cleared, ...others } =
+    artifactRooms.readOnlyByArtifactId ?? {};
+  handle.store.setState({
+    artifactRooms: {
+      ...artifactRooms,
+      readOnlyByArtifactId: readOnly
+        ? { ...others, [ARTIFACT_ID]: true }
+        : others,
+    },
+  });
 }
 
 const openedHandles: OpenedStoreForTest[] = [];
@@ -315,6 +338,65 @@ describe("finishOwedArtifactImage", () => {
     ]);
     expect(pasteIdsInBody(body)).toEqual([null]);
     expect(reportableErrorToast).not.toHaveBeenCalled();
+  });
+
+  it("while the artifact is read-only the owner holds no body lease, and takes one and commits once it is writable", async () => {
+    const server = fakeServer(() => true);
+    const { handle, readOnlyAtAcquire } = sessionWithBody([
+      imageElement("paste-1"),
+    ]);
+    openedHandles.push(handle);
+    mountEpicSession(handle);
+    serve(handle, server);
+    setReadOnly(handle, true);
+
+    const finished = finishOwedArtifactImage(owedImage("paste-1"), true);
+    // A turn of the event loop runs everything the owner can do while the
+    // artifact is read-only: a lease taken now is taken against the mark.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(readOnlyAtAcquire).toEqual([]);
+    expect(server.calls).toEqual([]);
+    setReadOnly(handle, false);
+
+    await expect(finished).resolves.toBe("committed");
+    expect(readOnlyAtAcquire.length).toBeGreaterThan(0);
+    expect(readOnlyAtAcquire.every((readOnly) => !readOnly)).toBe(true);
+    expect(server.calls.map((call) => call.method)).toEqual([
+      "prepare",
+      "commit",
+    ]);
+  });
+
+  it("a hold taken while writable is given back when the body turns read-only", async () => {
+    const server = fakeServer(() => true);
+    const { handle, release, readOnlyAtAcquire, control } = sessionWithBody([
+      imageElement("paste-1"),
+    ]);
+    openedHandles.push(handle);
+    mountEpicSession(handle);
+    serve(handle, server);
+    // The body is not ready yet, so the hold waits on it.
+    control.availability = "unavailable";
+    const released = Promise.withResolvers<void>();
+    release.mockImplementation(() => released.resolve());
+
+    const finished = finishOwedArtifactImage(owedImage("paste-1"), true);
+    await vi.waitFor(() => expect(readOnlyAtAcquire).toEqual([false]));
+    expect(release).not.toHaveBeenCalled();
+    setReadOnly(handle, true);
+    await released.promise;
+
+    expect(server.calls).toEqual([]);
+    release.mockReset();
+    control.availability = "ready";
+    setReadOnly(handle, false);
+
+    await expect(finished).resolves.toBe("committed");
+    expect(readOnlyAtAcquire).toEqual([false, false]);
+    expect(server.calls.map((call) => call.method)).toEqual([
+      "prepare",
+      "commit",
+    ]);
   });
 
   it("a second move starts during the owner's Finish; the successor ends with the bytes committed and no pasteId", async () => {

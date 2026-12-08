@@ -51,6 +51,9 @@ import {
   artifactImageElements,
   clearArtifactImagePasteId,
   finishOwedArtifactImage,
+  finishOwedArtifactImageAfter,
+  type ArtifactImageCommitOutcome,
+  type OwedArtifactImage,
   removeArtifactImageByPasteId,
   reportArtifactImageFailure,
 } from "@/lib/artifacts/owed-artifact-images";
@@ -90,13 +93,7 @@ interface LiveImageState {
   readonly operations: ArtifactImageOperations;
 }
 
-type ImageCommitOutcome =
-  | { readonly kind: "committed" }
-  /** The task moved before the commit landed. */
-  | { readonly kind: "moved" }
-  /** The server holds no operation under this id, and no move explains it. */
-  | { readonly kind: "lost" }
-  | { readonly kind: "refused"; readonly error: Error };
+type ImageCommitOutcome = ArtifactImageCommitOutcome;
 
 const COMMITTED: ImageCommitOutcome = { kind: "committed" };
 const MOVED: ImageCommitOutcome = { kind: "moved" };
@@ -321,26 +318,22 @@ function removeArtifactImage(
 /** Images whose first commit their tile gave up to the owner when it closed. */
 const handedOverImages = new WeakSet<PreparedArtifactImage>();
 
-function handOverToOwner(
+function owedImage(
   epicId: string,
   artifactId: string,
   image: PreparedArtifactImage,
-  retryLost: boolean,
-): void {
-  void finishOwedArtifactImage(
-    {
-      epicId,
-      artifactId,
-      userId: image.userId,
-      pasteId: image.pasteId,
-      bytes: image.bytes,
-      src: image.src,
-      alt: image.alt,
-      attachmentHash: image.attachmentHash,
-      mediaType: image.mediaType,
-    },
-    retryLost,
-  );
+): OwedArtifactImage {
+  return {
+    epicId,
+    artifactId,
+    userId: image.userId,
+    pasteId: image.pasteId,
+    bytes: image.bytes,
+    src: image.src,
+    alt: image.alt,
+    attachmentHash: image.attachmentHash,
+    mediaType: image.mediaType,
+  };
 }
 
 /** The editor an image may enter now, or null while it may not. */
@@ -444,16 +437,21 @@ export function useArtifactImagePaste(
   useLayoutEffect(() => {
     live.current = { editor, client, hostId, canInsert, operations };
   });
-  const inFlight = useRef(new Set<PreparedArtifactImage>());
-  // A tile that closes while an image's first commit runs here hands it to
-  // the owner, so neither a refusal nor the commit is left to an editor that
-  // is gone.
+  const inFlight = useRef(
+    new Map<PreparedArtifactImage, Promise<ImageCommitOutcome>>(),
+  );
+  // A tile that closes while an image's first commit runs here hands it, and
+  // that commit, to the owner, so neither its answer nor the rollback it may
+  // need is left to an editor that is gone.
   useEffect(() => {
     const images = inFlight.current;
     return () => {
-      for (const image of images) {
+      for (const [image, outcome] of images) {
         handedOverImages.add(image);
-        handOverToOwner(epicId, artifactId, image, true);
+        void finishOwedArtifactImageAfter(
+          owedImage(epicId, artifactId, image),
+          { outcome, client: image.client },
+        );
       }
       images.clear();
     };
@@ -704,14 +702,24 @@ export function useArtifactImagePaste(
           }
           // While their first commit runs here, closing the tile hands these
           // to the owner, which then settles them instead of this tile.
-          for (const image of accepted) inFlight.current.add(image);
+          const firstCommits = accepted.map((image) => {
+            const first = Promise.withResolvers<ImageCommitOutcome>();
+            inFlight.current.set(image, first.promise);
+            return first;
+          });
           const ownedHere = (image: PreparedArtifactImage): boolean =>
             !handedOverImages.has(image);
           // Insertion and settlement start in the same turn. Register the
           // dependent commit and any rollback before a seal can be requested.
           const outcomes = await runEpicWrite(async () => {
             await abortUninserted;
-            const settled = await Promise.all(accepted.map(commitImage));
+            const settled = await Promise.all(
+              accepted.map(async (image, index) => {
+                const outcome = await commitImage(image);
+                firstCommits[index].resolve(outcome);
+                return outcome;
+              }),
+            );
             settled.forEach((outcome, index) => {
               const image = accepted[index];
               if (!ownedHere(image)) return;
@@ -720,6 +728,9 @@ export function useArtifactImagePaste(
             });
             return settled;
           }).finally(() => {
+            // A first commit that never ran (the write was refused before it)
+            // leaves the image to the next server.
+            for (const first of firstCommits) first.resolve(MOVED);
             for (const image of accepted) inFlight.current.delete(image);
             releaseImageSettlement(accepted[0]);
           });
@@ -731,10 +742,8 @@ export function useArtifactImagePaste(
               ownedHere(image) &&
               (outcome.kind === "moved" || outcome.kind === "lost")
             )
-              handOverToOwner(
-                epicId,
-                artifactId,
-                image,
+              void finishOwedArtifactImage(
+                owedImage(epicId, artifactId, image),
                 outcome.kind === "moved",
               );
           });

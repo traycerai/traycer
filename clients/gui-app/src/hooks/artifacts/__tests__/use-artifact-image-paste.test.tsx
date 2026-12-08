@@ -27,6 +27,7 @@ import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import type { ArtifactImagePreparation } from "@/hooks/artifacts/use-artifact-image-operations";
 import type {
+  ArtifactImageFirstCommit,
   OwedArtifactImage,
   OwedArtifactImageOutcome,
 } from "@/lib/artifacts/owed-artifact-images";
@@ -79,6 +80,14 @@ const abort = vi.hoisted(() => vi.fn());
 const reportableErrorToast = vi.hoisted(() => vi.fn());
 // The owner of an image handed over after a move is covered in its own suite;
 // here the hand-over is the observable.
+const finishOwedArtifactImageAfter = vi.hoisted(() =>
+  vi.fn(
+    (
+      _image: OwedArtifactImage,
+      _first: ArtifactImageFirstCommit,
+    ): Promise<OwedArtifactImageOutcome> => new Promise(() => undefined),
+  ),
+);
 const finishOwedArtifactImage = vi.hoisted(() =>
   vi.fn(
     (
@@ -118,6 +127,7 @@ vi.mock("@/lib/artifacts/owed-artifact-images", async (importOriginal) => ({
     typeof import("@/lib/artifacts/owed-artifact-images")
   >()),
   finishOwedArtifactImage,
+  finishOwedArtifactImageAfter,
 }));
 
 function makeEditor(): Editor {
@@ -319,6 +329,7 @@ afterEach(() => {
   abort.mockReset();
   reportableErrorToast.mockReset();
   finishOwedArtifactImage.mockClear();
+  finishOwedArtifactImageAfter.mockClear();
   sessionHost.activeHostId = null;
   sessionHost.requestUserId = null;
   sessionHost.request.mockReset();
@@ -715,17 +726,21 @@ describe("useArtifactImagePaste", () => {
     hook.unmount();
     act(() => origin.destroy());
     // Closing the tile hands the image to its owner, which settles it.
-    expect(finishOwedArtifactImage).toHaveBeenCalledTimes(1);
-    expect(finishOwedArtifactImage).toHaveBeenCalledWith(
-      expect.objectContaining({ epicId: "epic-1", artifactId: "artifact-1" }),
-      true,
-    );
+    expect(finishOwedArtifactImageAfter).toHaveBeenCalledTimes(1);
+    const [owed, handedOver] = finishOwedArtifactImageAfter.mock.calls[0];
+    expect(owed).toMatchObject({ epicId: "epic-1", artifactId: "artifact-1" });
+    expect(handedOver.client).toBe(sessionClient);
+    expect(finishOwedArtifactImage).not.toHaveBeenCalled();
     expect(artifactImagesSettled(sibling)).toBe(false);
     expect(siblingSettled).not.toHaveBeenCalled();
 
     act(() => rejectFinish(new Error("synthetic failure")));
     await waitFor(() => expect(artifactImagesSettled(sibling)).toBe(true));
     expect(siblingSettled).toHaveBeenCalledTimes(1);
+    // The owner is given the commit's own answer, which it applies.
+    await expect(
+      finishOwedArtifactImageAfter.mock.calls[0][1].outcome,
+    ).resolves.toMatchObject({ kind: "refused" });
     // The tile no longer rolls the image back: the owner owns it.
     expect(countImages(sibling)).toBe(1);
     unsubscribe();

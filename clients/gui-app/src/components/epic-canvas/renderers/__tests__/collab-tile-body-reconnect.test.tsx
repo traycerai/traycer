@@ -2992,28 +2992,6 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         expect(reportableErrorToast).not.toHaveBeenCalled();
       });
 
-      it("MRU eviction while the image waits for the move does the same", async () => {
-        // Eviction unmounts the task surface and drops its mounted reference
-        // while the session stays warm in the registry; that is what is done
-        // here, not the real `TopLevelTabHost`.
-        const m = await pasteThenLoseTheTile(() =>
-          getOpenEpicRegistry().releaseMounted(EPIC_ID),
-        );
-
-        await waitFor(() =>
-          expect(imageOperations.commit).toHaveBeenCalledWith(
-            m.clientB,
-            NODE_A.id,
-            "op-server-b-2",
-            0,
-          ),
-        );
-        await waitFor(() =>
-          expect(sessionImages(m).map((i) => i.pasteId)).toEqual([null]),
-        );
-        expect(reportableErrorToast).not.toHaveBeenCalled();
-      });
-
       it("a tile's lost hands over with retryLost false; one more unknown-operation rolls back", async () => {
         const m = await mountMovable(plainSeed());
         imageOperations.commit.mockResolvedValue({
@@ -3056,10 +3034,17 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         return m;
       }
 
-      it("closing the tile mid-Finish leaves no pasteId behind when the commit lands", async () => {
+      it("closing the tile mid-Finish, then that Finish commits: the owner sends nothing again, clears pasteId and keeps the image", async () => {
+        // Any second send would be refused, so it would show as a removal.
+        const refusal = HostRpcError.fromWireEnvelope(
+          { code: "E_READ_ONLY", message: "This artifact is read-only." },
+          "finish-image-refused",
+          "epic.finishArtifactImage",
+        );
+        markTargetAnswer(refusal);
         const m = await closeTheTileMidFinish(
           (held) => held.resolve({ committed: true }),
-          () => Promise.resolve({ committed: true }),
+          () => Promise.reject(refusal),
         );
 
         await waitFor(() =>
@@ -3067,10 +3052,12 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
             null,
           ]),
         );
+        expect(imageOperations.prepareBytes).toHaveBeenCalledTimes(1);
+        expect(imageOperations.commit).toHaveBeenCalledTimes(1);
         expect(reportableErrorToast).not.toHaveBeenCalled();
       });
 
-      it("closing the tile mid-Finish removes a refused node", async () => {
+      it("closing the tile mid-Finish, then that Finish is refused: the owner removes the node and toasts once, without a second send", async () => {
         const refusal = HostRpcError.fromWireEnvelope(
           { code: "E_READ_ONLY", message: "This artifact is read-only." },
           "finish-image-refused",
@@ -3079,7 +3066,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         markTargetAnswer(refusal);
         const m = await closeTheTileMidFinish(
           (held) => held.resolve(Promise.reject(refusal)),
-          () => Promise.reject(refusal),
+          () => Promise.resolve({ committed: true }),
         );
 
         await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
@@ -3090,6 +3077,8 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           expect.anything(),
         );
         expect(sessionImages(m)).toEqual([]);
+        expect(imageOperations.prepareBytes).toHaveBeenCalledTimes(1);
+        expect(imageOperations.commit).toHaveBeenCalledTimes(1);
       });
 
       it("a refusal after a move removes only the new node; the same image committed earlier elsewhere in the document stays", async () => {
