@@ -574,7 +574,7 @@ export function ProviderMcpTab(props: {
   // delete, so the confirmation names where it really goes.
   const deleteTargetPersonal = usePersonalEntryApplied(
     "mcp",
-    deleteTarget,
+    providerId === "antigravity" ? null : deleteTarget,
     effectiveScope,
   );
 
@@ -1008,6 +1008,9 @@ export function ProviderMcpTab(props: {
     [canSignIn, handleAuth],
   );
 
+  const canAddEffective = canAdd && accountReady && !blockingNoRows;
+  const listPending = accountReady && listQuery.isPending;
+
   return (
     <div className="flex flex-col gap-3" data-testid="provider-mcp-tab">
       {accountContext !== null && accountSelection !== null ? (
@@ -1024,7 +1027,7 @@ export function ProviderMcpTab(props: {
         targets={targets}
         workspaceRoot={workspaceRoot}
         workspacesLoading={workspacesLoading}
-        canAdd={canAdd && accountReady ? !blockingNoRows : null}
+        canAdd={canAddEffective}
         projectNeedsWorkspace={projectNeedsWorkspace}
         browsePending={browsePending}
         onBrowse={handleBrowse}
@@ -1076,14 +1079,14 @@ export function ProviderMcpTab(props: {
 
       <McpServerList
         markTarget={{ entryKind: "mcp", providerId, scope: effectiveScope }}
-        canAdd={canAdd && accountReady ? !blockingNoRows : null}
+        canAdd={canAddEffective}
         onAdd={() => {
           setAddOpen(true);
         }}
         projectNeedsWorkspace={projectNeedsWorkspace}
         multiWorkspace={multiWorkspace}
         workspacesLoading={workspacesLoading}
-        listPending={accountReady ? listQuery.isPending : null}
+        listPending={listPending}
         listHasData={listData !== undefined}
         listIdentity={JSON.stringify([
           hostId,
@@ -1805,7 +1808,7 @@ function McpServerRow(props: {
   // tool switches for it, so turning the server on or off is the dashboard's.
   const personal = usePersonalEntryApplied(
     "mcp",
-    server.name,
+    props.markTarget.providerId === "antigravity" ? null : server.name,
     props.markTarget.scope,
   );
 

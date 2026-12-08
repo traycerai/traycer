@@ -57,15 +57,24 @@ import { ProviderPluginsTab } from "@/components/settings/panels/provider-plugin
 import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-tab";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  NO_NOTICES,
+  NO_OVERRIDES,
+  NO_REVIEW,
+  PERSONAL_ENTRY_LOCKED_TEXT,
+  PersonalPageContext,
+} from "@/components/settings/personal/personal-page-context";
 import { useProvidersMcpMutate } from "@/hooks/providers/use-providers-mcp-mutate-mutation";
 import { useProvidersPluginsMutate } from "@/hooks/providers/use-providers-plugins-mutate-mutation";
 import { useProvidersSkillsMutate } from "@/hooks/providers/use-providers-skills-mutate-mutation";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
+  itemStatusFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { providersNativeQueryKeys } from "@/lib/query-keys/providers-native-query-keys";
+import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -79,6 +88,12 @@ const panelMocks = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
   hosts: undefined as HostScopeOption[] | undefined,
   unsupportedMethods: new Set<string>(),
+  hostRunsEnvironments: false,
+  served: null as {
+    readonly environmentId: string;
+    readonly name: string;
+    readonly team: boolean;
+  } | null,
 }));
 
 const providersChangedStreamStub = vi.hoisted(() => ({
@@ -392,10 +407,27 @@ vi.mock("@/components/settings/panels/provider-usage-limits-section", () => ({
 
 vi.mock("@/components/settings/panels/use-skill-environment-route", () => ({
   useSkillEnvironmentRoute: () => ({
-    served: null,
-    hostRunsEnvironments: false,
+    served: panelMocks.served,
+    hostRunsEnvironments: panelMocks.hostRunsEnvironments,
+    hostClient: panelMocks.client,
+    writing: false,
+    write: () => Promise.resolve(null),
   }),
 }));
+
+vi.mock(
+  "@/hooks/environment/use-served-environment-row",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/environment/use-served-environment-row")
+      >();
+    return {
+      ...actual,
+      useMayChangeServedEnvironment: () => panelMocks.hostRunsEnvironments,
+    };
+  },
+);
 
 vi.mock(
   "@/components/settings/details/use-provider-row-details-subject",
@@ -462,7 +494,7 @@ const ANTIGRAVITY_MCP_CAPS: ProviderMcpCapabilities = {
 };
 
 const ANTIGRAVITY_PLUGINS_CAPS: ProviderPluginsCapabilities = {
-  addModes: ["local-dir"],
+  addModes: ["file-drop"],
   marketplaceBrowse: false,
   actionScopes: {
     list: ["global"],
@@ -477,13 +509,13 @@ const ANTIGRAVITY_PLUGINS_CAPS: ProviderPluginsCapabilities = {
 const ANTIGRAVITY_SKILLS_CAPS: ProviderSkillsCapabilities = {
   actionScopes: {
     list: ["global", "project"],
-    add: ["global"],
-    create: ["global"],
-    import: ["global"],
-    remove: ["global"],
-    inspect: ["global"],
-    edit: ["global"],
-    update: ["global"],
+    add: ["global", "project"],
+    create: ["global", "project"],
+    import: ["global", "project"],
+    remove: ["global", "project"],
+    inspect: ["global", "project"],
+    edit: ["global", "project"],
+    update: ["global", "project"],
   },
 };
 
@@ -502,7 +534,7 @@ function antigravityProviderState(
     providerId: "antigravity",
     enabled: true,
     disabledBy: null,
-    selected: { kind: "path", path: "/usr/local/bin/agy" },
+    selected: { kind: "path" },
     candidates: [
       {
         kind: "path",
@@ -536,7 +568,13 @@ function antigravityProviderState(
 function unattachedHostBinding(): EnvironmentHostReadResponseV11 {
   return {
     hostId: HOST_ID,
-    environment: null,
+    environment: {
+      environmentId: "env_me",
+      ownerKind: "user",
+      ownerId: "user-1",
+      roomId: "room-1",
+      label: "Personal",
+    },
     explicit: false,
     enrolledByUserId: null,
     canUnbind: false,
@@ -565,20 +603,22 @@ function setupLivePanelHost(input: {
   readonly mutateVersion: { readonly major: number; readonly minor: number };
   readonly handlers: MockHandlerMap<HostRpcRegistry>;
 }) {
-  const manifest: Partial<
-    Record<string, { readonly major: number; readonly minor: number }>
-  > = {
+  const manifest = {
     "providers.list": input.listVersion,
     "providers.nativeMutate": input.mutateVersion,
     "environment.host.read": { major: 1, minor: 1 },
   };
+  const manifestMap = new Map<
+    string,
+    { readonly major: number; readonly minor: number }
+  >(Object.entries(manifest));
   const checkFloor = <Method extends keyof HostRpcRegistry & string>(
     method: Method,
     options: HostRequestOptions,
   ) => {
     const req = options.requiredHostMethodVersion;
     if (req === null) return;
-    const negotiated = manifest[req.method];
+    const negotiated = manifestMap.get(req.method);
     if (!negotiatedVersionMeetsRequirement(negotiated, req)) {
       throw new HostMethodVersionUnsatisfiedError({
         requirement: req,
@@ -639,6 +679,8 @@ beforeEach(() => {
   panelMocks.client = null;
   panelMocks.hosts = undefined;
   panelMocks.unsupportedMethods.clear();
+  panelMocks.hostRunsEnvironments = false;
+  panelMocks.served = null;
   useProvidersFocusStore.setState({
     focusHarnessId: "antigravity",
     focusTab: null,
@@ -966,9 +1008,16 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
           if (req.native !== null) {
             listNativeQueries.push(req.native);
             if (req.native.kind === "mcp") {
+              const nativeAccount: unknown = Object.hasOwn(
+                req.native,
+                "account",
+              )
+                ? Reflect.get(req.native, "account")
+                : null;
               const isTerminal =
-                "account" in req.native &&
-                req.native.account?.kind === "terminal";
+                nativeAccount !== null &&
+                typeof nativeAccount === "object" &&
+                Reflect.get(nativeAccount, "kind") === "terminal";
               return {
                 providers: [provider],
                 native: {
@@ -1373,5 +1422,380 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       minor: 16,
     });
     expect(mutateWireCalls).toBe(0);
+  });
+
+  it("renders file-drop Add from source affordance and dispatches account-scoped add, setEnabled, and remove mutations on <ProviderPluginsTab />", async () => {
+    const provider = antigravityProviderState([managedProfile, ambientProfile]);
+    const mutateRequests: RequestOfMethod<
+      HostRpcRegistry,
+      "providers.nativeMutate"
+    >[] = [];
+    const { queryClient, runnerHost } = setupLivePanelHost({
+      listVersion: { major: 10, minor: 16 },
+      mutateVersion: { major: 1, minor: 6 },
+      handlers: {
+        "providers.list": (req) => ({
+          providers: [provider],
+          native:
+            req.native?.kind === "plugins"
+              ? {
+                  ok: true,
+                  kind: "plugins",
+                  plugins: [
+                    {
+                      id: "acme-plugin",
+                      name: "acme-plugin",
+                      displayName: "Acme Plugin",
+                      version: "1.0.0",
+                      description: "Installed plugin",
+                      enabled: true,
+                      source: "antigravity",
+                      readOnly: false,
+                      hasIcon: false,
+                      hasDarkIcon: false,
+                    },
+                  ],
+                }
+              : null,
+        }),
+        "providers.nativeMutate": (req) => {
+          mutateRequests.push(req);
+          if (
+            req.mutation.kind === "plugins" &&
+            req.mutation.mutation.action === "remove"
+          ) {
+            return { result: { ok: true, kind: "plugins", plugins: [] } };
+          }
+          const toggledOff =
+            req.mutation.kind === "plugins" &&
+            req.mutation.mutation.action === "setEnabled"
+              ? !req.mutation.mutation.enabled
+              : false;
+          return {
+            result: {
+              ok: true,
+              kind: "plugins",
+              plugins: [
+                {
+                  id: "acme-plugin",
+                  name: "acme-plugin",
+                  displayName: "Acme Plugin",
+                  version: "1.0.0",
+                  description: "Installed plugin",
+                  enabled: !toggledOff,
+                  source: "antigravity",
+                  readOnly: false,
+                  hasIcon: false,
+                  hasDarkIcon: false,
+                },
+              ],
+            },
+          };
+        },
+      },
+    });
+
+    const accountContext = {
+      state: provider,
+      selectedProfileId: "ag-cli",
+      onSelectedProfileIdChange: () => undefined,
+      onAddProfile: null,
+      canAddProfile: false,
+      addProfileDisabledReason: null,
+      profileEnablementAvailable: false,
+      profileEnablementPending: () => false,
+      onSetProfileEnabled: () => undefined,
+    };
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <TooltipProvider>
+            <ProviderPluginsTab
+              state={provider}
+              accountContext={accountContext}
+            />
+          </TooltipProvider>
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("Acme Plugin")).toBeTruthy();
+
+    const addButton = screen.getByRole("button", { name: /add from source/i });
+    fireEvent.click(addButton);
+
+    const sourceInput = screen.getByLabelText(/source/i);
+    fireEvent.change(sourceInput, { target: { value: "/tmp/my-ag-plugin" } });
+    fireEvent.click(screen.getByRole("button", { name: /^install$/i }));
+
+    await waitFor(() => {
+      expect(mutateRequests).toHaveLength(1);
+    });
+    expect(mutateRequests[0]).toMatchObject({
+      providerId: "antigravity",
+      account: { kind: "managed", profileId: "ag-cli" },
+      mutation: {
+        kind: "plugins",
+        scope: "global",
+        workspaceRoot: null,
+        mutation: { action: "add", source: "/tmp/my-ag-plugin" },
+      },
+    });
+
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Disable acme-plugin" }),
+    );
+    await waitFor(() => {
+      expect(mutateRequests).toHaveLength(2);
+    });
+    expect(mutateRequests[1]).toMatchObject({
+      providerId: "antigravity",
+      account: { kind: "managed", profileId: "ag-cli" },
+      mutation: {
+        kind: "plugins",
+        scope: "global",
+        workspaceRoot: null,
+        mutation: { action: "setEnabled", id: "acme-plugin", enabled: false },
+      },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove acme-plugin" }));
+    const confirmRemove = await screen.findByRole("button", { name: "Remove" });
+    fireEvent.click(confirmRemove);
+
+    await waitFor(() => {
+      expect(mutateRequests).toHaveLength(3);
+    });
+    expect(mutateRequests[2]).toMatchObject({
+      providerId: "antigravity",
+      account: { kind: "managed", profileId: "ag-cli" },
+      mutation: {
+        kind: "plugins",
+        scope: "global",
+        workspaceRoot: null,
+        mutation: { action: "remove", id: "acme-plugin" },
+      },
+    });
+  });
+
+  it("hides PersonalEntryMark and AddToPersonalButton on Antigravity MCP and Skills rows under a ready PersonalPageContext and never locks shared names", async () => {
+    panelMocks.hostRunsEnvironments = true;
+    panelMocks.served = {
+      environmentId: "env_me",
+      name: "Personal",
+      team: false,
+    };
+    const provider = antigravityProviderState([managedProfile, ambientProfile]);
+    const mutateRequests: RequestOfMethod<
+      HostRpcRegistry,
+      "providers.nativeMutate"
+    >[] = [];
+    const { client, queryClient, runnerHost } = setupLivePanelHost({
+      listVersion: { major: 10, minor: 16 },
+      mutateVersion: { major: 1, minor: 6 },
+      handlers: {
+        "providers.list": (req) => {
+          if (req.native?.kind === "mcp") {
+            return {
+              providers: [provider],
+              native: {
+                ok: true,
+                kind: "mcp",
+                servers: [
+                  {
+                    name: "shared_srv",
+                    enabled: true,
+                    transport: { type: "stdio", command: "npx", env: null },
+                    status: "connected",
+                    statusSource: "probe",
+                    statusDetail: null,
+                    tools: [],
+                    discoveryPending: false,
+                    instructions: null,
+                    configOnly: false,
+                    stdioDegraded: false,
+                  },
+                  {
+                    name: "local_only_srv",
+                    enabled: true,
+                    transport: { type: "stdio", command: "uvx", env: null },
+                    status: "connected",
+                    statusSource: "probe",
+                    statusDetail: null,
+                    tools: [],
+                    discoveryPending: false,
+                    instructions: null,
+                    configOnly: false,
+                    stdioDegraded: false,
+                  },
+                ],
+              },
+            };
+          }
+          if (req.native?.kind === "skills") {
+            return {
+              providers: [provider],
+              native: {
+                ok: true,
+                kind: "skills",
+                skills: [
+                  {
+                    name: "shared-skill",
+                    description: "Shared name skill",
+                    path: "/tmp/ag/config/skills/shared-skill",
+                    source: "shared",
+                  },
+                  {
+                    name: "local-skill",
+                    description: "Local provider skill",
+                    path: "/tmp/ag/config/skills/local-skill",
+                    source: "provider",
+                  },
+                ],
+              },
+            };
+          }
+          return { providers: [provider], native: null };
+        },
+        "providers.nativeMutate": (req) => {
+          mutateRequests.push(req);
+          return {
+            result: {
+              ok: true,
+              kind: "mcp",
+              servers: [
+                {
+                  name: "shared_srv",
+                  enabled: false,
+                  transport: { type: "stdio", command: "npx", env: null },
+                  status: "disconnected",
+                  statusSource: "probe",
+                  statusDetail: null,
+                  tools: [],
+                  discoveryPending: false,
+                  instructions: null,
+                  configOnly: false,
+                  stdioDegraded: false,
+                },
+                {
+                  name: "local_only_srv",
+                  enabled: true,
+                  transport: { type: "stdio", command: "uvx", env: null },
+                  status: "connected",
+                  statusSource: "probe",
+                  statusDetail: null,
+                  tools: [],
+                  discoveryPending: false,
+                  instructions: null,
+                  configOnly: false,
+                  stdioDegraded: false,
+                },
+              ],
+            },
+          };
+        },
+      },
+    });
+
+    const personalStatus = environmentStatusFixture({
+      items: [
+        itemStatusFixture({
+          kind: "mcp_server",
+          key: "shared_srv",
+          appliedAs: { entryKind: "mcp", name: "shared_srv" },
+        }),
+        itemStatusFixture({
+          kind: "skill",
+          key: "shared-skill",
+          appliedAs: { entryKind: "skills", name: "shared-skill" },
+        }),
+      ],
+    });
+    const personalValue = {
+      section: "providers" as const,
+      pick: PERSONAL_PICK,
+      state: { kind: "ready" as const, status: personalStatus },
+      hostName: "dev-box",
+      localOverrides: NO_OVERRIDES,
+      hostId: HOST_ID,
+      client,
+      notices: NO_NOTICES,
+      review: NO_REVIEW,
+    };
+    const accountContext = {
+      state: provider,
+      selectedProfileId: "ag-cli",
+      onSelectedProfileIdChange: () => undefined,
+      onAddProfile: null,
+      canAddProfile: false,
+      addProfileDisabledReason: null,
+      profileEnablementAvailable: false,
+      profileEnablementPending: () => false,
+      onSetProfileEnabled: () => undefined,
+    };
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <TooltipProvider>
+            <PersonalPageContext.Provider value={personalValue}>
+              <ProviderMcpTab
+                providerId="antigravity"
+                capabilities={ANTIGRAVITY_MCP_CAPS}
+                providerLabel="Antigravity"
+                cliBinaryResolved
+                accountContext={accountContext}
+              />
+            </PersonalPageContext.Provider>
+          </TooltipProvider>
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("shared_srv")).toBeTruthy();
+    expect(await screen.findByText("local_only_srv")).toBeTruthy();
+    expect(screen.queryByTestId("personal-entry-mark")).toBeNull();
+    expect(screen.queryByTestId("local-entry-mark")).toBeNull();
+    expect(screen.queryByTestId("add-to-personal")).toBeNull();
+    expect(screen.queryByText(PERSONAL_ENTRY_LOCKED_TEXT)).toBeNull();
+
+    const sharedSwitch = screen.getByRole("switch", {
+      name: "Disable shared_srv",
+    }) as HTMLButtonElement;
+    expect(sharedSwitch.disabled).toBe(false);
+    fireEvent.click(sharedSwitch);
+
+    await waitFor(() => {
+      expect(mutateRequests).toHaveLength(1);
+    });
+    expect(mutateRequests[0]?.mutation.kind).toBe("mcp");
+    expect(
+      mutateRequests.some((req) => req.mutation.kind === "promoteToPersonal"),
+    ).toBe(false);
+
+    cleanup();
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <TooltipProvider>
+            <PersonalPageContext.Provider value={personalValue}>
+              <ProviderSkillsTab
+                state={provider}
+                accountContext={accountContext}
+              />
+            </PersonalPageContext.Provider>
+          </TooltipProvider>
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("shared-skill")).toBeTruthy();
+    expect(await screen.findByText("local-skill")).toBeTruthy();
+    expect(screen.queryByTestId("personal-entry-mark")).toBeNull();
+    expect(screen.queryByTestId("local-entry-mark")).toBeNull();
+    expect(screen.queryByTestId("add-to-personal")).toBeNull();
+    expect(screen.queryByText(PERSONAL_ENTRY_LOCKED_TEXT)).toBeNull();
   });
 });

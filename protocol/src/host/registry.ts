@@ -15025,7 +15025,7 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
  * it, so the slot keeps every exact contract and bridge.
  */
 type ProvidersListMajor10 = {
-  readonly latestMinor: 15;
+  readonly latestMinor: 16;
   readonly versions: {
     readonly 0: {
       readonly contract: typeof providersListV100;

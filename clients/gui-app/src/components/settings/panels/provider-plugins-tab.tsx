@@ -354,6 +354,9 @@ function ProviderPluginsTabBody({
     ],
   );
 
+  const listLoading =
+    accountReady && (listQuery.isLoading || listQuery.isPending);
+
   return (
     <div className="flex flex-col gap-3">
       {accountContext !== null && accountSelection !== null ? (
@@ -419,9 +422,7 @@ function ProviderPluginsTabBody({
         account={activeAccount}
         projectNeedsWorkspace={projectNeedsWorkspace}
         workspacesLoading={workspacesLoading}
-        listLoading={
-          accountReady ? listQuery.isLoading || listQuery.isPending : null
-        }
+        listLoading={listLoading}
         listError={listQuery.isError}
         listFailure={listQuery.error}
         errorMessage={listQuery.isError ? listQuery.error.message : null}

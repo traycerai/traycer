@@ -1341,7 +1341,9 @@ function SkillRowAction({
     skill.name,
     markTarget.scope,
   );
-  if (skill.source === "managed") return null;
+  if (skill.source === "managed" || markTarget.providerId === "antigravity") {
+    return null;
+  }
   if (
     personal ||
     hostRunsEnvironments === false ||
