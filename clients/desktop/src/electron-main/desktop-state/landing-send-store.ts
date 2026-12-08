@@ -1001,7 +1001,6 @@ export class LandingSendStore {
   ): LandingSendsAnswer {
     if (request.kind === "author-draft") {
       const { edit, accountId } = request;
-      const previousOwner = this.knownDraftOwner(edit.draftId, accountId);
       const authored =
         !this.isCurrentDraftAccount(accountId) ||
         this.isRetiredAccount(accountId) ||
@@ -1012,12 +1011,16 @@ export class LandingSendStore {
       let changed = false;
       if (authored != null) {
         this.admittedComposerIds.add(authored.draftId);
+        // The owner lookup reads every mirrored draft, so only a remap pays
+        // it, never a keystroke. Admission writes the slot's row in a later
+        // turn: the rows still name the superseded id's owner here.
         if (authored.draftId !== edit.draftId) {
           changed = this.handleSupersededDraft(
             edit.draftId,
             authored.draftId,
             accountId,
-            previousOwner ?? this.draftRowOwner(edit.row),
+            this.knownDraftOwner(edit.draftId, accountId) ??
+              this.draftRowOwner(edit.row),
             null,
           );
         }
