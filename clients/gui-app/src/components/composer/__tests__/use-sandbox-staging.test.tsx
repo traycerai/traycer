@@ -2395,6 +2395,40 @@ describe("a stage whose payer owes for sandbox usage", () => {
     });
   });
 
+  it("asks for no credits once billing has started, though the cost list still names a due", () => {
+    mocks.costs = {
+      sandboxes: [],
+      awakeBurnMillicreditsPerHour: 0,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+      payerDue: { personalMillicredits: 370, teams: [] },
+    };
+    const view = render(<ConsequencesHarness hosts={[LAPTOP]} />);
+    act(() => {
+      staging().composer.onPickNew("personal");
+    });
+    const store = useStagedSandboxStore.getState();
+    store.begin(SURFACE, false, Date.now(), false);
+    act(() =>
+      store.report(SURFACE, {
+        createdSandboxId: "sbx-billing",
+        createdHostId: "host-billing",
+        phase: "handoff",
+        step: "delivering",
+      }),
+    );
+    view.rerender(
+      <ConsequencesHarness
+        hosts={[LAPTOP, sandboxHost("host-billing", { state: "awake" }, null)]}
+      />,
+    );
+
+    expect(staging().consequences).toMatchObject({ needsCredits: false });
+    expect(screen.getByTestId("consequences-price").textContent).toBe(
+      "from $0.12 an hour while awake · uses your credits",
+    );
+  });
+
   it("carries none when the cost list names no payer totals", () => {
     stageNew("personal", null);
 

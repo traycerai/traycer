@@ -263,10 +263,13 @@ function toastWakeOutcome(
       });
       return;
     case "credit-gate": {
-      if (outcome.amountDue !== null) {
-        const teamName =
-          configuration?.kind === "team" ? configuration.teamName : null;
-        toast.warning(amountDueLine(outcome.amountDue, teamName, "sentence"));
+      const owed = amountDueLine(
+        outcome.amountDue,
+        configuration?.kind === "team" ? configuration.teamName : null,
+        "sentence",
+      );
+      if (owed !== null) {
+        toast.warning(owed);
         return;
       }
       const description = creditGateDescription(outcome, configuration);

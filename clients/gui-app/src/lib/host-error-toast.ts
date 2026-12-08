@@ -44,6 +44,11 @@ export { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { toastHostUnknownOutcome } from "@/lib/host/host-write-notice";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
 import { amountDueLine } from "@/lib/sandboxes/sandbox-strings";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
+import { sandboxCreateTeams } from "@/components/hosts/sandbox-create-model";
+import { queryClient } from "@/lib/query-client";
+import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 
 /**
  * One stable id for every PRE-SEND transport notice, across every call site.
@@ -934,12 +939,56 @@ function codeKeyedMessage(error: HostRpcError, fallback: string): string {
   if (error.code === "WORKTREE_REMOVE_LAST_ENTRY") {
     return "Keep at least one folder linked — add another before removing this one.";
   }
-  // A sandbox credit refusal for unpaid usage names its payer and amount; a
-  // toast has no configuration to name a team from.
-  if (error.amountDue !== null) {
-    return amountDueLine(error.amountDue, null, "sentence");
+  return (
+    amountDueMessage(error) ??
+    hostErrorToastForSimpleCode(error.code) ??
+    fallback
+  );
+}
+
+/**
+ * A sandbox credit refusal for unpaid usage, naming its payer and amount;
+ * `null` for a team the app cannot name yet, which keeps the code's wording.
+ */
+function amountDueMessage(error: HostRpcError): string | null {
+  const { amountDue } = error;
+  if (amountDue === null) return null;
+  return amountDueLine(
+    amountDue,
+    amountDue.payerScope.kind === "team"
+      ? cachedTeamName(amountDue.payerScope.environmentId)
+      : null,
+    "sentence",
+  );
+}
+
+/**
+ * The name of the team whose environment this is, as the Sandboxes reads
+ * already hold it: the team whose environment read answered this id, named
+ * by the same account's user. `null` while either is unread.
+ */
+function cachedTeamName(environmentId: string): string | null {
+  const answers = queryClient.getQueriesData<TeamEnvironmentFetchResult>({
+    queryKey: sandboxQueryKeys.teamEnvironmentAll(),
+  });
+  for (const [[, , authService, , teamId], answer] of answers) {
+    if (
+      answer?.kind !== "ok" ||
+      answer.environmentId !== environmentId ||
+      typeof authService !== "object" ||
+      authService === null
+    ) {
+      continue;
+    }
+    const user = queryClient.getQueryData<AuthenticatedUser | null>(
+      authQueryKeys.user(authService),
+    );
+    const team = sandboxCreateTeams(user ?? null).find(
+      (candidate) => candidate.teamId === teamId,
+    );
+    if (team !== undefined) return team.name;
   }
-  return hostErrorToastForSimpleCode(error.code) ?? fallback;
+  return null;
 }
 
 function hostErrorToastForSimpleCode(

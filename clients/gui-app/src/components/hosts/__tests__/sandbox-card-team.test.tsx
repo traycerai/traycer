@@ -522,8 +522,8 @@ describe("team costs with unpaid sandbox usage", () => {
     useAuthStore.setState({ shareableTeams: [] });
   });
 
-  function renderOwedTeamCosts(): void {
-    const sandbox = sandboxOf("awake", false, { environmentId: ENV });
+  function renderOwedTeamCosts(environmentId: string): void {
+    const sandbox = sandboxOf("awake", false, { environmentId });
     if (sandbox.summary === null) throw new Error("Missing summary");
     mocks.costs = {
       sandboxes: [
@@ -550,7 +550,7 @@ describe("team costs with unpaid sandbox usage", () => {
         personalMillicredits: 0,
         teams: [
           { environmentId: "env_other", dueMillicredits: 99_000 },
-          { environmentId: ENV, dueMillicredits: 370 },
+          { environmentId, dueMillicredits: 370 },
         ],
       },
       todayYoursMillicredits: 0,
@@ -564,7 +564,7 @@ describe("team costs with unpaid sandbox usage", () => {
   }
 
   it("adds this sandbox's due and the team's total beside the rates, with no top-up for a member", () => {
-    renderOwedTeamCosts();
+    renderOwedTeamCosts(ENV);
 
     const rows = screen.getByText("Storage rate").closest("dl");
     expect(rows?.contains(screen.getByTestId("sandbox-card-due"))).toBe(true);
@@ -574,6 +574,13 @@ describe("team costs with unpaid sandbox usage", () => {
     expect(
       screen.queryByTestId("sandbox-card-payer-due-add-credits"),
     ).toBeNull();
+  });
+
+  it("shows no team total while the team is unresolved, keeping the sandbox's due", () => {
+    renderOwedTeamCosts("env_unresolved");
+
+    expect(screen.queryByTestId("sandbox-card-payer-due")).toBeNull();
+    expect(text("sandbox-card-due")).toBe("$0.38");
   });
 
   it("offers the team's billing Admin the top-up", async () => {
@@ -589,7 +596,7 @@ describe("team costs with unpaid sandbox usage", () => {
       team: { id: "team-acme", slug: "acme" },
       onRead: null,
     });
-    renderOwedTeamCosts();
+    renderOwedTeamCosts(ENV);
 
     expect(
       await screen.findByTestId("sandbox-card-payer-due-add-credits"),

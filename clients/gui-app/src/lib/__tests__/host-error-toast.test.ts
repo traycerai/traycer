@@ -53,7 +53,13 @@ import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { createAppQueryClient } from "@/lib/query-client";
+import { createAppQueryClient, queryClient } from "@/lib/query-client";
+import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
+import {
+  teamSubscription,
+  userSubscription,
+  userWith,
+} from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import {
   __resetAppLocalNotificationsStoreForTests,
   useAppLocalNotificationsStore,
@@ -786,6 +792,7 @@ describe("toastFromHostError", () => {
 
 describe("a host's sandbox credit refusal", () => {
   afterEach(() => {
+    queryClient.clear();
     vi.mocked(toast.error).mockClear();
     __resetAppLocalNotificationsStoreForTests();
   });
@@ -798,14 +805,36 @@ describe("a host's sandbox credit refusal", () => {
     );
   }
 
+  /** What the Sandboxes reads hold once team `acme` has answered. */
+  function cacheTeamEnvironment(): void {
+    const auth = {};
+    queryClient.setQueryData(
+      sandboxQueryKeys.teamEnvironment(auth, "u1", "team-1"),
+      { kind: "ok", environmentId: "env_1" },
+    );
+    queryClient.setQueryData(
+      authQueryKeys.user(auth),
+      userWith(
+        userSubscription({
+          totalPlanCredits: 0,
+          consumedFromPlan: 0,
+          bonusCredits: 0,
+          consumedFromBonus: 0,
+          bundleRemaining: 0,
+        }),
+        [teamSubscription(0)],
+      ),
+    );
+  }
+
   it.each([
     {
       code: "SANDBOX_FROZEN",
       amountDue: {
         payerScope: { kind: "personal" },
-        payerDueMillicredits: 370,
+        payerDueMillicredits: 12_341,
       },
-      sentence: "You owe $0.37 for sandbox usage.",
+      sentence: "You owe $12.35 for sandbox usage.",
     },
     {
       code: "SANDBOX_CREDIT_SHORT",
@@ -813,11 +842,12 @@ describe("a host's sandbox credit refusal", () => {
         payerScope: { kind: "team", environmentId: "env_1" },
         payerDueMillicredits: 37_000,
       },
-      sentence: "Your team owes $37 for sandbox usage.",
+      sentence: "acme owes $37.00 for sandbox usage.",
     },
   ])(
     "says what is owed for $code, in the toast and on a refused Send",
     ({ code, amountDue, sentence }) => {
+      cacheTeamEnvironment();
       const error = creditRefusal(code, amountDue);
 
       toastFromHostError(error, "fallback");
@@ -829,6 +859,18 @@ describe("a host's sandbox credit refusal", () => {
       });
     },
   );
+
+  it("names no amount for a team it cannot name", () => {
+    const error = creditRefusal("SANDBOX_CREDIT_SHORT", {
+      payerScope: { kind: "team", environmentId: "env_1" },
+      payerDueMillicredits: 37_000,
+    });
+
+    toastFromHostError(error, "fallback");
+
+    expect(toast.error).toHaveBeenCalledWith("fallback");
+    expect(classifySendRefusal(error)).toEqual({ kind: "failed" });
+  });
 
   it("keeps the caller's fallback when the refusal carries no amount", () => {
     toastFromHostError(creditRefusal("SANDBOX_FROZEN", undefined), "fallback");

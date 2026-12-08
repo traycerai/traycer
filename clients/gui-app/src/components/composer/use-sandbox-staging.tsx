@@ -342,6 +342,10 @@ export function useSandboxStaging(input: {
       costs === null ? null : costs.payerDue,
       configurations,
     );
+    const billingStarted = stagedSandboxBillingStarted(
+      stage,
+      stagedHost === undefined ? null : stagedHost.sandbox,
+    );
     return {
       configuration: stagedConfiguration,
       os:
@@ -349,13 +353,11 @@ export function useSandboxStaging(input: {
           ? stage.target.shape.os
           : existingSummary?.os,
       price,
+      // A cost list older than a wake or create still names what was owed.
       needsCredits:
         (stagedFacts !== null && stagedFacts.needsCredits) ||
-        amountDue !== null,
-      billingStarted: stagedSandboxBillingStarted(
-        stage,
-        stagedHost === undefined ? null : stagedHost.sandbox,
-      ),
+        (amountDue !== null && !billingStarted),
+      billingStarted,
       shortfallMc: stageCreditShortfallMc(balance, price),
       amountDue,
       // Waking a team's sandbox uses the team's credits whoever woke it last.

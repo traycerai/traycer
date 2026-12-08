@@ -159,16 +159,14 @@ export interface ConsequenceClause {
 /** The price clause, never collapsed: a price is not a disclosure. */
 export function priceClause(input: ConsequencesInput): ConsequenceClause {
   const copy = stageConfigurationCopy(input.configuration);
-  if (input.amountDue !== null && !input.billingStarted) {
-    return {
-      kind: "price",
-      text: amountDueLine(
+  const owed = input.billingStarted
+    ? null
+    : amountDueLine(
         input.amountDue,
         copy.kind === "team" ? copy.teamName : null,
         "sentence",
-      ),
-    };
-  }
+      );
+  if (owed !== null) return { kind: "price", text: owed };
   if (input.needsCredits && !input.billingStarted) {
     return {
       kind: "price",

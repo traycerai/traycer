@@ -1728,7 +1728,7 @@ describe("PoolComposerActions", () => {
 
     await waitFor(() =>
       expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
-        "acme owes $37 for sandbox usage.",
+        "acme owes $37.00 for sandbox usage.",
       ),
     );
   });

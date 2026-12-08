@@ -56,9 +56,9 @@ const SHAPE_REASON_COPY: Record<string, string> = {
 function insufficientCreditCopy(
   failure: Extract<SandboxControlFailure, { kind: "refused" }>,
 ): string {
-  if (failure.amountDue !== null) {
-    return amountDueLine(failure.amountDue, null, "sentence");
-  }
+  // Only a personal payer is named here; a team's waits for its reader.
+  const owed = amountDueLine(failure.amountDue, null, "sentence");
+  if (owed !== null) return owed;
   // A refusal the server words itself (a team seat waiting on payment) is
   // about the person, not the sandbox's cost.
   if (failure.message !== null && failure.message.length > 0) {
@@ -179,9 +179,11 @@ export function sandboxFailureMessageFor(
   message: string,
   reader: SandboxFailureReader,
 ): string {
-  if (failure.kind === "refused" && failure.amountDue !== null) {
-    return amountDueLine(failure.amountDue, reader.teamName, "sentence");
-  }
+  const owed =
+    failure.kind === "refused"
+      ? amountDueLine(failure.amountDue, reader.teamName, "sentence")
+      : null;
+  if (owed !== null) return owed;
   if (reader.buysTeamCredits || failure.kind !== "refused") return message;
   if (failure.code === SANDBOX_REFUSAL_CODE_FROZEN) {
     return reader.teamName !== null && reader.teamName.length > 0

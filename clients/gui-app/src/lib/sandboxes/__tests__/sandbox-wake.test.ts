@@ -367,7 +367,31 @@ describe("wakeSandboxOnPick", () => {
     await settleWake();
 
     expect(mocks.toastWarning).toHaveBeenLastCalledWith(
-      "Acme owes $37 for sandbox usage.",
+      "Acme owes $37.00 for sandbox usage.",
+    );
+  });
+
+  it("names no team amount for a wake whose team it cannot name", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    binding.auth.listSandboxes.mockImplementation(
+      listOf({ state: "suspended" }),
+    );
+    binding.auth.runSandboxVerb.mockResolvedValueOnce({
+      ...refusal(402, "insufficient_credit"),
+      reason: "amount-due",
+      creditSource: "team",
+      amountDue: {
+        payerScope: { kind: "team", environmentId: "env_1" },
+        payerDueMillicredits: 37_000,
+      },
+    });
+
+    wakeSandboxOnPick(sandboxOption("suspended", false), null);
+    await settleWake();
+
+    expect(mocks.toastWarning).toHaveBeenLastCalledWith(
+      "Not enough credits to wake this sandbox",
     );
   });
 

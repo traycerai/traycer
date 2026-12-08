@@ -2443,10 +2443,21 @@ describe("Overview Costs and Secrets tabs", () => {
       "You owe",
     ]);
     expect(screen.getByTestId("sandbox-card-due").textContent).toBe("$0.38");
-    expect(screen.getByText("$0.37").classList).toContain("text-destructive");
+    expect(screen.getByText("$0.37").classList).not.toContain(
+      "text-destructive",
+    );
     expect(
       screen.getByTestId("sandbox-card-payer-due-add-credits"),
     ).toBeTruthy();
+  });
+
+  it("reads an amount owed of $10 or more to the cent", () => {
+    renderOwed(12_340, { personalMillicredits: 12_341, teams: [] });
+
+    expect(screen.getByTestId("sandbox-card-due").textContent).toBe("$12.34");
+    expect(screen.getByTestId("sandbox-card-payer-due").textContent).toContain(
+      "$12.35",
+    );
   });
 
   it.each([

@@ -67,9 +67,17 @@ export function formatSandboxCost(mc: number): string {
   return mc < MC_PER_CENT ? UNDER_A_CENT : formatSandboxDollars(mc);
 }
 
-/** `$1.20`, rounded up: an amount the person is told to add or owes. */
-export function formatSandboxDollarsRequired(mc: number): string {
+/** `$1.20`, rounded up: an amount the person is told to add. */
+function formatSandboxDollarsRequired(mc: number): string {
   return `$${formatCreditsRequired(mc)}`;
+}
+
+/**
+ * `$12.34`: an amount owed, rounded up to the cent at every size, so paying
+ * it clears it.
+ */
+export function formatSandboxAmountOwed(mc: number): string {
+  return `$${(Math.ceil(mc / MC_PER_CENT) / 100).toFixed(2)}`;
 }
 
 /** `Linux` / `Windows`. */
@@ -618,45 +626,41 @@ function potCreditShortLine(
 // ── Amount due ────────────────────────────────────────────────────────────
 
 /**
- * Who owes, as the sentence starts: the reader on a personal payer; a team
- * by its name, or `your team` where the app does not know the name.
+ * Who owes, as the sentence starts: the reader on a personal payer, a team
+ * by its name. `null` for a team the app cannot name.
  */
-function payerOwes(
-  payerScope: SandboxDuePayerScope,
-  teamName: string | null,
-  context: SandboxCreditLineOptions["context"],
-): string {
-  if (payerScope.kind === "team" && teamName !== null) {
-    return `${teamName} owes`;
-  }
-  const owes = payerScope.kind === "personal" ? "You owe" : "Your team owes";
-  return context === "sentence" ? owes : owes.toLowerCase();
-}
-
-/** `You owe` / `Acme owes`: the Costs label beside what the payer owes. */
 export function amountDueLabel(
   payerScope: SandboxDuePayerScope,
   teamName: string | null,
-): string {
-  return payerOwes(payerScope, teamName, "sentence");
+): string | null {
+  if (payerScope.kind === "personal") return "You owe";
+  return teamName === null ? null : `${teamName} owes`;
 }
 
 /**
  * `You owe $0.37 for sandbox usage.` / `Acme owes $0.37 for sandbox usage.`;
- * after `·` (`clause`) the reader's own reads `you owe …`. Rounded up, so
- * paying it clears it.
+ * after `·` (`clause`) the reader's own reads `you owe …`. `null` with no
+ * amount, or for a team the app cannot name: the caller keeps its wording.
  */
 export function amountDueLine(
-  amountDue: SandboxAmountDue,
+  amountDue: SandboxAmountDue | null,
   teamName: string | null,
   context: SandboxCreditLineOptions["context"],
-): string {
-  return `${payerOwes(amountDue.payerScope, teamName, context)} ${formatSandboxDollarsRequired(amountDue.payerDueMillicredits)} for sandbox usage.`;
+): string | null {
+  if (amountDue === null) return null;
+  const owes = amountDueLabel(amountDue.payerScope, teamName);
+  if (owes === null) return null;
+  const opening =
+    amountDue.payerScope.kind === "personal" && context === "clause"
+      ? owes.toLowerCase()
+      : owes;
+  return `${opening} ${formatSandboxAmountOwed(amountDue.payerDueMillicredits)} for sandbox usage.`;
 }
 
 /**
  * A credit refusal's sentence: what the payer owes when the gate refused for
- * unpaid usage, else what the pot is short ({@link sandboxCreditShortLine}).
+ * unpaid usage and the payer can be named, else what the pot is short
+ * ({@link sandboxCreditShortLine}).
  */
 export function sandboxCreditRefusalLine(
   configuration: SandboxConfigurationCopy | null,
@@ -667,18 +671,17 @@ export function sandboxCreditRefusalLine(
   },
   options: SandboxCreditLineOptions,
 ): string {
-  const { amountDue } = refusal;
-  if (amountDue === null) {
-    return sandboxCreditShortLine(
+  const teamName =
+    configuration?.kind === "team" ? configuration.teamName : null;
+  return (
+    amountDueLine(refusal.amountDue, teamName, options.context) ??
+    sandboxCreditShortLine(
       configuration,
       refusal.creditSource,
       refusal.shortfallMc,
       options,
-    );
-  }
-  const teamName =
-    configuration?.kind === "team" ? configuration.teamName : null;
-  return amountDueLine(amountDue, teamName, options.context);
+    )
+  );
 }
 
 /** The Costs row with this sandbox's unpaid charges. */

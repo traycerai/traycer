@@ -338,21 +338,30 @@ describe("an unpaid sandbox usage refusal", () => {
     ).toBe("You owe $0.37 for sandbox usage.");
   });
 
-  it("names the team for a reader of the team's sandbox", () => {
-    const failure: RefusedFailure = {
-      ...owed,
-      amountDue: {
-        payerScope: { kind: "team", environmentId: "env_1" },
-        payerDueMillicredits: 370,
-      },
-    };
+  const teamOwed: RefusedFailure = {
+    ...owed,
+    creditSource: "team",
+    amountDue: {
+      payerScope: { kind: "team", environmentId: "env_1" },
+      payerDueMillicredits: 370,
+    },
+  };
 
-    expect(
-      sandboxFailureMessageFor(failure, sandboxFailureMessage(failure), {
-        teamName: "Acme",
-        buysTeamCredits: false,
-      }),
-    ).toBe("Acme owes $0.37 for sandbox usage.");
+  function readBy(teamName: string | null): string {
+    return sandboxFailureMessageFor(teamOwed, sandboxFailureMessage(teamOwed), {
+      teamName,
+      buysTeamCredits: false,
+    });
+  }
+
+  it("names the team for a reader of the team's sandbox", () => {
+    expect(readBy("Acme")).toBe("Acme owes $0.37 for sandbox usage.");
+  });
+
+  it("names no amount for a reader with no name for the team", () => {
+    expect(readBy(null)).toBe(
+      "The team's credits don't cover an hour of this sandbox.",
+    );
   });
 });
 

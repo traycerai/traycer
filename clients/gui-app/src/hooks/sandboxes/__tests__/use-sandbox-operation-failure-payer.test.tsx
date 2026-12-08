@@ -135,6 +135,15 @@ describe("a failed operation's line for unpaid sandbox usage", () => {
     expect(screen.queryByRole("button", { name: "Add credits ↗" })).toBeNull();
   });
 
+  it("names no team amount while it is not known whose sandbox it is", () => {
+    renderCreditFailureOn([], TEAM_DUE);
+
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Couldn't resume e2e-sbx · your team's credits don't cover an hour of this sandbox.",
+    );
+    expect(screen.getByRole("alert").textContent).not.toContain("owes");
+  });
+
   it("offers the team's billing Admin the top-up", async () => {
     render(
       <SandboxBillingRuntime
