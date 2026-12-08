@@ -7,6 +7,7 @@ import type {
   DeferredChatFiling,
 } from "./chat-placement-authority";
 import { readChatTileSurfaceOwner } from "./chat-tile-surface-owner";
+import { AGENT_OCCUPIED_ADDRESS_NOTICE } from "@/lib/chats/address-open-notices";
 import {
   TILE_NOT_PLACED,
   type TilePlacement,
@@ -446,6 +447,34 @@ export function hasUnprovenChatOccupant(
       .get(keyOf(address))
       ?.tiles.some((tile) => !surfaceMatches(tile, owner)) ?? false
   );
+}
+
+/** Unknown surface evidence alone does not identify a conflicting agent. */
+export function conflictingChatOpenNotice(
+  state: CanvasTiles,
+  address: ChatOpenAddress,
+  expected: ChatOpenExpectation,
+): string | undefined {
+  const tiles = openChatTiles(state).get(keyOf(address))?.tiles ?? [];
+  const held = readChatOpenExpectation(address);
+  const differentOwner = tiles.some((tile) => {
+    if (
+      tile.ownerUserId !== undefined &&
+      tile.ownerUserId !== expected.ownerUserId
+    )
+      return true;
+    const owner = readChatTileSurfaceOwner(tile);
+    return owner !== null && owner !== expected.ownerUserId;
+  });
+  if (
+    !differentOwner &&
+    openAgreesWithHeldExpectation(held?.expected ?? null, expected)
+  ) {
+    return undefined;
+  }
+  return tiles.length === 1
+    ? `${AGENT_OCCUPIED_ADDRESS_NOTICE} Close it to open this one.`
+    : AGENT_OCCUPIED_ADDRESS_NOTICE;
 }
 
 function admittedOnCanvas(

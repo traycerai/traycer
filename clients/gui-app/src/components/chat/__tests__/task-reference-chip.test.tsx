@@ -1603,7 +1603,7 @@ describe("a bare agent public id in a message", () => {
 
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledWith(
-          "This agent could not be identified",
+          "No agent you can open matches this reference.",
         );
         expectNoticesNameNoOwner();
       });
@@ -1684,7 +1684,7 @@ describe("a bare agent public id in a message", () => {
 
         await waitFor(() => {
           expect(toastError).toHaveBeenCalledWith(
-            "This agent could not be identified",
+            "No agent you can open matches this reference.",
           );
           expectNoticesNameNoOwner();
         });
@@ -1702,7 +1702,9 @@ describe("a bare agent public id in a message", () => {
       fireEvent.click(chip);
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent isn’t in this task’s list yet.",
+        );
         expectNoticesNameNoOwner();
       });
       expect(mocks.openTile).not.toHaveBeenCalled();
@@ -1728,7 +1730,7 @@ describe("a bare agent public id in a message", () => {
 
         await waitFor(() => {
           expect(toastError).toHaveBeenCalledWith(
-            "This agent could not be identified",
+            "No agent you can open matches this reference.",
           );
         });
         expectNoticesNameNoOwner();
@@ -1834,7 +1836,7 @@ describe("a bare agent public id in a message", () => {
 
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledWith(
-          "This agent could not be identified",
+          "No agent you can open matches this reference.",
         );
       });
       expect(mocks.openTile).not.toHaveBeenCalled();
@@ -1852,7 +1854,9 @@ describe("a bare agent public id in a message", () => {
       fireEvent.click(chip);
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        expect(toastError).toHaveBeenCalledWith(
+          "No agent you can open matches this reference.",
+        );
       });
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
@@ -1869,7 +1873,9 @@ describe("a bare agent public id in a message", () => {
       fireEvent.click(chip);
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent isn’t in this task’s list yet.",
+        );
         expectNoticesNameNoOwner();
       });
       expect(mocks.openTile).not.toHaveBeenCalled();
@@ -1892,7 +1898,9 @@ describe("a bare agent public id in a message", () => {
       await clickChip();
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent isn’t in this task’s list yet.",
+        );
       });
       expectNoticesNameNoOwner();
       expect(mocks.openTile).not.toHaveBeenCalled();
@@ -1928,7 +1936,9 @@ describe("a bare agent public id in a message", () => {
       await clickChip();
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent isn’t in this task’s list yet.",
+        );
       });
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
@@ -1942,7 +1952,9 @@ describe("a bare agent public id in a message", () => {
       await clickChip();
 
       await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent isn’t in this task’s list yet.",
+        );
       });
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();

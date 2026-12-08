@@ -950,7 +950,9 @@ describe("a chip for an agent whose loading tile sits in a retained header", () 
     fireEvent.click(chip);
 
     await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      expect(toastError).toHaveBeenCalledWith(
+        "No agent you can open matches this reference.",
+      );
     });
     expect(useEpicCanvasStore.getState().activeTabId).toBe(SOURCE);
     expectNothingOpenedOrFiled();
