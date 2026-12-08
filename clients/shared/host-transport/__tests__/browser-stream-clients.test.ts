@@ -1593,6 +1593,7 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
       kind: "sessionUpdated",
       hasBinaryPayload: false,
       session: {
+        openedBy: "agent",
         sessionId: "sess-1",
         scope: { kind: "epic", epicId: "epic-1" },
         hostId: "host-1",
