@@ -10,8 +10,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
+import { ySyncPlugin, ySyncPluginKey } from "@tiptap/y-tiptap";
+import { Plugin } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import * as Y from "yjs";
+import { Awareness } from "y-protocols/awareness";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -28,7 +31,9 @@ import { epicCollaboratorsQueryKey } from "@/hooks/epics/epic-collaborators-quer
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { FloatingDraftPopover } from "@/components/comments/floating-draft-popover";
 import { collaboratorEntry } from "@/lib/identity/__tests__/collaborator-fixture";
+import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import { ThreadAnchor } from "@/editor-core/extensions/thread-anchor";
+import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -168,15 +173,27 @@ beforeEach(() => {
   artifactElement = document.createElement("div");
   bodyDoc = new Y.Doc();
   document.body.appendChild(artifactElement);
+  const extensions = () =>
+    buildArtifactExtensions({
+      doc: bodyDoc,
+      fragment: bodyDoc.getXmlFragment("default"),
+      awareness: new Awareness(bodyDoc),
+      user: deriveCollabUser({ userName: "U", email: "u@example.com" }),
+      onCommentShortcut: null,
+      placeholderText: "Write here",
+      titlePlaceholderText: "Untitled",
+    });
+  const seedEditor = new Editor({ extensions: extensions() });
+  seedEditor.commands.setContent({
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: DOCUMENT_TEXT }] },
+    ],
+  });
+  seedEditor.destroy();
   artifactEditor = new Editor({
     element: artifactElement,
-    extensions: [StarterKit, ThreadAnchor],
-    content: {
-      type: "doc",
-      content: [
-        { type: "paragraph", content: [{ type: "text", text: DOCUMENT_TEXT }] },
-      ],
-    },
+    extensions: extensions(),
   });
   useCommentThreadsStore.getState().setDraft(EPIC_ID, {
     draftId: "draft-1",
@@ -206,8 +223,11 @@ afterEach(() => {
   });
 });
 
-async function renderPopover(): Promise<void> {
-  render(
+async function renderPopoverWithPermission(
+  canUseServer: boolean,
+  canSubmit: () => boolean,
+) {
+  const mounted = render(
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext.Provider value={epicHandle}>
         <FloatingDraftPopover
@@ -218,11 +238,36 @@ async function renderPopover(): Promise<void> {
           tileId={TILE_ID}
           editor={artifactEditor}
           onCreated={onCreated}
+          canUseServer={canUseServer}
+          canSubmit={canSubmit}
         />
       </EpicSessionContext.Provider>
     </QueryClientProvider>,
   );
   await screen.findByRole("button", { name: /^Comment/ });
+  return mounted;
+}
+
+async function renderPopover(canUseServer: boolean) {
+  return renderPopoverWithPermission(canUseServer, () => true);
+}
+
+function useStandaloneEditorForExistingRemountCase(): void {
+  artifactEditor.destroy();
+  bodyDoc = new Y.Doc();
+  artifactEditor = new Editor({
+    element: artifactElement,
+    extensions: [StarterKit, ThreadAnchor],
+    content: {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: DOCUMENT_TEXT }] },
+      ],
+    },
+  });
+  const draft = useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+  if (draft === null) throw new Error("expected the comment draft");
+  useCommentThreadsStore.getState().setDraft(EPIC_ID, { ...draft, bodyDoc });
 }
 
 function submitButton(): HTMLElement {
@@ -293,6 +338,7 @@ function createAt(index: number): RecordedCreate {
 
 describe("<FloatingDraftPopover /> positioning lifecycle", () => {
   it("ignores an old position result after the same artifact editor remounts", async () => {
+    useStandaloneEditorForExistingRemountCase();
     const positions: Deferred<ComputePositionReturn>[] = [];
     floatingUiHarness.computePosition.mockImplementation(() => {
       const position = createDeferred<ComputePositionReturn>();
@@ -301,7 +347,7 @@ describe("<FloatingDraftPopover /> positioning lifecycle", () => {
     });
     floatingUiHarness.autoUpdate.mockReturnValue(() => undefined);
 
-    await renderPopover();
+    await renderPopover(true);
     const floating = screen.getByRole("dialog", { name: "New comment" });
     await waitFor(() => expect(positions).toHaveLength(1));
 
@@ -351,8 +397,9 @@ describe("<FloatingDraftPopover /> positioning lifecycle", () => {
   });
 
   it("restores the pool's shared author text without reopening its mention list", async () => {
+    useStandaloneEditorForExistingRemountCase();
     const persistedDraft = "Please review @Grace";
-    await renderPopover();
+    await renderPopover(true);
 
     await waitFor(() => {
       const data: unknown = queryClient.getQueryData(
@@ -435,8 +482,143 @@ describe("<FloatingDraftPopover /> positioning lifecycle", () => {
 });
 
 describe("<FloatingDraftPopover /> duplicate submit", () => {
+  it("paints a saved anchor on the same standalone editor", async () => {
+    useStandaloneEditorForExistingRemountCase();
+    await renderPopover(true);
+    typeIntoEditor(composerEditorAt(0), "looks good");
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(creates).toHaveLength(1));
+    createAt(0).answer.resolve({ threadId: "thread-standalone" });
+    await waitFor(() =>
+      expect(onCreated).toHaveBeenCalledWith("thread-standalone"),
+    );
+    expect(paintedAnchors()).toEqual([
+      { threadId: "thread-standalone", text: "commentable" },
+    ]);
+  });
+  it("does not paint an old create acknowledgement onto a successor binding", async () => {
+    await renderPopover(true);
+    typeIntoEditor(composerEditorAt(0), "looks good");
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(creates).toHaveLength(1));
+    const successor = new Y.Doc();
+    Y.applyUpdate(successor, Y.encodeStateAsUpdate(bodyDoc));
+    const oldPlugin = ySyncPluginKey.get(artifactEditor.state);
+    if (oldPlugin === undefined)
+      throw new Error("Expected the collaboration plugin");
+    const nextPlugin: unknown = ySyncPlugin(
+      successor.getXmlFragment("default"),
+    );
+    if (!(nextPlugin instanceof Plugin))
+      throw new Error("Expected a sync plugin");
+    act(() => {
+      artifactEditor.view.updateState(
+        artifactEditor.state.reconfigure({
+          plugins: artifactEditor.state.plugins.map((plugin) =>
+            plugin === oldPlugin ? nextPlugin : plugin,
+          ),
+        }),
+      );
+    });
+    expect(editorYjsBinding(artifactEditor)?.doc).toBe(successor);
+    createAt(0).answer.resolve({ threadId: "thread-old" });
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("thread-old"));
+    expect(paintedAnchors()).toEqual([]);
+    successor.destroy();
+  });
+  it("does not select a portalled mention while server actions are blocked", async () => {
+    let ready = true;
+    const canSubmit = () => ready;
+    const view = await renderPopoverWithPermission(true, canSubmit);
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData(
+          epicCollaboratorsQueryKey(
+            mockLocalHostEntry.hostId,
+            EPIC_ID,
+            "user-1",
+          ),
+        ),
+      ).toBeDefined(),
+    );
+    const composer = composerEditorAt(0);
+    typeIntoEditor(composer, "@Grace");
+    const option = await screen.findByRole("option", { name: /Grace Hopper/ });
+    ready = false;
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={epicHandle}>
+          <FloatingDraftPopover
+            epicId={EPIC_ID}
+            hostClient={hostClient}
+            artifactType="spec"
+            artifactId={ARTIFACT_ID}
+            tileId={TILE_ID}
+            editor={artifactEditor}
+            onCreated={onCreated}
+            canUseServer={false}
+            canSubmit={canSubmit}
+          />
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+    expect(option.closest("[inert]")).not.toBeNull();
+    fireEvent.click(option);
+    expect(composer.getText()).toBe("@Grace");
+  });
+  it("retains the composer while the same editor is bound to a successor document", async () => {
+    await renderPopover(false);
+    const original = useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+    expect(original).toBeTruthy();
+    const successor = new Y.Doc();
+    Y.applyUpdate(successor, Y.encodeStateAsUpdate(bodyDoc));
+    const oldPlugin = ySyncPluginKey.get(artifactEditor.state);
+    if (oldPlugin === undefined)
+      throw new Error("Expected the collaboration plugin");
+    const nextPlugin: unknown = ySyncPlugin(
+      successor.getXmlFragment("default"),
+    );
+    if (!(nextPlugin instanceof Plugin))
+      throw new Error("Expected a sync plugin");
+    act(() => {
+      const state = artifactEditor.state.reconfigure({
+        plugins: artifactEditor.state.plugins.map((plugin) =>
+          plugin === oldPlugin ? nextPlugin : plugin,
+        ),
+      });
+      artifactEditor.view.updateState(state);
+      const paragraph = successor.getXmlFragment("default").get(0);
+      if (!(paragraph instanceof Y.XmlElement))
+        throw new Error("Expected the successor paragraph");
+      const text = paragraph.get(0);
+      if (!(text instanceof Y.XmlText))
+        throw new Error("Expected the successor text");
+      text.insert(0, "synthetic ");
+    });
+    expect(editorYjsBinding(artifactEditor)?.doc).toBe(successor);
+    expect(artifactEditor.getText()).toContain("synthetic ");
+    expect(useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]).toBe(
+      original,
+    );
+    expect(screen.getByRole("dialog", { name: "New comment" })).toBeTruthy();
+    successor.destroy();
+  });
+
+  it("keeps a gated draft inert and does not create a thread", async () => {
+    await renderPopover(false);
+
+    const dialog = screen.getByRole("dialog", { name: "New comment" });
+    expect(dialog.hasAttribute("inert")).toBe(true);
+    fireEvent.click(submitButton());
+
+    expect(creates).toEqual([]);
+    const draft = useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+    expect(draft?.draftId).toBe("draft-1");
+    expect(draft?.composer?.pending).not.toBe(true);
+  });
+
   it("sends one createCommentThread for a second submit made while the first is in flight", async () => {
-    await renderPopover();
+    await renderPopover(true);
     typeIntoEditor(composerEditorAt(0), "looks good");
 
     fireEvent.click(submitButton());
@@ -461,7 +643,7 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
   });
 
   it("paints the anchor of the thread the host created and reports it once", async () => {
-    await renderPopover();
+    await renderPopover(true);
     typeIntoEditor(composerEditorAt(0), "looks good");
 
     fireEvent.click(submitButton());
@@ -492,7 +674,7 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
   });
 
   it("keeps the draft and text after a rejected create and lets a retry through", async () => {
-    await renderPopover();
+    await renderPopover(true);
     const editor = composerEditorAt(0);
     typeIntoEditor(editor, "retry me");
 
@@ -532,7 +714,7 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
   });
 
   it("keeps the anchor on the quoted text when text is inserted before it while the create is pending", async () => {
-    await renderPopover();
+    await renderPopover(true);
     typeIntoEditor(composerEditorAt(0), "looks good");
     fireEvent.click(submitButton());
     await waitFor(() => {
@@ -562,7 +744,7 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
   });
 
   it("keeps the submitted quote frozen and skips anchoring if it changes before the create ack", async () => {
-    await renderPopover();
+    await renderPopover(true);
     typeIntoEditor(composerEditorAt(0), "looks good");
 
     fireEvent.click(submitButton());
@@ -586,7 +768,7 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
   });
 
   it("finalizes the saved thread without an anchor when the quoted text is deleted while the create is pending", async () => {
-    await renderPopover();
+    await renderPopover(true);
     typeIntoEditor(composerEditorAt(0), "looks good");
     fireEvent.click(submitButton());
     await waitFor(() => {
@@ -611,8 +793,9 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
   });
 
   it("keeps the saving draft's composer frozen when it remounts while its create is in flight", async () => {
+    useStandaloneEditorForExistingRemountCase();
     floatingUiHarness.autoUpdate.mockReturnValue(() => undefined);
-    await renderPopover();
+    await renderPopover(true);
     const original = composerEditorAt(0);
     typeIntoEditor(original, "saving comment");
 
@@ -644,7 +827,7 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
 
   async function openDraftWhileFirstCreateIsInFlight(): Promise<void> {
     vi.spyOn(window, "confirm").mockReturnValue(true);
-    await renderPopover();
+    await renderPopover(true);
     typeIntoEditor(composerEditorAt(0), "old comment");
     fireEvent.click(submitButton());
     await waitFor(() => {
@@ -752,7 +935,7 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
   });
 
   it("retires the saved draft without anchoring when the artifact editor is destroyed before the ack", async () => {
-    await renderPopover();
+    await renderPopover(true);
     typeIntoEditor(composerEditorAt(0), "looks good");
     fireEvent.click(submitButton());
     await waitFor(() => {
@@ -775,7 +958,7 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
 
   it("keeps a newer draft when the artifact editor is destroyed before an earlier create's ack", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
-    await renderPopover();
+    await renderPopover(true);
     typeIntoEditor(composerEditorAt(0), "old comment");
     fireEvent.click(submitButton());
     await waitFor(() => {

@@ -1,0 +1,674 @@
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import * as Y from "yjs";
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import type { OwedSource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import {
+  AcknowledgedBodyCutReader,
+  type CapturedRendererBodyCut,
+  type RendererBodyCutRef,
+} from "../renderer-body-cut";
+import { stageBodyObligation } from "../stage-artifact-body-replay";
+import { BodyCarryAttempt, OwedBodyWork } from "../owed-body-work";
+import { stageBodyCarries } from "../stage-body-carries";
+
+const counts = vi.hoisted(() => ({ blockKeyReads: 0 }));
+
+vi.mock("@/lib/editor/place-uncovered-body-changes", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/editor/place-uncovered-body-changes")
+    >();
+  return {
+    ...actual,
+    bodyBlockKeys: (...args: Parameters<typeof actual.bodyBlockKeys>) => {
+      counts.blockKeyReads++;
+      return actual.bodyBlockKeys(...args);
+    },
+  };
+});
+
+const artifactId = "held-own-words";
+const bodyName = artifactBodyFragmentName(artifactId);
+const history = "history";
+const binding = "binding";
+const base = "Draft notes";
+const typed = "abcdefgh";
+
+interface Node {
+  readonly name: string;
+  readonly text?: string;
+  readonly children?: readonly Node[];
+}
+
+const P = (text: string): Node => ({ name: "paragraph", text });
+const list = (...items: string[]): Node => ({
+  name: "bulletList",
+  children: items.map((item) => ({ name: "listItem", children: [P(item)] })),
+});
+const table = (...cells: string[]): Node => ({
+  name: "table",
+  children: [
+    {
+      name: "tableRow",
+      children: cells.map((cell) => ({
+        name: "tableCell",
+        children: [P(cell)],
+      })),
+    },
+  ],
+});
+
+function build(node: Node): Y.XmlElement {
+  const element = new Y.XmlElement(node.name);
+  if (node.children !== undefined) element.insert(0, node.children.map(build));
+  else if (node.text !== undefined && node.text !== "")
+    element.insert(0, [new Y.XmlText(node.text)]);
+  return element;
+}
+
+function html(node: Node): string {
+  const inner =
+    node.children === undefined
+      ? (node.text ?? "")
+      : node.children.map(html).join("");
+  const tag = node.name.toLowerCase();
+  return `<${tag}>${inner}</${tag}>`;
+}
+
+function replica(client: number, nodes: readonly Node[]): Y.Doc {
+  const doc = new Y.Doc({ guid: history });
+  doc.clientID = client;
+  onTestFinished(() => doc.destroy());
+  doc.getXmlFragment(bodyName).insert(0, nodes.map(build));
+  return doc;
+}
+
+function copy(doc: Y.Doc, client: number): Y.Doc {
+  const next = new Y.Doc({ guid: history });
+  next.clientID = client;
+  onTestFinished(() => next.destroy());
+  Y.applyUpdate(next, Y.encodeStateAsUpdate(doc));
+  return next;
+}
+
+function render(parent: Y.XmlFragment): string[] {
+  return Array.from({ length: parent.length }, (_, index) => {
+    const child = parent.get(index);
+    if (child instanceof Y.XmlText) return child.toJSON();
+    if (!(child instanceof Y.XmlElement)) throw new Error("expected element");
+    const tag = child.nodeName.toLowerCase();
+    return `<${tag}>${render(child).join("")}</${tag}>`;
+  });
+}
+
+function shape(doc: Y.Doc): string[] {
+  return render(doc.getXmlFragment(bodyName));
+}
+
+function withParagraph(
+  doc: Y.Doc,
+  path: readonly number[],
+  visit: (paragraph: Y.XmlFragment) => void,
+): void {
+  let node: Y.XmlFragment = doc.getXmlFragment(bodyName);
+  for (const index of path) {
+    const child = node.get(index);
+    if (!(child instanceof Y.XmlElement)) throw new Error("expected element");
+    node = child;
+  }
+  if (!(node instanceof Y.XmlElement)) throw new Error("expected paragraph");
+  visit(node);
+}
+
+/** A theirs-side change: someone else typed `text` at the end of a paragraph. */
+function appendAt(doc: Y.Doc, path: readonly number[], text: string): void {
+  withParagraph(doc, path, (paragraph) => {
+    const leaf = paragraph.get(0);
+    if (leaf instanceof Y.XmlText) leaf.insert(leaf.length, text);
+    else paragraph.insert(0, [new Y.XmlText(text)]);
+  });
+}
+
+/** A theirs-side change: someone else ended a paragraph with a hard break. */
+function hardBreakAt(doc: Y.Doc, path: readonly number[]): void {
+  withParagraph(doc, path, (paragraph) =>
+    paragraph.insert(paragraph.length, [new Y.XmlElement("hardBreak")]),
+  );
+}
+
+/** A theirs-side change: someone else moved the first paragraph below the second. */
+function swapFirstTwo(doc: Y.Doc): void {
+  const body = doc.getXmlFragment(bodyName);
+  const first = body.get(0);
+  if (!(first instanceof Y.XmlElement)) throw new Error("expected element");
+  const moved = first.clone();
+  doc.transact(() => {
+    body.delete(0, 1);
+    body.insert(1, [moved]);
+  });
+}
+
+interface Held {
+  readonly sequence: number;
+  readonly raw: Uint8Array;
+  readonly capture: CapturedRendererBodyCut;
+  readonly cut: RendererBodyCutRef;
+}
+
+/** The writer: one document, one captured renderer edit per key. */
+class Writer {
+  readonly held: Held[] = [];
+  private readonly reader = new AcknowledgedBodyCutReader();
+  private next: number;
+
+  constructor(
+    readonly doc: Y.Doc,
+    first: number,
+  ) {
+    this.next = first;
+    onTestFinished(() => this.reader.destroy());
+  }
+
+  edit(mutate: () => void): void {
+    const sequence = this.next++;
+    const basis = { previous: null, update: Y.encodeStateAsUpdate(this.doc) };
+    const before = Y.encodeStateVector(this.doc);
+    this.doc.transact(mutate);
+    const raw = Y.encodeStateAsUpdate(this.doc, before);
+    const capture = this.reader.capture(history, sequence, basis, raw);
+    this.held.push({
+      sequence,
+      raw,
+      capture,
+      cut: {
+        artifactId,
+        binding,
+        cutId: String(sequence),
+        attachment: "old",
+        sequence,
+        capture: () => capture,
+        state: () => "recoverable",
+        isOwed: () => true,
+        workerAttachment: () => null,
+        retire: () => {},
+      },
+    });
+  }
+
+  type(path: readonly number[], keys: string): void {
+    for (const key of keys) this.edit(() => appendAt(this.doc, path, key));
+  }
+
+  backspace(path: readonly number[]): void {
+    this.edit(() => {
+      withParagraph(this.doc, path, (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        leaf.delete(leaf.length - 1, 1);
+      });
+    });
+  }
+
+  enter(index: number): void {
+    this.edit(() =>
+      this.doc.getXmlFragment(bodyName).insert(index, [build(P(""))]),
+    );
+  }
+}
+
+const paths = ["install", "carry"] as const;
+type Path = (typeof paths)[number];
+
+/** Place held edits on a copy of `head`, returning the head after the write. */
+function stage(
+  path: Path,
+  head: Y.Doc,
+  held: readonly Held[],
+  work: OwedBodyWork,
+): {
+  readonly after: Y.Doc;
+  readonly update: Uint8Array | null;
+  readonly attempt: BodyCarryAttempt | null;
+} {
+  const candidate = copy(head, 901);
+  let update: Uint8Array | null;
+  let attempt: BodyCarryAttempt | null = null;
+  if (path === "install") {
+    const settled = stageBodyObligation({
+      key: artifactId,
+      fresh: candidate,
+      work,
+      sources: [],
+      edits: held.map(({ sequence, raw, cut }) => ({
+        source: { docGuid: history, attachment: "old" },
+        sequence,
+        update: raw,
+        cut,
+      })),
+      target: { docGuid: history, attachment: "fresh", hold: "fresh-hold" },
+      previous: null,
+    });
+    update = settled === null ? null : settled.update;
+  } else {
+    attempt = new BodyCarryAttempt();
+    const staged = stageBodyCarries(
+      artifactId,
+      {
+        candidate,
+        authority: Y.snapshot(head),
+        attempt,
+      },
+      held.map(({ capture, cut }) => ({
+        work,
+        sourceBinding: binding,
+        source: capture,
+        authored: cut,
+      })),
+    );
+    expect(staged.unplacedCarries).toEqual([]);
+    update = staged.update;
+  }
+  if (update !== null && update.byteLength === 0) update = null;
+  const after = copy(head, 902);
+  if (update !== null) Y.applyUpdate(after, update);
+  return { after, update, attempt };
+}
+
+/** The text a staged update inserts. It must be plain inserted text only. */
+function insertedText(update: Uint8Array | null): string {
+  if (update === null) return "";
+  const { structs, ds } = Y.decodeUpdate(update);
+  expect(ds.clients.size).toBe(0);
+  return structs
+    .map((struct) => {
+      if (!(struct instanceof Y.Item)) throw new Error("expected an item");
+      if (!(struct.content instanceof Y.ContentString))
+        throw new Error("expected inserted text");
+      return struct.content.str;
+    })
+    .join("");
+}
+
+function newClients(head: Y.Doc, update: Uint8Array | null): number {
+  if (update === null) return 0;
+  const known = Y.decodeStateVector(Y.encodeStateVector(head));
+  return new Set(
+    Y.decodeUpdate(update)
+      .structs.map(({ id }) => id.client)
+      .filter((client) => !known.has(client)),
+  ).size;
+}
+
+function writerOf(nodes: readonly Node[]): Writer {
+  return new Writer(replica(101, nodes), 1);
+}
+
+describe.each(paths)("held own words on the %s path", (path) => {
+  it.each([0, 1, 4, typed.length])(
+    "completes a paragraph whose head holds %i of the held keys",
+    (landed) => {
+      const writer = writerOf([P(base)]);
+      writer.type([0], typed);
+      const head = replica(201, [P(base + typed.slice(0, landed))]);
+      const { after, update } = stage(
+        path,
+        head,
+        writer.held,
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual([html(P(base + typed))]);
+      expect(insertedText(update)).toBe(typed.slice(landed));
+      if (landed === typed.length) expect(update).toBeNull();
+    },
+  );
+
+  it("completes the writer's paragraph and leaves another person's paragraph", () => {
+    const writer = writerOf([P(base), P("Second")]);
+    writer.type([0], typed);
+    const head = replica(201, [P(base + typed.slice(0, 3)), P("Second")]);
+    appendAt(head, [1], " theirs");
+    const { after, update } = stage(
+      path,
+      head,
+      writer.held,
+      new OwedBodyWork(),
+    );
+    expect(shape(after)).toEqual([
+      html(P(base + typed)),
+      html(P("Second theirs")),
+    ]);
+    expect(insertedText(update)).toBe(typed.slice(3));
+  });
+
+  it("keeps their paragraph and then the writer's when none of the keys landed", () => {
+    const writer = writerOf([P(base)]);
+    writer.type([0], typed);
+    const head = replica(201, [P(base)]);
+    appendAt(head, [0], " theirs");
+    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    expect(shape(after)).toEqual([
+      html(P(base + " theirs")),
+      html(P(base + typed)),
+    ]);
+  });
+
+  it("keeps their paragraph and then the writer's when they changed it after an own prefix landed", () => {
+    const writer = writerOf([P(base)]);
+    writer.type([0], typed);
+    const head = replica(201, [P(base + typed.slice(0, 3))]);
+    appendAt(head, [0], " theirs");
+    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    expect(shape(after)).toEqual([
+      html(P(base + typed.slice(0, 3) + " theirs")),
+      html(P(base + typed)),
+    ]);
+  });
+
+  /** Keys alternate paragraphs; every key landed before the server change. */
+  function alternating(): { writer: Writer; head: Y.Doc } {
+    const writer = writerOf([P("alpha"), P("beta")]);
+    writer.type([0], " one");
+    writer.type([1], " two");
+    writer.type([0], "!");
+    return { writer, head: replica(201, [P("alpha one!"), P("beta two")]) };
+  }
+
+  it("completes paragraphs typed in alternately when the head holds every key in place", () => {
+    const { writer, head } = alternating();
+    const { after, update } = stage(
+      path,
+      head,
+      writer.held,
+      new OwedBodyWork(),
+    );
+    expect(shape(after)).toEqual([html(P("alpha one!")), html(P("beta two"))]);
+    expect(update).toBeNull();
+  });
+
+  it.each([
+    {
+      change: "ended the writer's landed paragraph with a hard break",
+      theirs: (head: Y.Doc) => hardBreakAt(head, [0]),
+      expected: [
+        "<paragraph>alpha one!<hardbreak></hardbreak></paragraph>",
+        html(P("alpha one!")),
+        html(P("beta two")),
+      ],
+    },
+    {
+      change: "swapped the writer's two landed paragraphs",
+      theirs: swapFirstTwo,
+      expected: [
+        html(P("beta two")),
+        html(P("alpha one!")),
+        html(P("alpha one!")),
+        html(P("beta two")),
+      ],
+    },
+  ])(
+    "keeps their paragraphs and then the writer's when they $change",
+    ({ theirs, expected }) => {
+      const { writer, head } = alternating();
+      theirs(head);
+      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      expect(shape(after)).toEqual(expected);
+    },
+  );
+
+  /** "Hel" of a new paragraph landed; then they added a paragraph at `at`. */
+  function newParagraphWithTheirs(at: number): {
+    writer: Writer;
+    head: Y.Doc;
+  } {
+    const writer = writerOf([P(base)]);
+    writer.enter(1);
+    writer.type([1], "Hello");
+    const head = replica(201, [P(base), P("Hel")]);
+    head.getXmlFragment(bodyName).insert(at, [build(P("Theirs"))]);
+    return { writer, head };
+  }
+
+  it("completes the writer's landed new paragraph when they added a paragraph below it", () => {
+    const { writer, head } = newParagraphWithTheirs(2);
+    const { after, update } = stage(
+      path,
+      head,
+      writer.held,
+      new OwedBodyWork(),
+    );
+    expect(shape(after)).toEqual([
+      html(P(base)),
+      html(P("Hello")),
+      html(P("Theirs")),
+    ]);
+    expect(insertedText(update)).toBe("lo");
+  });
+
+  it("keeps their paragraphs and then the writer's when they added a paragraph above the writer's landed new paragraph", () => {
+    const { writer, head } = newParagraphWithTheirs(1);
+    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    expect(shape(after)).toEqual([
+      html(P(base)),
+      html(P("Theirs")),
+      html(P("Hello")),
+      html(P("Hel")),
+    ]);
+  });
+
+  it.each([0, 3])(
+    "completes a new paragraph in place when the head holds %i of its keys",
+    (landed) => {
+      const writer = writerOf([P(base)]);
+      writer.enter(1);
+      writer.type([1], typed);
+      const head = replica(201, [P(base), P(typed.slice(0, landed))]);
+      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      expect(shape(after)).toEqual([html(P(base)), html(P(typed))]);
+    },
+  );
+
+  it.each([
+    {
+      name: "a list item",
+      doc: (own: string, other: string) => [list("one" + own, other)],
+      at: [0, 0, 0],
+      expected: [list("one" + typed, "two")],
+      theirs: false,
+    },
+    {
+      name: "a table cell",
+      doc: (own: string, other: string) => [table("one" + own, other)],
+      at: [0, 0, 0, 0],
+      expected: [table("one" + typed, "two")],
+      theirs: false,
+    },
+    {
+      name: "a list item while someone else changed another item",
+      doc: (own: string, other: string) => [list("one" + own, other)],
+      at: [0, 0, 0],
+      expected: [list("one" + typed, "two theirs")],
+      theirs: true,
+    },
+  ])("completes $name in place", ({ doc, at, expected, theirs }) => {
+    const writer = writerOf(doc("", "two"));
+    writer.type(at, typed);
+    const head = replica(
+      201,
+      doc(typed.slice(0, 3), theirs ? "two theirs" : "two"),
+    );
+    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    expect(shape(after)).toEqual(expected.map(html));
+  });
+
+  it("completes the second of two identical paragraphs and leaves the first", () => {
+    const writer = writerOf([P("Same"), P("Same")]);
+    writer.type([1], typed);
+    const head = replica(201, [P("Same"), P("Same" + typed.slice(0, 3))]);
+    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    expect(shape(after)).toEqual([html(P("Same")), html(P("Same" + typed))]);
+  });
+
+  it("takes the paragraph aligned with the writer's, not a lookalike of its later state", () => {
+    const writer = writerOf([P("Same"), P("Same")]);
+    writer.type([1], typed.slice(0, 4));
+    const head = replica(201, [
+      P("Same" + typed.slice(0, 2)),
+      P("Same" + typed.slice(0, 3)),
+    ]);
+    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    expect(shape(after)).toEqual([
+      html(P("Same" + typed.slice(0, 2))),
+      html(P("Same" + typed.slice(0, 4))),
+    ]);
+  });
+
+  it.each(["a", "ab"])(
+    "completes typing that was deleted back when the head holds %s",
+    (landed) => {
+      const writer = writerOf([P(base)]);
+      writer.type([0], "abc");
+      writer.backspace([0]);
+      writer.backspace([0]);
+      writer.type([0], "d");
+      const head = replica(201, [P(base + landed)]);
+      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      expect(shape(after)).toEqual([html(P(base + "ad"))]);
+    },
+  );
+
+  it("writes a later change into a paragraph the head already matched", () => {
+    const writer = writerOf([P(base)]);
+    writer.type([0], "abc");
+    const work = new OwedBodyWork();
+    const head = replica(201, [P(base + "a")]);
+    const first = stage(path, head, writer.held.slice(0, 1), work);
+    expect(first.update).toBeNull();
+    const second = stage(path, first.after, writer.held.slice(1), work);
+    expect(shape(second.after)).toEqual([html(P(base + "abc"))]);
+  });
+
+  it("follows a display rebuilt by an earlier install to a head past it", () => {
+    const original = writerOf([P(base)]);
+    original.type([0], "ab");
+    const work = new OwedBodyWork();
+    const rebuilt = stage(path, replica(201, [P(base)]), original.held, work);
+    // The app commits the candidate as the display, which offers its pass.
+    rebuilt.attempt?.offered();
+    const display = copy(rebuilt.after, 301);
+    expect(shape(display)).toEqual([html(P(base + "ab"))]);
+    const later = new Writer(display, 3);
+    later.type([0], "cdef");
+    const head = replica(401, [P(base + "abcd")]);
+    const { after } = stage(
+      path,
+      head,
+      [...original.held, ...later.held],
+      work,
+    );
+    expect(shape(after)).toEqual([html(P(base + "abcdef"))]);
+  });
+
+  it("keeps both paragraphs for an aggregate whose first part landed", () => {
+    const writer = writerOf([P(base)]);
+    const start = Y.encodeStateAsUpdate(writer.doc);
+    writer.type([0], typed);
+    const aggregate = {
+      sourceDocGuid: history,
+      baseUpdate: start,
+      localUpdate: Y.encodeStateAsUpdate(writer.doc),
+      includedLocalSequence: typed.length,
+    };
+    const head = replica(201, [P(base + typed.slice(0, 3))]);
+    const candidate = copy(head, 901);
+    let update: Uint8Array | null;
+    if (path === "install") {
+      const owed: OwedSource = {
+        ...aggregate,
+        cutId: "aggregate",
+        sourceAttachment: "old",
+      };
+      update =
+        stageBodyObligation({
+          key: artifactId,
+          fresh: candidate,
+          work: new OwedBodyWork(),
+          sources: [owed],
+          edits: [],
+          target: { docGuid: history, attachment: "fresh", hold: "fresh-hold" },
+          previous: null,
+        })?.update ?? null;
+    } else {
+      update = stageBodyCarries(
+        artifactId,
+        {
+          candidate,
+          authority: Y.snapshot(head),
+          attempt: new BodyCarryAttempt(),
+        },
+        [
+          {
+            work: new OwedBodyWork(),
+            sourceBinding: binding,
+            source: aggregate,
+          },
+        ],
+      ).update;
+    }
+    const after = copy(head, 902);
+    if (update !== null) Y.applyUpdate(after, update);
+    expect(shape(after)).toEqual([
+      html(P(base + typed.slice(0, 3))),
+      html(P(base + typed)),
+    ]);
+  });
+
+  it("adds one Yjs client and reads at most 2N states for a held run with an own prefix", () => {
+    const keys = "abcdefghijkl";
+    const writer = writerOf([P(base)]);
+    writer.type([0], keys);
+    const head = replica(201, [P(base + keys.slice(0, 5))]);
+    counts.blockKeyReads = 0;
+    const { after, update } = stage(
+      path,
+      head,
+      writer.held,
+      new OwedBodyWork(),
+    );
+    expect(shape(after)).toEqual([html(P(base + keys))]);
+    expect(newClients(head, update)).toBe(1);
+    expect(counts.blockKeyReads).toBeGreaterThan(0);
+    expect(counts.blockKeyReads).toBeLessThanOrEqual(2 * keys.length);
+  });
+});
+
+// The install path stages onto the seed itself, so it has no such state.
+it("keeps both paragraphs when only the window's display holds the writer's words", () => {
+  const writer = writerOf([P(base)]);
+  writer.type([0], typed);
+  const seed = replica(201, [P(base)]);
+  const display = copy(seed, 301);
+  appendAt(display, [0], typed);
+  const staged = stageBodyCarries(
+    artifactId,
+    {
+      candidate: display,
+      authority: Y.snapshot(seed),
+      attempt: new BodyCarryAttempt(),
+    },
+    writer.held.map(({ capture, cut }) => ({
+      work: new OwedBodyWork(),
+      sourceBinding: binding,
+      source: capture,
+      authored: cut,
+    })),
+  );
+  expect(staged.unplacedCarries).toEqual([]);
+  expect(staged.update).not.toBeNull();
+  const served = copy(seed, 302);
+  if (staged.update !== null) Y.applyUpdate(served, staged.update);
+  expect(shape(served)).toEqual([html(P(base)), html(P(base + typed))]);
+  expect(shape(display)).toEqual([
+    html(P(base + typed)),
+    html(P(base + typed)),
+  ]);
+});

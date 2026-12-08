@@ -188,6 +188,37 @@ afterEach(() => {
 });
 
 describe("<ThreadAnchorHoverPopover /> touch", () => {
+  it("does not show or activate a thread while server actions are blocked", () => {
+    const { editor, anchor } = makeEditorWithAnchor();
+    const activate = vi.fn();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ThreadAnchorHoverPopover
+          epicId={EPIC_ID}
+          hostClient={null}
+          artifactType="spec"
+          artifactId={ARTIFACT_ID}
+          laneThreads={null}
+          laneDroppedAt={null}
+          editor={editor}
+          resolvedThreadIds={new Set<string>()}
+          onActivateThread={activate}
+          canInteract={() => false}
+        />
+      </QueryClientProvider>,
+    );
+    fireEvent.pointerOver(anchor, { pointerType: "mouse" });
+    act(() => {
+      vi.advanceTimersByTime(HOVER_DELAY_MS * 2);
+    });
+    expect(screen.queryByRole("button", { name: "Open thread" })).toBeNull();
+    fireEvent.pointerDown(anchor, { pointerType: "touch" });
+    fireEvent.click(anchor);
+    expect(activate).not.toHaveBeenCalled();
+    expect(
+      useCommentThreadsStore.getState().hoverByEpicId[EPIC_ID] ?? null,
+    ).toBeNull();
+  });
   it("activates the thread on a tap, with no dwell to wait out", () => {
     const { editor, anchor } = makeEditorWithAnchor();
     const onActivateThread = vi.fn();

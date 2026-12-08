@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
+import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
@@ -31,6 +32,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import {
   openPoolTab,
   recordPresentations,
+  seedLanes,
 } from "@/lib/registries/test-support/pool-task-tab-fixture";
 
 const EPIC_ID = "epic-pool-candidate-denial";
@@ -219,6 +221,81 @@ describe("a pool task loss reported to a session still being built", () => {
     },
   );
 
+  it.each(["permissionChanged", "epicDeleted"] as const)(
+    "closes the tab when %s resets a candidate held past its deadline",
+    async (kind) => {
+      const registry = __getOpenEpicRegistryForTests();
+      const { controller, spy } = openPoolTab(TAB);
+      await waitFor(() => expect(spy.sessions).toHaveLength(1));
+      const outgoing = spy.sessions.at(0);
+      seedLanes(outgoing, FIRST_EPOCH, TAB_NAME);
+      await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
+      assertPoolTaskLanes(outgoing, "expected the outgoing pool lanes");
+
+      vi.useFakeTimers();
+      try {
+        act(() => {
+          outgoing.status.onSnapshot(poolStatusLaneSnapshot(NEXT_EPOCH), true);
+        });
+        const candidate = spy.sessions.at(1);
+        assertPoolTaskLanes(candidate, "expected the candidate pool lanes");
+        act(() => {
+          candidate.status.onConnectionStatus("open", null, null, null);
+          candidate.state.onConnectionStatus("open", null, null, null);
+          candidate.status.onSnapshot(poolStatusLaneSnapshot(NEXT_EPOCH), true);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
+        });
+        expect(
+          controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation,
+        ).toMatchObject({
+          kind: "failed",
+          successorPending: true,
+        });
+        expect(spy.sessions).toHaveLength(3);
+
+        const frame = epicStatusSubscribeServerFrameSchemaV11.parse({
+          hasBinaryPayload: false,
+          securityEpoch: 2,
+          ...(kind === "permissionChanged"
+            ? { kind, authorityEpoch: NEXT_EPOCH, permissionRole: null }
+            : {
+                kind,
+                authorityEpoch: "candidate-denial-epoch-3",
+                attribution: {
+                  deletedByDisplayName: "Alice",
+                  deletedByTraycerUserId: "user-alice",
+                },
+              }),
+        });
+        if (
+          frame.kind !== "permissionChanged" &&
+          frame.kind !== "epicDeleted"
+        ) {
+          throw new Error("expected a loss transition");
+        }
+        await act(async () => {
+          candidate.status.onTransition(frame, true);
+          await vi.advanceTimersByTimeAsync(0);
+        });
+
+        expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+        expect(spy.sessions).toHaveLength(3);
+        expect(toastInfo).toHaveBeenCalledWith(
+          expect.stringContaining(
+            kind === "permissionChanged"
+              ? "no longer have access"
+              : "was deleted by Alice",
+          ),
+          { id: `epic-access:${EPIC_ID}`, cancel: null },
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each<{ readonly loss: CandidateLoss; readonly message: string }>([
     { loss: "denied-before-snapshot", message: "no longer have access" },
     { loss: "denied-after-status-snapshot", message: "no longer have access" },
@@ -268,6 +345,106 @@ describe("a pool task loss reported to a session still being built", () => {
           ],
         ],
       });
+    },
+  );
+  it.each([
+    { order: "status first", afterDeadline: false, graceful: false },
+    { order: "records first", afterDeadline: true, graceful: false },
+    { order: "status first", afterDeadline: true, graceful: false },
+    { order: "status first", afterDeadline: false, graceful: true },
+  ])(
+    "carries a records access denial with $order, after deadline=$afterDeadline, graceful=$graceful",
+    async ({ order, afterDeadline, graceful }) => {
+      const registry = __getOpenEpicRegistryForTests();
+      const { spy } = openPoolTab(TAB);
+      await waitFor(() => expect(spy.sessions).toHaveLength(1));
+      const outgoing = spy.sessions.at(0);
+      seedLanes(outgoing, FIRST_EPOCH, TAB_NAME);
+      await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
+      assertPoolTaskLanes(outgoing, "expected the outgoing pool lanes");
+
+      vi.useFakeTimers();
+      try {
+        act(() => {
+          outgoing.status.onSnapshot(poolStatusLaneSnapshot(NEXT_EPOCH), true);
+        });
+        const candidate = spy.sessions.at(1);
+        assertPoolTaskLanes(candidate, "expected the first candidate");
+        act(() => {
+          candidate.status.onConnectionStatus("open", null, null, null);
+          candidate.state.onConnectionStatus("open", null, null, null);
+        });
+        if (afterDeadline) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 1000);
+          });
+          expect(spy.sessions).toHaveLength(3);
+        }
+        const statusFailure = () =>
+          candidate.status.onConnectionStatus(
+            "closed",
+            graceful
+              ? { kind: "caller" }
+              : {
+                  kind: "fatalError",
+                  details: {
+                    code: "INTERNAL",
+                    reason: "Status subscription ended",
+                    incompatibleMethods: null,
+                    upgradeGuidance: null,
+                    retryable: false,
+                  },
+                  signInVerdict: null,
+                },
+            null,
+            null,
+          );
+        const recordsDenial = () =>
+          candidate.state.onConnectionStatus(
+            "closed",
+            {
+              kind: "fatalError",
+              details: {
+                code: "EPIC_ACCESS_DENIED",
+                reason: "No longer authorized for records",
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+                retryable: false,
+              },
+              signInVerdict: null,
+            },
+            null,
+            null,
+          );
+        const advance = () => vi.advanceTimersByTimeAsync(0);
+        await act(async () => {
+          if (order === "records first") recordsDenial();
+          else statusFailure();
+          await advance();
+        });
+        const recordsDisposedBeforeVerdict = candidate.stateClosed;
+        await act(async () => {
+          if (order === "records first") statusFailure();
+          else recordsDenial();
+          await advance();
+        });
+        expect({
+          recordsDisposedBeforeVerdict,
+          openTabs: useEpicCanvasStore.getState().openTabOrder,
+          candidates: spy.sessions.length - 1,
+        }).toEqual({
+          recordsDisposedBeforeVerdict: false,
+          openTabs: [],
+          candidates: afterDeadline ? 2 : 1,
+        });
+        expect(toastInfo).toHaveBeenCalledTimes(1);
+        expect(toastInfo).toHaveBeenCalledWith(
+          expect.stringContaining("no longer have access"),
+          expect.anything(),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
 });

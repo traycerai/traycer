@@ -188,9 +188,9 @@ export function laneBodyTranslationOf(
           kind: "room-availability",
           artifactRoomId: event.docId,
           availability: availabilityOfUnavailable(event),
-          ...(event.terminal && event.code !== "body-moved"
-            ? {}
-            : { retryingNamedBody: true as const }),
+          ...(event.code === "body-moved" || event.code === "body-unavailable"
+            ? { retryingNamedBody: true as const }
+            : {}),
         },
       };
   }
