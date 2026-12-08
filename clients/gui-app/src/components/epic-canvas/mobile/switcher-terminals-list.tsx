@@ -1,3 +1,4 @@
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
 import { useCallback } from "react";
 import { Terminal } from "lucide-react";
@@ -8,7 +9,6 @@ import { useSwitcherActivate } from "@/components/epic-canvas/mobile/use-switche
 import { useNewTerminalPickerDisabled } from "@/components/epic-canvas/sidebar/use-new-terminal-picker-disabled";
 import {
   FailedTerminalCreateRow,
-  TerminalsComputerNeededState,
   TerminalsEmptyState,
   TerminalsErrorState,
   TerminalsLoadingState,
@@ -102,7 +102,9 @@ function SwitcherTerminalsBody(props: {
   const { panel } = props;
   if (panel.computerNeeded) {
     return (
-      <TerminalsComputerNeededState testIdPrefix={TERMINALS_TEST_ID_PREFIX} />
+      <ComputerNeededState
+        testId={`${TERMINALS_TEST_ID_PREFIX}-computer-needed`}
+      />
     );
   }
   if (panel.isLoading) {

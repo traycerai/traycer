@@ -61,6 +61,12 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
         ? state.effectiveHostId
         : mockLocalHostEntry.hostId,
     ),
+  useDerivedEffectiveHostId: () =>
+    useSelectionAuthorityStore((state) =>
+      hasActiveTestSelectionAuthority()
+        ? state.effectiveHostId
+        : mockLocalHostEntry.hostId,
+    ),
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({ data: [mockLocalHostEntry] }),

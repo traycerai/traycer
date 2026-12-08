@@ -74,6 +74,7 @@ vi.mock("@/lib/host-error-toast", () => ({
 // The app-wide host is a personal host: the hook must not use it as a target.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => PERSONAL_HOST_ID,
+  useDerivedEffectiveHostId: () => PERSONAL_HOST_ID,
 }));
 
 vi.mock("@/hooks/host/use-host-supports-method", () => ({

@@ -92,6 +92,7 @@ const fleetMock = vi.hoisted(() => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => fleetMock.activeHostId,
+  useDerivedEffectiveHostId: () => fleetMock.activeHostId,
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({ data: fleetMock.entries }),

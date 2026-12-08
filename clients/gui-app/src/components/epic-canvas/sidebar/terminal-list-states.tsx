@@ -19,7 +19,6 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { Terminal as TerminalIcon } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { ConnectComputerAction } from "@/components/host/connect-computer-action";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -31,23 +30,6 @@ import {
 } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
 import { epicTerminalUiIdentityKey } from "@/lib/terminals/pending-create-identity";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-
-/**
- * The list of a task served from Traycer cloud, which holds no terminals:
- * one line, the way to a computer, and no sentence (the 17 Nov ruling).
- */
-export function TerminalsComputerNeededState(props: {
-  readonly testIdPrefix: string;
-}) {
-  return (
-    <div
-      className="flex items-center px-2 py-1.5"
-      data-testid={`${props.testIdPrefix}-computer-needed`}
-    >
-      <ConnectComputerAction beforeOpen={null} size="sm" />
-    </div>
-  );
-}
 
 export function TerminalsLoadingState(props: {
   readonly testIdPrefix: string;

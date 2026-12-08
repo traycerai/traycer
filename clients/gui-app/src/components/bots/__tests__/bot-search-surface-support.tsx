@@ -648,7 +648,10 @@ export function installSearchSurfaceLifecycle(): void {
         [{ messageId: "post-1", text: "ship the release today" }],
       ],
     ]);
-    useSelectionAuthorityStore.setState({ effectiveHostId: TAB_HOST });
+    useSelectionAuthorityStore.setState({
+      effectiveHostId: TAB_HOST,
+      servingPeer: { kind: "computer", hostId: TAB_HOST },
+    });
     useBotDraftsStore.setState({ answers: {}, threadBoxes: {} });
     useBotOpenThreadStore.setState({ byBotId: {} });
     useBotTabLandingStore.setState({ byBotId: {} });

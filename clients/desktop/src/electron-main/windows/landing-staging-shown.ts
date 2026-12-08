@@ -19,7 +19,7 @@ function landingPinKey(windowId: string): string {
 /**
  * The host a window's landing composer shows `draft` on, by the renderer's
  * precedence: the host the draft is named for, else the window's pin while
- * the authority honors it, else the effective host.
+ * the authority honors it, else the computer that serves the app.
  */
 function landingPlacement(
   draft: PerWindowLandingDraft,
@@ -36,7 +36,9 @@ function landingPlacement(
     })
   )
     return pin;
-  return selection?.effectiveHostId ?? null;
+  return selection?.servingPeer?.kind === "computer"
+    ? selection.servingPeer.hostId
+    : null;
 }
 
 /**

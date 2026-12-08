@@ -317,7 +317,10 @@ export function resetBotTabSurfaceMocks(): void {
   mocks.state.threadsError = false;
   mocks.subscribed.length = 0;
   for (const key of Object.keys(mocks.reads)) delete mocks.reads[key];
-  useSelectionAuthorityStore.setState({ effectiveHostId: TAB_HOST });
+  useSelectionAuthorityStore.setState({
+    effectiveHostId: TAB_HOST,
+    servingPeer: { kind: "computer", hostId: TAB_HOST },
+  });
   useBotDraftsStore.setState({
     answers: {},
     threadBoxes: {},

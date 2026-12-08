@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 import { Button } from "@/components/ui/button";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Switch } from "@/components/ui/switch";
@@ -55,9 +57,16 @@ function MemoryStageBody(props: {
   readonly onNotNow: () => void;
 }): ReactNode {
   const { memory, hostPicker } = props;
+  // Following the app with no computer serving while Traycer cloud does:
+  // there is no computer to reconnect, so the act offers one.
+  const computerNeeded = useServedByCloud() && !hostPicker.hasExplicitPick;
   switch (memory.availability) {
     case "host-unavailable":
-      return (
+      return computerNeeded ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+          <ComputerNeededState testId="onboarding-memory-computer-needed" />
+        </div>
+      ) : (
         <OnboardingHostUnavailableNotice picker={hostPicker} refusal={null} />
       );
     case "unsupported":

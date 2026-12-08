@@ -177,6 +177,10 @@ vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
       const hostId = actual.useEffectiveHostId();
       return hostOptionsInputs.bindToAuthority ? hostId : "host-1";
     },
+    useDerivedEffectiveHostId: () => {
+      const hostId = actual.useEffectiveHostId();
+      return hostOptionsInputs.bindToAuthority ? hostId : "host-1";
+    },
   };
 });
 

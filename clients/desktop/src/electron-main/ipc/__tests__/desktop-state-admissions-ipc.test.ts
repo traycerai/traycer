@@ -2065,7 +2065,8 @@ describe("landing staging placement", () => {
             effectiveHostId,
             preferredHostId: effectiveHostId,
             targetHostId: effectiveHostId,
-            servingPeer: null,
+            // A build with no pool serves from the effective computer.
+            servingPeer: { kind: "computer", hostId: effectiveHostId },
             noPeerPresentation: null,
             leases:
               effectiveHostId === "old-host"
@@ -2080,8 +2081,12 @@ describe("landing staging placement", () => {
           });
           bridge.select({
             ...snapshot("old-host", 1),
-            effectiveHostId:
-              placement === "deposed pin" ? "new-host" : "old-host",
+            ...(placement === "deposed pin"
+              ? {
+                  effectiveHostId: "new-host",
+                  servingPeer: { kind: "computer", hostId: "new-host" },
+                }
+              : {}),
           });
           if (placement === "deposed pin") {
             await service.setPins({

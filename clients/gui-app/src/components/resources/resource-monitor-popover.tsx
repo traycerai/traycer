@@ -1,3 +1,5 @@
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import {
   use,
@@ -1195,6 +1197,30 @@ function resourceMonitorWaitingCopy(
 }
 
 /**
+ * What stands where the readings go before any arrive. Following the app
+ * with no computer serving while Traycer cloud does, none is on its way, so
+ * the panel offers a computer instead of a wait.
+ */
+function ResourceMonitorNoReading(props: {
+  readonly scope: HostScope;
+  readonly hasExplicitPick: boolean;
+}): ReactNode {
+  const computerNeeded = useServedByCloud() && !props.hasExplicitPick;
+  if (computerNeeded) {
+    return (
+      <div className="mt-3">
+        <ComputerNeededState testId="resource-monitor-computer-needed" />
+      </div>
+    );
+  }
+  return (
+    <div className="mt-4 text-ui-xs text-muted-foreground">
+      {resourceMonitorWaitingCopy(props.scope, props.hasExplicitPick)}
+    </div>
+  );
+}
+
+/**
  * Whether this surface is reporting a machine the user NAMED — the question
  * every "are we watching someone else" branch actually wants answered.
  *
@@ -1597,9 +1623,10 @@ function ResourceMonitorPanel(props: {
           />
 
           {summary === null ? (
-            <div className="mt-4 text-ui-xs text-muted-foreground">
-              {resourceMonitorWaitingCopy(scope, props.hasExplicitPick)}
-            </div>
+            <ResourceMonitorNoReading
+              scope={scope}
+              hasExplicitPick={props.hasExplicitPick}
+            />
           ) : (
             <>
               <div className="mt-3 grid grid-cols-3 divide-x divide-border/50">

@@ -1,3 +1,5 @@
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
+import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import {
@@ -80,6 +82,12 @@ export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
     () => props.targetHostId ?? caller.getActiveHostId(),
   );
   const client = useHostClientForHostId(loginHostId);
+  // Signing in runs on a computer; with none serving while Traycer cloud
+  // does, the dialog offers one instead of a refusal.
+  const computerNeeded = useComputerNeededFor(
+    loginHostId,
+    "providers.startLogin",
+  );
   const localHostId = useReactiveLocalHostId();
   const isLocalHost = loginHostId !== null && loginHostId === localHostId;
   const startVersion = useHostNegotiatedMethodVersion(
@@ -116,11 +124,15 @@ export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
     refusalReason === null
       ? null
       : teamSignInRefusalText(refusalReason, teamName);
-  if (state === undefined || refusal !== null || readingRecords)
+  if (
+    state === undefined ||
+    !readyToSignIn({ computerNeeded, refusal, readingRecords })
+  )
     return (
       <TeamLoginNotReadyDialog
         profile={props.profile}
         teamName={teamName}
+        computerNeeded={computerNeeded}
         refusal={refusal}
         readingRecords={readingRecords}
         catalogPending={catalog.isPending}
@@ -165,9 +177,21 @@ export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
   );
 }
 
+/** Whether the dialog can offer a sign-in, rather than say why not. */
+function readyToSignIn(input: {
+  readonly computerNeeded: boolean;
+  readonly refusal: string | null;
+  readonly readingRecords: boolean;
+}): boolean {
+  return (
+    !input.computerNeeded && input.refusal === null && !input.readingRecords
+  );
+}
+
 function TeamLoginNotReadyDialog(props: {
   readonly profile: ProviderProfile | null;
   readonly teamName: string;
+  readonly computerNeeded: boolean;
   readonly refusal: string | null;
   readonly readingRecords: boolean;
   readonly catalogPending: boolean;
@@ -187,24 +211,47 @@ function TeamLoginNotReadyDialog(props: {
             {props.profile === null ? "Add a profile" : "Sign in again"}
           </DialogTitle>
         </DialogHeader>
-        {props.readingRecords ||
-        (props.catalogPending &&
-          props.clientAvailable &&
-          props.refusal === null) ? (
-          <MutedAgentSpinner />
-        ) : (
-          <>
-            <p>
-              {props.refusal ??
-                `This computer can't sign in for ${props.teamName}. Use another computer.`}
-            </p>
-            <Button type="button" onClick={props.onClose}>
-              Done
-            </Button>
-          </>
-        )}
+        <TeamLoginNotReadyBody {...props} />
       </DialogContent>
     </Dialog>
+  );
+}
+
+function TeamLoginNotReadyBody(props: {
+  readonly teamName: string;
+  readonly computerNeeded: boolean;
+  readonly refusal: string | null;
+  readonly readingRecords: boolean;
+  readonly catalogPending: boolean;
+  readonly clientAvailable: boolean;
+  readonly onClose: () => void;
+}): ReactNode {
+  if (props.computerNeeded) {
+    return (
+      <>
+        <ComputerNeededState testId="team-sign-in-computer-needed" />
+        <Button type="button" onClick={props.onClose}>
+          Done
+        </Button>
+      </>
+    );
+  }
+  if (
+    props.readingRecords ||
+    (props.catalogPending && props.clientAvailable && props.refusal === null)
+  ) {
+    return <MutedAgentSpinner />;
+  }
+  return (
+    <>
+      <p>
+        {props.refusal ??
+          `This computer can't sign in for ${props.teamName}. Use another computer.`}
+      </p>
+      <Button type="button" onClick={props.onClose}>
+        Done
+      </Button>
+    </>
   );
 }
 

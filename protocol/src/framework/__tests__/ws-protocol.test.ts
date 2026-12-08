@@ -798,6 +798,21 @@ describe("ws-protocol canonical Zod schemas", () => {
       }
     });
 
+    it("keeps `taskUnavailable` on the details of a fatal frame", () => {
+      const parsed = hostFatalErrorFrameSchema.parse({
+        kind: "fatalError",
+        details: {
+          code: "EPIC_NOT_FOUND",
+          reason: "The task could not be opened in the cloud",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: false,
+          taskUnavailable: "not-in-cloud",
+        },
+      });
+      expect(parsed.details.taskUnavailable).toBe("not-in-cloud");
+    });
+
     it("is not `.strict()`: an unknown extra key is stripped rather than rejected - the exact mechanism that lets every shipped client tolerate a new additive field", () => {
       const details = {
         code: "UNAUTHORIZED",

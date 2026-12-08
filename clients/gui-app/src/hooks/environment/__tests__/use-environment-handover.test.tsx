@@ -13,6 +13,7 @@ const f = vi.hoisted(() => ({
 vi.mock("@/lib/host-error-toast", () => ({ toastFromHostError: f.toast }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => f.active,
+  useDerivedEffectiveHostId: () => f.active,
 }));
 vi.mock("@/lib/host", async (original) => ({
   ...(await original<typeof import("@/lib/host")>()),

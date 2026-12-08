@@ -268,6 +268,7 @@ vi.mock("@/hooks/bots/use-environment-list-query", () => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => HOST_ID,
+  useDerivedEffectiveHostId: () => HOST_ID,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,

@@ -1,3 +1,4 @@
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { applyAccountWrite } from "@/lib/persist/preference-storage";
 import {
   useSelectionAuthorityStore,
@@ -1462,6 +1463,7 @@ function FileTreePanelBodyLive(props: LeftPanelBodyProps) {
         resolvedHostId: pin.resolvedHostId,
         resolvedHostName: resolvedHostEntry?.label ?? null,
         onLatchHost: pin.latchOnFirstUse,
+        computerNeeded: pin.computerNeeded,
       })}
     </div>
   );
@@ -1487,8 +1489,14 @@ function fileTreePanelBody(input: {
   readonly resolvedHostId: string | null;
   readonly resolvedHostName: string | null;
   readonly onLatchHost: () => void;
+  readonly computerNeeded: boolean;
 }): ReactNode {
   const { selection } = input;
+  // Asked first: with no computer serving while Traycer cloud does, nothing
+  // was read, and "No folder linked." would be a claim about the agent.
+  if (input.computerNeeded) {
+    return <ComputerNeededState testId="epic-file-tree-computer-needed" />;
+  }
   if (selection.failure !== null) {
     return (
       <FileTreeWorkspacesUnavailable

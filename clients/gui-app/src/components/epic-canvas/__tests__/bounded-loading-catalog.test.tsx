@@ -141,6 +141,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-test",
+  useDerivedEffectiveHostId: () => "host-test",
 }));
 
 /**

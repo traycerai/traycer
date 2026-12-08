@@ -137,7 +137,10 @@ describe("PhaseMigrationController", () => {
     const start = vi.fn();
     controller.attach(PHASE_TAB_ID, "phase-1", start);
 
-    controller.fail(PHASE_TAB_ID, "phase-1", 1, "migration failed");
+    controller.fail(PHASE_TAB_ID, "phase-1", 1, {
+      message: "migration failed",
+      computerNeeded: false,
+    });
     expect(controller.snapshot(PHASE_TAB_ID)).toMatchObject({
       status: "error",
       errorMessage: "migration failed",

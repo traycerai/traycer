@@ -89,7 +89,10 @@ function startPending(): void {
 }
 
 function failPending(): void {
-  phaseMigrationController.fail(PHASE_REF.id, "phase-1", 1, "failed");
+  phaseMigrationController.fail(PHASE_REF.id, "phase-1", 1, {
+    message: "failed",
+    computerNeeded: false,
+  });
 }
 
 function completePending(): void {

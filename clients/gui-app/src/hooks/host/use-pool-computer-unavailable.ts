@@ -1,6 +1,6 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostLease } from "@/hooks/host/use-host-lease";
-import { useServingPeerHostId } from "@/lib/host/serving-decision";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 function poolComputerUnavailable(
@@ -13,7 +13,7 @@ function poolComputerUnavailable(
 
 /** A computer-only action can still have a ready, surface-specific target on the pool. */
 export function usePoolComputerUnavailable(hostId: string | null): boolean {
-  const onPool = useServingPeerHostId() === POOL_HOST_ID;
+  const onPool = useServedByCloud();
   const lease = useHostLease(onPool ? hostId : null);
   return poolComputerUnavailable(onPool, hostId, lease?.status === "ready");
 }

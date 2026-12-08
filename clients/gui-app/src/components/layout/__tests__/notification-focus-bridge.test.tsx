@@ -81,6 +81,7 @@ vi.mock("@/stores/notifications/merged-notifications", async (importActual) => {
 // hook - so that is the seam this fixture drives.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => activeHostIdRef.value,
+  useDerivedEffectiveHostId: () => activeHostIdRef.value,
 }));
 
 // The notification centre reads its host from `useNotificationResolveHost` (the local

@@ -1343,7 +1343,7 @@ type ScopeClientStub = { readonly getActiveHostId: () => string };
 const cloud = vi.hoisted(() => ({ withoutComputer: false }));
 vi.mock("@/lib/host/serving-decision", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/serving-decision")>()),
-  usePoolWithoutComputer: () => cloud.withoutComputer,
+  useServedByCloud: () => cloud.withoutComputer,
 }));
 
 const hostScopeMocks: {
