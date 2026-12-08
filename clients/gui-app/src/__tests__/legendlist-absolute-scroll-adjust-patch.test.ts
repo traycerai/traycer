@@ -141,12 +141,14 @@ function loadApplyItemSize(source: string): {
     measuredCross: number | undefined,
   ) => void;
   measure: (ctx: unknown) => void;
+  observe: (params: unknown) => void;
 } {
   const body = sliceFunction(source, "applyItemSize");
   const coordinator = [
     "updateItemSizesBatch",
     "mergeItemSizeUpdateResult",
     "measureContainersInLayoutEffect",
+    "processContainerLayout",
     ...(source.includes("function readMeasuredListCross(")
       ? ["readMeasuredListCross"]
       : []),
@@ -158,12 +160,15 @@ function loadApplyItemSize(source: string): {
     const updateOtherAxisSizeIfNeeded = () => {};
     const roundSize = (size) => size;
     const setContainerLayoutBaseline = () => {};
+    const updateItemSizes = (ctx, measurement) => updateItemSizesBatch(ctx, [measurement]);
+    const isInMVCPActiveMode = () => true;
+    const cancelWebShrinkMeasurement = () => {};
     const flushItemSizeUpdates = () => {};
     const resolveContainerItemMetadata = () => undefined;
     const peek$ = (ctx, field) => ctx.signals.get(field);
     ${body}
     ${coordinator}
-    return { apply: applyItemSize, measure: measureContainersInLayoutEffect };
+    return { apply: applyItemSize, measure: measureContainersInLayoutEffect, observe: processContainerLayout };
   })`);
   if (typeof factory !== "function") throw new Error("no factory");
   const functions: unknown = Reflect.apply(factory, undefined, [
@@ -173,13 +178,18 @@ function loadApplyItemSize(source: string): {
       size: { height: number },
     ) => {
       const before = ctx.state.sizesKnown.get(key);
-      ctx.state.sizesKnown.set(key, size.height);
-      return size.height - (before ?? 0);
+      const rounded = Math.round(size.height);
+      ctx.state.sizesKnown.set(key, rounded);
+      return rounded - (before ?? 0);
     },
   ]);
   if (!isRecord(functions)) throw new Error("no measurement functions");
-  const { apply, measure } = functions;
-  if (typeof apply !== "function" || typeof measure !== "function") {
+  const { apply, measure, observe } = functions;
+  if (
+    typeof apply !== "function" ||
+    typeof measure !== "function" ||
+    typeof observe !== "function"
+  ) {
     throw new Error("no measurement functions");
   }
   return {
@@ -194,6 +204,9 @@ function loadApplyItemSize(source: string): {
     },
     measure: (ctx) => {
       Reflect.apply(measure, undefined, [ctx]);
+    },
+    observe: (params) => {
+      Reflect.apply(observe, undefined, [params]);
     },
   };
 }
@@ -266,6 +279,7 @@ function loadRetakeScheduler(
     "getEdgeAnchorRowRect",
     "isEdgeAnchorAtEdge",
     "recordEdgeAnchor",
+    "readMeasuredListCross",
     "clearEdgeAnchorRetake",
     "scheduleEdgeAnchorRetake",
     "requestEdgeAnchorRetake",
@@ -916,6 +930,9 @@ describe("@legendapp/list web patch", () => {
       const { measure } = loadApplyItemSize(source);
       let width = 900;
       const scroller = {
+        get offsetWidth() {
+          return width;
+        },
         getBoundingClientRect: () => DOMRect.fromRect({ width }),
       };
       const edgeAnchor = {
@@ -960,7 +977,10 @@ describe("@legendapp/list web patch", () => {
             {
               current: {
                 getBoundingClientRect: () =>
-                  DOMRect.fromRect({ height: 150, width }),
+                  DOMRect.fromRect({
+                    height: width === 900 ? 150 : 250,
+                    width,
+                  }),
               },
             },
           ]),
@@ -971,6 +991,69 @@ describe("@legendapp/list web patch", () => {
       expect(ctx.state.sizesKnown.get("edge")).toBe(150);
       expect(edgeAnchor.measuredCross).toBe(900);
     });
+
+    it.each([true, false])(
+      `${file} checks observer layout units before retaining width evidence (verified: %s)`,
+      (verified) => {
+        const source = readFileSync(join(packageDir, file), "utf8");
+        const { apply, observe } = loadApplyItemSize(source);
+        const edgeAnchor = {
+          key: "edge",
+          measuredExtent: 240,
+          measuredCross: 599.75,
+        };
+        const ctx = {
+          state: {
+            edgeAnchor,
+            remeasuredKeys: undefined as LayoutState["remeasuredKeys"],
+            sizesKnown: new Map([["edge", 240]]),
+            indexByKey: new Map([["edge", 0]]),
+            containerItemKeys: new Map([["edge", 0]]),
+            didContainersLayout: true,
+            startBuffered: 0,
+            endBuffered: 0,
+            props: { data: [{}], horizontal: false },
+            refScroller: {
+              current: {
+                getScrollableNode: () => ({
+                  offsetWidth: 600,
+                  ownerDocument: {
+                    defaultView: {
+                      getComputedStyle: () => ({
+                        width: "600.25px",
+                        boxSizing: "border-box",
+                      }),
+                    },
+                  },
+                  getBoundingClientRect: () => DOMRect.fromRect({ width: 480 }),
+                }),
+              },
+            },
+          },
+          signals: new Map([["containerItemKey0", "edge"]]),
+        };
+        observe({
+          containerId: 0,
+          ctx,
+          rectangle: { width: 599.75, height: 200.25 },
+          state: { itemKey: "edge", horizontal: false },
+          ref: {
+            current: {
+              offsetWidth: 600,
+              offsetHeight: verified ? 200 : 220,
+              getBoundingClientRect: () =>
+                DOMRect.fromRect({ width: 480, height: 160.2 }),
+            },
+          },
+        });
+        expect(edgeAnchor.measuredCross).toBe(verified ? 600.25 : 599.75);
+        ctx.state.remeasuredKeys = undefined;
+        apply(ctx, "edge", 180, 550);
+        const records = (ctx.state as Pick<LayoutState, "remeasuredKeys">)
+          .remeasuredKeys;
+        expect(records?.get("edge")?.cross).toBe(verified ? 600.25 : undefined);
+      },
+    );
 
     it.each([
       {
