@@ -3,6 +3,7 @@ import type { SandboxControlFailure } from "@traycer-clients/shared/host-client/
 import {
   sandboxCreateFailureMessage,
   sandboxFailureMessage,
+  sandboxFailureMessageFor,
 } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { refusal } from "./sandbox-binding-fixture";
 
@@ -316,6 +317,42 @@ describe("sandboxFailureMessage", () => {
     );
     expect(message).toBe("Traycer refused that request.");
     expect(message).not.toContain("something_from_the_future");
+  });
+});
+
+describe("an unpaid sandbox usage refusal", () => {
+  const owed: RefusedFailure = {
+    ...refused("insufficient_credit", {
+      reason: "amount-due",
+      shortfallMc: null,
+    }),
+    amountDue: {
+      payerScope: { kind: "personal" },
+      payerDueMillicredits: 370,
+    },
+  };
+
+  it("says what is owed instead of a sentence the server sent", () => {
+    expect(
+      sandboxFailureMessage({ ...owed, message: "Add credits first." }),
+    ).toBe("You owe $0.37 for sandbox usage.");
+  });
+
+  it("names the team for a reader of the team's sandbox", () => {
+    const failure: RefusedFailure = {
+      ...owed,
+      amountDue: {
+        payerScope: { kind: "team", environmentId: "env_1" },
+        payerDueMillicredits: 370,
+      },
+    };
+
+    expect(
+      sandboxFailureMessageFor(failure, sandboxFailureMessage(failure), {
+        teamName: "Acme",
+        buysTeamCredits: false,
+      }),
+    ).toBe("Acme owes $0.37 for sandbox usage.");
   });
 });
 

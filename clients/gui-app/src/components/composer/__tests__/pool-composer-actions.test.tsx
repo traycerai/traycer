@@ -1706,6 +1706,33 @@ describe("PoolComposerActions", () => {
     },
   );
 
+  it("says what the team owes when its create is refused for unpaid usage", async () => {
+    harness.createSandbox.mockResolvedValueOnce({
+      ...teamCreditRefusal(),
+      reason: "amount-due",
+      shortfallMc: null,
+      amountDue: {
+        payerScope: { kind: "team", environmentId: "team-env" },
+        payerDueMillicredits: 37_000,
+      },
+    });
+    useAuthStore.setState({
+      profile: {
+        userId: "fixture-user",
+        userName: "Fixture User",
+        email: "fixture@example.invalid",
+      },
+    });
+    renderActions(null);
+    await pressTeam();
+
+    await waitFor(() =>
+      expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
+        "acme owes $37 for sandbox usage.",
+      ),
+    );
+  });
+
   it("pins a Team sandbox for a new task, then keeps the primary action Personal", async () => {
     acceptCreate(undefined);
     renderActions(null);

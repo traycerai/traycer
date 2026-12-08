@@ -784,6 +784,59 @@ describe("toastFromHostError", () => {
   });
 });
 
+describe("a host's sandbox credit refusal", () => {
+  afterEach(() => {
+    vi.mocked(toast.error).mockClear();
+    __resetAppLocalNotificationsStoreForTests();
+  });
+
+  function creditRefusal(code: string, amountDue: unknown): HostRpcError {
+    return HostRpcError.fromWireEnvelope(
+      { code, message: "refused", amountDue },
+      "req-sandbox-credit",
+      "agent.create",
+    );
+  }
+
+  it.each([
+    {
+      code: "SANDBOX_FROZEN",
+      amountDue: {
+        payerScope: { kind: "personal" },
+        payerDueMillicredits: 370,
+      },
+      sentence: "You owe $0.37 for sandbox usage.",
+    },
+    {
+      code: "SANDBOX_CREDIT_SHORT",
+      amountDue: {
+        payerScope: { kind: "team", environmentId: "env_1" },
+        payerDueMillicredits: 37_000,
+      },
+      sentence: "Your team owes $37 for sandbox usage.",
+    },
+  ])(
+    "says what is owed for $code, in the toast and on a refused Send",
+    ({ code, amountDue, sentence }) => {
+      const error = creditRefusal(code, amountDue);
+
+      toastFromHostError(error, "fallback");
+
+      expect(toast.error).toHaveBeenCalledWith(sentence);
+      expect(classifySendRefusal(error)).toEqual({
+        kind: "actionable",
+        message: sentence,
+      });
+    },
+  );
+
+  it("keeps the caller's fallback when the refusal carries no amount", () => {
+    toastFromHostError(creditRefusal("SANDBOX_FROZEN", undefined), "fallback");
+
+    expect(toast.error).toHaveBeenCalledWith("fallback");
+  });
+});
+
 describe("transport-class causes never reach a reportable toast", () => {
   beforeEach(() => {
     // BEFORE, not after: `toast` is one shared mock function across this file

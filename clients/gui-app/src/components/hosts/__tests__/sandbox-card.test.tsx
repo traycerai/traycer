@@ -159,6 +159,10 @@ vi.mock(
     }),
   }),
 );
+vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
+  useConfigurationBillingUrl: () => "https://example.test/billing",
+}));
+vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/hooks/sandboxes/use-refresh-sandbox-costs", () => ({
   useRefreshSandboxCosts: () => undefined,
 }));
@@ -2409,6 +2413,67 @@ describe("Overview Costs and Secrets tabs", () => {
     expect(screen.queryByTestId("sandbox-card-cost-today")).toBeNull();
     expect(screen.queryByTestId("sandbox-card-cost-charged")).toBeNull();
     expect(screen.queryByTestId("sandbox-card-balance")).toBeNull();
+  });
+
+  function renderOwed(
+    dueMillicredits: number | null,
+    payerDue: UserSandboxCost["payerDue"],
+  ): void {
+    mocks.costs = {
+      sandboxes: [{ ...COST, dueMillicredits }],
+      awakeBurnMillicreditsPerHour: 120,
+      payerDue,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+    renderCosts(sandboxOf("awake", false, {}));
+  }
+
+  it("shows this sandbox's due after Pending, rounded up, and what the person owes after Balance with the top-up", () => {
+    renderOwed(371, { personalMillicredits: 370, teams: [] });
+
+    const labels = Array.from(
+      screen.getByTestId("sandbox-card-cost").querySelectorAll("dt"),
+      (term) => term.textContent,
+    );
+    expect(labels.slice(labels.indexOf("Pending"))).toEqual([
+      "Pending",
+      "Due",
+      "Balance",
+      "You owe",
+    ]);
+    expect(screen.getByTestId("sandbox-card-due").textContent).toBe("$0.38");
+    expect(screen.getByText("$0.37").classList).toContain("text-destructive");
+    expect(
+      screen.getByTestId("sandbox-card-payer-due-add-credits"),
+    ).toBeTruthy();
+  });
+
+  it.each([
+    { name: "no payer totals", payerDue: null },
+    {
+      name: "a personal total of zero",
+      payerDue: { personalMillicredits: 0, teams: [] },
+    },
+  ])("shows no amount due rows with $name", ({ payerDue }) => {
+    renderOwed(0, payerDue);
+
+    expect(screen.queryByTestId("sandbox-card-due")).toBeNull();
+    expect(screen.queryByTestId("sandbox-card-payer-due")).toBeNull();
+  });
+
+  it("says it couldn't load an amount the server could not total, with no top-up", () => {
+    renderOwed(null, { personalMillicredits: null, teams: [] });
+
+    expect(screen.getByTestId("sandbox-card-due").textContent).toBe(
+      "Couldn't load the cost",
+    );
+    expect(screen.getByTestId("sandbox-card-payer-due").textContent).toBe(
+      "Couldn't load the cost",
+    );
+    expect(
+      screen.queryByTestId("sandbox-card-payer-due-add-credits"),
+    ).toBeNull();
   });
 
   it("shows grants, readiness, the stand-in, and network events without a top border", () => {

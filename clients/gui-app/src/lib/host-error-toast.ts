@@ -43,6 +43,7 @@ import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { toastHostUnknownOutcome } from "@/lib/host/host-write-notice";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
+import { amountDueLine } from "@/lib/sandboxes/sandbox-strings";
 
 /**
  * One stable id for every PRE-SEND transport notice, across every call site.
@@ -932,6 +933,11 @@ function codeKeyedMessage(error: HostRpcError, fallback: string): string {
   }
   if (error.code === "WORKTREE_REMOVE_LAST_ENTRY") {
     return "Keep at least one folder linked — add another before removing this one.";
+  }
+  // A sandbox credit refusal for unpaid usage names its payer and amount; a
+  // toast has no configuration to name a team from.
+  if (error.amountDue !== null) {
+    return amountDueLine(error.amountDue, null, "sentence");
   }
   return hostErrorToastForSimpleCode(error.code) ?? fallback;
 }

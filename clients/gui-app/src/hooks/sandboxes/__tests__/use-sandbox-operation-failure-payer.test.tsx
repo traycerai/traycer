@@ -1,10 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT } from "@traycer/protocol/host/sandbox-control";
+import {
+  SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
+  type SandboxAmountDue,
+} from "@traycer/protocol/host/sandbox-control";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
+import type { SandboxRowOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import { SandboxBillingRuntime } from "@/hooks/sandboxes/__tests__/sandbox-billing-runtime-fixture";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
   installHostDirectoryRows,
@@ -21,7 +26,34 @@ afterEach(() => {
   resetHostDirectoryRows();
 });
 
-function renderCreditFailureOn(rows: ReadonlyArray<HostDirectoryEntry>): void {
+function creditFailure(
+  amountDue: SandboxAmountDue | null,
+): SandboxRowOperation {
+  return {
+    kind: "failed",
+    verb: "resume",
+    error: new SandboxOperationError({
+      kind: "refused",
+      status: 402,
+      code: SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
+      reason: amountDue === null ? "denied" : "amount-due",
+      shortfallMc: amountDue === null ? 1_250 : null,
+      creditSource: amountDue?.payerScope.kind ?? "personal",
+      newRateMcPerHour: null,
+      currentAwakeBurnMcPerHour: null,
+      amountDue,
+      message: null,
+    }),
+    code: SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
+    reference: "SBX-0901",
+    destroyRequest: undefined,
+  };
+}
+
+function renderCreditFailureOn(
+  rows: ReadonlyArray<HostDirectoryEntry>,
+  amountDue: SandboxAmountDue | null,
+): void {
   installHostDirectoryRows(rows);
   render(
     <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
@@ -30,25 +62,7 @@ function renderCreditFailureOn(rows: ReadonlyArray<HostDirectoryEntry>): void {
           sandboxId="sbx-frozen"
           name="e2e-sbx"
           hostId={HOST_ID}
-          operation={{
-            kind: "failed",
-            verb: "resume",
-            error: new SandboxOperationError({
-              kind: "refused",
-              status: 402,
-              code: SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
-              reason: "denied",
-              shortfallMc: 1_250,
-              creditSource: "personal",
-              newRateMcPerHour: null,
-              currentAwakeBurnMcPerHour: null,
-              amountDue: null,
-              message: null,
-            }),
-            code: SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
-            reference: "SBX-0901",
-            destroyRequest: undefined,
-          }}
+          operation={creditFailure(amountDue)}
           busy={false}
           onRetry={null}
         />
@@ -57,9 +71,14 @@ function renderCreditFailureOn(rows: ReadonlyArray<HostDirectoryEntry>): void {
   );
 }
 
+const TEAM_DUE: SandboxAmountDue = {
+  payerScope: { kind: "team", environmentId: "env-acme" },
+  payerDueMillicredits: 370,
+};
+
 describe("a failed operation's credit line reads whose sandbox it is from the directory", () => {
   it("names the person's own credits and offers the top-up when the row names them as the owner", () => {
-    renderCreditFailureOn([sandboxHostEntry(HOST_ID, null)]);
+    renderCreditFailureOn([sandboxHostEntry(HOST_ID, null)], null);
 
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(
@@ -77,7 +96,7 @@ describe("a failed operation's credit line reads whose sandbox it is from the di
   ])(
     "tells nothing as the person's own and offers no top-up with %s",
     (_state, rows) => {
-      renderCreditFailureOn(rows);
+      renderCreditFailureOn(rows, null);
 
       const alert = screen.getByRole("alert");
       expect(alert.textContent).toContain(
@@ -89,4 +108,65 @@ describe("a failed operation's credit line reads whose sandbox it is from the di
       ).toBeNull();
     },
   );
+});
+
+describe("a failed operation's line for unpaid sandbox usage", () => {
+  it("says what the person owes and offers the top-up", () => {
+    renderCreditFailureOn([sandboxHostEntry(HOST_ID, null)], {
+      payerScope: { kind: "personal" },
+      payerDueMillicredits: 370,
+    });
+
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Couldn't resume e2e-sbx · you owe $0.37 for sandbox usage.",
+    );
+    expect(screen.getByRole("button", { name: "Add credits ↗" })).toBeTruthy();
+  });
+
+  it("tells a team member what the team owes and offers no top-up", () => {
+    renderCreditFailureOn(
+      [sandboxHostEntry(HOST_ID, { id: "team-acme", name: "Acme" })],
+      TEAM_DUE,
+    );
+
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Couldn't resume e2e-sbx · Acme owes $0.37 for sandbox usage.",
+    );
+    expect(screen.queryByRole("button", { name: "Add credits ↗" })).toBeNull();
+  });
+
+  it("offers the team's billing Admin the top-up", async () => {
+    render(
+      <SandboxBillingRuntime
+        answer={{ kind: "ready", role: "admin" }}
+        hostId="billing-host"
+        environmentId="env-acme"
+        queryClient={undefined}
+        onBinding={(binding) => {
+          vi.spyOn(binding.auth, "getTeamEnvironment").mockResolvedValue({
+            kind: "ok",
+            environmentId: "env-acme",
+          });
+        }}
+        onEnvironmentListRead={null}
+      >
+        <SandboxOperationFailure
+          sandboxId="sbx-frozen"
+          name="e2e-sbx"
+          configuration={{
+            kind: "team",
+            teamId: "team-acme",
+            teamName: "Acme",
+          }}
+          operation={creditFailure(TEAM_DUE)}
+          busy={false}
+          onRetry={null}
+        />
+      </SandboxBillingRuntime>,
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Add credits ↗" }),
+    ).toBeTruthy();
+  });
 });

@@ -367,6 +367,34 @@ describe("SandboxSetupLine's refusal for credits", () => {
   });
 });
 
+describe("SandboxSetupLine's refusal for unpaid sandbox usage", () => {
+  it("says what is owed and offers no smaller shape, which would not clear it", () => {
+    const line = mountRefusal(
+      { kind: "personal" },
+      {
+        kind: "credits",
+        creditSource: "personal",
+        shortfallMc: null,
+        amountDue: {
+          payerScope: { kind: "personal" },
+          payerDueMillicredits: 370,
+        },
+      },
+      true,
+      ACTIONS,
+    );
+
+    expect(
+      within(line).getByText("You owe $0.37 for sandbox usage."),
+    ).toBeDefined();
+    expect(buttonLabels(line)).toEqual([
+      "Add credits ↗",
+      "Use This computer",
+      "Cancel the message",
+    ]);
+  });
+});
+
 describe("SandboxSetupLine's refusal whose answer never came", () => {
   it("keeps Retry beside Use This computer", () => {
     const line = mountRefusal(

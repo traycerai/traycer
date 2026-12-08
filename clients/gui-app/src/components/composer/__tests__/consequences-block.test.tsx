@@ -54,6 +54,7 @@ function input(overrides: Partial<ConsequencesInput>): ConsequencesInput {
     },
     needsCredits: false,
     billingStarted: false,
+    amountDue: null,
     audience: "shared",
     reachHost: null,
     unmovedComputer: null,
@@ -391,6 +392,37 @@ describe("<ConsequencesBlock />", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Use This computer" }));
     expect(choose).toHaveBeenCalledOnce();
+    expect(
+      screen.queryByRole("button", { name: "Open terminal instead" }),
+    ).toBeNull();
+  });
+
+  it("says what is owed with the top-up and another host, and no terminal", () => {
+    renderWithQueryClient(
+      <ConsequencesBlock
+        input={input({
+          configuration: { kind: "personal" },
+          audience: "private",
+          needsCredits: true,
+          amountDue: {
+            payerScope: { kind: "personal" },
+            payerDueMillicredits: 370,
+          },
+        })}
+        onMoveFirst={null}
+        onOpenTerminalInstead={vi.fn()}
+        chooseAnotherHostLabel="Use This computer"
+        onChooseAnotherHost={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("consequences-price").textContent).toBe(
+      "You owe $0.37 for sandbox usage.",
+    );
+    expect(screen.getByRole("button", { name: "Add credits ↗" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Use This computer" }),
+    ).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "Open terminal instead" }),
     ).toBeNull();

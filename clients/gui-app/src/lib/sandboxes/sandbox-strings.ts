@@ -67,8 +67,8 @@ export function formatSandboxCost(mc: number): string {
   return mc < MC_PER_CENT ? UNDER_A_CENT : formatSandboxDollars(mc);
 }
 
-/** `$1.20`, rounded up: an amount the person is told to add. */
-function formatSandboxDollarsRequired(mc: number): string {
+/** `$1.20`, rounded up: an amount the person is told to add or owes. */
+export function formatSandboxDollarsRequired(mc: number): string {
   return `$${formatCreditsRequired(mc)}`;
 }
 

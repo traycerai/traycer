@@ -344,6 +344,33 @@ describe("wakeSandboxOnPick", () => {
     );
   });
 
+  it("says what a team owes when its sandbox's wake is refused for unpaid usage", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    binding.directory.findById.mockReturnValue(
+      sandboxHostEntry(HOST_ID, { id: "team_1", name: "Acme" }),
+    );
+    binding.auth.listSandboxes.mockImplementation(
+      listOf({ state: "suspended" }),
+    );
+    binding.auth.runSandboxVerb.mockResolvedValueOnce({
+      ...refusal(402, "insufficient_credit"),
+      reason: "amount-due",
+      creditSource: "team",
+      amountDue: {
+        payerScope: { kind: "team", environmentId: "env_1" },
+        payerDueMillicredits: 37_000,
+      },
+    });
+
+    wakeSandboxOnPick(sandboxOption("suspended", false), null);
+    await settleWake();
+
+    expect(mocks.toastWarning).toHaveBeenLastCalledWith(
+      "Acme owes $37 for sandbox usage.",
+    );
+  });
+
   it("keeps a wake with no known owner to the title when the directory has no row", async () => {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;

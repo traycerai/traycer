@@ -113,6 +113,7 @@ const mocks = vi.hoisted(() => ({
   /** Whether the directory has a row for the composer's host. */
   directoryNamesHost: true,
   teamBalancesMc: new Map<string, number>(),
+  teamEnvironmentIds: new Map<string, string>(),
 }));
 
 vi.mock(
@@ -126,6 +127,18 @@ vi.mock(
   }),
 );
 
+vi.mock(
+  "@/hooks/sandboxes/use-team-environment-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/sandboxes/use-team-environment-query")
+    >()),
+    useTeamEnvironmentIds: () => ({
+      byTeamId: mocks.teamEnvironmentIds,
+      complete: true,
+    }),
+  }),
+);
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: mocks.user }),
 }));
@@ -497,6 +510,7 @@ beforeEach(() => {
   mocks.openSettings.mockClear();
   mocks.directoryNamesHost = true;
   mocks.teamBalancesMc = new Map();
+  mocks.teamEnvironmentIds = new Map();
   useStagedSandboxStore.setState({ bySurface: {} });
   usePendingSandboxSendStore.setState({ sends: {} });
   useSandboxShapeMemoryStore.setState({
@@ -2332,6 +2346,62 @@ describe("the allowance block under a stage", () => {
     expect(
       screen.getByRole("button", { name: "Use another host" }),
     ).toBeDefined();
+  });
+});
+
+describe("a stage whose payer owes for sandbox usage", () => {
+  function stageNew(
+    configurationKey: string,
+    payerDue: UserSandboxCost["payerDue"],
+  ): void {
+    mocks.costs = {
+      sandboxes: [],
+      awakeBurnMillicreditsPerHour: 0,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+      payerDue,
+    };
+    mount([LAPTOP]);
+    act(() => {
+      staging().composer.onPickNew(configurationKey);
+    });
+  }
+
+  it("carries the person's amount due before Send", () => {
+    stageNew("personal", { personalMillicredits: 370, teams: [] });
+
+    expect(staging().consequences).toMatchObject({
+      needsCredits: true,
+      amountDue: {
+        payerScope: { kind: "personal" },
+        payerDueMillicredits: 370,
+      },
+    });
+  });
+
+  it("carries the amount due of the staged team's environment", () => {
+    mocks.teamEnvironmentIds = new Map([["team-1", "env-acme"]]);
+    stageNew("team-1", {
+      personalMillicredits: 0,
+      teams: [{ environmentId: "env-acme", dueMillicredits: 37_000 }],
+    });
+
+    expect(staging().consequences).toMatchObject({
+      needsCredits: true,
+      amountDue: {
+        payerScope: { kind: "team", environmentId: "env-acme" },
+        payerDueMillicredits: 37_000,
+      },
+    });
+  });
+
+  it("carries none when the cost list names no payer totals", () => {
+    stageNew("personal", null);
+
+    expect(staging().consequences).toMatchObject({
+      needsCredits: false,
+      amountDue: null,
+    });
   });
 });
 

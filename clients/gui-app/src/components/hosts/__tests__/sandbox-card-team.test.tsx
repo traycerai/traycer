@@ -27,6 +27,7 @@ import {
   createFakeSandboxBinding,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { serveEnvironmentList } from "@/hooks/sandboxes/__tests__/sandbox-environment-list-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   expectGrowingRestingAwakeRateCard,
@@ -101,6 +102,10 @@ vi.mock(
     }),
   }),
 );
+vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
+  useConfigurationBillingUrl: () => "https://example.test/billing",
+}));
+vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/hooks/sandboxes/use-refresh-sandbox-costs", () => ({
   useRefreshSandboxCosts: () => undefined,
 }));
@@ -509,6 +514,86 @@ describe("team cost view", () => {
       expect(screen.getByText("Not billing", { exact: true })).toBeTruthy();
       expect(screen.queryByTestId("sandbox-card-other-rate")).toBeNull();
     });
+  });
+});
+
+describe("team costs with unpaid sandbox usage", () => {
+  afterEach(() => {
+    useAuthStore.setState({ shareableTeams: [] });
+  });
+
+  function renderOwedTeamCosts(): void {
+    const sandbox = sandboxOf("awake", false, { environmentId: ENV });
+    if (sandbox.summary === null) throw new Error("Missing summary");
+    mocks.costs = {
+      sandboxes: [
+        {
+          sandboxId: sandbox.summary.id,
+          currentRateMillicreditsPerHour: 120,
+          state: "awake",
+          frozen: false,
+          charged: {
+            computeMillicredits: 0,
+            storageMillicredits: 0,
+            sinceCreatedAt: 1_791_000_000_000,
+          },
+          pendingMillicredits: 0,
+          dueMillicredits: 371,
+          segments: [],
+          todayMillicredits: 0,
+          todayAwakeMs: null,
+          history: [],
+        },
+      ],
+      awakeBurnMillicreditsPerHour: 120,
+      payerDue: {
+        personalMillicredits: 0,
+        teams: [
+          { environmentId: "env_other", dueMillicredits: 99_000 },
+          { environmentId: ENV, dueMillicredits: 370 },
+        ],
+      },
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <SandboxCostsPanel sandbox={{ ...sandbox, teamOwned: true }} />
+      </QueryClientProvider>,
+    );
+  }
+
+  it("adds this sandbox's due and the team's total beside the rates, with no top-up for a member", () => {
+    renderOwedTeamCosts();
+
+    const rows = screen.getByText("Storage rate").closest("dl");
+    expect(rows?.contains(screen.getByTestId("sandbox-card-due"))).toBe(true);
+    expect(rows?.contains(screen.getByText("Acme owes"))).toBe(true);
+    expect(text("sandbox-card-due")).toBe("$0.38");
+    expect(text("sandbox-card-payer-due")).toBe("$0.37");
+    expect(
+      screen.queryByTestId("sandbox-card-payer-due-add-credits"),
+    ).toBeNull();
+  });
+
+  it("offers the team's billing Admin the top-up", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("Missing binding");
+    binding.auth.getTeamEnvironment.mockResolvedValue({
+      kind: "ok",
+      environmentId: ENV,
+    });
+    serveEnvironmentList(binding.auth, {
+      answer: { kind: "ready", role: "admin" },
+      environmentId: ENV,
+      team: { id: "team-acme", slug: "acme" },
+      onRead: null,
+    });
+    renderOwedTeamCosts();
+
+    expect(
+      await screen.findByTestId("sandbox-card-payer-due-add-credits"),
+    ).toBeTruthy();
   });
 });
 

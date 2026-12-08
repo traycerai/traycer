@@ -9,8 +9,12 @@ import type { SandboxGrantsSummary } from "@traycer/protocol/host/sandbox-secret
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type {
   SandboxCost,
+  SandboxDuePayerScope,
+  SandboxPayerDue,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import { AddCreditsLink } from "@/components/composer/consequences-block";
+import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { SandboxRunwayWarningLine } from "@/components/hosts/sandbox-balance-banner";
@@ -66,14 +70,18 @@ import {
   formatRunway,
   sandboxBalanceMc,
   sandboxCostTodayMc,
+  sandboxPayerDueMc,
   sandboxRunwayMinutes,
 } from "@/lib/sandboxes/sandbox-balance";
 import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
 import {
+  amountDueLabel,
   awakeHourlyRate,
   formatSandboxCost,
   formatSandboxDollars,
+  formatSandboxDollarsRequired,
   hourlyRate,
+  SANDBOX_DUE_LABEL,
   sandboxSizeLabel,
   sandboxVerbPendingLine,
   WINDOWS_SANDBOX_LIMITATION,
@@ -631,7 +639,8 @@ function SandboxGuestConfigFailure(props: {
 
 /**
  * Rate, today's charge, and the personal ledger as separate rows. A team's
- * sandbox keeps the rate lines and skips the ledger.
+ * sandbox keeps the rate lines and skips the ledger, but not what it and its
+ * team owe.
  */
 export function SandboxCostsPanel(props: {
   readonly sandbox: HostScopeSandbox;
@@ -640,6 +649,7 @@ export function SandboxCostsPanel(props: {
   if (summary === null) {
     return <SandboxDetailsMissing state={props.sandbox.state} />;
   }
+  const showsLedger = sandboxCardShowsCostView(teamOwned);
   return (
     <div
       className="flex min-w-0 flex-col gap-3 text-ui-xs"
@@ -649,18 +659,22 @@ export function SandboxCostsPanel(props: {
         summary={summary}
         teamOwned={teamOwned}
         ownerKind={props.sandbox.ownerKind}
-      />
-      {sandboxCardShowsCostView(teamOwned) ? (
+      >
+        {showsLedger ? null : <SandboxTeamAmountDueRows summary={summary} />}
+      </SandboxCostRates>
+      {showsLedger ? (
         <SandboxCostLedger sandboxId={summary.id} frozen={frozen} />
       ) : null}
     </div>
   );
 }
 
+/** `children`: rows that share the rates' grid (a team sandbox's amount due). */
 function SandboxCostRates(props: {
   readonly ownerKind: HostScopeSandbox["ownerKind"];
   readonly summary: SandboxSummary;
   readonly teamOwned: boolean;
+  readonly children: ReactNode;
 }): ReactNode {
   if (
     props.summary.kind === "automation" &&
@@ -675,7 +689,13 @@ function SandboxCostRates(props: {
     );
   }
   const price = props.summary.priceMcPerHour;
-  if (price === null) return null;
+  if (price === null) {
+    return props.children === null ? null : (
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+        {props.children}
+      </dl>
+    );
+  }
   const storage = Math.max(price.suspendedMc, price.stoppedMc);
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
@@ -683,7 +703,37 @@ function SandboxCostRates(props: {
       <dd>{`${awakeHourlyRate(price.awakeMc, price.offer ?? null)} while awake`}</dd>
       <dt className="text-muted-foreground">Storage rate</dt>
       <dd>{`${hourlyRate(storage)} while suspended or stopped`}</dd>
+      {props.children}
     </dl>
+  );
+}
+
+/**
+ * A team sandbox's unpaid charges and what its team owes. A member sees the
+ * team's amount; only someone who buys the team's credits is offered them.
+ */
+function SandboxTeamAmountDueRows(props: {
+  readonly summary: SandboxSummary;
+}): ReactNode {
+  useRefreshSandboxCosts();
+  const costs = useSandboxCosts();
+  const configurations = useSandboxConfigurations();
+  const configuration = sandboxConfigurationOf(props.summary, configurations);
+  const cost =
+    costs.data?.sandboxes.find((item) => item.sandboxId === props.summary.id) ??
+    null;
+  const { environmentId } = props.summary;
+  return (
+    <>
+      <SandboxDueRow cost={cost} />
+      {environmentId === null ? null : (
+        <SandboxPayerDueRow
+          payerDue={costs.data?.payerDue ?? null}
+          payerScope={{ kind: "team", environmentId }}
+          configuration={configuration?.kind === "team" ? configuration : null}
+        />
+      )}
+    </>
   );
 }
 
@@ -751,10 +801,16 @@ function SandboxCostLedger(props: {
           }
           failed={costs.isError}
         />
+        <SandboxDueRow cost={cost} />
         <dt className="text-muted-foreground">Balance</dt>
         <dd data-testid="sandbox-card-balance">
           {formatBalance(balanceMc, burn, props.frozen)}
         </dd>
+        <SandboxPayerDueRow
+          payerDue={costs.data?.payerDue ?? null}
+          payerScope={PERSONAL_PAYER}
+          configuration={PERSONAL_PAYER}
+        />
       </dl>
       <SandboxRunwayWarningLine warning={warning} />
     </>
@@ -778,6 +834,71 @@ function SandboxLedgerRow(props: {
       <dt className="text-muted-foreground">{props.label}</dt>
       <dd data-testid={props.testId}>
         {props.value ?? (props.failed ? "Couldn't load the cost" : "Loading…")}
+      </dd>
+    </>
+  );
+}
+
+const PERSONAL_PAYER = { kind: "personal" } as const;
+
+/** This sandbox's unpaid charges; no row while it owes none or its cost is unread. */
+function SandboxDueRow(props: {
+  readonly cost: SandboxCost | null;
+}): ReactNode {
+  if (props.cost === null || props.cost.dueMillicredits === 0) return null;
+  const due = props.cost.dueMillicredits;
+  return (
+    <SandboxLedgerRow
+      label={SANDBOX_DUE_LABEL}
+      testId="sandbox-card-due"
+      value={due === null ? null : formatSandboxDollarsRequired(due)}
+      failed
+    />
+  );
+}
+
+/**
+ * What the payer owes, as the figure to act on, with `Add credits ↗` for
+ * whoever buys the payer's credits. No row while the answer names nothing
+ * owed, which is also how a failed lookup answers, so it never claims zero.
+ */
+function SandboxPayerDueRow(props: {
+  readonly payerDue: SandboxPayerDue | null;
+  readonly payerScope: SandboxDuePayerScope;
+  readonly configuration: StageConfiguration | null;
+}): ReactNode {
+  const due = sandboxPayerDueMc(props.payerDue, props.payerScope);
+  if (due === 0) return null;
+  const label = amountDueLabel(
+    props.payerScope,
+    props.configuration?.kind === "team" ? props.configuration.teamName : null,
+  );
+  if (due === null) {
+    return (
+      <SandboxLedgerRow
+        label={label}
+        testId="sandbox-card-payer-due"
+        value={null}
+        failed
+      />
+    );
+  }
+  return (
+    <>
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd
+        className="flex flex-wrap items-baseline gap-x-2"
+        data-testid="sandbox-card-payer-due"
+      >
+        <span className="text-destructive">
+          {formatSandboxDollarsRequired(due)}
+        </span>
+        {props.configuration === null ? null : (
+          <AddCreditsLink
+            configuration={props.configuration}
+            testId="sandbox-card-payer-due-add-credits"
+          />
+        )}
       </dd>
     </>
   );

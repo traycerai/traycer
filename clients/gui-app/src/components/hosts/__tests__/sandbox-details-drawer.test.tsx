@@ -359,6 +359,25 @@ describe("<SandboxDetailsDrawerHost />", () => {
       },
     );
 
+    it("says what is owed while the owner is not known", () => {
+      const history = openCreditRefusal(
+        { ownerKnown: false },
+        {
+          reason: "amount-due",
+          creditSource: "personal",
+          shortfallMc: null,
+          amountDue: {
+            payerScope: { kind: "personal" },
+            payerDueMillicredits: 370,
+          },
+        },
+      );
+
+      expect(
+        within(history).getByText("You owe $0.37 for sandbox usage."),
+      ).toBeTruthy();
+    });
+
     it("tells the person's own amount when the row is the person's own", () => {
       const history = openCreditRefusal(
         { ownerKnown: true },

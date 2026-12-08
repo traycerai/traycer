@@ -525,6 +525,7 @@ function ShapeSheetForm(props: {
     needsCredits,
     billingStarted: false,
     shortfallMc: stageCreditShortfallMc(balance, price),
+    amountDue: null,
     ...props.context,
   });
   const offered = offeredOses(props.catalogue);

@@ -52,6 +52,7 @@ function input(overrides: Partial<ConsequencesInput>): ConsequencesInput {
     needsCredits: false,
     billingStarted: false,
     shortfallMc: 120,
+    amountDue: null,
     audience: "private",
     reachHost: null,
     unmovedComputer: null,
@@ -133,6 +134,36 @@ describe("priceClause", () => {
         }),
       ).text,
     ).toBe("Not enough credits. $0.21 more starts this sandbox for an hour.");
+  });
+
+  it("says what a team owes ahead of what it is short", () => {
+    expect(
+      priceClause(
+        input({
+          configuration: ACME,
+          needsCredits: true,
+          amountDue: {
+            payerScope: { kind: "team", environmentId: "env-acme" },
+            payerDueMillicredits: 370,
+          },
+        }),
+      ).text,
+    ).toBe("Acme owes $0.37 for sandbox usage.");
+  });
+
+  it("keeps the hourly price once billing has started, whatever is owed", () => {
+    expect(
+      priceClause(
+        input({
+          needsCredits: true,
+          billingStarted: true,
+          amountDue: {
+            payerScope: { kind: "personal" },
+            payerDueMillicredits: 370,
+          },
+        }),
+      ).text,
+    ).toBe("$0.12 an hour while awake · uses your credits");
   });
 
   it("says what it bills by when the server prices no shape", () => {

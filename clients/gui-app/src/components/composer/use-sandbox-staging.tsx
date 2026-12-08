@@ -3,7 +3,10 @@ import { create } from "zustand";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { EnvironmentStatusResponseV12 } from "@traycer/protocol/host/environment-schemas";
 import type {
+  SandboxAmountDue,
   SandboxCatalogue,
+  SandboxDuePayerScope,
+  SandboxPayerDue,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
 import type {
@@ -50,7 +53,12 @@ import {
 } from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
+import {
+  useSandboxConfigurations,
+  type SandboxConfigurations,
+} from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { sandboxPayerDueMc } from "@/lib/sandboxes/sandbox-balance";
 import { useSampledNow } from "@/lib/relative-time";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { supersedeReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
@@ -255,6 +263,8 @@ export function useSandboxStaging(input: {
   const task = surface === null ? null : surface.task;
   const viewerUserId = useCloudChatViewerId();
   const teamBalanceMc = useTeamBundleBalances();
+  const costs = useSandboxCosts().data ?? null;
+  const configurations = useSandboxConfigurations();
   // Neither read without a surface: nothing prices or shapes a stage.
   const reads = surface !== null;
   const {
@@ -327,6 +337,11 @@ export function useSandboxStaging(input: {
       (host) => host.hostId === (stage.createdHostId ?? existingHostId),
     );
     const existingSummary = existingHost?.sandbox?.summary;
+    const amountDue = stagedAmountDue(
+      stagedConfiguration,
+      costs === null ? null : costs.payerDue,
+      configurations,
+    );
     return {
       configuration: stagedConfiguration,
       os:
@@ -334,12 +349,15 @@ export function useSandboxStaging(input: {
           ? stage.target.shape.os
           : existingSummary?.os,
       price,
-      needsCredits: stagedFacts !== null && stagedFacts.needsCredits,
+      needsCredits:
+        (stagedFacts !== null && stagedFacts.needsCredits) ||
+        amountDue !== null,
       billingStarted: stagedSandboxBillingStarted(
         stage,
         stagedHost === undefined ? null : stagedHost.sandbox,
       ),
       shortfallMc: stageCreditShortfallMc(balance, price),
+      amountDue,
       // Waking a team's sandbox uses the team's credits whoever woke it last.
       wakingName: stage.target.kind === "existing" ? stage.target.name : null,
       audience: audienceFor(stagedConfiguration),
@@ -352,6 +370,8 @@ export function useSandboxStaging(input: {
     };
   }, [
     audienceFor,
+    configurations,
+    costs,
     input.hosts,
     reachFor,
     stage,
@@ -457,7 +477,6 @@ export function useSandboxStaging(input: {
     (state) => creatorIds.map((id) => agentTitleIn(state, id)).join("\n"),
     "",
   );
-  const costs = useSandboxCosts().data ?? null;
   const now = useSampledNow();
 
   const composer = useMemo<HostSwitcherComposerMode>(() => {
@@ -667,6 +686,33 @@ function computerSettingsLine(
   return cohort.kind === "local" && cohort.defaultsToLocal
     ? LOCAL_SUB_LINE
     : null;
+}
+
+/**
+ * What the staged configuration's payer owes, from the cost list, which the
+ * server refuses the create or wake for; `null` when the list names nothing
+ * owed or has no figure (the refusal after Send says it then).
+ */
+function stagedAmountDue(
+  configuration: StageConfiguration,
+  payerDue: SandboxPayerDue | null,
+  configurations: SandboxConfigurations,
+): SandboxAmountDue | null {
+  let payerScope: SandboxDuePayerScope;
+  if (configuration.kind === "personal") {
+    payerScope = { kind: "personal" };
+  } else {
+    const team = configurations.configurations.find(
+      (candidate) =>
+        candidate.kind === "team" && candidate.teamId === configuration.teamId,
+    );
+    if (team?.kind !== "team" || team.environmentId === null) return null;
+    payerScope = { kind: "team", environmentId: team.environmentId };
+  }
+  const due = sandboxPayerDueMc(payerDue, payerScope);
+  return due === null || due === 0
+    ? null
+    : { payerScope, payerDueMillicredits: due };
 }
 
 function stagedNewFacts(

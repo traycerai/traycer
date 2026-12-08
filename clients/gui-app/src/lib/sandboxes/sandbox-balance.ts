@@ -125,8 +125,10 @@ export function sandboxCostTodayMc(cost: SandboxCost, now: number): number {
 }
 
 /**
- * What a payer owes for sandbox usage, from the cost list: `0` when the list
- * names no debt for it, `null` when the server could not total it.
+ * What a payer owes for sandbox usage, from the cost list: `null` when the
+ * server could not total it, `0` when the list names no debt for it. The
+ * server sends no `payerDue` both when nothing is owed and when its lookup
+ * failed, so `0` is "nothing to show", never a claim that nothing is owed.
  */
 export function sandboxPayerDueMc(
   payerDue: SandboxPayerDue | null,

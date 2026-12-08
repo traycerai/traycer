@@ -1,4 +1,7 @@
-import type { SandboxOs } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxAmountDue,
+  SandboxOs,
+} from "@traycer/protocol/host/sandbox-control";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import {
   sandboxCreateTeams,
@@ -7,6 +10,7 @@ import {
 import { sandboxBalanceMc } from "@/lib/sandboxes/sandbox-balance";
 import type { StagePrice } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import {
+  amountDueLine,
   notEnoughCreditsLine,
   teamCreditsShortLine,
   teamPossessive,
@@ -113,10 +117,19 @@ export interface ConsequencesInput {
   readonly os?: SandboxOs;
   readonly configuration: StageConfiguration;
   readonly price: StagePrice | null;
+  /**
+   * The payer must add credits first: its balance does not cover an hour, or
+   * it owes for sandbox usage (`amountDue`).
+   */
   readonly needsCredits: boolean;
   /** Ongoing billing stays visible even when the balance needs replenishing. */
   readonly billingStarted: boolean;
   readonly shortfallMc?: number | null;
+  /**
+   * What the payer owes for sandbox usage, which refuses the create or wake
+   * until it is paid; `null` when the cost list names nothing owed.
+   */
+  readonly amountDue: SandboxAmountDue | null;
   /** A team sandbox this action wakes, before the viewer takes over payment. */
   readonly wakingName?: string | null;
   readonly audience: StageAudience;
@@ -146,6 +159,16 @@ export interface ConsequenceClause {
 /** The price clause, never collapsed: a price is not a disclosure. */
 export function priceClause(input: ConsequencesInput): ConsequenceClause {
   const copy = stageConfigurationCopy(input.configuration);
+  if (input.amountDue !== null && !input.billingStarted) {
+    return {
+      kind: "price",
+      text: amountDueLine(
+        input.amountDue,
+        copy.kind === "team" ? copy.teamName : null,
+        "sentence",
+      ),
+    };
+  }
   if (input.needsCredits && !input.billingStarted) {
     return {
       kind: "price",
