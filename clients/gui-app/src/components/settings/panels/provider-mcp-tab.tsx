@@ -75,6 +75,7 @@ import { useMcpPendingAuthStore } from "@/stores/settings/mcp-pending-auth-store
 import { ProviderMcpAddDialog } from "./provider-mcp-add-dialog";
 import { AntigravityAccountScopeBar } from "./antigravity-account-scope-bar";
 import {
+  sameAntigravityAccount,
   useAntigravityAccountSelection,
   type AntigravityAccountTabContext,
 } from "./antigravity-account-selection";
@@ -117,6 +118,10 @@ type McpConfirmationScope = {
   readonly workspaceRoot: string | null;
   readonly account?: ProviderNativeAccountSelector | null;
 };
+/** The account a dialog was opened for; `null` for an accountless provider. */
+type McpAccountBound = {
+  readonly account: ProviderNativeAccountSelector | null;
+};
 type McpConfirmationTarget =
   | {
       readonly kind: "notice";
@@ -141,7 +146,8 @@ function isCurrentMcpConfirmation(args: {
     target.scope.hostId !== scope.hostId ||
     target.scope.providerId !== scope.providerId ||
     target.scope.scope !== scope.scope ||
-    target.scope.workspaceRoot !== scope.workspaceRoot
+    target.scope.workspaceRoot !== scope.workspaceRoot ||
+    !sameAntigravityAccount(target.scope.account ?? null, scope.account ?? null)
   ) {
     return false;
   }
@@ -417,8 +423,22 @@ export function ProviderMcpTab(props: {
     workspacesLoading,
   } = scopeState;
 
-  const [addOpen, setAddOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  // Each dialog keeps the account it was opened for, and closes when the
+  // tab re-resolves to another, so its write never reaches that other one.
+  const [addTarget, setAddTarget] = useState<McpAccountBound | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<
+    (McpAccountBound & { readonly name: string }) | null
+  >(null);
+  const addOpen =
+    addTarget !== null &&
+    sameAntigravityAccount(addTarget.account, activeAccount);
+  if (addTarget !== null && !addOpen) setAddTarget(null);
+  const deleteName =
+    deleteTarget !== null &&
+    sameAntigravityAccount(deleteTarget.account, activeAccount)
+      ? deleteTarget.name
+      : null;
+  if (deleteTarget !== null && deleteName === null) setDeleteTarget(null);
   const [confirmationTarget, setConfirmationTarget] =
     useState<McpConfirmationTarget | null>(null);
   const [confirmationError, setConfirmationError] = useState<string | null>(
@@ -563,12 +583,12 @@ export function ProviderMcpTab(props: {
   // Hoisted out of JSX: `eslint --fix` (react/jsx-no-leaked-render) rewrites a
   // logical `&&` inside a JSX attribute into `cond ? value : null`, which makes
   // this `boolean | null` and fails the dialog's `isPending: boolean` prop.
-  const deleteDialogPending = mutate.isPending && deleteTarget !== null;
+  const deleteDialogPending = mutate.isPending && deleteName !== null;
   // One of the person's settings: the host forwards Remove as the item's
   // delete, so the confirmation names where it really goes.
   const deleteTargetPersonal = usePersonalEntryApplied(
     "mcp",
-    providerId === "antigravity" ? null : deleteTarget,
+    providerId === "antigravity" ? null : deleteName,
     effectiveScope,
   );
 
@@ -922,8 +942,8 @@ export function ProviderMcpTab(props: {
   );
 
   const handleDelete = useCallback(() => {
-    if (deleteTarget === null) return;
-    const name = deleteTarget;
+    if (deleteName === null) return;
+    const name = deleteName;
     markPending(name, true);
     clearRowError(name);
     mutate.mutate(
@@ -947,14 +967,7 @@ export function ProviderMcpTab(props: {
         },
       },
     );
-  }, [
-    clearRowError,
-    deleteTarget,
-    markPending,
-    mutate,
-    scopeTuple,
-    setRowError,
-  ]);
+  }, [clearRowError, deleteName, markPending, mutate, scopeTuple, setRowError]);
 
   // A freshly added folder is what the user just went looking for, so it
   // becomes the selection - otherwise the picker closes back onto Global and
@@ -983,7 +996,7 @@ export function ProviderMcpTab(props: {
 
   const handleDialogOpenChange = useCallback((open: boolean) => {
     if (!open) {
-      setAddOpen(false);
+      setAddTarget(null);
     }
   }, []);
 
@@ -1021,7 +1034,7 @@ export function ProviderMcpTab(props: {
         onScopeChange={setScope}
         onWorkspaceRootChange={setWorkspaceRoot}
         onAdd={() => {
-          setAddOpen(true);
+          setAddTarget({ account: activeAccount });
         }}
       />
 
@@ -1068,7 +1081,7 @@ export function ProviderMcpTab(props: {
         markTarget={{ entryKind: "mcp", providerId, scope: effectiveScope }}
         canAdd={canAddEffective}
         onAdd={() => {
-          setAddOpen(true);
+          setAddTarget({ account: activeAccount });
         }}
         projectNeedsWorkspace={projectNeedsWorkspace}
         multiWorkspace={multiWorkspace}
@@ -1123,7 +1136,9 @@ export function ProviderMcpTab(props: {
           void handleToggleAllTools(server, enabled);
         }}
         onAuth={handleAuth}
-        onDelete={setDeleteTarget}
+        onDelete={(name) => {
+          setDeleteTarget({ name, account: activeAccount });
+        }}
       />
 
       <ProviderMcpAddDialog
@@ -1140,13 +1155,13 @@ export function ProviderMcpTab(props: {
 
       <ConfirmDestructiveDialog
         blockedReason={null}
-        open={deleteTarget !== null}
+        open={deleteName !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null);
         }}
         title="Remove MCP server"
         description={removeDescription(
-          deleteTarget,
+          deleteName,
           deleteTargetPersonal,
           effectiveScope,
         )}
