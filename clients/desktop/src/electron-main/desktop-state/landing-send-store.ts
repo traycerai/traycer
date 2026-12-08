@@ -1374,7 +1374,9 @@ export class LandingSendStore {
   ): boolean {
     if (
       this.originatedChatTakes.has(supersededId) ||
-      this.openTakenDraftIds().has(supersededId)
+      this.openTakenDraftIds().has(supersededId) ||
+      this.readyState().retirements.entries.has(supersededId) ||
+      this.takenDraftReceipts.has(supersededId)
     )
       return false;
     this.supersededDraftIds.add(supersededId);
@@ -1409,11 +1411,6 @@ export class LandingSendStore {
     this.supersededDraftIds.delete(supersededId);
     this.admittedComposerIds.delete(supersededId);
     this.servedComposerIds.delete(supersededId);
-    if (
-      this.readyState().retirements.entries.has(supersededId) ||
-      this.takenDraftReceipts.has(supersededId)
-    )
-      return false;
     this.oweTakenDraftDelete(supersededId, target, 0);
     return true;
   }

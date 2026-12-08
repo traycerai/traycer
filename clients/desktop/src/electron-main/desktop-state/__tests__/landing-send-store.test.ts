@@ -1338,6 +1338,64 @@ it("refuses admission for a superseded draft ID and retires an already-published
       }),
     );
 
+    // Follow-up edits naming the already-retired superseded ID on the same
+    // address still remap onto leasedId before the projection reaches the renderer,
+    // while another address is refused.
+    const followUpAuthored = store.call(
+      {
+        kind: "author-draft",
+        accountId: scope.accountId,
+        edit: {
+          address,
+          draftId: publishedRemappedId,
+          editorId: "editor-1",
+          sequence: 3,
+          clearRevision: 0,
+          row: JSON.stringify({
+            draftId: publishedRemappedId,
+            content: "third-edited",
+          }),
+        },
+      },
+      "w1",
+      NO_COPIES,
+    );
+    expect(followUpAuthored.response).toEqual({
+      kind: "draft-authored",
+      draftId: leasedId,
+    });
+    expect(followUpAuthored.changed).toBe(false);
+    expect(
+      store.call(
+        { kind: "check-draft", draftId: publishedRemappedId },
+        "w1",
+        NO_COPIES,
+      ).response,
+    ).toEqual({ kind: "draft-checked", delivered: true });
+    expect(
+      store.call(
+        {
+          kind: "author-draft",
+          accountId: scope.accountId,
+          edit: {
+            address: { kind: "chat-composer", key: "epic::other-chat" },
+            draftId: publishedRemappedId,
+            editorId: "editor-1",
+            sequence: 1,
+            clearRevision: 0,
+            row: JSON.stringify({
+              draftId: publishedRemappedId,
+              content: "wrong-address",
+            }),
+          },
+        },
+        "w1",
+        NO_COPIES,
+      ).response,
+    ).toEqual({ kind: "unavailable", reason: "draft edit refused" });
+
+    // Submitting before the leasedId projection arrives (via pendingEdit naming
+    // the superseded ID) still prepares the take on leasedId.
     expect(
       store.call(
         {
@@ -1347,17 +1405,28 @@ it("refuses admission for a superseded draft ID and retires an already-published
             messageId: "msg-2",
             drafts: [
               {
-                draftId: leasedId,
+                draftId: publishedRemappedId,
                 target: { hostId: scope.hostId, accountId: scope.accountId },
                 source: {
                   address,
-                  draftId: leasedId,
+                  draftId: publishedRemappedId,
                   row: JSON.stringify({
-                    draftId: leasedId,
-                    content: "second-edited",
+                    draftId: publishedRemappedId,
+                    content: "fourth-edited",
                   }),
                   clearRevision: 0,
-                  observedEditId: "editor-1:2",
+                  observedEditId: null,
+                  pendingEdit: {
+                    address,
+                    draftId: publishedRemappedId,
+                    editorId: "editor-1",
+                    sequence: 4,
+                    clearRevision: 0,
+                    row: JSON.stringify({
+                      draftId: publishedRemappedId,
+                      content: "fourth-edited",
+                    }),
+                  },
                 },
               },
             ],
