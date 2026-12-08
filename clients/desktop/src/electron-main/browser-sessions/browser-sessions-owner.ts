@@ -231,6 +231,12 @@ export interface BrowserSessionsRemotePartitionPort {
     readonly hostId: string;
     readonly delta: BrowserRemotePartitionCookiesDelta;
   }): Promise<void>;
+  /** The home answered `remotePartitionForgetApplied`: retire that pending forget. */
+  acknowledgeForget(
+    userId: string,
+    hostId: string,
+    forgottenAt: number,
+  ): Promise<void>;
 }
 
 export interface BrowserSessionsRegistryDeps {
@@ -1652,6 +1658,9 @@ class BrowserSessionsStream {
         if (!this.openedJarAuthorized) return;
         this.handleForgetLedgerAck(frame.revision);
         return;
+      case "remotePartitionForgetApplied":
+        this.handleRemotePartitionForgetApplied(frame.forgottenAt);
+        return;
       default:
         // A jar kind with no case here would be dropped without a trace.
         frame satisfies never;
@@ -1895,6 +1904,27 @@ class BrowserSessionsStream {
       tabId: frame.tabId,
       registrationId: frame.registrationId,
     });
+  }
+
+  /**
+   * The home's slice holds a forget this desktop sent it, so the pending one
+   * it answers is retired. Only from a personal remote home opened for the
+   * account that sent it: that is the only stream a forget goes out on.
+   */
+  private handleRemotePartitionForgetApplied(forgottenAt: number): void {
+    const userId = this.openedUserId;
+    if (userId === null || !this.openedPersonalRemote) return;
+    void this.deps.remotePartitions
+      .acknowledgeForget(userId, this.hostId, forgottenAt)
+      .catch((error: unknown) => {
+        log.warn(
+          "[browser-sessions] retiring a remote partition forget failed",
+          {
+            hostId: this.hostId,
+            error: describeLogError(error),
+          },
+        );
+      });
   }
 
   private async runRemotePartitionAttachSync(

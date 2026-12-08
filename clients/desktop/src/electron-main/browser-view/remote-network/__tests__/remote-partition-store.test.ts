@@ -56,10 +56,12 @@ import type {
   BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
 import {
+  acknowledgeRemotePartitionForget,
   browserRemotePartitionsFilePath,
-  clearPendingRemotePartitionWriteBack,
   flushPendingRemotePartitionWriteBack,
   initRemotePartitionStore,
+  MAX_PENDING_REMOTE_REMOVALS,
+  PENDING_REMOVAL_DELTA_BATCH,
   recordPendingRemotePartitionForget,
   recordPendingRemotePartitionRemovals,
   recordRemotePartition,
@@ -394,7 +396,7 @@ describe("remote-partition-store", () => {
     expect(afterFlush.pendingForgetAt).toBeNull();
   });
 
-  it("persists pendingForgetAt across restart, supersedes earlier removals, and clears via flush or clearPendingRemotePartitionWriteBack", async () => {
+  it("persists pendingForgetAt across restart, supersedes earlier removals, keeps it through a sent flush, and retires it only on the home's answer", async () => {
     const partition = remotePartitionFor("user-a", "host-2");
     await recordRemotePartition({
       userId: "user-a",
@@ -436,12 +438,146 @@ describe("remote-partition-store", () => {
       5_000,
     );
 
-    // Live forget clears queued write-back state cleanly.
-    await clearPendingRemotePartitionWriteBack("user-a", "host-2");
+    // A removal recorded after the forget rides the same replay: sent after
+    // it, and cleared once written.
+    await recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-2",
+      domain: "later.test",
+      removedKeys: [{ domain: "later.test", name: "sid", path: "/" }],
+      presentCookies: [],
+      capturedAt: 6_000,
+    });
+    expect(
+      await flushPendingRemotePartitionWriteBack("user-a", "host-2", (p) => {
+        delivered.push(p);
+        return true;
+      }),
+    ).toBe(true);
+    expect(delivered[1]).toMatchObject({
+      pendingForgetAt: 5_000,
+      pendingRemovalDeltas: [{ domain: "later.test", capturedAt: 6_000 }],
+    });
     await initRemotePartitionStore(browserRemotePartitionsFilePath());
-    const cleared = remotePartitionEntryFor("user-a", "host-2");
-    if (cleared === null) throw new Error("expected persisted entry");
-    expect(cleared.pendingForgetAt).toBeNull();
-    expect(cleared.pendingRemovals).toEqual([]);
+    const afterSend = remotePartitionEntryFor("user-a", "host-2");
+    if (afterSend === null) throw new Error("expected persisted entry");
+    expect(afterSend.pendingRemovals).toEqual([]);
+    // Written is not delivered: the forget is sent again at the next attach.
+    expect(afterSend.pendingForgetAt).toBe(5_000);
+    await flushPendingRemotePartitionWriteBack("user-a", "host-2", (p) => {
+      delivered.push(p);
+      return true;
+    });
+    expect(delivered[2]).toEqual({
+      partition,
+      pendingForgetAt: 5_000,
+      pendingRemovalDeltas: [],
+    });
+
+    // An answer for an older forget does not retire a newer one.
+    await acknowledgeRemotePartitionForget("user-a", "host-2", 4_999);
+    expect(remotePartitionEntryFor("user-a", "host-2")?.pendingForgetAt).toBe(
+      5_000,
+    );
+    await acknowledgeRemotePartitionForget("user-a", "host-2", 5_000);
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    expect(
+      remotePartitionEntryFor("user-a", "host-2")?.pendingForgetAt,
+    ).toBeNull();
+    expect(
+      await flushPendingRemotePartitionWriteBack("user-a", "host-2", (p) => {
+        delivered.push(p);
+        return true;
+      }),
+    ).toBe(true);
+    expect(delivered).toHaveLength(3);
+  });
+
+  it("keeps up to MAX_PENDING_REMOTE_REMOVALS distinct removals and replays them in frames of at most PENDING_REMOVAL_DELTA_BATCH keys", async () => {
+    expect(MAX_PENDING_REMOTE_REMOVALS).toBe(16_384);
+    expect(PENDING_REMOVAL_DELTA_BATCH).toBe(500);
+    const partition = remotePartitionFor("user-a", "host-cap");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-cap",
+      partition,
+    });
+    const keyAt = (index: number): BrowserCookieKey => ({
+      domain: "many.test",
+      name: `c${index}`,
+      path: "/",
+    });
+    // One more than the old 2,048 bound, all in one window, plus an older one
+    // of another site that must survive too.
+    const total = 2_049;
+    await recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-cap",
+      domain: "first.test",
+      removedKeys: [{ domain: "first.test", name: "oldest", path: "/" }],
+      presentCookies: [],
+      capturedAt: 1_000,
+    });
+    await recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-cap",
+      domain: "many.test",
+      removedKeys: Array.from({ length: total }, (_, index) => keyAt(index)),
+      presentCookies: [],
+      capturedAt: 2_000,
+    });
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    expect(
+      remotePartitionEntryFor("user-a", "host-cap")?.pendingRemovals,
+    ).toHaveLength(total + 1);
+
+    const delivered: PendingRemotePartitionWriteBack[] = [];
+    await flushPendingRemotePartitionWriteBack("user-a", "host-cap", (p) => {
+      delivered.push(p);
+      return true;
+    });
+    const deltas = delivered[0]?.pendingRemovalDeltas ?? [];
+    expect(deltas.map((delta) => delta.removedKeys.length)).toEqual([
+      1, 500, 500, 500, 500, 49,
+    ]);
+    expect(deltas[0]?.domain).toBe("first.test");
+    expect(
+      deltas
+        .slice(1)
+        .flatMap((delta) => delta.removedKeys.map((key) => key.name)),
+    ).toEqual(Array.from({ length: total }, (_, index) => `c${index}`));
+    for (const delta of deltas.slice(1)) {
+      expect(delta).toMatchObject({
+        domain: "many.test",
+        cookies: [],
+        capturedAt: 2_000,
+      });
+    }
+
+    // Past the bound the oldest go first.
+    await recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-cap",
+      domain: "many.test",
+      removedKeys: Array.from(
+        { length: MAX_PENDING_REMOTE_REMOVALS + 1 },
+        (_, index) => keyAt(index),
+      ),
+      presentCookies: [],
+      capturedAt: 3_000,
+    });
+    await recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-cap",
+      domain: "first.test",
+      removedKeys: [{ domain: "first.test", name: "oldest", path: "/" }],
+      presentCookies: [],
+      capturedAt: 500,
+    });
+    const capped = remotePartitionEntryFor("user-a", "host-cap");
+    expect(capped?.pendingRemovals).toHaveLength(MAX_PENDING_REMOTE_REMOVALS);
+    expect(
+      capped?.pendingRemovals.some((item) => item.domain === "first.test"),
+    ).toBe(false);
   });
 });

@@ -16,6 +16,7 @@ import {
   browserSessionsServerFrameV21Schema,
   browserSessionsServerFrameV23Schema,
   browserSessionsServerFrameV24Schema,
+  browserSessionsServerFrameV25Schema,
   browserSessionsV25,
   browserTabInfoV24Schema,
   projectBrowserSessionsClientFrameToV22,
@@ -135,7 +136,7 @@ describe("browser.sessions@2.5 and browser.screencast@2.5 contract", () => {
       hostStreamRpcRegistry["browser.screencast"][2].versions[5].contract,
     ).toBe(browserScreencastV25);
     expect(browserSessionsV25.serverFrameSchema).toBe(
-      browserSessionsServerFrameSchema,
+      browserSessionsServerFrameV25Schema,
     );
     expect(browserSessionsV25.clientFrameSchema).toBe(
       browserSessionsClientFrameV25Schema,

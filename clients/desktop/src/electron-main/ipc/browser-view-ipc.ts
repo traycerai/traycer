@@ -132,6 +132,7 @@ import {
 } from "../browser-view/remote-network/remote-networks";
 import { followRemoteAccount } from "../browser-view/remote-network/remote-account-departure";
 import {
+  acknowledgeRemotePartitionForget,
   flushPendingRemotePartitionWriteBack,
   isRemoteIsolatedPartition,
   recordPendingRemotePartitionRemovals,
@@ -913,6 +914,8 @@ export function registerBrowserViewIpc(
           capturedAt: delta.capturedAt,
         });
       },
+      acknowledgeForget: (userId, hostId, forgottenAt) =>
+        acknowledgeRemotePartitionForget(userId, hostId, forgottenAt),
     },
     tabs: manager,
     nativeCapture: manager,

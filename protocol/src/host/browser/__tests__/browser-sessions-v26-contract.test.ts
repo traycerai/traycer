@@ -5,21 +5,33 @@ import {
   checkStreamMethodCompatibility,
 } from "@traycer/protocol/framework/stream-compat";
 import {
+  BROWSER_SESSIONS_JAR_SERVER_FRAME_KINDS,
   BROWSER_SESSIONS_UX_CLIENT_FRAME_KINDS,
   BROWSER_SESSIONS_V26_CLIENT_FRAME_KINDS,
+  BROWSER_SESSIONS_V26_SERVER_FRAME_KINDS,
   browserSessionsClientFrameSchema,
   browserSessionsClientFrameV22Schema,
   browserSessionsClientFrameV23Schema,
   browserSessionsClientFrameV24Schema,
   browserSessionsClientFrameV25Schema,
   browserSessionsServerFrameSchema,
+  browserSessionsServerFrameV21Schema,
+  browserSessionsServerFrameV23Schema,
+  browserSessionsServerFrameV24Schema,
+  browserSessionsServerFrameV25Schema,
   browserSessionsV25,
   browserSessionsV26,
+  isBrowserSessionsJarServerFrame,
   projectBrowserSessionsClientFrameToV22,
   projectBrowserSessionsClientFrameToV23,
   projectBrowserSessionsClientFrameToV24,
   projectBrowserSessionsClientFrameToV25,
+  projectBrowserSessionsServerFrameToV22,
+  projectBrowserSessionsServerFrameToV23,
+  projectBrowserSessionsServerFrameToV24,
+  projectBrowserSessionsServerFrameToV25,
   type BrowserSessionsClientFrame,
+  type BrowserSessionsServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 
@@ -64,6 +76,12 @@ const v26ClientFrames = [
   },
 ] as const;
 
+const forgetApplied = {
+  kind: "remotePartitionForgetApplied",
+  hasBinaryPayload: false,
+  forgottenAt: 3_000,
+} as const;
+
 describe("browser.sessions@2.6 contract", () => {
   it("registers browserSessionsV26 cleanly in hostStreamRpcRegistry and preserves 2.5/2.4 stream compatibility", () => {
     const browserSessionsLine = hostStreamRpcRegistry["browser.sessions"][2];
@@ -78,7 +96,7 @@ describe("browser.sessions@2.6 contract", () => {
       browserSessionsClientFrameSchema,
     );
     expect(browserSessionsV25.serverFrameSchema).toBe(
-      browserSessionsServerFrameSchema,
+      browserSessionsServerFrameV25Schema,
     );
     expect(browserSessionsV25.clientFrameSchema).toBe(
       browserSessionsClientFrameV25Schema,
@@ -199,6 +217,67 @@ describe("browser.sessions@2.6 contract", () => {
       expect(projectBrowserSessionsClientFrameToV24(parsed)).toBeNull();
       expect(projectBrowserSessionsClientFrameToV23(parsed)).toBeNull();
       expect(projectBrowserSessionsClientFrameToV22(parsed)).toBeNull();
+    }
+  });
+
+  it("adds remotePartitionForgetApplied to the 2.6 server line only, strictly, for main alone", () => {
+    expect([...BROWSER_SESSIONS_V26_SERVER_FRAME_KINDS]).toEqual([
+      "remotePartitionForgetApplied",
+    ]);
+    expect(browserSessionsV26.serverFrameSchema.parse(forgetApplied)).toEqual(
+      forgetApplied,
+    );
+    for (const variant of [
+      { ...forgetApplied, unexpectedField: true },
+      { ...forgetApplied, hasBinaryPayload: true },
+      { kind: forgetApplied.kind, hasBinaryPayload: false },
+    ]) {
+      expect(browserSessionsServerFrameSchema.safeParse(variant).success).toBe(
+        false,
+      );
+    }
+    for (const frozen of [
+      browserSessionsServerFrameV25Schema,
+      browserSessionsServerFrameV24Schema,
+      browserSessionsServerFrameV23Schema,
+      browserSessionsServerFrameV21Schema,
+    ]) {
+      expect(frozen.safeParse(forgetApplied).success).toBe(false);
+    }
+
+    const parsed: BrowserSessionsServerFrame =
+      browserSessionsServerFrameSchema.parse(forgetApplied);
+    expect(projectBrowserSessionsServerFrameToV25(parsed)).toBeNull();
+    expect(projectBrowserSessionsServerFrameToV24(parsed)).toBeNull();
+    expect(projectBrowserSessionsServerFrameToV23(parsed)).toBeNull();
+    expect(projectBrowserSessionsServerFrameToV22(parsed)).toBeNull();
+
+    // Main retires its pending forget on it; a renderer has no reader.
+    expect(BROWSER_SESSIONS_JAR_SERVER_FRAME_KINDS).toContain(
+      "remotePartitionForgetApplied",
+    );
+    expect(isBrowserSessionsJarServerFrame(parsed)).toBe(true);
+  });
+
+  it("passes @2.5 server frames through projectBrowserSessionsServerFrameToV25 unchanged", () => {
+    const v25Frames = [
+      browserSessionsServerFrameSchema.parse({
+        kind: "reopenTabHereResult",
+        hasBinaryPayload: false,
+        requestId: "req-reopen-1",
+        result: { ok: false, reason: "no_runtime" },
+      }),
+      browserSessionsServerFrameSchema.parse({
+        kind: "remoteDesktopLifecycleAcceptance",
+        hasBinaryPayload: false,
+        desktopWindowId: "win-1",
+        accepted: true,
+        refusalReason: null,
+      }),
+    ] as const;
+    for (const frame of v25Frames) {
+      expect(browserSessionsServerFrameV25Schema.parse(frame)).toEqual(frame);
+      expect(projectBrowserSessionsServerFrameToV25(frame)).toBe(frame);
     }
   });
 

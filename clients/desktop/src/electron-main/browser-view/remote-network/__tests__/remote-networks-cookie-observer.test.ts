@@ -720,9 +720,15 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     const forgetCalls: Array<{
       readonly hostId: string;
       readonly forget: BrowserForgetRemotePartitionCookies;
+      readonly pendingAtSend: number | null;
     }> = [];
     await forgetRemoteLoginsForUser("user-a", (hostId, forget) => {
-      forgetCalls.push({ hostId, forget });
+      forgetCalls.push({
+        hostId,
+        forget,
+        pendingAtSend:
+          remotePartitionEntryFor("user-a", hostId)?.pendingForgetAt ?? null,
+      });
       return hostId === "online-home";
     });
     await networks.flushAllPartitions();
@@ -736,12 +742,14 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     expect(networks.forgetEpoch("user-a", "online-home")).toBe(1);
     expect(networks.forgetEpoch("user-a", "offline-sandbox")).toBe(1);
 
-    expect(
-      remotePartitionEntryFor("user-a", "online-home")?.pendingForgetAt,
-    ).toBeNull();
-    expect(
-      remotePartitionEntryFor("user-a", "offline-sandbox")?.pendingForgetAt,
-    ).toEqual(expect.any(Number));
+    // Recorded before it is sent, and kept whether or not the frame was
+    // written: only the home's answer retires it.
+    for (const call of forgetCalls) {
+      expect(call.pendingAtSend).toBe(call.forget.forgottenAt);
+      expect(
+        remotePartitionEntryFor("user-a", call.hostId)?.pendingForgetAt,
+      ).toBe(call.forget.forgottenAt);
+    }
     expect(getOrCreateSession(team.partition).clearStorageDataCalls).toBe(1);
   });
 

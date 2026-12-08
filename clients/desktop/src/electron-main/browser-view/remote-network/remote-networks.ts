@@ -31,7 +31,6 @@ import {
   type TunnelSessionPort,
 } from "./remote-host-link";
 import {
-  clearPendingRemotePartitionWriteBack,
   isPersistedRemotePartition,
   isRemoteIsolatedPartition,
   isRemotePartition,
@@ -961,8 +960,11 @@ export async function clearRemoteSiteForUser(
 
 /**
  * "Forget all browser logins": empties every remote partition of `userId` under
- * whole-jar suppression and sends `forgetRemotePartitionCookies` (or queues
- * it offline) to each non-team home this account holds a partition for.
+ * whole-jar suppression and sends `forgetRemotePartitionCookies` to each
+ * non-team home this account holds a partition for. A persisted partition's
+ * forget is recorded as pending first and stays pending until that home
+ * answers `remotePartitionForgetApplied`, so one lost with a held stream that
+ * is rebuilt, or written while offline, is sent again at the next attach.
  */
 export async function forgetRemoteLoginsForUser(
   userId: string,
@@ -985,16 +987,8 @@ export async function forgetRemoteLoginsForUser(
       sendForgetToHost(entry.hostId, { forgottenAt });
       return;
     }
-    const sent = sendForgetToHost(entry.hostId, { forgottenAt });
-    if (sent) {
-      await clearPendingRemotePartitionWriteBack(userId, entry.hostId);
-    } else {
-      await recordPendingRemotePartitionForget(
-        userId,
-        entry.hostId,
-        forgottenAt,
-      );
-    }
+    await recordPendingRemotePartitionForget(userId, entry.hostId, forgottenAt);
+    sendForgetToHost(entry.hostId, { forgottenAt });
   });
 }
 

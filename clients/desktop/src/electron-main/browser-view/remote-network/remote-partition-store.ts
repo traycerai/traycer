@@ -35,7 +35,15 @@ const REMOTE_PARTITION_FILE_NAME = "browser-remote-partitions.json";
 const PERSISTED_PREFIX = "persist:traycer-remote-";
 const IN_MEMORY_PREFIX = "traycer-remote-mem-";
 const REMOTE_ISOLATED_PARTITION_PREFIX = `${IN_MEMORY_PREFIX}isolated-`;
-const MAX_PENDING_REMOTE_REMOVALS = 2_048;
+/**
+ * Distinct pending removals kept per home while it is unreachable: far more
+ * cookies than one browser profile holds, so in practice none is ever
+ * dropped. Past it the oldest go first, and the attach snapshot does not
+ * delete by absence, so a dropped removal would come back at the home.
+ */
+export const MAX_PENDING_REMOTE_REMOVALS = 16_384;
+/** Removed keys per replayed delta frame, so no single frame grows with the queue. */
+export const PENDING_REMOVAL_DELTA_BATCH = 500;
 
 const pendingRemovalSchema = z.strictObject({
   domain: z.string().min(1),
@@ -229,8 +237,12 @@ export function remotePartitionEntryFor(
 }
 
 /**
- * Queues a pending forget for `(userId, hostId)` across disconnects/restarts.
- * Supersedes any earlier individual pending cookie removals for that home.
+ * Queues a pending forget for `(userId, hostId)` across disconnects/restarts,
+ * before it is first sent. It stays pending until the home answers
+ * `remotePartitionForgetApplied` for it: a frame written to a held stream is
+ * discarded if the session is rebuilt instead of resumed, so only the answer
+ * proves the home holds it. Supersedes any earlier individual pending cookie
+ * removals for that home.
  */
 export function recordPendingRemotePartitionForget(
   userId: string,
@@ -265,12 +277,14 @@ export function recordPendingRemotePartitionForget(
 }
 
 /**
- * Clears queued pending write-back state for `(userId, hostId)` up to a live
- * forget that already went on the wire.
+ * The home answered `remotePartitionForgetApplied` for `forgottenAt`: its
+ * slice holds that forget, so a pending forget no newer than it is retired. A
+ * newer one recorded meanwhile stays pending and is sent at the next attach.
  */
-export function clearPendingRemotePartitionWriteBack(
+export function acknowledgeRemotePartitionForget(
   userId: string,
   hostId: string,
+  forgottenAt: number,
 ): Promise<void> {
   return runSerialized(async () => {
     const index = persisted.findIndex(
@@ -280,8 +294,8 @@ export function clearPendingRemotePartitionWriteBack(
     const existing = persisted[index];
     if (existing === undefined) return;
     if (
-      existing.pendingForgetAt === null &&
-      existing.pendingRemovals.length === 0
+      existing.pendingForgetAt === null ||
+      existing.pendingForgetAt > forgottenAt
     ) {
       return;
     }
@@ -291,7 +305,6 @@ export function clearPendingRemotePartitionWriteBack(
     const updated: RemotePartitionEntry = {
       ...existing,
       pendingForgetAt: null,
-      pendingRemovals: [],
     };
     const next = persisted.map((entry, idx) =>
       idx === index ? updated : entry,
@@ -412,17 +425,33 @@ function groupPendingRemovalsByDomain(
     .sort(
       (a, b) => a.capturedAt - b.capturedAt || a.domain.localeCompare(b.domain),
     )
-    .map((bucket) => ({
-      domain: bucket.domain,
-      cookies: [],
-      removedKeys: bucket.removedKeys,
-      capturedAt: bucket.capturedAt,
-    }));
+    .flatMap((bucket) => {
+      const deltas: BrowserRemotePartitionCookiesDelta[] = [];
+      for (
+        let start = 0;
+        start < bucket.removedKeys.length;
+        start += PENDING_REMOVAL_DELTA_BATCH
+      ) {
+        deltas.push({
+          domain: bucket.domain,
+          cookies: [],
+          removedKeys: bucket.removedKeys.slice(
+            start,
+            start + PENDING_REMOVAL_DELTA_BATCH,
+          ),
+          capturedAt: bucket.capturedAt,
+        });
+      }
+      return deltas;
+    });
 }
 
 /**
  * Serializes delivery of any persisted pending forget and removal deltas for
- * `(userId, hostId)` and clears them from disk only when `send` returns `true`.
+ * `(userId, hostId)`. The removals are cleared from disk only when `send`
+ * returns `true`; the forget stays until the home acknowledges it (see
+ * {@link acknowledgeRemotePartitionForget}), so it is sent again at every
+ * attach until then.
  */
 export function flushPendingRemotePartitionWriteBack(
   userId: string,
@@ -451,12 +480,12 @@ export function flushPendingRemotePartitionWriteBack(
       pendingRemovalDeltas,
     });
     if (!sent) return false;
+    if (existing.pendingRemovals.length === 0) return true;
     if (store === null) {
       throw new Error("remote partition store is not initialised");
     }
     const updated: RemotePartitionEntry = {
       ...existing,
-      pendingForgetAt: null,
       pendingRemovals: [],
     };
     const next = persisted.map((entry, idx) =>
