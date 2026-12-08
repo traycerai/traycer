@@ -317,6 +317,10 @@ const providerMocks = vi.hoisted(() => {
         | { message: string; code: string }
         | undefined,
       refetch: vi.fn(() => Promise.resolve({})),
+      // Derived as `useHostQuery` derives it, so a test sets only the error.
+      get computerNeeded(): boolean {
+        return this.error?.code === "E_COMPUTER_NEEDED";
+      },
     },
     liveList: false,
     liveClient: null as HostClient<HostRpcRegistry> | null,
@@ -4553,6 +4557,30 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(screen.queryByText(/The host may need to be updated/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Connect a computer" }),
+    ).toBeNull();
+  });
+
+  it("shows only Connect a computer, not the host-update message, when Traycer cloud refuses providers.list", () => {
+    providerMocks.listResult.isError = true;
+    providerMocks.listResult.error = {
+      message: "This needs one of your computers",
+      code: "E_COMPUTER_NEEDED",
+    };
+
+    render(
+      <TooltipProvider>
+        <ProvidersSettingsPanel />
+      </TooltipProvider>,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).toBeDefined();
+    expect(screen.queryByText(HOST_UNSUPPORTED_MESSAGE)).toBeNull();
+    expect(screen.queryByText(/Couldn't load provider state/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   describe("Reset provider settings", () => {

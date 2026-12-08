@@ -2293,11 +2293,17 @@ describe("useHostQuery on Traycer cloud for a computer's own method", () => {
     resetHostConnectionRegistryForTest();
   });
 
-  function mountTerminalList(requesterHostId: string): {
-    readonly rendered: RenderHookResult<
-      HostQueryResult<ResponseOfMethod<HostRpcRegistry, "terminal.list">>,
-      unknown
-    >;
+  type TerminalListResult = HostQueryResult<
+    ResponseOfMethod<HostRpcRegistry, "terminal.list">
+  >;
+
+  function mountTerminalList(
+    requesterHostId: string,
+    // Runs in the hook body on every render: what a consumer reads off the
+    // result is what the observer tracks.
+    consume: (result: TerminalListResult) => void,
+  ): {
+    readonly rendered: RenderHookResult<TerminalListResult, unknown>;
     readonly messenger: MockHostMessenger<HostRpcRegistry>;
     readonly queryClient: QueryClient;
     readonly dispose: () => void;
@@ -2338,14 +2344,17 @@ describe("useHostQuery on Traycer cloud for a computer's own method", () => {
       </QueryClientProvider>
     );
     const rendered = renderHook(
-      () =>
-        useHostQuery<HostRpcRegistry, "terminal.list">({
+      () => {
+        const result = useHostQuery<HostRpcRegistry, "terminal.list">({
           cacheKeyIdentity: undefined,
           client,
           method: "terminal.list",
           params: { scope: { kind: "epic", epicId: "epic-1" } },
           options: null,
-        }),
+        });
+        consume(result);
+        return result;
+      },
       { wrapper: Wrapper },
     );
     return {
@@ -2361,8 +2370,10 @@ describe("useHostQuery on Traycer cloud for a computer's own method", () => {
   }
 
   it("reports computerNeeded with E_COMPUTER_NEEDED, fails once without a retry, and sends nothing", async () => {
-    const { rendered, messenger, queryClient, dispose } =
-      mountTerminalList(POOL_HOST_ID);
+    const { rendered, messenger, queryClient, dispose } = mountTerminalList(
+      POOL_HOST_ID,
+      () => undefined,
+    );
     try {
       await waitFor(() => {
         expect(rendered.result.current.isError).toBe(true);
@@ -2382,6 +2393,7 @@ describe("useHostQuery on Traycer cloud for a computer's own method", () => {
   it("leaves computerNeeded false for a computer", async () => {
     const { rendered, messenger, dispose } = mountTerminalList(
       mockLocalHostEntry.hostId,
+      () => undefined,
     );
     try {
       await waitFor(() => {
@@ -2391,6 +2403,37 @@ describe("useHostQuery on Traycer cloud for a computer's own method", () => {
       expect(messenger.calls).toHaveLength(1);
     } finally {
       dispose();
+    }
+  });
+
+  it("tracks the error only for a consumer that reads computerNeeded", async () => {
+    // Both consumers mount against the same refusal. The error is the only
+    // thing that changes when it lands, so a consumer that never reads
+    // `computerNeeded` (or `error`) is not woken by it.
+    let unrelatedRenders = 0;
+    const unrelated = mountTerminalList(POOL_HOST_ID, (result) => {
+      void result.data;
+      unrelatedRenders += 1;
+    });
+    let askingRenders = 0;
+    const asking = mountTerminalList(POOL_HOST_ID, (result) => {
+      void result.computerNeeded;
+      askingRenders += 1;
+    });
+    try {
+      await waitFor(() => {
+        expect(asking.rendered.result.current.computerNeeded).toBe(true);
+      });
+      await waitFor(() => {
+        expect(
+          queryForMethod(unrelated.queryClient, "terminal.list").state.status,
+        ).toBe("error");
+      });
+      // The reading consumer re-rendered on the error; the other did not.
+      expect(askingRenders).toBeGreaterThan(unrelatedRenders);
+    } finally {
+      unrelated.dispose();
+      asking.dispose();
     }
   });
 });
