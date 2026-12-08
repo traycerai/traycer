@@ -388,7 +388,9 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
   }
 
   /**
-   * An attempt to get the held session back failed. A stream that is open or
+   * A claim mint for the held session produced no grant (the session's
+   * `onGrantNotIssued` while relinking). A claim dial that fails after its
+   * mint succeeded does not come here. A stream that is open or
    * held keeps its subscription, and a reset would leave it waiting on a
    * snapshot that a resume never sends, so only a stream that has not opened
    * hears the attempt, with its cause. It hears it as `"held"`, because that
