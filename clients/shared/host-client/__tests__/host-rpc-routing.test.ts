@@ -699,6 +699,28 @@ describe("decideHostRpcDispatch", () => {
     }
   });
 
+  it("sends host.usage.summary to the computer that requests it, whatever serves the app", () => {
+    expect(hostRpcRouteOf("host.usage.summary")).toBe("addressed-peer");
+    for (const plan of [POOL_PLAN, NO_POOL_HOST_RPC_TIER_PLAN]) {
+      expect(
+        decideHostRpcDispatch(
+          "host.usage.summary",
+          "addressed-peer",
+          personalRemoteEntry,
+          new Set(["host.usage.summary"]),
+          plan,
+          null,
+          {
+            servingPeer: poolEntry,
+            servingPeerMethods: new Set(["host.usage.summary"]),
+            servingPeerEnvironmentId: null,
+          },
+          null,
+        ),
+      ).toEqual({ kind: "dispatch", entry: personalRemoteEntry });
+    }
+  });
+
   it.each([
     ["host.status", "pool build"],
     ["host.getRuntimeCapabilities", "pool build"],
