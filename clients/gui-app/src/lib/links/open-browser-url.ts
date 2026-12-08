@@ -17,6 +17,7 @@ import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { parseHttpUrl } from "@/lib/browser-view/browser-tab-display";
 import { loopbackAddressOf } from "@/lib/browser-view/open-on-phone/loopback-page";
 import { openBrowserTabFromSessions } from "@/lib/browser-view/tiles/pending-browser-tab";
+import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { useOpenExternalLink } from "@/lib/links/open-external-link";
 import {
   hashOf,
@@ -66,7 +67,9 @@ interface MatchedTab {
  * A failure NEVER falls out to the OS browser on its own (A5). The user gets
  * the reason and an explicit "Open in browser" action, because silently
  * sending a link somewhere else is indistinguishable from the setting not
- * working.
+ * working - except for a loopback page on another computer
+ * ({@link useIsRemoteLoopbackUrl}), which this machine's browser would load
+ * from its own port, so that toast offers nothing.
  */
 export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
   // Read at CLICK time, not subscribed: this hook is mounted by every link
@@ -76,6 +79,7 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
   const snapshot = useMaybeBrowserSessionsSnapshot();
   const { openTile } = useEpicTileNavigation();
   const { mutateAsync: openExternal } = useOpenExternalLink();
+  const isRemoteLoopback = useIsRemoteLoopbackUrl();
 
   return useCallback(
     (input: OpenBrowserUrlInput): void => {
@@ -84,6 +88,10 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
         ? sessionsOf(snapshot)
         : (sessionsOf(openSnapshot) ?? sessionsOf(snapshot));
       const failed = (reason: string): void => {
+        if (isRemoteLoopback(input.url)) {
+          toast.error(reason);
+          return;
+        }
         toast.error(reason, {
           action: {
             label: "Open in browser",
@@ -151,7 +159,7 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
           );
         });
     },
-    [openExternal, openTile, openSnapshot, snapshot],
+    [isRemoteLoopback, openExternal, openTile, openSnapshot, snapshot],
   );
 }
 
@@ -204,9 +212,31 @@ function openTabOnce(
  * `*.localhost` name), `127.0.0.1` or `[::1]`, on any port or path: a page
  * only the computer the link came from can serve.
  */
-export function isLoopbackUrl(url: string): boolean {
+function isLoopbackUrl(url: string): boolean {
   const parsed = parseHttpUrl(url);
   return parsed !== null && loopbackAddressOf(parsed.hostname) !== null;
+}
+
+/**
+ * Reads, at click time, whether `url` is a loopback page on another computer:
+ * the one the surface it was clicked in runs on (this subtree's sessions
+ * host) when that is not this machine - which on the phone and the web, with
+ * no host of their own, is every computer. This machine's browser would load
+ * its own port for such a page.
+ */
+export function useIsRemoteLoopbackUrl(): (url: string) => boolean {
+  const snapshot = useMaybeBrowserSessionsSnapshot();
+  return useCallback(
+    (url: string): boolean => {
+      const hostId = sessionsOf(snapshot)?.hostId ?? null;
+      return (
+        hostId !== null &&
+        hostId !== readLocalHostIdSnapshot() &&
+        isLoopbackUrl(url)
+      );
+    },
+    [snapshot],
+  );
 }
 
 /**
