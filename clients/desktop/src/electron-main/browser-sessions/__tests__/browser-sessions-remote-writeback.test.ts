@@ -1852,4 +1852,414 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(v25.framesOfKind("remotePartitionReleaseFlushed")).toEqual([]);
   });
+
+  it("keeps a rebuilt connection's attach buffer when the sync of the connection it replaced reads its snapshot late", async () => {
+    const harness = createRegistryHarness();
+    const home = makeRemoteDirectoryEntry({
+      hostId: "remote-rebuilt",
+      kind: "personal",
+      ownerId: "user-1",
+      ownerKind: "user",
+    });
+    harness.publishDirectoryEntry("remote-rebuilt", home);
+    harness.resolveHost = async () => home;
+    const captures: PromiseWithResolvers<readonly BrowserStorageCookie[]>[] =
+      [];
+    const recordedPending: BrowserRemotePartitionCookiesDelta[] = [];
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: () => {
+          const capture =
+            Promise.withResolvers<readonly BrowserStorageCookie[]>();
+          captures.push(capture);
+          return capture.promise;
+        },
+        recordPendingRemovals: async ({ delta }) => {
+          recordedPending.push(delta);
+        },
+      },
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    registries.push(registry);
+
+    const session = await openRemoteStream(harness, registry, {
+      windowId: "win-rebuilt",
+      hostId: "remote-rebuilt",
+      minor: 6,
+      scope: OPEN_BASE.scope,
+    });
+    await acceptRemoteDesktop(session, "win-rebuilt", true);
+    await vi.waitFor(() => expect(captures).toHaveLength(1));
+
+    // The connection is rebuilt while its attach sync still reads the
+    // snapshot, and the new connection's sync starts reading its own.
+    session.emitStatus("reconnecting");
+    session.emitStatus("open");
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("remoteDesktopLifecycleReady")).toHaveLength(
+        2,
+      ),
+    );
+    session.emit(acceptanceFrame("win-rebuilt", true), null);
+    await vi.waitFor(() => expect(captures).toHaveLength(2));
+    await provisionRemoteTab(session, {
+      hostId: "remote-rebuilt",
+      requestId: "req-rebuilt",
+      sessionId: "sess-rebuilt",
+      tabId: "tab-rebuilt",
+      requestedUrl: "https://rebuilt.test/",
+      profile: "primary",
+      accept: true,
+    });
+    const signIn = makeDelta(
+      "rebuilt.test",
+      [makeCookie("rebuilt_sid", "rebuilt.test")],
+      [],
+      7_000,
+    );
+    expect(
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-rebuilt",
+        signIn,
+      ),
+    ).toBe(true);
+
+    // Reactions run in the order the reads settle, so the replaced sync sees
+    // its read back first and ends before the current one goes on.
+    const attachCookies = [makeCookie("attach_sid", "rebuilt.test")];
+    captures[0]?.resolve([makeCookie("stale_sid", "rebuilt.test")]);
+    captures[1]?.resolve(attachCookies);
+
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("remotePartitionCookiesDelta")).toHaveLength(
+        1,
+      ),
+    );
+    expect(
+      session.sentFrames.filter(
+        (frame) =>
+          frame.kind === "remotePartitionCookiesSnapshot" ||
+          frame.kind === "remotePartitionCookiesDelta",
+      ),
+    ).toEqual([
+      {
+        kind: "remotePartitionCookiesSnapshot",
+        hasBinaryPayload: false,
+        cookies: attachCookies,
+        capturedAt: expect.any(Number),
+      },
+      {
+        kind: "remotePartitionCookiesDelta",
+        hasBinaryPayload: false,
+        ...signIn,
+      },
+    ]);
+    expect(recordedPending).toEqual([]);
+  });
+
+  it("starts an attach sync again on the same connection when a held reconnect cut it short", async () => {
+    const harness = createRegistryHarness();
+    const home = makeRemoteDirectoryEntry({
+      hostId: "remote-held",
+      kind: "personal",
+      ownerId: "user-1",
+      ownerKind: "user",
+    });
+    harness.publishDirectoryEntry("remote-held", home);
+    harness.resolveHost = async () => home;
+    const captures: PromiseWithResolvers<readonly BrowserStorageCookie[]>[] =
+      [];
+    const recordedPending: BrowserRemotePartitionCookiesDelta[] = [];
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: () => {
+          const capture =
+            Promise.withResolvers<readonly BrowserStorageCookie[]>();
+          captures.push(capture);
+          return capture.promise;
+        },
+        recordPendingRemovals: async ({ delta }) => {
+          recordedPending.push(delta);
+        },
+      },
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    registries.push(registry);
+
+    const session = await openRemoteStream(harness, registry, {
+      windowId: "win-held",
+      hostId: "remote-held",
+      minor: 6,
+      scope: OPEN_BASE.scope,
+    });
+    await acceptRemoteDesktop(session, "win-held", true);
+    await vi.waitFor(() => expect(captures).toHaveLength(1));
+    await provisionRemoteTab(session, {
+      hostId: "remote-held",
+      requestId: "req-held",
+      sessionId: "sess-held",
+      tabId: "tab-held",
+      requestedUrl: "https://held.test/",
+      profile: "primary",
+      accept: true,
+    });
+    const signIn = makeDelta(
+      "held.test",
+      [makeCookie("held_sid", "held.test")],
+      [],
+      8_000,
+    );
+    expect(
+      registry.sendRemotePartitionCookiesDelta("user-1", "remote-held", signIn),
+    ).toBe(true);
+
+    // The home holds the subscription through a reconnect while the snapshot
+    // is read. The sync is cut short and keeps what it buffered on disk.
+    session.emitContinuityStatus("reconnecting", "held");
+    captures[0]?.resolve([makeCookie("stale_sid", "held.test")]);
+    await vi.waitFor(() => expect(recordedPending).toEqual([signIn]));
+    expect(session.framesOfKind("remotePartitionCookiesSnapshot")).toEqual([]);
+
+    // The same connection continues, and its attach sync runs again.
+    session.emitContinuityStatus("open", "continued");
+    await vi.waitFor(() => expect(captures).toHaveLength(2));
+    const attachCookies = [makeCookie("held_sid", "held.test")];
+    captures[1]?.resolve(attachCookies);
+    await vi.waitFor(() =>
+      expect(
+        session.framesOfKind("remotePartitionCookiesSnapshot"),
+      ).toHaveLength(1),
+    );
+    expect(session.framesOfKind("remotePartitionCookiesSnapshot")).toEqual([
+      {
+        kind: "remotePartitionCookiesSnapshot",
+        hasBinaryPayload: false,
+        cookies: attachCookies,
+        capturedAt: expect.any(Number),
+      },
+    ]);
+  });
+
+  it("queues a change made during a primary tab's release on the releasing stream while its attach sync reads, ahead of the answer", async () => {
+    const harness = createRegistryHarness();
+    const home = makeRemoteDirectoryEntry({
+      hostId: "remote-two",
+      kind: "personal",
+      ownerId: "user-1",
+      ownerKind: "user",
+    });
+    harness.publishDirectoryEntry("remote-two", home);
+    harness.resolveHost = async () => home;
+    let captureCalls = 0;
+    const secondCapture =
+      Promise.withResolvers<readonly BrowserStorageCookie[]>();
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: () => {
+          captureCalls += 1;
+          return captureCalls === 1
+            ? Promise.resolve([makeCookie("first_sid", "two.test")])
+            : secondCapture.promise;
+        },
+      },
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    registries.push(registry);
+
+    // The first window on the home is synced. The second window's attach
+    // sync is still reading its snapshot.
+    const { session: synced } = await openAcceptedPrimaryRemoteStream(
+      harness,
+      registry,
+      { windowId: "win-1", hostId: "remote-two", minor: 6, tabId: "tab-1" },
+    );
+    await vi.waitFor(() =>
+      expect(
+        synced.framesOfKind("remotePartitionCookiesSnapshot"),
+      ).toHaveLength(1),
+    );
+    const { session: releasing, capability } =
+      await openAcceptedPrimaryRemoteStream(harness, registry, {
+        windowId: "win-2",
+        hostId: "remote-two",
+        minor: 6,
+        tabId: "tab-2",
+      });
+    await vi.waitFor(() => expect(captureCalls).toBe(2));
+
+    // The home releases the second window's tab, and a sign-in in it lands
+    // before that window's attach sync has read its snapshot.
+    releasing.emit(releaseFrame(capability), null);
+    const signIn = makeDelta(
+      "two.test",
+      [makeCookie("two_sid", "two.test")],
+      [],
+      9_000,
+    );
+    expect(
+      registry.sendRemotePartitionCookiesDelta("user-1", "remote-two", signIn),
+    ).toBe(true);
+    expect(synced.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
+
+    const attachCookies = [makeCookie("second_sid", "two.test")];
+    secondCapture.resolve(attachCookies);
+    await vi.waitFor(() =>
+      expect(
+        releasing.framesOfKind("remotePartitionReleaseFlushed"),
+      ).toHaveLength(1),
+    );
+    expect(
+      releasing.sentFrames.filter(
+        (frame) =>
+          frame.kind === "remotePartitionCookiesSnapshot" ||
+          frame.kind === "remotePartitionCookiesDelta" ||
+          frame.kind === "remotePartitionReleaseFlushed",
+      ),
+    ).toEqual([
+      {
+        kind: "remotePartitionCookiesSnapshot",
+        hasBinaryPayload: false,
+        cookies: attachCookies,
+        capturedAt: expect.any(Number),
+      },
+      {
+        kind: "remotePartitionCookiesDelta",
+        hasBinaryPayload: false,
+        ...signIn,
+      },
+      {
+        kind: "remotePartitionReleaseFlushed",
+        hasBinaryPayload: false,
+        sessionId: capability.sessionId,
+        tabId: capability.tabId,
+        registrationId: capability.registrationId,
+      },
+    ]);
+    expect(synced.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
+  });
+
+  it("answers a release only after an attach sync that restarted during the release's flush has sent what the flush queued", async () => {
+    const harness = createRegistryHarness();
+    const home = makeRemoteDirectoryEntry({
+      hostId: "remote-restart",
+      kind: "personal",
+      ownerId: "user-1",
+      ownerKind: "user",
+    });
+    harness.publishDirectoryEntry("remote-restart", home);
+    harness.resolveHost = async () => home;
+    const captures: PromiseWithResolvers<readonly BrowserStorageCookie[]>[] =
+      [];
+    const releaseFlushGate = Promise.withResolvers<void>();
+    let releaseFlushArmed = false;
+    let releaseFlushStarted = false;
+    let routeTo: BrowserSessionsRegistry | null = null;
+    const signIn = makeDelta(
+      "restart.test",
+      [makeCookie("restart_sid", "restart.test")],
+      [],
+      10_000,
+    );
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: () => {
+          const capture =
+            Promise.withResolvers<readonly BrowserStorageCookie[]>();
+          captures.push(capture);
+          return capture.promise;
+        },
+        // The release's flush hands the owed sign-in to the registry; the
+        // attach syncs' own flushes owe nothing.
+        flushPartition: async (userId, hostId) => {
+          if (!releaseFlushArmed) return;
+          releaseFlushArmed = false;
+          releaseFlushStarted = true;
+          await releaseFlushGate.promise;
+          routeTo?.sendRemotePartitionCookiesDelta(userId, hostId, signIn);
+        },
+      },
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    registries.push(registry);
+    routeTo = registry;
+
+    const session = await openRemoteStream(harness, registry, {
+      windowId: "win-restart",
+      hostId: "remote-restart",
+      minor: 6,
+      scope: OPEN_BASE.scope,
+    });
+    await acceptRemoteDesktop(session, "win-restart", true);
+    await vi.waitFor(() => expect(captures).toHaveLength(1));
+    const capability = await provisionRemoteTab(session, {
+      hostId: "remote-restart",
+      requestId: "req-restart",
+      sessionId: "sess-restart",
+      tabId: "tab-restart",
+      requestedUrl: "https://restart.test/",
+      profile: "primary",
+      accept: true,
+    });
+
+    // The home releases the tab while the attach sync reads its snapshot, and
+    // a held reconnect then cuts that sync short. The release's flush starts.
+    releaseFlushArmed = true;
+    session.emit(releaseFrame(capability), null);
+    session.emitContinuityStatus("reconnecting", "held");
+    captures[0]?.resolve([makeCookie("stale_sid", "restart.test")]);
+    await vi.waitFor(() => expect(releaseFlushStarted).toBe(true));
+
+    // The connection continues during the flush, so its attach sync starts
+    // again, and the flush's sign-in is queued behind that sync's snapshot.
+    session.emitContinuityStatus("open", "continued");
+    await vi.waitFor(() => expect(captures).toHaveLength(2));
+    releaseFlushGate.resolve();
+    // What is left of the flush and of the release runs without a timer, so a
+    // release that did not wait for the restarted sync has answered by now.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const attachCookies = [makeCookie("restart_sid", "restart.test")];
+    captures[1]?.resolve(attachCookies);
+
+    await vi.waitFor(() =>
+      expect(
+        session.framesOfKind("remotePartitionReleaseFlushed"),
+      ).toHaveLength(1),
+    );
+    expect(
+      session.sentFrames.filter(
+        (frame) =>
+          frame.kind === "remotePartitionCookiesSnapshot" ||
+          frame.kind === "remotePartitionCookiesDelta" ||
+          frame.kind === "remotePartitionReleaseFlushed",
+      ),
+    ).toEqual([
+      {
+        kind: "remotePartitionCookiesSnapshot",
+        hasBinaryPayload: false,
+        cookies: attachCookies,
+        capturedAt: expect.any(Number),
+      },
+      {
+        kind: "remotePartitionCookiesDelta",
+        hasBinaryPayload: false,
+        ...signIn,
+      },
+      {
+        kind: "remotePartitionReleaseFlushed",
+        hasBinaryPayload: false,
+        sessionId: capability.sessionId,
+        tabId: capability.tabId,
+        registrationId: capability.registrationId,
+      },
+    ]);
+  });
 });
