@@ -1386,9 +1386,9 @@ export function epicDeleteProgressToastMessage(
 ): string {
   if (epicIds.length === 1) {
     const title = readEpicTitle(epicTitlesById, epicIds[0]);
-    return title === null ? "Deleting epic…" : `Deleting epic "${title}"…`;
+    return title === null ? "Deleting task…" : `Deleting task "${title}"…`;
   }
-  return `Deleting ${epicIds.length} epics…`;
+  return `Deleting ${epicIds.length} tasks…`;
 }
 
 export function worktreeCleanupProgressToastMessage(
@@ -1403,9 +1403,9 @@ export function deletedEpicSuccessToastMessage(
 ): string {
   if (deletedEpicIds.length === 1) {
     const title = readEpicTitle(epicTitlesById, deletedEpicIds[0]);
-    return title === null ? "Epic was deleted" : `Epic "${title}" was deleted`;
+    return title === null ? "Task was deleted" : `Task "${title}" was deleted`;
   }
-  return `${deletedEpicIds.length} epics deleted`;
+  return `${deletedEpicIds.length} tasks deleted`;
 }
 
 function readEpicTitle(
@@ -1434,7 +1434,7 @@ export interface EpicDeleteToastParts {
    * host REFUSED - because its local store would not open, or because it could
    * not rule out local state it cannot currently read - is the case where the
    * reason is the whole message, and it rendered as a bare "Couldn't delete
-   * epic." with nothing to act on. The refusal detail is `${message} ${remedy}`
+   * task." with nothing to act on. The refusal detail is `${message} ${remedy}`
    * built by `planLocalDeletes`, so the remedy is already in here.
    */
   readonly detail: string | null;
@@ -1544,18 +1544,18 @@ export function emitEpicDeleteToast(
   const options = detail === null ? undefined : { description: detail };
   if (level === "warning") {
     reportableWarningToast(message, options, {
-      title: "Epic deletion incomplete",
+      title: "Task deletion incomplete",
       message: null,
       code: null,
-      source: "Epic deletion",
+      source: "Task deletion",
     });
     return;
   }
   reportableErrorToast(message, options, {
-    title: "Could not delete Epics",
+    title: "Could not delete tasks",
     message: null,
     code: null,
-    source: "Epic deletion",
+    source: "Task deletion",
   });
 }
 
