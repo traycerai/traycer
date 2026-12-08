@@ -76,7 +76,11 @@ import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider"
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { PaneDropZone } from "@/components/epic-canvas/dnd/pane-drop-zone";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { findOpenArtifactInTab } from "@/stores/epics/canvas/canvas-selectors";
+import {
+  findOpenArtifactInTab,
+  findOpenTileInTab,
+} from "@/stores/epics/canvas/canvas-selectors";
+import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-schema/managed-command-output-tile";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { useTabsStore } from "@/stores/tabs/store";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
@@ -332,6 +336,27 @@ describe("dragging a Background-panel shell row onto the canvas", () => {
     dragRowOntoPane(screen.getByTestId("managed-command-background-row-cmd-1"));
 
     expect(findOpenArtifactInTab(TAB_ID, "cmd-1")).not.toBeNull();
+  });
+
+  it("lands a remote shell's window on the host the shell runs on", async () => {
+    const paneId = seedCanvasPane();
+    await renderHarness(paneId);
+    act(() => {
+      chatSession.setCommands([{ ...MONITOR, hostId: "host-remote" }]);
+    });
+    expandPanel();
+
+    dragRowOntoPane(screen.getByTestId("managed-command-background-row-cmd-1"));
+
+    expect(
+      findOpenTileInTab(
+        TAB_ID,
+        makeManagedCommandOutputTileRef({
+          commandId: "cmd-1",
+          hostId: "host-remote",
+        }),
+      ),
+    ).not.toBeNull();
   });
 
   it("keeps the row and the panel in place across the gesture", async () => {

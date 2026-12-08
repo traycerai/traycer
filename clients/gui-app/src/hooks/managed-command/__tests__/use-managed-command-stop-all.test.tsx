@@ -4,7 +4,10 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  mockLocalHostEntry,
+  mockRemoteHostEntry,
+} from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   hostRpcRegistry,
@@ -23,7 +26,10 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
  */
 
 const { toastError } = vi.hoisted(() => ({ toastError: vi.fn() }));
-const directoryState = vi.hoisted(() => ({ available: true }));
+const directoryState = vi.hoisted(() => ({
+  available: true,
+  undialableHostIds: new Set<string>(),
+}));
 
 vi.mock("sonner", () => ({
   toast: { error: toastError, success: vi.fn(), info: vi.fn() },
@@ -34,7 +40,17 @@ vi.mock("@/lib/host", () => ({
   // The SPINE, a separate export.
   useHostRuntimeClient: () => hostClient,
   useHostDirectory: () => ({
-    findById: () => (directoryState.available ? mockLocalHostEntry : null),
+    findById: (hostId: string) => {
+      if (
+        !directoryState.available ||
+        directoryState.undialableHostIds.has(hostId)
+      ) {
+        return null;
+      }
+      return hostId === mockRemoteHostEntry.hostId
+        ? mockRemoteHostEntry
+        : mockLocalHostEntry;
+    },
   }),
 }));
 
@@ -51,6 +67,9 @@ const refusedCommandIds = new Set<string>();
 let stopGate: Promise<void> | null = null;
 let releaseStopGate: (() => void) | null = null;
 const stoppedCommandIds: string[] = [];
+/** The stops left with the chat's host, as it received them. */
+const owedStops: { chatId: string; commandId: string }[] = [];
+let chatHostTakesOwedStops = true;
 
 let hostClient: HostClient<HostRpcRegistry>;
 let queryClient: QueryClient;
@@ -82,6 +101,9 @@ function wrapper(props: { readonly children: ReactNode }): ReactNode {
 beforeEach(() => {
   toastError.mockClear();
   directoryState.available = true;
+  directoryState.undialableHostIds.clear();
+  owedStops.length = 0;
+  chatHostTakesOwedStops = true;
   stopGate = null;
   releaseStopGate = null;
   refusedCommandIds.clear();
@@ -101,13 +123,26 @@ beforeEach(() => {
         stoppedCommandIds.push(request.commandId);
         return { command: stoppedCommand(request.commandId) };
       },
+      "managedCommand.stopRemote": (request) => {
+        if (!chatHostTakesOwedStops) {
+          return Promise.reject(new Error("no reference"));
+        }
+        owedStops.push({
+          chatId: request.chatId,
+          commandId: request.commandId,
+        });
+        return Promise.resolve({ status: "pending" });
+      },
     },
   });
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+    findHostById: (hostId) => {
+      if (hostId === mockLocalHostEntry.hostId) return mockLocalHostEntry;
+      if (hostId === mockRemoteHostEntry.hostId) return mockRemoteHostEntry;
+      return null;
+    },
     messenger,
   });
   spine.setRequestContext(
@@ -133,9 +168,12 @@ describe("useManagedCommandStopAll", () => {
 
     act(() => {
       result.current.mutate({
-        hostId: mockLocalHostEntry.hostId,
         epicId: EPIC_ID,
-        commandIds: ["cmd-1", "cmd-2"],
+        chatHostId: mockLocalHostEntry.hostId,
+        targets: [
+          { hostId: mockLocalHostEntry.hostId, commandId: "cmd-1" },
+          { hostId: mockLocalHostEntry.hostId, commandId: "cmd-2" },
+        ],
       });
     });
     await waitFor(() => {
@@ -158,9 +196,13 @@ describe("useManagedCommandStopAll", () => {
 
     act(() => {
       result.current.mutate({
-        hostId: mockLocalHostEntry.hostId,
         epicId: EPIC_ID,
-        commandIds: ["cmd-1", "cmd-2", "cmd-3"],
+        chatHostId: mockLocalHostEntry.hostId,
+        targets: [
+          { hostId: mockLocalHostEntry.hostId, commandId: "cmd-1" },
+          { hostId: mockLocalHostEntry.hostId, commandId: "cmd-2" },
+          { hostId: mockLocalHostEntry.hostId, commandId: "cmd-3" },
+        ],
       });
     });
     await waitFor(() => {
@@ -183,9 +225,12 @@ describe("useManagedCommandStopAll", () => {
 
     act(() => {
       result.current.mutate({
-        hostId: mockLocalHostEntry.hostId,
         epicId: EPIC_ID,
-        commandIds: ["cmd-1", "cmd-2"],
+        chatHostId: mockLocalHostEntry.hostId,
+        targets: [
+          { hostId: mockLocalHostEntry.hostId, commandId: "cmd-1" },
+          { hostId: mockLocalHostEntry.hostId, commandId: "cmd-2" },
+        ],
       });
     });
     await waitFor(() => {
@@ -221,9 +266,9 @@ describe("useManagedCommandStopAll", () => {
 
     act(() => {
       first.result.current.mutate({
-        hostId: mockLocalHostEntry.hostId,
         epicId: EPIC_ID,
-        commandIds: ["cmd-1"],
+        chatHostId: mockLocalHostEntry.hostId,
+        targets: [{ hostId: mockLocalHostEntry.hostId, commandId: "cmd-1" }],
       });
     });
     await waitFor(() => {
@@ -244,9 +289,12 @@ describe("useManagedCommandStopAll", () => {
 
     act(() => {
       result.current.mutate({
-        hostId: mockLocalHostEntry.hostId,
         epicId: EPIC_ID,
-        commandIds: ["cmd-1", "cmd-2"],
+        chatHostId: mockLocalHostEntry.hostId,
+        targets: [
+          { hostId: mockLocalHostEntry.hostId, commandId: "cmd-1" },
+          { hostId: mockLocalHostEntry.hostId, commandId: "cmd-2" },
+        ],
       });
     });
     await waitFor(() => {
@@ -255,5 +303,78 @@ describe("useManagedCommandStopAll", () => {
 
     expect(stoppedCommandIds).toEqual(["cmd-1", "cmd-2"]);
     expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("leaves a stop with the chat's host when the shell's host cannot be dialled", async () => {
+    directoryState.undialableHostIds.add(mockRemoteHostEntry.hostId);
+    const { result } = renderHook(() => useManagedCommandStopAll("chat-1"), {
+      wrapper,
+    });
+
+    act(() => {
+      result.current.mutate({
+        epicId: EPIC_ID,
+        chatHostId: mockLocalHostEntry.hostId,
+        targets: [
+          { hostId: mockLocalHostEntry.hostId, commandId: "cmd-local" },
+          { hostId: mockRemoteHostEntry.hostId, commandId: "cmd-remote" },
+        ],
+      });
+    });
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+
+    expect(stoppedCommandIds).toEqual(["cmd-local"]);
+    expect(owedStops).toEqual([{ chatId: "chat-1", commandId: "cmd-remote" }]);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("owes nothing for a stop the shell's host refused", async () => {
+    refusedCommandIds.add("cmd-remote");
+    const { result } = renderHook(() => useManagedCommandStopAll("chat-1"), {
+      wrapper,
+    });
+
+    act(() => {
+      result.current.mutate({
+        epicId: EPIC_ID,
+        chatHostId: mockLocalHostEntry.hostId,
+        targets: [
+          { hostId: mockLocalHostEntry.hostId, commandId: "cmd-local" },
+          { hostId: mockRemoteHostEntry.hostId, commandId: "cmd-remote" },
+        ],
+      });
+    });
+    await waitFor(() => {
+      expect(result.current.isError).toBe(true);
+    });
+
+    expect(stoppedCommandIds).toEqual(["cmd-local"]);
+    expect(owedStops).toEqual([]);
+    expect(toastError).toHaveBeenCalledWith("Couldn't stop 1 of 2 shells.");
+  });
+
+  it("reports the unreachable host when the chat's host cannot hold the stop", async () => {
+    directoryState.undialableHostIds.add(mockRemoteHostEntry.hostId);
+    chatHostTakesOwedStops = false;
+    const { result } = renderHook(() => useManagedCommandStopAll("chat-1"), {
+      wrapper,
+    });
+
+    act(() => {
+      result.current.mutate({
+        epicId: EPIC_ID,
+        chatHostId: mockLocalHostEntry.hostId,
+        targets: [
+          { hostId: mockRemoteHostEntry.hostId, commandId: "cmd-remote" },
+        ],
+      });
+    });
+    await waitFor(() => {
+      expect(result.current.isError).toBe(true);
+    });
+
+    expect(toastError).toHaveBeenCalledWith("Couldn't stop them.");
   });
 });

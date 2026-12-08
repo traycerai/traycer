@@ -304,8 +304,8 @@ import {
   type InterviewSettlementSource,
 } from "@traycer/protocol/host/agent/gui/interview-settlement";
 import type {
+  ChatManagedCommand,
   HeldManagedCommandUpdate,
-  ManagedCommand,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { ChatPortForward } from "@traycer/protocol/host/port-forward";
 import type {
@@ -449,6 +449,7 @@ export type ChatStreamClientHandle = Pick<
       | "ultracodeProtocolSupported"
       // Optional, and absent reads as `null`, for the same reason.
       | "queuePauseReasonProtocolSupported"
+      | "managedCommandsOpenOnlyProtocolSupported"
       | "queuedWorktreeIntentProtocolSupported"
     >
   >;
@@ -1603,6 +1604,12 @@ export interface ChatSessionState {
    */
   readonly queuePauseReasonProtocolSupported: boolean | null;
   /**
+   * Whether THIS tab's negotiated `chat.subscribe` line sends only open
+   * managed commands (`@1.51`), or `null` while the session cannot say.
+   * Kept across reconnects like {@link queuePauseReasonProtocolSupported}.
+   */
+  readonly managedCommandsOpenOnly: boolean | null;
+  /**
    * The host's own `isTurnInProgress()`: is a turn genuinely active or
    * activating right now? Narrower than `runStatus !== "idle"`, which also
    * reads "running" for a pending queued item or visible background work
@@ -1856,7 +1863,7 @@ export interface ChatSessionState {
    * rather than a fallback. The surfaces are presence-based and render "old
    * host" and "none yet" identically.
    */
-  readonly managedCommands: ReadonlyArray<ManagedCommand>;
+  readonly managedCommands: ReadonlyArray<ChatManagedCommand>;
   /**
    * The subset of {@link managedCommands} whose last output a committed Stop
    * fence is holding back. Carried whole by every snapshot and every
@@ -11268,6 +11275,14 @@ export function createChatSessionStoreWithNotificationDependencies(
             }
             return streamClient?.queuePauseReasonProtocolSupported?.() ?? null;
           };
+          const resolveManagedCommandsOpenOnly = () => {
+            if (status !== "open") {
+              return state.managedCommandsOpenOnly;
+            }
+            return (
+              streamClient?.managedCommandsOpenOnlyProtocolSupported?.() ?? null
+            );
+          };
           // One attempt that failed before delivering a snapshot, counted for
           // the tile's bounded loading gate (see `PreSnapshotRetryEvidence`).
           //
@@ -11327,6 +11342,7 @@ export function createChatSessionStoreWithNotificationDependencies(
                 : null,
             queuePauseReasonProtocolSupported:
               resolveQueuePauseReasonProtocolSupported(),
+            managedCommandsOpenOnly: resolveManagedCommandsOpenOnly(),
             fatalClose: resolveFatalClose(),
             poolStreamHandshake: poolHandshake ?? state.poolStreamHandshake,
             poolCopyRefusal: keepsPoolCopyRefusal
@@ -11620,6 +11636,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         ultracodeProtocolSupported: false,
         queuedWorktreeIntentProtocolSupported: null,
         queuePauseReasonProtocolSupported: null,
+        managedCommandsOpenOnly: null,
         fatalClose: null,
         poolCopyRefusal: null,
         poolStreamHandshake: handshake ?? null,
@@ -11744,6 +11761,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       ultracodeProtocolSupported: false,
       queuedWorktreeIntentProtocolSupported: null,
       queuePauseReasonProtocolSupported: null,
+      managedCommandsOpenOnly: null,
       turnInProgress: undefined,
       sendWouldQueue: undefined,
       sendHostFrameRevision: 0,
@@ -13722,6 +13740,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           ultracodeProtocolSupported: false,
           queuedWorktreeIntentProtocolSupported: null,
           queuePauseReasonProtocolSupported: null,
+          managedCommandsOpenOnly: null,
         });
       },
     };
