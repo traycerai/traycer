@@ -1,5 +1,4 @@
 import { createContext, useMemo, useSyncExternalStore } from "react";
-import { toast } from "sonner";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatTitleOwner } from "@/lib/epic-selectors";
 import type {
@@ -8,10 +7,6 @@ import type {
   DeferredChatFiling,
 } from "./chat-placement-authority";
 import { readChatTileSurfaceOwner } from "./chat-tile-surface-owner";
-import {
-  AGENT_NOT_CHECKED_NOTICE,
-  chatOpenRefusalNoticeId,
-} from "@/lib/chats/address-open-notices";
 import {
   TILE_NOT_PLACED,
   type TilePlacement,
@@ -685,7 +680,6 @@ function forfeitOnForeignArrival(
   const { plans, protectedIds } = resolved;
   const closed = closedHeadersForRuling(previous, candidate);
   const retire: Array<{ epicId: string; members: ReadonlySet<string> }> = [];
-  const forfeited: string[] = [];
   let membersChanged = false;
   let dropped = false;
   for (const plan of plans) {
@@ -721,25 +715,12 @@ function forfeitOnForeignArrival(
       : new Set([...members].filter((id) => !isConfirmed(id)));
     forgetEntry(plan.key);
     dropped = true;
-    if (forfeit) forfeited.push(plan.entry.token);
     markRetiredChatTileInstances(retiring);
     if (retiring.size > 0) {
       retire.push({ epicId: plan.epicId, members: retiring });
     }
   }
-  return dropped || membersChanged
-    ? { retire, afterPublish: () => announceForfeits(forfeited) }
-    : null;
-}
-
-/** Notify readers after the rest of the publication, with one notice per forfeit. */
-function announceForfeits(tokens: readonly string[]): void {
-  notify();
-  for (const token of tokens) {
-    toast.error(AGENT_NOT_CHECKED_NOTICE, {
-      id: chatOpenRefusalNoticeId(token),
-    });
-  }
+  return dropped || membersChanged ? { retire, afterPublish: notify } : null;
 }
 
 let watchingCanvas = false;

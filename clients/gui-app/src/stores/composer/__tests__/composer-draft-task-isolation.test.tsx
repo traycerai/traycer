@@ -42,6 +42,7 @@ async function mountComposer(
       hostId={HOST_ID}
       editorRef={editorRef}
       selectionRef={{ current: null }}
+      isActive={false}
       onReady={() => ready.resolve()}
     />,
   );

@@ -4161,19 +4161,13 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       return { client, releases };
     }
 
-    it("retires the tile the open placed in that write and says it once: only A's tile is open, no entry is held, and the notice is the forfeit's alone", async () => {
+    it("retires the tile the open placed in that write and says it once: only A's tile is open, no entry is held, and the notice is the refused placement's", async () => {
       await clickedWithAArriving("before-placement");
 
       expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([FOREIGN]);
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-      // The guarded refusal and the forfeit share one toast id, so the person
-      // sees one notice however many times it was raised.
-      const notices = new Set(
-        toastError.mock.calls.map(([message, options]) =>
-          JSON.stringify([message, options?.id]),
-        ),
-      );
-      expect(notices.size).toBe(1);
+      // The forfeit is silent; the refused placement says it.
+      expect(toastError).toHaveBeenCalledTimes(1);
       expect(toastError.mock.calls[0]?.[0]).toBe("Couldn't check this agent");
       expect(String(toastError.mock.calls[0]?.[1]?.id)).toMatch(
         /^address-open-refused:expectation-\d+$/,
@@ -4187,7 +4181,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
         expect(everySessionClosed(client)).toBe(true);
       });
       expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([FOREIGN]);
-      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(toastError).not.toHaveBeenCalled();
       expectEachRetainReleasedOnce(releases);
     });
   });

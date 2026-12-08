@@ -1405,7 +1405,7 @@ describe("a route that names an agent by its public id", () => {
     expect(toastError).toHaveBeenCalledTimes(1);
   });
 
-  it("says the forfeit once, and no plain not-checked notice on top of it, when a tile of another owner arrives while the route's own open is placing: the route's tile is retired in the placing write", async () => {
+  it("says the refused placement once, and no plain not-checked notice on top of it, when a tile of another owner forfeits the route's filing before its open places", async () => {
     recordsStore.set([
       {
         id: CHAT_ID,
@@ -1461,8 +1461,13 @@ describe("a route that names an agent by its public id", () => {
       ),
     ).toEqual(["inst-of-another-owner"]);
     expect(expectationOfTheChat()).toBeNull();
-    // The forfeit's notice and the request's own refusal, each keyed; the
-    // route's plain not-placed notice (no key) is not said on top of them.
+    // The forfeit is silent. The refused placement and the request's own
+    // refusal are each keyed; no plain notice (no key) is said on top.
+    expect(
+      toastError.mock.calls.filter(([, options]) =>
+        String(options?.id).startsWith("address-open-refused:"),
+      ),
+    ).toHaveLength(1);
     expect([
       ...new Set(
         toastError.mock.calls.map(([, options]) =>
