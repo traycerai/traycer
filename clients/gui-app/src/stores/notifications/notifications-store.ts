@@ -3,10 +3,6 @@ import { create, type UseBoundStore, type StoreApi } from "zustand";
 import * as Y from "yjs";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type {
-  CollabNotificationsStreamCallbacks,
-  CollabNotificationsStreamClient,
-} from "@traycer-clients/shared/host-transport/collab-notifications-stream-client";
-import type {
   NotificationsSnapshotMeta,
   NotificationsStreamCallbacks,
   NotificationsStreamClient,
@@ -37,24 +33,6 @@ type NotificationsStreamClientHandle = Pick<
 export type NotificationsStreamClientFactory = (
   callbacks: NotificationsStreamCallbacks,
 ) => NotificationsStreamClientHandle;
-
-type CollabNotificationsStreamClientHandle = Pick<
-  CollabNotificationsStreamClient,
-  "markAsRead" | "markAllAsRead" | "clearAll" | "close"
->;
-
-export type CollabNotificationsStreamClientFactory = (
-  callbacks: CollabNotificationsStreamCallbacks,
-) => CollabNotificationsStreamClientHandle;
-
-interface CollabNotificationsMutator {
-  readonly markAsRead: (notificationId: string, readAt: number) => void;
-  readonly markAllAsRead: (
-    notificationIds: ReadonlyArray<string>,
-    readAt: number,
-  ) => void;
-  readonly clearAll: (notificationIds: ReadonlyArray<string>) => void;
-}
 
 interface NotificationsState {
   readonly doc: Y.Doc;
@@ -96,10 +74,9 @@ function sameIds(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
  * Owns the replaceable Y.Doc plus the cached projection tuple for the
  * notifications singleton. Kept inside an IIFE closure so no module-level
  * `let` bindings leak; production callers interact only with the exported
- * zustand store and stream openers. `reset()` swaps the doc, clears any
- * active collab mutator, and resets the projection cache atomically, matching
- * the "fresh replica on identity change" invariant the session provider relies
- * on.
+ * zustand store and `openNotificationsStream`. `reset()` swaps the doc and
+ * the projection cache atomically, matching the "fresh replica on identity
+ * change" invariant the session provider relies on.
  */
 interface NotificationsProjection {
   readonly entries: ReadonlyArray<NotificationEntry>;
@@ -111,13 +88,7 @@ interface NotificationsProjection {
 interface NotificationsReplica {
   getDoc(): Y.Doc;
   project(): NotificationsProjection;
-  projectEntries(
-    rawEntries: ReadonlyArray<NotificationEntry>,
-  ): NotificationsProjection;
   onProjection(handler: () => void): () => void;
-  getCollabMutator(): CollabNotificationsMutator | null;
-  setCollabMutator(mutator: CollabNotificationsMutator | null): void;
-  clearCollabMutatorIf(mutator: CollabNotificationsMutator): void;
   replace(): void;
 }
 
@@ -127,23 +98,25 @@ function createNotificationsReplica(): NotificationsReplica {
   let lastEntries: ReadonlyArray<NotificationEntry> = [];
   let lastEntryIds: ReadonlyArray<string> = [];
   let lastUnread = 0;
-  let collabMutator: CollabNotificationsMutator | null = null;
 
-  function projectEntries(
-    rawEntries: ReadonlyArray<NotificationEntry>,
-  ): NotificationsProjection {
-    const out: NotificationEntry[] = [...rawEntries];
+  function project(): NotificationsProjection {
+    const arr = getNotificationsArray(doc);
+    const out: NotificationEntry[] = [];
     let unread = 0;
-    for (const entry of out) {
-      if (
-        !notificationCountsTowardUnread(
-          { plane: "room", event: entry.event },
-          EVERY_SEVERITY_COUNTED,
-        )
-      ) {
-        continue;
+    for (let i = 0; i < arr.length; i++) {
+      const parsed = parseNotificationRoomEntry(arr.get(i));
+      if (parsed !== undefined) {
+        out.push(parsed);
+        if (
+          !notificationCountsTowardUnread(
+            { plane: "room", event: parsed.event },
+            EVERY_SEVERITY_COUNTED,
+          )
+        ) {
+          continue;
+        }
+        if (parsed.readAt === null) unread++;
       }
-      if (entry.readAt === null) unread++;
     }
     out.sort((a, b) => b.createdAt - a.createdAt);
     const entryIds = out.map((entry) => entry.id);
@@ -170,18 +143,6 @@ function createNotificationsReplica(): NotificationsReplica {
     };
   }
 
-  function project(): NotificationsProjection {
-    const arr = getNotificationsArray(doc);
-    const parsedEntries: NotificationEntry[] = [];
-    for (let i = 0; i < arr.length; i++) {
-      const parsed = parseNotificationRoomEntry(arr.get(i));
-      if (parsed !== undefined) {
-        parsedEntries.push(parsed);
-      }
-    }
-    return projectEntries(parsedEntries);
-  }
-
   function onProjection(handler: () => void): () => void {
     doc.on("update", handler);
     return () => {
@@ -196,23 +157,12 @@ function createNotificationsReplica(): NotificationsReplica {
     lastEntries = [];
     lastEntryIds = [];
     lastUnread = 0;
-    collabMutator = null;
   }
 
   return {
     getDoc: () => doc,
     project,
-    projectEntries,
     onProjection,
-    getCollabMutator: () => collabMutator,
-    setCollabMutator: (mutator) => {
-      collabMutator = mutator;
-    },
-    clearCollabMutatorIf: (mutator) => {
-      if (collabMutator === mutator) {
-        collabMutator = null;
-      }
-    },
     replace,
   };
 }
@@ -222,8 +172,9 @@ function createNotificationsStore(
 ): UseBoundStore<StoreApi<NotificationsState>> {
   let unwireProjection: (() => void) | null = null;
 
-  const store = create<NotificationsState>()((set, get) => {
-    const applyProjection = (projected: NotificationsProjection): void => {
+  const store = create<NotificationsState>()((set) => {
+    const projectFromDoc = (): void => {
+      const projected = replica.project();
       if (!projected.changed) return;
       set({
         entries: projected.entries,
@@ -231,10 +182,6 @@ function createNotificationsStore(
         unreadCount: projected.unreadCount,
         revision: Date.now(),
       });
-    };
-
-    const projectFromDoc = (): void => {
-      applyProjection(replica.project());
     };
 
     unwireProjection = replica.onProjection(projectFromDoc);
@@ -249,24 +196,6 @@ function createNotificationsStore(
       revision: 0,
 
       markAsRead: (notificationId) => {
-        const collabMutator = replica.getCollabMutator();
-        if (collabMutator !== null) {
-          const current = get().entries;
-          const target = current.find((entry) => entry.id === notificationId);
-          if (target === undefined || target.readAt !== null) {
-            return;
-          }
-          const readAt = Date.now();
-          applyProjection(
-            replica.projectEntries(
-              current.map((entry) =>
-                entry.id === notificationId ? { ...entry, readAt } : entry,
-              ),
-            ),
-          );
-          collabMutator.markAsRead(notificationId, readAt);
-          return;
-        }
         const doc = replica.getDoc();
         const arr = getNotificationsArray(doc);
         doc.transact(() => {
@@ -285,26 +214,6 @@ function createNotificationsStore(
       },
 
       markAllAsRead: () => {
-        const collabMutator = replica.getCollabMutator();
-        if (collabMutator !== null) {
-          const current = get().entries;
-          const unreadIds = current
-            .filter((entry) => entry.readAt === null)
-            .map((entry) => entry.id);
-          if (unreadIds.length === 0) {
-            return;
-          }
-          const readAt = Date.now();
-          applyProjection(
-            replica.projectEntries(
-              current.map((entry) =>
-                entry.readAt === null ? { ...entry, readAt } : entry,
-              ),
-            ),
-          );
-          collabMutator.markAllAsRead(unreadIds, readAt);
-          return;
-        }
         const doc = replica.getDoc();
         const arr = getNotificationsArray(doc);
         doc.transact(() => {
@@ -318,14 +227,6 @@ function createNotificationsStore(
       },
 
       clearAll: () => {
-        const collabMutator = replica.getCollabMutator();
-        if (collabMutator !== null) {
-          const visibleIds = get().entries.map((entry) => entry.id);
-          if (visibleIds.length === 0) return;
-          applyProjection(replica.projectEntries([]));
-          collabMutator.clearAll(visibleIds);
-          return;
-        }
         const doc = replica.getDoc();
         const arr = getNotificationsArray(doc);
         if (arr.length === 0) return;
@@ -342,7 +243,6 @@ function createNotificationsStore(
         }
         replica.replace();
         unwireProjection = replica.onProjection(projectFromDoc);
-        const initialStatus: StreamConnectionStatus = "connecting";
         set({
           doc: replica.getDoc(),
           snapshotMeta: null,
@@ -350,7 +250,7 @@ function createNotificationsStore(
           entryIds: [],
           unreadCount: 0,
           revision: 0,
-          connectionStatus: initialStatus,
+          connectionStatus: "connecting" as StreamConnectionStatus,
         });
       },
     };
@@ -361,7 +261,7 @@ function createNotificationsStore(
 
 // Module-local singleton. The replica + store are co-owned - no mutable
 // module-level bindings are exposed; all lifecycle mutation happens through
-// the store's `reset()` action or the exported stream openers.
+// the store's `reset()` action or the exported `openNotificationsStream`.
 const replica: NotificationsReplica = createNotificationsReplica();
 export const useNotificationsStore = createNotificationsStore(replica);
 
@@ -476,182 +376,6 @@ export function openNotificationsStream(
     disposed = true;
     reopenScheduler.dispose();
     targetDoc.off("update", forwardLocal);
-    currentClient?.close();
-    currentClient = null;
-  };
-}
-
-/**
- * Opens the JSON-only `notifications.collab.subscribe@1.0` stream backed by
- * user records on the host. Populates `useNotificationsStore` directly from
- * authoritative `snapshot` frames and routes read/clear mutations through the
- * active stream client without touching the inert Y.Doc.
- */
-export function openCollabNotificationsStream(
-  reconnectEngine: HostReconnectEngine,
-  factory: CollabNotificationsStreamClientFactory,
-  onAuthError: (() => void) | null,
-): () => void {
-  let disposed = false;
-  let currentClient: CollabNotificationsStreamClientHandle | null = null;
-  let streamStatus: StreamConnectionStatus = "connecting";
-  let generation = 0;
-
-  // Offline / mid-reconnect mutations queued by click-time notification ID while
-  // the stream is not subscribed. Scoping every queued action to the exact IDs
-  // visible at click time ensures notifications that arrive later are never
-  // marked read or cleared on reconnect (matching legacy Yjs scope).
-  const pendingClearIds = new Set<string>();
-  const pendingMarkAsRead = new Map<string, number>();
-
-  function clearPendingMutations(): void {
-    pendingClearIds.clear();
-    pendingMarkAsRead.clear();
-  }
-
-  function applyPendingOverlay(
-    entries: ReadonlyArray<NotificationEntry>,
-  ): ReadonlyArray<NotificationEntry> {
-    if (pendingClearIds.size === 0 && pendingMarkAsRead.size === 0) {
-      return entries;
-    }
-    const result: NotificationEntry[] = [];
-    for (const entry of entries) {
-      if (pendingClearIds.has(entry.id)) continue;
-      if (entry.readAt === null) {
-        const readAt = pendingMarkAsRead.get(entry.id);
-        if (readAt !== undefined) {
-          result.push({ ...entry, readAt });
-          continue;
-        }
-      }
-      result.push(entry);
-    }
-    return result;
-  }
-
-  function flushPendingMutations(
-    client: CollabNotificationsStreamClientHandle,
-    snapshotEntries: ReadonlyArray<NotificationEntry>,
-  ): void {
-    if (pendingClearIds.size === 0 && pendingMarkAsRead.size === 0) {
-      return;
-    }
-    const clearIdsToReplay: string[] = [];
-    const readIdsToReplay: string[] = [];
-    for (const entry of snapshotEntries) {
-      if (pendingClearIds.has(entry.id)) {
-        clearIdsToReplay.push(entry.id);
-        continue;
-      }
-      if (entry.readAt === null && pendingMarkAsRead.has(entry.id)) {
-        readIdsToReplay.push(entry.id);
-      }
-    }
-    clearPendingMutations();
-    if (clearIdsToReplay.length > 0) {
-      client.clearAll(clearIdsToReplay);
-    }
-    if (readIdsToReplay.length === 1) {
-      client.markAsRead(readIdsToReplay[0]);
-    } else if (readIdsToReplay.length > 1) {
-      client.markAllAsRead(readIdsToReplay);
-    }
-  }
-
-  const mutator: CollabNotificationsMutator = {
-    markAsRead: (notificationId, readAt) => {
-      if (currentClient !== null && streamStatus === "open") {
-        currentClient.markAsRead(notificationId);
-        return;
-      }
-      if (!pendingClearIds.has(notificationId)) {
-        pendingMarkAsRead.set(notificationId, readAt);
-      }
-    },
-    markAllAsRead: (notificationIds, readAt) => {
-      if (currentClient !== null && streamStatus === "open") {
-        currentClient.markAllAsRead(notificationIds);
-        return;
-      }
-      for (const id of notificationIds) {
-        if (!pendingClearIds.has(id)) {
-          pendingMarkAsRead.set(id, readAt);
-        }
-      }
-    },
-    clearAll: (notificationIds) => {
-      if (currentClient !== null && streamStatus === "open") {
-        currentClient.clearAll(notificationIds);
-        return;
-      }
-      for (const id of notificationIds) {
-        pendingClearIds.add(id);
-        pendingMarkAsRead.delete(id);
-      }
-    },
-  };
-  replica.setCollabMutator(mutator);
-
-  const reopenScheduler = reconnectEngine.openReopenLane(() => {
-    currentClient?.close();
-    currentClient = null;
-    openClient();
-  }, isReopenableHostStreamClose);
-
-  function openClient(): void {
-    if (disposed) return;
-    generation += 1;
-    const clientGeneration = generation;
-    streamStatus = "connecting";
-    const isCurrent = (): boolean =>
-      !disposed && clientGeneration === generation;
-    let client: CollabNotificationsStreamClientHandle | null = null;
-    client = factory({
-      onSnapshot: (entries) => {
-        if (!isCurrent()) return;
-        streamStatus = "open";
-        const effectiveEntries = applyPendingOverlay(entries);
-        if (client !== null) {
-          flushPendingMutations(client, entries);
-        }
-        const projected = replica.projectEntries(effectiveEntries);
-        if (projected.changed) {
-          useNotificationsStore.setState({
-            entries: projected.entries,
-            entryIds: projected.entryIds,
-            unreadCount: projected.unreadCount,
-            revision: Date.now(),
-          });
-        }
-        reopenScheduler.resetBackoff();
-      },
-      onConnectionStatus: (status, reason) => {
-        if (!isCurrent()) return;
-        streamStatus = status;
-        useNotificationsStore.setState({ connectionStatus: status });
-        if (status !== "closed") return;
-        reopenScheduler.scheduleAfterClose(reason);
-        if (
-          reason !== null &&
-          reason.kind === "fatalError" &&
-          reason.details.code === "UNAUTHORIZED" &&
-          onAuthError !== null
-        ) {
-          onAuthError();
-        }
-      },
-    });
-    currentClient = client;
-  }
-
-  openClient();
-
-  return () => {
-    disposed = true;
-    clearPendingMutations();
-    reopenScheduler.dispose();
-    replica.clearCollabMutatorIf(mutator);
     currentClient?.close();
     currentClient = null;
   };
