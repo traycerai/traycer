@@ -111,6 +111,12 @@ function chatCreateAllowed(
   return sandboxStateAllowsPoolActions(sandbox?.state);
 }
 
+interface PressGuard {
+  readonly operation: EnvironmentCloud;
+  /** The press's sign-in and account preferences are both still the live ones. */
+  readonly current: () => boolean;
+}
+
 interface SandboxFlight {
   readonly isCurrent: () => boolean;
 }
@@ -241,17 +247,26 @@ function StartSandbox(
     return undefined;
   };
 
+  // Taken when the press lands, before anything is awaited: the start belongs
+  // to the sign-in and the preferences of the click, not of whatever answers.
+  const pressGuard = (): PressGuard => {
+    const operation = auth.environmentCloud();
+    const lifetime = captureAccountWriteLifetime();
+    return {
+      operation,
+      current: () =>
+        operation.onOriginSignIn() && accountWriteLifetimeCurrent(lifetime),
+    };
+  };
+
   const start = async (
     row: NewRowFacts,
     offer: SandboxCatalogue,
+    guard: PressGuard,
   ): Promise<void> => {
     const { configuration, shape } = row;
     if (shape === null) return;
-    const operation = auth.environmentCloud();
-    // The pick it saves belongs to the preferences of the click.
-    const lifetime = captureAccountWriteLifetime();
-    const current = (): boolean =>
-      operation.onOriginSignIn() && accountWriteLifetimeCurrent(lifetime);
+    const { operation, current } = guard;
     const release = claimSandboxFlight(
       auth,
       surfaceKey,
@@ -322,8 +337,10 @@ function StartSandbox(
   // After a failed read, the press reads the catalogue again and starts on
   // what it answers; presses while that read runs join it.
   const startAfterRead = async (row: NewRowFacts): Promise<void> => {
-    if (catalogue !== null) return start(row, catalogue);
+    const guard = pressGuard();
+    if (catalogue !== null) return start(row, catalogue, guard);
     const read = await catalogueQuery.refetch({ cancelRefetch: false });
+    if (!guard.current()) return;
     if (read.data === undefined) {
       toastFromAuthError(read.error, SANDBOX_SIZES_NOT_LOADED);
       return;
@@ -337,7 +354,7 @@ function StartSandbox(
     }).find(
       (candidate) => stageConfigurationKey(candidate.configuration) === key,
     );
-    if (fresh !== undefined) await start(fresh, read.data);
+    if (fresh !== undefined) await start(fresh, read.data, guard);
   };
 
   const rereading = catalogueState === "error" && catalogueQuery.isFetching;
