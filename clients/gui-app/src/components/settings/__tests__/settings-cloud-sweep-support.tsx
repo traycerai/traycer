@@ -18,14 +18,21 @@ import {
   vi,
 } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  hostRpcRouteOf,
+  settleProcessHostRpcTierPlan,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { ConnectionManifest } from "@traycer/protocol/framework/index";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import {
   mountTeamPageOnPoolBuild,
   poolSource,
@@ -36,6 +43,7 @@ import {
   LAPTOP_ID,
   refusals,
   reads,
+  streamBindings,
   STUDIO_ID,
 } from "./settings-cloud-sweep-record";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -45,6 +53,7 @@ import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import {
   SETTINGS_SECTIONS,
   visibleSettingsSections,
+  type SettingsSection,
   type SettingsSectionGroupId,
   type SettingsSectionId,
 } from "@/lib/settings-sections";
@@ -54,17 +63,19 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
 /**
- * The Settings sweep: every page of a group, mounted under the phone shell
- * with the app served by Traycer cloud (the process plan has a pool, and the
- * pool is the effective host) and two computers on the account - Studio, which
- * the app can connect to, and Laptop, which is registered but not connectable.
+ * The Settings sweep: every page of a group, mounted with the app served by
+ * Traycer cloud (the process plan has a pool, and the pool is the effective
+ * host) and two computers on the account - Studio, which the app can connect
+ * to, and Laptop, which is registered but not connectable.
  *
  * Client resolution is the real one: the window's binding, a real
  * `HostClient`, the real routing table. A page that names a computer is sent
- * to that computer; a page that reads through the window is sent to the pool,
- * and a computer's own method sent there is refused (`E_COMPUTER_NEEDED`).
- * Only the account's host lists are served by a fixture.
+ * to that computer; a page that reads through the window is sent to the pool
+ * or no host, and a computer's own method sent there is refused. Only the
+ * account's host lists are served by a fixture.
  */
+
+export type WindowShell = "phone" | "desktop" | "browser";
 
 type Scenario =
   | { readonly name: "the window"; readonly kind: "window" }
@@ -127,18 +138,38 @@ function serveFromCloud(): void {
   expect(authority.openPool().servingPeer).toMatchObject({ kind: "pool" });
 }
 
+function latestRegistryVersion(entry: object): {
+  readonly major: number;
+  readonly minor: number;
+} {
+  const majors = Object.keys(entry)
+    .map(Number)
+    .filter((n) => !Number.isNaN(n));
+  const major = Math.max(...majors);
+  const line: unknown = Reflect.get(entry, major);
+  const minor =
+    typeof line === "object" &&
+    line !== null &&
+    "latestMinor" in line &&
+    typeof line.latestMinor === "number"
+      ? line.latestMinor
+      : 0;
+  return { major, minor };
+}
+
 /** Studio's handshake: every method the registry names, at its current version. */
 function recordStudioManifest(): void {
   const manifest: ConnectionManifest = Object.fromEntries(
-    Object.keys(hostRpcRegistry).map((method) => [
+    Object.entries(hostRpcRegistry).map(([method, entry]) => [
       method,
-      { major: 1, minor: 0 },
+      latestRegistryVersion(entry),
     ]),
   );
   recordNegotiatedHostManifest(STUDIO_ID, manifest);
 }
 
 let harness: TeamPageHarness;
+let activeWindowShell: WindowShell = "phone";
 
 export function sweepHarness(): TeamPageHarness {
   return harness;
@@ -161,37 +192,110 @@ const IN_PLACE_STATE = [
 ].join(",");
 const CANT_REACH = /Can't reach/;
 export const RAW_REFUSAL =
-  /This needs one of your computers|The server pool does not serve this method|E_COMPUTER_NEEDED/;
-const ERROR_LINE = /Couldn't/;
+  /This needs one of your computers|The server pool does not serve this method|Cannot call host RPC|E_COMPUTER_NEEDED/;
+export const ERROR_LINE = /Couldn't/;
+
+/** Each error line on screen, with a few words before it, for a failure to name. */
+export function errorLines(text: string): string[] {
+  return [...text.matchAll(/.{0,60}Couldn't[^.]{0,60}/g)].map((m) => m[0]);
+}
+
+/** The methods the page asked for and the host each client addressed. */
+export function readSummary(): string[] {
+  return [...new Set(reads.map((r) => `${r.method}@${r.hostId ?? "none"}`))];
+}
 
 /** One report line per refused method, with the components that asked for it. */
 export function refusalReport(): string[] {
-  return [...new Set(refusals.map((r) => `${r.method} -> ${r.targetHostId}`))]
-    .sort()
-    .map((line) => {
-      const method = line.split(" -> ")[0];
-      const chains = new Set(
-        reads
-          .filter(
-            (read) => read.method === method && read.hostId === POOL_HOST_ID,
-          )
-          .map((read) => read.chain.join(" < ")),
-      );
-      return `${line}  via ${[...chains].join(" | ") || "(no recorded read)"}`;
-    });
+  return [
+    ...nullBoundReadReport(),
+    ...[...new Set(refusals.map((r) => `${r.kind} ${r.method} -> ${r.target}`))]
+      .sort()
+      .map((line) => {
+        const [, method, , target] = line.split(" ");
+        const chains = new Set(
+          reads
+            .filter(
+              (read) =>
+                read.method === method &&
+                (target === "pool"
+                  ? read.hostId === POOL_HOST_ID
+                  : read.hostId === null),
+            )
+            .map((read) => read.chain.join(" < ")),
+        );
+        return `${line}  via ${[...chains].join(" | ") || "(no recorded read)"}`;
+      }),
+  ];
+}
+
+/**
+ * One line per computer-only read (a `target-host` or `sender-host` method)
+ * whose client addresses no host or the pool. Such a read is disabled by the
+ * client's readiness and never reaches the routing table, so the refusal
+ * report cannot see it. A stream bound to no host is listed the same way.
+ */
+export function nullBoundReadReport(): string[] {
+  const lines = new Set<string>();
+  for (const read of reads) {
+    const route = hostRpcRouteOf(read.method);
+    if (route !== "target-host" && route !== "sender-host") continue;
+    if (read.hostId !== null && read.hostId !== POOL_HOST_ID) continue;
+    lines.add(
+      `read ${read.method} -> ${read.hostId === null ? "none" : "pool"}  via ${read.chain.join(" < ")}`,
+    );
+  }
+  for (const binding of streamBindings) {
+    if (binding.hostId !== null && binding.hostId !== POOL_HOST_ID) continue;
+    lines.add(
+      `stream binding -> ${binding.hostId === null ? "none" : "pool"}  via ${binding.chain.join(" < ")}`,
+    );
+  }
+  return [...lines].sort();
+}
+
+function applyWindowShell(shell: WindowShell): void {
+  activeWindowShell = shell;
+  if (shell === "phone") {
+    setMobileApp(true);
+    setPhoneLayoutOnly(true);
+    installPhoneViewport(390);
+    return;
+  }
+  setMobileApp(false);
+  setPhoneLayoutOnly(false);
+  installPhoneViewport(1280);
+}
+
+function sweepRunnerHost(shell: WindowShell): IRunnerHost {
+  if (shell === "browser") {
+    return { ...harness.runnerHost, hasLocalHost: false };
+  }
+  return harness.runnerHost;
+}
+
+/** Sections offered in `shell`, without leaking module-level mobile flags. */
+export function sectionsForShell(
+  shell: WindowShell,
+): readonly SettingsSection[] {
+  setMobileApp(shell === "phone");
+  try {
+    return visibleSettingsSections();
+  } finally {
+    setMobileApp(false);
+  }
 }
 
 /** Registers the cloud-served window and the two computers around each case. */
-export function registerSweepHarness(): void {
+export function registerSweepHarness(shell: WindowShell): void {
   beforeAll(() => {
     settleProcessHostRpcTierPlan(poolEntry);
   });
   beforeEach(() => {
-    setMobileApp(true);
-    setPhoneLayoutOnly(true);
-    installPhoneViewport(390);
+    applyWindowShell(shell);
     refusals.length = 0;
     reads.length = 0;
+    streamBindings.length = 0;
     harness = mountTeamPageOnPoolBuild(poolSource("owner"), {
       "environment.list": () => ({
         environments: [
@@ -208,6 +312,108 @@ export function registerSweepHarness(): void {
           },
         ],
       }),
+      "providers.list": () => ({ providers: [], native: null }),
+      "providers.fallbackPolicy.get": () => ({
+        policy: {
+          enabled: false,
+          ladder: ["profile", "tier", "wait", "notify"],
+          graceWindowSeconds: 15,
+          maxWaitMinutes: 360,
+          returnToPreferred: "prompt",
+          tierGroups: [
+            {
+              id: "fast",
+              candidates: [
+                {
+                  harnessId: "claude",
+                  modelFamily: "sonnet*",
+                  reasoningEffort: null,
+                },
+              ],
+            },
+          ],
+          defaultTierGroupId: "fast",
+        },
+        storedPolicyUnreadable: false,
+        inFlightCount: 0,
+        source: "own",
+      }),
+      "providers.fallbackPolicy.previewTierGroups": () => ({
+        candidates: [],
+      }),
+      "agent.gui.listHarnesses": () => ({ harnesses: [] }),
+      "host.status": () => ({
+        ready: true,
+        hostVersion: "1.5.0",
+        protocolVersion: { major: 1, minor: 2 },
+        busy: false,
+        busySessionCount: 0,
+        updateProgress: null,
+        busyBreakdown: null,
+        updateOperation: null,
+        updateTransaction: null,
+        storeFormats: null,
+        install: null,
+        processMemory: null,
+        crossHostMessaging: null,
+        sessions: null,
+        updatesExternallyManaged: null,
+        previousExit: null,
+      }),
+      "host.identity.get": () => ({
+        systemName: "Studio",
+        customName: null,
+        effectiveName: "Studio",
+      }),
+      "host.getInstallationInfo": () => ({ status: "unmanaged" as const }),
+      "host.update.check": () => ({
+        outcome: "ok" as const,
+        effectiveIncludePreReleases: false,
+        includePreReleasesSource: "stable-default" as const,
+        manifest: {
+          schemaVersion: 1 as const,
+          generatedAt: "2026-08-12T00:00:00Z",
+          latest: "1.5.0",
+          versions: [],
+        },
+      }),
+      "host.service.status": () => ({
+        outcome: "ok" as const,
+        state: "running" as const,
+        label: "ai.traycer.host",
+        manifestPath: "/tmp/ai.traycer.host.plist",
+      }),
+      "config.logLevels.get": () => ({
+        cliLogLevel: "info" as const,
+        hostLogLevel: "info" as const,
+      }),
+      "diagnostics.logs.list": () => ({ logs: [] }),
+      "config.shell.get": () => ({
+        path: "/bin/zsh",
+        args: [],
+        synthesised: false,
+        entries: [],
+      }),
+      "config.env.list": () => ({ entries: [] }),
+      "environment.configuration.guide.get": () => ({
+        outcome: "unset",
+        revision: "rev-1",
+      }),
+      "worktree.getAutoCleanupPolicy": () => ({
+        enabled: true,
+        inactivityDays: 14,
+        revision: 1,
+        updatedAt: null,
+        updatedByUserId: null,
+        lastEvaluatedAt: null,
+        nextEvaluationAt: null,
+        pausedReason: null,
+        bounds: { minDays: 1, maxDays: 90 },
+      }),
+      "worktree.listAutoCleanupRuns": () => ({
+        runs: [],
+        nextCursor: null,
+      }),
       "environment.host.list": () => ({
         hosts: [
           { ...reachableHost, hostId: STUDIO_ID, hostLabel: "Studio" },
@@ -220,6 +426,8 @@ export function registerSweepHarness(): void {
         ],
       }),
     });
+    harness.auth.listSandboxes = () =>
+      Promise.resolve({ kind: "ok", response: { sandboxes: [] } });
     recordStudioManifest();
     serveFromCloud();
   });
@@ -249,7 +457,8 @@ export function describeSweep(
   groups: readonly SettingsSectionGroupId[],
   only: readonly SettingsSectionId[] | null,
 ): void {
-  const sections = visibleSettingsSections().filter(
+  const shell: WindowShell = "phone";
+  const sections = sectionsForShell(shell).filter(
     (section) =>
       groups.includes(section.group) &&
       (only === null || only.includes(section.id)),
@@ -257,7 +466,7 @@ export function describeSweep(
   const groupOf = new Map(SETTINGS_SECTIONS.map((s) => [s.id, s.group]));
   const scoped = groups.includes("personal") || groups.includes("host");
 
-  registerSweepHarness();
+  registerSweepHarness(shell);
 
   describe(`settings cloud sweep, ${title}: served by Traycer cloud, phone shell`, () => {
     for (const scenario of SCENARIOS) {
@@ -275,25 +484,29 @@ export function describeSweep(
           const { SettingsPanelForSection } =
             await import("@/components/settings/settings-modal-content");
           const view = render(
-            <RunnerHostProvider runnerHost={harness.runnerHost}>
-              <PhoneTheme>
-                <harness.Wrapper>
-                  <SettingsPanelForSection section={section.id} />
-                </harness.Wrapper>
-              </PhoneTheme>
-            </RunnerHostProvider>,
+            sweepTree(
+              createElement(SettingsPanelForSection, { section: section.id }),
+            ),
           );
           await settle();
 
           // (a) Traycer cloud serves no computer's own method.
           expect(refusalReport()).toEqual([]);
-          // (b) A computer's own section (the Host group) held on an
-          // unreachable computer keeps its place - the gate's notice, the
-          // page's own "can't reach" line or "Connect a computer" - and never
-          // draws an error line or a raw refusal.
+          // (b) No page draws a refusal or an error line in the window or on
+          // an unreachable computer.
+          const text = view.container.textContent;
+          expect(text).not.toMatch(RAW_REFUSAL);
+          if (scenario.kind === "window") {
+            expect({ errors: errorLines(text), reads: readSummary() }).toEqual({
+              errors: [],
+              reads: readSummary(),
+            });
+          }
+          // A computer's own section (the Host group) held on an unreachable
+          // computer keeps its place - the gate's notice, the page's own
+          // "can't reach" line or "Connect a computer" - and never draws an
+          // error line.
           if (scenario.kind !== "window" && !scenario.reachable) {
-            const text = view.container.textContent;
-            expect(text).not.toMatch(RAW_REFUSAL);
             if (group === "host") {
               expect(text).not.toMatch(ERROR_LINE);
               const inPlace =
@@ -310,17 +523,57 @@ export function describeSweep(
   });
 }
 
-/** The phone shell's providers around `children`, over the cloud-served window. */
+export function selectComputerScope(
+  kind: "host-group" | "environment-dropdown",
+  hostId: string,
+  hostName: string,
+): void {
+  applyScenario({
+    name: kind,
+    kind,
+    hostId,
+    hostName,
+    reachable: hostId === STUDIO_ID,
+  });
+}
+
+/** Sweeps every section `shell` shows under the cloud-served window. */
+export function describeWindowSweep(title: string, shell: WindowShell): void {
+  const sections = sectionsForShell(shell);
+  registerSweepHarness(shell);
+
+  describe(`settings cloud sweep, ${title}: served by Traycer cloud`, () => {
+    for (const section of sections) {
+      it(`${section.id} with the window sends no computer-only method to Traycer cloud`, async () => {
+        const view = await renderSection(section.id);
+        expect(refusalReport()).toEqual([]);
+        const text = view.container.textContent;
+        expect(text).not.toMatch(RAW_REFUSAL);
+        expect({ errors: errorLines(text), reads: readSummary() }).toEqual({
+          errors: [],
+          reads: readSummary(),
+        });
+      });
+    }
+  });
+}
+
+/** The active shell's providers around `children`, over the cloud-served window. */
 export function sweepTree(children: ReactNode): ReactElement {
   return createElement(RunnerHostProvider, {
-    runnerHost: harness.runnerHost,
+    runnerHost: sweepRunnerHost(activeWindowShell),
     children: createElement(PhoneTheme, {
-      children: createElement(harness.Wrapper, { children }),
+      children: createElement(harness.Wrapper, {
+        children: createElement(ConfigurationSourceContext.Provider, {
+          value: { kind: "host" },
+          children,
+        }),
+      }),
     }),
   });
 }
 
-/** Mounts one section the way the phone shell does, and waits for its reads to settle. */
+/** Mounts one section the way the shell does, and waits for its reads to settle. */
 export async function renderSection(
   section: SettingsSectionId,
 ): Promise<RenderResult> {

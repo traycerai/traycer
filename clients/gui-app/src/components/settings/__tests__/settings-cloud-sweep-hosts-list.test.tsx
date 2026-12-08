@@ -20,16 +20,34 @@ vi.mock(
       await original<
         typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
       >();
-    const { recordingDecide } = await import("./settings-cloud-sweep-record");
-    return {
-      ...actual,
-      decideHostRpcDispatch: recordingDecide(
-        actual.decideHostRpcDispatch,
-        actual.hostRpcRouteOf,
-      ),
-    };
+    const { recordingRouting } = await import("./settings-cloud-sweep-record");
+    return { ...actual, ...recordingRouting(actual) };
   },
 );
+vi.mock("@/hooks/host/use-host-stream-client-for", async (original) => {
+  const actual =
+    await original<typeof import("@/hooks/host/use-host-stream-client-for")>();
+  const { recordingStreamBinding } =
+    await import("./settings-cloud-sweep-record");
+  return {
+    ...actual,
+    useHostStreamClientFor: recordingStreamBinding(
+      actual.useHostStreamClientFor,
+    ),
+  };
+});
+vi.mock("@/hooks/host/use-host-queries", async (original) => {
+  const actual =
+    await original<typeof import("@/hooks/host/use-host-queries")>();
+  const { recordingQueries } = await import("./settings-cloud-sweep-record");
+  return {
+    ...actual,
+    useHostQueries: recordingQueries(actual.useHostQueries),
+    useHostQueriesWithResponseMap: recordingQueries(
+      actual.useHostQueriesWithResponseMap,
+    ),
+  };
+});
 vi.mock("@/hooks/host/use-host-query", async (original) => {
   const actual = await original<typeof import("@/hooks/host/use-host-query")>();
   const { recordingRead } = await import("./settings-cloud-sweep-record");
@@ -55,7 +73,7 @@ function Picker(): ReactNode {
   return createElement(EnvironmentPicker, { scope: usePersonalHostScope() });
 }
 
-registerSweepHarness();
+registerSweepHarness("phone");
 afterEach(cleanup);
 
 describe("Settings' computers list, served by Traycer cloud", () => {

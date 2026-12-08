@@ -1,6 +1,7 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   decideHostRpcDispatch,
+  decideHostStreamDispatch,
   hostRpcRouteOf,
   HostRpcDispatchDecision,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -16,8 +17,10 @@ export const STUDIO_ID = mockRemoteHostEntry.hostId;
 export const LAPTOP_ID = "computer-away";
 
 interface Refusal {
+  readonly kind: "unary" | "stream";
   readonly method: string;
-  readonly targetHostId: string;
+  /** Where the call was aimed: the pool, or no host at all. */
+  readonly target: "pool" | "none";
 }
 
 interface RecordedRead {
@@ -29,10 +32,22 @@ interface RecordedRead {
 export const refusals: Refusal[] = [];
 export const reads: RecordedRead[] = [];
 
+function refusedTarget(
+  route: string | null | undefined,
+  entry: { readonly hostId?: string | null } | null | undefined,
+  decision: HostRpcDispatchDecision,
+): "pool" | "none" | null {
+  if (decision.kind !== "refuse") return null;
+  if (route !== "target-host" && route !== "sender-host") return null;
+  const hostId = entry?.hostId;
+  if (hostId === null || hostId === undefined) return "none";
+  return hostId === POOL_HOST_ID ? "pool" : null;
+}
+
 /**
  * The routing table's own decision, recording each refusal of a computer's own
- * method (a `target-host` or `sender-host` route) aimed at the pool, whatever
- * code the refusal carries.
+ * method (a `target-host` or `sender-host` route) aimed at the pool or at no
+ * host, whatever code the refusal carries.
  */
 export function recordingDecide(
   actual: typeof decideHostRpcDispatch,
@@ -40,15 +55,48 @@ export function recordingDecide(
 ): typeof decideHostRpcDispatch {
   return (...args): HostRpcDispatchDecision => {
     const decision = actual(...args);
-    const route = routeOf(args[0]);
-    if (
-      decision.kind === "refuse" &&
-      args[2]?.hostId === POOL_HOST_ID &&
-      (route === "target-host" || route === "sender-host")
-    ) {
-      refusals.push({ method: args[0], targetHostId: POOL_HOST_ID });
+    const target = refusedTarget(routeOf(args[0]), args[2], decision);
+    if (target !== null) {
+      refusals.push({ kind: "unary", method: args[0], target });
     }
     return decision;
+  };
+}
+
+/** The same rule for a stream subscription's decision. */
+export function recordingStreamDecide(
+  actual: typeof decideHostStreamDispatch,
+  routes: Readonly<Record<string, string>>,
+): typeof decideHostStreamDispatch {
+  return (...args): HostRpcDispatchDecision => {
+    const decision = actual(...args);
+    const target = refusedTarget(routes[args[0]], args[1], decision);
+    if (target !== null) {
+      refusals.push({ kind: "stream", method: args[0], target });
+    }
+    return decision;
+  };
+}
+
+/** The routing module's own exports with the two dispatch decisions recording. */
+export function recordingRouting(actual: {
+  readonly decideHostRpcDispatch: typeof decideHostRpcDispatch;
+  readonly hostRpcRouteOf: typeof hostRpcRouteOf;
+  readonly decideHostStreamDispatch: typeof decideHostStreamDispatch;
+  readonly HOST_STREAM_RPC_ROUTES: Readonly<Record<string, string>>;
+}): {
+  readonly decideHostRpcDispatch: typeof decideHostRpcDispatch;
+  readonly decideHostStreamDispatch: typeof decideHostStreamDispatch;
+} {
+  return {
+    decideHostRpcDispatch: recordingDecide(
+      actual.decideHostRpcDispatch,
+      actual.hostRpcRouteOf,
+    ),
+    decideHostStreamDispatch: recordingStreamDecide(
+      actual.decideHostStreamDispatch,
+      actual.HOST_STREAM_RPC_ROUTES,
+    ),
   };
 }
 
@@ -80,5 +128,72 @@ export function recordingRead<Args extends ReadOptions, Result>(
       chain: componentChain(),
     });
     return actual(args);
+  };
+}
+
+function activeHostIdOf(client: unknown): string | null {
+  if (typeof client !== "object" || client === null) return null;
+  const read: unknown = Reflect.get(client, "getActiveHostId");
+  if (typeof read !== "function") return null;
+  const hostId: unknown = Reflect.apply(read, client, []);
+  return typeof hostId === "string" ? hostId : null;
+}
+
+function requestMethods(options: unknown): readonly string[] {
+  if (typeof options !== "object" || options === null) return [];
+  const requests: unknown = Reflect.get(options, "requests");
+  if (!Array.isArray(requests)) return [];
+  return requests.flatMap((request: unknown) => {
+    const method: unknown =
+      typeof request === "object" && request !== null
+        ? Reflect.get(request, "method")
+        : undefined;
+    return typeof method === "string" ? [method] : [];
+  });
+}
+
+/** Wraps a batched read hook so each request records its method, its client's host and the component chain. */
+export function recordingQueries<Hook extends (...args: never[]) => unknown>(
+  actual: Hook,
+): Hook {
+  return new Proxy(actual, {
+    apply(target, thisArg, args: unknown[]) {
+      const options: unknown = args[0];
+      const hostId = activeHostIdOf(
+        typeof options === "object" && options !== null
+          ? Reflect.get(options, "client")
+          : null,
+      );
+      const chain = componentChain();
+      for (const method of requestMethods(options)) {
+        reads.push({ method, hostId, chain });
+      }
+      const result: unknown = Reflect.apply(target, thisArg, args);
+      return result;
+    },
+  });
+}
+
+interface RecordedStreamBinding {
+  readonly hostId: string | null;
+  readonly chain: readonly string[];
+}
+
+export const streamBindings: RecordedStreamBinding[] = [];
+
+/** Wraps the stream-client hook so each call records the host it is bound to and the component chain. */
+export function recordingStreamBinding<
+  Target extends { readonly hostId: string } | null,
+  Auth,
+  Result,
+>(
+  actual: (target: Target, auth: Auth) => Result,
+): (target: Target, auth: Auth) => Result {
+  return (target, auth) => {
+    streamBindings.push({
+      hostId: target?.hostId ?? null,
+      chain: componentChain(),
+    });
+    return actual(target, auth);
   };
 }
