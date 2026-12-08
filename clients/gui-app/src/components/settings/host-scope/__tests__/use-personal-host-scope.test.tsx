@@ -158,8 +158,6 @@ const harness = vi.hoisted(() => ({
   hosts: [] as HostScopeOption[],
   pageDefault: null as string | null,
   activeHostId: null as string | null,
-  /** `undefined` reads the real selection store. */
-  poolWithoutComputer: undefined as boolean | undefined,
   ambientClient: null as HostClient<HostRpcRegistry> | null,
   overrideClient: null as HostClient<HostRpcRegistry> | null,
   realSelection: false,
@@ -205,18 +203,6 @@ vi.mock("@/lib/host", async (importOriginal) => {
         throw new Error("ambient client not installed");
       }
       return harness.ambientClient;
-    },
-  };
-});
-
-vi.mock("@/lib/host/serving-decision", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@/lib/host/serving-decision")>();
-  return {
-    ...actual,
-    usePoolWithoutComputer: () => {
-      const stored = actual.usePoolWithoutComputer();
-      return harness.poolWithoutComputer ?? stored;
     },
   };
 });
@@ -368,7 +354,6 @@ function renderBothScopes(initialHostId: string | null) {
 
 afterEach(() => {
   cleanup();
-  harness.poolWithoutComputer = undefined;
   useSettingsEnvironmentPickStore.setState({
     pick: null,
     defaultPick: PERSONAL_PICK,
@@ -526,7 +511,21 @@ describe("usePersonalComputerScope on Traycer cloud", () => {
   });
 
   it("reads the first listed computer through its own requester", () => {
-    harness.poolWithoutComputer = true;
+    // Both computers are listed but dead, so the authority derives no
+    // effective computer and the pool serves.
+    const authority = mountTestSelectionAuthority({
+      hosts: [WINDOW_HOST_ID, PICKED_HOST_ID].map((hostId) => ({
+        hostId,
+        kind: "remote" as const,
+        teamOwned: false,
+        route: "relay" as const,
+      })),
+      pool: "ready",
+    });
+    authority.openPool();
+    authority.goCold(WINDOW_HOST_ID);
+    authority.goCold(PICKED_HOST_ID);
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBeNull();
     harness.hosts = [
       hostRow(WINDOW_HOST_ID, false),
       hostRow(PICKED_HOST_ID, false),
