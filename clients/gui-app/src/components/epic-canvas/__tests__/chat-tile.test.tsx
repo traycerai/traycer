@@ -6478,7 +6478,7 @@ describe("<ChatTile />", () => {
     { role: "viewer", ownsChat: true, rest: "stopped" },
     { role: "viewer", ownsChat: false, rest: "suspended" },
   ] as const)(
-    "keeps the resting tile sendable only for the owner ($role, owns chat: $ownsChat, $rest)",
+    "keeps the resting tile sendable only for the owner, and its agent's sandboxes Open only for a viewer ($role, owns chat: $ownsChat, $rest)",
     async ({ role, ownsChat, rest }) => {
       if (!ownsChat) {
         useAuthStore.setState({
@@ -6492,6 +6492,25 @@ describe("<ChatTile />", () => {
       }
       chatHarness.teardown();
       chatHarness.install(role, []);
+      // The card and the dock row offer a sandbox's actions only once the
+      // viewer's own list read has answered.
+      poolChatRoutingTestState.directoryEnabled = true;
+      const { listSandboxes } = poolComposerActionsTestState.auth;
+      listSandboxes.mockResolvedValue({
+        kind: "ok",
+        response: { sandboxes: [] },
+      });
+      onTestFinished(() => {
+        listSandboxes.mockReset();
+      });
+      const madeByAgent = sandboxSummaryFixture({
+        id: "box-made",
+        hostId: "box-made-host",
+        displayName: "box-made",
+        environmentId: PERSONAL_SANDBOX_ENVIRONMENT,
+        createdByAgentId: CHAT_ARTIFACT.id,
+        createdByTaskId: EPIC_ID,
+      });
       taskSandboxTestState.personalEnvironmentId = PERSONAL_SANDBOX_ENVIRONMENT;
       taskSandboxTestState.sandboxes = [
         sandboxSummaryFixture({
@@ -6499,6 +6518,7 @@ describe("<ChatTile />", () => {
           displayName: "resting-box",
           environmentId: PERSONAL_SANDBOX_ENVIRONMENT,
         }),
+        madeByAgent,
       ];
       sandboxCatalogueTestState.catalogue = {
         providers: [],
@@ -6513,8 +6533,20 @@ describe("<ChatTile />", () => {
           environmentId: PERSONAL_SANDBOX_ENVIRONMENT,
           state: rest,
         }),
+        madeByAgent,
       ];
       act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: role,
+          queueItems: [],
+          settings: null,
+          messages: [
+            hostUserMessage(),
+            sandboxCreateAssistantMessage(["box-made"]),
+          ],
+          activeTurn: null,
+        });
         chatHarness
           .callbacks()
           .onConnectionStatus("reconnecting", null, null, null);
@@ -6534,6 +6566,19 @@ describe("<ChatTile />", () => {
         "No sandbox is running this agent",
       );
       expect(document.body.textContent).not.toContain("is offline");
+      const offered =
+        role === "owner"
+          ? ["Open box-made", "Suspend box-made", "Destroy box-made"]
+          : ["Open box-made"];
+      await waitFor(() => {
+        for (const surface of ["sandbox-created-card", "chat-sandboxes-row"]) {
+          expect(
+            within(screen.getByTestId(surface))
+              .getAllByRole("button")
+              .map((button) => button.getAttribute("aria-label")),
+          ).toEqual(offered);
+        }
+      });
       if (ownsChat) {
         expect(document.body.textContent).not.toContain("Read-only viewer");
         const send = screen.getByRole("button", { name: "Send" });
@@ -6566,8 +6611,8 @@ describe("<ChatTile />", () => {
     },
   );
 
-  it("offers Open on created sandboxes to owners and viewers, with Stop available only to the owner", async () => {
-    // The binding carries the sandbox verbs a Stop is sent through. Its list
+  it("offers Open on created sandboxes to owners and viewers, with Suspend and Destroy available only to the owner", async () => {
+    // The binding carries the sandbox verbs a Suspend is sent through. Its list
     // read has to answer, or a row reads as kept from before a failed one.
     poolChatRoutingTestState.directoryEnabled = true;
     const { listSandboxes, runSandboxVerb } = poolComposerActionsTestState.auth;
@@ -6620,10 +6665,10 @@ describe("<ChatTile />", () => {
       );
     type Offered = Record<(typeof states)[number], string[]>;
     const ownerActions: Offered = {
-      awake: ["Open box-awake", "Stop box-awake"],
-      suspended: ["Open box-suspended"],
-      stopped: ["Open box-stopped"],
-      failed: ["Open box-failed"],
+      awake: ["Open box-awake", "Suspend box-awake", "Destroy box-awake"],
+      suspended: ["Open box-suspended", "Destroy box-suspended"],
+      stopped: ["Open box-stopped", "Destroy box-stopped"],
+      failed: ["Open box-failed", "Destroy box-failed"],
     };
     /** The cards come in call order; the dock's rows, made together, by id. */
     const expectOffered = (offered: Offered): void => {
@@ -6634,12 +6679,12 @@ describe("<ChatTile />", () => {
         states.toSorted().map((state) => offered[state]),
       );
     };
-    const pressStop = async (): Promise<void> => {
+    const pressSuspend = async (): Promise<void> => {
       const [awakeCard] = screen.getAllByTestId("sandbox-created-card");
       fireEvent.click(
-        within(awakeCard).getByRole("button", { name: "Stop box-awake" }),
+        within(awakeCard).getByRole("button", { name: "Suspend box-awake" }),
       );
-      await screen.findByTestId("sandbox-confirm-stop");
+      await screen.findByTestId("sandbox-confirm-suspend");
     };
 
     const queryClient = new QueryClient({
@@ -6650,18 +6695,19 @@ describe("<ChatTile />", () => {
     snapshotFor("owner");
     await waitFor(() => expectOffered(ownerActions));
 
-    // A Stop that fails leaves the owner its Retry and Details.
-    await pressStop();
+    // A Suspend that fails leaves the owner its Retry and Details.
+    await pressSuspend();
     fireEvent.click(
-      within(screen.getByTestId("sandbox-confirm-stop")).getByRole("button", {
-        name: "Stop",
-      }),
+      within(screen.getByTestId("sandbox-confirm-suspend")).getByRole(
+        "button",
+        { name: "Suspend" },
+      ),
     );
-    const stopFailed: Offered = {
+    const suspendFailed: Offered = {
       ...ownerActions,
       awake: [...ownerActions.awake, "Retry", "Details"],
     };
-    await waitFor(() => expectOffered(stopFailed));
+    await waitFor(() => expectOffered(suspendFailed));
 
     // The failure stays once the row is no longer awake, as in Settings.
     const listed = taskSandboxTestState.sandboxes;
@@ -6679,17 +6725,17 @@ describe("<ChatTile />", () => {
     await waitFor(() =>
       expectOffered({
         ...ownerActions,
-        awake: ["Open box-awake", "Retry", "Details"],
+        awake: ["Open box-awake", "Destroy box-awake", "Retry", "Details"],
       }),
     );
     await listAnswers(listed);
-    await waitFor(() => expectOffered(stopFailed));
+    await waitFor(() => expectOffered(suspendFailed));
 
     // The confirmation open and the failure showing, the access turns viewer.
-    await pressStop();
+    await pressSuspend();
     snapshotFor("viewer");
     await waitFor(() => {
-      expect(screen.queryByTestId("sandbox-confirm-stop")).toBeNull();
+      expect(screen.queryByTestId("sandbox-confirm-suspend")).toBeNull();
       expectOffered({
         awake: ["Open box-awake"],
         suspended: ["Open box-suspended"],

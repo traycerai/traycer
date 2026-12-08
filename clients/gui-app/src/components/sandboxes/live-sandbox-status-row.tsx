@@ -1,31 +1,38 @@
 import { useState, type ReactNode } from "react";
 import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import { SandboxStopDialog } from "@/components/hosts/sandbox-confirm-dialogs";
+import {
+  SandboxDestroyDialog,
+  SandboxStopDialog,
+  SandboxSuspendDialog,
+} from "@/components/hosts/sandbox-confirm-dialogs";
 import { toastSandboxVerbOutcome } from "@/components/hosts/sandbox-confirm-model";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import {
-  SandboxOpenStopButtonsView,
   SandboxStatusRow,
+  SandboxStatusRowButtonsView,
   type SandboxStatusRowDensity,
 } from "@/components/sandboxes/sandbox-status-row";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
+import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import {
   sandboxOperationShown,
   useSandboxOperation,
   type SandboxRowOperation,
+  type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
-  sandboxOpenStopOffer,
+  sandboxCardOffer,
   sandboxIdleTag,
   sandboxShapeTags,
   sandboxStatusPills,
   sandboxStatusQuiet,
   sandboxStatusTimer,
+  type SandboxCardOffer,
 } from "@/lib/sandboxes/sandbox-status-row";
 import { requestSandboxesPageConfiguration } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
@@ -38,7 +45,7 @@ interface LiveSandboxStatusRowProps {
    * up; `null` on a surface that has no start to count from.
    */
   readonly creatingSince: number | null;
-  /** A read-only surface can open sandbox information but cannot stop it. */
+  /** A read-only surface can open sandbox information and change nothing. */
   readonly readOnly: boolean;
   readonly className: string | undefined;
   readonly testId: string | undefined;
@@ -46,27 +53,23 @@ interface LiveSandboxStatusRowProps {
 
 /**
  * A listed sandbox as the status row: its live state, how long, its details,
- * and Open and Stop where it offers them. The chat card and the Sandboxes
- * panel both mount this for a sandbox the list holds.
+ * and Open, Suspend (or Stop) and Destroy where it offers them. The chat card
+ * and the Sandboxes panel both mount this for a sandbox the list holds.
  */
 export function LiveSandboxStatusRow(
   props: LiveSandboxStatusRowProps,
 ): ReactNode {
   const { summary, density } = props;
-  const offer = sandboxOpenStopOffer(summary);
-  const stopOffered = !props.readOnly && offer.stop;
+  const listed = sandboxCardOffer(summary);
+  const offer: SandboxCardOffer = props.readOnly
+    ? { open: listed.open, rest: null, destroy: false }
+    : listed;
   const operation = useSandboxOperation(summary.id);
-  const stopFailure =
-    !props.readOnly && operation?.kind === "failed" && operation.verb === "stop"
-      ? sandboxOperationShown(operation, () => stopOffered)
-      : null;
-  const quiet = sandboxStatusQuiet(summary.state);
-  const idleTag = quiet
-    ? null
-    : sandboxIdleTag(
-        summary,
-        summary.idleMinutes ?? STAGE_DEFAULT_IDLE_MINUTES,
-      );
+  const notice = props.readOnly ? null : cardNotice(operation, offer);
+  const idleTag = sandboxIdleTag(
+    summary,
+    summary.idleMinutes ?? STAGE_DEFAULT_IDLE_MINUTES,
+  );
   const shape = sandboxShapeTags(summary);
   return (
     <SandboxStatusRow
@@ -78,43 +81,63 @@ export function LiveSandboxStatusRow(
       details={idleTag === null ? shape : [...shape, idleTag]}
       actions={
         offer.open ? (
-          <SandboxOpenStopButtons summary={summary} stopOffered={stopOffered} />
+          <SandboxStatusRowButtons summary={summary} offer={offer} />
         ) : null
       }
       notice={
-        stopFailure === null ? null : (
-          <SandboxStopFailure summary={summary} failure={stopFailure} />
+        notice === null ? null : (
+          <SandboxCardNotice summary={summary} operation={notice} />
         )
       }
-      quiet={quiet}
+      quiet={sandboxStatusQuiet(summary.state)}
       className={props.className}
       testId={props.testId}
     />
   );
 }
 
-function SandboxOpenStopButtons(props: {
+/** The verbs the card's buttons ask for, each through its confirmation. */
+type CardVerb = "suspend" | "stop" | "destroy";
+
+function isCardVerb(verb: SandboxRowVerb): verb is CardVerb {
+  return verb === "suspend" || verb === "stop" || verb === "destroy";
+}
+
+function cardOffers(offer: SandboxCardOffer, verb: SandboxRowVerb): boolean {
+  return verb === "destroy" ? offer.destroy : verb === offer.rest;
+}
+
+/**
+ * What the card says of its last action: a Suspend, Stop or Destroy that
+ * failed, or a guarded Destroy the server skipped because the sandbox woke.
+ */
+function cardNotice(
+  operation: SandboxRowOperation | null,
+  offer: SandboxCardOffer,
+): SandboxRowOperation | null {
+  if (operation?.kind === "skipped") return operation;
+  if (operation?.kind !== "failed" || !isCardVerb(operation.verb)) return null;
+  return sandboxOperationShown(operation, (verb) => cardOffers(offer, verb));
+}
+
+function SandboxStatusRowButtons(props: {
   readonly summary: SandboxSummary;
-  readonly stopOffered: boolean;
+  readonly offer: SandboxCardOffer;
 }): ReactNode {
-  const { summary, stopOffered } = props;
+  const { summary, offer } = props;
   const { openSettings } = useSystemTabModalActions();
   const operation = useSandboxOperation(summary.id);
-  const pending = operation?.kind === "pending";
-  const stopPending = pending && operation.verb === "stop";
-  const [confirmingStop, setConfirmingStop] = useState(false);
-  // The confirmation closes once Stop is no longer offered, as the Settings
-  // row's does. Cleared during render, not masked, so a sandbox that wakes
-  // again never reopens it.
-  if (confirmingStop && !stopOffered) setConfirmingStop(false);
+  const [dialog, setDialog] = useState<CardVerb | null>(null);
+  // A confirmation closes once its action is no longer offered, as the
+  // Settings row's does. Cleared during render, not masked, so a sandbox that
+  // comes back never reopens it.
+  if (dialog !== null && !cardOffers(offer, dialog)) setDialog(null);
   return (
     <>
-      <SandboxOpenStopButtonsView
+      <SandboxStatusRowButtonsView
         name={summary.displayName}
-        openOffered
-        stopOffered={stopOffered}
-        pending={pending}
-        stopPending={stopPending}
+        offer={offer}
+        pendingVerb={operation?.kind === "pending" ? operation.verb : null}
         onOpen={() => {
           requestSandboxesPageConfiguration({ kind: "sandbox", summary });
           openSettings({
@@ -125,41 +148,60 @@ function SandboxOpenStopButtons(props: {
             hostId: null,
           });
         }}
-        onStop={() => setConfirmingStop(true)}
+        onRest={() => setDialog(offer.rest)}
+        onDestroy={() => setDialog("destroy")}
+      />
+      <SandboxSuspendDialog
+        sandbox={summary}
+        open={dialog === "suspend"}
+        onOpenChange={(open) => setDialog(open ? "suspend" : null)}
       />
       <SandboxStopDialog
         sandbox={summary}
-        open={confirmingStop}
-        onOpenChange={setConfirmingStop}
+        open={dialog === "stop"}
+        onOpenChange={(open) => setDialog(open ? "stop" : null)}
+      />
+      <SandboxDestroyDialog
+        sandbox={summary}
+        open={dialog === "destroy"}
+        onOpenChange={(open) => setDialog(open ? "destroy" : null)}
+        onDestroyed={null}
       />
     </>
   );
 }
 
-/** A Stop that failed, with the line and remedies every sandbox surface shows. */
-function SandboxStopFailure(props: {
+/** The card's notice, with the line and remedies every sandbox surface shows. */
+function SandboxCardNotice(props: {
   readonly summary: SandboxSummary;
-  readonly failure: SandboxRowOperation;
+  readonly operation: SandboxRowOperation;
 }): ReactNode {
-  const { summary } = props;
+  const { summary, operation } = props;
   const configuration = sandboxConfigurationOf(
     summary,
     useSandboxConfigurations(),
   );
   const verb = useSandboxVerb(summary.id);
+  const destroy = useSandboxDestroy(summary);
   return (
     <SandboxOperationFailure
       sandboxId={summary.id}
       name={summary.displayName}
       configuration={configuration ?? undefined}
-      operation={props.failure}
-      busy={verb.isPending}
-      onRetry={() =>
-        verb.mutate("stop", {
+      operation={operation}
+      busy={verb.isPending || destroy.isPending}
+      onRetry={(pressed) => {
+        if (pressed === "destroy") {
+          destroy.mutate(
+            operation.kind === "failed" ? operation.destroyRequest : undefined,
+          );
+          return;
+        }
+        verb.mutate(pressed, {
           onSuccess: (outcome) =>
-            toastSandboxVerbOutcome("stop", outcome, summary.displayName),
-        })
-      }
+            toastSandboxVerbOutcome(pressed, outcome, summary.displayName),
+        });
+      }}
     />
   );
 }

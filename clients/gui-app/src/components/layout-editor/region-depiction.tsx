@@ -35,7 +35,10 @@ import {
   SAMPLE_SANDBOXES,
   SAMPLE_TODO,
 } from "@/components/sample-workspace/sample-workspace-scene";
-import { chatAgentSandboxCounts } from "@/lib/sandboxes/chat-agent-sandboxes";
+import {
+  chatAgentSandboxCounts,
+  chatAgentSandboxStateCounts,
+} from "@/lib/sandboxes/chat-agent-sandboxes";
 import { LeftPanelRailIcon } from "@/components/epic-canvas/sidebar/left-panel-rail-icon";
 import { ComposerAttachImageTrigger } from "@/components/home/toolbar/composer-attach-image-button";
 import { ToolbarIconButton } from "@/components/home/toolbar/toolbar-buttons";
@@ -817,7 +820,10 @@ function depictSandboxes(values: SizedValues): ReactNode {
   }
   return (
     <Collapsible open={false} variant="panel">
-      <ChatSandboxesHeader open={false} counts={counts} />
+      <ChatSandboxesHeader
+        open={false}
+        states={chatAgentSandboxStateCounts(SAMPLE_SANDBOXES)}
+      />
     </Collapsible>
   );
 }

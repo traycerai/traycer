@@ -10,6 +10,7 @@ import {
   act,
   cleanup,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -48,8 +49,10 @@ import {
   sandboxOperationFixture,
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { sandboxQueryKeys } from "@/lib/query-keys";
+import { sandboxVerbFailureLine } from "@/lib/sandboxes/sandbox-strings";
 import { teamSubscription } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
@@ -355,6 +358,28 @@ function tagsOf(sandboxId: string): (string | null)[] {
     .map((tag) => tag.textContent);
 }
 
+/** Presses a card button and answers its confirmation. */
+async function confirmOnCard(
+  verb: "suspend" | "stop" | "destroy",
+  sandboxId: string,
+): Promise<void> {
+  const label = { suspend: "Suspend", stop: "Stop", destroy: "Destroy" }[verb];
+  await userEvent.click(
+    await region(sandboxId).findByRole("button", {
+      name: `${label} ${sandboxId}`,
+    }),
+  );
+  const dialog = await screen.findByRole("dialog", {
+    name: `${label} ${sandboxId}?`,
+  });
+  if (verb === "destroy") {
+    await userEvent.type(within(dialog).getByRole("textbox"), sandboxId);
+  }
+  await userEvent.click(within(dialog).getByRole("button", { name: label }));
+  // The closing confirmation hides the cards from role queries until it goes.
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+}
+
 function buttonsOf(sandboxId: string): (string | null)[] {
   return region(sandboxId)
     .queryAllByRole("button")
@@ -382,7 +407,7 @@ describe("the sandbox card of a create call", () => {
     ).toBeNull();
   });
 
-  it("shows each stamped sandbox's live state, elapsed time and actions from the list", async () => {
+  it("shows each stamped sandbox's live state and elapsed time from the list", async () => {
     serveList([
       row("sbx-awake", {
         state: "awake",
@@ -404,39 +429,101 @@ describe("the sandbox card of a create call", () => {
 
     expect(
       ["sbx-awake", "sbx-suspended", "sbx-creating", "sbx-failed"].map(
-        (id) => ({
-          id,
-          states: statesOf(id),
-          elapsed: elapsedOf(id),
-          buttons: buttonsOf(id),
-        }),
+        (id) => ({ id, states: statesOf(id), elapsed: elapsedOf(id) }),
       ),
     ).toEqual([
+      { id: "sbx-awake", states: ["Awake"], elapsed: "5 min" },
+      { id: "sbx-suspended", states: ["Suspended"], elapsed: null },
+      { id: "sbx-creating", states: ["Creating"], elapsed: "42s" },
+      { id: "sbx-failed", states: ["Failed"], elapsed: null },
+    ]);
+  });
+
+  it("offers Open, then Suspend or Stop, then Destroy, as each sandbox allows", async () => {
+    const cases: ReadonlyArray<{
+      readonly id: string;
+      readonly overrides: Partial<SandboxSummary>;
+      readonly offered: ReadonlyArray<string>;
+    }> = [
       {
         id: "sbx-awake",
-        states: ["Awake"],
-        elapsed: "5 min",
-        buttons: ["Open sbx-awake", "Stop sbx-awake"],
+        overrides: { state: "awake" },
+        offered: ["Open", "Suspend", "Destroy"],
+      },
+      {
+        id: "sbx-burst",
+        overrides: { state: "awake", burst: true },
+        offered: ["Open", "Suspend", "Destroy"],
+      },
+      {
+        id: "sbx-unconfigured",
+        overrides: { state: "awake", guestConfigured: false },
+        offered: ["Open", "Stop", "Destroy"],
+      },
+      {
+        id: "sbx-burst-unconfigured",
+        overrides: { state: "awake", burst: true, guestConfigured: false },
+        offered: ["Open", "Stop", "Destroy"],
+      },
+      {
+        id: "sbx-frozen",
+        overrides: { state: "awake", frozen: true },
+        offered: ["Open", "Destroy"],
       },
       {
         id: "sbx-suspended",
-        states: ["Suspended"],
-        elapsed: null,
-        buttons: ["Open sbx-suspended"],
+        overrides: { state: "suspended" },
+        offered: ["Open", "Destroy"],
+      },
+      {
+        id: "sbx-stopped",
+        overrides: { state: "stopped" },
+        offered: ["Open", "Destroy"],
+      },
+      {
+        id: "sbx-suspending",
+        overrides: { state: "suspending" },
+        offered: ["Open", "Destroy"],
+      },
+      {
+        id: "sbx-stopping",
+        overrides: { state: "stopping" },
+        offered: ["Open", "Destroy"],
+      },
+      {
+        id: "sbx-destroying",
+        overrides: { state: "destroying" },
+        offered: ["Open"],
       },
       {
         id: "sbx-creating",
-        states: ["Creating"],
-        elapsed: "42s",
-        buttons: ["Open sbx-creating"],
+        overrides: { state: "creating" },
+        offered: ["Open"],
       },
       {
         id: "sbx-failed",
-        states: ["Failed"],
-        elapsed: null,
-        buttons: ["Open sbx-failed"],
+        overrides: { state: "failed" },
+        offered: ["Open", "Destroy"],
       },
-    ]);
+      {
+        id: "sbx-automation",
+        overrides: { state: "awake", kind: "automation" },
+        offered: ["Open"],
+      },
+    ];
+    serveList(cases.map(({ id, overrides }) => row(id, overrides)));
+    mount(
+      <>
+        {cases.map(({ id }) => (
+          <CreateCallRegion key={id} sandboxId={id} />
+        ))}
+      </>,
+    );
+    await screen.findByRole("button", { name: "Open sbx-awake" });
+
+    expect(cases.map(({ id }) => buttonsOf(id))).toEqual(
+      cases.map(({ id, offered }) => offered.map((label) => `${label} ${id}`)),
+    );
   });
 
   it("names a listed sandbox by the list's name and an unlisted one by the stamp's", async () => {
@@ -572,16 +659,16 @@ describe("the sandbox card of a create call", () => {
     expect(auth.getSandbox).not.toHaveBeenCalled();
   });
 
-  it("closes the Stop confirmation, and sends no stop, when the sandbox leaves Awake while it is open", async () => {
+  it("closes the Suspend confirmation, and sends no suspend, when the sandbox leaves Awake while it is open", async () => {
     const sandboxId = "sbx-leave-awake";
     serveList([row(sandboxId, { state: "awake" })]);
     mount(<CreateCallRegion sandboxId={sandboxId} />);
 
     await userEvent.click(
-      await screen.findByRole("button", { name: `Stop ${sandboxId}` }),
+      await screen.findByRole("button", { name: `Suspend ${sandboxId}` }),
     );
     expect(
-      screen.getByRole("dialog", { name: `Stop ${sandboxId}?` }),
+      screen.getByRole("dialog", { name: `Suspend ${sandboxId}?` }),
     ).toBeDefined();
 
     serveList([row(sandboxId, { state: "suspended" })]);
@@ -589,7 +676,7 @@ describe("the sandbox card of a create call", () => {
     // The open dialog hides the card, so the list's move is the dialog going.
     await waitFor(() =>
       expect(
-        screen.queryByRole("dialog", { name: `Stop ${sandboxId}?` }),
+        screen.queryByRole("dialog", { name: `Suspend ${sandboxId}?` }),
       ).toBeNull(),
     );
 
@@ -598,7 +685,9 @@ describe("the sandbox card of a create call", () => {
       region(sandboxId).getByRole("button", { name: `Open ${sandboxId}` }),
     ).toBeDefined();
     expect(
-      region(sandboxId).queryByRole("button", { name: `Stop ${sandboxId}` }),
+      region(sandboxId).queryByRole("button", {
+        name: `Suspend ${sandboxId}`,
+      }),
     ).toBeNull();
     expect(auth.runSandboxVerb).not.toHaveBeenCalled();
   });
@@ -634,28 +723,92 @@ describe("the sandbox card of a create call", () => {
     expect(buttonsOf("sbx-stale")).toEqual([]);
   });
 
-  it("stops the sandbox only after the Stop confirmation is accepted", async () => {
-    serveList([row("sbx-stop", {})]);
-    mount(<CreateCallRegion sandboxId="sbx-stop" />);
+  it.each([
+    { label: "Suspend", verb: "suspend", overrides: { burst: true } },
+    { label: "Stop", verb: "stop", overrides: { guestConfigured: false } },
+  ] as const)(
+    "sends $verb only after the $label confirmation is accepted",
+    async ({ label, verb, overrides }) => {
+      serveList([row("sbx-rest", overrides)]);
+      mount(<CreateCallRegion sandboxId="sbx-rest" />);
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: `${label} sbx-rest` }),
+      );
+      const confirmation = await screen.findByTestId(`sandbox-confirm-${verb}`);
+      expect(auth.runSandboxVerb).not.toHaveBeenCalled();
+      await userEvent.click(
+        within(confirmation).getByRole("button", { name: label }),
+      );
+
+      await waitFor(() =>
+        expect(auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
+          "sbx-rest",
+          verb,
+          null,
+          expect.any(Number),
+        ),
+      );
+    },
+  );
+
+  it("destroys the sandbox only after its name is typed into the Destroy confirmation", async () => {
+    serveList([row("sbx-destroy", {})]);
+    mount(<CreateCallRegion sandboxId="sbx-destroy" />);
 
     await userEvent.click(
-      await screen.findByRole("button", { name: "Stop sbx-stop" }),
+      await screen.findByRole("button", { name: "Destroy sbx-destroy" }),
     );
-    const confirmation = await screen.findByTestId("sandbox-confirm-stop");
-    expect(auth.runSandboxVerb).not.toHaveBeenCalled();
-    await userEvent.click(
-      within(confirmation).getByRole("button", { name: "Stop" }),
-    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Destroy sbx-destroy?",
+    });
+    const confirm = within(dialog).getByRole("button", { name: "Destroy" });
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+    await userEvent.type(within(dialog).getByRole("textbox"), "sbx-destroy");
+    await userEvent.click(confirm);
 
     await waitFor(() =>
-      expect(auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
-        "sbx-stop",
-        "stop",
-        null,
-        expect.any(Number),
+      expect(auth.destroySandbox).toHaveBeenCalledExactlyOnceWith(
+        "sbx-destroy",
+        false,
       ),
     );
+    expect(auth.runSandboxVerb).not.toHaveBeenCalled();
   });
+
+  it.each([{ verb: "suspend" }, { verb: "destroy" }] as const)(
+    "holds Suspend and Destroy, and leaves Open, while a $verb is in flight",
+    async ({ verb }) => {
+      const sandboxId = "sbx-in-flight";
+      serveList([row(sandboxId, {})]);
+      auth.runSandboxVerb.mockImplementation(
+        () => new Promise(() => undefined),
+      );
+      auth.destroySandbox.mockImplementation(
+        () => new Promise(() => undefined),
+      );
+      mount(<CreateCallRegion sandboxId={sandboxId} />);
+
+      await confirmOnCard(verb, sandboxId);
+
+      const buttons = ["open", "suspend", "destroy"].map((action) => {
+        const button = region(sandboxId).getByTestId(
+          `sandbox-status-row-${action}`,
+        );
+        return {
+          action,
+          disabled: button.hasAttribute("disabled"),
+          // The spinner is the only decorative child a button can have.
+          spinning: button.querySelector('[aria-hidden="true"]') !== null,
+        };
+      });
+      expect(buttons).toEqual([
+        { action: "open", disabled: false, spinning: false },
+        { action: "suspend", disabled: true, spinning: verb === "suspend" },
+        { action: "destroy", disabled: true, spinning: verb === "destroy" },
+      ]);
+    },
+  );
 
   it.each([
     {
@@ -734,7 +887,7 @@ describe("the sandbox card of a create call", () => {
     },
   );
 
-  it("lets a read-only surface open information and withholds Stop", async () => {
+  it("lets a read-only surface open information and withholds Suspend and Destroy", async () => {
     serveList([row("sbx-readonly", {}), row("sbx-writable", {})]);
     mount(
       <>
@@ -750,13 +903,86 @@ describe("the sandbox card of a create call", () => {
     expect(buttonsOf("sbx-readonly")).toEqual(["Open sbx-readonly"]);
   });
 
-  it("shows a failed Stop, with its Retry and Details, on no card that only shows", async () => {
-    const sandboxId = "sbx-stop-failed";
-    serveList([row(sandboxId, {})]);
-    auth.runSandboxVerb.mockResolvedValue({
-      kind: "network-error",
-      detail: "offline",
-    });
+  it.each([
+    { verb: "suspend", overrides: {} },
+    { verb: "stop", overrides: { guestConfigured: false } },
+    { verb: "destroy", overrides: {} },
+  ] as const)(
+    "shows a failed $verb, with its Retry and Details, on no card that only shows",
+    async ({ verb, overrides }) => {
+      const sandboxId = "sbx-verb-failed";
+      serveList([row(sandboxId, overrides)]);
+      const offline = { kind: "network-error", detail: "offline" } as const;
+      auth.runSandboxVerb.mockResolvedValue(offline);
+      auth.destroySandbox.mockResolvedValue(offline);
+      mount(
+        <>
+          <CreateCallRegion sandboxId={sandboxId} />
+          <ChatStatusReadOnlyContext value>
+            <section aria-label="read-only">
+              {createCall(stamp(sandboxId))}
+            </section>
+          </ChatStatusReadOnlyContext>
+          <ChatViewerContext value>
+            <section aria-label="viewer">
+              {createCall(stamp(sandboxId))}
+            </section>
+          </ChatViewerContext>
+        </>,
+      );
+
+      await confirmOnCard(verb, sandboxId);
+
+      const failure = await region(sandboxId).findByRole("alert");
+      expect(failure.textContent).toContain(
+        sandboxVerbFailureLine(verb, sandboxId),
+      );
+      expect(
+        within(failure).getByRole("button", { name: "Retry" }),
+      ).toBeDefined();
+      expect(
+        within(failure).getByRole("button", { name: "Details" }),
+      ).toBeDefined();
+      for (const name of ["read-only", "viewer"]) {
+        expect(buttonsOf(name)).toEqual([`Open ${sandboxId}`]);
+        expect(region(name).queryByRole("alert")).toBeNull();
+      }
+    },
+  );
+
+  it.each([{ verb: "suspend" }, { verb: "destroy" }] as const)(
+    "retries a failed $verb as a $verb",
+    async ({ verb }) => {
+      const sandboxId = "sbx-retry";
+      serveList([row(sandboxId, {})]);
+      const offline = { kind: "network-error", detail: "offline" } as const;
+      auth.runSandboxVerb.mockResolvedValueOnce(offline);
+      auth.destroySandbox.mockResolvedValueOnce(offline);
+      mount(<CreateCallRegion sandboxId={sandboxId} />);
+      await confirmOnCard(verb, sandboxId);
+
+      await userEvent.click(
+        await region(sandboxId).findByRole("button", { name: "Retry" }),
+      );
+
+      await waitFor(() =>
+        expect(region(sandboxId).queryByRole("alert")).toBeNull(),
+      );
+      expect({
+        suspends: auth.runSandboxVerb.mock.calls.map(([, sent]) => sent),
+        destroys: auth.destroySandbox.mock.calls.map(([id]) => id),
+      }).toEqual(
+        verb === "suspend"
+          ? { suspends: ["suspend", "suspend"], destroys: [] }
+          : { suspends: [], destroys: [sandboxId, sandboxId] },
+      );
+    },
+  );
+
+  it("says a guarded Destroy skipped a sandbox that woke, on no card that only shows", async () => {
+    const sandboxId = "sbx-destroy-skipped";
+    const sandbox = row(sandboxId, { state: "awake" });
+    serveList([sandbox]);
     mount(
       <>
         <CreateCallRegion sandboxId={sandboxId} />
@@ -765,33 +991,27 @@ describe("the sandbox card of a create call", () => {
             {createCall(stamp(sandboxId))}
           </section>
         </ChatStatusReadOnlyContext>
-        <ChatViewerContext value>
-          <section aria-label="viewer">{createCall(stamp(sandboxId))}</section>
-        </ChatViewerContext>
       </>,
     );
-    await userEvent.click(
-      await region(sandboxId).findByRole("button", {
-        name: `Stop ${sandboxId}`,
-      }),
-    );
-    await userEvent.click(
-      within(await screen.findByTestId("sandbox-confirm-stop")).getByRole(
-        "button",
-        { name: "Stop" },
+    await region(sandboxId).findByRole("button", {
+      name: `Open ${sandboxId}`,
+    });
+    // The idle-only destroy Settings sends for a sandbox it saw resting.
+    const { result } = renderHook(() => useSandboxDestroy(sandbox), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
       ),
-    );
-    // The closing confirmation hides the cards from role queries until it goes.
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(await screen.findByRole("button", { name: "Retry" })).toBeDefined();
-    expect(
-      region(sandboxId).getByRole("button", { name: "Retry" }),
-    ).toBeDefined();
+    });
 
-    for (const name of ["read-only", "viewer"]) {
-      expect(buttonsOf(name)).toEqual([`Open ${sandboxId}`]);
-      expect(region(name).queryByRole("alert")).toBeNull();
-    }
+    act(() => result.current.mutate({ idleOnly: true, startedBy: "u1" }));
+
+    expect((await region(sandboxId).findByRole("status")).textContent).toBe(
+      `Skipped ${sandboxId} · no longer idle, left as it is`,
+    );
+    expect(region("read-only").queryByRole("status")).toBeNull();
+    expect(auth.destroySandbox).not.toHaveBeenCalled();
   });
 
   it("marks an out-of-credits sandbox beside its state and offers details", async () => {
@@ -808,7 +1028,35 @@ describe("the sandbox card of a create call", () => {
     await screen.findByRole("button", { name: "Open sbx-funded" });
 
     expect(statesOf("sbx-frozen")).toEqual(["Suspended", "Out of credits"]);
-    expect(buttonsOf("sbx-frozen")).toEqual(["Open sbx-frozen"]);
+    expect(buttonsOf("sbx-frozen")).toEqual([
+      "Open sbx-frozen",
+      "Destroy sbx-frozen",
+    ]);
+  });
+
+  it("tags the idle period only while the idle clock runs", async () => {
+    const states = ["awake", "suspended", "stopped", "failed"] as const;
+    serveList(
+      states.map((state) =>
+        row(`sbx-${state}`, { state, burst: true, idleMinutes: 12 }),
+      ),
+    );
+    mount(
+      <>
+        {states.map((state) => (
+          <CreateCallRegion key={state} sandboxId={`sbx-${state}`} />
+        ))}
+      </>,
+    );
+    await screen.findByRole("button", { name: "Open sbx-awake" });
+
+    const shape = ["Linux", "2 vCPU", "4 GB"];
+    expect(states.map((state) => tagsOf(`sbx-${state}`))).toEqual([
+      [...shape, "Destroys itself after 12 idle min"],
+      shape,
+      shape,
+      [...shape, "Destroys itself after 12 idle min"],
+    ]);
   });
 
   it.each([

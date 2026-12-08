@@ -2320,7 +2320,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                   <TranscriptQueuePauseReasonSupportContext
                     value={queuePauseReasonSupport}
                   >
-                    <ChatViewerContext value={view.lower.access.isViewer}>
+                    <ChatViewerContext
+                      value={view.lower.access.sandboxesReadOnly}
+                    >
                       <ChatSessionMessagesSurface
                         snapshotLoaded={view.snapshotLoaded}
                         thinkingTokensSource={view.handle.store}
@@ -4829,6 +4831,7 @@ function useChatTileSessionViewModel(
       ownerHostId: props.ownerHostId,
       isCopy: isCopy || readOnlyPool,
       isViewer: accessFlags.isViewer && !canParkCreatorMessage,
+      sandboxesReadOnly: accessFlags.isViewer,
       canAct,
       readOnlyNotice: props.readOnlyNotice,
       restingSandbox: props.restingSandbox,
