@@ -71,9 +71,6 @@ export function showPreSendTransportNotice(message: string): void {
  */
 const TRANSPORT_UNKNOWN_OUTCOME_TOAST_ID = "host-transport-notice-unknown";
 
-const HOST_UNKNOWN_OUTCOME_MAY_STILL_APPEAR_NOTICE =
-  "No reply came back, so this may or may not have gone through, and it may still appear.";
-
 /**
  * Whether this failure is the transport itself, and therefore says nothing
  * about the operation the user asked for.
@@ -290,7 +287,7 @@ function showUnknownOutcomeAfterRefusedRetry(guidance: string | null): void {
   // The description is always stated, `undefined` included: Sonner merges an
   // update into the toast already under this id, so an omitted one would
   // keep an earlier notice's line.
-  toast(HOST_UNKNOWN_OUTCOME_MAY_STILL_APPEAR_NOTICE, {
+  toast(HOST_UNKNOWN_OUTCOME_NOTICE, {
     id: TRANSPORT_UNKNOWN_OUTCOME_TOAST_ID,
     description:
       guidance === null ? undefined : `The retry was refused: ${guidance}`,

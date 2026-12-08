@@ -19,6 +19,7 @@ import { toastFromHostError } from "@/lib/host-error-toast";
 import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import {
   settleWriteRetryKeyFor,
+  writeKeyForVariables,
   writeRetryKeyFor,
 } from "@/lib/host/write-retry-keys";
 import {
@@ -87,7 +88,9 @@ function assertCommentWriteAuthorized(
  * response updates the cache entry for that request.
  *
  * Each write carries a retry key (`lib/host/write-retry-keys.ts`), so a write
- * whose answer was lost, or the person's Retry of it, is applied once.
+ * whose answer was lost is applied once. A create, reply or delete keeps its
+ * key while unanswered, so the person's Retry is applied once too; an edit or
+ * a resolve sets a value, and each press of it is its own write.
  *
  * Every hook here takes its `client` from the caller and there is no app-wide
  * wrapper: both mount contexts are Epic-scoped (the collab tile's floating
@@ -317,8 +320,7 @@ export function useEditCommentForClient(
   return useHostMutation({
     client,
     method: "epic.editComment",
-    idempotencyKey: (variables) =>
-      writeRetryKeyFor(variables, "comment-edit", client, variables),
+    idempotencyKey: writeKeyForVariables,
     mapVariables: (
       variables: EditCommentRequest & { artifactType: CommentArtifactKind },
     ) => variables,
@@ -369,8 +371,7 @@ export function useSetCommentThreadResolvedForClient(
   return useHostMutation({
     client,
     method: "epic.setCommentThreadResolved",
-    idempotencyKey: (variables) =>
-      writeRetryKeyFor(variables, "comment-thread-resolve", client, variables),
+    idempotencyKey: writeKeyForVariables,
     mapVariables: (
       variables: SetCommentThreadResolvedRequest & {
         artifactType: CommentArtifactKind;

@@ -97,3 +97,21 @@ export function settleWriteRetryKeyFor(
   if (claim !== undefined && settleWriteRetryKey(claim, error))
     keysByVariables.delete(variables);
 }
+
+const keysByWrite = new WeakMap<object, string>();
+
+/**
+ * One key per mutation's variables and nothing shared across presses: for a
+ * write that sets a value (an edit, resolve or reopen), where a repeat with
+ * equal params after a different answered write is a new intent. Reusing an
+ * unanswered key there would replay the stale answer and apply nothing. The
+ * messenger's replay of one press still carries the key, and setting a value
+ * twice is harmless.
+ */
+export function writeKeyForVariables(variables: object): string {
+  const known = keysByWrite.get(variables);
+  if (known !== undefined) return known;
+  const key = crypto.randomUUID();
+  keysByWrite.set(variables, key);
+  return key;
+}

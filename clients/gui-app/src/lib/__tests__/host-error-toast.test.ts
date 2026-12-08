@@ -1687,7 +1687,7 @@ describe("reasoned door refusal dispatch", () => {
     );
 
     expect(toast).toHaveBeenCalledWith(
-      "No reply came back, so this may or may not have gone through, and it may still appear.",
+      "No reply came back, so this may or may not have gone through.",
       expect.objectContaining({
         description: "The retry was refused: Please sign in again.",
       }),

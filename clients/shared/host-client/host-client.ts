@@ -232,8 +232,9 @@ export interface HostRequester<Registry extends VersionedRpcRegistry> {
    * byte-identical across a replay), `drafts.putBlob` (keyed on the blob's
    * own sha256, so a replayed upload is the same upload) and the writes a
    * person makes once - the comment writes, `epic.createArtifact` and
-   * `epic.batchDelete` - each keyed by `write-retry-keys.ts` on its request,
-   * so only the same request sent again carries the key. A key is a promise
+   * `epic.batchDelete` - keyed by `write-retry-keys.ts`: a create, reply or
+   * delete on its request while unanswered, an edit or resolve per press, so
+   * a key never covers a different intent. A key is a promise
    * that a SECOND arrival of these bytes is the same intent; for anything else
    * it is a way to have a command applied twice under one name.
    *

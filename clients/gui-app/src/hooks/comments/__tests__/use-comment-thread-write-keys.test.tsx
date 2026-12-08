@@ -5,7 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import { createAppQueryClient } from "@/lib/query-client";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
+import {
+  useCreateCommentThreadForClient,
+  useDeleteCommentForClient,
+  useDeleteCommentThreadForClient,
+  useEditCommentForClient,
+  useReplyToCommentThreadForClient,
+  useSetCommentThreadResolvedForClient,
+} from "@/hooks/comments/use-comment-thread-mutations";
 import {
   createKeyedLostAnswerHost,
   type KeyedLostAnswerHost,
@@ -206,4 +213,192 @@ describe("the unknown-outcome notice", () => {
       "No reply came back, so this may or may not have gone through.",
     );
   });
+});
+
+const THREAD = {
+  epicId: EPIC_ID,
+  artifactType: "spec" as const,
+  artifactId: "artifact-1",
+  threadId: "thread-1",
+};
+
+function doc(text: string) {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+/** What the host holds, and every write it applied, for one seeded thread. */
+interface WriteState {
+  resolved: boolean;
+  text: string;
+  readonly applied: string[];
+}
+
+function openWritesHost(addressing: "local" | "pool"): {
+  readonly opened: KeyedLostAnswerHost;
+  readonly state: WriteState;
+} {
+  const state: WriteState = { resolved: false, text: "A", applied: [] };
+  const ok = (name: string): { readonly ok: true } => {
+    state.applied.push(name);
+    return { ok: true };
+  };
+  const opened = createKeyedLostAnswerHost(addressing, (keyed) => ({
+    "epic.createCommentThread": keyed("epic.createCommentThread", () => {
+      state.applied.push("create");
+      return { threadId: "thread-1" };
+    }),
+    "epic.replyToCommentThread": keyed("epic.replyToCommentThread", () =>
+      ok("reply"),
+    ),
+    "epic.editComment": keyed(
+      "epic.editComment",
+      (params: { readonly content: unknown }) => {
+        state.text = JSON.stringify(params.content);
+        return ok("edit");
+      },
+    ),
+    "epic.deleteComment": keyed("epic.deleteComment", () => ok("delete")),
+    "epic.setCommentThreadResolved": keyed(
+      "epic.setCommentThreadResolved",
+      (params: { readonly resolved: boolean }) => {
+        state.resolved = params.resolved;
+        return ok(params.resolved ? "resolve" : "reopen");
+      },
+    ),
+    "epic.deleteCommentThread": keyed("epic.deleteCommentThread", () =>
+      ok("delete-thread"),
+    ),
+    "epic.listCommentThreads": () => ({ threads: [] }),
+  }));
+  host = opened;
+  return { opened, state };
+}
+
+describe("a write that sets a value is sent once per press", () => {
+  it("a resolve whose answer was lost, an answered reopen, then resolve again: all three are applied and the thread ends resolved", async () => {
+    const { opened, state } = openWritesHost("local");
+    opened.fates.push("dropped-ambiguous");
+    const { result } = renderHook(
+      () => useSetCommentThreadResolvedForClient(opened.requester),
+      { wrapper },
+    );
+
+    await act(async () => {
+      await expect(
+        result.current.mutateAsync({ ...THREAD, resolved: true }),
+      ).rejects.toThrow();
+    });
+    await act(() => result.current.mutateAsync({ ...THREAD, resolved: false }));
+    await act(() => result.current.mutateAsync({ ...THREAD, resolved: true }));
+
+    expect(state.applied).toEqual(["resolve", "reopen", "resolve"]);
+    expect(state.resolved).toBe(true);
+  });
+
+  it("an edit A → B whose answer was lost, an answered edit B → A, then A → B again: all three are applied and the comment ends as B", async () => {
+    const { opened, state } = openWritesHost("local");
+    opened.fates.push("dropped-ambiguous");
+    const { result } = renderHook(
+      () => useEditCommentForClient(opened.requester),
+      { wrapper },
+    );
+    const editTo = (text: string) => ({
+      ...THREAD,
+      commentId: "comment-1",
+      content: doc(text),
+    });
+
+    await act(async () => {
+      await expect(result.current.mutateAsync(editTo("B"))).rejects.toThrow();
+    });
+    await act(() => result.current.mutateAsync(editTo("A")));
+    await act(() => result.current.mutateAsync(editTo("B")));
+
+    expect(state.applied).toEqual(["edit", "edit", "edit"]);
+    expect(state.text).toBe(JSON.stringify(doc("B")));
+  });
+});
+
+describe("every comment write carries a key", () => {
+  interface WriteCase {
+    readonly name: string;
+    readonly method: string;
+    readonly press: (opened: KeyedLostAnswerHost) => Promise<unknown>;
+  }
+
+  function pressOf<Variables, Response>(
+    useWrite: (client: KeyedLostAnswerHost["requester"]) => {
+      mutateAsync: (variables: Variables) => Promise<Response>;
+    },
+    variables: Variables,
+  ): (opened: KeyedLostAnswerHost) => Promise<unknown> {
+    return async (opened) => {
+      const { result } = renderHook(() => useWrite(opened.requester), {
+        wrapper,
+      });
+      await act(() => result.current.mutateAsync(variables));
+    };
+  }
+
+  const cases: ReadonlyArray<WriteCase> = [
+    {
+      name: "useCreateCommentThreadForClient",
+      method: "epic.createCommentThread",
+      press: pressOf(useCreateCommentThreadForClient, comment()),
+    },
+    {
+      name: "useReplyToCommentThreadForClient",
+      method: "epic.replyToCommentThread",
+      press: pressOf(useReplyToCommentThreadForClient, {
+        ...THREAD,
+        content: doc("reply"),
+      }),
+    },
+    {
+      name: "useEditCommentForClient",
+      method: "epic.editComment",
+      press: pressOf(useEditCommentForClient, {
+        ...THREAD,
+        commentId: "comment-1",
+        content: doc("edit"),
+      }),
+    },
+    {
+      name: "useDeleteCommentForClient",
+      method: "epic.deleteComment",
+      press: pressOf(useDeleteCommentForClient, {
+        ...THREAD,
+        commentId: "comment-1",
+      }),
+    },
+    {
+      name: "useSetCommentThreadResolvedForClient",
+      method: "epic.setCommentThreadResolved",
+      press: pressOf(useSetCommentThreadResolvedForClient, {
+        ...THREAD,
+        resolved: true,
+      }),
+    },
+    {
+      name: "useDeleteCommentThreadForClient",
+      method: "epic.deleteCommentThread",
+      press: pressOf(useDeleteCommentThreadForClient, THREAD),
+    },
+  ];
+
+  it.each(cases)(
+    "every comment write arrives with a key: $name",
+    async (writeCase) => {
+      const { opened } = openWritesHost("local");
+
+      await writeCase.press(opened);
+
+      expect(opened.arrivals).toHaveLength(1);
+      expect(opened.arrivals[0]?.method).toBe(writeCase.method);
+      expect(opened.arrivals[0]?.key).not.toBeNull();
+    },
+  );
 });
