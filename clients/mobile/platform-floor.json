@@ -1,0 +1,5 @@
+{
+  "ios": "17.4",
+  "androidWebView": 119,
+  "browsers": ["safari 17.4", "ios_saf 17.4", "chrome 119", "and_chr 119"]
+}
