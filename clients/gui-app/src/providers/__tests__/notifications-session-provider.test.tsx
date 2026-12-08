@@ -2694,6 +2694,82 @@ describe("<NotificationsSessionProvider />", () => {
     });
   });
 
+  it("retains cloud overlays when the serving host switches within the same account", async () => {
+    const queryClient = new QueryClient();
+    const firstClient = new MockWsStreamClient();
+    const secondClient = new MockWsStreamClient();
+    hostState.id = "host-a";
+    streamState.client = firstClient;
+    streamState.cloudFeedSupport = "supported";
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <NotificationsSessionProvider>
+          <div />
+        </NotificationsSessionProvider>
+      </QueryClientProvider>,
+    );
+    act(() => {
+      resetAuth("signed-in", "alice@example.com", "alice@example.com");
+    });
+    await waitFor(() => {
+      expect(firstClient.subscribedMethods).toContain(
+        "host.notifications.cloudFeed.subscribe",
+      );
+    });
+
+    // Host A serves v10 and confirms a clear at v12.
+    act(() => {
+      const store = useCloudNotificationsStore.getState();
+      store.applySnapshot({
+        rows: [cloudRow("entry-cleared", 10)],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+        version: 10,
+      });
+      store.confirmEntryClearOverlay({
+        entryId: "entry-cleared",
+        version: 12,
+        accountId: store.accountId,
+        overlayEpoch: store.overlayEpoch,
+      });
+    });
+    expect(useCloudNotificationsStore.getState().rows).toEqual({});
+
+    // Serving host switches from host-a to host-b for the same account.
+    act(() => {
+      hostState.id = "host-b";
+      streamState.client = secondClient;
+      view.rerender(
+        <QueryClientProvider client={queryClient}>
+          <NotificationsSessionProvider>
+            <div />
+          </NotificationsSessionProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitFor(() => {
+      expect(secondClient.subscribedMethods).toContain(
+        "host.notifications.cloudFeed.subscribe",
+      );
+    });
+
+    // Host B's first snapshot is still at v11 (before the v12 clear floor);
+    // the retained overlay must keep entry-cleared hidden.
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [cloudRow("entry-cleared", 10)],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+        version: 11,
+      });
+    });
+    expect(useCloudNotificationsStore.getState().rows).toEqual({});
+    expect(useCloudNotificationsStore.getState().summary).toEqual({
+      totalCount: 0,
+      unreadCount: 0,
+      attentionCount: 0,
+    });
+  });
+
   it("keeps retained v1 rows while a rebuilt client's capability is pending offline", async () => {
     const queryClient = new QueryClient();
     const streamClient = new WsStreamClient({

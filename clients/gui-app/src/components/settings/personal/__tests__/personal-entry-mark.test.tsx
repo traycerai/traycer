@@ -129,9 +129,6 @@ vi.mock("@/hooks/providers/use-providers-skills-mutate-mutation", () => ({
     isPending: false,
   }),
 }));
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => null,
-}));
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), message: vi.fn() },
 }));

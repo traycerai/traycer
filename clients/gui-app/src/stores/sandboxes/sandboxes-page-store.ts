@@ -1,17 +1,31 @@
 import { create } from "zustand";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxCreateBelongsTo } from "@/components/hosts/sandbox-create-model";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 /** A configuration the Sandboxes page is opened on: Personal, or one team. */
 export type SandboxesPageConfigurationId = SandboxCreateBelongsTo;
 
+type SandboxesPageRequest =
+  | SandboxesPageConfigurationId
+  | {
+      readonly kind: "sandbox";
+      readonly summary: Pick<
+        SandboxSummary,
+        "id" | "environmentId" | "createdBy"
+      >;
+    };
+
+export function sandboxSettingsRowAnchor(sandboxId: string): string {
+  return `sandbox-row-${sandboxId}`;
+}
+
 interface SandboxesPageStore {
   /**
-   * The configuration a caller opened the page on, until the page moves the
-   * Environment group's pick to it (the pick is what the page shows). `null`
-   * when nothing is waiting.
+   * The configuration or sandbox the caller opened Settings for, until the
+   * Environment group's pick can follow it.
    */
-  readonly requestedConfiguration: SandboxesPageConfigurationId | null;
+  readonly requestedConfiguration: SandboxesPageRequest | null;
   /**
    * The pick store's act that opened the page on it (`startFollow`): the
    * pick moves only while no later act has happened.
@@ -32,14 +46,14 @@ export function resetSandboxesPage(): void {
 }
 
 /**
- * Opens the page on a configuration: the page moves the group's pick to it,
- * as the act of opening it, unless the person picks something else first.
+ * Opens the page on a configuration or sandbox. The page resolves and follows
+ * the request unless the person picks something else first.
  */
 export function requestSandboxesPageConfiguration(
-  configuration: SandboxesPageConfigurationId,
+  request: SandboxesPageRequest,
 ): void {
   useSandboxesPageStore.setState({
-    requestedConfiguration: configuration,
+    requestedConfiguration: request,
     requestedAct: useSettingsEnvironmentPickStore.getState().startFollow(),
   });
 }

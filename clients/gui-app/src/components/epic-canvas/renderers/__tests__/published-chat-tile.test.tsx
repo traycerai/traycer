@@ -68,6 +68,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { PublishedChatTileRef } from "@/stores/epics/canvas/types";
 import { PublishedChatTile } from "@/components/epic-canvas/renderers/published-chat-tile";
+import { QualifiedPublishedCopyContext } from "@/lib/chats/chat-open-expectations";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import {
@@ -114,6 +115,38 @@ describe("PublishedChatTile - doc-replica fallback", () => {
     expect(view.textContent).toContain("This agent lives on Ada's Mac");
     expect(view.textContent).toContain("showing this device's synced copy");
     expect(screen.queryByTestId("published-chat-notice")).toBeNull();
+  });
+
+  it("keeps a substituted tile on its identity notice when the replica answers for a different owner", () => {
+    mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
+    const fixture = replicaOk();
+    if (fixture.data?.outcome.status !== "ok")
+      throw new Error("expected replica content");
+    const outcome = fixture.data.outcome;
+    mockUseChatReplicaRead.mockReturnValue({
+      ...fixture,
+      data: {
+        outcome: {
+          ...outcome,
+          chat: { ...outcome.chat, userId: "other-owner" },
+        },
+      },
+    });
+
+    render(
+      <QualifiedPublishedCopyContext value>
+        <PublishedChatTile
+          node={NODE}
+          viewTabId="tab-1"
+          tileId="pane-1"
+          isActive
+          epicId="epic-1"
+        />
+      </QualifiedPublishedCopyContext>,
+    );
+
+    expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
+    expect(screen.getByText("This chat could not be identified")).toBeTruthy();
   });
 
   it("keeps today's notice when the cloud read is unpublished and the replica has no content", () => {
@@ -1474,6 +1507,7 @@ describe("PublishedChatTile - conversion to the live tile", () => {
     retain: () => () => undefined,
     reopen: () => undefined,
     servingFor: () => null,
+    endedUnservedFor: () => false,
   };
   const noopStreamClientFactory: EpicStreamClientFactory = () => ({
     applyUpdate: () => undefined,

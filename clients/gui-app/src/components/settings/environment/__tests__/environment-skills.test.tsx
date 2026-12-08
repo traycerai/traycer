@@ -67,9 +67,6 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
     hostId === null ? null : requireTeamHostClient(),
 }));
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => null,
-}));
 const redialRemoteSessionsFor = vi.hoisted(() => vi.fn());
 vi.mock(
   "@traycer-clients/shared/host-transport/remote/active-remote-sessions",

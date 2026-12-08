@@ -28,6 +28,9 @@ import { USAGE_SUMMARY_RESPONSE_TIMEOUT_MS } from "@/lib/usage-analytics/usage-s
 const SECOND_MS = 1_000;
 const MINUTE_MS = 60 * SECOND_MS;
 
+// The host can wait for a bound sandbox's start or resume and then poll until it settles.
+export const BOT_OPEN_RESPONSE_TIMEOUT_MS = 15 * MINUTE_MS;
+
 // Configuration reads keep their cadence only while the window is attended.
 const CONFIGURATION_READ_POLL = {
   kind: "fixed",

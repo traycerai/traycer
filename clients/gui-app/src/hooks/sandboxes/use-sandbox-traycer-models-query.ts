@@ -42,7 +42,7 @@ function sandboxTraycerModelsQueryOptions(
 
 /**
  * `GET /api/traycer/models`: the Traycer models every sandbox runs, from the
- * cloud rather than any host. A sandbox refusal's "Choose a model" lists
+ * cloud rather than any host. The model picker lists
  * these, since the host the picker reads may have Traycer off and a resting
  * sandbox answers nothing.
  */

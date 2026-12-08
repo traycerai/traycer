@@ -211,6 +211,11 @@ export interface ChatLowerAccessState {
   /** The serving host has a copy, not authority over the owner's workspace. */
   readonly isCopy: boolean;
   readonly isViewer: boolean;
+  /**
+   * The chat's sandboxes offer this person Open only. Unlike `isViewer`, a
+   * viewer who may park a message in a resting chat stays read-only here.
+   */
+  readonly sandboxesReadOnly: boolean;
   readonly canAct: boolean;
   /**
    * Why this surface cannot be typed into, when the reason is not the ordinary
@@ -627,7 +632,7 @@ export function ChatLowerInteractionSurfaces(
     turnActiveTurnStatus === "running",
     paneVisible && tabSelected && props.subagentView === null,
   );
-  const sandboxRow = useChatSandboxRow(props.access.isViewer);
+  const sandboxRow = useChatSandboxRow(props.access.sandboxesReadOnly);
   const activeAgentsVisible = dockListsActiveAgents(
     courierSkin,
     stopControls.self,
@@ -924,8 +929,8 @@ function drawnDockFrame(
 /**
  * One sandbox in the dock's Sandboxes panel: the status row its chat card
  * draws, at row density. No creation start to count from here, so a sandbox
- * still coming up shows its state without an elapsed. A viewer of the chat
- * sees the live state and is offered neither Open nor Stop.
+ * still coming up shows its state without an elapsed. A viewer can open the
+ * information for a sandbox in their list and changes nothing from the chat.
  */
 function useChatSandboxRow(
   readOnly: boolean,

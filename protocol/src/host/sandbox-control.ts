@@ -985,7 +985,7 @@ export const sandboxCatalogueProviderSchema: z.ZodType<SandboxCatalogueProvider>
 /** `GET /api/sandboxes/catalogue`. */
 export interface SandboxCatalogue {
   readonly providers: readonly SandboxCatalogueProvider[];
-  /** Agent ids offered by sandbox hosts; absent from older servers. */
+  /** Legacy agent list accepted from older servers. The destination host reports availability. */
   readonly offeredAgents?: readonly string[];
 }
 

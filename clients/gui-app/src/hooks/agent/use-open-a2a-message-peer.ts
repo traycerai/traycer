@@ -41,6 +41,7 @@ export function useOpenA2AMessagePeer(): (
           focus: {
             focusedAt: undefined,
             focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
             focusThreadId: undefined,
             migrationSource: undefined,
           },

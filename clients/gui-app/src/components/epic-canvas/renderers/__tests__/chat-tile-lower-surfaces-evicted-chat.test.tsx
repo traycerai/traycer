@@ -480,6 +480,7 @@ function interviewState(): ChatLowerInterviewState {
 
 const VIEWER_CANNOT_ACT = {
   isViewer: true,
+  sandboxesReadOnly: true,
   isCopy: false,
   canAct: false,
   readOnlyNotice: null,
@@ -718,6 +719,7 @@ describe("the composer of an evicted chat the pool serves", () => {
       access: {
         ownerHostId: "owner-computer",
         isViewer: false,
+        sandboxesReadOnly: false,
         isCopy: false,
         canAct: false,
         readOnlyNotice: "This computer is offline.",
@@ -767,6 +769,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     const owner = {
       ownerHostId: "owner-computer",
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct: false,
       readOnlyNotice: "This computer is offline.",
@@ -790,6 +793,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     const owner = {
       ownerHostId: "owner-computer",
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct: false,
       readOnlyNotice: "This computer is offline.",
@@ -1010,6 +1014,7 @@ describe("the composer of an evicted chat the pool serves", () => {
         {...props({
           ownerHostId: "owner-computer",
           isViewer: false,
+          sandboxesReadOnly: false,
           isCopy: false,
           canAct: true,
           readOnlyNotice: null,
@@ -1091,6 +1096,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     const owner = props({
       ownerHostId: "owner-computer",
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct: false,
       readOnlyNotice: "This computer is offline.",
@@ -1217,6 +1223,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     const source = props({
       ownerHostId: "owner-computer",
       isViewer: true,
+      sandboxesReadOnly: true,
       isCopy: true,
       canAct: false,
       readOnlyNotice: "Read-only viewer.",
@@ -1331,6 +1338,7 @@ describe("the composer of an evicted chat the pool serves", () => {
       const lower = props({
         ownerHostId: target.sandbox.hostId,
         isViewer: false,
+        sandboxesReadOnly: false,
         isCopy: false,
         canAct: true,
         readOnlyNotice: null,
@@ -1397,6 +1405,7 @@ describe("the composer of an evicted chat the pool serves", () => {
       <ChatLowerInteractionSurfaces
         {...props({
           isViewer: false,
+          sandboxesReadOnly: false,
           isCopy: false,
           canAct: false,
           readOnlyNotice: null,
@@ -1412,6 +1421,7 @@ describe("the composer of an evicted chat the pool serves", () => {
   it("disables send while editing a queued item, even when a send is parked", () => {
     const base = props({
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct: false,
       readOnlyNotice: null,

@@ -15,10 +15,8 @@ import {
   StaticEpicNodeIcon,
 } from "@/components/epic-canvas/epic-node-tab-icon";
 import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
-import { browserTabFaviconUrl } from "@/lib/browser-view/browser-tab-display";
 import { EPIC_NODE_ICONS } from "@/lib/artifacts/node-display";
 import type {
-  BrowserTabMentionEntry,
   MentionPreview,
   MentionSuggestionEntry,
   WorkspaceEntry,
@@ -199,25 +197,8 @@ export function iconForSuggestion(entry: MentionSuggestionEntry): ReactElement {
         <StaticEpicNodeIcon type="terminal" className={NODE_ROW_ICON_CLASS} />
       );
     case "browser-tab":
-      return browserTabRowIcon(entry);
+      return <BrowserFavicon isolated={false} className={MENU_ICON_CLASS} />;
   }
-}
-
-/**
- * Live favicon for a browser-tab row - `useMaybeBrowserSessionsContext()` is
- * not needed here (unlike the composer chip's decorator): the entry is
- * already sourced from that same live context, so its `url` is current for
- * as long as the row is on screen. Falls back to `Globe2` when the tab has
- * no resolvable http(s) favicon or the image fails to load.
- */
-function browserTabRowIcon(entry: BrowserTabMentionEntry): ReactElement {
-  return (
-    <BrowserFavicon
-      faviconUrl={browserTabFaviconUrl(entry.url)}
-      isolated={false}
-      className={MENU_ICON_CLASS}
-    />
-  );
 }
 
 /** Icon for the **Agents** mention category. */

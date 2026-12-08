@@ -6,6 +6,10 @@
  * would call, into a real app-local notifications store.
  */
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  CHAT_EXPECTATION_MISMATCH_CODE,
+  CHAT_EXPECTATION_UNCONFIRMED_CODE,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { createLiveChatCompletionAcknowledgementTransport } from "@/lib/notifications/live-chat-completion-acknowledgements";
 import {
@@ -20,8 +24,8 @@ import {
   recordEndedSandboxHost,
 } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
-const failureId = (hostId: string): string =>
-  `stream.transport.error:${hostId}:chat-1:CONNECTION_LOST`;
+const failureId = (hostId: string, code: string): string =>
+  `stream.transport.error:${hostId}:chat-1:${code}`;
 
 const disposers: Array<() => void> = [];
 
@@ -34,7 +38,10 @@ afterEach(() => {
 
 function buildSession(
   hostId: string,
-  notificationOption: Pick<ChatSessionStoreOptions, "fatalCloseNotification">,
+  notificationOption: Pick<
+    ChatSessionStoreOptions,
+    "fatalCloseNotification" | "openedByAddress"
+  >,
 ): {
   readonly callbacks: () => ChatStreamCallbacks;
   readonly failureIds: () => ReadonlyArray<string>;
@@ -90,11 +97,7 @@ function buildSession(
   };
 }
 
-function closeFatally(callbacks: ChatStreamCallbacks): void {
-  closeFatallyWith(callbacks, "CONNECTION_LOST");
-}
-
-function closeFatallyWith(callbacks: ChatStreamCallbacks, code: string): void {
+function closeFatally(callbacks: ChatStreamCallbacks, code: string): void {
   callbacks.onConnectionStatus(
     "closed",
     {
@@ -117,9 +120,11 @@ describe("a chat session's fatal close notification", () => {
   it("raises the stream failure notification when the option is absent", () => {
     const session = buildSession("host-1", {});
 
-    closeFatally(session.callbacks());
+    closeFatally(session.callbacks(), "CONNECTION_LOST");
 
-    expect(session.failureIds()).toEqual([failureId("host-1")]);
+    expect(session.failureIds()).toEqual([
+      failureId("host-1", "CONNECTION_LOST"),
+    ]);
   });
 
   it("raises none for a session whose surface says the failure itself", () => {
@@ -127,7 +132,7 @@ describe("a chat session's fatal close notification", () => {
       fatalCloseNotification: "silent",
     });
 
-    closeFatally(session.callbacks());
+    closeFatally(session.callbacks(), "CONNECTION_LOST");
 
     expect(session.failureIds()).toEqual([]);
   });
@@ -140,7 +145,7 @@ describe("a chat session's fatal close notification", () => {
     });
     const session = buildSession("host-1", {});
 
-    closeFatally(session.callbacks());
+    closeFatally(session.callbacks(), "CONNECTION_LOST");
 
     expect(session.failureIds()).toEqual([]);
   });
@@ -153,15 +158,36 @@ describe("a chat session's fatal close notification", () => {
     });
     const session = buildSession("host-2", {});
 
-    closeFatally(session.callbacks());
+    closeFatally(session.callbacks(), "CONNECTION_LOST");
 
-    expect(session.failureIds()).toEqual([failureId("host-2")]);
+    expect(session.failureIds()).toEqual([
+      failureId("host-2", "CONNECTION_LOST"),
+    ]);
+  });
+
+  it.each([CHAT_EXPECTATION_MISMATCH_CODE, CHAT_EXPECTATION_UNCONFIRMED_CODE])(
+    "raises none for the serving host's refusal of an open by address, %s",
+    (code) => {
+      const session = buildSession("host-1", { openedByAddress: true });
+
+      closeFatally(session.callbacks(), code);
+
+      expect(session.failureIds()).toEqual([]);
+    },
+  );
+
+  it("still raises for another non-retryable code", () => {
+    const session = buildSession("host-1", {});
+
+    closeFatally(session.callbacks(), "INCOMPATIBLE");
+
+    expect(session.failureIds()).toEqual([failureId("host-1", "INCOMPATIBLE")]);
   });
 
   it("raises none for a chat its own host set aside, whose card says so with Report", () => {
     const session = buildSession("host-1", {});
 
-    closeFatallyWith(session.callbacks(), "CHAT_SET_ASIDE");
+    closeFatally(session.callbacks(), "CHAT_SET_ASIDE");
 
     expect(session.failureIds()).toEqual([]);
   });
@@ -169,7 +195,7 @@ describe("a chat session's fatal close notification", () => {
   it("still raises for another non-retryable close from the same host", () => {
     const session = buildSession("host-1", {});
 
-    closeFatallyWith(session.callbacks(), "CHAT_STORE_UNUSABLE");
+    closeFatally(session.callbacks(), "CHAT_STORE_UNUSABLE");
 
     expect(session.failureIds()).toEqual([
       `stream.transport.error:host-1:chat-1:CHAT_STORE_UNUSABLE`,

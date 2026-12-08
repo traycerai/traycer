@@ -57,7 +57,6 @@ import {
   landingOwnerRefusal,
   type LandingOwnerTeam,
 } from "@/components/home/composer/landing-owner-model";
-import { TEAM_SANDBOX_HARNESS_UNAVAILABLE } from "@/lib/sandboxes/team-sandbox-harness";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { olderComputerCreateRefusal } from "@/lib/bots-in-tasks/older-computer";
 import {
@@ -237,11 +236,6 @@ export interface LandingComposerSubmitArgs {
    * local ownership read settles before the create chooses its final owner.
    */
   readonly owner: LandingOwnerTeam | null;
-  /**
-   * Whether the selected harness is one a team sandbox does not offer, on a
-   * team sandbox, read by the caller at submit.
-   */
-  readonly teamSandboxHarnessBlocked: boolean;
   /**
    * Told once whether the create went out, once `submit` returned no
    * refusal: `true` as it is dispatched, `false` where the submission stops
@@ -1760,9 +1754,6 @@ export function useLandingComposerActions(
       const placement = resolveAdmittedPlacement();
       if (placement.kind === "refused") {
         return { message: placement.message };
-      }
-      if (args.teamSandboxHarnessBlocked) {
-        return { message: TEAM_SANDBOX_HARNESS_UNAVAILABLE };
       }
       const hostRefusal = refuseTaskHost(args.owner, placement.hostId);
       if (hostRefusal !== null) return hostRefusal;

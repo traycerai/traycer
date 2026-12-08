@@ -2,6 +2,7 @@ package com.traycer.app;
 
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
+import androidx.lifecycle.Lifecycle;
 import com.getcapacitor.WebViewListener;
 
 /**
@@ -12,9 +13,16 @@ import com.getcapacitor.WebViewListener;
  * (WebContentProcessGone).
  */
 final class WebContentProcessGoneListener extends WebViewListener {
+    /** The activity showing the web view: whether it is in front decides the report's app state. */
+    private final Lifecycle activity;
+
+    WebContentProcessGoneListener(Lifecycle activity) {
+        this.activity = activity;
+    }
+
     @Override
     public boolean onRenderProcessGone(WebView webView, RenderProcessGoneDetail detail) {
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, detail.didCrash());
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, detail.didCrash(), activity);
         return false;
     }
 }

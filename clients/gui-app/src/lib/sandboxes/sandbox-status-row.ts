@@ -9,7 +9,11 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
-import { facingMemberName } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  facingMemberName,
+  sandboxRowActions,
+  type SandboxRowAction,
+} from "@/lib/sandboxes/sandbox-row-lines";
 import {
   burstIdleShortLine,
   idleLine,
@@ -122,6 +126,15 @@ export const SANDBOX_STATUS_UNAVAILABLE_PILL: SandboxStatusPill = {
   dot: "none",
 };
 
+/** The state alone: its word, its colour and its dot. */
+export function sandboxStatePill(
+  summary: Pick<SandboxSummary, "state" | "updating">,
+): SandboxStatusPill {
+  return summary.updating
+    ? { word: sandboxRowStateWord(summary), tone: "info", dot: "pulse" }
+    : { word: sandboxRowStateWord(summary), ...STATE_LOOK[summary.state] };
+}
+
 /**
  * The state's pill, and `Out of credits` beside it on a frozen sandbox:
  * frozen is a condition shown next to the state, never a state of its own.
@@ -129,9 +142,7 @@ export const SANDBOX_STATUS_UNAVAILABLE_PILL: SandboxStatusPill = {
 export function sandboxStatusPills(
   summary: Pick<SandboxSummary, "state" | "updating" | "frozen">,
 ): readonly SandboxStatusPill[] {
-  const state: SandboxStatusPill = summary.updating
-    ? { word: sandboxRowStateWord(summary), tone: "info", dot: "pulse" }
-    : { word: sandboxRowStateWord(summary), ...STATE_LOOK[summary.state] };
+  const state = sandboxStatePill(summary);
   return summary.frozen
     ? [state, { word: HOST_FROZEN_WORD, tone: "warning", dot: "solid" }]
     : [state];
@@ -170,16 +181,44 @@ export function sandboxShapeTags(shape: {
 }
 
 /**
- * What the sandbox does when idle, as a tag: an agent's own sandbox destroys
- * itself where a kept one suspends. `idleMinutes` is the period in effect,
- * the row's own or else its configuration's default; `null` (neither is
- * known) says nothing, since a period the app made up could be wrong.
+ * Whether the sandbox's idle clock runs, or will once it is up: awake or on
+ * its way up, and an agent's own sandbox that failed, whose idle period
+ * starts at the failure. Nothing suspends or destroys a sandbox for idleness
+ * while it rests, moves to rest or goes.
+ */
+export function sandboxIdleClockRuns(
+  summary: Pick<SandboxSummary, "state" | "burst">,
+): boolean {
+  switch (summary.state) {
+    case "awake":
+    case "creating":
+    case "resuming":
+    case "starting":
+      return true;
+    case "failed":
+      return summary.burst;
+    default:
+      return false;
+  }
+}
+
+/**
+ * What the sandbox does when idle, as a tag, while its idle clock runs: an
+ * agent's own sandbox destroys itself where a kept one suspends.
+ * `idleMinutes` is the period in effect, the row's own or else its
+ * configuration's default; `null` (neither is known) says nothing, since a
+ * period the app made up could be wrong.
  */
 export function sandboxIdleTag(
-  summary: Pick<SandboxSummary, "burst" | "kind">,
+  summary: Pick<SandboxSummary, "burst" | "kind" | "state">,
   idleMinutes: number | null,
 ): string | null {
-  if (summary.kind === "automation" || idleMinutes === null) return null;
+  if (
+    summary.kind === "automation" ||
+    idleMinutes === null ||
+    !sandboxIdleClockRuns(summary)
+  )
+    return null;
   return summary.burst
     ? sentenceCase(burstIdleShortLine(idleMinutes))
     : idleLine(idleMinutes);
@@ -189,38 +228,56 @@ function sentenceCase(line: string): string {
   return line.charAt(0).toUpperCase() + line.slice(1);
 }
 
-/** A destroyed or failed sandbox reads quieter and offers nothing. */
+/** A destroyed or failed sandbox reads quieter. */
 export function sandboxStatusQuiet(state: HostSandboxState): boolean {
   return state === "destroyed" || state === "failed";
 }
 
-export interface SandboxOpenStopOffer {
+/** The wake Settings offers a resting sandbox: Start for a stopped one. */
+export type SandboxCardWake = "resume" | "start";
+
+export interface SandboxCardOffer {
   readonly open: boolean;
-  readonly stop: boolean;
+  /** Suspend, or Stop in its place where Settings offers Stop alone. */
+  readonly rest: "suspend" | "stop" | null;
+  readonly wake: SandboxCardWake | null;
+  readonly destroy: boolean;
 }
 
-export const SANDBOX_OFFERS_NOTHING: SandboxOpenStopOffer = {
-  open: false,
-  stop: false,
-};
-
 /**
- * What the row offers: Open on a sandbox that is awake or at rest, and Stop
- * on an awake one. A sandbox between two states, a destroyed one, a failed
- * one and one out of credits offer neither: nothing here can wake the last.
+ * Open for every listed sandbox; Suspend, Stop, Resume, Start and Destroy
+ * where the Settings row offers them. Where Settings offers Keep and Stop (an agent's
+ * own awake sandbox) the card offers Suspend instead: a suspended one keeps
+ * all a stopped one keeps and wakes on use the same way, so Stop is left to
+ * a sandbox Settings offers Stop alone. The card reads no reachability or
+ * settings status, so an awake sandbox whose host is offline or whose
+ * settings failed to apply offers Suspend here where Settings offers Stop.
+ * `frozenOffersAddCredits` is Settings' own answer for the row: an
+ * out-of-credits sandbox offers Resume only to someone who cannot add
+ * credits.
  */
-export function sandboxOpenStopOffer(
-  summary: Pick<SandboxSummary, "state" | "kind" | "frozen">,
-): SandboxOpenStopOffer {
-  if (summary.kind === "automation" || summary.frozen)
-    return SANDBOX_OFFERS_NOTHING;
-  switch (summary.state) {
-    case "awake":
-      return { open: true, stop: true };
-    case "suspended":
-    case "stopped":
-      return { open: true, stop: false };
-    default:
-      return SANDBOX_OFFERS_NOTHING;
-  }
+export function sandboxCardOffer(
+  summary: SandboxSummary,
+  frozenOffersAddCredits: boolean,
+): SandboxCardOffer {
+  const actions = sandboxRowActions({
+    summary,
+    unreachable: false,
+    frozenOffersAddCredits,
+    settingsFailed: false,
+  });
+  const offered = (action: SandboxRowAction): boolean =>
+    actions.primary === action || actions.menu.includes(action);
+  let rest: SandboxCardOffer["rest"] = null;
+  if (offered("suspend") || offered("keep")) rest = "suspend";
+  else if (offered("stop")) rest = "stop";
+  let wake: SandboxCardOffer["wake"] = null;
+  if (offered("resume")) wake = "resume";
+  else if (offered("start")) wake = "start";
+  return {
+    open: summary.state !== "destroyed",
+    rest,
+    wake,
+    destroy: offered("destroy"),
+  };
 }

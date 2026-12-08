@@ -4,6 +4,7 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 import {
   chatAgentSandboxCounts,
   chatAgentSandboxes,
+  chatAgentSandboxStateCounts,
   chatAgentSandboxSummary,
 } from "@/lib/sandboxes/chat-agent-sandboxes";
 
@@ -84,6 +85,25 @@ describe("chatAgentSandboxCounts", () => {
         own({ state: "suspended" }),
       ]),
     ).toEqual({ total: 4, awake: 1, moving: 2 });
+  });
+});
+
+describe("chatAgentSandboxStateCounts", () => {
+  it("counts each state once, awake first and the rest in state order", () => {
+    expect(
+      chatAgentSandboxStateCounts([
+        own({ state: "failed" }),
+        own({ state: "suspended" }),
+        own({ state: "awake" }),
+        own({ state: "creating" }),
+        own({ state: "awake" }),
+      ]),
+    ).toEqual([
+      { pill: { word: "Awake", tone: "success", dot: "solid" }, count: 2 },
+      { pill: { word: "Creating", tone: "info", dot: "pulse" }, count: 1 },
+      { pill: { word: "Suspended", tone: "muted", dot: "ring" }, count: 1 },
+      { pill: { word: "Failed", tone: "destructive", dot: "solid" }, count: 1 },
+    ]);
   });
 });
 

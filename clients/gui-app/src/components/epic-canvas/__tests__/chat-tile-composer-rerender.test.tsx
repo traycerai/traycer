@@ -150,6 +150,7 @@ const RUNTIME: ChatLowerRuntimeState = {
 const ACCESS: ChatLowerAccessState = {
   isCopy: false,
   isViewer: false,
+  sandboxesReadOnly: false,
   canAct: true,
   readOnlyNotice: null,
   messageInput: true,

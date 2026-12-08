@@ -7,6 +7,7 @@ describe("normalizeEpicFocusSearch", () => {
       normalizeEpicFocusSearch({
         focusedAt: "   ",
         focusArtifactId: "   ",
+        focusAgentPublicId: undefined,
         focusThreadId: "\t",
         migrationSource: "phase",
         focusPaneId: " ",
@@ -15,6 +16,7 @@ describe("normalizeEpicFocusSearch", () => {
     ).toEqual({
       focusedAt: undefined,
       focusArtifactId: undefined,
+      focusAgentPublicId: undefined,
       focusThreadId: undefined,
       migrationSource: "phase",
       focusPaneId: undefined,
@@ -27,6 +29,7 @@ describe("normalizeEpicFocusSearch", () => {
       normalizeEpicFocusSearch({
         focusedAt: " 42 ",
         focusArtifactId: " artifact-1 ",
+        focusAgentPublicId: undefined,
         focusThreadId: " thread-1 ",
         migrationSource: undefined,
         focusPaneId: " pane-1 ",
@@ -35,6 +38,7 @@ describe("normalizeEpicFocusSearch", () => {
     ).toEqual({
       focusedAt: 42,
       focusArtifactId: "artifact-1",
+      focusAgentPublicId: undefined,
       focusThreadId: "thread-1",
       migrationSource: undefined,
       focusPaneId: "pane-1",
@@ -46,6 +50,7 @@ describe("normalizeEpicFocusSearch", () => {
     expect(normalizeEpicFocusSearch({})).toEqual({
       focusedAt: undefined,
       focusArtifactId: undefined,
+      focusAgentPublicId: undefined,
       focusThreadId: undefined,
       migrationSource: undefined,
       focusPaneId: undefined,

@@ -3183,10 +3183,9 @@ export const providersListV104 = defineRpcContract({
 });
 
 /**
- * `providers.list@10.5` - the envelope's `credentialsManagedInAccount`
- * (this host is a sandbox, stores no provider credential, and the user's keys
- * and logins are managed in their account), `scope` and `onHostOnly`, and the
- * row's `nativeSubagents` switch (added while 10.5 was still unreleased, so
+ * `providers.list@10.5` - the envelope's legacy `credentialsManagedInAccount`
+ * flag, `scope` and `onHostOnly`, and the row's `nativeSubagents` switch
+ * (added while 10.5 was still unreleased, so
  * it widened this line rather than opening 10.6).
  *
  * A MINOR, with no `responseGrowthProjectionGated`: each is a new KEY, which the

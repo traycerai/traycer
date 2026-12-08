@@ -3,6 +3,7 @@ package com.traycer.app;
 import io.sentry.Breadcrumb;
 import io.sentry.SentryEvent;
 import io.sentry.protocol.App;
+import io.sentry.protocol.Browser;
 import io.sentry.protocol.DebugImage;
 import io.sentry.protocol.DebugMeta;
 import io.sentry.protocol.Device;
@@ -16,7 +17,9 @@ import io.sentry.protocol.SentryStackTrace;
 import io.sentry.protocol.SentryThread;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -28,13 +31,26 @@ import java.util.regex.Pattern;
  * Any message but the app's own fixed text, the person, the account, the
  * installation id and the device's own details stay behind. The contexts kept
  * are the ones the page reports (`src/sentry.ts`), plus the device's memory.
+ * What the page forwards (`CrashContextPlugin`) is kept by its shape: the
+ * `screen` tag as one fixed word, the screen's counts as numbers, and the
+ * page's trail entries whole, as the page's own projection already cut them.
  */
 final class CrashReportProjection {
     private static final List<String> KEPT_TAGS = Arrays.asList(
         NativeCrashReporting.TAG_COMMIT,
         WebContentProcessGone.TAG_WEBVIEW,
-        WebContentProcessGone.TAG_RENDER_PROCESS
+        WebContentProcessGone.TAG_RENDER_PROCESS,
+        WebContentProcessGone.TAG_APP_STATE
     );
+    // The categories of the page's own trail (`src/report-egress.ts`).
+    private static final List<String> PAGE_BREADCRUMB_CATEGORIES = Arrays.asList(
+        "console", "fetch", "xhr", "navigation", "ui.click", "ui.input", "sentry.event"
+    );
+    static final String TAG_SCREEN = "screen";
+    static final String CONTEXT_SCREEN_DETAILS = "screen_details";
+    private static final String SCREEN_CANVAS = "canvas";
+    // One word of the app's fixed lists: a screen kind, a count's name.
+    private static final Pattern FIXED_WORD = Pattern.compile("[a-z][a-z_]{0,39}");
     // The fingerprints the SDK gives an ANR, by whether only system frames were
     // found and whether the app was in the background.
     private static final List<List<String>> KEPT_FINGERPRINTS = Arrays.asList(
@@ -60,16 +76,16 @@ final class CrashReportProjection {
         projected.setPlatform(event.getPlatform());
         projected.setRelease(event.getRelease());
         projected.setEnvironment(event.getEnvironment());
-        if (KEPT_FINGERPRINTS.contains(event.getFingerprints())) projected.setFingerprints(event.getFingerprints());
+        List<String> fingerprints = event.getFingerprints();
+        if (KEPT_FINGERPRINTS.contains(fingerprints) || WebContentProcessGone.isReportFingerprint(fingerprints)) projected.setFingerprints(fingerprints);
         SdkVersion sdk = event.getSdk();
         if (sdk != null) projected.setSdk(new SdkVersion(sdk.getName(), sdk.getVersion()));
 
         Message message = event.getMessage();
-        if (message != null && WebContentProcessGone.MESSAGE.equals(message.getFormatted())) {
+        if (message != null && WebContentProcessGone.isReportMessage(message.getFormatted())) {
             Message kept = new Message();
-            kept.setFormatted(WebContentProcessGone.MESSAGE);
+            kept.setFormatted(message.getFormatted());
             projected.setMessage(kept);
-            projected.setFingerprints(WebContentProcessGone.FINGERPRINT);
         }
 
         if (event.getExceptions() != null) {
@@ -95,6 +111,8 @@ final class CrashReportProjection {
                 String value = event.getTag(key);
                 if (value != null) projected.setTag(key, value);
             }
+            String screen = event.getTag(TAG_SCREEN);
+            if (screen != null && FIXED_WORD.matcher(screen).matches()) projected.setTag(TAG_SCREEN, screen);
         }
 
         Device device = event.getContexts().getDevice();
@@ -123,11 +141,35 @@ final class CrashReportProjection {
             kept.setAppBuild(app.getAppBuild());
             projected.getContexts().setApp(kept);
         }
+        // Set by the bridge as a plain map, read back from a persisted scope as
+        // the SDK's own type.
+        Object browser = event.getContexts().get(Browser.TYPE);
+        if (browser instanceof Browser || browser instanceof Map) {
+            Browser kept = new Browser();
+            kept.setName(browser instanceof Browser ? ((Browser) browser).getName() : textOf(((Map<?, ?>) browser).get("name")));
+            kept.setVersion(browser instanceof Browser ? ((Browser) browser).getVersion() : textOf(((Map<?, ?>) browser).get("version")));
+            projected.getContexts().setBrowser(kept);
+        }
+        // The counts are a canvas's. The scope saved on disk keeps tags and
+        // contexts in separate files, written apart, so a report filled in from
+        // it can pair another screen with a canvas's counts.
+        Object screenDetails = event.getContexts().get(CONTEXT_SCREEN_DETAILS);
+        if (SCREEN_CANVAS.equals(projected.getTag(TAG_SCREEN)) && screenDetails instanceof Map) {
+            Map<String, Object> counts = new HashMap<>();
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) screenDetails).entrySet()) {
+                boolean isCount = entry.getValue() instanceof Number || entry.getValue() instanceof Boolean;
+                if (isCount && entry.getKey() instanceof String && FIXED_WORD.matcher((String) entry.getKey()).matches()) {
+                    counts.put((String) entry.getKey(), entry.getValue());
+                }
+            }
+            if (!counts.isEmpty()) projected.getContexts().put(CONTEXT_SCREEN_DETAILS, counts);
+        }
 
         if (event.getBreadcrumbs() != null) {
             List<Breadcrumb> breadcrumbs = new ArrayList<>();
             for (Breadcrumb breadcrumb : event.getBreadcrumbs()) {
                 if (isLifecycle(breadcrumb)) breadcrumbs.add(breadcrumb(breadcrumb));
+                else if (isFromPage(breadcrumb)) breadcrumbs.add(pageBreadcrumb(breadcrumb));
             }
             projected.setBreadcrumbs(breadcrumbs);
         }
@@ -217,6 +259,27 @@ final class CrashReportProjection {
         if (!LIFECYCLE_STATES.contains(breadcrumb.getData("state"))) return false;
         Object screen = breadcrumb.getData("screen");
         return screen == null || (screen instanceof String && CLASS_NAME.matcher((String) screen).matches());
+    }
+
+    /** An entry of the page's trail, forwarded by `CrashContextPlugin`. */
+    private static boolean isFromPage(Breadcrumb breadcrumb) {
+        return CrashContextPlugin.PAGE_ORIGIN.equals(breadcrumb.getOrigin())
+            && PAGE_BREADCRUMB_CATEGORIES.contains(breadcrumb.getCategory());
+    }
+
+    /** Whole: the page's projection already cut it to what may leave. */
+    private static Breadcrumb pageBreadcrumb(Breadcrumb source) {
+        Breadcrumb kept = new Breadcrumb(source.getTimestamp());
+        kept.setType(source.getType());
+        kept.setCategory(source.getCategory());
+        kept.setLevel(source.getLevel());
+        kept.setMessage(source.getMessage());
+        for (Map.Entry<String, Object> entry : source.getData().entrySet()) kept.setData(entry.getKey(), entry.getValue());
+        return kept;
+    }
+
+    private static String textOf(Object value) {
+        return value instanceof String ? (String) value : null;
     }
 
     private static Breadcrumb breadcrumb(Breadcrumb source) {

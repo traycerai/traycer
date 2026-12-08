@@ -127,6 +127,53 @@ describe("useCloudChatRead - head-keyed refresh", () => {
     await clearChatPartCache(browserChatPartCacheStorage());
   });
 
+  it("qualifies a retained publication by the current owner host after transfer", async () => {
+    const published = await publishCloudChat(DEFAULT_PUBLISH);
+    const captureHost = published.head.core.originHostId;
+    const transferredHost = "destination-host";
+    const oldResolved = servingBehaviour(published).resolve();
+    const row = oldResolved.chat;
+    if (row === null) throw new Error("missing published row");
+    expect(row.ownerHostId).toBe(captureHost);
+    const transferred = {
+      ...oldResolved,
+      chat: { ...row, ownerHostId: transferredHost },
+    };
+    const fixture = createFixture({
+      ...servingBehaviour(published),
+      resolve: () => transferred,
+    });
+
+    const renderReader = (expectedOwnerHostId: string) =>
+      renderHook(
+        () =>
+          useCloudChatRead({
+            client: fixture.client,
+            identity: IDENTITY,
+            enabled: true,
+            recordHeadSha256: published.headSha256,
+            expectedOwnerHostId,
+          }),
+        { wrapper: fixture.Wrapper },
+      );
+    const old = renderReader(captureHost);
+    await waitFor(() =>
+      expect(old.result.current.data?.outcome.kind).toBe("ambiguous-identity"),
+    );
+    expect(fixture.partRequests.value).toBe(0);
+    old.unmount();
+
+    const current = renderReader(transferredHost);
+    await waitFor(() =>
+      expect(current.result.current.data?.outcome.kind).toBe("ok"),
+    );
+    expect(current.result.current.data?.chat).toMatchObject({
+      ownerHostId: transferredHost,
+      headSha256: published.headSha256,
+    });
+    expect(fixture.partRequests.value).toBeGreaterThan(0);
+  });
+
   it("re-resolves on a head EDGE, fetching only the tail shard a republish adds - the unchanged cohort's shard is served from the part cache", async () => {
     const v1 = await publishCloudChat({
       ...DEFAULT_PUBLISH,

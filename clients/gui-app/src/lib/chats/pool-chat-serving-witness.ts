@@ -31,6 +31,12 @@ export interface RetainingChatServingWitness extends ChatServingWitness {
   reopen(chat: ChatServingKey): void;
   /** The server's last published state for the chat; null before the first. */
   servingFor(chat: ChatServingKey): ChatServing | null;
+  /**
+   * Whether the chat's stream ended with a fatal close before any state, and
+   * has not been opened again since: no state will come until something
+   * reopens it.
+   */
+  endedUnservedFor(chat: ChatServingKey): boolean;
 }
 
 interface Watched {
@@ -41,6 +47,8 @@ interface Watched {
   session: IStreamSession | null;
   /** Whether `session` has delivered a frame. */
   heard: boolean;
+  /** The last stream ended with a fatal close before any state was heard. */
+  endedUnserved: boolean;
   /**
    * Whether the chat's publication was already acted on. Every holder reports
    * the same transition, so only the first report opens or arms a stream.
@@ -87,6 +95,11 @@ export class PoolChatServingWitness implements RetainingChatServingWitness {
     return this.watched.get(watchKey(chat))?.serving ?? null;
   }
 
+  endedUnservedFor(chat: ChatServingKey): boolean {
+    const watched = this.watched.get(watchKey(chat));
+    return watched !== undefined && watched.endedUnserved;
+  }
+
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => {
@@ -105,6 +118,7 @@ export class PoolChatServingWitness implements RetainingChatServingWitness {
         serving: null,
         session: null,
         heard: false,
+        endedUnserved: false,
         publicationSeen: false,
         publishedDuring: null,
       };
@@ -112,6 +126,13 @@ export class PoolChatServingWitness implements RetainingChatServingWitness {
     }
     watched.refs += 1;
     if (watched.session === null) this.open(key, watched);
+    // With no client to open on, this retain is still a new attempt: an
+    // earlier stream's unserved end is not its outcome, and the read waits
+    // until `setStreamClient` opens one.
+    if (watched.session === null && watched.endedUnserved) {
+      watched.endedUnserved = false;
+      this.notify();
+    }
     let released = false;
     return () => {
       if (released) return;
@@ -174,6 +195,10 @@ export class PoolChatServingWitness implements RetainingChatServingWitness {
     });
     watched.session = session;
     watched.heard = false;
+    // A new stream is a new attempt: a holder that read the previous one's
+    // unserved end reads again.
+    const clearedUnserved = watched.endedUnserved;
+    watched.endedUnserved = false;
     watched.publishedDuring = null;
     session.onServerFrame((envelope) => {
       const parsed =
@@ -201,8 +226,14 @@ export class PoolChatServingWitness implements RetainingChatServingWitness {
         reason.details.code === CHAT_NOT_VISIBLE_CODE
       ) {
         this.open(key, current);
+        return;
+      }
+      if (current.serving === null) {
+        current.endedUnserved = true;
+        this.notify();
       }
     });
+    if (clearedUnserved) this.notify();
   }
 
   private notify(): void {

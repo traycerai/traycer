@@ -21,7 +21,10 @@ import {
   QueuedMessageStagesContext,
 } from "@/components/chat/queued-message-stages";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  selectComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import type { BrowserAnnotationSource } from "@traycer/protocol/persistence/epic/schemas";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
@@ -591,6 +594,52 @@ describe("useChatComposerSubmit browser annotations", () => {
     expect(submit).not.toHaveBeenCalled();
     // The single-flight gate must be released so a retry is possible.
     expect(result.current.annotationPreparationPending).toBe(false);
+  });
+
+  it("says a crop read ran out of time, keeping the capture for the next send", async () => {
+    const taskId = "chat-ann-slow";
+    useComposerDraftStore
+      .getState()
+      .addBrowserAnnotation(epic1Chat(taskId), annotationRecord(null));
+    const held = Promise.withResolvers<Uint8Array | undefined>();
+    imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+    imageStoreMocks.getImageBytes.mockReturnValueOnce(held.promise);
+    imageStoreMocks.getImageBytes.mockResolvedValue(CROP_BYTES);
+
+    const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
+    const { result } = mountSubmit({
+      taskId,
+      editor: fakeEditor(EMPTY_DOC),
+      imagesUnsupported: false,
+      onSubmitMessage: submit,
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => {
+      result.current.submitDraft("enter");
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    vi.useRealTimers();
+
+    expect(toastMocks.reportableErrorToast.mock.calls).toEqual([
+      [
+        "The capture's image didn't load in time.",
+        { description: "The capture is kept. Try sending again." },
+        expect.anything(),
+      ],
+    ]);
+    expect(submit).not.toHaveBeenCalled();
+    expect(
+      selectComposerDraft(
+        useComposerDraftStore.getState().drafts,
+        epic1Chat(taskId),
+      )?.browserAnnotations,
+    ).toEqual([annotationRecord(null)]);
+
+    act(() => {
+      result.current.submitDraft("enter");
+    });
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
   });
 
   it("single-flights a second submit while crop bytes are still resolving", async () => {

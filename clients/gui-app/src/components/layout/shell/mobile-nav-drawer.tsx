@@ -517,6 +517,7 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
           focus: {
             focusedAt: undefined,
             focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
             focusThreadId: undefined,
             migrationSource: "phase",
           },
