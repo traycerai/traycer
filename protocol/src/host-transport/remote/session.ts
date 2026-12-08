@@ -3667,6 +3667,7 @@ export class RemoteSession<
       stream.goFatal(details);
       this.subscriptions.delete(frame.streamId);
       this.restoredStreamIds.delete(frame.streamId);
+      this.clearStreamReopen(frame.streamId);
       this.stallReopenedStreamIds.delete(frame.streamId);
     }
     return true;
@@ -4743,6 +4744,7 @@ export class RemoteSession<
       });
       this.traffic?.end(stream.streamId, true);
       this.subscriptions.delete(stream.streamId);
+      this.clearStreamReopen(stream.streamId);
       return;
     }
     const selectedClientManifest = selectConnectionManifestForPeer(
@@ -4794,6 +4796,7 @@ export class RemoteSession<
       stream.goFatal(details);
       this.traffic?.end(stream.streamId, true);
       this.subscriptions.delete(stream.streamId);
+      this.clearStreamReopen(stream.streamId);
       this.stallReopenedStreamIds.delete(stream.streamId);
       return;
     }
@@ -8296,15 +8299,21 @@ export class RemoteSession<
   }
 
   /**
-   * Test seam: the per-stream retry state still held. The attempts map is the
-   * one that can leak - it deliberately outlives its timer (see the field doc)
-   * and is otherwise invisible from the outside, so the "every terminal path
-   * clears it" invariant is only checkable here.
+   * Test seam: the per-stream retry state still held. The attempts and
+   * capacity-streak maps are the ones that can leak - they deliberately
+   * outlive their timer (see the field docs) and are otherwise invisible from
+   * the outside, so the "every terminal path clears them" invariant is only
+   * checkable here.
    */
-  streamReopenStateForTests(): { timers: number; attempts: number } {
+  streamReopenStateForTests(): {
+    timers: number;
+    attempts: number;
+    capacityStreaks: number;
+  } {
     return {
       timers: this.streamReopenTimers.size,
       attempts: this.streamReopenAttempts.size,
+      capacityStreaks: this.streamCapacityStreaks.size,
     };
   }
 
