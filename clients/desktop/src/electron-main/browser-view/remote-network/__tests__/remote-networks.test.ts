@@ -1416,6 +1416,17 @@ describe("RemoteNetworks", () => {
     const persistedPort = proxyPortFromSession(persisted);
     const [persistedView] = opened;
     if (persistedView === undefined) throw new Error("no session opened");
+    // A private session's network follows no pref: no toggle ends it.
+    const isolated = await networks.ensureIsolated("host-a", "session-1");
+    if (isolated.kind !== "ready") throw new Error("expected isolated network");
+    const isolatedPort = proxyPortFromSession(isolated.partition);
+    const isolatedView = opened.at(-1);
+    const isolatedStaysLive = (): void => {
+      expect(isolatedView?.closeCalls).toBe(0);
+      const answer = networks.answerChallenge(makeProxyChallenge(isolatedPort));
+      expect(answer).not.toBe(null);
+      expect(answer).not.toBe("cancel");
+    };
 
     // Off: the tabs moved to memory, and nothing of the persisted network
     // stays live - its listener answers nothing, and main's session to the
@@ -1428,6 +1439,7 @@ describe("RemoteNetworks", () => {
     );
     expect(getOrCreateSession(persisted).clearStorageDataCalls).toBe(0);
     expect(remotePartitionsOfUser("user-a")).toEqual([persisted]);
+    isolatedStaysLive();
 
     const inMemory = remotePartitionFor("user-a", "host-a");
     expect(await networks.ensure("host-a")).toMatchObject({
@@ -1441,6 +1453,7 @@ describe("RemoteNetworks", () => {
     await setBrowserSavedLoginsEnabled(true);
     await networks.endNetworksOffCurrentPartition();
     expect(inMemoryView?.closeCalls).toBe(1);
+    isolatedStaysLive();
     expect(await networks.ensure("host-a")).toMatchObject({
       kind: "ready",
       partition: persisted,
