@@ -576,7 +576,7 @@ interface LayoutState {
   lastScrollDelta: number;
   scrollLength: number;
   positionsStaleFrom: number | undefined;
-  remeasuredKeys?: Map<string, number>;
+  remeasuredKeys?: Map<string, { extent: number; cross?: number }>;
 }
 
 const LAYOUT_ROWS = 40;
@@ -864,7 +864,7 @@ describe("@legendapp/list web patch", () => {
       const apply = loadApplyItemSize(source);
       const state = {
         sizesKnown: new Map([["k", 0]]),
-        remeasuredKeys: undefined as Map<string, number> | undefined,
+        remeasuredKeys: undefined as LayoutState["remeasuredKeys"],
         indexByKey: new Map([["k", 0]]),
         containerItemKeys: new Map<string, number>(),
         didContainersLayout: true,
@@ -875,7 +875,9 @@ describe("@legendapp/list web patch", () => {
       const ctx = { state };
       apply(ctx, "k", 20);
       apply(ctx, "k", 40);
-      expect(Array.from(state.remeasuredKeys ?? [])).toEqual([["k", 0]]);
+      expect(Array.from(state.remeasuredKeys ?? [])).toEqual([
+        ["k", { extent: 0 }],
+      ]);
     });
 
     it.each([
@@ -884,6 +886,20 @@ describe("@legendapp/list web patch", () => {
         detached: true,
         adjustment: 30,
         fractional: false,
+      },
+      {
+        change: "a detached placeholder measured as loaded in the same batch",
+        detached: true,
+        adjustment: 80,
+        fractional: false,
+        typeChanged: true,
+      },
+      {
+        change: "a detached loaded row remeasured at the same width",
+        detached: true,
+        adjustment: 80,
+        fractional: false,
+        sameWidth: true,
       },
       {
         change: "fractional detached extent",
@@ -899,7 +915,7 @@ describe("@legendapp/list web patch", () => {
       },
     ])(
       `${file} preserves the expected anchor after $change`,
-      ({ detached, adjustment, fractional }) => {
+      ({ detached, adjustment, fractional, typeChanged, sameWidth }) => {
         const source = readFileSync(join(packageDir, file), "utf8");
         const { prepare, adjustments } = loadPrepareEdgePass(source);
         const row = document.createElement("div");
@@ -913,7 +929,7 @@ describe("@legendapp/list web patch", () => {
         row.getBoundingClientRect = () =>
           DOMRect.fromRect({ y: fractional ? 19.875 : 90, height: 200 });
         scroller.getBoundingClientRect = () =>
-          DOMRect.fromRect({ y: 100, height: 400 });
+          DOMRect.fromRect({ y: 100, height: 400, width: 900 });
         const state = {
           idsInView: ["next"],
           positions: [0, 200],
@@ -927,7 +943,12 @@ describe("@legendapp/list web patch", () => {
           ]),
           containerItemKeys: new Map([["edge", 1]]),
           refScroller: { current: { getScrollableNode: () => scroller } },
-          remeasuredKeys: fractional ? undefined : new Map([["edge", 100]]),
+          remeasuredKeys: fractional
+            ? undefined
+            : new Map([
+                ["edge", { extent: 100, cross: sameWidth ? 900 : 600 }],
+              ]),
+          itemTypeChangedInBatch: new Set(typeChanged ? ["edge"] : []),
           sizesKnown: new Map([["edge", 80]]),
           startBuffered: 0,
           endBuffered: 1,
@@ -937,6 +958,8 @@ describe("@legendapp/list web patch", () => {
             head: "old",
             rowSize: detached ? 1 : 100,
             offset: 0,
+            cross: 900,
+            measuredCross: fractional ? 600 : 900,
             measuredExtent: 80.375,
           },
           didContainersLayout: true,
@@ -966,18 +989,18 @@ describe("@legendapp/list web patch", () => {
       state.sizesKnown.set("r1", 60);
       state.sizesKnown.set("r2", 70);
       state.remeasuredKeys = new Map([
-        ["r0", 95],
-        ["r1", 100],
-        ["r2", 100],
-        ["r39", 100],
+        ["r0", { extent: 95, cross: 900 }],
+        ["r1", { extent: 100, cross: 900 }],
+        ["r2", { extent: 100, cross: 900 }],
+        ["r39", { extent: 100, cross: 900 }],
       ]);
       update(ctx, { scrollVelocity: 1, startIndex: 2 });
       expect(state.positions[2]).toBe(160);
       expect(state.positions[3]).toBe(230);
       expect(state.remeasuredKeys).toEqual(
         new Map([
-          ["r0", 95],
-          ["r39", 100],
+          ["r0", { extent: 95, cross: 900 }],
+          ["r39", { extent: 100, cross: 900 }],
         ]),
       );
     });
