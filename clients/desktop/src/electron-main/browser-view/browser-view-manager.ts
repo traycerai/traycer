@@ -2043,13 +2043,13 @@ function isSettledDownloadChange(
   );
 }
 
-/** The capability a host quotes for `entry`'s guest. */
 /** A guest whose page crashed, and whether a tile had shown it before. */
 interface CrashedGuest {
   readonly capability: BrowserViewNativeTabCapability;
   readonly shown: boolean;
 }
 
+/** The capability a host quotes for `entry`'s guest. */
 function nativeCapabilityOf(
   entry: BrowserViewEntry,
 ): BrowserViewNativeTabCapability {
