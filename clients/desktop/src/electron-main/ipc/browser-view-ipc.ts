@@ -1440,6 +1440,8 @@ export function registerBrowserViewIpc(
   // the live tiles back on it at the same URL. Nothing is copied either way:
   // turning saving off leaves the `persist:` jar on disk untouched (that is
   // what "Forget all" is for), and turning it back on drops the in-memory one.
+  // A real tab's persisted remote partition is kept the same way: off leaves
+  // it on disk unused, and on places the tab back on it, signed in as before.
   bridge.handleInvoke(
     RunnerHostInvoke.browserViewSaveLoginsSet,
     async (_event, payload): Promise<boolean> => {
@@ -1457,21 +1459,12 @@ export function registerBrowserViewIpc(
       );
       // Open the target jar first, so the recreated guests attach to an
       // already-hardened session. The pref has flipped, so a real tab's home
-      // places it again on the partition the pref names now; telling the
-      // homes before the removal below means none of them reopens a tab that
-      // removal would close a second time.
+      // places it again on the partition the pref names now.
       ensureBrowserViewSession(PRIMARY_PROFILE_REQUEST);
       sessions.reportGuestsClosed(
         await manager.recreateNativeTabsOnCurrentPartition(),
         "replaced",
       );
-      // Off means nothing of a real tab on disk either, as for the primary
-      // profile's new tabs: every persisted remote partition goes now.
-      if (!isBrowserSavedLoginsEnabled()) {
-        await removeRemotePartitions((entry) =>
-          entry.partition.startsWith("persist:"),
-        );
-      }
       return settled;
     },
   );

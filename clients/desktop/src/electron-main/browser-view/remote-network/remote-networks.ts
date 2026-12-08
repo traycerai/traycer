@@ -483,14 +483,17 @@ export class RemoteNetworks {
 
   /**
    * Retires a network an ensure built for a partition that went stale before
-   * any page was born into it: its listener, and its record with whatever its
-   * jar holds. A persisted one must not stay on disk once saving is off.
+   * any page was born into it: its listener and, for an in-memory partition,
+   * its record with whatever its jar holds. A persisted one stays on disk
+   * unused, as turning saving off leaves every one: turning saving on again
+   * brings its saved sign-ins back, and Forget saved logins is what clears it.
    */
   private async retireStaleNetwork(network: PartitionNetwork): Promise<void> {
     if (this.networks.get(network.partition) === network) {
       this.tearDown(network, "stale");
       this.retireListener(network);
     }
+    if (isPersistedRemotePartition(network.partition)) return;
     await removeRemotePartitions(
       (entry) =>
         entry.partition === network.partition &&
