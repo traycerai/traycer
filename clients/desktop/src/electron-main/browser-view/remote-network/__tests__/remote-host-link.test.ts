@@ -7,10 +7,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   REMOTE_CONNECT_TIMEOUT_MS,
   RemoteHostLink,
+  type RemoteTunnel,
   type RemoteTunnelFailure,
   type RemoteTunnelHandlers,
 } from "../remote-host-link";
-import { FakeTunnelSessionPort } from "./tunnel-test-helpers";
+import {
+  FakeTunnelSessionPort,
+  type FakeTunnelStream,
+} from "./tunnel-test-helpers";
 
 interface RecordedEvents {
   opened: number;
@@ -362,6 +366,96 @@ describe("RemoteHostLink", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(events.failed).toEqual(["timeout"]);
       expect(session.openedStreams).toHaveLength(0);
+    });
+  });
+
+  describe("a connection open when the host goes away", () => {
+    async function openConnection(): Promise<{
+      readonly session: FakeTunnelSessionPort;
+      readonly link: RemoteHostLink;
+      readonly onEndedForGood: () => void;
+      readonly events: RecordedEvents;
+      readonly tunnel: RemoteTunnel;
+      readonly stream: FakeTunnelStream;
+    }> {
+      vi.useFakeTimers();
+      const session = new FakeTunnelSessionPort(true, "supported");
+      const onEndedForGood = vi.fn();
+      const link = new RemoteHostLink({
+        openSession: () => session,
+        onEndedForGood,
+      });
+      const { events, handlers } = makeHandlers();
+      const tunnel = link.connect(
+        { address: "localhost", port: 5173 },
+        handlers,
+      );
+      const stream = session.openedStreams[0];
+      if (stream === undefined) throw new Error("expected a stream");
+      stream.emitAccept();
+      stream.emitData(Buffer.from("before", "utf8"));
+      await flushMicrotasks();
+      expect(events.opened).toBe(1);
+      expect(events.data).toEqual(["before"]);
+
+      // The relay drops; the mask runs out with the host still away.
+      session.detachHost();
+      await vi.advanceTimersByTimeAsync(5_000);
+      session.expireMask();
+      return { session, link, onEndedForGood, events, tunnel, stream };
+    }
+
+    it("is held past the mask's end and carries on, both ways, when the session resumes", async () => {
+      const { session, onEndedForGood, events, tunnel, stream } =
+        await openConnection();
+      expect(events.failed).toEqual([]);
+      expect(stream.closed).toBe(false);
+
+      // Written while held: the stream queues it for the resume.
+      const sentBefore = stream.sentFrames.length;
+      tunnel.write(Buffer.from("while-held", "utf8"));
+      expect(stream.sentFrames.slice(sentBefore)).toEqual([
+        {
+          envelope: { kind: "data", hasBinaryPayload: true },
+          binaryPayload: Buffer.from("while-held", "utf8"),
+        },
+      ]);
+      await vi.advanceTimersByTimeAsync(REMOTE_CONNECT_TIMEOUT_MS);
+      expect(events.failed).toEqual([]);
+
+      session.resumeHost();
+      stream.emitData(Buffer.from("after", "utf8"));
+      await flushMicrotasks();
+
+      expect(events.data).toEqual(["before", "after"]);
+      expect(events.failed).toEqual([]);
+      expect(stream.closed).toBe(false);
+      expect(session.openedStreams).toHaveLength(1);
+      expect(onEndedForGood).not.toHaveBeenCalled();
+    });
+
+    it("fails with 'ended' when the session ends for good while it is held, not at the mask's end", async () => {
+      const { session, onEndedForGood, events, stream } =
+        await openConnection();
+      expect(events.failed).toEqual([]);
+
+      session.emitClosed(true);
+
+      expect(events.failed).toEqual(["ended"]);
+      expect(stream.closed).toBe(true);
+      expect(onEndedForGood).toHaveBeenCalledTimes(1);
+    });
+
+    it("fails with 'reset' when the session rebuilds instead of resuming, not at the mask's end", async () => {
+      const { session, onEndedForGood, events, stream } =
+        await openConnection();
+      expect(events.failed).toEqual([]);
+
+      session.rebuild();
+
+      expect(events.failed).toEqual(["reset"]);
+      expect(stream.closed).toBe(true);
+      expect(onEndedForGood).not.toHaveBeenCalled();
     });
   });
 });

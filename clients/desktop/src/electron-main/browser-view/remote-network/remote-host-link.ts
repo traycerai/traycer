@@ -60,7 +60,7 @@ export type RemoteTunnelFailure =
   | "refused"
   /** The host does not carry this stream on this session. */
   | "unsupported"
-  /** The open tunnel reset: the session reconnected or the host closed it. */
+  /** The open tunnel reset: the session rebuilt instead of resuming, or the host closed it. */
   | "reset"
   /** The connection waited past the connect timeout while the session redialled. */
   | "timeout"

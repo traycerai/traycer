@@ -24,6 +24,7 @@ export class FakeTunnelStream implements IStreamSession, OutboundDebtStream {
   private statusHandler: StatusChangeHandler | null = null;
   private outboundProgressHandler: (() => void) | null = null;
   private status: StreamConnectionStatus = "open";
+  private held = false;
 
   constructor(readonly target: LoopbackTarget) {}
 
@@ -91,6 +92,21 @@ export class FakeTunnelStream implements IStreamSession, OutboundDebtStream {
   emitReconnecting(retryCause: FatalErrorDetails | null): void {
     this.status = "reconnecting";
     this.statusHandler?.(this.status, null, retryCause, null);
+  }
+
+  /** The session lost its host and holds this stream for a resume. */
+  emitHeld(): void {
+    this.held = this.status === "open";
+    this.status = "reconnecting";
+    this.statusHandler?.(this.status, null, null, "held");
+  }
+
+  /** The session resumed: a stream held while open goes on. */
+  emitContinued(): void {
+    if (!this.held) return;
+    this.held = false;
+    this.status = "open";
+    this.statusHandler?.(this.status, null, null, "continued");
   }
 
   emitFatal(code: string, message: string): void {
@@ -207,21 +223,39 @@ export class FakeTunnelSessionPort implements TunnelSessionPort {
 
   /**
    * The mask ends before the host is back, as the real session does it:
-   * readiness drops, and every open stream that has nothing to keep turns
-   * `reconnecting`.
+   * readiness drops, and every stream turns `reconnecting` as `"held"`,
+   * because the host keeps it for a resume.
    */
   expireMask(): void {
     this.ready = false;
     for (const stream of this.openedStreams) {
-      if (!stream.closed) stream.emitReconnecting(null);
+      if (!stream.closed) stream.emitHeld();
     }
   }
 
-  /** The host is back and the resume completed, inside the mask or after it. */
+  /**
+   * The host is back and the resume completed, inside the mask or after it:
+   * a stream held while open goes on.
+   */
   resumeHost(): void {
     this.ready = true;
     this.hostAttached = true;
+    for (const stream of this.openedStreams) {
+      if (!stream.closed) stream.emitContinued();
+    }
     for (const listener of [...this.readyListeners]) listener();
+  }
+
+  /**
+   * The session rebuilds instead of resuming (the hold passed, or the host no
+   * longer had it): every stream turns a plain `reconnecting`.
+   */
+  rebuild(): void {
+    this.ready = false;
+    this.hostAttached = false;
+    for (const stream of this.openedStreams) {
+      if (!stream.closed) stream.emitReconnecting(null);
+    }
   }
 
   emitClosed(terminal: boolean): void {
