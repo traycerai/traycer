@@ -103,6 +103,10 @@ async function setTheme(
     },
     [mode, preset] as const,
   );
+  // `setThemePreset` clears any custom library selection asynchronously before
+  // writing `themePreset`, so await the DOM attribute that proves the requested
+  // preset landed before measuring computed colours.
+  await expect(page.locator("html")).toHaveAttribute("data-theme", preset);
   await nextFrames(page, 2);
 }
 
