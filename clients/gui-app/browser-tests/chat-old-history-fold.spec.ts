@@ -305,8 +305,6 @@ async function measuredRowsByType(
   page: Page,
 ): Promise<Readonly<Record<string, number>>> {
   return page.evaluate(() => {
-    const isRecord = (value: unknown): value is Record<string, unknown> =>
-      typeof value === "object" && value !== null;
     const row = document.querySelector(
       '[data-testid="chat-messages-scroll"] [data-row-key]',
     );
@@ -315,23 +313,31 @@ async function measuredRowsByType(
       name.startsWith("__reactFiber$"),
     );
     if (key === undefined) throw new Error("the row has no fiber");
-    let fiber: unknown = Reflect.get(row, key);
-    while (isRecord(fiber)) {
-      const props = fiber.memoizedProps;
-      const context = isRecord(props) ? props.value : null;
-      if (
-        isRecord(context) &&
-        context.values instanceof Map &&
-        isRecord(context.state) &&
-        isRecord(context.state.averageSizes)
-      ) {
+    // The list's own context value carries its `values` map and its `state`,
+    // whose `averageSizes` hold, per item type, how many rows were measured.
+    interface FiberLike {
+      return: FiberLike | null;
+      memoizedProps?: {
+        value?: {
+          values?: unknown;
+          state?: {
+            averageSizes?: Record<string, { num?: unknown } | null | undefined>;
+          };
+        };
+      };
+    }
+    const isFiber = (value: unknown): value is FiberLike =>
+      typeof value === "object" && value !== null && "return" in value;
+    const raw: unknown = Reflect.get(row, key);
+    let fiber: FiberLike | null = isFiber(raw) ? raw : null;
+    while (fiber !== null) {
+      const context = fiber.memoizedProps?.value;
+      const averageSizes = context?.state?.averageSizes;
+      if (context?.values instanceof Map && averageSizes !== undefined) {
         const counts: Record<string, number> = {};
-        for (const [type, entry] of Object.entries(
-          context.state.averageSizes,
-        )) {
-          if (isRecord(entry) && typeof entry.num === "number") {
-            counts[type] = entry.num;
-          }
+        for (const [type, entry] of Object.entries(averageSizes)) {
+          const measured = entry?.num;
+          if (typeof measured === "number") counts[type] = measured;
         }
         return counts;
       }
