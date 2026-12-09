@@ -85,6 +85,7 @@ import {
   BrowserObservedConnectionGovernor,
   traceBrowserObservedProfile,
   type BrowserObservedProfile,
+  type BrowserObservedProfileOutcome,
   type BrowserObservedProfileResult,
   type BrowserObservedProfileTarget,
 } from "../browser-view/storage/browser-observed-profile";
@@ -591,13 +592,27 @@ export function registerBrowserViewIpc(
       if (input.seedStorageState === null || input.profile === "isolated") {
         return null;
       }
+      // One line per seed refused whole, by the tab it was for. The applier
+      // traces its own refusals per connection and samples them, so a seed it
+      // refuses can leave no line of its own.
+      const refuseSeed = (
+        reason: "no-site" | "saving-off" | BrowserObservedProfileOutcome,
+      ): null => {
+        log.info("[browser-view] refused a home's sign-in seed for a tab", {
+          hostId: input.hostId,
+          sessionId: input.sessionId,
+          tabId: input.tabId,
+          reason,
+        });
+        return null;
+      };
       // The seed's CLAIM. An observed frame names the domain it speaks for and
       // is checked against it; a seed names nothing, so the tab it is being
       // handed to is the claim - the one fact about this write that no sender
       // chose. A tab with no registrable site (`about:blank`, a bare IP form
       // the list cannot place) has no scope to seed into.
       const scope = registrableDomainForUrl(input.requestedUrl);
-      if (scope === null) return null;
+      if (scope === null) return refuseSeed("no-site");
       // The localStorage half takes the SAME scope, and needs it more than the
       // cookies do: the seed script does `localStorage.clear()` on any origin
       // it matches, so an unfiltered seed hands one tab the authority to wipe
@@ -614,7 +629,9 @@ export function registerBrowserViewIpc(
       // tabs reload signed out. The home's seed would sign them back in, so
       // none lands there. A sign-in on the page itself still does, for as
       // long as the jar lives.
-      if (!isPrimaryDurable && !isBrowserSavedLoginsEnabled()) return null;
+      if (!isPrimaryDurable && !isBrowserSavedLoginsEnabled()) {
+        return refuseSeed("saving-off");
+      }
       const networks = remoteNetworks;
       const isObservedRemote =
         !isPrimaryDurable &&
@@ -658,7 +675,7 @@ export function registerBrowserViewIpc(
       // acked pruning it. Seeding the localStorage of a site whose cookies were
       // just refused would restore by another door exactly what the forget
       // removed.
-      if (result.outcome !== "applied") return null;
+      if (result.outcome !== "applied") return refuseSeed(result.outcome);
       // The localStorage half has no per-key merge: installing it runs
       // `clear()` and rewrites the whole origin, which is a DESTRUCTIVE write
       // however add-only the cookie half was. Two shapes therefore refuse it,

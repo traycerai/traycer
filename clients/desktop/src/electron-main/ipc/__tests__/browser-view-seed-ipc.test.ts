@@ -284,10 +284,28 @@ const ORIGIN = {
   localStorage: [{ name: "token", value: "carried" }],
 };
 
+/** The fields of each line a seed refused whole left, in order. */
+async function seedRefusalLines(): Promise<readonly unknown[]> {
+  const { log } = await import("../../app/logger");
+  return vi
+    .mocked(log.info)
+    .mock.calls.filter(
+      ([message]) =>
+        message === "[browser-view] refused a home's sign-in seed for a tab",
+    )
+    .map(([, fields]) => fields);
+}
+
+function refusalLine(reason: string): object {
+  return { hostId: "host-1", sessionId: "session-1", tabId: "tab-1", reason };
+}
+
 let seedRun = 0;
 
 describe("createElectronTab storage seed", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    const { log } = await import("../../app/logger");
+    vi.mocked(log.info).mockClear();
     fixture.jarCookies = [];
     fixture.merged = [];
     fixture.retained = [];
@@ -314,11 +332,37 @@ describe("createElectronTab storage seed", () => {
     expect(seeded).toBeNull();
     expect(fixture.merged).toEqual([]);
     expect(fixture.retained).toEqual([]);
+    expect(await seedRefusalLines()).toEqual([refusalLine("saving-off")]);
 
     // The same seed lands once saving is back on.
     fixture.saveLogins = true;
     await seedInto(throwaway, [seedCookie("sid", {})], [ORIGIN]);
     expect(fixture.merged).toEqual([{ name: "sid", domain: "example.test" }]);
+    expect(await seedRefusalLines()).toEqual([refusalLine("saving-off")]);
+  });
+
+  it("names the tab whose seed it refused for a page with no site", async () => {
+    const { registerBrowserViewIpc } = await import("../browser-view-ipc");
+    registerBrowserViewIpc(makeBridge() as never);
+    const apply = managerOptions.seedStorageState;
+    if (apply === null) throw new Error("The manager was given no seed path");
+
+    const seeded = await apply(
+      {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        requestedUrl: "about:blank",
+        profile: "primary",
+        remoteRoute: false,
+        seedStorageState: { cookies: [seedCookie("sid", {})], origins: [] },
+        connectionId: fixture.connectionId,
+      },
+      { session: { partition: fixture.durablePartition } },
+    );
+
+    expect(seeded).toBeNull();
+    expect(await seedRefusalLines()).toEqual([refusalLine("no-site")]);
   });
 
   it("drops an already-expired seed cookie instead of deleting the jar's", async () => {
@@ -386,6 +430,7 @@ describe("createElectronTab storage seed", () => {
     // seed's would hand the forgotten site back through the capture door -
     // which the ledger gate does not watch.
     expect(fixture.retained).toEqual([]);
+    expect(await seedRefusalLines()).toEqual([refusalLine("ledger-unacked")]);
 
     // The ack is clamped to what this connection was actually SENT, so the
     // digest has to have gone out for it to mean anything.
@@ -399,6 +444,7 @@ describe("createElectronTab storage seed", () => {
     expect(await seed([seedCookie("sid", {})], [ORIGIN])).not.toBeNull();
     expect(fixture.merged).toEqual([{ name: "sid", domain: "example.test" }]);
     expect(fixture.retained).toEqual([ORIGIN.origin]);
+    expect(await seedRefusalLines()).toEqual([refusalLine("ledger-unacked")]);
   });
 
   it("drops a seed over the shared per-frame cookie bound, whole", async () => {
