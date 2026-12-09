@@ -321,10 +321,10 @@ type ImportWrite =
     }
   | {
       readonly ok: false;
-      readonly reason: Extract<
-        LoginImportResult,
-        { readonly status: "blocked" }
-      >["reason"];
+      readonly reason:
+        | Extract<LoginImportResult, { readonly status: "blocked" }>["reason"]
+        /** `primary` is another account's jar than the one confirmed for. */
+        | "account-changed";
     };
 
 const localStateKeySchema = z.object({
@@ -540,6 +540,12 @@ export class LoginImportService {
         notifiedHosts: 0,
       };
     }
+    // The jar of the account the person is asked for. Taken before the ask,
+    // and held to inside the barrier: a switch to another account's jar
+    // queued ahead of the write would otherwise have it land in one
+    // account's jar while the ledger, the localStorage clears and the push
+    // are the next account's.
+    const session = this.deps.getDurableSession();
     // Main's decision, after validation and before the first read: the copy
     // names the REGISTERED source and the validated count, never anything
     // the renderer sent.
@@ -552,7 +558,6 @@ export class LoginImportService {
       log.info("[browser-view] login import was not confirmed");
       return { status: "cancelled" };
     }
-    const session = this.deps.getDurableSession();
     // Under the serializer's barrier FROM THE CONFIRMATION ON - the source
     // read, the keystore prompt and the write all inside it, with the
     // observer muted for the write. The barrier orders this import against
@@ -574,6 +579,9 @@ export class LoginImportService {
         // reason to read a jar, let alone raise a prompt, for that.
         if (!this.deps.readSaveLogins()) {
           return { ok: false, reason: "saved-logins-off" };
+        }
+        if (this.deps.getDurableSession() !== session) {
+          return { ok: false, reason: "account-changed" };
         }
         const read = await this.readSource(source.location);
         if (!read.ok) return { ok: false, reason: read.blocked };
@@ -772,7 +780,14 @@ export class LoginImportService {
         return { ok: true, outcome: tally, notifiedHosts };
       },
     );
-    if (!written.ok) return { status: "blocked", reason: written.reason };
+    if (!written.ok) {
+      // Nothing was read or written: the person is back where they asked.
+      if (written.reason === "account-changed") {
+        log.info("[browser-view] the account changed before logins imported");
+        return { status: "cancelled" };
+      }
+      return { status: "blocked", reason: written.reason };
+    }
     log.info("[browser-view] imported browser logins", {
       browser: source.browser,
       sites: written.outcome.importedSites,

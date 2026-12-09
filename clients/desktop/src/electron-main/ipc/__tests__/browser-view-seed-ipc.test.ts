@@ -51,6 +51,8 @@ const fixture = vi.hoisted(() => ({
   saveLogins: true,
   /** Each site this desktop's own jar removed a cookie of, in order. */
   primaryRemovals: [] as string[],
+  /** The account main has verified, whose jar `primary` is; null signed out. */
+  verifiedUserId: null as string | null,
   userDataDir: "/tmp/traycer-desktop-seed-test-0",
 }));
 
@@ -282,7 +284,15 @@ function makeBridge() {
       },
     },
     authSession: {
-      get: () => ({ status: "signed-out", token: null, profile: null }),
+      get: () =>
+        fixture.verifiedUserId === null
+          ? { status: "signed-out", token: null, profile: null }
+          : {
+              status: "signed-in",
+              verified: true,
+              token: "token",
+              profile: { userId: fixture.verifiedUserId },
+            },
       on: vi.fn(),
       off: vi.fn(),
     },
@@ -480,6 +490,7 @@ describe("createElectronTab storage seed", () => {
     fixture.connectionId = "connection-1";
     fixture.saveLogins = true;
     fixture.primaryRemovals = [];
+    fixture.verifiedUserId = null;
     // A fresh userData directory and module registry per test: the forget
     // ledger is real and persists both on disk and in module state, so the
     // custody marks one test records must not decide the next test's
@@ -837,6 +848,7 @@ describe("createElectronTab storage seed", () => {
     });
 
     it("lands nothing from an observed sign-in for a site this jar removed: unanswered when it arrived, or removed since", async () => {
+      fixture.verifiedUserId = "user-1";
       await registerSeedPath();
       const jar = sessionsJar.latest;
       if (jar === null) throw new Error("The stream owner was given no jar");
@@ -847,6 +859,7 @@ describe("createElectronTab storage seed", () => {
         primaryJar: BrowserViewPrimaryJarGate,
       ): Promise<void> =>
         jar.applyObservedProfile({
+          userId: "user-1",
           connectionId,
           forgetLedgerAcked: 0,
           primaryJar,
@@ -862,6 +875,32 @@ describe("createElectronTab storage seed", () => {
       expect(fixture.merged).toEqual([]);
 
       await observe("connection-3", primaryJarOnArrival(["other.test"]));
+      expect(fixture.merged).toEqual([{ name: "sid", domain: "example.test" }]);
+    });
+
+    it("lands an observed sign-in only in the jar of the account its home's stream was opened for", async () => {
+      fixture.verifiedUserId = "user-1";
+      await registerSeedPath();
+      const jar = sessionsJar.latest;
+      if (jar === null) throw new Error("The stream owner was given no jar");
+      const observeFor = (
+        userId: string,
+        connectionId: string,
+      ): Promise<void> =>
+        jar.applyObservedProfile({
+          userId,
+          connectionId,
+          forgetLedgerAcked: 0,
+          primaryJar: primaryJarOnArrival([]),
+          hostId: "host-1",
+          domain: "example.test",
+          cookies: [seedCookie("sid", {})],
+        });
+
+      await observeFor("user-2", "connection-1");
+      expect(fixture.merged).toEqual([]);
+
+      await observeFor("user-1", "connection-2");
       expect(fixture.merged).toEqual([{ name: "sid", domain: "example.test" }]);
     });
   });

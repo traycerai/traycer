@@ -3279,6 +3279,55 @@ describe("import - refuses to write when saving is turned off during the prompt"
   });
 });
 
+describe("import - refuses to write once the account it was confirmed for has switched", () => {
+  // An account switch holds the jar barrier too. One that was waiting on
+  // other jar work when the person confirmed runs ahead of the import's
+  // write, which then finds `primary` on the next account's jar, ledger and
+  // remembered origins.
+  it("writes nothing into either account's jar, and clears and pushes nothing", async () => {
+    const homeDir = await makeTempDir("login-import-account-switch-");
+    await createDarwinChromeSource(
+      homeDir,
+      [domainCookieRow(".switched.com", "sid", { kind: "plain", value: "v" })],
+      23,
+    );
+    const confirmedJar = new FakeLoginImportSession([]);
+    const nextJar = new FakeLoginImportSession([]);
+    let durableJar = confirmedJar;
+    const pushJarToHosts = vi.fn(async (): Promise<number> => 0);
+    const { service, clearedSites } = buildHarness(
+      {
+        platform: "darwin",
+        homeDir,
+        snapshotRoot: await makeTempDir("snap-"),
+        getDurableSession: () => durableJar,
+        serializeJarWrite: async <T>(
+          action: (signal: AbortSignal) => Promise<T>,
+        ): Promise<T> => {
+          durableJar = nextJar;
+          return action(new AbortController().signal);
+        },
+        pushJarToHosts,
+      },
+      confirmedJar,
+    );
+    const { sourceId, scan } = await scanChromeSource(service);
+
+    const result = await service.import({
+      sourceId,
+      scanId: scan.scanId,
+      domains: ["switched.com"],
+      includeDeviceBound: false,
+    });
+
+    expect(result).toEqual({ status: "cancelled" });
+    expect(confirmedJar.setCalls).toEqual([]);
+    expect(nextJar.setCalls).toEqual([]);
+    expect(clearedSites).toEqual([]);
+    expect(pushJarToHosts).not.toHaveBeenCalled();
+  });
+});
+
 // =================================================================================
 // 24. clearSiteLocalStorage runs LAST; a rejection leaves the cookies whole
 // =================================================================================

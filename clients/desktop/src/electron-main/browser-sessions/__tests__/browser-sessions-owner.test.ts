@@ -1869,7 +1869,7 @@ describe("the browser.sessions jar plane lives in main", () => {
     // slice there, so asking twice would only ask for the same work twice.
     const second = await openLiveStream(harness, registry, "window-2");
 
-    const hosts = registry.forgetLoginsOnEveryHost();
+    const hosts = registry.forgetLoginsOnEveryHost("user-1");
 
     expect(hosts).toBe(1);
     expect(first.framesOfKind("forgetLogins")).toHaveLength(1);
@@ -2884,6 +2884,48 @@ describe("owner-level primary-profile delta carrier election", () => {
 
     expect(a.framesOfKind("primaryProfileDelta")).toHaveLength(0);
     expect(b.framesOfKind("primaryProfileDelta")).toHaveLength(1);
+  });
+
+  // Across an account change the previous account's streams can still be
+  // live while the next account's open: each speaks for its own account.
+  it("carries a delta of one account's jar, and its Remove all, to that account's homes alone", async () => {
+    harness.userId = "user-2";
+    const other = await openLiveStream(harness, registry, "window-other");
+    harness.userId = "user-1";
+    const own = await openLiveStream(harness, registry, "window-own");
+
+    harness.jar.emitDelta(delta());
+    const hosts = registry.forgetLoginsOnEveryHost("user-1");
+
+    expect(own.framesOfKind("primaryProfileDelta")).toHaveLength(1);
+    expect(other.framesOfKind("primaryProfileDelta")).toHaveLength(0);
+    expect(hosts).toBe(1);
+    expect(own.framesOfKind("forgetLogins")).toHaveLength(1);
+    expect(other.framesOfKind("forgetLogins")).toHaveLength(0);
+  });
+
+  it("tells a home its digest only once the jar is its account's, and then as its attach digest", async () => {
+    harness.jar.jarAccount = "user-0";
+    harness.jar.legacyForgets = {
+      forgetAllAt: null,
+      domains: [{ domain: "legacy.test", forgottenAt: 1 }],
+      revision: 0,
+    };
+    const stream = await openLiveStream(harness, registry, "window-a");
+    expect(stream.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
+
+    harness.jar.jarAccount = "user-1";
+    harness.jar.emitLedgerChange();
+
+    expect(stream.framesOfKind("primaryProfileForgetLedger")).toEqual([
+      {
+        kind: "primaryProfileForgetLedger",
+        hasBinaryPayload: false,
+        forgetAllAt: null,
+        domains: [{ domain: "legacy.test", forgottenAt: 1 }],
+        revision: 0,
+      },
+    ]);
   });
 });
 
@@ -4031,8 +4073,9 @@ describe("what the ledger every account shared still owes each home", () => {
       ...harness.deps,
       jar: {
         ...harness.jar.port,
-        readLegacyForgets: legacyForgetsForHost,
-        recordLegacyForgetAck,
+        readLegacyForgets: (_userId, hostId) => legacyForgetsForHost(hostId),
+        recordLegacyForgetAck: (_userId, hostId) =>
+          recordLegacyForgetAck(hostId),
       },
     });
   });

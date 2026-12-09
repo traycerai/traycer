@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserStorageCookie } from "@traycer/protocol/host/browser/contracts";
+import type { BrowserSessionsJarPort } from "../../browser-sessions/browser-sessions-owner";
 import type { BrowserPrimaryProfileCaptureResult } from "../../browser-view/storage/browser-storage-state";
 
 /**
@@ -38,6 +39,10 @@ const fixture = vi.hoisted(() => ({
   jarClears: [] as string[],
   /** Partitions whose whole-jar `clearStorageData()` rejects. */
   failingJarClears: [] as string[],
+  /** Partitions whose whole-jar clear is held open until the test releases it. */
+  heldJarClears: [] as string[],
+  /** Releases each held whole-jar clear, in the order it started. */
+  releaseJarClears: [] as Array<() => void>,
   forgottenOrigins: [] as string[],
   forgetAllResets: 0,
   tabRecreations: 0,
@@ -59,19 +64,16 @@ const fixture = vi.hoisted(() => ({
   hostFrames: [] as string[],
   trustedCertificates: [] as string[],
   /**
-   * The `jar.capturePrimaryProfile` callback registration handed the jar-plane
-   * registry - the ledgered wrapper under test is otherwise unreachable from
-   * here, since the registry mock below does not drive it on its own.
+   * The jar port registration handed the jar-plane registry - the ledgered
+   * wrappers under test are otherwise unreachable from here, since the
+   * registry mock below does not drive them on its own.
    */
-  capturePrimaryProfile: null as
-    | (() => Promise<BrowserPrimaryProfileCaptureResult>)
-    | null,
-  /** What `primaryProfileSnapshots.capture()` answers, settable per test. */
-  captureResult: {
-    status: "captured",
-    storageState: { cookies: [], origins: [] },
-    reason: null,
-  } as BrowserPrimaryProfileCaptureResult,
+  jar: null as BrowserSessionsJarPort | null,
+  /**
+   * What `primaryProfileSnapshots.capture()` answers, settable per test.
+   * `null` reads the jar `primary` is on: its account's own `sid` sign-in.
+   */
+  captureResult: null as BrowserPrimaryProfileCaptureResult | null,
   /**
    * Holds the whole-jar capture read open, so a test can run a clear to
    * completion WHILE that read is still in flight - the race
@@ -219,9 +221,14 @@ vi.mock("../../browser-view/browser-session", () => {
       partition,
       clearStorageData: (): Promise<void> => {
         fixture.jarClears.push(partition);
-        return fixture.failingJarClears.includes(partition)
-          ? Promise.reject(new Error(`jar clear failed on ${partition}`))
-          : Promise.resolve();
+        if (fixture.failingJarClears.includes(partition)) {
+          return Promise.reject(new Error(`jar clear failed on ${partition}`));
+        }
+        if (!fixture.heldJarClears.includes(partition))
+          return Promise.resolve();
+        return new Promise<void>((resolve) => {
+          fixture.releaseJarClears.push(resolve);
+        });
       },
     };
     sessions.set(partition, created);
@@ -277,12 +284,8 @@ vi.mock("../../browser-view/browser-session", () => {
  */
 vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
   BrowserSessionsRegistry: class {
-    constructor(options: {
-      readonly jar: {
-        readonly capturePrimaryProfile: () => Promise<BrowserPrimaryProfileCaptureResult>;
-      };
-    }) {
-      fixture.capturePrimaryProfile = options.jar.capturePrimaryProfile;
+    constructor(options: { readonly jar: BrowserSessionsJarPort }) {
+      fixture.jar = options.jar;
     }
 
     open(): void {}
@@ -355,9 +358,30 @@ vi.mock("../../browser-view/storage/browser-storage-state", () => ({
     }
 
     capture(): Promise<BrowserPrimaryProfileCaptureResult> {
+      const read = (): BrowserPrimaryProfileCaptureResult =>
+        fixture.captureResult ?? {
+          status: "captured",
+          storageState: {
+            cookies: [
+              {
+                name: "sid",
+                value: fixture.account ?? "throwaway",
+                domain: "example.com",
+                path: "/",
+                expires: -1,
+                httpOnly: false,
+                secure: true,
+                sameSite: "Lax",
+                partitionKey: null,
+              },
+            ],
+            origins: [],
+          },
+          reason: null,
+        };
       const gate = fixture.captureGate;
-      if (gate === null) return Promise.resolve(fixture.captureResult);
-      return gate.then(() => fixture.captureResult);
+      if (gate === null) return Promise.resolve(read());
+      return gate.then(read);
     }
   },
   captureBrowserOriginLocalStorage: vi.fn(() => Promise.resolve(null)),
@@ -434,7 +458,11 @@ function makeBridge() {
       on: vi.fn((_event: string, listener: () => void) => {
         fixture.authListeners.push(listener);
       }),
-      off: vi.fn(),
+      off: vi.fn((_event: string, listener: () => void) => {
+        fixture.authListeners = fixture.authListeners.filter(
+          (registered) => registered !== listener,
+        );
+      }),
     },
   };
 }
@@ -502,6 +530,53 @@ function flushMicrotasks(): Promise<void> {
 
 const LEDGER_HOST_ID = "host-1";
 
+/** A session main verified for `userId`. */
+function verifiedAs(userId: string): object {
+  return {
+    status: "signed-in",
+    verified: true,
+    token: `token-${userId}`,
+    profile: { userId },
+  };
+}
+
+/** The bridge's auth session moving to `userId`, as every listener hears it. */
+function signInAs(userId: string): void {
+  fixture.authSnapshot = verifiedAs(userId);
+  for (const listener of fixture.authListeners) listener();
+}
+
+/** `userId`'s own durable jar, as the browser-session double names it. */
+function accountPartition(userId: string): string {
+  return `${fixture.durablePartition}-${userId}`;
+}
+
+function registeredJar(): BrowserSessionsJarPort {
+  const jar = fixture.jar;
+  if (jar === null) {
+    throw new Error("registration never handed the registry a jar port");
+  }
+  return jar;
+}
+
+/** The cookies of a capture that carried the jar. */
+function capturedCookies(
+  captured: BrowserPrimaryProfileCaptureResult | null,
+): readonly BrowserStorageCookie[] {
+  if (captured?.status !== "captured") {
+    throw new Error("expected a captured result");
+  }
+  return captured.storageState.cookies;
+}
+
+/** Whose `sid` sign-in a capture carried: the account whose jar it read. */
+function capturedAccount(
+  captured: BrowserPrimaryProfileCaptureResult | null,
+): string | undefined {
+  return capturedCookies(captured).find((cookie) => cookie.name === "sid")
+    ?.value;
+}
+
 /**
  * The forget ledger as the hosts see it: the revision every clear must bump,
  * and the digest each live stream pushes when that revision moves. The
@@ -542,6 +617,8 @@ describe("clear-site IPC jar targeting", () => {
     fixture.failingSiteClears = [];
     fixture.jarClears = [];
     fixture.failingJarClears = [];
+    fixture.heldJarClears = [];
+    fixture.releaseJarClears = [];
     fixture.forgottenOrigins = [];
     fixture.forgetAllResets = 0;
     fixture.tabRecreations = 0;
@@ -554,12 +631,8 @@ describe("clear-site IPC jar targeting", () => {
     fixture.releaseConfirmation = null;
     fixture.hostFrames = [];
     fixture.trustedCertificates = [];
-    fixture.capturePrimaryProfile = null;
-    fixture.captureResult = {
-      status: "captured",
-      storageState: { cookies: [], origins: [] },
-      reason: null,
-    };
+    fixture.jar = null;
+    fixture.captureResult = null;
     fixture.captureGate = null;
     fixture.deferSiteClears = false;
     fixture.releaseSiteClear = null;
@@ -663,15 +736,8 @@ describe("clear-site IPC jar targeting", () => {
   });
 
   it("forgets only the signed-in account's jar and ledger: another account's sign-ins stay where they are", async () => {
-    const verifiedAs = (userId: string): object => ({
-      status: "signed-in",
-      verified: true,
-      token: `token-${userId}`,
-      profile: { userId },
-    });
     const switchTo = async (userId: string): Promise<void> => {
-      fixture.authSnapshot = verifiedAs(userId);
-      for (const listener of fixture.authListeners) listener();
+      signInAs(userId);
       await vi.waitFor(() => expect(fixture.account).toBe(userId));
     };
     fixture.authSnapshot = verifiedAs("user-a");
@@ -831,6 +897,7 @@ describe("clear-site IPC jar targeting", () => {
   // clear is in the middle of removing.
   it("omits a site's cookies from a whole-jar capture taken while its clear is recorded but still queued", async () => {
     fixture.deferSiteClears = true;
+    fixture.authSnapshot = verifiedAs("user-a");
     const clearHandler = await handlerFor("browserViewClearSavedLoginSite");
     fixture.captureResult = {
       status: "captured",
@@ -876,26 +943,16 @@ describe("clear-site IPC jar targeting", () => {
     // The ledger write has landed - the site is recorded as forgotten - but
     // the site's own jar clear is still held open below.
     expect(fixture.clears).toEqual([
-      { domain: "example.com", partition: fixture.durablePartition },
+      { domain: "example.com", partition: accountPartition("user-a") },
     ]);
 
-    const capturePrimaryProfile = fixture.capturePrimaryProfile;
-    if (capturePrimaryProfile === null) {
-      throw new Error(
-        "registration never captured the jar.capturePrimaryProfile callback",
-      );
-    }
-    const captured = await capturePrimaryProfile();
-    expect(captured.status).toBe("captured");
-    if (captured.status !== "captured") {
-      throw new Error("expected a captured result");
-    }
+    const captured = await registeredJar().capturePrimaryProfile("user-a");
     // The site whose clear is still queued is filtered out even though the
     // jar operation itself has not resolved; the site the clear never named
     // survives untouched.
-    expect(
-      captured.storageState.cookies.map((cookie) => cookie.domain),
-    ).toEqual(["kept.test"]);
+    expect(capturedCookies(captured).map((cookie) => cookie.domain)).toEqual([
+      "kept.test",
+    ]);
 
     const release = fixture.releaseSiteClear;
     if (release === null) {
@@ -968,6 +1025,7 @@ describe("clear-site IPC jar targeting", () => {
   // has not arrived has to leave the world exactly as it was.
   it("mutates nothing while the confirmation is still unanswered", async () => {
     fixture.deferConfirmations = true;
+    fixture.authSnapshot = verifiedAs("user-a");
     const ledger = await watchForgetLedger();
     const before = ledger.revision();
     const forgetAll = await handlerFor("browserViewForgetLogins");
@@ -993,7 +1051,7 @@ describe("clear-site IPC jar targeting", () => {
 
     // Only the answer's arrival moves it.
     expect(ledger.revision()).toBe(before + 1);
-    expect(fixture.jarClears).toEqual([fixture.durablePartition]);
+    expect(fixture.jarClears).toEqual([accountPartition("user-a")]);
     expect(fixture.hostFrames).toEqual(["forgetLogins"]);
 
     ledger.dispose();
@@ -1009,6 +1067,7 @@ describe("clear-site IPC jar targeting", () => {
   // it were read before the clear, and the assertion is that the RETURNED
   // capture omits it anyway.
   it("masks a site whose entire clear runs to completion while the whole-jar read that started before it was recorded is still pending", async () => {
+    fixture.authSnapshot = verifiedAs("user-a");
     const clearHandler = await handlerFor("browserViewClearSavedLoginSite");
     fixture.captureResult = {
       status: "captured",
@@ -1048,15 +1107,9 @@ describe("clear-site IPC jar targeting", () => {
       releaseGate.current = resolve;
     });
 
-    const capturePrimaryProfile = fixture.capturePrimaryProfile;
-    if (capturePrimaryProfile === null) {
-      throw new Error(
-        "registration never captured the jar.capturePrimaryProfile callback",
-      );
-    }
     // Started first, so its mark and before-read are taken before anything
     // below runs - the read genuinely does start before the clear.
-    const pendingCapture = capturePrimaryProfile();
+    const pendingCapture = registeredJar().capturePrimaryProfile("user-a");
 
     // The FULL clear-site handler, run to completion: confirm, record,
     // clear the jar, mark cleared - all while the read above is still gated
@@ -1070,19 +1123,15 @@ describe("clear-site IPC jar targeting", () => {
     }
     release();
 
-    const captured = await pendingCapture;
-    expect(captured.status).toBe("captured");
-    if (captured.status !== "captured") {
-      throw new Error("expected a captured result");
-    }
     // The site cleared during the read is masked out even though the read
     // itself never observed the clear; the site never touched is untouched.
     expect(
-      captured.storageState.cookies.map((cookie) => cookie.domain),
+      capturedCookies(await pendingCapture).map((cookie) => cookie.domain),
     ).toEqual(["kept.test"]);
   });
 
   it("keeps a site's cookies in a whole-jar capture when nothing is cleared during the read", async () => {
+    fixture.authSnapshot = verifiedAs("user-a");
     await handlerFor("browserViewClearSavedLoginSite");
     fixture.captureResult = {
       status: "captured",
@@ -1116,20 +1165,136 @@ describe("clear-site IPC jar targeting", () => {
       reason: null,
     };
 
-    const capturePrimaryProfile = fixture.capturePrimaryProfile;
-    if (capturePrimaryProfile === null) {
-      throw new Error(
-        "registration never captured the jar.capturePrimaryProfile callback",
-      );
-    }
-    const captured = await capturePrimaryProfile();
+    const captured = await registeredJar().capturePrimaryProfile("user-a");
 
-    expect(captured.status).toBe("captured");
-    if (captured.status !== "captured") {
-      throw new Error("expected a captured result");
-    }
+    expect(capturedCookies(captured).map((cookie) => cookie.domain)).toEqual([
+      "example.com",
+      "kept.test",
+    ]);
+  });
+
+  // An account change moves `primary` onto the next account's jar only once
+  // the jar work queued ahead of the switch has run. Until then the jar, its
+  // ledger and its remembered origins are still the previous account's.
+  it("gives a stream only its own account's jar and digest: none while the switch to that account is queued, and its own once it lands", async () => {
+    fixture.authSnapshot = verifiedAs("user-a");
+    await handlerFor("browserViewClearSavedLoginSite");
+    const jar = registeredJar();
+    const ledger =
+      await import("../../browser-view/storage/browser-forget-ledger");
+    await ledger.recordForgottenBrowserSite("forgotten.test");
+    // The account change empties the throwaway jar ahead of the switch, so
+    // holding that clear holds the switch behind it.
+    fixture.heldJarClears = [fixture.ephemeralPartition];
+    const told = vi.fn();
+    const ledgerChanges = jar.onForgetLedgerChanged(told);
+
+    signInAs("user-b");
+    await vi.waitFor(() => expect(fixture.releaseJarClears).toHaveLength(1));
+
+    expect(fixture.account).toBe("user-a");
+    expect(await jar.capturePrimaryProfile("user-b")).toBeNull();
+    expect(jar.readForgetLedger("user-b", LEDGER_HOST_ID)).toBeNull();
+    // A home's own ask waits for the switch rather than being refused.
+    const asked = jar.capturePrimaryProfileBehindBarrier("user-b", null);
+
+    for (const release of fixture.releaseJarClears.splice(0)) release();
+    await vi.waitFor(() => expect(fixture.account).toBe("user-b"));
+
+    // The refused digest is owed: its stream is told to send it now.
+    expect(told).toHaveBeenCalledTimes(1);
+    ledgerChanges.dispose();
+    expect(capturedAccount(await asked)).toBe("user-b");
+    expect(capturedAccount(await jar.capturePrimaryProfile("user-b"))).toBe(
+      "user-b",
+    );
+    expect(jar.readForgetLedger("user-b", LEDGER_HOST_ID)?.domains).toEqual([]);
+    expect(await jar.capturePrimaryProfile("user-a")).toBeNull();
+  });
+
+  it("keeps a home of the previous account from acking the next account's digest", async () => {
+    fixture.authSnapshot = verifiedAs("user-a");
+    await handlerFor("browserViewClearSavedLoginSite");
+    const jar = registeredJar();
+    signInAs("user-b");
+    await vi.waitFor(() => expect(fixture.account).toBe("user-b"));
+    const ledger =
+      await import("../../browser-view/storage/browser-forget-ledger");
+    await ledger.recordForgottenBrowserSite("b-only.test");
+
+    // An ack of the digest user-a's home was sent before the switch.
+    await jar.recordForgetLedgerAck({
+      userId: "user-a",
+      hostId: LEDGER_HOST_ID,
+      connectionId: "connection-of-user-a",
+      revision: 1,
+      sentRevision: 1,
+    });
+
     expect(
-      captured.storageState.cookies.map((cookie) => cookie.domain),
-    ).toEqual(["example.com", "kept.test"]);
+      jar
+        .readForgetLedger("user-b", LEDGER_HOST_ID)
+        ?.domains.map((entry) => entry.domain),
+    ).toEqual(["b-only.test"]);
+  });
+
+  it("clears a site only for the account its confirmation was raised under", async () => {
+    fixture.authSnapshot = verifiedAs("user-a");
+    fixture.deferConfirmations = true;
+    const clearSaved = await handlerFor("browserViewClearSavedLoginSite");
+
+    const pending = clearSaved({}, { domain: "example.com" });
+    const answer = await raisedConfirmation();
+    signInAs("user-b");
+    await vi.waitFor(() => expect(fixture.account).toBe("user-b"));
+    const ledger = await watchForgetLedger();
+    const before = ledger.revision();
+    answer();
+
+    expect(await pending).toBe(false);
+    expect(fixture.clears).toEqual([]);
+    expect(ledger.revision()).toBe(before);
+    ledger.dispose();
+  });
+
+  it("forgets nothing once the account its confirmation was raised under has gone", async () => {
+    fixture.authSnapshot = verifiedAs("user-a");
+    fixture.deferConfirmations = true;
+    const forgetAll = await handlerFor("browserViewForgetLogins");
+    const { browserForgetLedgerDigestForHost } =
+      await import("../../browser-view/storage/browser-forget-ledger");
+
+    const pending = forgetAll({}, undefined);
+    const answer = await raisedConfirmation();
+    signInAs("user-b");
+    await vi.waitFor(() => expect(fixture.account).toBe("user-b"));
+    answer();
+
+    expect(await pending).toBe(false);
+    // The account change's own clear of the throwaway jar, and nothing else.
+    expect(fixture.jarClears).toEqual([fixture.ephemeralPartition]);
+    expect(fixture.hostFrames).toEqual([]);
+    expect(browserForgetLedgerDigestForHost(LEDGER_HOST_ID).forgetAllAt).toBe(
+      null,
+    );
+  });
+
+  it("stops following the account onto its own jar once disposed", async () => {
+    fixture.authSnapshot = verifiedAs("user-a");
+    const { registerBrowserViewIpc } = await import("../browser-view-ipc");
+    const bridge = makeBridge();
+    registerBrowserViewIpc(bridge as never);
+
+    for (const dispose of bridge.disposeFns) dispose();
+
+    expect(fixture.authListeners).toEqual([]);
   });
 });
+
+/** Answers the confirmation the handler has raised, once it has raised one. */
+async function raisedConfirmation(): Promise<() => void> {
+  await vi.waitFor(() => expect(fixture.releaseConfirmation).not.toBeNull());
+  const answer = fixture.releaseConfirmation;
+  if (answer === null) throw new Error("No confirmation was raised to answer");
+  return answer;
+}
