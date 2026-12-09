@@ -340,7 +340,7 @@ function publishedFeedbackDraft(
   if (
     owner.lockFacts.ownedByViewer &&
     owner.sandboxState.kind === "none" &&
-    owner.reachability.status !== "reachable"
+    owner.reachability.status === "unreachable"
   ) {
     return "unavailable";
   }

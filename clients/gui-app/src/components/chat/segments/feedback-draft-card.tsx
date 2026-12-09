@@ -158,14 +158,20 @@ function LiveFeedbackDraftCard(
   );
   // A tile bound to Traycer cloud names no computer of the chat's, so only a
   // computer the tile is bound to can be the one reported unreachable.
-  const held = feedbackDraftHold(
-    handle?.servingHostId === POOL_HOST_ID,
-    useChatComputerOutOfReach() && hostId !== POOL_HOST_ID,
-  );
+  const computerUnreachable =
+    useChatComputerOutOfReach() && hostId !== POOL_HOST_ID;
   const canAct = useStore(
     handle === null ? noSessionActSlice : handle.store,
     (state) => (state.access === null ? null : state.access.canAct),
   );
+  const servedByCloud = handle?.servingHostId === POOL_HOST_ID;
+  // A reader who may not act is told so before any hold, in the order of
+  // `FeedbackDraftReadOnlyReason`. While Traycer cloud serves, `canAct` is the
+  // serving session's, which acts for no one, so it says nothing of the reader.
+  const held =
+    canAct === false && !servedByCloud
+      ? null
+      : feedbackDraftHold(servedByCloud, computerUnreachable);
   const supported = useChatFeedbackDraftSupported(hostId);
   const client = useHostClientForHostId(hostId);
   const draftRef = { ...blockRef, hostId };
