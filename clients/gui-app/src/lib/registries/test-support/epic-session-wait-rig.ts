@@ -328,6 +328,8 @@ export interface WaitRig {
   poolTaskStateChanges(artifactId: string): Promise<void>;
   /** The computer goes away: the pool serves the task again. */
   computerGoesAway(): void;
+  /** The computer is reachable again, and stays so long enough to be the target. */
+  computerComesBack(): void;
   /** Publish the same selection authority snapshot again. */
   republishSelection(): void;
   /**
@@ -1081,6 +1083,10 @@ export async function openWaitRig(options: {
     },
     computerGoesAway: () => {
       authority.goCold(COMPUTER_HOST_ID);
+    },
+    computerComesBack: () => {
+      authority.connectComputer(COMPUTER_HOST_ID);
+      authority.advance(RETURN_TO_TARGET_STABILITY_MS);
     },
     poolServesAgain: async (sessionIndex) => {
       await waitFor(() => expect(spy.sessions.at(sessionIndex)).toBeDefined());

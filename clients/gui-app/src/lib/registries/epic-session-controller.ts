@@ -142,6 +142,7 @@ import {
   readyRemoteSessionServes,
   subscribeRemoteSessionReadiness,
 } from "@traycer-clients/shared/host-transport/remote";
+import { opensReleasedWay } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -2928,6 +2929,25 @@ function createEpicSessionController(): EpicSessionController {
       return state.accessLost || state.epicDeleted !== null;
     }
 
+    /**
+     * The pool refused a task this tab had open as its owner on the person's
+     * own computer. The cloud holds no row for a task that computer has not
+     * synced, and its owner is refused as anyone is, so the refusal waits for
+     * the computer as a task not yet in the cloud does.
+     */
+    function refusedOwnComputerTask(): boolean {
+      if (targetHostId !== POOL_HOST_ID || current === null) return false;
+      const row = resolveClient(current.hostId)?.getActiveHost() ?? null;
+      const { userId } = current.handle;
+      return (
+        nextHandle.store.getState().epicDeleted === null &&
+        current.handle.store.getState().permissionRole === "owner" &&
+        row !== null &&
+        userId !== null &&
+        opensReleasedWay(row, userId)
+      );
+    }
+
     function replaceLostPoolWinner(): boolean {
       if (poolWinner === undefined) return false;
       const state = poolWinner.store.getState();
@@ -2985,8 +3005,13 @@ function createEpicSessionController(): EpicSessionController {
       // A session that proves the task gone is installed, first open or
       // replacement, so the mounted session carries the verdict and the access
       // coordinator closes the tab. Presenting it "failed" offered a Retry
-      // that meets the same verdict.
-      if (candidateRevoked()) return true;
+      // that meets the same verdict. A refusal of the owner's own computer's
+      // task is held instead (`refusedOwnComputerTask`).
+      if (candidateRevoked()) {
+        if (!refusedOwnComputerTask()) return true;
+        holdUnserved("computer");
+        return false;
+      }
       if (replaceLostPoolWinner()) return false;
       if (targetHostId !== POOL_HOST_ID && !restartingComputer)
         return state.snapshotLoaded;
