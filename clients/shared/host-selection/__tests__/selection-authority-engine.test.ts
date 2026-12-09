@@ -10257,6 +10257,33 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the own com
     authority.dispose();
   });
 
+  it("keeps the own computer serving while a lane job runs with its session up, and serves the cloud once the session drops", async () => {
+    const { authority, clock, outage, window } = await ownComputerAuthority({
+      poolConfigured: true,
+      remotes: [],
+    });
+    const { engine } = authority;
+    poolOpen(authority, window);
+    establish(authority, window, "L", "l-1");
+    expect(serving(authority)).toEqual(OWN);
+
+    // A HostController job that restarts nothing, such as a lifecycle mode
+    // change: the outage lane runs while the host stays up.
+    outage.set(true);
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe(
+      "restarting-expected",
+    );
+    expect(serving(authority)).toEqual(OWN);
+
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "l-1", "lost", clock.now()),
+    );
+    expect(serving(authority)).toEqual({ kind: "pool" });
+    authority.dispose();
+  });
+
   it("keeps a remote computer's announced restart held for its episode while the cloud is open", async () => {
     const { authority, clock, window } = await ownComputerAuthority({
       poolConfigured: true,
