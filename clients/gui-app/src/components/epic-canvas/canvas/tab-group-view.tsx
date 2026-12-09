@@ -1230,16 +1230,21 @@ interface PoolCopyFallbackOptions {
   readonly scoped: ScopedPoolChatFallback;
   readonly witnessedPool: boolean;
   readonly copyOwnerUserId: string | null;
-  readonly enabled: boolean;
+  readonly admission: PoolCopyAdmission;
 }
 
 function poolRecoveryObservation(
   args: PoolCopyFallbackOptions,
   prior: PoolFallbackState | null,
 ) {
-  const { activeTab, scoped, witnessedPool, enabled } = args;
+  const { activeTab, scoped, witnessedPool, admission } = args;
+  const heldEpisode = hasPoolCopyEpisode(prior);
+  const admitted =
+    admission === "open" ||
+    admission === "index-closed" ||
+    (admission === "unconfirmed" && heldEpisode);
   const observesPool =
-    enabled && (scoped.managed || witnessedPool || hasPoolCopyEpisode(prior));
+    admitted && (scoped.managed || witnessedPool || heldEpisode);
   const hostId = observesPool ? activeTab.hostId : null;
   const mayProbeOwner = scoped.managed || !witnessedPool;
   return {
@@ -1606,22 +1611,43 @@ function tabCopyOwnerUserId(args: {
 }
 
 /**
- * Whether a chat tab may read its published copy from the pool. A chat never
- * confirmed to be the one asked for shows none: its close keeps the ordinary
- * fatal surface.
+ * Whether a chat tab may read its published copy from the pool.
+ *
+ * - `open`: a tab with no open by address, or one this instance confirmed.
+ * - `index-closed`: an open by address not yet confirmed, whose own session
+ *   the pool closed `CHAT_INDEX_UNAVAILABLE`. The pool sends that close before
+ *   any state, so no stream can confirm the open. The copy is read qualified
+ *   at the expectation's owner and the tab's host, and that read's identity
+ *   check stands for the confirmation: a head at another task, chat, owner or
+ *   owner host is refused.
+ * - `unconfirmed`: any other open by address not yet confirmed. It keeps a
+ *   copy an index close admitted (a retry clears the close) and starts none:
+ *   its close keeps the ordinary fatal surface.
+ * - `closed`: no copy.
  */
-function poolCopyFallbackEnabled(args: {
+type PoolCopyAdmission = "open" | "index-closed" | "unconfirmed" | "closed";
+
+function poolCopyAdmission(args: {
   readonly isChat: boolean;
   readonly isRemoteDeleted: boolean;
   readonly retractedAsRevoked: boolean;
   readonly addressEntry: ChatOpenExpectationEntry | null;
   /** This instance's own confirmation, never a sibling's. */
   readonly instanceConfirmed: boolean;
-}): boolean {
+  /** This instance's own session's fatal close. */
+  readonly fatalClose: FatalErrorDetails | null;
+  /** The owner the copy would be read qualified at. */
+  readonly qualifiedOwner: string | null;
+}): PoolCopyAdmission {
   if (!args.isChat || args.isRemoteDeleted || args.retractedAsRevoked) {
-    return false;
+    return "closed";
   }
-  return args.addressEntry === null || args.instanceConfirmed;
+  if (args.addressEntry === null || args.instanceConfirmed) return "open";
+  return args.fatalClose?.code === "CHAT_INDEX_UNAVAILABLE" &&
+    args.fatalClose.retryable !== true &&
+    args.qualifiedOwner === args.addressEntry.expected.ownerUserId
+    ? "index-closed"
+    : "unconfirmed";
 }
 
 type PublishedChatFallbackOptions = {
@@ -1713,19 +1739,22 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
         cloudChatsCloudAuthorized,
       ),
     });
+  const admission = poolCopyAdmission({
+    isChat,
+    isRemoteDeleted,
+    retractedAsRevoked: args.retractedAsRevoked,
+    addressEntry,
+    instanceConfirmed,
+    fatalClose,
+    qualifiedOwner: scoped.ownerUserId,
+  });
   const poolCopy = usePoolCopyFallback({
     activeTab,
     epicId,
     scoped,
     witnessedPool: tabServing.servedByPool,
     copyOwnerUserId,
-    enabled: poolCopyFallbackEnabled({
-      isChat,
-      isRemoteDeleted,
-      retractedAsRevoked: args.retractedAsRevoked,
-      addressEntry,
-      instanceConfirmed,
-    }),
+    admission,
   });
   const decision = resolveChatFallbackDecision({
     isChat,
@@ -1750,6 +1779,8 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
     epicId,
     addressEntry,
     instanceConfirmed,
+    // Only an unconfirmed open's pool copy reaches here unconfirmed.
+    copyChecksOpen: admission !== "open" && decision.readsFromPool,
     expectedOwner,
   });
   const poolCopySurface = poolCopySurfaceProps(poolCopy, scoped.ownerUserId);
@@ -1989,10 +2020,11 @@ function useAddressOpenEvidence(args: {
 /**
  * The owner whose published copy a chat tab may show, from whichever
  * substitution arm decided it, or null for none. Under an open by address a
- * copy is shown only once the open is confirmed, only of the owner it
- * verified, and never on a tile tagged with another owner: an arm that names
- * anyone else, or no one yet, shows none, and the tile keeps its ordinary
- * surface.
+ * copy is shown only once the open is confirmed, or for the pool copy an
+ * index close admitted (`poolCopyAdmission`), whose qualified read checks it.
+ * It is only of the expected owner, and never on a tile tagged with another
+ * owner: an arm that names anyone else, or no one yet, shows none, and the
+ * tile keeps its ordinary surface.
  */
 function substitutionOwner(
   decided: string | null,
@@ -2001,13 +2033,15 @@ function substitutionOwner(
   confirmation: {
     readonly expectedOwner: string | null;
     readonly instanceConfirmed: boolean;
+    /** An unconfirmed open's pool copy, read qualified at its expectation. */
+    readonly copyChecksOpen: boolean;
   },
 ): string | null {
-  const { expectedOwner, instanceConfirmed } = confirmation;
+  const { expectedOwner, instanceConfirmed, copyChecksOpen } = confirmation;
   if (addressEntry === null) {
     return expectedOwner === null || decided === expectedOwner ? decided : null;
   }
-  if (!instanceConfirmed) return null;
+  if (!instanceConfirmed && !copyChecksOpen) return null;
   const verified = addressEntry.expected.ownerUserId;
   const tag = openedChatOwnerUserId(activeTab);
   if (tag !== null && tag !== verified) return null;
@@ -2021,6 +2055,7 @@ function usePublishedFallbackTileRef(args: {
   readonly epicId: string;
   readonly addressEntry: ChatOpenExpectationEntry | null;
   readonly instanceConfirmed: boolean;
+  readonly copyChecksOpen: boolean;
   readonly expectedOwner: string | null;
 }): PublishedChatTileRef | null {
   const { decision, activeTab, activeHostId, epicId, addressEntry } = args;
@@ -2032,6 +2067,7 @@ function usePublishedFallbackTileRef(args: {
     {
       expectedOwner: args.expectedOwner,
       instanceConfirmed: args.instanceConfirmed,
+      copyChecksOpen: args.copyChecksOpen,
     },
   );
   // The SERVING host is chosen once, when this fallback first opens, and then
