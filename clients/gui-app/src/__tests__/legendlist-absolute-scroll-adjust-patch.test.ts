@@ -314,6 +314,7 @@ function loadPrepareEdgePass(source: string): {
     const updateAnchorLock = () => {};
     const shouldQueueNativeMVCPAdjust = () => false;
     const MVCP_POSITION_EPSILON = 0;
+    const peek$ = (ctx, signal) => signal === "readyToRender" ? true : undefined;
     const requestAdjust = (ctx, value) => adjustments.push(value);
     const requestEdgeAnchorRetake = () => {};
     ${stale}

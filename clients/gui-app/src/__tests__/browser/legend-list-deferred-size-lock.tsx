@@ -104,6 +104,9 @@ declare global {
     __lastListLabel?: () => string | null;
     /** Sets one row's height on its element, with no React commit. */
     __resizeRow?: (index: number, height: number) => void;
+    __measureRowNow?: (index: number, height: number) => void;
+    __listAdjustLanding?: () => number | null;
+    __applyOrdinarySizeDelta?: (delta: number) => void;
     /** One-shot: runs `plan` when `plan.rowIndex`'s size change is measured. */
     __arm?: (plan: ArmPlan) => void;
     /** Scrolls the scroller up by `delta`; resolves on its next scroll event. */
@@ -543,6 +546,37 @@ export function Harness() {
       );
       if (row === null) throw new Error(`row ${String(index)} is not mounted`);
       row.style.height = `${String(height)}px`;
+    };
+    window.__measureRowNow = (index, height) => {
+      const key = `row-${String(index)}`;
+      const row = document.querySelector<HTMLElement>(`[data-row="${key}"]`);
+      const list = listRef.current;
+      if (row === null || list === null) throw new Error("missing list row");
+      row.style.height = `${String(height)}px`;
+      list.setItemSize(key, {
+        height,
+        width: row.getBoundingClientRect().width,
+      });
+    };
+    window.__applyOrdinarySizeDelta = (delta) => {
+      const node = scrollerNode();
+      const state = node === null ? null : listState(node);
+      const handler = state?.scrollAdjustHandler;
+      if (
+        !state ||
+        typeof state.scroll !== "number" ||
+        !isRecord(handler) ||
+        typeof handler.requestAdjust !== "function"
+      )
+        throw new Error("missing list adjust handler");
+      // requestAdjust has advanced the model when it signals the writer.
+      state.scroll += delta;
+      Reflect.apply(handler.requestAdjust, handler, [delta, true]);
+    };
+    window.__listAdjustLanding = () => {
+      const node = scrollerNode();
+      const landing = node === null ? undefined : listState(node)?.listMoveTo;
+      return typeof landing === "number" ? landing : null;
     };
     window.__arm = (armed) => {
       window.__armed = null;

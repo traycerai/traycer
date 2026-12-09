@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // A structural commit arms the list's anchor lock, and while it is held a row
 // that changes size has its compensating pass left for an animation frame. A
@@ -71,6 +71,9 @@ declare global {
     __edgeNode?: () => Element | null;
     __lastListLabel?: () => string | null;
     __resizeRow?: (index: number, height: number) => void;
+    __measureRowNow?: (index: number, height: number) => void;
+    __listAdjustLanding?: () => number | null;
+    __applyOrdinarySizeDelta?: (delta: number) => void;
     __arm?: (plan: ArmPlan) => void;
     __readerScroll?: (delta: number) => Promise<void>;
     __listView?: () => ListView | null;
@@ -184,6 +187,123 @@ async function expectLockReleased(page: Page): Promise<void> {
     framePending: false,
   });
 }
+
+test("size compensation preserves native wheel travel before the list's scroll listener", async ({
+  page,
+}) => {
+  await open(page);
+  const point = await centreOf(page.locator(SCROLLER));
+  await page.mouse.move(point.x, point.y);
+  const probe = await page.evaluateHandle((selector) => {
+    const node = document.querySelector<HTMLElement>(selector);
+    const measure = window.__measureRowNow;
+    if (!node || !measure) throw new Error("no list fixture");
+    const start = node.scrollTop;
+    let result: { native: number; after: number; writes: string[] } | null =
+      null;
+    node.addEventListener(
+      "scroll",
+      () => {
+        const native = node.scrollTop;
+        const writes: string[] = [];
+        const record = (): void => {
+          writes.push(new Error().stack ?? "");
+        };
+        node.addEventListener("legend-list-scroller-moved", record);
+        try {
+          // Capture runs before the list's own listener delivers this offset.
+          // Row 28 is above both the old view and the wheel's landing.
+          measure(28, 140);
+          result = {
+            native: native - start,
+            after: node.scrollTop - native,
+            writes,
+          };
+        } finally {
+          node.removeEventListener("legend-list-scroller-moved", record);
+        }
+      },
+      { capture: true, once: true },
+    );
+    return () => result;
+  }, SCROLLER);
+  await page.mouse.wheel(0, -100);
+  await expect.poll(() => probe.evaluate((read) => read())).not.toBeNull();
+  const result = await probe.evaluate((read) => read());
+  await probe.dispose();
+  await test.info().attach("native travel and adjustment writer", {
+    body: JSON.stringify(result),
+    contentType: "application/json",
+  });
+  expect(result).toMatchObject({ native: -100, after: 40 });
+  await nextFrames(page, 3);
+  await expectRowTopAt(page, "row-29", 0);
+});
+
+test("successive size corrections carry only the actual movement of a clamped write", async ({
+  page,
+}) => {
+  await page.goto(
+    `${fixture("legend-list-deferred-size-lock")}?height=400&draw=1000`,
+  );
+  await expect(page.locator('[data-row="row-0"]')).toBeAttached();
+  await page.evaluate(() => window.__measureRowNow?.(0, 500));
+  await nextFrames(page, 3);
+  await page.locator(SCROLLER).evaluate((element) => {
+    element.scrollTop = 500;
+  });
+  await expect.poll(() => rowTop(page, "row-1")).toBe(0);
+  await nextFrames(page, 3);
+  const point = await centreOf(page.locator(SCROLLER));
+  await page.mouse.move(point.x, point.y);
+  const probe = await page.evaluateHandle((selector) => {
+    const node = document.querySelector<HTMLElement>(selector);
+    const measure = window.__measureRowNow;
+    const landing = window.__listAdjustLanding;
+    const adjust = window.__applyOrdinarySizeDelta;
+    if (!node || !measure || !landing || !adjust)
+      throw new Error("no list fixture");
+    let result: {
+      native: number;
+      first: number;
+      firstAccounted: number | null;
+      second: number;
+      secondAccounted: number | null;
+    } | null = null;
+    node.addEventListener(
+      "scroll",
+      () => {
+        const native = node.scrollTop;
+        measure(0, 1);
+        const first = node.scrollTop;
+        const firstAccounted = landing();
+        // Model an independent +100 layout delta before the report. The
+        // reader is now at the top, where growing row 0 cannot produce it.
+        adjust(100);
+        result = {
+          native,
+          first,
+          firstAccounted,
+          second: node.scrollTop,
+          secondAccounted: landing(),
+        };
+      },
+      { capture: true, once: true },
+    );
+    return () => result;
+  }, SCROLLER);
+  await page.mouse.wheel(0, -450);
+  await expect.poll(() => probe.evaluate((read) => read())).not.toBeNull();
+  const result = await probe.evaluate((read) => read());
+  await probe.dispose();
+  expect(result).toEqual({
+    native: 50,
+    first: 0,
+    firstAccounted: 450,
+    second: 100,
+    secondAccounted: 550,
+  });
+});
 
 test.describe("a deferred size pass when its anchor lock is released", () => {
   test("a content commit before the frame ends where the frame first does", async ({
