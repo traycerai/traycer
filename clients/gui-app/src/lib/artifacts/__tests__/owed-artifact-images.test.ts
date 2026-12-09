@@ -1240,8 +1240,47 @@ describe("an owed image against the exit fence", () => {
     // The Prepare was never part of an admitted write: it goes on, and its
     // commit waits for the exit to let go.
     prepared.resolve(prepareAccepted());
+    await advanceWithoutAnyEvent(60_000);
+    expect(callMethods(server)).toEqual(["prepare"]);
     releaseUnsyncedExitFence(FENCE_ID);
     await expect(finished).resolves.toBe("committed");
+    expect(callMethods(server)).toEqual(["prepare", "commit"]);
+  }, 5_000);
+
+  it("removes nothing from a body the task left while the exit held its removal back: the next server takes the next round, and only it removes and shows the message", async () => {
+    const preparing = Promise.withResolvers<void>();
+    const refusal = Promise.withResolvers<PrepareArtifactImageResponse>();
+    const old = fakeServer(() => true);
+    old.prepare = () => {
+      preparing.resolve();
+      return refusal.promise;
+    };
+    old.attachment = "missing";
+    const first = mountServing(old, [imageElement()]);
+    const exit = exitBridge();
+    const finished = finishOwedArtifactImage(owedImage(null));
+    await preparing.promise;
+    exit.askExitSnapshot();
+    await exit.answered;
+
+    // The old server refuses the picture, and the removal waits on the exit.
+    refusal.resolve(REFUSED_PREPARE);
+    await vi.waitFor(() => expect(old.fetches).toBe(1));
+    // The task moves to another server before the exit is cancelled.
+    const next = fakeServer(() => true);
+    next.prepare = () => REFUSED_PREPARE;
+    const successor = sessionWithBody([imageElement()]);
+    openedHandles.push(successor.handle);
+    serve(successor.handle, next);
+    replaceMountedEpicSession(first.handle, successor.handle);
+    releaseUnsyncedExitFence(FENCE_ID);
+
+    await expect(finished).resolves.toBe("refused");
+    expect(srcsInBody(first.body)).toEqual([SRC]);
+    expect(srcsInBody(successor.body)).toEqual([]);
+    expect(callMethods(old)).toEqual(["prepare"]);
+    expect(callMethods(next)).toEqual(["prepare"]);
+    expectTodaysMessageOnce();
   }, 5_000);
 
   it("holds a fenced exit snapshot back while the owner's Finish is in flight, and answers once it lands", async () => {

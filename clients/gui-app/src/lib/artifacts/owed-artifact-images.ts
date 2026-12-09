@@ -420,7 +420,6 @@ async function poolHoldsBytes(
   return (await attachmentPresence(client, image)) === "present";
 }
 
-/** Prepares and commits the bytes on the serving client. */
 /**
  * A failure belongs to the move, not to the image, when the task has left the
  * server that answered, or its transport failed.
@@ -526,15 +525,18 @@ async function settleRound(
       image.artifactId
     ] === true;
   if (result.outcome !== "refused" || readOnlyBody) return result;
-  // The presence read is a read: only the removal waits on an exit.
+  // The presence read is a read: only the removal waits on an exit. It can
+  // wait on a held exit, so it removes nothing from a body the task has left
+  // meanwhile: the next server takes the next round.
   if (await attachmentHeldBy(serving.client, image)) return result;
-  await runEpicWrite(() => {
+  return runEpicWrite(() => {
+    if (!stillServes(serving, image))
+      return Promise.resolve<RoundResult>({ outcome: "moved", error: null });
     rollbackAdmittedBodyWrite(() => {
       removeArtifactImagesAt(fragment, image.src);
     });
-    return Promise.resolve();
+    return Promise.resolve(result);
   });
-  return result;
 }
 
 /**
