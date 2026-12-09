@@ -1,6 +1,6 @@
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
-import { hashKey, type Mutation } from "@tanstack/react-query";
+import { hashKey, useQueryClient, type Mutation } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import {
   useLayoutEffect,
@@ -34,13 +34,14 @@ import { useDeletedArtifactKindSupport } from "@/hooks/epic/use-deleted-artifact
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
-import { epicMutationKeys } from "@/lib/query-keys";
+import { epicMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 import { NO_OUTSIDE_REFERENCE } from "@/lib/sandbox/artifact-serving";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-server";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
@@ -443,7 +444,9 @@ function RecordsDeletedArtifactsTile(props: {
   readonly onRefresh: () => void;
 }): ReactNode {
   const client = useTabHostClient();
-  const { onRefresh } = props;
+  const queryClient = useQueryClient();
+  const { hostId: queryHostId } = useReactiveHostReadiness(client);
+  const { onRefresh, epicId } = props;
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const snapshotLoaded = useEpicStore((state) => state.snapshotLoaded);
   const previousDeletedArtifacts = useRef<DeletedArtifactsSlice | null>(
@@ -466,9 +469,40 @@ function RecordsDeletedArtifactsTile(props: {
     const previous = previousDeletedArtifacts.current;
     previousDeletedArtifacts.current = deletedArtifacts;
     if (previous !== null && sameDeletions(previous, deletedArtifacts)) return;
+    const matchesPage = (query: {
+      readonly queryKey: readonly unknown[];
+    }): boolean => {
+      const method = "epic.deletedArtifacts.list";
+      if (!hostQueryKeys.matchesMethodOnAnyHost(query.queryKey, method))
+        return false;
+      const params = query.queryKey[query.queryKey.indexOf(method) + 1];
+      return (
+        typeof params === "object" &&
+        params !== null &&
+        "epicId" in params &&
+        params.epicId === epicId
+      );
+    };
+    const queryKey = hostQueryKeys.methodScope(
+      queryHostId,
+      "epic.deletedArtifacts.list",
+    );
+    void queryClient.cancelQueries({ queryKey, predicate: matchesPage });
+    void queryClient.invalidateQueries({
+      queryKey,
+      predicate: matchesPage,
+      refetchType: "none",
+    });
     setCursors([]);
     onRefresh();
-  }, [deletedArtifacts, snapshotLoaded, onRefresh]);
+  }, [
+    deletedArtifacts,
+    snapshotLoaded,
+    onRefresh,
+    epicId,
+    queryClient,
+    queryHostId,
+  ]);
   const revive = useHostScopedMutationForClient(client, {
     method: "epic.deletedArtifacts.revive",
     mutationKey: epicMutationKeys.reviveDeletedArtifact(),

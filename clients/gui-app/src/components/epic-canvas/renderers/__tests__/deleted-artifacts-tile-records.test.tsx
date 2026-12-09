@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   waitForElementToBeRemoved,
   within,
 } from "@testing-library/react";
@@ -25,6 +26,8 @@ import {
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { createAppQueryClient } from "@/lib/query-client";
+import { hostQueryKeys } from "@/lib/query-keys";
+import type { HostRpcRegistry } from "@/lib/host";
 import { makeDeletedArtifactsTileRef } from "@/stores/epics/canvas/tile-schema/deleted-artifacts-tile";
 
 /*
@@ -639,6 +642,80 @@ describe("the Deleted tile on records", () => {
       expect(state.listCursors).toEqual([null]);
     },
   );
+
+  it("asks the host for the same next cursor again after a restore reset the list, never reusing the cached page", async () => {
+    const [newest, older, oldest] = [
+      entry("Newest", 1, "spec"),
+      entry("Older", 2, "spec"),
+      entry("Oldest", 3, "spec"),
+    ];
+    state.pages.set(null, { entries: [newest], nextCursor: "after-newest" });
+    state.pages.set("after-newest", {
+      entries: [older, oldest],
+      nextCursor: null,
+    });
+    await renderTile([newest, older, oldest]);
+    await find("Newest");
+    const first = loadMore();
+    if (first === null) throw new Error("no Load more button");
+    fireEvent.click(first);
+    await find("Older");
+    expect(listedTitles()).toEqual(["Newest", "Older", "Oldest"]);
+    expect(state.listCursors).toEqual([null, "after-newest"]);
+
+    // Another computer restores Older: the first page is unchanged and keeps its next cursor,
+    // but the page behind that cursor no longer holds Older.
+    state.pages.set("after-newest", { entries: [oldest], nextCursor: null });
+    state.listCursors = [];
+    await task.restored(older);
+    await screen.findByRole("button", { name: "Load more" });
+    expect(listedTitles()).toEqual(["Newest"]);
+
+    const again = loadMore();
+    if (again === null) throw new Error("no Load more button");
+    fireEvent.click(again);
+    await find("Oldest");
+
+    expect(state.listCursors).toContain("after-newest");
+    expect(listedTitles()).toEqual(["Newest", "Oldest"]);
+    expect(
+      screen.queryByRole("button", { name: "Preview deleted artifact Older" }),
+    ).toBeNull();
+  });
+
+  it("leaves another host's cached page of the same task alone when a deletion changes", async () => {
+    const [newest, older] = [
+      entry("Newest", 1, "spec"),
+      entry("Older", 2, "spec"),
+    ];
+    state.pages.set(null, { entries: [newest], nextCursor: "after-newest" });
+    await renderTile([newest, older]);
+    await find("Newest");
+    const otherHostPage = hostQueryKeys.method<
+      HostRpcRegistry,
+      "epic.deletedArtifacts.list"
+    >("host-b", "epic.deletedArtifacts.list", {
+      epicId: "epic-a",
+      cursor: "after-newest",
+      limit: 50,
+    });
+    const held = {
+      source: "records" as const,
+      entries: [older],
+      nextCursor: null,
+    };
+    queryClient.setQueryData(otherHostPage, held);
+    expect(queryClient.getQueryState(otherHostPage)?.isInvalidated).toBe(false);
+
+    state.pages.set(null, { entries: [newest], nextCursor: "after-newest" });
+    state.listCursors = [];
+    await task.restored(older);
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+
+    // This host's list reloaded; the other host's page was neither dropped nor marked stale.
+    expect(queryClient.getQueryData(otherHostPage)).toEqual(held);
+    expect(queryClient.getQueryState(otherHostPage)?.isInvalidated).toBe(false);
+  });
 
   it.each([
     {
