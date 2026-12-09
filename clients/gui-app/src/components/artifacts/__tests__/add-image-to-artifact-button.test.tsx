@@ -16,7 +16,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { artifactImageFinishResponseFixtures } from "@traycer/protocol/host/epic/unary-schemas";
-import { observeOwedArtifactImages } from "@/lib/artifacts/owed-artifact-images";
+import type { ArtifactImageClient } from "@/hooks/artifacts/use-artifact-image-operations";
+import type {
+  OwedArtifactImage,
+  OwedArtifactImageOutcome,
+} from "@/lib/artifacts/owed-artifact-images";
 import * as Y from "yjs";
 import { AddImageToArtifactButton } from "@/components/artifacts/add-image-to-artifact-button";
 
@@ -80,6 +84,45 @@ vi.mock(
     }),
   }),
 );
+
+// The real owner runs; the hand-over is a call to one of its two entries.
+const finishOwedArtifactImage = vi.hoisted(() =>
+  vi.fn(
+    (_image: OwedArtifactImage): Promise<OwedArtifactImageOutcome> =>
+      new Promise(() => undefined),
+  ),
+);
+const finishOwedArtifactImageAfterReadOnly = vi.hoisted(() =>
+  vi.fn(
+    (
+      _image: OwedArtifactImage,
+      _client: ArtifactImageClient,
+    ): Promise<OwedArtifactImageOutcome> => new Promise(() => undefined),
+  ),
+);
+vi.mock("@/lib/artifacts/owed-artifact-images", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/artifacts/owed-artifact-images")
+    >();
+  finishOwedArtifactImage.mockImplementation(actual.finishOwedArtifactImage);
+  finishOwedArtifactImageAfterReadOnly.mockImplementation(
+    actual.finishOwedArtifactImageAfterReadOnly,
+  );
+  return {
+    ...actual,
+    finishOwedArtifactImage,
+    finishOwedArtifactImageAfterReadOnly,
+  };
+});
+
+/** The attachment hashes handed to the owner, through either of its entries. */
+function handedOver(): string[] {
+  return [
+    ...finishOwedArtifactImage.mock.calls,
+    ...finishOwedArtifactImageAfterReadOnly.mock.calls,
+  ].map(([image]) => image.attachmentHash);
+}
 
 const artifactRecords = vi.hoisted(() => ({
   current: [{ id: "artifact-a", name: "Spec A", type: "spec" }] as Array<{
@@ -162,6 +205,8 @@ afterEach(() => {
   acquireResidentArtifactBodyLease.mockClear();
   releaseArtifactBody.mockClear();
   getArtifactFragment.mockClear();
+  finishOwedArtifactImage.mockClear();
+  finishOwedArtifactImageAfterReadOnly.mockClear();
   getArtifactFragment.mockImplementation(() => fragment);
   prepareBytes.mockResolvedValue({
     ok: true as const,
@@ -323,11 +368,6 @@ describe("AddImageToArtifactButton", () => {
       artifactImageFinishResponseFixtures.commit.unknownOperation,
     );
     prepareBytes.mockResolvedValueOnce(UNIQUE_PREPARATION("unknown-op"));
-    const heard: string[] = [];
-    const stop = observeOwedArtifactImages({
-      owed: (image) => heard.push(`owed:${image.attachmentHash}`),
-      settled: () => undefined,
-    });
     renderWithQuery(
       <AddImageToArtifactButton
         source={{ kind: "client", url: "blob:http://localhost/img" }}
@@ -341,11 +381,10 @@ describe("AddImageToArtifactButton", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: /spec a/i }));
 
-    await waitFor(() => expect(heard).toEqual(["owed:hash-unknown-op"]));
+    await waitFor(() => expect(handedOver()).toEqual(["hash-unknown-op"]));
     expect(commit).toHaveBeenCalledTimes(1);
     expect(imageNodeCount()).toBe(1);
     expect(screen.queryByRole("alert")).toBeNull();
-    stop();
   });
 
   it("keeps the Y node and hands the image to the owner after bounded not-yet-converged retries", async () => {
@@ -353,11 +392,6 @@ describe("AddImageToArtifactButton", () => {
       artifactImageFinishResponseFixtures.commit.notYetConverged,
     );
     prepareBytes.mockResolvedValueOnce(UNIQUE_PREPARATION("unconverged"));
-    const heard: string[] = [];
-    const stop = observeOwedArtifactImages({
-      owed: (image) => heard.push(`owed:${image.attachmentHash}`),
-      settled: () => undefined,
-    });
     renderWithQuery(
       <AddImageToArtifactButton
         source={{ kind: "client", url: "blob:http://localhost/img" }}
@@ -371,13 +405,12 @@ describe("AddImageToArtifactButton", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: /spec a/i }));
 
-    await waitFor(() => expect(heard).toEqual(["owed:hash-unconverged"]), {
+    await waitFor(() => expect(handedOver()).toEqual(["hash-unconverged"]), {
       timeout: 5_000,
     });
     expect(commit).toHaveBeenCalledTimes(7);
     expect(imageNodeCount()).toBe(1);
     expect(screen.queryByRole("alert")).toBeNull();
-    stop();
   }, 10_000);
 
   it("surfaces remote HTTPS snapshot-on-add failure in the picker and leaves no broken node", async () => {

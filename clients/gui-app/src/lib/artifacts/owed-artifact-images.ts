@@ -164,25 +164,6 @@ export interface OwedArtifactImage {
  */
 export type OwedArtifactImageOutcome = "committed" | "refused" | "removed";
 
-export interface OwedArtifactImageObserver {
-  readonly owed: (image: OwedArtifactImage) => void;
-  readonly settled: (
-    image: OwedArtifactImage,
-    outcome: OwedArtifactImageOutcome,
-  ) => void;
-}
-
-const observers = new Set<OwedArtifactImageObserver>();
-
-export function observeOwedArtifactImages(
-  observer: OwedArtifactImageObserver,
-): () => void {
-  observers.add(observer);
-  return () => {
-    observers.delete(observer);
-  };
-}
-
 interface ServingSession {
   readonly handle: OpenEpicStoreHandle;
   readonly client: NonNullable<ArtifactImageClient>;
@@ -448,7 +429,7 @@ const PICTURE_REFUSAL_CODES: ReadonlySet<string> = new Set([
  * An answer about an owed picture: a server's failure to Prepare or commit it,
  * or the task as a session of this account holds it.
  */
-export type ArtifactImageAnswer =
+type ArtifactImageAnswer =
   | { readonly error: unknown }
   | { readonly state: OpenEpicState; readonly artifactId: string };
 
@@ -702,11 +683,9 @@ function startOwedArtifactImage(
   const key = owedImageKey(image);
   const joined = owing.get(key);
   if (joined !== undefined) return joined;
-  for (const observer of observers) observer.owed(image);
   const outcome = settleOwedArtifactImage(key, image, readOnly).then(
     (settled) => {
       owing.delete(key);
-      for (const observer of observers) observer.settled(image, settled);
       return settled;
     },
   );

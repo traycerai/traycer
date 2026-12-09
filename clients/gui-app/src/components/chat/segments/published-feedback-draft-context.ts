@@ -11,7 +11,7 @@ import { createContext } from "react";
  *
  * `null` outside a published copy.
  */
-export type PublishedFeedbackDraft = "read-only" | "held";
+type PublishedFeedbackDraft = "read-only" | "held";
 
 export const PublishedFeedbackDraftContext =
   createContext<PublishedFeedbackDraft | null>(null);

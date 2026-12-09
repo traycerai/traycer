@@ -27,9 +27,11 @@ import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
-import type { ArtifactImagePreparation } from "@/hooks/artifacts/use-artifact-image-operations";
+import type {
+  ArtifactImageClient,
+  ArtifactImagePreparation,
+} from "@/hooks/artifacts/use-artifact-image-operations";
 import {
-  observeOwedArtifactImages,
   type OwedArtifactImage,
   type OwedArtifactImageOutcome,
 } from "@/lib/artifacts/owed-artifact-images";
@@ -96,6 +98,22 @@ const finishOwedArtifactImage = vi.hoisted(() =>
       new Promise(() => undefined),
   ),
 );
+const finishOwedArtifactImageAfterReadOnly = vi.hoisted(() =>
+  vi.fn(
+    (
+      _image: OwedArtifactImage,
+      _client: ArtifactImageClient,
+    ): Promise<OwedArtifactImageOutcome> => new Promise(() => undefined),
+  ),
+);
+/** The attachment hashes handed to the owner, through either of its entries. */
+function handedOver(): string[] {
+  return [
+    ...finishOwedArtifactImage.mock.calls,
+    ...finishOwedArtifactImageAfterReadOnly.mock.calls,
+  ].map(([image]) => image.attachmentHash);
+}
+
 const resolveDroppedFilePaths = vi.hoisted(() =>
   vi.fn((_files: ReadonlyArray<File>) => Promise.resolve([] as string[])),
 );
@@ -134,9 +152,16 @@ vi.mock("@/lib/artifacts/owed-artifact-images", async (importOriginal) => {
       typeof import("@/lib/artifacts/owed-artifact-images")
     >();
   // The real owner runs, and has no session to commit on: the hand-over is
-  // what the calls and its observers show.
+  // what the calls show.
   finishOwedArtifactImage.mockImplementation(actual.finishOwedArtifactImage);
-  return { ...actual, finishOwedArtifactImage };
+  finishOwedArtifactImageAfterReadOnly.mockImplementation(
+    actual.finishOwedArtifactImageAfterReadOnly,
+  );
+  return {
+    ...actual,
+    finishOwedArtifactImage,
+    finishOwedArtifactImageAfterReadOnly,
+  };
 });
 
 function makeEditor(): Editor {
@@ -299,6 +324,7 @@ afterEach(() => {
   abort.mockReset();
   reportableErrorToast.mockReset();
   finishOwedArtifactImage.mockClear();
+  finishOwedArtifactImageAfterReadOnly.mockClear();
   sessionHost.activeHostId = null;
   sessionHost.requestUserId = null;
   sessionHost.request.mockReset();
@@ -1423,11 +1449,6 @@ describe("useArtifactImagePaste", () => {
     );
     markTargetAnswer(readOnly);
     commit.mockRejectedValueOnce(readOnly);
-    const heard: string[] = [];
-    const stop = observeOwedArtifactImages({
-      owed: (image) => heard.push(`owed:${image.attachmentHash}`),
-      settled: () => undefined,
-    });
     const editor = makeEditor();
     renderHook(() =>
       useArtifactImagePaste(editor, "epic-1", "artifact-1", {
@@ -1436,9 +1457,8 @@ describe("useArtifactImagePaste", () => {
       }),
     ).result.current.paste.attachImageFiles([tinyPngFile("shot.png")]);
 
-    await waitFor(() => expect(heard).toEqual(["owed:hash-read-only"]));
+    await waitFor(() => expect(handedOver()).toEqual(["hash-read-only"]));
     await waitFor(() => expect(artifactImagesSettled(editor)).toBe(true));
-    stop();
 
     // The tile's operation is aborted: the owner prepares its own.
     await waitFor(() =>
@@ -1460,11 +1480,6 @@ describe("useArtifactImagePaste", () => {
     });
     const answer = Promise.withResolvers<unknown>();
     commit.mockReturnValueOnce(answer.promise);
-    const heard: string[] = [];
-    const stop = observeOwedArtifactImages({
-      owed: (image) => heard.push(`owed:${image.attachmentHash}`),
-      settled: () => undefined,
-    });
     const editor = makeEditor();
     const hook = renderHook(() =>
       useArtifactImagePaste(editor, "epic-1", "artifact-1", {
@@ -1483,9 +1498,8 @@ describe("useArtifactImagePaste", () => {
     hook.rerender();
     answer.resolve(artifactImageFinishResponseFixtures.commit.committed);
 
-    await waitFor(() => expect(heard).toEqual(["owed:hash-left"]));
+    await waitFor(() => expect(handedOver()).toEqual(["hash-left"]));
     await waitFor(() => expect(artifactImagesSettled(editor)).toBe(true));
-    stop();
     expect(countImages(editor)).toBe(1);
     expect(reportableErrorToast).not.toHaveBeenCalled();
     editor.destroy();
@@ -1534,22 +1548,16 @@ describe("useArtifactImagePaste", () => {
       mediaType: "image/png" as const,
       src: "images/hash-closed.png",
     });
-    const heard: string[] = [];
-    const stop = observeOwedArtifactImages({
-      owed: (image) => heard.push(`owed:${image.attachmentHash}`),
-      settled: () => undefined,
-    });
     const editor = makeEditor();
     const { hook, answer } = pasteWithHeldCommit(editor);
     await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
 
     hook.unmount();
-    expect(heard).toEqual(["owed:hash-closed"]);
+    expect(handedOver()).toEqual(["hash-closed"]);
     expect(finishOwedArtifactImage).toHaveBeenCalledTimes(1);
 
     answer.reject(imageRefusal());
     await waitFor(() => expect(artifactImagesSettled(editor)).toBe(true));
-    stop();
 
     expect(countImages(editor)).toBe(1);
     expect(reportableErrorToast).not.toHaveBeenCalled();
@@ -1731,11 +1739,6 @@ describe("useArtifactImagePaste", () => {
       mediaType: "image/png" as const,
       src: "images/hash-unconverged.png",
     });
-    const heard: string[] = [];
-    const stop = observeOwedArtifactImages({
-      owed: (image) => heard.push(`owed:${image.attachmentHash}`),
-      settled: () => undefined,
-    });
     const editor = makeEditor();
     const { result } = renderHook(() =>
       useArtifactImagePaste(editor, "epic-1", "artifact-1", {
@@ -1748,13 +1751,12 @@ describe("useArtifactImagePaste", () => {
       result.current.paste.attachImageFiles([tinyPngFile("shot.png")]);
     });
 
-    await waitFor(() => expect(heard).toEqual(["owed:hash-unconverged"]), {
+    await waitFor(() => expect(handedOver()).toEqual(["hash-unconverged"]), {
       timeout: 5_000,
     });
     expect(commit).toHaveBeenCalledTimes(7);
     expect(countImages(editor)).toBe(1);
     expect(reportableErrorToast).not.toHaveBeenCalled();
-    stop();
     editor.destroy();
   }, 10_000);
 

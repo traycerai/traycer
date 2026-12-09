@@ -348,7 +348,7 @@ export function SnapshotDiffSourceUnavailableBanner(
   );
 }
 
-export interface SnapshotDiffOnComputerBannerProps {
+interface SnapshotDiffOnComputerBannerProps {
   /** The unreachable computer; `null` on a tile bound to Traycer cloud. */
   readonly hostLabel: string | null;
   readonly testId: string;

@@ -280,7 +280,7 @@ function isQueryResultList<TData>(
  * What a batch's requester is and whether Traycer cloud serves, which decide
  * whether a request needs a computer this app cannot reach.
  */
-export interface HostQueryRequester {
+interface HostQueryRequester {
   readonly readiness: ReactiveHostReadiness;
   readonly servedByCloud: boolean;
 }

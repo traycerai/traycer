@@ -2,7 +2,7 @@
  * The journal's own take, driven without a registry: what a take whose
  * transaction fails leaves behind for the next one.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
   installFakeWebLocks,
@@ -49,9 +49,10 @@ describe("the held-body journal's take", () => {
     locks.releaseAll();
     faulty = installFaultyIndexedDb("cuts");
 
-    const { createHeldBodyJournal } =
+    // The next launch loads the journal again: a writer of its own.
+    vi.resetModules();
+    const { heldBodyJournal: journal } =
       await import("@/lib/persist/held-body-journal");
-    const journal = createHeldBodyJournal();
     const epicId = dead.epicId;
 
     // The first take rewrites the record under this journal's writer; nothing

@@ -150,7 +150,7 @@ function useChatsById(): Readonly<Record<string, ChatProjection>> {
 }
 
 /** A chat write a row's control sends. */
-export type ChatWriteMethod = "epic.renameChat" | OwnerGoneRecordWriteMethod;
+type ChatWriteMethod = "epic.renameChat" | OwnerGoneRecordWriteMethod;
 
 /**
  * Where `method` for `chat` would be sent: rename to the record's owner (the
