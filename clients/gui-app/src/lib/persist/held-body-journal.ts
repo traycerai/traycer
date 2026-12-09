@@ -87,6 +87,12 @@ interface HeldEntry {
   readonly epicScope: string;
   /** Clear's revision when the cut became owed; a write racing Clear is dropped. */
   readonly clearRevision: number;
+  /**
+   * The journal's generation when the cut became owed. The web backend's Clear
+   * revision stays 0, so this is what drops a write racing another context's
+   * delete of the database.
+   */
+  readonly generation: number;
   readonly run: HeldRun;
   /** The in-memory history this cut was typed on; the next cut of the run links to it. */
   readonly basis: RendererBodyBasis;
@@ -397,8 +403,11 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     readonly ready: Promise<boolean>;
   } | null = null;
   let database: Promise<IDBDatabase | null> | null = null;
-  /** Another context is deleting or upgrading the database: this page writes no more. */
-  let closed = false;
+  /**
+   * Bumped when another context deletes the database (Clear local app state):
+   * a write of a record kept before it lands nowhere.
+   */
+  let generation = 0;
   let queue: JournalOp[] = [];
   let flushQueued = false;
   let chain: Promise<void> = Promise.resolve();
@@ -484,8 +493,9 @@ export function createHeldBodyJournal(): HeldBodyJournal {
 
   function openDatabase(): Promise<IDBDatabase | null> {
     const factory = indexedDBFactory();
-    if (closed || factory === undefined) return Promise.resolve(null);
-    database ??= new Promise((resolve) => {
+    if (factory === undefined) return Promise.resolve(null);
+    if (database !== null) return database;
+    const opened = new Promise<IDBDatabase | null>((resolve) => {
       const request = factory.open(HELD_BODY_JOURNAL_DB_NAME, 1);
       request.onupgradeneeded = () => {
         if (!request.result.objectStoreNames.contains(CUTS_STORE))
@@ -493,16 +503,17 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       };
       request.onsuccess = () => {
         const db = request.result;
-        // Clear local app state deletes this database; never block it.
+        // Clear local app state, in this window or another, deletes this
+        // database: never block it, and keep words owed after it.
         db.onversionchange = () => {
-          closed = true;
-          database = null;
           db.close();
+          if (database === opened) database = null;
+          forgetCleared();
         };
         // The browser closed the connection (a storage fault): the next
         // write opens it again.
         db.onclose = () => {
-          database = null;
+          if (database === opened) database = null;
         };
         resolve(db);
       };
@@ -510,16 +521,40 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         appLogger.warn("[held-body-journal] database did not open", {
           error: describeLogError(request.error),
         });
-        database = null;
+        if (database === opened) database = null;
         resolve(null);
       };
     });
-    return database;
+    database = opened;
+    return opened;
   }
 
   /**
-   * A transaction on the journal's store, or null when nothing may be written
-   * here any more (Clear deleted the database, or the page has no IndexedDB).
+   * Another context deleted the database: the records it held are gone, so
+   * this instance forgets every one it knew and every write still to make,
+   * and cuts owed before the delete stay in memory only. A cut that becomes
+   * owed after it is kept again, in the database the next write opens.
+   */
+  function forgetCleared(): void {
+    generation += 1;
+    for (const run of runs)
+      for (const entry of run.entries) entry.released = true;
+    runs.clear();
+    openRuns.clear();
+    entries = new WeakMap();
+    heldIds.clear();
+    dirty.clear();
+    queue = [];
+    takenIds.clear();
+    known.clear();
+    givenBack.clear();
+    deleting.clear();
+    handingOff.clear();
+  }
+
+  /**
+   * A transaction on the journal's store, or null when the page has no
+   * IndexedDB.
    * A database that did not open, or a connection that cannot start one,
    * throws: a write is then made again in the next round.
    */
@@ -528,7 +563,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
   ): Promise<IDBTransaction | null> {
     const db = await openDatabase();
     if (db === null) {
-      if (closed || indexedDBFactory() === undefined) return null;
+      if (indexedDBFactory() === undefined) return null;
       throw new Error("The held-body journal's database did not open");
     }
     try {
@@ -622,13 +657,11 @@ export function createHeldBodyJournal(): HeldBodyJournal {
   }
 
   function enqueue(op: JournalOp): void {
-    if (closed) return;
     queue.push(op);
     scheduleFlush();
   }
 
   function markDirty(entry: HeldEntry): void {
-    if (closed) return;
     dirty.add(entry);
     scheduleFlush();
   }
@@ -661,7 +694,11 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         case "put":
           // A write racing Clear is dropped. A sign-out or an account switch
           // keeps it: the key names the account.
-          if (!op.entry.released && op.entry.clearRevision === clearRevision)
+          if (
+            !op.entry.released &&
+            op.entry.clearRevision === clearRevision &&
+            op.entry.generation === generation
+          )
             store.put(recordOf(op.entry), [...op.entry.key]);
           break;
         case "delete":
@@ -710,6 +747,47 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     );
     for (const key of keys) givenBack.delete(keyId(key));
     return keys;
+  }
+
+  /**
+   * A take moves the record at `from` to this writer's `owned`: it leaves a
+   * hand-off of this instance's not landed yet, and it is neither placed nor
+   * given back here until its restore settles. `undo` gets the steps that put
+   * all of that back, for a take whose transaction does not land.
+   */
+  function takeOver(
+    owned: JournalKey,
+    from: JournalKey,
+    undo: (() => void)[],
+  ): void {
+    const ownedId = keyId(owned);
+    for (const handOff of handingOff) {
+      const key = handOff.keys.get(ownedId);
+      if (key === undefined) continue;
+      handOff.keys.delete(ownedId);
+      undo.push(() => {
+        handOff.keys.set(ownedId, key);
+      });
+    }
+    for (const id of [keyId(unownedKey(owned)), keyId(from)]) {
+      const record = known.get(id);
+      if (record === undefined) continue;
+      known.delete(id);
+      undo.push(() => {
+        known.set(id, record);
+      });
+    }
+    const given = givenBack.get(ownedId);
+    if (given !== undefined) {
+      givenBack.delete(ownedId);
+      undo.push(() => {
+        givenBack.set(ownedId, given);
+      });
+    }
+    takenIds.add(ownedId);
+    undo.push(() => {
+      takenIds.delete(ownedId);
+    });
   }
 
   function enqueueHandOff(
@@ -806,8 +884,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
 
   return {
     hold(accountSubject, epicId, cut) {
-      if (closed || indexedDBFactory() === undefined || entries.has(cut))
-        return;
+      if (indexedDBFactory() === undefined || entries.has(cut)) return;
       // An archive carries words a previous server acknowledged: they are
       // durable on that server and come back with it.
       const held = cut.readHeld?.() ?? null;
@@ -839,6 +916,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         id: keyId(key),
         epicScope: epicScope(accountSubject, epicId),
         clearRevision: currentClearRevision(),
+        generation,
         run,
         basis: held.basis,
         fields: {
@@ -870,7 +948,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     },
 
     releaseEpic(accountSubject, epicId) {
-      if (closed || indexedDBFactory() === undefined) return;
+      if (indexedDBFactory() === undefined) return;
       const scope = epicScope(accountSubject, epicId);
       forgetEpic(scope, true);
       // Exactly the records whose words this instance placed. A take not yet
@@ -879,7 +957,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     },
 
     handOff(accountSubject, epicId) {
-      if (closed || indexedDBFactory() === undefined) return;
+      if (indexedDBFactory() === undefined) return;
       const scope = epicScope(accountSubject, epicId);
       forgetEpic(scope, false);
       ensureWriter();
@@ -898,7 +976,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     },
 
     handOffGivenBack(accountSubject, epicId) {
-      if (closed || indexedDBFactory() === undefined) return;
+      if (indexedDBFactory() === undefined) return;
       ensureWriter();
       enqueueHandOff(
         accountSubject,
@@ -915,8 +993,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     },
 
     take(accountSubject, epicId) {
-      if (closed || indexedDBFactory() === undefined)
-        return Promise.resolve(null);
+      if (indexedDBFactory() === undefined) return Promise.resolve(null);
       const own = ensureWriter();
       const scope = epicScope(accountSubject, epicId);
       return serially(async (): Promise<HeldBodyRestore | null> => {
@@ -976,6 +1053,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         }
         const bodies = new Map<string, RestoredRun<TakenHeldEdit>[]>();
         const writes: Promise<void>[] = [];
+        const undo: (() => void)[] = [];
         for (const records of byRun.values()) {
           const restored = restoreRun(records);
           if (restored === null) continue;
@@ -994,13 +1072,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
                 writes.push(requestDone(store.delete([...key])));
                 writes.push(requestDone(store.put(record, [...owned])));
               }
-              // Taken back from a hand-off of this instance's not landed yet.
-              for (const handOff of handingOff)
-                handOff.keys.delete(keyId(owned));
-              known.delete(keyId(unownedKey(owned)));
-              known.delete(keyId(key));
-              givenBack.delete(keyId(owned));
-              takenIds.add(keyId(owned));
+              takeOver(owned, key, undo);
               return { ...edit, key: owned };
             },
           );
@@ -1010,8 +1082,14 @@ export function createHeldBodyJournal(): HeldBodyJournal {
             { artifactId, sequence: restored.sequence, edits },
           ]);
         }
-        await Promise.all(writes);
-        await done;
+        try {
+          await Promise.all([...writes, done]);
+        } catch (error: unknown) {
+          // The records stay where they were, and so does what this instance
+          // knew of them.
+          for (const step of undo.reverse()) step();
+          throw error;
+        }
         if (locks !== null)
           for (const writerId of liveWriters)
             watchWriter(locks, writerId, scope);

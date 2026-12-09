@@ -9,6 +9,12 @@ export interface FaultyIndexedDb {
    * the store opened after this call aborts.
    */
   readonly arm: (fails: (write: number) => boolean) => void;
+  /**
+   * Like `arm`, but a failing write transaction aborts once its cursor over
+   * the store has reached its end, as a transaction does that fails after the
+   * records were read.
+   */
+  readonly armAfterRead: (fails: (write: number) => boolean) => void;
   /** Write transactions on the store opened since `arm`. */
   readonly writes: () => number;
   /** The next `indexedDB.open` ends with its request's error, once. */
@@ -43,10 +49,37 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
   const real = globalThis.indexedDB;
   let writes = 0;
   let fails: ((write: number) => boolean) | null = null;
+  let failsAfterRead: ((write: number) => boolean) | null = null;
   const wrapped = new WeakMap<IDBDatabase, IDBDatabase>();
   const connections = new Set<IDBDatabase>();
   const dropped = new WeakSet<IDBDatabase>();
   let openFails = false;
+
+  /** The transaction, aborting when a cursor of its store reaches its end. */
+  const abortAfterRead = (transaction: IDBTransaction): IDBTransaction =>
+    new Proxy(transaction, {
+      get: (target, property) => {
+        if (property !== "objectStore") return boundMember(target, property);
+        return (name: string): IDBObjectStore => {
+          const objectStore = target.objectStore(name);
+          return new Proxy(objectStore, {
+            get: (inner, key) => {
+              if (key !== "openCursor") return boundMember(inner, key);
+              return (
+                range: IDBValidKey | IDBKeyRange | null | undefined,
+                direction: IDBCursorDirection | undefined,
+              ): IDBRequest => {
+                const request = inner.openCursor(range, direction);
+                request.addEventListener("success", () => {
+                  if (request.result === null) target.abort();
+                });
+                return request;
+              };
+            },
+          });
+        };
+      },
+    });
 
   const wrapDatabase = (db: IDBDatabase): IDBDatabase => {
     const known = wrapped.get(db);
@@ -73,6 +106,8 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
               writes += 1;
               if (fails?.(writes) === true)
                 queueMicrotask(() => transaction.abort());
+              else if (failsAfterRead?.(writes) === true)
+                return abortAfterRead(transaction);
             }
             return transaction;
           };
@@ -135,6 +170,10 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
     arm: (next) => {
       writes = 0;
       fails = next;
+    },
+    armAfterRead: (next) => {
+      writes = 0;
+      failsAfterRead = next;
     },
     writes: () => writes,
     failNextOpen: () => {
