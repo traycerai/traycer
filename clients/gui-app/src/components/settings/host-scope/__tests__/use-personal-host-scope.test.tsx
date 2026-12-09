@@ -798,3 +798,92 @@ describe("Settings page across a real relay return", () => {
     }
   });
 });
+
+describe("Settings open while the app moves to another computer", () => {
+  const fleet = ["host-a", "host-b", "host-c"].map((hostId) => ({
+    hostId,
+    kind: "remote" as const,
+    teamOwned: false,
+    route: "relay" as const,
+  }));
+
+  function serveFromA() {
+    const authority = mountTestSelectionAuthority({
+      hosts: fleet,
+      readyComputers: fleet.map((host) => host.hostId),
+      savedPick: "host-a",
+    });
+    harness.realSelection = true;
+    harness.hosts = fleet.map((host) =>
+      hostScopeOptionFixture({
+        hostId: host.hostId,
+        isLocalMachine: false,
+        isActive: false,
+        connectable: true,
+        entry: remoteEntry(host.hostId, null),
+      }),
+    );
+    harness.clients = Object.fromEntries(
+      fleet.map((host) => [host.hostId, makeClient(host.hostId)]),
+    );
+    harness.ambientClient = harness.clients["host-a"];
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SettingsSurface lastPath="/settings/host" />
+      </QueryClientProvider>,
+    );
+    return authority;
+  }
+
+  it("keeps the page and reads the computer that serves now", async () => {
+    const authority = serveFromA();
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
+      "host-a",
+    );
+    expect(
+      screen.getByTestId("environment-picker-trigger").textContent,
+    ).toContain("host-a");
+
+    await act(async () => {
+      await authority.activate("host-b");
+    });
+
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
+      "host-b",
+    );
+    expect(
+      screen.getByTestId("environment-picker-trigger").textContent,
+    ).toContain("host-b");
+    expect(screen.getByTestId("page-requester").textContent).toBe("host-b");
+    const count = harness.requests.length;
+    fireEvent.click(screen.getByTestId("page-requester"));
+    await waitFor(() =>
+      expect(harness.requests.slice(count)).toEqual(["host-b"]),
+    );
+  });
+
+  it("keeps a computer the person picked when the app moves again", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "host-b", hostName: "host-b" },
+    });
+    const authority = serveFromA();
+    expect(screen.getByTestId("page-requester").textContent).toBe("host-b");
+
+    await act(async () => {
+      await authority.activate("host-c");
+    });
+
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
+      "host-c",
+    );
+    expect(screen.getByTestId("page-requester").textContent).toBe("host-b");
+    const count = harness.requests.length;
+    fireEvent.click(screen.getByTestId("page-requester"));
+    await waitFor(() =>
+      expect(harness.requests.slice(count)).toEqual(["host-b"]),
+    );
+  });
+});
