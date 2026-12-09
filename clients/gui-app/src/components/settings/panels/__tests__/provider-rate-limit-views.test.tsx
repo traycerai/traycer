@@ -1418,7 +1418,6 @@ describe("ProviderRateLimitBody (chat credential notice)", () => {
   it("names the Antigravity plan for an Antigravity account", () => {
     const { container } = render(
       <ProviderRateLimitBody
-        readError={null}
         isPending={false}
         isFetching={false}
         isError={false}
