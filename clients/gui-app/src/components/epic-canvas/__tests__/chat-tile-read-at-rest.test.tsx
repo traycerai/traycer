@@ -1145,6 +1145,80 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
     expect(feedbackRequestsTo("pool")).toEqual([]);
   });
 
+  /** The card's four controls, which the unavailable line disables together. */
+  function expectUnavailableCard(): void {
+    expectHeldCard();
+    const card = feedbackCard();
+    expect(
+      within(card)
+        .getByRole("button", { name: "View" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      within(card).getByRole("checkbox").hasAttribute("disabled") ||
+        within(card).getByRole("checkbox").getAttribute("aria-disabled") ===
+          "true" ||
+        within(card).getByRole("checkbox").getAttribute("data-disabled") !==
+          null,
+    ).toBe(true);
+    expect(screen.getByText(FEEDBACK_UNAVAILABLE)).not.toBeNull();
+  }
+
+  /** A transcript event after the computer's reachability moved: the open card redraws. */
+  function aMessageArrives(): void {
+    appendMessage(streams[streams.length - 1].callbacks, userMessageWithFile());
+  }
+
+  it("holds the controls and says it is unavailable when the computer becomes unreachable while the session stays attached to it", async () => {
+    await openDraftLive(ADMITTED_SAVED_CREATOR_ACCESS, {});
+    await waitFor(() => {
+      expect(feedbackButton("Send").hasAttribute("disabled")).toBe(false);
+    });
+
+    computerIs("unreachable");
+    aMessageArrives();
+
+    await screen.findByText(FEEDBACK_UNAVAILABLE);
+    expectUnavailableCard();
+    expect(feedbackRequestsTo("computer")).toEqual([]);
+    expect(feedbackRequestsTo("pool")).toEqual([]);
+  });
+
+  it("makes the card live again when that computer is reachable again, and Send decides on it", async () => {
+    await openDraftLive(ADMITTED_SAVED_CREATOR_ACCESS, {
+      "chat.feedbackDraft.decide": () => ({
+        kind: "settled",
+        feedbackDraft: {
+          ...PENDING_FEEDBACK_DRAFT,
+          state: "sent",
+          decidedAt: 6,
+        },
+      }),
+    });
+    computerIs("unreachable");
+    aMessageArrives();
+    await screen.findByText(FEEDBACK_UNAVAILABLE);
+
+    computerIs("reachable");
+    appendMessage(streams[streams.length - 1].callbacks, {
+      ...userMessageWithFile(),
+      messageId: "message-file-2",
+    });
+
+    await waitFor(() => {
+      expect(feedbackButton("Send").hasAttribute("disabled")).toBe(false);
+    });
+    expect(screen.queryByText(FEEDBACK_UNAVAILABLE)).toBeNull();
+    fireEvent.click(feedbackButton("Send"));
+
+    await waitFor(() => {
+      expect(feedbackRequestsTo("computer")).toEqual([
+        "chat.feedbackDraft.decide",
+      ]);
+    });
+    expect(feedbackRequestsTo("pool")).toEqual([]);
+  });
+
   it("keeps View pressable while a Send is in flight", async () => {
     await openDraftLive(ADMITTED_SAVED_CREATOR_ACCESS, {
       "chat.feedbackDraft.decide": () => new Promise(() => undefined),
