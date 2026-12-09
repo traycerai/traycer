@@ -250,7 +250,6 @@ function surfaceProps(
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: sampleNoop,
       onContinueOnTeamHosts: sampleNoop,
-      suggestedPrompt: undefined,
     },
     todo: null,
     restoreContext: { ...SAMPLE_RESTORE, accumulatedFileChanges: [] },

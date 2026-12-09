@@ -1,4 +1,9 @@
-import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
+import type {
+  IStreamSession,
+  ServerFrameHandler,
+  StatusChangeHandler,
+  StreamFrameEnvelope,
+} from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 
@@ -14,14 +19,58 @@ import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
  * being silently absent in several.
  */
 export function fakeDraftStreamClient(): IHostStreamClient<HostStreamRpcRegistry> {
+  return signallingDraftStreamClient(() => undefined);
+}
+
+/**
+ * `fakeDraftStreamClient` that also tells the caller when the stream opens.
+ * A drafts listing applies its rows and tombstones before it subscribes, so
+ * `onSubscribe` is the bootstrap's own marker that the listing is applied.
+ */
+export function signallingDraftStreamClient(
+  onSubscribe: () => void,
+): IHostStreamClient<HostStreamRpcRegistry> {
+  return drivenDraftStreamClient(onSubscribe).client;
+}
+
+/**
+ * A `drafts.subscribe` stream the test drives: it delivers server frames and
+ * reports the connection `open`; `onSubscribe` marks the listing applied. The
+ * session skips the first `open` (its listing is the first) and re-lists on
+ * each one after, as a reconnect does.
+ */
+export function drivenDraftStreamClient(onSubscribe: () => void): {
+  readonly client: IHostStreamClient<HostStreamRpcRegistry>;
+  readonly emitFrame: (frame: StreamFrameEnvelope) => void;
+  readonly open: () => void;
+} {
+  let onFrame: ServerFrameHandler | null = null;
+  let onStatus: StatusChangeHandler | null = null;
   const session: IStreamSession = {
     sendClientFrame: () => undefined,
-    onServerFrame: () => undefined,
-    onStatusChange: () => undefined,
+    onServerFrame: (handler) => {
+      onFrame = handler;
+    },
+    onStatusChange: (handler) => {
+      onStatus = handler;
+    },
     hasSentOpenRequest: () => false,
     requestReconnect: () => undefined,
     close: () => undefined,
     getNegotiatedSchemaVersion: () => ({ major: 1, minor: 0 }),
   };
-  return { subscribeAtVersion: () => session } as never;
+  return {
+    client: {
+      subscribeAtVersion: () => {
+        onSubscribe();
+        return session;
+      },
+    } as never,
+    emitFrame: (frame) => {
+      onFrame?.(frame, null);
+    },
+    open: () => {
+      onStatus?.("open", null, null, null);
+    },
+  };
 }

@@ -17,7 +17,9 @@ import { centreOf, fixture, nextFrames } from "./support/fixtures";
 
 const SCROLL = '[data-testid="chat-messages-scroll"]';
 const HEIGHT_CAP = 20_000;
-const TURNS = 200;
+/** About 50,000px of chat: well over the cap, and some ten slices from end to
+ *  end. Every step of a walk costs frames, so more turns only add time. */
+const TURNS = 80;
 const FIRST_ROW = "message-0";
 const WHEEL_STEP = 8_000;
 const MAX_WHEEL_STEPS = 200;

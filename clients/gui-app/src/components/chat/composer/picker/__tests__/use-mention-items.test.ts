@@ -681,6 +681,13 @@ function browserSessionsState(
     lifecycle: "live",
     inventoryReady: true,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 0,
     items: [],
     viewports: {},
@@ -854,6 +861,7 @@ describe("browserTabMentionEntriesFromSessions", () => {
               viewed: false,
               drivenBy: [],
               boundWindowId: null,
+              nativePlacement: null,
             },
           ],
         }),
@@ -952,6 +960,7 @@ describe("createBrowserTabMentionEntriesSnapshotCache", () => {
                     viewed: false,
                     drivenBy: [],
                     boundWindowId: null,
+                    nativePlacement: null,
                   },
                 ],
               }),
@@ -984,6 +993,7 @@ describe("createBrowserTabMentionEntriesSnapshotCache", () => {
       viewed: false,
       drivenBy: [],
       boundWindowId: null,
+      nativePlacement: null,
     };
     const first = getSnapshot(
       [

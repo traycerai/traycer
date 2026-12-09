@@ -145,6 +145,18 @@ export class RecordFingerprintMemo {
    */
   private readonly contexts = new WeakMap<TranscriptRowContext, string>();
 
+  /**
+   * An assistant record's digest of the fields it renders beside its blocks,
+   * or `null` when it carries none of them.
+   *
+   * Its own lane because the record lane above encodes the whole record,
+   * blocks included, and those are absorbed per SLICE: keying these fields on
+   * the record's full fingerprint would move every slice of a turn whenever
+   * any one slice streamed. The keying rule is the record lane's - identity,
+   * no invalidation - since a rewritten field is a new record object.
+   */
+  private readonly assistantFields = new WeakMap<OpenMessage, string | null>();
+
   /** This record's fingerprint, computing it on the first ask. */
   lookup(record: FingerprintedRecord): RecordFingerprint {
     const remembered = this.fingerprints.get(record);
@@ -171,6 +183,22 @@ export class RecordFingerprintMemo {
     if (remembered !== undefined) return remembered;
     const computed = compute(context);
     this.contexts.set(context, computed);
+    return computed;
+  }
+
+  /**
+   * This assistant record's field digest, computing it on the first ask. The
+   * derivation is `build-skeleton.ts`'s, for the reason given at
+   * {@link lookupContext}.
+   */
+  lookupAssistantFields(
+    message: OpenMessage,
+    compute: (message: OpenMessage) => string | null,
+  ): string | null {
+    const remembered = this.assistantFields.get(message);
+    if (remembered !== undefined) return remembered;
+    const computed = compute(message);
+    this.assistantFields.set(message, computed);
     return computed;
   }
 }

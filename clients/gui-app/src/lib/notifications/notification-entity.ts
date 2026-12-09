@@ -1,5 +1,5 @@
 import type {
-  HostNotificationCloudEntryV28,
+  HostNotificationCloudEntryV29,
   HostNotificationsEntityRef,
   HostNotificationsPresenceEntity,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -13,7 +13,7 @@ import type {
  * only, whose payloads are renderer-typed.
  */
 export function notificationEntityFromHostEntry(
-  entry: HostNotificationCloudEntryV28,
+  entry: HostNotificationCloudEntryV29,
 ): HostNotificationsEntityRef | null {
   if (entry.epicId === null) return null;
   return entry.chatId === null

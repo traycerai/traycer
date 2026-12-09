@@ -1,3 +1,5 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { invalidateTaskChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { useNavigate } from "@tanstack/react-router";
 import {
   use,
@@ -256,6 +258,7 @@ export function useAgentAddressOpen(args: {
   const { source, askedTaskId, askedText, hostClient, label } = args;
   const handle = useMaybeOpenEpicHandle();
   const canvasHostId = useCanvasHostId();
+  const queryClient = useQueryClient();
   const { openTileReportingPlacement } = useEpicTileNavigation();
   const navigate = useNavigate();
   const navigateNested = useEpicNestedFocusNavigation();
@@ -365,7 +368,7 @@ export function useAgentAddressOpen(args: {
       const unavailableOpenNotice = reachable
         ? AGENT_MATCH_UNAVAILABLE_NOTICE
         : AGENT_LOOKUP_UNAVAILABLE_NOTICE;
-      const connectNotice = (fallback: string): string => {
+      const noticeAndRefreshMissingList = (fallback: string): string => {
         const conflict = conflictNotice(shown);
         if (conflict !== undefined) return conflict;
         const host = taskHostNow();
@@ -375,6 +378,11 @@ export function useAgentAddressOpen(args: {
           host !== null &&
           listedAgentMatch(handle.store.getState(), shown, host) === "absent"
         ) {
+          invalidateTaskChatRecords(
+            queryClient,
+            host,
+            handle.store.getState().ingestFenceIdentity,
+          );
           return AGENT_NOT_LISTED_NOTICE;
         }
         if (support === false) return AGENT_LOOKUP_UNSUPPORTED_NOTICE;
@@ -506,7 +514,7 @@ export function useAgentAddressOpen(args: {
             return;
           case "not-checked":
             if (!joinWhileConnecting())
-              toast.error(connectNotice(unavailableOpenNotice));
+              toast.error(noticeAndRefreshMissingList(unavailableOpenNotice));
             return;
           case "open-here":
             openHere(verdict, false);
@@ -533,7 +541,7 @@ export function useAgentAddressOpen(args: {
       };
       if (askClient === null && !offline) {
         if (!joinWhileConnecting())
-          toast.error(connectNotice(unavailableOpenNotice));
+          toast.error(noticeAndRefreshMissingList(unavailableOpenNotice));
         return;
       }
       // `null` while the open task's list cannot be read against a host not
@@ -596,12 +604,14 @@ export function useAgentAddressOpen(args: {
         if (lookup.kind === "fault") {
           toastFromHostError(
             lookup.error,
-            connectNotice(AGENT_LOOKUP_UNAVAILABLE_NOTICE),
+            noticeAndRefreshMissingList(AGENT_LOOKUP_UNAVAILABLE_NOTICE),
           );
           return;
         }
         if (lookup.kind === "unchecked") {
-          toast.error(connectNotice(AGENT_LOOKUP_UNAVAILABLE_NOTICE));
+          toast.error(
+            noticeAndRefreshMissingList(AGENT_LOOKUP_UNAVAILABLE_NOTICE),
+          );
           return;
         }
         act(
@@ -780,6 +790,7 @@ export function useAgentAddressOpen(args: {
       support,
       handle,
       canvasHostId,
+      queryClient,
       servingWitness,
       settleSharedSessionAttempt,
       directory,

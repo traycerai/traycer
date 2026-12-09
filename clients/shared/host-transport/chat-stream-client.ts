@@ -21,6 +21,7 @@ import {
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   CHAT_SUBSCRIBE_QUEUED_WORKTREE_INTENT_MINOR,
+  CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR,
   CHAT_SUBSCRIBE_STEER_RESTART_CONFIRM_MINOR,
   normalizeV16BrowserPayloadsInFrame,
   normalizeV16InterviewFieldsInFrame,
@@ -618,6 +619,20 @@ export class ChatStreamClient {
   queuePauseReasonProtocolSupported(): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return version !== null && version.major === 1 && version.minor >= 18;
+  }
+
+  /**
+   * Whether THIS session's negotiated line sends only open managed commands
+   * (`chat.subscribe@1.51`), omitting ended shells except at most one latest
+   * failed shell for the Background pill pulse.
+   */
+  managedCommandsOpenOnlyProtocolSupported(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 1 &&
+      version.minor >= CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR
+    );
   }
 
   /**

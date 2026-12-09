@@ -26,6 +26,10 @@ import {
 } from "./use-landing-composer-actions.fixture";
 
 import {
+  clearLandedInitialChats,
+  useInitialChatLanded,
+} from "@/lib/epics/landed-initial-chats";
+import {
   useLandingComposerActions,
   type LandingComposerActions,
   type LandingPlacementRefusal,
@@ -80,6 +84,7 @@ import type { ComposerPromptEditorHandle } from "@/components/chat/composer/comp
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import {
   sessionCreatedEpicHostId,
+  wasEpicCreatedThisSession,
   wasEpicCreatedRecentlyThisSession,
 } from "@/lib/epics/session-created-epics";
 import {
@@ -93,6 +98,47 @@ import {
 } from "@/lib/drafts/cloud-draft-image-recovery";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createOutcomeIsDecidable } from "@/lib/epics/epic-existence-poll";
+
+/** The epic and chat ids the folded `epic.create` carried. */
+function foldedCreateIds(): {
+  readonly epicId: string;
+  readonly chatId: string;
+} {
+  const payload = landingMocks.request.mock.calls.find(
+    (c) => c[0] === "epic.create",
+  )?.[1];
+  const epicId = epicIdFromCreateEpicPayload(payload);
+  const chatId = foldedChatIdFromCreateEpicPayload(payload);
+  if (epicId === null || chatId === null) {
+    throw new Error("expected the folded epic and chat ids");
+  }
+  return { epicId, chatId };
+}
+
+/** Resolves once `settled()` holds, on a store's own change notification. */
+function whenStoreSettles(
+  subscribe: (listener: () => void) => () => void,
+  settled: () => boolean,
+): Promise<void> {
+  return new Promise<void>((resolve) => {
+    if (settled()) {
+      resolve();
+      return;
+    }
+    const unsubscribe = subscribe(() => {
+      if (!settled()) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+/** Whether the folded create's chat is marked landed on the test host. */
+function foldedChatMarkedLanded(): boolean {
+  const { epicId, chatId } = foldedCreateIds();
+  return renderHook(() => useInitialChatLanded(TEST_HOST_ID, epicId, chatId))
+    .result.current;
+}
 
 describe("useLandingComposerActions", () => {
   setupLandingComposerActions();
@@ -504,6 +550,99 @@ describe("useLandingComposerActions", () => {
     ).at(0);
     expect(foldedChatId).not.toBeNull();
     expect(handoff?.chatId).toBe(foldedChatId);
+
+    queryClient.clear();
+  });
+
+  it("marks the folded chat landed on its host once the create is accepted", async () => {
+    clearLandedInitialChats();
+    setSingleWorkspace();
+    landingMocks.request.mockImplementation((method) =>
+      method === "epic.create"
+        ? Promise.resolve({ roomInfo: null })
+        : Promise.resolve({}),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    act(() => {
+      result.current.submit({
+        draftId: null,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await whenStoreSettles(
+      useEpicCanvasStore.subscribe,
+      () => useEpicCanvasStore.getState().openTabOrder.length === 1,
+    );
+    const { epicId, chatId } = foldedCreateIds();
+
+    const onCreateHost = renderHook(() =>
+      useInitialChatLanded(TEST_HOST_ID, epicId, chatId),
+    );
+    const onOtherHost = renderHook(() =>
+      useInitialChatLanded("host-elsewhere", epicId, chatId),
+    );
+    expect(onCreateHost.result.current).toBe(true);
+    expect(onOtherHost.result.current).toBe(false);
+
+    clearLandedInitialChats();
+    queryClient.clear();
+  });
+
+  it("leaves no landed marker when the create resolves after an identity switch", async () => {
+    clearLandedInitialChats();
+    setSingleWorkspace();
+    const createGate = deferred<unknown>();
+    landingMocks.request.mockImplementation((method) =>
+      method === "epic.create" ? createGate.promise : Promise.resolve({}),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    act(() => {
+      result.current.submit({
+        draftId: null,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() => {
+      expect(
+        landingMocks.request.mock.calls.some((c) => c[0] === "epic.create"),
+      ).toBe(true);
+    });
+    const { epicId, chatId } = foldedCreateIds();
+    expect(wasEpicCreatedThisSession(epicId)).toBe(true);
+
+    draftRuntimeRegistry.teardown();
+    createGate.resolve({ roomInfo: null });
+    // The retired arm clears the chat's pending-title mark: its completion.
+    await whenStoreSettles(
+      useEpicCanvasStore.subscribe,
+      () =>
+        !Object.hasOwn(useEpicCanvasStore.getState().pendingChatTitles, chatId),
+    );
+
+    const landed = renderHook(() =>
+      useInitialChatLanded(TEST_HOST_ID, epicId, chatId),
+    );
+    expect(landed.result.current).toBe(false);
 
     queryClient.clear();
   });
@@ -2919,6 +3058,8 @@ describe("useLandingComposerActions", () => {
         refusedEpicId,
       ),
     ).toBe(false);
+    // A refused create never landed, so its chat is not marked landed.
+    expect(foldedChatMarkedLanded()).toBe(false);
     queryClient.clear();
   });
 
@@ -3806,6 +3947,8 @@ describe("useLandingComposerActions", () => {
       if (epicId === null || chatId === null) {
         throw new Error("expected epic and chat ids");
       }
+      // The poll proves only that the task exists, not that the chat does.
+      expect(foldedChatMarkedLanded()).toBe(false);
 
       // (a) the entry is back, and matches the submit-time entry -
       // `heldForDeferredCreate` especially: a recovery that re-registered

@@ -195,14 +195,12 @@ function mountPanel(options: MountOptions): Mounted {
             label: "Restarting",
             detail: null,
             tone: "idle",
-            live: false,
           }
         : {
             state: "online",
             label: "Online",
             detail: null,
             tone: "live",
-            live: true,
           },
     }),
     hostId: "host-a",

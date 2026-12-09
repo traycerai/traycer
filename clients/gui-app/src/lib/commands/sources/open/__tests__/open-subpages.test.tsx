@@ -170,6 +170,13 @@ function browserSessionsStateFor(hostId: string | null): BrowserSessionsState {
     lifecycle: browserLifecycleMock.current,
     inventoryReady: browserInventoryReadyMock.current,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 1,
     items: browserItemsMock.current,
     errorMessage: null,
@@ -678,8 +685,10 @@ vi.mock("@/lib/host", () => ({
   }),
 }));
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () =>
-    latestConversationWorkspaceSeedMock.seed,
+  useLatestConversationWorkspaceSeed: () => ({
+    seed: latestConversationWorkspaceSeedMock.seed,
+    pending: false,
+  }),
 }));
 // chats-subpage resolves a mismatched chat's hostId to a friendly label; a
 // host id absent from this list (e.g. an unlisted/offline host) falls back to

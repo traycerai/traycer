@@ -81,7 +81,12 @@ function renderInPage(appRequests: SandboxAppRequestHandler | null) {
   }));
 
   const { container } = render(
-    <CanvasMovingLayer className="" style={{}} zoom={1}>
+    <CanvasMovingLayer
+      className=""
+      style={{}}
+      zoom={1}
+      onDrawnInCanvasPage={() => undefined}
+    >
       {sandboxFrame(appRequests)}
     </CanvasMovingLayer>,
   );

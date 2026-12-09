@@ -1,5 +1,4 @@
 import { ArtifactPathReference } from "@/markdown/components/artifact-path-reference";
-import { rehypeTraycerArtifactReferences } from "@/markdown/plugins/rehype-traycer-artifact-references";
 import { useMemo, type ComponentType, type ReactNode } from "react";
 import { TraycerMarkdown } from "@/markdown";
 import { AgentReferenceChip } from "@/components/chat/agent-reference-chip";
@@ -9,15 +8,8 @@ import {
   TRAYCER_ARTIFACT_PATH_TAG,
   TRAYCER_AGENT_TAG,
 } from "@/markdown/plugins/const";
-import {
-  isUuidReferenceCandidate,
-  rehypeTraycerAgentReferences,
-} from "@/markdown/plugins/rehype-traycer-agent-references";
-
-const AGENT_REFERENCE_REHYPE_PLUGINS = [
-  rehypeTraycerArtifactReferences,
-  rehypeTraycerAgentReferences,
-];
+import { AGENT_REFERENCE_REHYPE_PLUGINS } from "@/markdown/plugins/product-rehype-plugins";
+import { isUuidReferenceCandidate } from "@/markdown/plugins/rehype-traycer-agent-references";
 
 const AGENT_REFERENCE_MARKDOWN_COMPONENTS: Record<
   string,

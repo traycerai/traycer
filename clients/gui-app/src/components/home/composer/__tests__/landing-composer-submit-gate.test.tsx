@@ -20,7 +20,7 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -39,6 +39,11 @@ import type { LandingStagedSandboxTaskArgs } from "@/components/home/hooks/use-l
 import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
+import {
+  HostReadinessControllerContext,
+  useHostReadinessController,
+} from "@/components/layout/host-readiness-controller-context";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { LandingComposer } from "../landing-composer";
 import { useSandboxStaging } from "@/components/composer/use-sandbox-staging";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
@@ -1205,7 +1210,79 @@ function onlyPendingStage() {
   return stages[0][1];
 }
 
+function WindowHostLatches(props: {
+  readonly startPageAwaitingHost: boolean;
+  readonly hasBeenDefaultHostReady: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const base = useHostReadinessController();
+  return (
+    <HostReadinessControllerContext.Provider
+      value={{
+        ...base,
+        startPageAwaitingHost: props.startPageAwaitingHost,
+        hasBeenDefaultHostReady: props.hasBeenDefaultHostReady,
+      }}
+    >
+      {props.children}
+    </HostReadinessControllerContext.Provider>
+  );
+}
+
 describe("LandingComposer direct submit gate", () => {
+  describe("a Start page opened before the host was ever ready", () => {
+    function renderWithLatches(hasBeenDefaultHostReady: boolean): void {
+      testState.useRealSendControl = true;
+      render(
+        <WindowHostLatches
+          startPageAwaitingHost={!hasBeenDefaultHostReady}
+          hasBeenDefaultHostReady={hasBeenDefaultHostReady}
+        >
+          {landingComposerForDraft(null)}
+        </WindowHostLatches>,
+      );
+      const installEditor = testState.installEditor;
+      if (installEditor === null) throw new Error("expected ComposerBody seam");
+      installEditor();
+      const snapshot = testState.snapshot;
+      if (snapshot === null) throw new Error("expected snapshot seam");
+      act(() => {
+        snapshot();
+      });
+    }
+
+    it("holds Send with the starting hint and sends nothing on Send or Enter", () => {
+      renderWithLatches(false);
+
+      const send = screen.getByRole("button", { name: "Send" });
+      expect(send.getAttribute("aria-disabled")).toBe("true");
+      expect(screen.getByTestId("send-hint").textContent).toBe(
+        HOST_PROGRESS_IDLE_HEADING,
+      );
+
+      fireEvent.click(send);
+      const enterSubmit = testState.bodySubmit;
+      if (enterSubmit === null) throw new Error("expected ComposerBody seam");
+      act(() => {
+        enterSubmit();
+      });
+
+      expect(testState.submit).not.toHaveBeenCalled();
+      expect(testState.clearEditor).not.toHaveBeenCalled();
+    });
+
+    it("releases Send once the host has been ready", () => {
+      renderWithLatches(true);
+
+      expect(
+        screen
+          .getByRole("button", { name: "Send" })
+          .getAttribute("aria-disabled"),
+      ).toBeNull();
+      expect(screen.getByTestId("send-hint").textContent).toBe("");
+    });
+  });
+
   it("keeps the real Send on a named landing draft and refuses its offline owner", async () => {
     testState.namedDraftHostId = "named-computer";
     testState.placementHostId = "named-computer";

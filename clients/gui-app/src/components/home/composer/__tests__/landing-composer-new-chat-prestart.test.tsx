@@ -1,0 +1,122 @@
+import { act, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  clearPrestartHosts,
+  installPrestartHost,
+} from "@/lib/epics/__tests__/new-chat-prestart-host-mocks";
+import { FakePrestartClient } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
+
+import {
+  HOST_ID,
+  authorComposerContent,
+  clickComposerSend,
+  mountComposer,
+  payloadAt,
+  selectCodexHarness,
+  sharedComposerMocks,
+  typeComposerContent,
+} from "./landing-composer-real-actions-harness";
+import { closeAllNewChatPrestarts } from "@/lib/epics/new-chat-prestart";
+import { deferred } from "@/components/home/__tests__/use-landing-composer-actions.fixture";
+
+const { createEpic } = sharedComposerMocks();
+
+const pins = { held: 0 };
+let client = new FakePrestartClient("landing-client");
+
+beforeEach(() => {
+  pins.held = 0;
+  client = new FakePrestartClient("landing-client");
+  installPrestartHost(HOST_ID, client, pins);
+});
+
+afterEach(() => {
+  closeAllNewChatPrestarts();
+  clearPrestartHosts();
+});
+
+describe("the Start page composer's early agent", () => {
+  it("opens nothing for a document the person did not author, and opens on their first edit for the toolbar's settings", () => {
+    mountComposer(null, null);
+
+    typeComposerContent();
+    expect(client.sessions).toHaveLength(0);
+
+    authorComposerContent();
+
+    expect(client.live).toHaveLength(1);
+    expect(client.live[0].params).toMatchObject({
+      target: { kind: "new_task" },
+      settings: {
+        harnessId: "claude",
+        model: "sonnet-5.5",
+        reasoningEffort: "low",
+        permissionMode: "supervised",
+      },
+    });
+  });
+
+  it("replaces the stream, with new ids, when the person picks another harness", () => {
+    mountComposer(null, null);
+    authorComposerContent();
+    const first = client.live[0];
+
+    selectCodexHarness();
+
+    expect(first.closed).toBe(true);
+    expect(client.live).toHaveLength(1);
+    expect(client.live[0].params.settings).toMatchObject({
+      harnessId: "codex",
+      model: "gpt-6-astra",
+    });
+    expect(client.live[0].params.chatId).not.toBe(first.params.chatId);
+  });
+
+  it("closes the stream when the composer unmounts", () => {
+    const view = mountComposer(null, null);
+    authorComposerContent();
+    const session = client.live[0];
+
+    view.unmount();
+
+    expect(session.closed).toBe(true);
+    expect(pins.held).toBe(0);
+  });
+
+  it("creates the task and chat with the stream's ids, and closes the stream once the create settles", async () => {
+    mountComposer(null, null);
+    authorComposerContent();
+    const session = client.live[0];
+    act(() => {
+      session.emitState("ready", null);
+    });
+    const answer = deferred<unknown>();
+    createEpic.mockImplementation(() => answer.promise);
+    await waitFor(() => {
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", {
+          name: "Submit landing",
+        }).disabled,
+      ).toBe(false);
+    });
+
+    await clickComposerSend();
+    await waitFor(() => {
+      expect(createEpic).toHaveBeenCalledTimes(1);
+    });
+
+    const request = createEpic.mock.calls[0]?.[0];
+    expect(payloadAt(request, ["epic", "id"])).toBe(session.params.epicId);
+    expect(payloadAt(request, ["chat", "chatId"])).toBe(session.params.chatId);
+    expect(session.closed).toBe(false);
+
+    await act(async () => {
+      answer.resolve({ roomInfo: null });
+      await answer.promise;
+    });
+    await waitFor(() => {
+      expect(session.closed).toBe(true);
+    });
+    expect(pins.held).toBe(0);
+  });
+});

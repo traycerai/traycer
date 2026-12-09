@@ -14,6 +14,7 @@ import {
   readProcessHostRpcTierPlan,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
+  readAppServingDecision,
   readServingTierHostId,
   useAppServingDecision,
 } from "@/lib/host/app-serving-decision";
@@ -99,25 +100,40 @@ export function useHostMethodSupportReader(
     useAppServingDecision(),
     environmentId,
   );
-  return useCallback(() => {
-    if (manifestHostId === null) return null;
-    const methods = getNegotiatedHostMethods(manifestHostId);
-    if (methods === null) return null;
-    return methods.has(method);
-  }, [manifestHostId, method]);
+  return useCallback(
+    () => readManifestHostMethodSupport(manifestHostId, method),
+    [manifestHostId, method],
+  );
 }
 
-/**
- * {@link useHostMethodSupport}'s answer read once, outside render: for a
- * decision taken at the moment it is acted on.
- */
+/** {@link useHostMethodSupport} read once, outside a render. */
 export function readHostMethodSupport(
   hostId: string | null,
+  capability: HostCapabilityMethod,
+): boolean | null {
+  const { method, environmentId } =
+    typeof capability === "string"
+      ? { method: capability, environmentId: null }
+      : capability;
+  const manifestHostId = hostRpcServingTierHostId(
+    method,
+    hostId,
+    readProcessHostRpcTierPlan(),
+    null,
+    readAppServingDecision(),
+    environmentId,
+  );
+  return readManifestHostMethodSupport(manifestHostId, method);
+}
+
+function readManifestHostMethodSupport(
+  manifestHostId: string | null,
   method: string,
 ): boolean | null {
-  const manifestHostId = readServingTierHostId(method, hostId, null, null);
   if (manifestHostId === null) return null;
-  return getNegotiatedHostMethods(manifestHostId)?.has(method) ?? null;
+  const methods = getNegotiatedHostMethods(manifestHostId);
+  if (methods === null) return null;
+  return methods.has(method);
 }
 
 /** Canonical schema version advertised in the host's last handshake. */

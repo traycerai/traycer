@@ -60,8 +60,8 @@ export function useLoadingNewBotGreeting(
 /** What a chat's session holds of its conversation. */
 export interface NewBotTranscript {
   readonly snapshotLoaded: boolean;
-  readonly messages: ReadonlyArray<unknown>;
-  readonly transcriptWindow: { readonly rowCount: number } | null;
+  /** No message and no windowed row yet. */
+  readonly empty: boolean;
 }
 
 /**
@@ -79,8 +79,7 @@ export function useNewBotStillGreeting(
     null,
   );
   if (!skin || createdAt === null || !transcript.snapshotLoaded) return false;
-  const windowRows = transcript.transcriptWindow?.rowCount ?? 0;
-  return transcript.messages.length === 0 && windowRows === 0;
+  return transcript.empty;
 }
 
 /**

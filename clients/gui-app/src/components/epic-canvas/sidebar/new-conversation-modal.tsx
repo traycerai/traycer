@@ -150,6 +150,12 @@ import {
   type LatestConversationWorkspaceSeed,
 } from "@/hooks/worktree/use-latest-conversation-workspace-seed";
 import { useOwnerWorkspaceInheritanceSeed } from "@/hooks/worktree/use-owner-workspace-inheritance-seed";
+import { takeNewChatLaunchIds } from "@/lib/epics/new-chat-prestart";
+import {
+  newConversationLaunch,
+  newConversationPrestartKey,
+  useNewConversationPrestart,
+} from "@/components/epic-canvas/sidebar/use-new-conversation-prestart";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -1288,12 +1294,13 @@ function ComputerNewConversationModalBody(
       ),
     [olderHostIds],
   );
-  const latestWorkspaceSeed = useModalWorkspaceSeed({
-    epicId,
-    parentId,
-    resolvedHostId,
-    hostClient,
-  });
+  const { seed: latestWorkspaceSeed, settled: workspaceSeedSettled } =
+    useModalWorkspaceSeed({
+      epicId,
+      parentId,
+      resolvedHostId,
+      hostClient,
+    });
   const seed = useNewConversationModalSeed(
     epicId,
     resolvedHostId,
@@ -1558,6 +1565,17 @@ function ComputerNewConversationModalBody(
     openTerminalInstead,
   );
   useNewConversationReturnedSandbox(epicId, hostId);
+  const prestart = useNewConversationPrestart({
+    epicId,
+    hostId: submitTarget.resolvedHostId,
+    hasSubmittableContent,
+    stagedSurfaceKey: stagingSurfaceKey(sandboxStaging),
+    toolbarStore,
+    workspace: draftWorkspace,
+    workspaceSeed: latestWorkspaceSeed,
+    stagedIntent,
+    workspaceSeedSettled,
+  });
   const workspaceGate = useStagedWorkspaceGate(
     stagingSurfaceKey(sandboxStaging),
     workspaceAvailability,
@@ -1970,8 +1988,8 @@ function ComputerNewConversationModalBody(
       const submittedEditor = editorRef.current;
       if (submittedEditor === null) return;
       const toolbar = toolbarStore.getState();
-      if (toolbar.selection.modelSlug.length === 0) return;
       const settings = buildChatRunSettings(toolbar);
+      if (settings.model.length === 0) return;
       // Recheck placement after a capture read, before recording it or
       // taking custody of the draft.
       const capture = preparePlacedCapture(submittedEditor, lifetime);
@@ -1987,7 +2005,6 @@ function ComputerNewConversationModalBody(
         appendImageAttachmentAtoms(liveContent, crops),
         pickerStore.getState().knownSlashCommands,
       );
-      const chatId = uuidv4();
       const messageId = uuidv4();
       const clientActionId = uuidv4();
       const now = Date.now();
@@ -1998,96 +2015,114 @@ function ComputerNewConversationModalBody(
         draftWorkspaceFolderCount,
         worktreeIntent,
       );
-      const { patch: submittedDraft, delivery } = captureNewConversationDraft(
-        epicId,
+      // The chat id of the agent this modal started while the message was
+      // written, when it was started for exactly this launch, else a fresh
+      // one. Taking it takes its stream, which is this Send's until the create
+      // below is dispatched and closes it once settled: every other way out, a
+      // return or a throw, closes it in the `finally`. Not the draft's: on the
+      // desktop the draft outlives this Send.
+      const launchIds = takeNewChatLaunchIds(
+        newConversationPrestartKey(epicId),
         activeHostId,
+        newConversationLaunch({
+          epicId,
+          settings,
+          workspace: draftWorkspace,
+          worktreeIntent,
+        }),
       );
-      const handoff: ModalFirstMessageHandoff = {
-        hostId: activeHostId,
-        userId,
-        epicId,
-        chatId,
-        content,
-        browserAnnotations,
-        accountContext: useAccountContextStore.getState().accountContext,
-        settings,
-        worktreeIntent,
-        placement,
-        opensNewTask: false,
-        messageId,
-        clientActionId,
-        createdAt: now,
-        ...(delivery === null ? {} : { draftDeliveries: [delivery] }),
-      };
-      // A message this device did not save is not sent; the draft stays.
-      const { scope: draftScope, registered } =
-        registerModalFirstMessage(handoff);
-      if (!registered) {
-        raiseHostNotice({
-          kind: "refused",
-          message: "Your message couldn't be saved. Try again.",
-          action: null,
+      const { chatId } = launchIds;
+      let createDispatched = false;
+      try {
+        const { patch: submittedDraft, delivery } = captureNewConversationDraft(
+          epicId,
+          activeHostId,
+        );
+        const handoff: ModalFirstMessageHandoff = {
+          hostId: activeHostId,
+          userId,
+          epicId,
+          chatId,
+          content,
+          browserAnnotations,
+          accountContext: useAccountContextStore.getState().accountContext,
+          settings,
+          worktreeIntent,
+          placement,
+          opensNewTask: false,
+          messageId,
+          clientActionId,
+          createdAt: now,
+          ...(delivery === null ? {} : { draftDeliveries: [delivery] }),
+        };
+        // A message this device did not save is not sent; the draft stays.
+        const { scope: draftScope, registered } =
+          registerModalFirstMessage(handoff);
+        if (!registered) {
+          raiseHostNotice({
+            kind: "refused",
+            message: "Your message couldn't be saved. Try again.",
+            action: null,
+          });
+          return;
+        }
+        // Remember these settings as the epic's (and global) last-run so the next
+        // new-chat carries them forward, mirroring the chat-tile composer's
+        // on-send write. Keyed by the host the chat is actually created on
+        // (`activeHostId`: the pinned host, else the active one resolved above).
+        // A default account is nobody's last choice, so it is not remembered.
+        const lastRunSettings = withoutDefaultAccount(settings, toolbar);
+        applyAccountWrite(lifetime, () => {
+          setGlobalRunSettings(activeHostId, lastRunSettings, now);
+          setEpicRunSettings(epicId, activeHostId, lastRunSettings, now);
         });
-        return;
-      }
-      // Remember these settings as the epic's (and global) last-run so the next
-      // new-chat carries them forward, mirroring the chat-tile composer's
-      // on-send write. Keyed by the host the chat is actually created on
-      // (`activeHostId`: the pinned host, else the active one resolved above).
-      // A default account is nobody's last choice, so it is not remembered.
-      const lastRunSettings = withoutDefaultAccount(settings, toolbar);
-      applyAccountWrite(lifetime, () => {
-        setGlobalRunSettings(activeHostId, lastRunSettings, now);
-        setEpicRunSettings(epicId, activeHostId, lastRunSettings, now);
-      });
-      rememberCreatedEpicIntent(lifetime, worktreeIntent, (intent) =>
-        rememberEpicIntent(epicId, activeHostId, intent, now),
-      );
-      const initialMessage = modalInitialMessage(
-        handoff,
-        attachmentsByHash,
-        browserAnnotations,
-      );
-      if (initialMessage !== null) {
-        useEpicCanvasStore.getState().markChatTitlePending(chatId, "");
-      }
-      // The opt-in, on the same four facts as the landing composer (shared
-      // predicate, so the two surfaces cannot drift).
-      const deferWorktreeProvisioning = shouldDeferWorktreeProvisioning({
-        hostId: activeHostId,
-        method: "epic.createChat",
-        hasInitialMessage: initialMessage !== null,
-        workspaceMode,
-        worktreeIntent,
-      });
-      registerDeferredChatWorkspace({
-        deferred: deferWorktreeProvisioning,
-        epicId,
-        chatId,
-        hostId: activeHostId,
-        messageId,
-        queryClient,
-      });
-      // `mutateAsync` + a promise chain, NOT `mutate`'s per-call callbacks, for
-      // the reason `use-epic-route-synchronization.ts` records for the sidebar's
-      // delete: TanStack Query v5 gates `mutateOptions` on the observer still
-      // having listeners, and `cleanupAfterSubmit()` below closes this modal
-      // SYNCHRONOUSLY - the dialog renders its body behind `props.open`, so the
-      // component holding this mutation is gone before any answer arrives. Both
-      // callbacks were therefore dead code, and the failure one is what took the
-      // eager-opened tab back down: without `markFailed` the handoff stayed
-      // non-terminal, `pendingCreateArtifactIds` kept the tile exempt from the
-      // record sweep, and a create the host had DEFINITIVELY rejected left an
-      // "Untitled agent" tab that spun for 15s and then told the user "that host
-      // hasn't answered" - about a host that had answered, with a refusal. Only
-      // `useInitialChatHandoff`'s 60s orphan deadline eventually cleared it, a
-      // backstop written for a host that says NOTHING.
-      //
-      // The landing composer already submits this way (`use-landing-composer-
-      // actions.ts`), and for the same reason: a surface that closes itself on
-      // submit cannot own its own completion through the observer.
-      void createChat
-        .mutateAsync({
+        rememberCreatedEpicIntent(lifetime, worktreeIntent, (intent) =>
+          rememberEpicIntent(epicId, activeHostId, intent, now),
+        );
+        const initialMessage = modalInitialMessage(
+          handoff,
+          attachmentsByHash,
+          browserAnnotations,
+        );
+        if (initialMessage !== null) {
+          useEpicCanvasStore.getState().markChatTitlePending(chatId, "");
+        }
+        // The opt-in, on the same four facts as the landing composer (shared
+        // predicate, so the two surfaces cannot drift).
+        const deferWorktreeProvisioning = shouldDeferWorktreeProvisioning({
+          hostId: activeHostId,
+          method: "epic.createChat",
+          hasInitialMessage: initialMessage !== null,
+          workspaceMode,
+          worktreeIntent,
+        });
+        registerDeferredChatWorkspace({
+          deferred: deferWorktreeProvisioning,
+          epicId,
+          chatId,
+          hostId: activeHostId,
+          messageId,
+          queryClient,
+        });
+        // `mutateAsync` + a promise chain, NOT `mutate`'s per-call callbacks, for
+        // the reason `use-epic-route-synchronization.ts` records for the sidebar's
+        // delete: TanStack Query v5 gates `mutateOptions` on the observer still
+        // having listeners, and `cleanupAfterSubmit()` below closes this modal
+        // SYNCHRONOUSLY - the dialog renders its body behind `props.open`, so the
+        // component holding this mutation is gone before any answer arrives. Both
+        // callbacks were therefore dead code, and the failure one is what took the
+        // eager-opened tab back down: without `markFailed` the handoff stayed
+        // non-terminal, `pendingCreateArtifactIds` kept the tile exempt from the
+        // record sweep, and a create the host had DEFINITIVELY rejected left an
+        // "Untitled agent" tab that spun for 15s and then told the user "that host
+        // hasn't answered" - about a host that had answered, with a refusal. Only
+        // `useInitialChatHandoff`'s 60s orphan deadline eventually cleared it, a
+        // backstop written for a host that says NOTHING.
+        //
+        // The landing composer already submits this way (`use-landing-composer-
+        // actions.ts`), and for the same reason: a surface that closes itself on
+        // submit cannot own its own completion through the observer.
+        const created = createChat.mutateAsync({
           epicId,
           // The host the modal resolved its own client for, checked non-null
           // just above - the machine the user picked, not the app-wide active
@@ -2107,20 +2142,82 @@ function ComputerNewConversationModalBody(
           ...(deferWorktreeProvisioning
             ? { deferWorktreeProvisioning: true }
             : {}),
-        })
-        .then((response) => {
-          // A REFUSAL RESOLVES. `epic.createChat@1.2` answers it as an optional
-          // key on the ordinary response, so this arm runs for a create that
-          // did not happen - and its `chatId` names a chat the host never made.
-          // The teardown is the rejection arm's, and for the same reason: this
-          // modal opened a tab eagerly off the handoff and closed itself
-          // synchronously, so without it the tile spins on a chat that will
-          // never project and only the handoff's 60s orphan deadline - written
-          // for a host that says NOTHING - would clear it. The toast is the
-          // mutation's, which reads the host's own two sentences.
-          if (response.refusal !== undefined) {
-            settleDesktopChatDraftSend(draftScope, messageId, false);
+        });
+        // The host claimed the early agent when the create arrived, so closing
+        // its stream once the create settles releases nothing the chat uses.
+        createDispatched = true;
+        void created.then(launchIds.close, launchIds.close);
+        void created
+          .then((response) => {
+            // A REFUSAL RESOLVES. `epic.createChat@1.2` answers it as an optional
+            // key on the ordinary response, so this arm runs for a create that
+            // did not happen - and its `chatId` names a chat the host never made.
+            // The teardown is the rejection arm's, and for the same reason: this
+            // modal opened a tab eagerly off the handoff and closed itself
+            // synchronously, so without it the tile spins on a chat that will
+            // never project and only the handoff's 60s orphan deadline - written
+            // for a host that says NOTHING - would clear it. The toast is the
+            // mutation's, which reads the host's own two sentences.
+            if (response.refusal !== undefined) {
+              settleDesktopChatDraftSend(draftScope, messageId, false);
+              useEpicCanvasStore.getState().clearChatTitlePending(chatId);
+              useInitialChatHandoffStore
+                .getState()
+                .markFailedByAction(
+                  { hostId: activeHostId, userId, epicId },
+                  chatId,
+                  clientActionId,
+                  "Couldn't create the agent.",
+                );
+              return;
+            }
+            if (browserAnnotations.length > 0 && delivery === null) {
+              applyAccountWrite(lifetime, () => {
+                if (
+                  useNewConversationModalStore.getState().draftPatchesByEpicId[
+                    epicId
+                  ] === submittedDraft &&
+                  readNewConversationAnnotations(epicId) === browserAnnotations
+                ) {
+                  clearDraft(epicId);
+                  clearSubmittedState(lifetime);
+                }
+              });
+            }
+            if (delivery !== null && initialMessage !== null) {
+              const current =
+                useNewConversationModalStore.getState().draftPatchesByEpicId[
+                  epicId
+                ];
+              if (current === undefined || current === submittedDraft)
+                applyAccountWrite(lifetime, () =>
+                  clearSubmittedState(lifetime),
+                );
+            }
+            if (response.initialTurnStarted === true) {
+              settleDesktopChatDraftSend(draftScope, messageId, true);
+              useInitialChatHandoffStore
+                .getState()
+                .markInitialTurnStarted(
+                  { hostId: activeHostId, userId, epicId },
+                  chatId,
+                );
+            }
+          })
+          .catch((error: unknown) => {
+            if (
+              error instanceof HostRpcError &&
+              hostWriteFailureOutcome(error, activeHostId) !== "unknown"
+            ) {
+              settleDesktopChatDraftSend(draftScope, messageId, false);
+            }
             useEpicCanvasStore.getState().clearChatTitlePending(chatId);
+            // `markFailedByAction`, not `markFailed`: the handoff key is
+            // {user, epic} only, so a SECOND create in this epic replaces the
+            // entry while the first is still in flight - and now that this arm
+            // actually runs, an unguarded `markFailed` would close the second
+            // agent's tab when the first one's rejection landed. The by-action
+            // variant fails only the handoff still carrying these exact ids.
             useInitialChatHandoffStore
               .getState()
               .markFailedByAction(
@@ -2129,71 +2226,19 @@ function ComputerNewConversationModalBody(
                 clientActionId,
                 "Couldn't create the agent.",
               );
-            return;
-          }
-          if (browserAnnotations.length > 0 && delivery === null) {
-            applyAccountWrite(lifetime, () => {
-              if (
-                useNewConversationModalStore.getState().draftPatchesByEpicId[
-                  epicId
-                ] === submittedDraft &&
-                readNewConversationAnnotations(epicId) === browserAnnotations
-              ) {
-                clearDraft(epicId);
-                clearSubmittedState(lifetime);
-              }
-            });
-          }
-          if (delivery !== null && initialMessage !== null) {
-            const current =
-              useNewConversationModalStore.getState().draftPatchesByEpicId[
-                epicId
-              ];
-            if (current === undefined || current === submittedDraft)
-              applyAccountWrite(lifetime, () => clearSubmittedState(lifetime));
-          }
-          if (response.initialTurnStarted === true) {
-            settleDesktopChatDraftSend(draftScope, messageId, true);
-            useInitialChatHandoffStore
-              .getState()
-              .markInitialTurnStarted(
-                { hostId: activeHostId, userId, epicId },
-                chatId,
-              );
-          }
-        })
-        .catch((error: unknown) => {
-          if (
-            error instanceof HostRpcError &&
-            hostWriteFailureOutcome(error, activeHostId) !== "unknown"
-          ) {
-            settleDesktopChatDraftSend(draftScope, messageId, false);
-          }
-          useEpicCanvasStore.getState().clearChatTitlePending(chatId);
-          // `markFailedByAction`, not `markFailed`: the handoff key is
-          // {user, epic} only, so a SECOND create in this epic replaces the
-          // entry while the first is still in flight - and now that this arm
-          // actually runs, an unguarded `markFailed` would close the second
-          // agent's tab when the first one's rejection landed. The by-action
-          // variant fails only the handoff still carrying these exact ids.
-          useInitialChatHandoffStore
-            .getState()
-            .markFailedByAction(
-              { hostId: activeHostId, userId, epicId },
-              chatId,
-              clientActionId,
-              "Couldn't create the agent.",
-            );
-        });
-      // The toast (with the host's reason) is the shared create hook's, which
-      // is mutation-level and so survives this close.
-      if (
-        browserAnnotations.length === 0 &&
-        (delivery === null || initialMessage === null)
-      ) {
-        cleanupAfterSubmit(lifetime);
-      } else {
-        onSubmitted();
+          });
+        // The toast (with the host's reason) is the shared create hook's, which
+        // is mutation-level and so survives this close.
+        if (
+          browserAnnotations.length === 0 &&
+          (delivery === null || initialMessage === null)
+        ) {
+          cleanupAfterSubmit(lifetime);
+        } else {
+          onSubmitted();
+        }
+      } finally {
+        if (!createDispatched) launchIds.close();
       }
     },
     [
@@ -2203,6 +2248,7 @@ function ComputerNewConversationModalBody(
       clearSubmittedState,
       createChat,
       pickerStore,
+      draftWorkspace,
       draftWorkspaceFolderCount,
       epicId,
       onSubmitted,
@@ -2758,10 +2804,11 @@ function ComputerNewConversationModalBody(
     handleSubmit();
   }, [handleSubmit]);
   usePrimaryActionShortcut(true, submitFromComposer);
-  const handleAuthoredDocumentChange = useCallback(
-    () => recordNewChatAuthoredEdit(epicId),
-    [epicId],
-  );
+  const notePrestartEdit = prestart.noteEdit;
+  const handleAuthoredDocumentChange = useCallback(() => {
+    recordNewChatAuthoredEdit(epicId);
+    notePrestartEdit();
+  }, [epicId, notePrestartEdit]);
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
       setContent(epicId, content);
@@ -2788,6 +2835,7 @@ function ComputerNewConversationModalBody(
     <ComposerStagedSurfaceKeyProvider
       surfaceKey={stagingSurfaceKey(sandboxStaging)}
     >
+      {prestart.connection}
       <ComposerBody
         pickerStore={pickerStore}
         editorRef={editorRef}
@@ -2977,14 +3025,18 @@ function useModalWorkspaceSeed(args: {
   // host while the create went to the Epic's.
   readonly resolvedHostId: string | null;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
-}): LatestConversationWorkspaceSeed | null {
+}): {
+  readonly seed: LatestConversationWorkspaceSeed | null;
+  /** False while the binding the seed is built from is loading. */
+  readonly settled: boolean;
+} {
   const { epicId, parentId, resolvedHostId, hostClient } = args;
   // Only read the latest-conversation seed for a top-level chat; a child must
   // never inherit an unrelated conversation's worktree (see below), so skip the
   // binding read entirely when adding a child. Read from (and about) the
   // resolved host, matching the create and the picker; `null` only while no
   // host has resolved at all.
-  const latestConversationSeed = useLatestConversationWorkspaceSeed(
+  const latestConversation = useLatestConversationWorkspaceSeed(
     parentId === null ? epicId : null,
     resolvedHostId === null ? null : { hostId: resolvedHostId, hostClient },
   );
@@ -2999,9 +3051,9 @@ function useModalWorkspaceSeed(args: {
     ownerKind: parentOwnerKind,
     enabled: parentId !== null,
   });
-  return useMemo<LatestConversationWorkspaceSeed | null>(() => {
+  const seed = useMemo<LatestConversationWorkspaceSeed | null>(() => {
     // Top-level: seed from the latest conversation.
-    if (parentId === null) return latestConversationSeed;
+    if (parentId === null) return latestConversation.seed;
     // Child: inherit ONLY from the parent's binding. When that resolves empty
     // (an unbound parent) return null so the modal falls back to the
     // empty/global workspace the user can adjust - never the latest-conversation
@@ -3013,11 +3065,16 @@ function useModalWorkspaceSeed(args: {
       sourceOwnerKind: parentOwnerKind ?? "chat",
     };
   }, [
-    latestConversationSeed,
+    latestConversation.seed,
     parentId,
     parentInheritance.seed,
     parentOwnerKind,
   ]);
+  const settled =
+    parentId === null
+      ? !latestConversation.pending
+      : !parentInheritance.pending;
+  return { seed, settled };
 }
 
 /**

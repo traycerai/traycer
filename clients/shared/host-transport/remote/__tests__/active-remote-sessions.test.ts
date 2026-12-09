@@ -137,6 +137,8 @@ function fakeSession(): FakeSession {
     },
     subscribeAvailabilityRecovered: () => () => undefined,
     subscribeReadinessLost: () => () => undefined,
+    isHostAttached: () => session.ready,
+    subscribeHostAttached: () => () => undefined,
     getMethodSupport: () => methodSupport,
     getMethodSchemaVersion: () => methodSchemaVersion,
     subscribeMethodSupport: (listener) => {

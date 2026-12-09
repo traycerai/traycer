@@ -1,7 +1,9 @@
 import {
-  type HostNotificationCloudEntryV28,
+  type HostNotificationCloudEntryV29,
   type HostNotificationOutcome,
 } from "@traycer/protocol/host/notifications/host-notifications";
+import { NOTIFICATION_EVENT_TYPES } from "@traycer/protocol/notifications/notification-entry";
+import { formatNotification } from "@traycer/protocol/notifications/notification-formatter";
 import {
   deriveHostNotificationStoppedReason,
   parseHostOperationCommonPayload,
@@ -38,7 +40,7 @@ export interface HostNotificationPresentation {
  * generic copy instead of throwing or exposing untrusted raw error text.
  */
 export function formatHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV28,
+  entry: HostNotificationCloudEntryV29,
 ): HostNotificationPresentation {
   const known = parseKnownHostNotificationPayloadForKind(
     entry.kind,
@@ -161,6 +163,124 @@ export function formatHostNotificationPresentation(
           known?.kind === "notification_hooks_removed"
             ? notificationHooksRemovedMessage(known.hostName, known.count)
             : "Review notification hooks on the affected computer.",
+      };
+    case "collab.invited":
+      return {
+        title: "Collaboration",
+        body:
+          known?.kind === "collab_invited"
+            ? formatNotification(
+                {
+                  kind: NOTIFICATION_EVENT_TYPES.INVITED,
+                  epicId: known.epicId,
+                  actorName: known.actorName,
+                },
+                undefined,
+              )
+            : "You were invited to an epic",
+      };
+    case "collab.role.changed":
+      return {
+        title: "Collaboration",
+        body:
+          known?.kind === "collab_role_changed"
+            ? formatNotification(
+                {
+                  kind: NOTIFICATION_EVENT_TYPES.ROLE_CHANGED,
+                  epicId: known.epicId,
+                  actorName: known.actorName,
+                  newRole: known.newRole,
+                },
+                undefined,
+              )
+            : "Your role in an epic changed",
+      };
+    case "collab.revoked":
+      return {
+        title: "Collaboration",
+        body:
+          known?.kind === "collab_revoked"
+            ? formatNotification(
+                {
+                  kind: NOTIFICATION_EVENT_TYPES.REVOKED,
+                  epicId: known.epicId,
+                  actorName: known.actorName,
+                },
+                undefined,
+              )
+            : "Your access to an epic was removed",
+      };
+    case "collab.thread.created":
+      return {
+        title: "Collaboration",
+        body:
+          known?.kind === "collab_thread_created"
+            ? formatNotification(
+                {
+                  kind: NOTIFICATION_EVENT_TYPES.THREAD_CREATED,
+                  epicId: known.epicId,
+                  artifactType: known.artifactType,
+                  artifactId: known.artifactId,
+                  threadId: known.threadId,
+                  actorName: known.actorName,
+                },
+                undefined,
+              )
+            : "You were mentioned in a comment",
+      };
+    case "collab.comment.added":
+      return {
+        title: "Collaboration",
+        body:
+          known?.kind === "collab_comment_added"
+            ? formatNotification(
+                {
+                  kind: NOTIFICATION_EVENT_TYPES.COMMENT_ADDED,
+                  epicId: known.epicId,
+                  artifactType: known.artifactType,
+                  artifactId: known.artifactId,
+                  threadId: known.threadId,
+                  actorName: known.actorName,
+                },
+                undefined,
+              )
+            : "New reply in a comment thread",
+      };
+    case "collab.thread.resolved":
+      return {
+        title: "Collaboration",
+        body:
+          known?.kind === "collab_thread_resolved"
+            ? formatNotification(
+                {
+                  kind: NOTIFICATION_EVENT_TYPES.THREAD_RESOLVED,
+                  epicId: known.epicId,
+                  artifactType: known.artifactType,
+                  artifactId: known.artifactId,
+                  threadId: known.threadId,
+                  actorName: known.actorName,
+                },
+                undefined,
+              )
+            : "A comment thread was resolved",
+      };
+    case "collab.thread.deleted":
+      return {
+        title: "Collaboration",
+        body:
+          known?.kind === "collab_thread_deleted"
+            ? formatNotification(
+                {
+                  kind: NOTIFICATION_EVENT_TYPES.THREAD_DELETED,
+                  epicId: known.epicId,
+                  artifactType: known.artifactType,
+                  artifactId: known.artifactId,
+                  threadId: known.threadId,
+                  actorName: known.actorName,
+                },
+                undefined,
+              )
+            : "A comment thread was deleted",
       };
   }
 }
@@ -722,6 +842,13 @@ export function hostOperationKnownCopy(
     case "sandbox_notice":
     case "readonly_access_retired":
     case "notification_hooks_removed":
+    case "collab_invited":
+    case "collab_role_changed":
+    case "collab_revoked":
+    case "collab_thread_created":
+    case "collab_comment_added":
+    case "collab_thread_resolved":
+    case "collab_thread_deleted":
       return null;
     // The host no longer writes the worktree operations; readers drop them.
     case "worktree_deletion": {
@@ -835,6 +962,13 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "sandbox_notice":
     case "readonly_access_retired":
     case "notification_hooks_removed":
+    case "collab_invited":
+    case "collab_role_changed":
+    case "collab_revoked":
+    case "collab_thread_created":
+    case "collab_comment_added":
+    case "collab_thread_resolved":
+    case "collab_thread_deleted":
       return null;
   }
 }
@@ -874,6 +1008,13 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "sandbox_notice":
     case "readonly_access_retired":
     case "notification_hooks_removed":
+    case "collab_invited":
+    case "collab_role_changed":
+    case "collab_revoked":
+    case "collab_thread_created":
+    case "collab_comment_added":
+    case "collab_thread_resolved":
+    case "collab_thread_deleted":
       return null;
   }
 }
@@ -913,6 +1054,13 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "sandbox_notice":
     case "readonly_access_retired":
     case "notification_hooks_removed":
+    case "collab_invited":
+    case "collab_role_changed":
+    case "collab_revoked":
+    case "collab_thread_created":
+    case "collab_comment_added":
+    case "collab_thread_resolved":
+    case "collab_thread_deleted":
       return null;
   }
 }
@@ -957,6 +1105,13 @@ function knownStoppedReason(
     case "sandbox_notice":
     case "readonly_access_retired":
     case "notification_hooks_removed":
+    case "collab_invited":
+    case "collab_role_changed":
+    case "collab_revoked":
+    case "collab_thread_created":
+    case "collab_comment_added":
+    case "collab_thread_resolved":
+    case "collab_thread_deleted":
       return null;
   }
 }
@@ -1000,6 +1155,13 @@ function knownProviderId(
     case "sandbox_notice":
     case "readonly_access_retired":
     case "notification_hooks_removed":
+    case "collab_invited":
+    case "collab_role_changed":
+    case "collab_revoked":
+    case "collab_thread_created":
+    case "collab_comment_added":
+    case "collab_thread_resolved":
+    case "collab_thread_deleted":
       return null;
   }
 }
@@ -1062,6 +1224,13 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "sandbox_notice":
     case "readonly_access_retired":
     case "notification_hooks_removed":
+    case "collab_invited":
+    case "collab_role_changed":
+    case "collab_revoked":
+    case "collab_thread_created":
+    case "collab_comment_added":
+    case "collab_thread_resolved":
+    case "collab_thread_deleted":
       return false;
   }
 }
@@ -1107,6 +1276,13 @@ function knownAgentStoppedPending(
     case "sandbox_notice":
     case "readonly_access_retired":
     case "notification_hooks_removed":
+    case "collab_invited":
+    case "collab_role_changed":
+    case "collab_revoked":
+    case "collab_thread_created":
+    case "collab_comment_added":
+    case "collab_thread_resolved":
+    case "collab_thread_deleted":
       return "none";
   }
 }

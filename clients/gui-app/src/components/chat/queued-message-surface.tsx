@@ -356,6 +356,7 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
         count={items.length}
         agentCount={agentCount}
         queueStatus={queueStatus}
+        turnRunning={props.activeTurnStatus !== null}
         canPauseQueue={hasPausableHumanItems}
         canResumeQueue={hasPausedItems}
         canAct={props.canAct}
@@ -620,6 +621,11 @@ export function QueuedMessageHeader(props: {
   /** How many of `count` are received agent messages. */
   readonly agentCount: number;
   readonly queueStatus: ChatSessionState["queue"]["status"];
+  /**
+   * This chat's turn is running. A runnable queue with no turn running is not
+   * moving: its dispatch is held, as through a rate-limit wait.
+   */
+  readonly turnRunning: boolean;
   readonly canPauseQueue: boolean;
   readonly canResumeQueue: boolean;
   readonly canAct: boolean;
@@ -633,6 +639,7 @@ export function QueuedMessageHeader(props: {
     count,
     agentCount,
     queueStatus,
+    turnRunning,
     canPauseQueue,
     canResumeQueue,
     canAct,
@@ -687,6 +694,7 @@ export function QueuedMessageHeader(props: {
             <LivePulse
               size="xs"
               tone="active"
+              running={turnRunning}
               ariaLabel="Queue running"
               className={undefined}
             />
@@ -1856,6 +1864,7 @@ function QueuedMessageStatusBadge(props: {
           <LivePulse
             size="xs"
             tone="active"
+            running
             ariaLabel={`${props.label} queued message`}
             className={undefined}
           />

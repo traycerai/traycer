@@ -196,6 +196,7 @@ function backgroundRow(
     taskTitle: "Task title",
     chatTitle: "Chat title",
     hostId: "host-local",
+    chatHostId: "host-local",
     label: "dev server",
     kind: "managed-command",
     itemKind: null,

@@ -39,9 +39,16 @@ import {
   type StagingCutoffs,
 } from "@traycer-clients/shared/preference-field-edits";
 
+/**
+ * A routed store's persisted state as its previous write left it: the JSON
+ * text, or, for a store persisting through `routedRecordStorage`, the JSON
+ * value itself, which is never changed after.
+ */
+export type RoutedProjection = string | PreferenceRecordValue;
+
 let routeBaseline: {
   readonly name: string;
-  readonly before: string | undefined;
+  readonly before: RoutedProjection | undefined;
 } | null = null;
 let currentOperation: PreferenceOperation | undefined;
 let currentOutcome: ((result: PreferenceSendResult) => void) | null = null;
@@ -84,7 +91,7 @@ export function withPreferenceOperationOutcome(
 
 export function withPreferenceBaseline<T>(
   name: string,
-  before: string | undefined,
+  before: RoutedProjection | undefined,
   write: () => T,
 ): T {
   const previous = routeBaseline;
@@ -125,7 +132,8 @@ function rehydrateRoutedStores(): void {
 function preferenceBaseline(name: string): PreferenceRecordValue | null {
   const before =
     routeBaseline?.name === name ? routeBaseline.before : undefined;
-  return before === undefined ? null : parseRecordValue(before);
+  if (before === undefined) return null;
+  return typeof before === "string" ? parseRecordValue(before) : before;
 }
 
 const compoundValues = new Set([
@@ -510,6 +518,16 @@ export interface PreferenceClearTime {
 export interface PreferenceStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  /**
+   * `getItem` as the JSON value, shared with the window's copy: the caller
+   * never changes it.
+   */
+  getRecord(key: string): PreferenceJson | null;
+  /**
+   * `setItem` for a record held as a JSON value, as `JSON.parse` would give
+   * it back (no `undefined` member); never changed after.
+   */
+  setRecord(key: string, value: PreferenceRecordValue): void;
   removeItem(key: string): void;
   /** The routed keys that hold a record. */
   keys(): readonly string[];
@@ -591,6 +609,8 @@ export type PreferenceNotice = "changed" | "reset";
 interface PreferenceBackend {
   readonly getItem: (key: string) => string | null;
   readonly setItem: (key: string, value: string) => void;
+  readonly getRecord: (key: string) => PreferenceJson | null;
+  readonly setRecord: (key: string, value: PreferenceRecordValue) => void;
   readonly removeItem: (key: string) => void;
   readonly markSeen: (mark: PreferenceSeenMark) => void;
   readonly setClearTime: (time: PreferenceClearTime) => void;
@@ -635,6 +655,13 @@ const localStorageBackend: PreferenceBackend = {
   getItem: (key) => window.localStorage.getItem(key),
   setItem: (key, value) => {
     window.localStorage.setItem(key, value);
+  },
+  getRecord: (key) => {
+    const raw = window.localStorage.getItem(key);
+    return raw === null ? null : (parsePreferenceJson(raw) ?? null);
+  },
+  setRecord: (key, value) => {
+    window.localStorage.setItem(key, JSON.stringify(value));
   },
   removeItem: (key) => {
     window.localStorage.removeItem(key);
@@ -910,6 +937,14 @@ export const preferenceStorage: PreferenceStorage = {
   setItem: (key, value) => {
     requireRouted(key);
     backend.setItem(key, value);
+  },
+  getRecord: (key) => {
+    requireRouted(key);
+    return backend.getRecord(key);
+  },
+  setRecord: (key, value) => {
+    requireRouted(key);
+    backend.setRecord(key, value);
   },
   removeItem: (key) => {
     requireRouted(key);
@@ -1430,11 +1465,66 @@ interface AccountLoad {
   readonly early: PreferenceChange[];
 }
 
+/**
+ * A record as this window holds it: the JSON value an edit applies to, and
+ * the Local Storage string a store reads, made from the value once when first
+ * asked for. An edit applied to the value and a record main served as a value
+ * are not serialized unless something reads them as a string. The value is
+ * never changed in place.
+ */
+class RecordForm {
+  private textForm: string | undefined = undefined;
+
+  /** `json` must already be what `JSON.parse` would give back: no `undefined` member. */
+  constructor(private readonly jsonForm: PreferenceJson) {}
+
+  text(): string {
+    this.textForm ??= JSON.stringify(this.jsonForm);
+    return this.textForm;
+  }
+
+  json(): PreferenceJson {
+    return this.jsonForm;
+  }
+
+  record(): PreferenceRecordValue | null {
+    return asObject(this.jsonForm);
+  }
+}
+
+/**
+ * Whether two forms hold the same record, compared by value so a served
+ * record equal to the copy is not shown again.
+ */
+function sameRecord(a: RecordForm | null, b: RecordForm | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return jsonEqual(a.json(), b.json());
+}
+
+function jsonEqual(a: PreferenceJson, b: PreferenceJson): boolean {
+  if (a === b) return true;
+  if (isJsonArray(a) || isJsonArray(b)) {
+    if (!isJsonArray(a) || !isJsonArray(b) || a.length !== b.length)
+      return false;
+    return a.every((item, index) => jsonEqual(item, b[index]));
+  }
+  const aRecord = asObject(a);
+  const bRecord = asObject(b);
+  if (aRecord === null || bRecord === null) return false;
+  const keys = Object.keys(aRecord);
+  if (keys.length !== Object.keys(bRecord).length) return false;
+  return keys.every(
+    (key) =>
+      Object.hasOwn(bRecord, key) && jsonEqual(aRecord[key], bRecord[key]),
+  );
+}
+
 interface PreferenceCopy {
-  /** The record as a Local Storage string, or `null` for none. */
-  value: string | null;
+  /** The record as this window shows it, or `null` for none. */
+  value: RecordForm | null;
   /** The record main last served, before this window's own unanswered edits. */
-  served: string | null;
+  served: RecordForm | null;
   revision: number;
   /** This window's own writes the main process has not answered. */
   readonly inFlight: Set<string>;
@@ -1450,7 +1540,7 @@ interface PreferenceCopy {
 }
 
 /** A write as this window applied it to its copy, to apply again over a newer record. */
-type LocalWrite = (value: string | null) => string | null;
+type LocalWrite = (value: RecordForm | null) => RecordForm | null;
 
 /** What a write's caller hears once main decides it. */
 type OutcomeListener = (result: PreferenceSendResult) => void;
@@ -1634,7 +1724,7 @@ class DesktopPreferences implements PreferenceBackend {
     snapshot: PreferenceSnapshot,
     importReport: PreferenceImportReport,
   ): void {
-    const shown = new Map<string, string | null>();
+    const shown = new Map<string, RecordForm | null>();
     for (const key of DEVICE_PREFERENCE_KEYS) {
       shown.set(key, this.copies.get(key)?.value ?? null);
       this.copies.delete(key);
@@ -1675,7 +1765,7 @@ class DesktopPreferences implements PreferenceBackend {
       if (emptied.includes(key)) continue;
       if (
         this.localKeys.has(key) ||
-        (this.copies.get(key)?.value ?? null) !== shown.get(key)
+        !sameRecord(this.copies.get(key)?.value ?? null, shown.get(key) ?? null)
       ) {
         notify(key, "changed");
       }
@@ -1716,7 +1806,7 @@ class DesktopPreferences implements PreferenceBackend {
           key,
           clearedSinceSnapshot && record.revision <= heardClear
             ? newCopy(null, heardClear)
-            : newCopy(serialize(record.value), record.revision),
+            : newCopy(formOf(record.value), record.revision),
         );
       }
     }
@@ -1761,7 +1851,7 @@ class DesktopPreferences implements PreferenceBackend {
 
   getItem = (key: string): string | null => {
     if (this.localKeys.has(key)) return window.localStorage.getItem(key);
-    return this.copies.get(key)?.value ?? null;
+    return this.copies.get(key)?.value?.text() ?? null;
   };
 
   setItem = (key: string, value: string): void => {
@@ -1774,6 +1864,32 @@ class DesktopPreferences implements PreferenceBackend {
     if (parsed === null) {
       throw new Error(`preference record is not a JSON object: ${key}`);
     }
+    this.writeRecord(key, parsed);
+  };
+
+  /** The copy of `key` as a JSON value, which the caller never changes. */
+  getRecord = (key: string): PreferenceJson | null => {
+    if (this.localKeys.has(key)) {
+      const raw = window.localStorage.getItem(key);
+      return raw === null ? null : (parsePreferenceJson(raw) ?? null);
+    }
+    return this.copies.get(key)?.value?.json() ?? null;
+  };
+
+  /**
+   * `setItem` for a record the store holds as a JSON value: nothing is
+   * serialized or parsed. The value is never changed after.
+   */
+  setRecord = (key: string, value: PreferenceRecordValue): void => {
+    if (this.resetting) return;
+    if (this.localKeys.has(key)) {
+      window.localStorage.setItem(key, JSON.stringify(value));
+      return;
+    }
+    this.writeRecord(key, value);
+  };
+
+  private writeRecord(key: string, parsed: PreferenceRecordValue): void {
     const listener = currentOutcome;
     let edit = projectedEdit(key, parsed);
     if (edit?.fields.length === 0 && edit.operation === undefined) {
@@ -1790,7 +1906,7 @@ class DesktopPreferences implements PreferenceBackend {
       { edit, listener, clearRevision: this.knownClear },
       parsed,
     );
-  };
+  }
 
   sendEdit = (
     key: string,
@@ -2482,7 +2598,7 @@ class DesktopPreferences implements PreferenceBackend {
         accountNameOf(key, load.accountId).name,
         record === undefined
           ? newCopy(null, result.revision)
-          : newCopy(serialize(record.value), record.revision),
+          : newCopy(formOf(record.value), record.revision),
       );
     }
     this.installed = {
@@ -2545,7 +2661,7 @@ class DesktopPreferences implements PreferenceBackend {
   getAccountItem(name: AccountName): string | null {
     if (name.bucket === ANONYMOUS_BUCKET) return readAnonymousBucket(name);
     if (this.owner.accountId !== name.bucket) return null;
-    return this.copies.get(name.name)?.value ?? null;
+    return this.copies.get(name.name)?.value?.text() ?? null;
   }
 
   /** The admission an edit of `name` is written under, or `null` when it stays in memory. */
@@ -2823,7 +2939,7 @@ class DesktopPreferences implements PreferenceBackend {
     let value = copy.served;
     for (const write of copy.heldEdits.values()) value = write(value);
     for (const write of copy.sentEdits.values()) value = write(value);
-    if (value === copy.value || !DEVICE_KEYS.has(key)) {
+    if (sameRecord(value, copy.value) || !DEVICE_KEYS.has(key)) {
       this.show(key, copy, value);
       return;
     }
@@ -2909,7 +3025,16 @@ class DesktopPreferences implements PreferenceBackend {
     copy: PreferenceCopy,
     record: PreferenceRecord,
   ): void {
-    if (record.revision <= Math.max(copy.revision, this.snapshotRevision)) {
+    const floor = Math.max(copy.revision, this.snapshotRevision);
+    if (record.revision < floor) return;
+    if (
+      record.revision === floor &&
+      !(
+        record.draftProjection === true &&
+        record.revision === copy.revision &&
+        record.revision > this.snapshotRevision
+      )
+    ) {
       return;
     }
     this.apply(key, copy, record);
@@ -2924,7 +3049,7 @@ class DesktopPreferences implements PreferenceBackend {
     if (record.reconciling === true) this.reconcilingRecords.add(key);
     else this.reconcilingRecords.delete(key);
     copy.revision = record.revision;
-    copy.served = serialize(record.value);
+    copy.served = formOf(record.value);
     let value = copy.served;
     for (const write of copy.heldEdits.values()) value = write(value);
     this.show(key, copy, value);
@@ -2942,8 +3067,12 @@ class DesktopPreferences implements PreferenceBackend {
   }
 
   /** Show `value` for `key`, telling the stores that read it. */
-  private show(key: string, copy: PreferenceCopy, value: string | null): void {
-    if (value === copy.value) return;
+  private show(
+    key: string,
+    copy: PreferenceCopy,
+    value: RecordForm | null,
+  ): void {
+    if (sameRecord(value, copy.value)) return;
     copy.value = value;
     // A copy dropped since (an account switch or sign-out) shows nothing.
     if (this.copies.get(key) !== copy) return;
@@ -2968,17 +3097,17 @@ class DesktopPreferences implements PreferenceBackend {
 
 /** `value` with `edit` applied by the shared rule, or the whole `whole` value. */
 function withEdit(
-  value: string | null,
+  value: RecordForm | null,
   edit: PreferenceEdit | undefined,
   whole: PreferenceRecordValue | null,
-): string | null {
-  if (edit === undefined) return whole === null ? value : JSON.stringify(whole);
-  const current = value === null ? null : parseRecordValue(value);
+): RecordForm | null {
+  if (edit === undefined) return whole === null ? value : new RecordForm(whole);
+  const current = value === null ? null : value.record();
   const outcome = preferenceEditOutcome(current, edit);
-  return outcome.kind === "applied" ? JSON.stringify(outcome.record) : value;
+  return outcome.kind === "applied" ? new RecordForm(outcome.record) : value;
 }
 
-function newCopy(value: string | null, revision: number): PreferenceCopy {
+function newCopy(value: RecordForm | null, revision: number): PreferenceCopy {
   return {
     value,
     served: value,
@@ -2996,6 +3125,14 @@ function hold(copy: PreferenceCopy, record: PreferenceRecord): void {
       copy.held?.draftProjection === true
         ? { ...record, draftProjection: true }
         : record;
+    return;
+  }
+  if (
+    record.draftProjection === true &&
+    record.revision >= copy.revision &&
+    copy.held.draftProjection !== true
+  ) {
+    copy.held = { ...copy.held, draftProjection: true };
   }
 }
 
@@ -3007,22 +3144,22 @@ function newRequestId(): string {
   return crypto.randomUUID();
 }
 
-function serialize(value: PreferenceJson | null): string | null {
-  return value === null ? null : JSON.stringify(value);
+function formOf(value: PreferenceJson | null): RecordForm | null {
+  return value === null ? null : new RecordForm(value);
 }
 
 /** `value` with one member change applied, or `value` when it changes nothing. */
 function withMember(
-  value: string | null,
+  value: RecordForm | null,
   change: (record: PreferenceJson | null) => PreferenceJson | null,
-): string | null {
-  const current = value === null ? null : (parsePreferenceJson(value) ?? null);
+): RecordForm | null {
+  const current = value === null ? null : value.json();
   const next = change(current);
-  return next === null ? value : serialize(next);
+  return next === null ? value : new RecordForm(next);
 }
 
 function parseCopy(copy: PreferenceCopy): PreferenceJson | null {
-  return copy.value === null ? null : (parsePreferenceJson(copy.value) ?? null);
+  return copy.value === null ? null : copy.value.json();
 }
 
 /**

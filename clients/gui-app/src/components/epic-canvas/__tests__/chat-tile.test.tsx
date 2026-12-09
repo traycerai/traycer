@@ -36,6 +36,11 @@ import {
   type SelectionAuthorityFixture,
 } from "@/lib/host/test-support/selection-authority-fixture";
 import {
+  clearLandedInitialChats,
+  markInitialChatLanded,
+  useInitialChatLanded,
+} from "@/lib/epics/landed-initial-chats";
+import {
   assertPoolTaskLanes,
   COMPLETE_TEST_LANE_MANIFEST,
   installPoolTaskTransportSpy,
@@ -71,7 +76,6 @@ import {
 import {
   act,
   cleanup,
-  createEvent,
   fireEvent,
   render,
   renderHook,
@@ -338,6 +342,13 @@ const EMPTY_BROWSER_SESSIONS_STATE: BrowserSessionsState = {
   lifecycle: "live",
   inventoryReady: true,
   canMaterializeElectron: false,
+  remoteDesktopAcceptance: null,
+  remoteDesktopPlacementPending: false,
+  reopenTabHere: null,
+  openTabOnWindow: () => Promise.reject(new Error("not used")),
+  prepareOpenTabOnWindow: () => {
+    throw new Error("not used");
+  },
   connectionGeneration: 0,
   items: [],
   viewports: {},
@@ -1231,6 +1242,15 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { isFullscreenBlocked } from "@/lib/sandbox/overlay-owner";
+import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
+import {
+  hostRefusesEpicStore,
+  resetHostOlderThanDataRefusalsForTests,
+} from "@/lib/chats/host-older-than-data-refusals";
+import { epicHoldsUnsavedDraft } from "@/lib/epics/epic-draft-guard";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { resetQueuedPromptBlobRepairForTests } from "@/hooks/chats/use-queued-prompt-blob-repair";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import * as Y from "yjs";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -4231,6 +4251,84 @@ describe("<ChatTile />", () => {
         .getByTestId("chat-tile-pre-content-chat-1")
         .getAttribute("data-has-handle"),
     ).toBe("false");
+  });
+
+  it("opens chat.subscribe for a record-less chat whose create landed on the tab's host", async () => {
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(null, "editor");
+    chatHarness.install("owner", []);
+    clearLandedInitialChats();
+    markInitialChatLanded(HOST_ID, EPIC_ID, CHAT_ARTIFACT.id);
+
+    renderChatTile();
+
+    await waitFor(() => {
+      expect(chatHarness.streamCreations()).toBe(1);
+    });
+    clearLandedInitialChats();
+  });
+
+  it.each([
+    ["another host", "host-elsewhere", EPIC_ID],
+    ["another epic", HOST_ID, "epic-elsewhere"],
+  ])(
+    "stays gated for a record-less chat whose create landed under %s",
+    async (_scope, markedHostId, markedEpicId) => {
+      harness.teardown();
+      chatHarness.teardown();
+      harness.install(null, "editor");
+      clearLandedInitialChats();
+      // The same chat id under another host or epic is a different chat.
+      markInitialChatLanded(markedHostId, markedEpicId, CHAT_ARTIFACT.id);
+      const chatStreamSpy = vi.fn(() => {
+        throw new Error("chat.subscribe must not open without a landed create");
+      });
+      __setChatStreamClientFactoryForTests(chatStreamSpy);
+
+      renderChatTile();
+      await advanceLegendListTime(0);
+
+      expect(chatStreamSpy).not.toHaveBeenCalled();
+      expect(
+        screen
+          .getByTestId("chat-tile-pre-content-chat-1")
+          .getAttribute("data-has-handle"),
+      ).toBe("false");
+      clearLandedInitialChats();
+    },
+  );
+
+  it("retires the landed marker once the chat's own record is in the projection", async () => {
+    clearLandedInitialChats();
+    markInitialChatLanded(HOST_ID, EPIC_ID, CHAT_ARTIFACT.id);
+    const marker = renderHook(() =>
+      useInitialChatLanded(HOST_ID, EPIC_ID, CHAT_ARTIFACT.id),
+    );
+    expect(marker.result.current).toBe(true);
+
+    renderChatTile();
+
+    await waitFor(() => {
+      expect(marker.result.current).toBe(false);
+    });
+  });
+
+  it("retires a landed marker that arrives after the chat's own record", async () => {
+    clearLandedInitialChats();
+    renderChatTile();
+    await waitFor(() => {
+      expect(chatHarness.streamCreations()).toBe(1);
+    });
+    const marker = renderHook(() =>
+      useInitialChatLanded(HOST_ID, EPIC_ID, CHAT_ARTIFACT.id),
+    );
+
+    act(() => {
+      markInitialChatLanded(HOST_ID, EPIC_ID, CHAT_ARTIFACT.id);
+    });
+
+    expect(marker.result.current).toBe(false);
   });
 
   it("keeps the wait's start when the session handle arrives mid-wait (G2)", async () => {
@@ -10329,6 +10427,56 @@ describe("<ChatTile />", () => {
     });
   });
 
+  it("keeps an imported chat on its source provider when it loads while its tile is hidden", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      useComposerRunSettingsStore.setState({
+        globalLastRunSettingsByHostId: { [HOST_ID]: SESSION_SETTINGS },
+      });
+      chatHarness.teardown();
+      installResolvedToolbarCatalog();
+      chatHarness.installWithEvents("owner", [], null, [
+        {
+          ...chatImportedEvent(),
+          metadata: {
+            ...chatImportedEvent().metadata,
+            sourceProvider: "codex",
+          },
+        },
+      ]);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      // The hidden transcript's catch-up is held back, so the tile has loaded
+      // before it can see the import event: only a live read finds it.
+      const heldCatchUps: Array<() => void> = [];
+      window.requestIdleCallback = (run) => {
+        heldCatchUps.push(() => {
+          run({ didTimeout: false, timeRemaining: () => 0 });
+        });
+        return heldCatchUps.length;
+      };
+      window.cancelIdleCallback = () => undefined;
+      // Hidden before the snapshot lands, as a tab restored behind another is.
+      render(
+        <PaneVisibilityContext.Provider value={false}>
+          {chatTileTestTree(queryClient, true, CHAT_ARTIFACT)}
+        </PaneVisibilityContext.Provider>,
+      );
+      await screen.findByTestId("composer-editor");
+      seedTypedDraft();
+
+      // The catch-up never ran: the rows are still the empty transcript the
+      // tile was hidden with, yet the composer sends as the imported provider.
+      expect((await sendDraft()).harnessId).toBe("codex");
+    } finally {
+      cleanup();
+      Reflect.deleteProperty(window, "requestIdleCallback");
+      Reflect.deleteProperty(window, "cancelIdleCallback");
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps permission editable during an active turn", async () => {
     renderChatTile();
 
@@ -11261,6 +11409,18 @@ describe("<ChatTile />", () => {
 
   it("lands a jump on the pending interview card of a hidden tile and lets its highlight go 600ms after the tile is shown", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    // A hidden tile mounts its dock on the live load and its transcript once
+    // the snapshot catches up, so the list starts under the dock's inset. The
+    // viewport metrics measure the dock as the whole viewport, which would
+    // leave the list no room to draw a row; give it a dock's height.
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+    const viewportRect = rect.getMockImplementation();
+    if (viewportRect === undefined) throw new Error("no viewport metrics");
+    rect.mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute("data-chat-lower-surfaces-overlay")
+        ? new DOMRect(0, 0, 0, 100)
+        : viewportRect.call(this);
+    });
     try {
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -15565,269 +15725,6 @@ describe("<ChatTile />", () => {
     });
   });
 
-  // The host retires the composer's prompt suggestion on any send (an
-  // edit-and-resend included) and broadcasts that clear BEFORE it acks the
-  // action, so between the click and the ack the store still holds the value the
-  // send retires. The tile must not offer it in that window. These drive the
-  // real tile, composer and session store through host frames and read the
-  // composer's live placeholder, which is where the suggestion shows. The
-  // suite's seeded "pending message" draft hides any placeholder, so each test
-  // takes the composer through the states the user would: text typed, sent (the
-  // composer clears itself on an accepted dispatch), and, where the test needs
-  // it, emptied again.
-  describe("prompt suggestion while a send is unacknowledged", () => {
-    const SUGGESTION = "run the tests";
-    const NEXT_SUGGESTION = "check the logs";
-    const EDIT_PLACEHOLDER = "Edit message";
-    const EMPTY_DRAFT: JsonContent = {
-      type: "doc",
-      content: [{ type: "paragraph" }],
-    };
-
-    // Every composer editor on screen: the tile's composer, plus the inline
-    // editor while a sent message is being edited. `getAll*` throws when there
-    // is none, so an absence assertion below cannot pass on an empty screen.
-    function composerPlaceholders(): string[] {
-      return screen
-        .getAllByTestId("composer-editor")
-        .map((editor) => editor.getAttribute("aria-placeholder") ?? "");
-    }
-
-    function emptyTheComposerDraft(): void {
-      act(() => {
-        useComposerDraftStore
-          .getState()
-          .replaceDraft(CHAT_ADDRESS, EMPTY_DRAFT, null);
-      });
-    }
-
-    function emitTurnState(
-      activeTurn: ChatActiveTurn | null,
-      suggestedPrompt: string | undefined,
-    ): void {
-      act(() => {
-        chatHarness.callbacks().onTurnStateChanged({
-          kind: "turnStateChanged",
-          hasBinaryPayload: false,
-          epicId: EPIC_ID,
-          chatId: CHAT_ARTIFACT.id,
-          runStatus: runStatusForActiveTurn(activeTurn),
-          activeTurn,
-          suggestedPrompt,
-        });
-      });
-    }
-
-    function emitHostSuggestion(suggestedPrompt: string | undefined): void {
-      emitTurnState(null, suggestedPrompt);
-    }
-
-    function acceptFirstSentMessage(): string {
-      const frame = chatHarness.sent[0];
-      if (frame.kind !== "send") throw new Error("expected send frame");
-      act(() => {
-        chatHarness.callbacks().onMessageAccepted({
-          kind: "messageAccepted",
-          hasBinaryPayload: false,
-          epicId: EPIC_ID,
-          chatId: CHAT_ARTIFACT.id,
-          message: {
-            role: "user",
-            messageId: frame.messageId,
-            sender: { type: "user", userId: "owner-1" },
-            message: {
-              kind: "user",
-              content: PENDING_DRAFT_CONTENT,
-              browserAnnotations: [],
-            },
-            timestamp: 3,
-            sessionAnchor: null,
-          },
-        });
-      });
-      return frame.messageId;
-    }
-
-    function ackFirstSentAction(
-      action: "send" | "editUserMessage",
-      status: "accepted" | "rejected",
-    ): void {
-      const frame = chatHarness.sent[0];
-      if (frame.kind !== action) throw new Error(`expected ${action} frame`);
-      act(() => {
-        chatHarness.callbacks().onActionAck({
-          kind: "actionAck",
-          hasBinaryPayload: false,
-          epicId: EPIC_ID,
-          chatId: CHAT_ARTIFACT.id,
-          clientActionId: frame.clientActionId,
-          action,
-          status,
-          reason: status === "rejected" ? "The host refused the send." : null,
-          code: null,
-          backgroundStopTaskIds: [],
-          token: null,
-        });
-      });
-    }
-
-    // Sends the seeded draft. The composer empties itself on the dispatch, so
-    // nothing but the suggestion gate is left to decide the placeholder.
-    function sendTheSeededDraft(): void {
-      fireEvent.click(screen.getByRole("button", { name: "Send" }));
-      expect(chatHarness.sent.map((frame) => frame.kind)).toEqual(["send"]);
-      expect(screen.getByTestId("composer-editor").textContent).toBe("");
-    }
-
-    async function renderWithHostSuggestion(): Promise<void> {
-      renderChatTile();
-      await waitForChatTileLoaded();
-      emitHostSuggestion(SUGGESTION);
-    }
-
-    it("offers the host's suggestion as the placeholder once the composer is empty", async () => {
-      await renderWithHostSuggestion();
-      // The seeded draft hides it...
-      expect(composerPlaceholders()).not.toContain(SUGGESTION);
-
-      emptyTheComposerDraft();
-
-      expect(composerPlaceholders()).toContain(SUGGESTION);
-    });
-
-    it("withholds the suggestion once a send is dispatched and until the host acks it", async () => {
-      await renderWithHostSuggestion();
-
-      sendTheSeededDraft();
-
-      expect(composerPlaceholders()).not.toContain(SUGGESTION);
-    });
-
-    it("offers the suggestion again when the host rejects the send without clearing it", async () => {
-      await renderWithHostSuggestion();
-      sendTheSeededDraft();
-      expect(composerPlaceholders()).not.toContain(SUGGESTION);
-
-      ackFirstSentAction("send", "rejected");
-      // A refused send hands the prompt back to the composer; the user emptying
-      // it again is what lets the placeholder show.
-      emptyTheComposerDraft();
-
-      await waitFor(() => {
-        expect(composerPlaceholders()).toContain(SUGGESTION);
-      });
-    });
-
-    it("leaves no suggestion when the host clears it ahead of accepting the send", async () => {
-      await renderWithHostSuggestion();
-      sendTheSeededDraft();
-      expect(composerPlaceholders()).not.toContain(SUGGESTION);
-
-      // The host's order: the clearing frame, then the accept and its ack, then
-      // the turn it starts.
-      emitHostSuggestion(undefined);
-      expect(composerPlaceholders()).not.toContain(SUGGESTION);
-      const messageId = acceptFirstSentMessage();
-      ackFirstSentAction("send", "accepted");
-      emitTurnState(
-        { ...runningActiveTurn(), userMessageId: messageId },
-        undefined,
-      );
-
-      // The ack has lifted the gate, so the held value is the host's own again,
-      // and it is cleared: it must not revert to the suggestion the send retired.
-      expect(composerPlaceholders()).not.toContain(SUGGESTION);
-      // ...and the gate really is open, so that absence is the store's, not the
-      // pending action's: the suggestion the host publishes when the turn ends
-      // is offered.
-      emitHostSuggestion(NEXT_SUGGESTION);
-      expect(composerPlaceholders()).toContain(NEXT_SUGGESTION);
-      expect(composerPlaceholders()).not.toContain(SUGGESTION);
-    });
-
-    it("withholds the suggestion while an edit-and-resend is unacknowledged, then offers it again on a rejection", async () => {
-      setCourierDetailedView(CHAT_ARTIFACT.id, true);
-      await renderWithHostSuggestion();
-      emptyTheComposerDraft();
-      expect(composerPlaceholders()).toContain(SUGGESTION);
-
-      await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
-      pasteInlineEditText(" updated");
-      fireEvent.click(getButtonByAriaLabel("Send edit"));
-
-      expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
-        "editUserMessage",
-      ]);
-      expect(composerPlaceholders()).toContain(EDIT_PLACEHOLDER);
-      expect(composerPlaceholders()).not.toContain(SUGGESTION);
-
-      ackFirstSentAction("editUserMessage", "rejected");
-
-      await waitFor(() => {
-        expect(composerPlaceholders()).toContain(SUGGESTION);
-      });
-    });
-
-    // → accepts the offered suggestion through the real editor. The fill
-    // re-reads the LIVE document, because the draft can change before the offer
-    // re-renders; when it declines, the key must keep moving the caret.
-    describe("accepting it with ArrowRight", () => {
-      const TYPED_TEXT = "a draft typed a moment ago";
-
-      function pasteIntoTheComposer(text: string): void {
-        fireEvent.paste(screen.getByTestId("composer-editor"), {
-          clipboardData: {
-            files: [],
-            items: [],
-            types: ["text/plain"],
-            getData: (type: string) => (type === "text/plain" ? text : ""),
-          },
-        });
-      }
-
-      it("fills the empty composer with the suggestion and takes the key", async () => {
-        await renderWithHostSuggestion();
-        emptyTheComposerDraft();
-        expect(composerPlaceholders()).toContain(SUGGESTION);
-
-        const editor = screen.getByTestId("composer-editor");
-        const event = createEvent.keyDown(editor, {
-          key: "ArrowRight",
-          code: "ArrowRight",
-        });
-        fireEvent(editor, event);
-
-        expect(editor.textContent).toBe(SUGGESTION);
-        expect(event.defaultPrevented).toBe(true);
-      });
-
-      it("neither fills nor takes the key when the draft changed before the offer re-rendered", async () => {
-        await renderWithHostSuggestion();
-        emptyTheComposerDraft();
-        expect(composerPlaceholders()).toContain(SUGGESTION);
-
-        const editor = screen.getByTestId("composer-editor");
-        const event = createEvent.keyDown(editor, {
-          key: "ArrowRight",
-          code: "ArrowRight",
-        });
-        // One act scope: React commits nothing until it exits, so the paste
-        // reaches the live editor while the tile still holds the offer, and
-        // the key is handled against that stale offer.
-        act(() => {
-          pasteIntoTheComposer(TYPED_TEXT);
-          expect(editor.textContent).toBe(TYPED_TEXT);
-          expect(composerPlaceholders()).toContain(SUGGESTION);
-          fireEvent(editor, event);
-        });
-
-        expect(event.defaultPrevented).toBe(false);
-        expect(editor.textContent).toBe(TYPED_TEXT);
-        expect(composerPlaceholders()).not.toContain(SUGGESTION);
-      });
-    });
-  });
-
   it("shows the store's OpenCode line hold beside the composer, and drops it when the store clears it", async () => {
     renderChatTile();
     await waitForChatTileLoaded();
@@ -16114,4 +16011,446 @@ describe("<ChatTile />", () => {
   // The composer render-count proof lives in `chat-tile-composer-rerender.test.tsx`
   // (it instruments composer renders directly). Behaviour coverage for the
   // stop/running transitions is exercised by the other tests above.
+
+  describe("a hidden chat tile whose turn is streaming still acts on the live session", () => {
+    interface HiddenStreamingTile {
+      readonly setPaneVisible: (paneVisible: boolean) => void;
+    }
+
+    function renderHiddenStreamingTile(): HiddenStreamingTile {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const tree = (paneVisible: boolean) => (
+        <PaneVisibilityContext.Provider value={paneVisible}>
+          {chatTileTestTree(queryClient, true, CHAT_ARTIFACT)}
+        </PaneVisibilityContext.Provider>
+      );
+      const rendered = render(tree(true));
+      return {
+        setPaneVisible: (paneVisible: boolean): void => {
+          rendered.rerender(tree(paneVisible));
+        },
+      };
+    }
+
+    function emitStreamingSnapshot(input: {
+      readonly messages: ReadonlyArray<Message>;
+      readonly pendingInterviews: ReadonlyArray<ChatPendingInterviewState>;
+      readonly queueItems: ReadonlyArray<ChatQueuedItem>;
+    }): void {
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: input.queueItems,
+          settings: SESSION_SETTINGS,
+          messages: input.messages,
+          activeTurn: runningActiveTurn(),
+          pendingInterviews: input.pendingInterviews,
+        });
+      });
+    }
+
+    async function mountHiddenStreamingTile() {
+      const tile = renderHiddenStreamingTile();
+      await waitForChatTileLoaded();
+      // Composer focus also blocks fullscreen; only the approval or interview
+      // may be what holds it here.
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      emitStreamingSnapshot({
+        messages: [hostUserMessage()],
+        pendingInterviews: [],
+        queueItems: [],
+      });
+      return tile;
+    }
+
+    it("B1 - an approval answered elsewhere releases the fullscreen blocker while hidden", async () => {
+      const tile = await mountHiddenStreamingTile();
+      act(() => {
+        chatHarness.callbacks().onApprovalRequested({
+          kind: "approvalRequested",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          approval: {
+            kind: "tool",
+            approvalId: "approval-1",
+            toolName: "edit",
+            description: "Apply change",
+            input: null,
+            planId: null,
+            actions: [],
+            requestedAt: 2,
+            reason: null,
+            reviewing: null,
+          },
+        });
+      });
+      expect(isFullscreenBlocked()).toBe(true);
+
+      tile.setPaneVisible(false);
+      act(() => {
+        chatHarness.callbacks().onApprovalResolved({
+          kind: "approvalResolved",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          approvalId: "approval-1",
+          decision: { approved: true },
+          resolvedAt: 3,
+        });
+      });
+
+      await waitFor(() => {
+        expect(isFullscreenBlocked()).toBe(false);
+      });
+    });
+
+    it("B1 - an interview that arrives while hidden engages the fullscreen blocker", async () => {
+      const tile = await mountHiddenStreamingTile();
+      tile.setPaneVisible(false);
+      expect(isFullscreenBlocked()).toBe(false);
+
+      emitStreamingSnapshot({
+        messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
+        pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+        queueItems: [],
+      });
+
+      await waitFor(() => {
+        // The blocker, not composer focus (which also blocks fullscreen).
+        expect(
+          document.activeElement?.closest("[data-composer-editor]") ?? null,
+        ).toBeNull();
+        expect(isFullscreenBlocked()).toBe(true);
+      });
+    });
+
+    const D_QUEUE_ITEM: ChatQueuedItem = {
+      kind: "prompt",
+      queueItemId: "queue-hidden-item",
+      messageId: "message-hidden-item",
+      message: {
+        kind: "user",
+        content: QUEUED_CONTENT,
+        browserAnnotations: [],
+      },
+      sender: { type: "user", userId: "owner-1" },
+      settings: SESSION_SETTINGS,
+      accountContext: { type: "PERSONAL" },
+      sentFromHostId: null,
+      delivery: "next_turn",
+      status: "pending",
+      targetTurnId: null,
+      steerRequest: null,
+      fallbackReason: null,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    function emitQueue(
+      status: "running" | "paused",
+      items: ReadonlyArray<ChatQueuedItem>,
+    ): void {
+      act(() => {
+        chatHarness.callbacks().onQueueChanged({
+          kind: "queueChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          queue: { status, items: [...items] },
+        });
+      });
+    }
+
+    it("B2 - a missing-attachment send failure for a paused queued item is repaired while hidden", async () => {
+      installFreshIndexedDb();
+      resetQueuedPromptBlobRepairForTests();
+      const toastError = vi.spyOn(toast, "error").mockReturnValue("toast-id");
+      const tile = await mountHiddenStreamingTile();
+      emitQueue("paused", [D_QUEUE_ITEM]);
+      tile.setPaneVisible(false);
+
+      act(() => {
+        chatHarness.callbacks().onEventAppended({
+          kind: "eventAppended",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          event: {
+            eventId: "event-missing-bytes",
+            type: "send.failed",
+            timestamp: 4,
+            clientActionId: null,
+            actor: null,
+            message: "Couldn't attach an image.",
+            turnId: null,
+            messageId: null,
+            queueItemId: D_QUEUE_ITEM.queueItemId,
+            approvalId: null,
+            blockId: null,
+            severity: "error",
+            metadata: {
+              code: "MISSING_ATTACHMENT_BYTES",
+              queueItemId: D_QUEUE_ITEM.queueItemId,
+              messageId: D_QUEUE_ITEM.messageId,
+              missingHashes: ["a".repeat(64)],
+            },
+          },
+        });
+      });
+
+      // No local bytes for the hash: the pass ran and told the person.
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith("Couldn't attach an image");
+      });
+    });
+
+    it("B5 - a HOST_OLDER_THAN_DATA close is recorded while hidden, before the transcript catches up", async () => {
+      resetHostOlderThanDataRefusalsForTests();
+      const tile = await mountHiddenStreamingTile();
+      tile.setPaneVisible(false);
+
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: HOST_OLDER_THAN_DATA_FATAL_CODE,
+              reason: "The host is older than the data",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+      });
+
+      // Read in the same act: a close also ends the turn, so the frozen
+      // transcript would catch up at idle shortly after.
+      expect(
+        hostRefusesEpicStore({
+          hostId: HOST_ID,
+          epicId: EPIC_ID,
+          hostVersion: null,
+        }),
+      ).toBe(true);
+    });
+
+    it("B6 - an accepted inline edit ends while hidden, releasing the epic's park veto", async () => {
+      const tile = renderHiddenStreamingTile();
+      await waitForChatTileLoaded();
+      fireEvent.click(getButtonByAriaLabel("Edit message"));
+      pasteInlineEditText(" updated");
+      fireEvent.click(getButtonByAriaLabel("Send edit"));
+      await waitFor(() => {
+        expect(chatHarness.sent.at(-1)?.kind).toBe("editUserMessage");
+      });
+      const frame = chatHarness.sent.at(-1);
+      if (frame === undefined || frame.kind !== "editUserMessage") {
+        throw new Error("expected editUserMessage frame");
+      }
+      expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
+
+      act(() => {
+        chatHarness.callbacks().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          runStatus: "running",
+          activeTurn: runningActiveTurn(),
+        });
+      });
+      tile.setPaneVisible(false);
+      act(() => {
+        chatHarness.callbacks().onActionAck({
+          kind: "actionAck",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          clientActionId: frame.clientActionId,
+          action: "editUserMessage",
+          status: "accepted",
+          reason: null,
+          code: null,
+          backgroundStopTaskIds: [],
+          token: null,
+        });
+      });
+
+      expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
+    });
+
+    it("B7 - a queue edit whose prompt persisted while hidden is closed", async () => {
+      const tile = renderHiddenStreamingTile();
+      await waitForChatTileLoaded();
+      emitStreamingSnapshot({
+        messages: [hostUserMessage()],
+        pendingInterviews: [],
+        queueItems: [D_QUEUE_ITEM],
+      });
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Edit queued message" }),
+      );
+      expect(screen.getByTestId("queue-edit-draft-pill")).not.toBeNull();
+
+      tile.setPaneVisible(false);
+      emitStreamingSnapshot({
+        messages: [
+          hostUserMessage(),
+          { ...hostUserMessage(), messageId: D_QUEUE_ITEM.messageId },
+        ],
+        pendingInterviews: [],
+        queueItems: [D_QUEUE_ITEM],
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("queue-edit-draft-pill")).toBeNull();
+      });
+    });
+
+    it("B4 - a deferred first settings edit is dropped once rows arrive while hidden", async () => {
+      installSignedOutCodexAccounts();
+      const accounts = composerProvidersTestState.providers ?? [];
+      // The real query, which this suite's host never answers.
+      composerProvidersTestState.providers = null;
+      recordNegotiatedHostMethods(HOST_ID, [
+        "chat.prestartRuntime",
+        "epic.updateChatRunSettings",
+      ]);
+      useComposerRunSettingsStore
+        .getState()
+        .setEpicRunSettings(
+          EPIC_ID,
+          HOST_ID,
+          { ...QUEUED_SETTINGS, profileId: "profile-work" },
+          1,
+        );
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("codex", "profile-home");
+      useComposerDraftStore.setState({ drafts: {} });
+      chatHarness.teardown();
+      chatHarness.installDeferred();
+      const tile = renderHiddenStreamingTile();
+      await advanceLegendListTime(0);
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: null,
+          messages: [],
+          activeTurn: null,
+        });
+      });
+      await settleLegendList();
+      await waitFor(() =>
+        expect(getFocusedComposerControls()?.catalogSelection.profileId).toBe(
+          "profile-work",
+        ),
+      );
+      const composer = getFocusedComposerControls();
+      if (composer === null) {
+        throw new Error("expected focused composer controls");
+      }
+      // Before the account list answers, the first edit of a blank chat waits.
+      act(() => composer.controls.setReasoning("medium"));
+      expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
+
+      // The first turn starts while the tile is behind another, and its rows
+      // arrive there.
+      tile.setPaneVisible(false);
+      act(() => {
+        chatHarness.callbacks().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          runStatus: "running",
+          activeTurn: runningActiveTurn(),
+        });
+      });
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: null,
+          messages: [hostUserMessage()],
+          activeTurn: runningActiveTurn(),
+        });
+      });
+      act(() => composerProvidersTestState.publish([...accounts]));
+      await advanceLegendListTime(500);
+
+      // The chat has rows, so the deferred edit is no longer the first one.
+      expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
+    });
+
+    /** A streaming hidden tile with a row the hidden transcript has not drawn, then an approval. */
+    async function hiddenTileAsksApproval(
+      reviewing: "checking" | null,
+    ): Promise<void> {
+      const tile = await mountHiddenStreamingTile();
+      await settleLegendList();
+      tile.setPaneVisible(false);
+      emitStreamingSnapshot({
+        messages: [
+          hostUserMessage(),
+          { ...hostUserMessage(), messageId: "message-while-hidden" },
+        ],
+        pendingInterviews: [],
+        queueItems: [],
+      });
+      await settleLegendList();
+      expect(screen.getAllByText("Host chat content")).toHaveLength(1);
+
+      act(() => {
+        chatHarness.callbacks().onApprovalRequested({
+          kind: "approvalRequested",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          approval: {
+            kind: "tool",
+            approvalId: "approval-hidden",
+            toolName: "edit",
+            description: "Apply change",
+            input: null,
+            planId: null,
+            actions: [],
+            requestedAt: 2,
+            reason: null,
+            reviewing,
+          },
+        });
+      });
+      await settleLegendList();
+    }
+
+    it("catches the hidden transcript up when the streaming turn stops for an approval", async () => {
+      await hiddenTileAsksApproval(null);
+
+      await waitFor(() => {
+        expect(screen.getAllByText("Host chat content")).toHaveLength(2);
+      });
+    });
+
+    it("keeps the hidden transcript frozen while a judge checks the approval and the stream goes on", async () => {
+      await hiddenTileAsksApproval("checking");
+
+      await advanceLegendListTime(500);
+      expect(screen.getAllByText("Host chat content")).toHaveLength(1);
+    });
+  });
 });

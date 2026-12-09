@@ -94,6 +94,14 @@ export interface HostAgentActivity {
    * which is the whole defect this field exists to close.
    */
   readonly stateFrameSeenThisEpoch: boolean;
+  /**
+   * Whether this host's stream has ever settled: a `state` frame landed, or
+   * the stream dropped or closed. Until one host's has, the plane has neither
+   * answered nor failed - it is still being asked - so nothing may report
+   * that a check failed ({@link useActivityFleetCoverage}'s `pending`). Set
+   * once and kept for the slice.
+   */
+  readonly settled: boolean;
 }
 
 const EMPTY_HOST_ACTIVITY: HostAgentActivity = Object.freeze({
@@ -102,6 +110,7 @@ const EMPTY_HOST_ACTIVITY: HostAgentActivity = Object.freeze({
   cloudSyncStatus: null,
   byEpic: EMPTY_AGENT_ACTIVITY_BY_EPIC,
   stateFrameSeenThisEpoch: false,
+  settled: false,
 });
 
 const EMPTY_BY_HOST: ReadonlyMap<string, HostAgentActivity> = new Map<
@@ -278,6 +287,7 @@ function applyHostStateFrame(
     cloudSyncStatus,
     byEpic: nextByEpic,
     stateFrameSeenThisEpoch: true,
+    settled: true,
   });
   useAgentActivityStore.setState({ byHost, fleetCarryByHost });
 
@@ -360,14 +370,19 @@ export function noteAgentActivityConnectionStatus(
   patchHost(hostId, (current) => {
     // A held subscription keeps its state-frame proof, but the status gate
     // withholds its vouch until the same subscription continues.
+    // `connecting` and `open` are still asking; any other status is an
+    // answer of its own: the stream dropped or closed.
+    const settled =
+      current.settled || (status !== "connecting" && status !== "open");
     if (status === "open" || continuity === "held") {
-      return { ...current, connectionStatus: status };
+      return { ...current, connectionStatus: status, settled };
     }
     if (status !== "closed") {
       return {
         ...current,
         connectionStatus: status,
         stateFrameSeenThisEpoch: false,
+        settled,
       };
     }
     if (isReopenableHostStreamClose(reason)) {
@@ -376,6 +391,7 @@ export function noteAgentActivityConnectionStatus(
         connectionStatus: status,
         servedBy: null,
         stateFrameSeenThisEpoch: false,
+        settled,
       };
     }
     return {
@@ -384,6 +400,7 @@ export function noteAgentActivityConnectionStatus(
       cloudSyncStatus: null,
       byEpic: EMPTY_AGENT_ACTIVITY_BY_EPIC,
       stateFrameSeenThisEpoch: false,
+      settled,
     };
   });
   if (status === "closed" && !isReopenableHostStreamClose(reason)) {
@@ -748,13 +765,19 @@ export function subscribeAgentActivity(listener: () => void): () => void {
   });
 }
 
-export type ActivityFleetCoverage = "fleet" | "partial" | "none";
+/**
+ * How much of the fleet's activity the plane vouches for: all of it, part of
+ * it, or none - and `pending` while no host's stream has settled yet, which
+ * is not a failure: nothing has been answered or refused.
+ */
+export type ActivityFleetCoverage = "fleet" | "partial" | "none" | "pending";
 
 export function useActivityFleetCoverage(): ActivityFleetCoverage {
   return useAgentActivityStore((state) => {
     if (selectPlaneSpansFleet(state.byHost)) return "fleet";
     if (selectPlaneAnswers(state.byHost)) return "partial";
-    return "none";
+    for (const host of state.byHost.values()) if (host.settled) return "none";
+    return "pending";
   });
 }
 
@@ -795,6 +818,7 @@ export function markAgentActivityReconnecting(): void {
         ...host,
         connectionStatus: "reconnecting",
         stateFrameSeenThisEpoch: false,
+        settled: true,
       });
     }
     return { byHost: next };
@@ -1162,6 +1186,7 @@ export function __setAgentActivityPlaneAnsweringForTests(): void {
     servedBy: "cloud",
     cloudSyncStatus: "connected",
     stateFrameSeenThisEpoch: true,
+    settled: true,
   });
 }
 

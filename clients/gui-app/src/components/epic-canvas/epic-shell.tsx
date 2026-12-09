@@ -6,6 +6,7 @@
  * canvas starts at the top of its column: how the task is syncing, and the
  * task's Usage and cleanup, are in the task panel's More menu.
  */
+import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
 import { use, useEffect, useMemo, useState } from "react";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm";
@@ -175,6 +176,7 @@ function EpicShellSessionBody(
   const snapshotLoaded = useEpicSnapshotLoaded();
   const snapshotFetchError = useEpicSnapshotFetchError();
   useResumedFactoryLanding(props.epicId);
+  useCloseRealTabsWhenNotEditable(props.epicId);
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
     selectHasActiveInitialChatHandoffForEpic(state, props.epicId),
   );

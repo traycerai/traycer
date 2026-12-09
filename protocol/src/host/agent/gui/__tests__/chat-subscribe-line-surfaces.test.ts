@@ -124,7 +124,8 @@ const CLAUDE_PARITY_MINOR = 20;
 // state to windowed snapshots and turn-state frames. `1.47` adds a queued
 // prompt's own `worktreeIntent` to its row and to `queueEdit`. `1.48` adds
 // the sandbox setup proposal stamp to a tool call, `1.49` the open request's
-// `expected`, `1.50` the created sandbox's card, and `1.51` a tool call's
+// `expected`, and `1.50` the created sandbox's card. `1.51` carries a chat's
+// open shells only, and shells on another host, and a tool call's
 // `quotedPersonMessage` and the snapshot's person-write answer. Every earlier
 // threshold still reads `>=` against the
 // live line.

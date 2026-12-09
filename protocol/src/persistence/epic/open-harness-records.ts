@@ -56,8 +56,8 @@ import {
   todoBlockSchema,
   toolCallBlockSchema,
   toolCallBlockSchemaPreFeedbackOrigin,
+  toolCallBlockSchemaPreRemoteShell,
   toolCallBlockSchemaPreSandboxSetupProposal,
-  toolCallBlockSchemaPreQuotedPerson,
   toolCallBlockSchemaPreSandbox,
   toolCallBlockSchemaPreArtifact,
   toolCallBlockSchemaPreBotSendReceipt,
@@ -277,10 +277,10 @@ const openContentBlockSchemaPreSandbox = lazySchema(() =>
     ...openBlockOptionsAfterToolCall,
   ]),
 );
-const openContentBlockSchemaPreQuotedPerson = lazySchema(() =>
+const openContentBlockSchemaPreRemoteShell = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openBlockOptionsBeforeToolCall,
-    toolCallBlockSchemaPreQuotedPerson,
+    toolCallBlockSchemaPreRemoteShell,
     ...openBlockOptionsAfterToolCall,
   ]),
 );
@@ -559,12 +559,12 @@ export const openMessageSchemaPreSandbox = lazySchema(() =>
     }),
   ]),
 );
-/** The open rows `chat.subscribe@1.50` ships: the sandbox created stamp, no quoted person message. */
-export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
+/** The open rows `chat.subscribe@1.50` ships: the shell stamp names no host, and no quoted person message. */
+export const openMessageSchemaPreRemoteShell = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchema,
     openAssistantMessageSchema.extend({
-      blocks: z.array(openContentBlockSchemaPreQuotedPerson),
+      blocks: z.array(openContentBlockSchemaPreRemoteShell),
     }),
   ]),
 );

@@ -95,8 +95,8 @@ import {
   textDeltaEventSchema,
   todoUpdatedEventSchema,
   toolCallCompletedEventSchema,
+  toolCallCompletedEventSchemaPreRemoteShell,
   toolCallCompletedEventSchemaPreSandboxSetupProposal,
-  toolCallCompletedEventSchemaPreQuotedPerson,
   toolCallCompletedEventSchemaPreSandbox,
   toolCallCompletedEventSchemaPreArtifact,
   toolCallCompletedEventSchemaPreMcpApp,
@@ -140,8 +140,8 @@ export {
   openContentBlockSchema,
   openHarnessIdSchema,
   openMessageSchema,
+  openMessageSchemaPreRemoteShell,
   openMessageSchemaPreSandboxSetupProposal,
-  openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreSandbox,
   openMessageSchemaPreFeedbackOrigin,
   openMessageSchemaPreConversationImages,
@@ -391,9 +391,9 @@ export const openRuntimeEventSchemaPreNotApplied = lazySchema(() =>
 function openRuntimeEvents<
   T extends
     | typeof toolCallCompletedEventSchema
-    | typeof toolCallCompletedEventSchemaPreQuotedPerson
     | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal
-    | typeof toolCallCompletedEventSchemaPreSandbox,
+    | typeof toolCallCompletedEventSchemaPreSandbox
+    | typeof toolCallCompletedEventSchemaPreRemoteShell,
 >(toolCallCompleted: T) {
   return z.discriminatedUnion("type", [
     textDeltaEventSchema,
@@ -450,9 +450,9 @@ export const openRuntimeEventSchemaPreSandboxSetupProposal = lazySchema(() =>
 export const openRuntimeEventSchemaPreSandbox = lazySchema(() =>
   openRuntimeEvents(toolCallCompletedEventSchemaPreSandbox),
 );
-/** The open runtime events `chat.subscribe@1.50` ships: the sandbox created stamp, no quoted person message. */
-export const openRuntimeEventSchemaPreQuotedPerson = lazySchema(() =>
-  openRuntimeEvents(toolCallCompletedEventSchemaPreQuotedPerson),
+/** The open runtime events `chat.subscribe@1.50` ships: the shell stamp names no host, and no quoted person message. */
+export const openRuntimeEventSchemaPreRemoteShell = lazySchema(() =>
+  openRuntimeEvents(toolCallCompletedEventSchemaPreRemoteShell),
 );
 export const openRuntimeEventSchema = lazySchema(() =>
   openRuntimeEvents(toolCallCompletedEventSchema),

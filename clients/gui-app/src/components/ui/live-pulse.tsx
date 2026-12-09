@@ -7,6 +7,12 @@ export type LivePulseTone = "active" | "idle";
 interface LivePulseProps {
   size: LivePulseSize;
   tone: LivePulseTone;
+  /**
+   * Whether the thing this dot stands for is running right now. The ring is
+   * drawn only then: a ring at rest keeps the window redrawing while nothing
+   * on it changes, so a dot at rest is still and keeps its tone.
+   */
+  running: boolean;
   ariaLabel: string;
   className: string | undefined;
 }
@@ -27,6 +33,7 @@ const ACTIVE_RING_PEAK_OPACITY = 0.75;
 export function LivePulse({
   size,
   tone,
+  running,
   ariaLabel,
   className,
 }: LivePulseProps) {
@@ -37,7 +44,7 @@ export function LivePulse({
       aria-label={ariaLabel}
       className={cn("relative inline-flex", SIZE_CLASS[size], className)}
     >
-      {tone === "active" ? (
+      {running ? (
         <PingRing
           toneClass={toneClass}
           peakOpacity={ACTIVE_RING_PEAK_OPACITY}

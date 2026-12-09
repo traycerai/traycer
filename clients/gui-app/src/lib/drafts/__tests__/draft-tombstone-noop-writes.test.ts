@@ -1,9 +1,7 @@
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as idbKeyval from "idb-keyval";
-import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
-import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
-import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import {
   acquireDraftMirrorSession,
   resetDraftMirrorCoordinatorForTests,
@@ -76,23 +74,8 @@ describe("drafts listing tombstones for ids no store holds", () => {
     await flushTabRecoveryHistory();
 
     const subscribed = Promise.withResolvers<void>();
-    const session: IStreamSession = {
-      sendClientFrame: () => undefined,
-      onServerFrame: () => undefined,
-      onStatusChange: () => undefined,
-      hasSentOpenRequest: () => false,
-      requestReconnect: () => undefined,
-      close: () => undefined,
-      getNegotiatedSchemaVersion: () => ({ major: 1, minor: 0 }),
-    };
     // Listed tombstones are applied synchronously before the stream opens, so
     // the subscribe call is the bootstrap's own marker that they are done.
-    const streamClient: IHostStreamClient<HostStreamRpcRegistry> = {
-      subscribeAtVersion: () => {
-        subscribed.resolve();
-        return session;
-      },
-    } as never;
     const tombstones = Array.from({ length: TOMBSTONE_COUNT }, (_, index) => ({
       draftId: `gone-${String(index)}`,
       revision: index + 1,
@@ -115,7 +98,9 @@ describe("drafts listing tombstones for ids no store holds", () => {
               })
             : Promise.reject(new Error(`unexpected ${method}`)),
       }) as never,
-      streamClient,
+      streamClient: signallingDraftStreamClient(() => {
+        subscribed.resolve();
+      }),
       timing: { debounceMs: 0, maxWaitMs: 0 },
     });
     await subscribed.promise;

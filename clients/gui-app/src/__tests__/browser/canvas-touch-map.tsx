@@ -109,7 +109,12 @@ export function Fixture(): ReactElement {
     <div style={{ display: "flex", width: "100vw", height: "100vh" }}>
       <ChatPane />
       <div data-testid="stage" style={{ position: "relative", flex: 1 }}>
-        <CanvasMovingLayer className="" style={{ height: "100%" }} zoom={1}>
+        <CanvasMovingLayer
+          className=""
+          style={{ height: "100%" }}
+          zoom={1}
+          onDrawnInCanvasPage={() => undefined}
+        >
           <p>Board</p>
         </CanvasMovingLayer>
         <div

@@ -358,6 +358,96 @@ function contextDigestOf(
     : memo.lookupContext(context, contextFingerprint);
 }
 
+type AssistantRecord = Extract<OpenMessage, { readonly role: "assistant" }>;
+
+/**
+ * Every key of an assistant record, and whether an assistant slice's digest
+ * folds it beside the slice's blocks.
+ *
+ * `fold` is a field the renderer draws that a writer rewrites on a settled
+ * row with no block changing: a bot question settling (`question`), a surface
+ * resolving (`surface`). Without it the rewritten row builds a byte-identical
+ * entry, no `updated` is sent, and a client keeps the old state wherever it
+ * holds the row. Every `fold` key is a bot row's, absent on every other
+ * assistant row.
+ *
+ * `exclude` is a key absorbed elsewhere (`blocks`, `imageResolutions`), its own
+ * skeleton field (`usage`), the row's identity (`turnId`), fixed for the
+ * record's life, or written by the turn's own execution while the turn is
+ * active (`timestamp` and `blocksVersion` with its blocks or at its finish,
+ * `envCredentialVar`, `turnProfile`). A client keeps its own copy of the
+ * active turn's records over any serve that is not ahead of it in blocks, so
+ * an entry that moved for those would not reach it either; what does is a
+ * serve of the turn's rows after the turn stops being active, which a host
+ * that sends only changed rows owes for exactly this reason.
+ *
+ * The `satisfies` is the drift guard: a key added to the record fails to
+ * type-check until it is classified here, and {@link FoldedAssistantKey} then
+ * forces every `fold` key into {@link assistantFieldsFingerprint}.
+ */
+const ASSISTANT_RECORD_KEYS = {
+  role: "exclude",
+  messageId: "exclude",
+  sender: "exclude",
+  blocks: "exclude",
+  imageResolutions: "exclude",
+  usage: "exclude",
+  turnId: "exclude",
+  timestamp: "exclude",
+  blocksVersion: "exclude",
+  startedAt: "exclude",
+  reasoningEffort: "exclude",
+  serviceTier: "exclude",
+  envCredentialVar: "exclude",
+  turnProfile: "exclude",
+  announcement: "fold",
+  options: "fold",
+  repliesTo: "fold",
+  question: "fold",
+  surface: "fold",
+  feedbackDraft: "fold",
+} as const satisfies {
+  readonly [K in keyof Required<AssistantRecord>]: "fold" | "exclude";
+};
+
+type FoldedAssistantKey = {
+  [
+    K in keyof typeof ASSISTANT_RECORD_KEYS
+  ]: (typeof ASSISTANT_RECORD_KEYS)[K] extends "fold" ? K : never;
+}[keyof typeof ASSISTANT_RECORD_KEYS];
+
+/**
+ * The folded fields an assistant record carries, as one digest, or `null` when
+ * it carries none.
+ *
+ * Only keys that are present and non-null contribute, so a record with none
+ * of them, every assistant row but a bot row that carries one, adds nothing
+ * and its rows keep the digest they had before these fields were folded. A bot
+ * row that carries one has a new digest: a stored entry (the host's `chat.db`,
+ * the server's chat index) differs from a recomputation until a commit
+ * describes the row again, which announces it `updated` once, and a host and a
+ * server built on different sides of this change disagree on it. A key added
+ * later as `.nullable().default(null)` moves no existing digest. The fixed
+ * literal order makes the digest independent of the order a writer built the
+ * record's keys in.
+ */
+function assistantFieldsFingerprint(message: OpenMessage): string | null {
+  if (message.role !== "assistant") return null;
+  const fields: { readonly [K in FoldedAssistantKey]: unknown } = {
+    announcement: message.announcement ?? null,
+    options: message.options ?? null,
+    repliesTo: message.repliesTo ?? null,
+    question: message.question ?? null,
+    surface: message.surface ?? null,
+    feedbackDraft: message.feedbackDraft ?? null,
+  };
+  const present = Object.entries(fields).filter(([, value]) => value !== null);
+  if (present.length === 0) return null;
+  const digest = startContentFingerprint();
+  pushContentFingerprint(digest, JSON.stringify(present));
+  return finishContentFingerprint(digest);
+}
+
 function rowBodyFingerprint(
   source: TranscriptRowSource,
   context: TranscriptRowContext,
@@ -457,6 +547,24 @@ function rowBodyFingerprint(
     }
   };
 
+  /**
+   * The turn's assistant records' FOLDED FIELDS, digest-only - the fourth
+   * member of the family above (see {@link ASSISTANT_RECORD_KEYS}). Every
+   * slice of the turn takes them, as with `imageResolutions`, and a record
+   * with none of them absorbs nothing.
+   */
+  const absorbAssistantFields = (messageIds: readonly string[]): void => {
+    for (const messageId of messageIds) {
+      const message = lookup.messagesById.get(messageId);
+      if (message === undefined) continue;
+      const fields =
+        memo === null
+          ? assistantFieldsFingerprint(message)
+          : memo.lookupAssistantFields(message, assistantFieldsFingerprint);
+      if (fields !== null) absorbContribution(fields);
+    }
+  };
+
   const absorbBlocks = (blockIds: readonly string[]): void => {
     for (const blockId of blockIds) {
       const block = blocksById.get(blockId);
@@ -497,6 +605,7 @@ function rowBodyFingerprint(
       // The digest has no such additivity to protect - it only has to move.
       absorbEvents(source.decoratingEventIds);
       absorbImageResolutions(source.messageIds);
+      absorbAssistantFields(source.messageIds);
       break;
     case "steer":
       // BOTH, summed: `rowRecordIds` serves the turn's records and the steered

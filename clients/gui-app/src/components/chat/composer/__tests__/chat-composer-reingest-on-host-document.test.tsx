@@ -29,7 +29,6 @@ import { join } from "node:path";
 import { useCallback, useState } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { DraftDocument } from "@traycer/protocol/host";
 import type { ImageAttachmentRewrite } from "@/components/chat/composer/editor/extensions/image-attachment-extension";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -37,6 +36,7 @@ import { useChatComposerDraft } from "../use-chat-composer-draft";
 import { useComposerReingestOnReplacement } from "../use-composer-reingest-on-replacement";
 import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
 import { createFakeComposerPromptEditorHandle } from "./composer-prompt-editor-handle-fixtures";
+import { composerHostDocument } from "./composer-host-document-fixture";
 import {
   applyComposerHostDocument,
   useComposerDraftStore,
@@ -70,41 +70,6 @@ function docWithInlinePng(id: string, b64content: string): JsonContent {
         },
       },
     ],
-  };
-}
-
-function hostDocument(input: {
-  readonly chatId: string;
-  readonly revision: number;
-  readonly content: JsonContent;
-}): DraftDocument {
-  return {
-    draftId: "draft-1",
-    kind: "chat-composer",
-    target: { epicId: "epic-1", chatId: input.chatId, blockId: null },
-    revision: input.revision,
-    lastTouchedAt: 1,
-    workspace: null,
-    ownerHostId: "host-1",
-    origin: "own",
-    // The ancestor a fork-only draft replaces (#1913). An ordinary host
-    // document has none.
-    supersedes: null,
-    adoption: { state: "adopted", hostId: "host-1" },
-    publication: {
-      status: "unpublished",
-      lastPublishedAt: null,
-      publishedRevision: null,
-      halted: null,
-    },
-    portable: {
-      content: input.content,
-      selection: null,
-      runSettings: null,
-      composerMode: "chat",
-      blobHashes: [],
-      closed: false,
-    },
   };
 }
 
@@ -222,7 +187,9 @@ describe("F4: re-ingest re-fires on a host-document replacement, not just editor
     // The host draft lands: a replacement carrying an inline, storable PNG.
     act(() => {
       applyComposerHostDocument(
-        hostDocument({
+        composerHostDocument({
+          draftId: "draft-1",
+          selection: null,
           chatId,
           revision: 1,
           content: docWithInlinePng("legacy-1", b64Of("legacy-bytes")),
@@ -267,7 +234,9 @@ describe("F4: re-ingest re-fires on a host-document replacement, not just editor
 
     act(() => {
       applyComposerHostDocument(
-        hostDocument({
+        composerHostDocument({
+          draftId: "draft-1",
+          selection: null,
           chatId,
           revision: 1,
           content: docWithInlinePng("legacy-2", b64Of("legacy-bytes-2")),

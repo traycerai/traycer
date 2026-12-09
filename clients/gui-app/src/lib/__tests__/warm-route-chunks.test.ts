@@ -23,6 +23,13 @@ const DESKTOP_MODULES = [
 // what a list claims it would.
 const imported = new Set<string>();
 
+// The Start Page's halves are warmed through their tab kind's deferred
+// components, which read the module's component export.
+const COMPONENT_EXPORTS: ReadonlyMap<string, string> = new Map([
+  ["@/components/home/landing-draft-surface", "LandingDraftSurface"],
+  ["@/providers/draft-surface-provider", "DraftSurfaceProvider"],
+]);
+
 // Fresh module instances per test: `warmRouteChunks` runs once per module
 // lifetime, and `isMobileApp()` must be read from the instance it imports.
 // `doMock` rather than hoisted `mock`: a hoisted factory's module is cached
@@ -39,7 +46,8 @@ async function loadWarmer(mobileApp: boolean, missing: ReadonlyArray<string>) {
         );
       }
       imported.add(specifier);
-      return {};
+      const component = COMPONENT_EXPORTS.get(specifier);
+      return component === undefined ? {} : { [component]: () => null };
     });
   }
   const mobile = await import("@/lib/mobile-app");
@@ -152,12 +160,16 @@ describe("warmRouteChunks", () => {
         ).toSorted(),
       );
       expect(
-        warn.mock.calls.map(([message, fields]) => [message, fields.module]),
+        warn.mock.calls
+          .map(([message, fields]) => [message, fields.module])
+          .toSorted(),
       ).toEqual(
-        missing.map((module) => [
-          "[warm-route-chunks] chunk warm-up failed",
-          module,
-        ]),
+        missing
+          .toSorted()
+          .map((module) => [
+            "[warm-route-chunks] chunk warm-up failed",
+            module,
+          ]),
       );
     } finally {
       process.off("unhandledRejection", onUnhandled);

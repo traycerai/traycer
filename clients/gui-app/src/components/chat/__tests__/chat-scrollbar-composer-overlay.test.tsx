@@ -647,7 +647,6 @@ function viewerSurfacesProps(): ChatLowerInteractionSurfacesProps {
     workspaceAvailability: WORKSPACE_COMPOSER_READY,
     onContinueOnTeamHosts: () => undefined,
     onClone: () => undefined,
-    suggestedPrompt: undefined,
   };
 
   return {

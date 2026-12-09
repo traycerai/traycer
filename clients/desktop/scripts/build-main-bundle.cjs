@@ -15,77 +15,35 @@
  * require an Electron restart, and preload changes have always required
  * one - so the prior tsx-based shim path is no longer needed.
  *
- * Output layout matches what `main-process.ts:resolvePreloadPath`,
- * `first-launch-setup.ts:resolveSplashPreloadPath`, and
- * `package.json:main` expect:
- *
- *   dist/main/index.js                          - bundled main process (Electron entry)
- *   dist/preload/index.js                       - bundled preload bridge (main window)
- *   dist/preload/guest-prompt.js                - browser guests' `window.prompt`
- *
- * Externals:
- *   - `electron`            (Electron runtime - provided at load time)
- *   - `*.node`              (native bindings, future-proofing - none today)
- *   - `font-list`           (spawns a compiled sidecar binary/script via
- *     `__dirname`-relative `execFile` - inlining it breaks both that path
- *     resolution and its ESM `createRequire(import.meta.url)` entry, which
- *     esbuild reduces to `createRequire(undefined)` when squashed into a
- *     CJS bundle. Left as a real `require("font-list")` so Node resolves it
- *     from `node_modules` at runtime; `package.json`'s `files`/`asarUnpack`
- *     ship it alongside the packaged app.)
+ * The bundles, their esbuild options and the output check are in
+ * `main-bundle-config.cjs`.
  */
 
 const { existsSync, mkdirSync, rmSync } = require("node:fs");
 const path = require("node:path");
-const esbuild = require("esbuild");
 const { sentryEsbuildPlugin } = require("@sentry/esbuild-plugin");
 const {
   generate: generateAnnotationOverlay,
 } = require("./bundle-annotation-overlay.cjs");
+const {
+  buildDesktopBundle,
+  desktopBundles,
+} = require("./main-bundle-config.cjs");
 
 const workspaceRoot = path.resolve(__dirname, "..");
 const distDir = path.resolve(workspaceRoot, "dist");
-const tsconfigPath = path.resolve(workspaceRoot, "tsconfig.main.json");
-const mainEntry = path.resolve(
-  workspaceRoot,
-  "src",
-  "electron-main",
-  "main-process.ts",
-);
-const preloadEntry = path.resolve(
-  workspaceRoot,
-  "src",
-  "electron-preload",
-  "preload-bridge.ts",
-);
-const guestPromptEntry = path.resolve(
-  workspaceRoot,
-  "src",
-  "electron-preload",
-  "guest-prompt-preload.ts",
-);
-const mainOutFile = path.resolve(distDir, "main", "index.js");
-const preloadOutFile = path.resolve(distDir, "preload", "index.js");
-const guestPromptOutFile = path.resolve(distDir, "preload", "guest-prompt.js");
-const envDefines = {
-  "process.env.VITE_TRAYCER_DESKTOP_UPDATE_REPO": JSON.stringify(
-    process.env.VITE_TRAYCER_DESKTOP_UPDATE_REPO ?? "",
-  ),
-  "process.env.VITE_TRAYCER_DESKTOP_UPDATE_TOKEN": JSON.stringify(
-    process.env.VITE_TRAYCER_DESKTOP_UPDATE_TOKEN ?? "",
-  ),
-};
 
-if (!existsSync(mainEntry)) {
-  throw new Error(`Main entry not found: ${mainEntry}`);
-}
-if (!existsSync(preloadEntry)) {
-  throw new Error(`Preload entry not found: ${preloadEntry}`);
+for (const { entry } of desktopBundles) {
+  if (!existsSync(path.resolve(workspaceRoot, entry))) {
+    throw new Error(`Bundle entry not found: ${entry}`);
+  }
 }
 // Reset the bundle outputs so a stale file from a previous tsc-based build
 // can't shadow the new bundle.
-const outDirs = [mainOutFile, preloadOutFile].map((outfile) =>
-  path.dirname(outfile),
+const outDirs = new Set(
+  desktopBundles.map(({ output }) =>
+    path.dirname(path.resolve(distDir, output)),
+  ),
 );
 for (const dir of outDirs) {
   rmSync(dir, { recursive: true, force: true });
@@ -93,26 +51,6 @@ for (const dir of outDirs) {
 for (const dir of outDirs) {
   mkdirSync(dir, { recursive: true });
 }
-
-const sharedConfig = {
-  bundle: true,
-  platform: "node",
-  target: "node20",
-  format: "cjs",
-  tsconfig: tsconfigPath,
-  external: ["electron", "*.node", "font-list"],
-  // Its CommonJS entry is a UMD wrapper that loads its siblings through a
-  // `require` parameter, which esbuild cannot follow.
-  alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
-  // Source maps are useful when the packaged app surfaces a stack trace
-  // through electron-log; "external" keeps them out of app.asar.
-  sourcemap: "external",
-  legalComments: "none",
-  // Sentry's proxy module emits this warning for entry points with no
-  // default export. The proxy is never imported for its default.
-  logOverride: { "import-is-undefined": "silent" },
-  define: envDefines,
-};
 
 async function build() {
   generateAnnotationOverlay();
@@ -135,35 +73,13 @@ async function build() {
     ];
   })();
 
-  const bundles = [
-    {
-      entry: mainEntry,
-      outfile: mainOutFile,
-      label: "electron-main",
-      plugins: sentryPlugins,
-    },
-    {
-      entry: preloadEntry,
-      outfile: preloadOutFile,
-      label: "electron-preload",
-      plugins: [],
-    },
-    {
-      entry: guestPromptEntry,
-      outfile: guestPromptOutFile,
-      label: "guest-prompt-preload",
-      plugins: [],
-    },
-  ];
-
-  for (const { entry, outfile, label, plugins } of bundles) {
+  for (const { label, entry, output } of desktopBundles) {
+    const outfile = path.resolve(distDir, output);
     const start = Date.now();
-    await esbuild.build({
-      ...sharedConfig,
-      entryPoints: [entry],
+    await buildDesktopBundle({
+      entry: path.resolve(workspaceRoot, entry),
       outfile,
-      absWorkingDir: workspaceRoot,
-      plugins,
+      plugins: label === "electron-main" ? sentryPlugins : [],
     });
     const ms = Date.now() - start;
     console.log(

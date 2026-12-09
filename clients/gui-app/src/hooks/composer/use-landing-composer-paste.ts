@@ -33,6 +33,7 @@ import {
   AnalyticsEvent,
   analyticsBlockerFromError,
 } from "@/lib/analytics";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 
 /**
  * Landing-composer paste/drop ingest. Accepted files are stored
@@ -282,12 +283,17 @@ export function useLandingComposerPaste(params: {
     [disabled, draftId, preparationSession],
   );
   const fileAttach = useComposerFileAttachArgs(editorRef, fileRoute);
+  // A Start page waiting for this machine's host has no host to upload a file
+  // to or to read a path on: such gestures wait with the page; images, which
+  // need no host, still attach.
+  const hostStarting = useHostReadinessController().startPageAwaitingHost;
   return useComposerPasteEvents({
     imageIngest,
     insertAttrs,
     filePaths,
     captureImageInsertion: undefined,
     fileAttach,
+    hostStarting,
   });
 }
 

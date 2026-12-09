@@ -31,6 +31,8 @@ import { bytesToBase64Async } from "@/lib/composer/image-base64";
 import { formatByteSize } from "@/lib/format-byte-size";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { toast } from "sonner";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 
 import {
   FILE_ATTACHMENT_FALLBACK_MEDIA_TYPE,
@@ -224,6 +226,16 @@ export function showHostOutdatedForFilesToast(): void {
       source: TOAST_SOURCE,
     },
   );
+}
+
+/**
+ * What a file gesture gets on a Start page waiting for this machine's host
+ * (`HostReadinessController.startPageAwaitingHost`): the waiting state's one
+ * line, the hint its disabled controls carry. Nothing failed, so nothing is
+ * reported.
+ */
+export function showHostStartingForFilesToast(): void {
+  toast(HOST_PROGRESS_IDLE_HEADING);
 }
 
 export function showNoHostForFilesToast(): void {

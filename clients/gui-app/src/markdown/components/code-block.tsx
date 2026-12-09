@@ -1,10 +1,25 @@
 import { Check, Copy } from "lucide-react";
-import { useCallback, type ReactNode } from "react";
-import { useThrottledHighlight } from "@tailmark/react";
+import {
+  useCallback,
+  useEffect,
+  useReducer,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  STREAMING_HIGHLIGHT_SETTLE_MS,
+  STREAMING_HIGHLIGHT_THROTTLE_MS,
+  useIsMarkdownStreaming,
+  type HighlightOutput,
+  type StreamingHighlighter,
+} from "@tailmark/react";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { cn } from "@/lib/utils";
 import { extractText } from "./extract-react-node-text";
-import { getTraycerStreamingHighlighter } from "../traycer-streaming-highlighter";
+import {
+  createCodeBlockHighlighter,
+  type CodeBlockHighlighter,
+} from "../traycer-streaming-highlighter";
 
 interface CodeBlockProps {
   children?: ReactNode;
@@ -51,15 +66,25 @@ function FencedCodeBlock({
   code: string;
   containerClassName: string | undefined;
 }) {
-  // Module singleton also passed to StreamingMarkdown as `highlighter` so
-  // throttle/subscribe share one readiness bus with the wrapper.
-  const highlighter = getTraycerStreamingHighlighter();
+  // Kept for the block's life: the cache entry the block shows is owned
+  // through it once the block commits, and given up when the block moves on
+  // or unmounts. Declared before the highlight hook so these effects run first.
+  const [highlighter] = useState(createCodeBlockHighlighter);
+  const isStreaming = useIsMarkdownStreaming();
+  useEffect(() => {
+    highlighter.setStreaming(isStreaming);
+  }, [highlighter, isStreaming]);
+  useEffect(() => {
+    highlighter.attach();
+    return () => highlighter.detach();
+  }, [highlighter]);
   // Empty fence info stays unhighlighted (plain path) but still quoteable.
   const highlightLang = language.length > 0 ? language : null;
-  const highlightedNodes = useThrottledHighlight(
+  const highlightedNodes = useCodeBlockHighlight(
     code,
     highlightLang ?? "text",
     highlightLang === null ? null : highlighter,
+    isStreaming,
   );
 
   const { copied, copy } = useClipboardCopy({
@@ -124,6 +149,137 @@ function FencedCodeBlock({
       </div>
     </div>
   );
+}
+
+/** The highlight a block draws, and what it was taken of. */
+interface DrawnHighlight {
+  /** Null until the block has drawn a highlight of any code. */
+  readonly code: string | null;
+  readonly lang: string;
+  /** The engine's readiness bump it was taken at (a theme or core load). */
+  readonly readiness: number;
+  readonly node: ReactNode | null;
+  /** Set when the highlight was computed, not read from the cache. */
+  readonly fresh: HighlightOutput | null;
+  /**
+   * Whether new code may be drawn at once: always after a settled draw, and
+   * {@link STREAMING_HIGHLIGHT_THROTTLE_MS} after a streaming one.
+   */
+  readonly windowOpen: boolean;
+}
+
+/** What a block draws now, and the window it is drawn with. */
+interface Drawing {
+  readonly code: string;
+  readonly lang: string;
+  readonly readiness: number;
+  readonly windowOpen: boolean;
+}
+
+/**
+ * `code` highlighted now, taken at `readiness`. The engine's state is read
+ * here, outside React, so `readiness` is an argument rather than something the
+ * caller only compares: the packaged renderer runs the React Compiler over
+ * every module, and it memoizes a call on its arguments. Without it, a block
+ * first drawn before the engine was ready kept that empty answer however often
+ * readiness re-rendered it, and a theme switch kept the old theme's colours.
+ */
+function drawHighlight(
+  highlighter: StreamingHighlighter,
+  { code, lang, readiness, windowOpen }: Drawing,
+): DrawnHighlight {
+  const cached = highlighter.getCached(code, lang);
+  const output = cached === null ? highlighter.highlight(code, lang) : null;
+  return {
+    code,
+    lang,
+    readiness,
+    node: cached ?? output?.node ?? null,
+    fresh: output,
+    windowOpen,
+  };
+}
+
+/**
+ * Tailmark's highlight cadence: settled code highlights synchronously, and
+ * growing code at most once per {@link STREAMING_HIGHLIGHT_THROTTLE_MS}, its
+ * cache entry written once the code has held still for
+ * {@link STREAMING_HIGHLIGHT_SETTLE_MS} (the block's slot decides what stays).
+ *
+ * One difference: a render that finds the throttle window open highlights in
+ * that render, and only code that arrives inside the window waits for it to
+ * open. So the commit that hands a block new code draws it wherever the window
+ * allows: a chat revealed after streaming hidden draws its caught-up code in
+ * the reveal, not the code it showed when it was hidden until a timer behind
+ * the reveal's own work re-highlights it. Any block draws in its first render,
+ * from the cache when it holds the code.
+ */
+function useCodeBlockHighlight(
+  code: string,
+  lang: string,
+  highlighter: CodeBlockHighlighter | null,
+  isStreaming: boolean,
+): ReactNode | null {
+  const [readiness, notifyReady] = useReducer((value: number) => value + 1, 0);
+  useEffect(() => {
+    if (highlighter === null) return;
+    return highlighter.subscribe(notifyReady);
+  }, [highlighter]);
+
+  // Nothing drawn and the window open: the first render draws, from the cache
+  // when it holds this code.
+  const [drawn, setDrawn] = useState<DrawnHighlight>(() => ({
+    code: null,
+    lang,
+    readiness,
+    node: null,
+    fresh: null,
+    windowOpen: true,
+  }));
+  let shown = drawn;
+  if (
+    highlighter !== null &&
+    (drawn.code !== code ||
+      drawn.lang !== lang ||
+      drawn.readiness !== readiness) &&
+    (!isStreaming || drawn.windowOpen)
+  ) {
+    // Settled code has no window: drawn open, a block that starts streaming
+    // again draws its new code in that render.
+    shown = drawHighlight(highlighter, {
+      code,
+      lang,
+      readiness,
+      windowOpen: !isStreaming,
+    });
+    setDrawn(shown);
+  }
+  // Only streaming code waits for the window, so only it arms the timer.
+  useEffect(() => {
+    if (!isStreaming || shown.windowOpen) return;
+    const timer = setTimeout(() => {
+      setDrawn((current) =>
+        current === shown ? { ...shown, windowOpen: true } : current,
+      );
+    }, STREAMING_HIGHLIGHT_THROTTLE_MS);
+    return () => clearTimeout(timer);
+  }, [isStreaming, shown]);
+  // Keyed on what it writes, not on `shown`: the window opening copies `shown`,
+  // and a re-run then would restart a streaming block's settle.
+  const { fresh, code: drawnCode, lang: drawnLang } = shown;
+  useEffect(() => {
+    if (highlighter === null || fresh === null || drawnCode !== code) return;
+    if (!isStreaming) {
+      highlighter.setCached(code, drawnLang, fresh);
+      return;
+    }
+    const timer = setTimeout(() => {
+      highlighter.setCached(code, drawnLang, fresh);
+    }, STREAMING_HIGHLIGHT_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [isStreaming, highlighter, code, fresh, drawnCode, drawnLang]);
+
+  return highlighter === null ? null : shown.node;
 }
 
 export function PreBlock({ children }: { children?: ReactNode }) {

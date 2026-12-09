@@ -7,6 +7,7 @@ import {
   type PointerEvent,
   type ReactNode,
   type RefCallback,
+  type RefObject,
 } from "react";
 import { ImageIcon } from "lucide-react";
 
@@ -344,6 +345,34 @@ export interface ComposerAreaProps {
   readonly expansion: ComposerExpansion | null;
 }
 
+/**
+ * Where the open sheet sits. A BROWSER's keyboard (iOS Safari overlays it and
+ * leaves `--keyboard-inset` at 0, so the surface still runs under it) lifts
+ * the sheet's bottom by the measured cover. The installed app measures the
+ * same cover but its shell already subtracts it, so there this stays out of
+ * the way. Mounted only while the sheet is open: measuring the cover lays the
+ * document out, and a closed composer has no use for it.
+ */
+function ComposerSheetSlot({
+  slotRef,
+}: {
+  readonly slotRef: RefObject<HTMLDivElement | null>;
+}): ReactNode {
+  const browserKeyboardInset = useVirtualKeyboardInset();
+  return (
+    <div
+      ref={slotRef}
+      data-composer-sheet-slot=""
+      style={
+        !isMobileApp() && browserKeyboardInset > 0
+          ? { bottom: `calc(${browserKeyboardInset}px + 1rem)` }
+          : undefined
+      }
+      className="absolute inset-x-4 top-2 bottom-[calc(max(0px,var(--safe-area-inset-bottom)-var(--keyboard-inset))+1rem)]"
+    />
+  );
+}
+
 function ComposerAreaImpl({
   pickerStore,
   overlay,
@@ -359,15 +388,6 @@ function ComposerAreaImpl({
   // sheet, which is how a long draft gets its room back. The same elements
   // restyle, so the editor keeps its focus.
   const focusRow = use(ComposerFocusLayoutContext) && !expanded;
-  // A BROWSER's keyboard (iOS Safari overlays it and leaves `--keyboard-inset`
-  // at 0, so the surface still runs under it): the sheet's bottom is lifted
-  // by the measured cover. The installed app measures the same cover but its
-  // shell already subtracts it, so there this stays out of the way.
-  const browserKeyboardInset = useVirtualKeyboardInset();
-  const sheetStyle =
-    expanded && !isMobileApp() && browserKeyboardInset > 0
-      ? { bottom: `calc(${browserKeyboardInset}px + 1rem)` }
-      : undefined;
   const { slotRef, sheetRef } = useComposerSheetPin(expanded);
   const pull = useComposerPull(expansion);
   const { ref: frameRef, overflows } = useComposerEditorOverflow(
@@ -392,12 +412,7 @@ function ComposerAreaImpl({
             data-composer-sheet-backdrop=""
             className="fixed inset-0 z-40 bg-canvas/60"
           >
-            <div
-              ref={slotRef}
-              data-composer-sheet-slot=""
-              style={sheetStyle}
-              className="absolute inset-x-4 top-2 bottom-[calc(max(0px,var(--safe-area-inset-bottom)-var(--keyboard-inset))+1rem)]"
-            />
+            <ComposerSheetSlot slotRef={slotRef} />
           </div>
         ) : null}
         <div

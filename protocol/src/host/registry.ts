@@ -47,6 +47,7 @@ import {
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
+import { chatDraftPrestartSubscribeV10 } from "./agent/gui/draft-prestart";
 import { courierLastSendsV10 } from "./courier/last-sends";
 import { PROFILE_SYNC_LINK_RPC_METHODS } from "./profile-sync-link-contracts";
 import { ENVIRONMENT_RPC_METHODS } from "./environment-contracts";
@@ -674,11 +675,18 @@ import {
 import {
   managedCommandConfigureAgentShellV10,
   managedCommandConfigureV10,
+  managedCommandCreateUpgradeV10ToV11,
   managedCommandCreateV10,
+  managedCommandCreateV11,
   managedCommandDeleteV10,
   managedCommandDeliverHeldV10,
   managedCommandListV10,
+  managedCommandReadBackV10,
+  managedCommandRestartUpgradeV10ToV11,
   managedCommandRestartV10,
+  managedCommandRestartV11,
+  managedCommandStopForAgentV10,
+  managedCommandStopRemoteV10,
   managedCommandStartUpgradeV10ToV11,
   managedCommandStartV10,
   managedCommandStartV11,
@@ -742,8 +750,10 @@ import {
   draftsDeleteV10,
   draftsListV10,
   draftsListV20,
+  draftsListV21,
   draftsListUpgradeV10ToV20,
-  draftsListDowngradeV20ToV10,
+  draftsListUpgradeV20ToV21,
+  draftsListDowngradeV21ToV10,
   draftsPutBlobUpgradeV10ToV11,
   draftsPutBlobUpgradeV11ToV12,
   draftsPutBlobV10,
@@ -1119,11 +1129,7 @@ import {
   gitStreamFileAssetV12,
 } from "@traycer/protocol/host/git-asset-stream";
 import { hostTunnelOpenV10 } from "@traycer/protocol/host/tunnel-stream";
-import {
-  loopbackGrantCreateV10,
-  loopbackGrantReleaseV10,
-  loopbackTunnelOpenV10,
-} from "@traycer/protocol/host/loopback-tunnel";
+import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback-tunnel";
 import {
   nativeCaptureOpenV10,
   nativeCaptureOpenV11,
@@ -1165,10 +1171,14 @@ import {
   browserScreencastV22,
   browserScreencastV23,
   browserScreencastV24,
+  browserScreencastV25,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
   browserSessionsV23,
+  browserSessionsV24,
+  browserSessionsV25,
+  browserSessionsV26,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -1313,6 +1323,7 @@ import {
   hostNotificationsCloudFeedSubscribeV16,
   hostNotificationsCloudFeedSubscribeV17,
   hostNotificationsCloudFeedSubscribeV18,
+  hostNotificationsCloudFeedSubscribeV19,
   hostNotificationsCloudFeedMarkRead,
   hostNotificationsCloudFeedMarkAllRead,
   hostNotificationsCloudFeedResolve,
@@ -11445,11 +11456,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "managedCommand.create": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: managedCommandCreateV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: managedCommandCreateV11,
+          upgradeFromPreviousVersion: managedCommandCreateUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -11500,10 +11515,53 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "managedCommand.restart": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: managedCommandRestartV10,
+          upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: managedCommandRestartV11,
+          upgradeFromPreviousVersion: managedCommandRestartUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "managedCommand.stopForAgent": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: managedCommandStopForAgentV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "managedCommand.stopRemote": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: managedCommandStopRemoteV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "managedCommand.readBack": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: managedCommandReadBackV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -11711,35 +11769,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: portForwardStopV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // "Open on this phone": user-principal grant verbs, brand-new and unknown to
-  // every older host, so each degrades as `unsupported` and the phone hides
-  // the action. Rationale in `loopback-tunnel.ts`'s file-level doc.
-  "loopbackGrant.create": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: loopbackGrantCreateV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "loopbackGrant.release": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: loopbackGrantReleaseV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -13830,15 +13859,19 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: draftsListV20,
           upgradeFromPreviousVersion: draftsListUpgradeV10ToV20,
         },
+        1: {
+          contract: draftsListV21,
+          upgradeFromPreviousVersion: draftsListUpgradeV20ToV21,
+        },
       },
       downgradePathsFromLatest: {
-        1: draftsListDowngradeV20ToV10,
+        1: draftsListDowngradeV21ToV10,
       },
     },
   },
@@ -15626,7 +15659,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   },
   "host.notifications.cloudFeed.subscribe": {
     1: {
-      latestMinor: 8,
+      latestMinor: 9,
       versions: {
         0: {
           contract: hostNotificationsCloudFeedSubscribeV10,
@@ -15653,6 +15686,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         6: { contract: hostNotificationsCloudFeedSubscribeV16 },
         7: { contract: hostNotificationsCloudFeedSubscribeV17 },
         8: { contract: hostNotificationsCloudFeedSubscribeV18 },
+        9: { contract: hostNotificationsCloudFeedSubscribeV19 },
       },
     },
   },
@@ -15719,6 +15753,14 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       latestMinor: 0,
       versions: {
         0: { contract: chatServingSubscribeV10 },
+      },
+    },
+  },
+  "chat.draftPrestart.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: chatDraftPrestartSubscribeV10 },
       },
     },
   },
@@ -16038,7 +16080,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 3,
+      latestMinor: 6,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -16055,6 +16097,25 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         3: {
           contract: browserSessionsV23,
         },
+        // Jar-free remote desktop lifecycle readiness, acceptance, and explicit
+        // `openTabOnWindow` placement. Emitted only at a negotiated 2.4; a
+        // sender projects for a 2.3 peer with `projectBrowserSessions*FrameToV23`.
+        4: {
+          contract: browserSessionsV24,
+        },
+        // Explicit "Continue here" / "Continue on phone" (`reopenTabHere`),
+        // `nativePlacement` on tab info and `openedBy` on session info.
+        // Emitted only at a negotiated 2.5; projected down via
+        // `projectBrowserSessions*FrameToV24`.
+        5: {
+          contract: browserSessionsV25,
+        },
+        // Per-account remote-partition cookie write-back. Emitted only at a
+        // negotiated 2.6; a sender projects for a 2.5 or older peer with
+        // `projectBrowserSessionsClientFrameToV25`.
+        6: {
+          contract: browserSessionsV26,
+        },
       },
     },
   },
@@ -16068,7 +16129,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -16084,6 +16145,11 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         4: {
           contract: browserScreencastV24,
+        },
+        // Distinguishes viewers able to offer `reopenTabHere` (>= 2.5) from
+        // older viewers (< 2.5) that auto-reopen remote desktop tabs headless.
+        5: {
+          contract: browserScreencastV25,
         },
       },
     },
@@ -16204,16 +16270,17 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
   },
-  // The phone's byte stream under a loopback grant: `host.tunnel.open`'s
-  // frames and window for the user principal. A new name, so absent from
-  // every older host, and the phone hides its action there; rationale in
-  // `loopback-tunnel.ts`'s file-level doc.
-  "loopbackTunnel.open": {
+  // The byte stream to a computer's loopback, for the phone's "Open on this
+  // phone" and a desktop's real tabs: `host.tunnel.open`'s frames and window
+  // for the user principal, admitted by the session it rides. A new name, so
+  // absent from every older host, where the client hides the action or
+  // answers "unsupported"; rationale in `loopback-tunnel.ts`'s file-level doc.
+  "loopbackTunnel.openForSession": {
     1: {
       latestMinor: 0,
       versions: {
         0: {
-          contract: loopbackTunnelOpenV10,
+          contract: loopbackTunnelOpenForSessionV10,
         },
       },
     },
@@ -16832,12 +16899,12 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         19: {
           contract: chatSubscribeV119,
         },
-        // @1.20 is the Claude-parity line: the suggested prompt, the
-        // thinking-token estimate and its light frame, the `cron` background
-        // kind, and the approval card's display facts / `cautious` /
-        // `ruleForced`. All live-only; the host PROJECTS every one of them
-        // away below this minor (keys deleted, the frame dropped, the item
-        // omitted) rather than refusing the subscribe.
+        // @1.20 is the Claude-parity line: the suggested prompt (no current
+        // host sets it), the thinking-token estimate and its light frame, the
+        // `cron` background kind, and the approval card's display facts /
+        // `cautious` / `ruleForced`. All live-only; the host PROJECTS each one
+        // it sets away below this minor (keys deleted, the frame dropped, the
+        // item omitted) rather than refusing the subscribe.
         20: {
           contract: chatSubscribeV120,
         },
@@ -16950,7 +17017,9 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         49: { contract: chatSubscribeV149 },
         // @1.50: the host's block for a sandbox the agent created (dropped below).
         50: { contract: chatSubscribeV150 },
-        // @1.51: a tool call's `quotedPersonMessage` and the snapshot's
+        // @1.51: a chat's open shells only, and shells on another host; shell
+        // cards carry host, last status and deleted (stripped below).
+        // @1.51 also: a tool call's `quotedPersonMessage` and the snapshot's
         // person-write answer with `personWriteChanged` (stripped below).
         51: { contract: chatSubscribeV151 },
       },

@@ -6,6 +6,13 @@ import {
   setupTranscriptRows,
 } from "@/components/sandbox-setup/sandbox-setup-transcript-model";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
+import {
+  useChatTimelineRowShare,
+  useChatTimelineRowSharedStore,
+  type ChatTimelineRowShare,
+  type ChatTimelineRowSharedState,
+  type ChatTimelineRowSharedStore,
+} from "@/components/chat/chat-timeline-row-share";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
   createContext,
@@ -16,6 +23,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -93,25 +101,7 @@ import {
  * re-render every mounted row on a highlight move. Rows subscribe to
  * {@link NavigationHighlightStoreContext} with a per-row selector instead.
  */
-interface ChatTimelineRowSharedState {
-  readonly taskTitle: string;
-  readonly backgroundToolBlockIds: ReadonlySet<string>;
-  readonly getMessageActions: (
-    message: ChatMessageModel,
-  ) => ChatMessageActions | null;
-  readonly nextStepActions: NextStepActionHandler | null;
-  readonly onRowMount: ((messageId: string) => void) | undefined;
-  /**
-   * The conversation's header (the bot's greeting) while the list anchors
-   * the conversation to the bottom, drawn above the first row: the
-   * list keeps its own header at the top, above the anchoring gap, where it
-   * would stand apart from the conversation it opens. `null` while the list's
-   * header carries it.
-   */
-  readonly leadingHeader: ReactNode;
-}
-
-const ChatTimelineRowCtx = createContext<ChatTimelineRowSharedState | null>(
+const ChatTimelineRowCtx = createContext<ChatTimelineRowSharedStore | null>(
   null,
 );
 
@@ -468,6 +458,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       setupHeader,
     ],
   );
+  const rowSharedStore = useChatTimelineRowSharedStore(sharedState);
 
   // `endBuffered` is the last BUFFERED index, inclusive; the consumer takes
   // an end-exclusive range. Reported from the buffered bounds rather than the
@@ -483,8 +474,9 @@ export const ChatTimeline = memo(function ChatTimeline({
   // A mounted row re-runs `renderItem` only when its item or `extraData`
   // changes, so everything it closes over besides the item is `extraData`:
   // `setupRows` is passed as it. `rowHeightMemory` is a mount-lifetime
-  // object. ChatTimelineRow reads shared state from ChatTimelineRowCtx,
-  // which propagates through LegendList's memo.
+  // object. ChatTimelineRow subscribes to its own share of the shared state
+  // through ChatTimelineRowCtx (`chat-timeline-row-share.ts`), past
+  // LegendList's memo.
   const renderItem = useCallback(
     ({ item, index }: { item: TranscriptListRow; index: number }) => {
       const leading = index === 0 ? <ChatTimelineLeadingHeader /> : null;
@@ -765,7 +757,7 @@ export const ChatTimeline = memo(function ChatTimeline({
 
   return (
     <NavigationHighlightStoreContext value={navigationHighlightStore}>
-      <ChatTimelineRowCtx value={sharedState}>
+      <ChatTimelineRowCtx value={rowSharedStore}>
         <LegendList<TranscriptListRow>
           ref={listRef}
           data={rows}
@@ -1039,7 +1031,14 @@ function useCommittedKeySequenceChanged(
  */
 /** The header the first row draws while the list anchors to the bottom. */
 function ChatTimelineLeadingHeader(): ReactNode {
-  return use(ChatTimelineRowCtx)?.leadingHeader ?? null;
+  const store = use(ChatTimelineRowCtx);
+  const subscribe = store?.subscribe ?? subscribeToNothing;
+  const read = useCallback(() => store?.get().leadingHeader ?? null, [store]);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+function subscribeToNothing(): () => void {
+  return () => undefined;
 }
 
 const ChatTimelineRow = memo(function ChatTimelineRow({
@@ -1051,7 +1050,11 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   message: ChatMessageModel;
   part: TranscriptRowPart | null;
 }) {
-  const ctx = use(ChatTimelineRowCtx);
+  const sharedStore = use(ChatTimelineRowCtx);
+  if (sharedStore === null) {
+    throw new Error("ChatTimelineRow must render inside ChatTimeline");
+  }
+  const share = useChatTimelineRowShare(sharedStore, message);
   const readingWidth = useReadingWidthStyle();
   const marks = useCourierThreadMarks();
   const highlightStore = use(NavigationHighlightStoreContext);
@@ -1059,10 +1062,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
     highlightStore,
     message.id,
   );
-  if (ctx === null) {
-    throw new Error("ChatTimelineRow must render inside ChatTimeline");
-  }
-  const { onRowMount } = ctx;
+  const { onRowMount } = share;
   const highlightRow = navigationHighlight === "row";
 
   // LegendList's size callback is not a mount callback: a recycled row whose
@@ -1080,6 +1080,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
         part={part}
         marks={marks}
         highlightRow={highlightRow}
+        share={share}
       />
     );
   }
@@ -1104,9 +1105,9 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
     >
       <ChatMessage
         message={message}
-        actions={ctx.getMessageActions(message)}
-        backgroundToolBlockIds={ctx.backgroundToolBlockIds}
-        nextStepActions={ctx.nextStepActions}
+        actions={share.actions}
+        backgroundToolBlockIds={share.backgroundToolBlockIds}
+        nextStepActions={share.nextStepActions}
         part={part}
       />
     </div>
@@ -1263,25 +1264,23 @@ function CourierTimelineRow({
   part,
   marks,
   highlightRow,
+  share,
 }: {
   rowKey: string;
   message: ChatMessageModel;
   part: TranscriptRowPart | null;
   marks: CourierThreadMarks;
   highlightRow: boolean;
+  share: ChatTimelineRowShare;
 }) {
-  const ctx = use(ChatTimelineRowCtx);
   const pullRequestCards = use(CourierPullRequestCardsContext);
   const readingWidth = useReadingWidthStyle();
   // A phone's line opens in place, growing its row while it is open.
   const phone = useIsMobileViewport();
-  if (ctx === null) {
-    throw new Error("ChatTimelineRow must render inside ChatTimeline");
-  }
   const day = marks.dayBefore.get(rowKey);
   const cardRunTime = marks.cardRunTime.get(rowKey) ?? null;
   const cards = rowPullRequestCards(pullRequestCards, message.id, part);
-  const actions = ctx.getMessageActions(message);
+  const { actions } = share;
   const ending =
     cards.below === null && cardRunTime === null
       ? courierRowEnding({ message, part, marks, actions })
@@ -1317,8 +1316,8 @@ function CourierTimelineRow({
       <ChatMessage
         message={message}
         actions={actions}
-        backgroundToolBlockIds={ctx.backgroundToolBlockIds}
-        nextStepActions={ctx.nextStepActions}
+        backgroundToolBlockIds={share.backgroundToolBlockIds}
+        nextStepActions={share.nextStepActions}
         part={part}
       />
       {cards.below === null ? null : (

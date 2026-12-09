@@ -38,10 +38,18 @@ export interface ConversationSeedHostPin {
   readonly hostClient: HostClient<HostRpcRegistry> | null;
 }
 
+/**
+ * The latest conversation's workspace seed, and whether the binding it is
+ * built from is still being read: until that read lands, the seed reads as
+ * absent, the same as for a conversation with no binding.
+ */
 export function useLatestConversationWorkspaceSeed(
   epicId: string | null,
   pin: ConversationSeedHostPin | null,
-): LatestConversationWorkspaceSeed | null {
+): {
+  readonly seed: LatestConversationWorkspaceSeed | null;
+  readonly pending: boolean;
+} {
   const projection = useActiveEpicProjection(epicId);
   const latestOwner = useMemo(
     () => latestCreatedConversationOwner(projection),
@@ -85,7 +93,7 @@ export function useLatestConversationWorkspaceSeed(
   );
   const binding = bindingQuery.data?.binding ?? null;
 
-  return useMemo(() => {
+  const seed = useMemo(() => {
     if (!canReadBinding) return null;
     const seed = buildForkWorkspaceSeed({
       binding,
@@ -99,6 +107,12 @@ export function useLatestConversationWorkspaceSeed(
       sourceOwnerKind: latestOwner.ownerKind,
     };
   }, [binding, canReadBinding, latestOwner, seedHostId, stagedIntent]);
+  return {
+    seed,
+    // `isLoading` is a first fetch in flight, so a read the owner rules out
+    // (a disabled query) is never pending.
+    pending: bindingQuery.isLoading,
+  };
 }
 
 export function latestCreatedConversationOwner(

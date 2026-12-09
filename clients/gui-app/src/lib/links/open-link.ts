@@ -3,7 +3,10 @@ import { parseHttpUrl } from "@/lib/browser-view/browser-tab-display";
 import { isConfigurableLinkKind, type LinkKind } from "@/lib/links/link-kind";
 import { useLinkTarget } from "@/lib/links/link-target-context";
 import { isMobileApp } from "@/lib/mobile-app";
-import { useOpenBrowserUrl } from "@/lib/links/open-browser-url";
+import {
+  useIsRemoteLoopbackUrl,
+  useOpenBrowserUrl,
+} from "@/lib/links/open-browser-url";
 import { useOpenExternalLink } from "@/lib/links/open-external-link";
 import type { TileOpenModifiers } from "@/lib/canvas/tile-open/intent";
 import {
@@ -32,10 +35,14 @@ export type OpenLink = (
  * 1. a non-http(s) scheme or a hard-external kind goes to the OS browser -
  *    there is nothing a browser tile could do with `mailto:` or an OAuth
  *    device grant;
- * 2. `ctrl`/`meta` forces external, `alt` inverts the configured mode;
- * 3. otherwise the per-kind setting decides, and an in-app open goes through
+ * 2. a loopback page on another computer opens in the app on that computer
+ *    whatever was asked, modifiers and setting included: this machine's
+ *    browser, or the phone's, would load its own port instead;
+ * 3. `ctrl`/`meta` forces external, `alt` inverts the configured mode;
+ * 4. otherwise the per-kind setting decides, and an in-app open goes through
  *    {@link useOpenBrowserUrl} - except in the installed mobile app, where
- *    every web link lands in the phone's own browser (see `useLinkOpeners`).
+ *    every other web link lands in the phone's own browser (see
+ *    `useLinkOpeners`).
  *
  * Terminal links additionally record their dev-server origin, which is what
  * populates the detected-origins list in settings.
@@ -89,7 +96,7 @@ export function useOpenLinkWithPending(): OpenLinkWithPending {
         return openInOsBrowser(trimmed);
       }
       if (event?.ctrlKey === true || event?.metaKey === true) {
-        return openInOsBrowser(parsed.href);
+        return openWebUrlIn(parsed.href, "external", modifiersOf(event));
       }
       const mode = linkOpenModeForKind(
         useSettingsStore.getState().linkOpen,
@@ -125,10 +132,18 @@ export interface OpenLinkIn {
    * land in the OS browser anyway.
    */
   readonly canOpenInApp: boolean;
+  /**
+   * True for a loopback page on another computer, which opens in the app on
+   * that computer even when asked for the OS browser - and even where
+   * {@link canOpenInApp} is false, as in the mobile app - so a menu offers the
+   * in-app choice for it and no external one.
+   */
+  readonly opensOnlyInApp: (url: string) => boolean;
 }
 
 export function useOpenLinkIn(): OpenLinkIn {
-  const { openWebUrlIn, openInOsBrowser, canOpenInApp } = useLinkOpeners();
+  const { openWebUrlIn, openInOsBrowser, canOpenInApp, opensOnlyInApp } =
+    useLinkOpeners();
 
   const openLinkIn = useCallback(
     (url: string, destination: LinkDestination): void => {
@@ -143,7 +158,7 @@ export function useOpenLinkIn(): OpenLinkIn {
     [openInOsBrowser, openWebUrlIn],
   );
 
-  return { openLinkIn, canOpenInApp };
+  return { openLinkIn, canOpenInApp, opensOnlyInApp };
 }
 
 const NO_MODIFIERS: TileOpenModifiers = {
@@ -162,6 +177,11 @@ interface LinkOpeners {
     modifiers: TileOpenModifiers,
   ) => Promise<void>;
   readonly canOpenInApp: boolean;
+  /**
+   * True for a loopback page on another computer: it opens in the app on that
+   * computer wherever it was aimed.
+   */
+  readonly opensOnlyInApp: (url: string) => boolean;
   readonly isPending: boolean;
 }
 
@@ -181,6 +201,7 @@ function useLinkOpeners(): LinkOpeners {
   // the Capacitor entry sets it before the first render.
   const target = isMobileApp() ? null : linkTarget;
   const openBrowserUrl = useOpenBrowserUrl();
+  const isRemoteLoopback = useIsRemoteLoopbackUrl();
   const { isPending, mutateAsync } = useOpenExternalLink();
 
   // Most callers fire and forget, so an unhandled rejection would be the
@@ -197,32 +218,46 @@ function useLinkOpeners(): LinkOpeners {
     [mutateAsync],
   );
 
+  // A loopback page on another computer has one destination, the app on that
+  // computer: this machine's browser, or the phone's, would load its own port.
+  // Only where a canvas can take the tab - elsewhere there is no other way to
+  // open it at all.
+  const opensOnlyInApp = useCallback(
+    (url: string): boolean => linkTarget !== null && isRemoteLoopback(url),
+    [isRemoteLoopback, linkTarget],
+  );
+
   const openWebUrlIn = useCallback(
     (
       webUrl: string,
       destination: LinkDestination,
       modifiers: TileOpenModifiers,
     ): Promise<void> => {
-      if (destination === "external") return openInOsBrowser(webUrl);
-      if (target === null) {
+      const onlyInApp = opensOnlyInApp(webUrl);
+      if (destination === "external" && !onlyInApp) {
+        return openInOsBrowser(webUrl);
+      }
+      const inAppTarget = onlyInApp ? linkTarget : target;
+      if (inAppTarget === null) {
         // This surface has no in-app destination, including the mobile app.
         return openInOsBrowser(webUrl);
       }
       openBrowserUrl({
         url: webUrl,
         modifiers,
-        epicId: target.epicId,
-        viewTabId: target.viewTabId,
+        epicId: inAppTarget.epicId,
+        viewTabId: inAppTarget.viewTabId,
       });
       return Promise.resolve();
     },
-    [openBrowserUrl, openInOsBrowser, target],
+    [linkTarget, openBrowserUrl, openInOsBrowser, opensOnlyInApp, target],
   );
 
   return {
     openInOsBrowser,
     openWebUrlIn,
     canOpenInApp: target !== null,
+    opensOnlyInApp,
     isPending,
   };
 }

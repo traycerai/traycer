@@ -828,6 +828,7 @@ function Transcript(): ReactNode {
           scrollRequest={null}
           onScrollRequestSettled={null}
           onReaderMoved={null}
+          layoutHandleRef={null}
           composerOverlayHeight={0}
           subagentDrillIn={subagentDrillIn}
         />

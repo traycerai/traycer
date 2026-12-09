@@ -64,7 +64,8 @@ export interface HostPageViewPluginSlice {
   /**
    * A view started, loading `url`; views open in the order `open` was called.
    * `url` differs from the one opened when the platform moved the page's host
-   * (iOS opens an IP-literal loopback page at `localhost`).
+   * (iOS opens an IP-literal loopback or unspecified page at `localhost`,
+   * Android an unspecified one).
    */
   addListener(
     eventName: "viewOpened",
@@ -253,6 +254,20 @@ interface LiveConnection {
   readonly connection: ProxiedConnection;
 }
 
+/**
+ * The page as WHATWG spells it, which is how the gate that admitted it read
+ * it (`isOpenableLoopbackPage`): `[0:0:0:0:0:0:0:0]` is `[::]` and `0` is
+ * `0.0.0.0`, the only spellings native moves to `localhost`. A URL that does
+ * not parse goes as it came.
+ */
+function canonicalPageUrl(url: string): string {
+  try {
+    return new URL(url).href;
+  } catch {
+    return url;
+  }
+}
+
 function originAlias(pageUrl: string, loadedUrl: string): OriginAlias | null {
   const page = new URL(pageUrl);
   const loaded = new URL(loadedUrl);
@@ -355,8 +370,9 @@ export function createHostPageViewBridge(
       const asOf = closes;
       await listen();
       if (closes !== asOf) return "closed";
+      const pageUrl = canonicalPageUrl(url);
       const entry: ViewEntry = {
-        url,
+        url: pageUrl,
         connect,
         handle: {
           // Native closes whichever view is current, and any open waiting.
@@ -380,7 +396,7 @@ export function createHostPageViewBridge(
       };
       waiting.push(entry);
       try {
-        const { reason } = await plugin.open({ url });
+        const { reason } = await plugin.open({ url: pageUrl });
         return isCloseReason(reason) ? reason : "ended";
       } finally {
         if (entry.viewId !== null) views.delete(entry.viewId);
