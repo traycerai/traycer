@@ -12,6 +12,7 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
+import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
   installFakeWebLocks,
@@ -113,6 +114,21 @@ async function typeAndNeverConfirm(world: World): Promise<void> {
   await waitFor(async () =>
     expect((await journalKeys()).length).toBeGreaterThan(0),
   );
+}
+
+/** Holds every body install of the world's workers, and every frame after it, until the answer. */
+function holdInstalls(world: World): () => void {
+  const answers = world.rig.transportSpy.workers.map((worker) =>
+    worker.holdMainFramesFrom(
+      (message) =>
+        isMainToWorkerFrame(message) &&
+        message.frame === "call" &&
+        message.call.kind === "body/materialize",
+    ),
+  );
+  return () => {
+    for (const answer of answers) answer();
+  };
 }
 
 /** The app ends: nothing of its teardown runs, and its locks are let go. */
@@ -958,7 +974,7 @@ describe("review of the device copy", () => {
     expect(third.occurrences(end.shown ?? [], MORE)).toBe(0);
   }, 20_000);
 
-  it("a hand-off that arrives during a composition goes read-only and takes nothing until it ends, then places the words", async () => {
+  it("a hand-off that arrives during a composition stays editable and takes nothing until it ends, then goes read-only once and places the words", async () => {
     const name = nextName();
     const first = await startWorld({ name, userId: FIRST_ACCOUNT });
     await typeAndNeverConfirm(first);
@@ -1034,6 +1050,61 @@ describe("review of the device copy", () => {
     expect(second.occurrences(end.shown ?? [], WORDS)).toBe(1);
   }, 20_000);
 
+  it("a window re-armed after a composition gave the records back gives them back again at its bound if no install places them", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    const held = (timeouts ??= captureTimeouts([RESTORE_HOLD_MS], null));
+    const composing = { open: false };
+    const handoffs: RecordingBodyEditorHandoff[] = [];
+    const second = await startWorld({
+      name,
+      userId: FIRST_ACCOUNT,
+      editorDrain: () => !composing.open,
+      onEditorHandoff: (editor) => handoffs.push(editor),
+    });
+
+    const release = locks.holdQueries();
+    first.registry.releaseOpenEpicSession(first.epicId);
+    await waitFor(async () =>
+      expect((await journalKeys()).some((key) => key[3] === "")).toBe(true),
+    );
+    await second.rig.drive();
+    composing.open = true;
+    release();
+    await second.rig.drive();
+    expect(second.rig.snapshot().suspensions).toEqual([]);
+    // The records are back with the journal and the first take's bound is over.
+    await waitFor(() => expect(held.pending(RESTORE_HOLD_MS)).toBe(0));
+
+    // The composition ends and the take runs again, but no install lands.
+    const answer = holdInstalls(second);
+    composing.open = false;
+    act(() => {
+      for (const editor of handoffs) editor.notifyInputSettled();
+    });
+    await waitFor(() =>
+      expect(second.rig.snapshot().suspensions).toEqual([
+        `${POOL_HOST_ID}:true`,
+      ]),
+    );
+    await waitFor(() =>
+      expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0),
+    );
+
+    held.fire(RESTORE_HOLD_MS);
+    await waitFor(() =>
+      expect(second.rig.snapshot().suspensions).toEqual([
+        `${POOL_HOST_ID}:true`,
+        `${POOL_HOST_ID}:false`,
+      ]),
+    );
+    expect(second.rig.snapshot().shown).toEqual(line());
+    expect(await journalKeys()).toHaveLength(1);
+    answer();
+    await second.rig.drive();
+    expect(second.rig.snapshot().shown).toEqual(line());
+  }, 20_000);
   it("two hand-offs close together are one window: the body goes read-only once and both batches are placed", async () => {
     const name = nextName();
     const first = await startWorld({ name, userId: FIRST_ACCOUNT });
@@ -1066,5 +1137,64 @@ describe("review of the device copy", () => {
     const end = second.rig.snapshot();
     expect(second.occurrences(end.pool, WORDS)).toBe(1);
     expect(second.occurrences(end.pool, MORE)).toBe(1);
+  }, 20_000);
+
+  it("the task closed in one window mid-take and opened in another that sees that window alive: the second shows the words once", async () => {
+    const name = nextName();
+    const dead = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(dead);
+    endProcess();
+
+    const { world: closing, release } = await startWorldWhileJournalHeld(
+      { name, userId: FIRST_ACCOUNT },
+      () => locks.holdQueries(),
+    );
+    // The window's take of the dead window's words is still reading when the
+    // person closes the task there.
+    closing.registry.releaseOpenEpicSession(closing.epicId);
+    release();
+    await closing.rig.drive();
+
+    // The closing window stays alive: its lock is held.
+    const opening = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await waitFor(() =>
+      expect(opening.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await opening.rig.poolAnswers(undefined, undefined);
+    const end = opening.rig.snapshot();
+    expect(end.pool).toEqual(line(WORDS));
+    expect(opening.occurrences(end.shown ?? [], WORDS)).toBe(1);
+  }, 20_000);
+
+  it("kept words read in time are placed by the first install however late it comes", async () => {
+    const name = nextName();
+    const dead = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(dead);
+    endProcess();
+
+    const held = (timeouts ??= captureTimeouts([RESTORE_HOLD_MS], null));
+    const kept = (await journalKeys()).map((key) => key[3]);
+    const gate = Promise.withResolvers<void>();
+    const opening = startWorld({
+      name,
+      userId: FIRST_ACCOUNT,
+      seedGate: gate.promise,
+    });
+    // The read answered: the records are this window's. The first install is
+    // still waiting for the body when the bound passes.
+    await waitFor(async () => {
+      const writers = (await journalKeys()).map((key) => key[3]);
+      expect(writers.some((writer) => !kept.includes(writer))).toBe(true);
+    });
+    held.fire(RESTORE_HOLD_MS);
+    gate.resolve();
+    const second = await opening;
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await second.rig.poolAnswers(undefined, undefined);
+    const end = second.rig.snapshot();
+    expect(end.pool).toEqual(line(WORDS));
+    expect(second.occurrences(end.shown ?? [], WORDS)).toBe(1);
   }, 20_000);
 });

@@ -72,7 +72,7 @@ it("withdraws the old editor's writer as soon as a restart candidate denies acce
   assertTestFixture(candidateWorker, "expected candidate worker");
 
   let chatReadSent = false;
-  const releaseRead = outgoingWorker.holdNextMainFrame((data) => {
+  const releaseRead = outgoingWorker.holdMainFramesFrom((data) => {
     if (
       !isMainToWorkerFrame(data) ||
       data.frame !== "call" ||
@@ -179,7 +179,7 @@ it("keeps the outgoing writer while a live pool winner loses proof during the ch
     expect(original.store.getState().holdsPendingChatCreations).toBe(true),
   );
   let chatReadSent = false;
-  const releaseRead = outgoingWorker.holdNextMainFrame((data) => {
+  const releaseRead = outgoingWorker.holdMainFramesFrom((data) => {
     if (
       !isMainToWorkerFrame(data) ||
       data.frame !== "call" ||
@@ -356,7 +356,7 @@ it("keeps the outgoing writer while a selected pool worker dies during the chat 
   if (readOnlyFrame.kind !== "doc")
     throw new Error("expected a read-only doc frame");
   let chatReadSent = false;
-  const releaseRead = outgoingWorker.holdNextMainFrame((data) => {
+  const releaseRead = outgoingWorker.holdMainFramesFrom((data) => {
     if (
       !isMainToWorkerFrame(data) ||
       data.frame !== "call" ||

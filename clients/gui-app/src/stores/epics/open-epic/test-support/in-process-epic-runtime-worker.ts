@@ -65,6 +65,7 @@ export interface InProcessEpicRuntimeWorker {
   deliverNext(): Promise<boolean>;
   /** Holds one matching main-to-worker bridge frame while other frames pass. */
   holdNextMainFrame(matches: (message: unknown) => boolean): () => void;
+  holdMainFramesFrom(matches: (message: unknown) => boolean): () => void;
   /**
    * Change delivery for every frame from here on.
    *
@@ -124,6 +125,7 @@ function createInProcessWorker(
     flush: () => pair.flush(),
     deliverNext: () => pair.deliverNext(),
     holdNextMainFrame: (matches) => pair.holdNextMainFrame(matches),
+    holdMainFramesFrom: (matches) => pair.holdMainFramesFrom(matches),
     setDelivery: (next) => {
       pair.setDelivery(next);
     },

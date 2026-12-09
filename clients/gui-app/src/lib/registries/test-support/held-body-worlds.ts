@@ -44,6 +44,8 @@ export interface WorldOptions {
   readonly editorDrain?: () => boolean;
   /** Called with each mounted editor hand-off the window registers. */
   readonly onEditorHandoff?: (editor: RecordingBodyEditorHandoff) => void;
+  /** The computer's body is not served until this settles: its first install waits. */
+  readonly seedGate?: Promise<void>;
 }
 
 type RigModule =
@@ -102,6 +104,7 @@ export async function startWorld(options: WorldOptions): Promise<World> {
       ...(options.onEditorHandoff === undefined
         ? {}
         : { onEditorHandoff: options.onEditorHandoff }),
+      ...(options.seedGate === undefined ? {} : { seedGate: options.seedGate }),
     });
   const rig = await open();
   return {

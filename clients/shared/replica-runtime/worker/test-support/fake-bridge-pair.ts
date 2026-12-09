@@ -87,8 +87,19 @@ export interface FakeBridgePair {
    * primitive whose whole value is being a dumb pipe.
    */
   setDelivery(next: FakeBridgeDelivery): void;
-  /** Holds the next matching frame from main to worker without queuing other frames. */
+  /**
+   * Holds the next matching frame from main to worker without queuing other
+   * frames. Later frames overtake the held one, a reordering production's
+   * single, in-order port never makes, so a test that holds a frame to delay
+   * its answer reaches states production cannot; `holdMainFramesFrom` keeps
+   * the order.
+   */
   holdNextMainFrame(matches: (message: unknown) => boolean): () => void;
+  /**
+   * Holds the next matching frame from main to worker and every main frame
+   * after it, in order, as a slow worker would; the answer delivers them.
+   */
+  holdMainFramesFrom(matches: (message: unknown) => boolean): () => void;
 }
 
 export type FakeBridgeDelivery = "sync" | "queued";
@@ -109,6 +120,8 @@ export function createFakeBridgePair(
   let deliveryMode: FakeBridgeDelivery = delivery;
   let heldMainMatch: ((message: unknown) => boolean) | null = null;
   let releaseHeldMainFrame: (() => void) | null = null;
+  let fifoMainMatch: ((message: unknown) => boolean) | null = null;
+  let fifoMainFrames: Array<() => void> | null = null;
 
   const mainListeners = new Set<(message: unknown) => void>();
   const workerListeners = new Set<(message: unknown) => void>();
@@ -139,6 +152,15 @@ export function createFakeBridgePair(
           // mutate the collection being walked.
           for (const listener of [...peers]) listener(delivered);
         };
+        if (record === fromMain && fifoMainFrames !== null) {
+          fifoMainFrames.push(deliver);
+          return;
+        }
+        if (record === fromMain && fifoMainMatch?.(delivered) === true) {
+          fifoMainMatch = null;
+          fifoMainFrames = [deliver];
+          return;
+        }
         if (record === fromMain && heldMainMatch?.(delivered) === true) {
           heldMainMatch = null;
           releaseHeldMainFrame = deliver;
@@ -230,6 +252,21 @@ export function createFakeBridgePair(
         const release = releaseHeldMainFrame;
         releaseHeldMainFrame = null;
         release?.();
+      };
+    },
+    holdMainFramesFrom(matches): () => void {
+      if (fifoMainMatch !== null || fifoMainFrames !== null) {
+        throw new Error("fake bridge pair already holds main frames");
+      }
+      fifoMainMatch = matches;
+      return () => {
+        fifoMainMatch = null;
+        const frames = fifoMainFrames ?? [];
+        fifoMainFrames = null;
+        for (const deliver of frames) {
+          if (deliveryMode === "sync") deliver();
+          else queue.push(deliver);
+        }
       };
     },
     sever(): void {

@@ -20145,7 +20145,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     const outgoingWorker = spy.workers.at(0);
     assertTestFixture(outgoingWorker, "expected the outgoing worker");
     let readSent = false;
-    const releaseRead = outgoingWorker.holdNextMainFrame((message) => {
+    const releaseRead = outgoingWorker.holdMainFramesFrom((message) => {
       if (typeof message !== "object" || message === null) return false;
       const frame: unknown = Reflect.get(message, "frame");
       const call: unknown = Reflect.get(message, "call");
@@ -20788,7 +20788,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     );
     const outgoingWorker = spy.workers.at(1);
     assertTestFixture(outgoingWorker, "expected the outgoing pool worker");
-    const releasePendingRead = outgoingWorker.holdNextMainFrame((message) => {
+    const releasePendingRead = outgoingWorker.holdMainFramesFrom((message) => {
       if (typeof message !== "object" || message === null) return false;
       const frame: unknown = Reflect.get(message, "frame");
       const call: unknown = Reflect.get(message, "call");
