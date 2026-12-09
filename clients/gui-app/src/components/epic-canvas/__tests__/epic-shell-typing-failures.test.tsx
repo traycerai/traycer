@@ -19,6 +19,7 @@ import {
 import {
   exerciseFirstOpenAnswersLate,
   exerciseMountedMove,
+  exerciseMoveToFailedComputerNamesIt,
   exerciseMoveToSlowComputer,
   exerciseNoHostAvailable,
 } from "./epic-shell-typing-fixture";
@@ -38,6 +39,8 @@ describe("canvas structure during a server move", () => {
     exerciseFirstOpenAnswersLate());
   it("keeps the displayed task and finishes a move to a computer that answers after the deadline", () =>
     exerciseMoveToSlowComputer());
+  it("names the computer the person named, never its id, on the card when a move to it fails", () =>
+    exerciseMoveToFailedComputerNamesIt());
   it("keeps the canvas usable, the editor focused and the keys landing while no host is available", () =>
     exerciseNoHostAvailable());
 });
