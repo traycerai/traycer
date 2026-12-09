@@ -636,7 +636,7 @@ describe("remote-partition-store", () => {
     expect(afterFlush.pendingForgetAt).toBeNull();
   });
 
-  it("keeps a pending removal of each copy of a key, so a home holding the older copy still gets its removal, and lets one naming no value replace them", async () => {
+  it("keeps a pending removal of each copy of a key, two at one time included, so a home holding either still gets its removal, and lets one naming no value replace them", async () => {
     await recordRemotePartition({
       userId: "user-a",
       hostId: "host-1",
@@ -678,6 +678,21 @@ describe("remote-partition-store", () => {
     expect(await pendingRemovedKeys()).toEqual([
       [1_000, [endsCopy("session-a")]],
       [2_500, [endsCopy("session-b")]],
+    ]);
+
+    // Two copies ended at one time stay two values on the one row, across a
+    // restart, and a later removal of one takes only that one.
+    await record(endsCopy("session-c"), 2_500);
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    expect(await pendingRemovedKeys()).toEqual([
+      [1_000, [endsCopy("session-a")]],
+      [2_500, [endsCopy("session-c"), endsCopy("session-b")]],
+    ]);
+    await record(endsCopy("session-b"), 2_800);
+    expect(await pendingRemovedKeys()).toEqual([
+      [1_000, [endsCopy("session-a")]],
+      [2_500, [endsCopy("session-c")]],
+      [2_800, [endsCopy("session-b")]],
     ]);
 
     await record(endsCopy(null), 3_000);

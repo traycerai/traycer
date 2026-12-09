@@ -60,10 +60,13 @@ const pendingRemovalSchema = z.strictObject({
   capturedAt: z.number(),
 });
 type PendingRemotePartitionRemoval = z.infer<typeof pendingRemovalSchema>;
-/** A pending removal with the value it names, as the two files hold them. */
+/**
+ * A pending removal with the values it names, as the two files hold them:
+ * `null` names no value, so it ends any copy of its key.
+ */
 interface PendingRemovalCopy {
   readonly removal: PendingRemotePartitionRemoval;
-  readonly valueDigest: string | null;
+  readonly valueDigests: readonly string[] | null;
 }
 
 /**
@@ -78,7 +81,12 @@ interface PendingRemovalCopy {
 const REMOVAL_DIGESTS_FILE_NAME =
   "browser-remote-partition-removal-digests.json";
 const removalDigestsSchema = z.strictObject({
-  digests: z.record(z.string(), z.string()),
+  /**
+   * The values a row names: one as a string, as a desktop before lists wrote
+   * and still reads, or several as a list, when one window ended several
+   * copies of its key (a rotation and a sign-out).
+   */
+  digests: z.record(z.string(), z.union([z.string(), z.array(z.string())])),
 });
 type RemovalDigests = z.infer<typeof removalDigestsSchema>;
 const EMPTY_REMOVAL_DIGESTS: RemovalDigests = { digests: {} };
@@ -171,8 +179,8 @@ const EMPTY_INDEX: RemotePartitionIndex = { entries: [] };
 let store: StrictJsonFileStore<RemotePartitionIndex> | null = null;
 let persisted: readonly RemotePartitionEntry[] = [];
 let digestStore: StrictJsonFileStore<RemovalDigests> | null = null;
-/** Every pending row's digest, as {@link REMOVAL_DIGESTS_FILE_NAME} holds it. */
-let removalDigests: ReadonlyMap<string, string> = new Map();
+/** Every pending row's digests, as {@link REMOVAL_DIGESTS_FILE_NAME} holds them. */
+let removalDigests: ReadonlyMap<string, readonly string[]> = new Map();
 let unansweredStore: StrictJsonFileStore<UnansweredRemovals> | null = null;
 /** Oldest first, as {@link UNANSWERED_REMOVALS_FILE_NAME} holds them. */
 let unanswered: readonly UnansweredRemoval[] = [];
@@ -229,7 +237,12 @@ export async function initRemotePartitionStore(
     (value) =>
       removalDigestsSchema.safeParse(value).data ?? EMPTY_REMOVAL_DIGESTS,
   );
-  removalDigests = new Map(Object.entries((await digestStore.load()).digests));
+  removalDigests = new Map(
+    Object.entries((await digestStore.load()).digests).map(([id, digests]) => [
+      id,
+      typeof digests === "string" ? [digests] : digests,
+    ]),
+  );
   unansweredStore = createJsonFileStore<UnansweredRemovals>(
     join(dirname(filePath), UNANSWERED_REMOVALS_FILE_NAME),
     EMPTY_UNANSWERED_REMOVALS,
@@ -481,7 +494,7 @@ function pendingRemovalDigestId(
  * its removal naming no value after a restart, never a removal lost.
  */
 async function writeRemovalDigests(
-  recorded: ReadonlyMap<string, string | null>,
+  recorded: ReadonlyMap<string, readonly string[] | null>,
 ): Promise<void> {
   const live = new Set(
     persisted.flatMap((entry) =>
@@ -491,15 +504,22 @@ async function writeRemovalDigests(
     ),
   );
   const next = new Map(removalDigests);
-  for (const [id, digest] of recorded) {
-    if (digest === null) next.delete(id);
-    else next.set(id, digest);
+  for (const [id, digests] of recorded) {
+    if (digests === null) next.delete(id);
+    else next.set(id, digests);
   }
   removalDigests = new Map([...next].filter(([id]) => live.has(id)));
   if (digestStore === null) return;
   try {
     await digestStore.saveStrict({
-      digests: Object.fromEntries(removalDigests),
+      digests: Object.fromEntries(
+        [...removalDigests].map(([id, digests]) => [
+          id,
+          digests.length === 1 && digests[0] !== undefined
+            ? digests[0]
+            : [...digests],
+        ]),
+      ),
     });
   } catch (error) {
     log.warn("[remote-network] pending removal digests not written", {
@@ -726,7 +746,7 @@ export function recordPendingRemotePartitionRemovals(input: {
         ...(pendingByKey.get(keyId) ?? []),
         {
           removal: item,
-          valueDigest:
+          valueDigests:
             removalDigests.get(
               pendingRemovalDigestId(existing.partition, item),
             ) ?? null,
@@ -734,39 +754,59 @@ export function recordPendingRemotePartitionRemovals(input: {
       ]);
     }
     let added = false;
-    const recordedDigests = new Map<string, string | null>();
+    const recordedDigests = new Map<string, readonly string[] | null>();
     for (const { valueDigest, ...key } of input.removedKeys) {
       const id = cookieKeyId(key);
       if (presentIds.has(id)) continue;
       const keyId = `${input.domain}\u0000${id}`;
-      let capturedAt = input.capturedAt;
-      let recordedDigest = valueDigest;
+      const priors = pendingByKey.get(keyId) ?? [];
       // A removal ends one copy of its key, or any copy when it names no
-      // value: it replaces only a pending removal whose copy it also ends. A
-      // pending removal of another copy stays, since the home may still hold
-      // that one. Two rows of a key captured at the same time cannot keep
-      // apart the values they name, so they become one row naming no value,
-      // which ends whichever copy the home holds (a rotation and a sign-out
-      // in one window name both).
-      const kept: PendingRemovalCopy[] = [];
-      for (const prior of pendingByKey.get(keyId) ?? []) {
-        if (valueDigest === null || prior.valueDigest === valueDigest) {
+      // value. It takes over the pending removals of the copies it also ends,
+      // and their time, and leaves every other copy's: the home may still hold
+      // that one. One row per key per time, so a row at the time it lands on
+      // keeps every value both name; a row naming no value still names none.
+      // Never collapsed to no value: a home whose own page wrote another copy
+      // since keeps it.
+      const remaining = (
+        prior: PendingRemovalCopy,
+      ): readonly string[] | null => {
+        if (valueDigest === null) return [];
+        if (prior.valueDigests === null) return null;
+        return prior.valueDigests.filter((digest) => digest !== valueDigest);
+      };
+      let capturedAt = input.capturedAt;
+      for (const prior of priors) {
+        if (
+          valueDigest === null ||
+          (prior.valueDigests?.includes(valueDigest) ?? false)
+        ) {
           capturedAt = Math.max(capturedAt, prior.removal.capturedAt);
-        } else if (prior.removal.capturedAt === input.capturedAt) {
-          recordedDigest = null;
-        } else {
-          kept.push(prior);
         }
       }
+      let valueDigests: readonly string[] | null =
+        valueDigest === null ? null : [valueDigest];
+      const kept: PendingRemovalCopy[] = [];
+      for (const prior of priors) {
+        const rest = remaining(prior);
+        if (rest !== null && rest.length === 0) continue;
+        if (prior.removal.capturedAt === capturedAt) {
+          valueDigests =
+            rest === null || valueDigests === null
+              ? null
+              : [...new Set([...valueDigests, ...rest])];
+          continue;
+        }
+        kept.push({ removal: prior.removal, valueDigests: rest });
+      }
       const removal = { domain: input.domain, key, capturedAt };
-      pendingByKey.set(keyId, [
-        ...kept,
-        { removal, valueDigest: recordedDigest },
-      ]);
-      recordedDigests.set(
-        pendingRemovalDigestId(existing.partition, removal),
-        recordedDigest,
-      );
+      const copies = [...kept, { removal, valueDigests }];
+      pendingByKey.set(keyId, copies);
+      for (const copy of copies) {
+        recordedDigests.set(
+          pendingRemovalDigestId(existing.partition, copy.removal),
+          copy.valueDigests,
+        );
+      }
       added = true;
     }
     if (!pruned && !added) return;
@@ -820,20 +860,23 @@ function groupPendingRemovalsByDomain(
   >();
   for (const item of removals) {
     const key = `${item.domain}\u0000${item.capturedAt}`;
-    const removedKey: BrowserRemovedCookieKey = {
+    // One removal per value the row names, or one naming none.
+    const digests: readonly (string | null)[] = removalDigests.get(
+      pendingRemovalDigestId(partition, item),
+    ) ?? [null];
+    const removedKeys = digests.map((valueDigest): BrowserRemovedCookieKey => ({
       ...item.key,
-      valueDigest:
-        removalDigests.get(pendingRemovalDigestId(partition, item)) ?? null,
-    };
+      valueDigest,
+    }));
     const existing = buckets.get(key);
     if (existing === undefined) {
       buckets.set(key, {
         domain: item.domain,
         capturedAt: item.capturedAt,
-        removedKeys: [removedKey],
+        removedKeys,
       });
     } else {
-      existing.removedKeys.push(removedKey);
+      existing.removedKeys.push(...removedKeys);
     }
   }
   return [...buckets.values()]
