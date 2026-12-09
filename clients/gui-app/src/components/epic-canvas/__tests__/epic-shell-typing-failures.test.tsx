@@ -1,4 +1,4 @@
-import { act, fireEvent, waitFor } from "@testing-library/react";
+import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   FakePoolEndpoint,
@@ -16,7 +16,13 @@ import {
   servedTasksLoseTheirPoolFloor,
   useCloudRefusalHooks,
 } from "./epic-shell-cloud-refusal-fixture";
-import { exerciseMountedMove } from "./epic-shell-typing-fixture";
+import {
+  exerciseFirstOpenAnswersLate,
+  exerciseMountedMove,
+  exerciseMoveToFailedComputerNamesIt,
+  exerciseMoveToSlowComputer,
+  exerciseNoHostAvailable,
+} from "./epic-shell-typing-fixture";
 
 const TASK_LANES_ABSENT = ["epic.state.subscribe", "artifact.subscribe"];
 
@@ -29,6 +35,14 @@ describe("canvas structure during a server move", () => {
     exerciseMountedMove("slow-pool-outgoing-worker-fatal-retarget", undefined));
   it("keeps the document mounted when a candidate worker dies", () =>
     exerciseMountedMove("slow-pool-worker-fatal", undefined));
+  it("finishes a first open on Traycer cloud that answers after the deadline, with no Retry", () =>
+    exerciseFirstOpenAnswersLate());
+  it("keeps the displayed task and finishes a move to a computer that answers after the deadline", () =>
+    exerciseMoveToSlowComputer());
+  it("names the computer the person named, never its id, on the card when a move to it fails", () =>
+    exerciseMoveToFailedComputerNamesIt());
+  it("keeps the canvas usable, the editor focused and the keys landing while no host is available", () =>
+    exerciseNoHostAvailable());
 });
 
 describe("the card when Traycer cloud cannot open a task", () => {
@@ -38,9 +52,9 @@ describe("the card when Traycer cloud cannot open a task", () => {
     socket: PoolEndpointSocket,
     details: Record<string, unknown>,
   ): void {
-    const status = socket.subscriptions.find(
-      ({ method }) => method === "epic.status.subscribe",
-    );
+    const status = socket.subscriptions
+      .filter(({ method }) => method === "epic.status.subscribe")
+      .at(-1);
     if (status === undefined) throw new Error("expected the status lane");
     act(() =>
       socket.sendFatal(status.streamId, {
@@ -174,7 +188,7 @@ describe("the card when Traycer cloud cannot open a task", () => {
     expect(kindsSeen.slice(seenBefore)).not.toContain("establishing");
   });
 
-  it("shows Retry, not the unserved copy, when a retryable capacity refusal outlasts the establishing deadline, and Retry opens the task once memory is free", async () => {
+  it("keeps connecting with Retry, not the unserved copy, when a retryable capacity refusal outlasts the establishing deadline, and opens the task by itself once memory is free", async () => {
     const endpoint = new FakePoolEndpoint("wss://pool.test/capacity", {
       omittedStreamMethods: [],
       acknowledgeOpen: true,
@@ -186,31 +200,60 @@ describe("the card when Traycer cloud cannot open a task", () => {
     await waitFor(() =>
       expect(socketAt(0).subscriptions.length).toBeGreaterThan(0),
     );
-    refuseStatusLane(socketAt(0), {
-      retryable: true,
-      taskUnavailable: "capacity",
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
-    });
-    const retry = await waitFor(() =>
-      result.getByRole("button", { name: "Retry" }),
-    );
+    const socket = socketAt(0);
+    const statusStreams = (): number[] =>
+      socket.subscriptions
+        .filter(({ method }) => method === "epic.status.subscribe")
+        .map(({ streamId }) => streamId);
+    // When the stream's own re-open subscribes the status lane again.
+    const resubscribedAt: number[] = [];
+    const scripted = endpoint.observer;
+    endpoint.observer = {
+      onSubscribe: (from, streamId, json) => {
+        if (json.method === "epic.status.subscribe")
+          resubscribedAt.push(Date.now());
+        scripted?.onSubscribe(from, streamId, json);
+      },
+      onClientStreamFrame: (from, streamId, json, binary) =>
+        scripted?.onClientStreamFrame(from, streamId, json, binary),
+    };
+
+    const firstRefusalAt = Date.now();
+    refuseStatusLane(socket, { retryable: true, taskUnavailable: "capacity" });
+    await advance(ESTABLISHING_DEADLINE_MS);
+    // A retryable refusal is not definite: the attempt is only slow.
+    const line = result.getByText("Still connecting to Traycer cloud…");
     expect(
-      result.getByText("Couldn't load this task from Traycer cloud."),
+      within(line.parentElement ?? line).getByRole("button", { name: "Retry" }),
     ).toBeTruthy();
+    expect(
+      result.queryByText("Couldn't load this task from Traycer cloud."),
+    ).toBeNull();
     expect(result.queryByText(COMPUTER_COPY)).toBeNull();
     expect(result.queryByText("Update to open this task.")).toBeNull();
 
-    fireEvent.click(retry);
-    await waitFor(() => expect(presentationKind()).toBe("establishing"));
-    await waitFor(() =>
-      expect(socketAt(-1).subscriptions.map(({ method }) => method)).toContain(
-        "epic.state.subscribe",
-      ),
+    // Retry is never pressed. The status lane comes back on the same socket,
+    // as a fresh stream, after the stream's own backoff.
+    expect(endpoint.sockets).toHaveLength(1);
+    expect(resubscribedAt).toHaveLength(1);
+    expect(new Set(statusStreams()).size).toBe(2);
+    const secondRefusalAt = Date.now();
+    refuseStatusLane(socket, { retryable: true, taskUnavailable: "capacity" });
+    for (let waited = 0; resubscribedAt.length < 2; waited += 100) {
+      if (waited > 5_000) throw new Error("expected a third status subscribe");
+      await advance(100);
+    }
+    expect(endpoint.sockets).toHaveLength(1);
+    expect(new Set(statusStreams()).size).toBe(3);
+    // The backoff climbs: the second re-open waits longer than the first.
+    expect(resubscribedAt[1] - secondRefusalAt).toBeGreaterThan(
+      resubscribedAt[0] - firstRefusalAt,
     );
-    sendPoolTaskSnapshots(socketAt(-1), "memory-freed", "Task");
+
+    sendPoolTaskSnapshots(socket, "memory-freed", "Task");
     await waitFor(() => expect(presentationKind()).toBe("ready"));
+    expect(result.queryByText("Still connecting to Traycer cloud…")).toBeNull();
+    expect(endpoint.sockets).toHaveLength(1);
   });
 
   it("keeps Retry when an older pool refuses the task without saying why", async () => {
