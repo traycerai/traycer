@@ -607,10 +607,6 @@ import {
   lifecycleReleaseShutdownV10,
 } from "@traycer/protocol/host/lifecycle/contracts";
 import {
-  configAgentMemoriesGetV10,
-  configAgentMemoriesSetV10,
-  configAgentMemoriesSetV11,
-  configAgentMemoriesSetUpgradeV10ToV11,
   configBrowserGetV10,
   configBrowserSetV10,
   configEnvDeleteV10,
@@ -915,8 +911,6 @@ import {
   epicListChatRecordsUpgradeV19ToV110,
   epicListChatRecordsV110,
   epicSetChatAppearanceV10,
-  epicGetChatMemoryV10,
-  epicSetChatMemoryV10,
   epicGetChatRunSettingsDowngradeV20ToV10,
   epicGetChatRunSettingsDowngradeV30ToV10,
   epicGetChatRunSettingsDowngradeV30ToV20,
@@ -7320,37 +7314,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "config.agentMemories.get": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: configAgentMemoriesGetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "config.agentMemories.set": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: configAgentMemoriesSetV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: configAgentMemoriesSetV11,
-          upgradeFromPreviousVersion: configAgentMemoriesSetUpgradeV10ToV11,
-          responseGrowthProjectionGated: true,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "config.visualization.get": {
     degrade: { kind: "unsupported" },
     1: {
@@ -10113,34 +10076,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicSetChatAppearanceV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  // Optional (non-floor) capabilities: a chat's memory text, owner only. An
-  // old peer answers E_HOST_UNSUPPORTED for these calls alone.
-  "epic.getChatMemory": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicGetChatMemoryV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "epic.setChatMemory": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicSetChatMemoryV10,
           upgradeFromPreviousVersion: null,
         },
       },

@@ -952,28 +952,6 @@ describe("settingsSaveItemEdit", () => {
       });
     });
 
-    it("proposes the agent memories setting", () => {
-      expect(
-        settingsSaveItemEdit(
-          {
-            method: "config.agentMemories.set",
-            request: { enabled: false },
-          },
-          EMPTY,
-        ),
-      ).toEqual({
-        kind: "proposal",
-        edit: {
-          kind: "agent_memory",
-          key: "memory",
-          os: null,
-          operation: "put",
-          value: { enabled: false },
-          canonicalValue: '{"enabled":false}',
-        },
-      });
-    });
-
     it("proposes the fallback policy setting", () => {
       expect(
         settingsSaveItemEdit(

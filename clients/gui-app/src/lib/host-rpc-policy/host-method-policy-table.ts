@@ -1400,12 +1400,6 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Setting a chat's memory persists it (optional host capability).
-  "epic.setChatMemory": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   // Archiving a chat or terminal-agent record persists its archived flag
   // (optional host capability).
   "epic.setChatArchived": {
@@ -1686,12 +1680,6 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "epic.getChatRunSettingsBatch": {
-    ...LATEST_SCHEDULING,
-    poll: null,
-  },
-  // A chat's memory moves only when its owner edits it, and the edit
-  // invalidates this key.
-  "epic.getChatMemory": {
     ...LATEST_SCHEDULING,
     poll: null,
   },
@@ -2750,13 +2738,6 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "config.browser.get": { ...LATEST_SCHEDULING, poll: null },
-  // The Settings write observer owns its bounded, single-flight refresh loop.
-  "config.agentMemories.get": { ...LATEST_SCHEDULING, poll: null },
-  "config.agentMemories.set": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   "config.browser.set": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
