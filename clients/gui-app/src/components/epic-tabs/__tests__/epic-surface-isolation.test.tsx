@@ -154,9 +154,14 @@ const hostDirectory = vi.hoisted(() => ({
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =
     await import("@/lib/host/test-support/fake-durable-stream-transport");
+  // No shared session to bring up: both sessions are driven at the worker
+  // seam. One function, so the bridge's environment keeps its identity.
+  const settleSharedSession = (): Promise<"settled"> =>
+    Promise.resolve("settled");
   return {
     useDurableStreamTransportFactory: () =>
       fakeDurableStreamTransports().opener,
+    useSharedSessionAttempt: () => settleSharedSession,
   };
 });
 
