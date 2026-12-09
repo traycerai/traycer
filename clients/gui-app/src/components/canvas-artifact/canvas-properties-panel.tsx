@@ -25,6 +25,7 @@ import {
   type CanvasSelection,
 } from "./canvas-selection-store";
 import { useArtboardEdit } from "./use-artboard-edit";
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 
 function PropertySection(props: {
   readonly title: string;
@@ -76,8 +77,10 @@ function SelectedElementProperties({
   );
   const editable =
     selection.element.marker !== null || selection.element.tid !== null;
-  const disabled = !editable;
+  const { computerNeeded } = mutation;
+  const disabled = !editable || computerNeeded;
   const apply = async (edits: readonly ArtboardEdit[]): Promise<boolean> => {
+    if (computerNeeded) return false;
     setMessage(null);
     try {
       let target = selection;
@@ -117,6 +120,9 @@ function SelectedElementProperties({
       aria-busy={mutation.isPending}
       className="grid min-w-0 gap-3 p-3"
     >
+      {computerNeeded ? (
+        <ComputerNeededState testId="canvas-properties-computer-needed" />
+      ) : null}
       {tab !== "code" ? (
         <div className="flex items-center justify-between gap-2">
           <span className="truncate text-ui-sm font-medium">
@@ -132,7 +138,7 @@ function SelectedElementProperties({
           </CanvasElementMenu>
         </div>
       ) : null}
-      {!editable ? (
+      {!editable && !computerNeeded ? (
         <p className="text-ui-sm text-muted-foreground">
           Ask the agent to change this element.
         </p>
