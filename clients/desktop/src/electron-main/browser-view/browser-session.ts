@@ -395,6 +395,11 @@ export function browserPrimaryRemovalGeneration(): number {
   return primarySiteRemovals.generation();
 }
 
+/** Calls `listener` after each removal the durable `primary` jar performs. */
+export function onBrowserPrimarySiteRemoved(listener: () => void): () => void {
+  return primarySiteRemovals.subscribe(listener);
+}
+
 /**
  * The sites the durable `primary` jar removed a cookie of whose delta has not
  * gone out to its homes yet. Read as a home's write to that jar arrives.

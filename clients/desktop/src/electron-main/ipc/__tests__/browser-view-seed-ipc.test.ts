@@ -51,6 +51,8 @@ const fixture = vi.hoisted(() => ({
   saveLogins: true,
   /** Each site this desktop's own jar removed a cookie of, in order. */
   primaryRemovals: [] as string[],
+  /** Who is told of each removal from this desktop's own jar. */
+  primaryRemovalListeners: new Set<() => void>(),
   /** The account main has verified, whose jar `primary` is; null signed out. */
   verifiedUserId: null as string | null,
   userDataDir: "/tmp/traycer-desktop-seed-test-0",
@@ -109,6 +111,7 @@ const managerOptions = vi.hoisted(() => ({
   seedIsStale: null as
     | ((input: BrowserViewEnsureTab, webContents: unknown) => boolean)
     | null,
+  subscribeSiteRemovals: null as ((listener: () => void) => () => void) | null,
 }));
 
 /** The home networks the registered IPC built, which a seed is measured against. */
@@ -166,9 +169,11 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
         input: BrowserViewEnsureTab,
         webContents: unknown,
       ) => boolean;
+      readonly subscribeSiteRemovals: (listener: () => void) => () => void;
     }) {
       managerOptions.seedStorageState = options.seedStorageState;
       managerOptions.seedIsStale = options.seedIsStale;
+      managerOptions.subscribeSiteRemovals = options.subscribeSiteRemovals;
     }
 
     dispose(): void {}
@@ -181,6 +186,12 @@ vi.mock("../../browser-view/browser-session", () => {
     // The durable jar's removal marks, as the cookie observer feeds them.
     browserPrimaryRemovalGeneration: () => fixture.primaryRemovals.length,
     browserPrimaryUnsentRemovalSites: () => [],
+    onBrowserPrimarySiteRemoved: (listener: () => void) => {
+      fixture.primaryRemovalListeners.add(listener);
+      return () => {
+        fixture.primaryRemovalListeners.delete(listener);
+      };
+    },
     browserPrimarySiteRemovedSince: (site: string, generation: number) =>
       fixture.primaryRemovals.slice(generation).includes(site),
     durablePrimaryPartition: () => fixture.durablePartition,
@@ -497,6 +508,7 @@ describe("createElectronTab storage seed", () => {
     fixture.connectionId = "connection-1";
     fixture.saveLogins = true;
     fixture.primaryRemovals = [];
+    fixture.primaryRemovalListeners.clear();
     fixture.verifiedUserId = null;
     // A fresh userData directory and module registry per test: the forget
     // ledger is real and persists both on disk and in module state, so the
@@ -1076,6 +1088,27 @@ describe("createElectronTab storage seed", () => {
         { name: "sid", domain: "example.test" },
       ]);
       expect(await seedRefusalLines()).toEqual([]);
+    });
+
+    it("tells the manager of each removal from this desktop's own jar or a home's partition, until it stops listening", async () => {
+      const { networks } = await registerSeedPath();
+      const subscribe = managerOptions.subscribeSiteRemovals;
+      if (subscribe === null) {
+        throw new Error("The manager was given no removal signal");
+      }
+      const told = vi.fn();
+      const removeEverywhere = async (): Promise<void> => {
+        await removeFromHomePartition(networks, "host-1", "example.test");
+        for (const listener of fixture.primaryRemovalListeners) listener();
+      };
+
+      const stop = subscribe(told);
+      await removeEverywhere();
+      expect(told).toHaveBeenCalledTimes(2);
+
+      stop();
+      await removeEverywhere();
+      expect(told).toHaveBeenCalledTimes(2);
     });
 
     it("finds a landed seed stale as the home accepts the tab once its site, and only its site, is removed there", async () => {

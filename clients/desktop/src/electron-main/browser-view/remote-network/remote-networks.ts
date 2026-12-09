@@ -747,6 +747,11 @@ export class RemoteNetworks {
       : null;
   }
 
+  /** Calls `listener` after each one-site removal from a remote partition. */
+  onSiteRemoved(listener: () => void): () => void {
+    return this.siteRemovals.subscribe(listener);
+  }
+
   /** Counts every one-site removal from a remote partition, of any home. */
   removalGeneration(): number {
     return this.siteRemovals.generation();

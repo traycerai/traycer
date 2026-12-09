@@ -8,10 +8,20 @@ export class SiteRemovalMarks {
   private count = 0;
   /** The {@link count} at each site's latest removal. */
   private readonly latest = new Map<string, number>();
+  private readonly listeners = new Set<() => void>();
 
   mark(site: string): void {
     this.count += 1;
     this.latest.set(site, this.count);
+    for (const listener of [...this.listeners]) listener();
+  }
+
+  /** Calls `listener` after each removal is marked, until the returned stop. */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   generation(): number {

@@ -54,6 +54,7 @@ import {
   forgetBrowserPrimaryProfileAppliedKeys,
   noteBrowserPrimaryProfileAppliedKeys,
   onBrowserPrimaryProfileDelta,
+  onBrowserPrimarySiteRemoved,
   onBrowserViewCertificateError,
   onBrowserViewDownloadChange,
   onBrowserViewPasskeyRequest,
@@ -914,6 +915,15 @@ export function registerBrowserViewIpc(
           ensureBrowserViewSessionForPartition(durablePartition) &&
         isPrimaryJarWriteStale(primaryJar, scope)
       );
+    },
+    subscribeSiteRemovals: (listener) => {
+      const stopPrimary = onBrowserPrimarySiteRemoved(listener);
+      const stopRemote =
+        remoteNetworks?.onSiteRemoved(listener) ?? (() => undefined);
+      return () => {
+        stopPrimary();
+        stopRemote();
+      };
     },
     observePrimaryProfileOrigin: (url, webContents, profile) => {
       // The primary capture reads the shared jar only. Isolated and remote

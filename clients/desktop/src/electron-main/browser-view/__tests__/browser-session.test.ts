@@ -1206,7 +1206,7 @@ describe("each account's own durable jar", () => {
     expect(domains).toEqual(["user-b:b.test"]);
   });
 
-  it("marks a sign-out in the signed-in account's jar as it happens, before its delta goes", async () => {
+  it("marks a sign-out in the signed-in account's jar as it happens, before its delta goes, and tells its listeners", async () => {
     const mod = await import("../browser-session");
     mod.setBrowserPrimaryAccount("user-a");
     mod.ensureBrowserViewSession(PRIMARY);
@@ -1214,8 +1214,13 @@ describe("each account's own durable jar", () => {
     const session = persistentCookie("user_session", "github.com");
     jar.seed(session);
     const arrived = mod.browserPrimaryRemovalGeneration();
+    const told = vi.fn();
+    const stop = mod.onBrowserPrimarySiteRemoved(told);
 
     jar.signOut(session);
+    stop();
+
+    expect(told).toHaveBeenCalledTimes(1);
 
     expect(mod.browserPrimarySiteRemovedSince("github.com", arrived)).toBe(
       true,
