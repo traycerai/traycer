@@ -108,7 +108,8 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
 vi.mock("../../browser-view/browser-session", () => {
   const durableSession = { partition: fixture.durablePartition };
   return {
-    BROWSER_VIEW_PARTITION: fixture.durablePartition,
+    durablePrimaryPartition: () => fixture.durablePartition,
+    setBrowserPrimaryAccount: vi.fn(() => true),
     createBrowserViewWebPreferences: vi.fn(() => ({})),
     cancelBrowserViewDownload: vi.fn(),
     setBrowserViewOnScreenProbe: vi.fn(),

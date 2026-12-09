@@ -493,6 +493,9 @@ vi.mock("../../browser-view/storage/browser-forget-ledger", () => ({
   browserForgetLedgerFilePath: () => "/tmp/browser-forget-ledger.json",
   initBrowserForgetLedger: () => Promise.resolve(),
 }));
+vi.mock("../../browser-view/storage/browser-legacy-jar", () => ({
+  retireLegacyBrowserJar: () => Promise.resolve(false),
+}));
 vi.mock("../../host/host-key-pins", () => ({
   installDesktopHostKeyPins: () => undefined,
   setHostKeyPinMismatchEmitter: () => undefined,

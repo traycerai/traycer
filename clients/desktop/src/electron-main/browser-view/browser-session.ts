@@ -5,7 +5,7 @@ import {
   type Session,
   type WebPreferences,
 } from "electron";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type {
   BrowserCookieKey,
@@ -31,14 +31,21 @@ import {
   BROWSER_COOKIE_DELTA_WINDOW_MS,
 } from "./storage/browser-cookie-change-observer";
 
-export const BROWSER_VIEW_PARTITION = "persist:traycer-browser";
+/**
+ * The one durable jar every account on this computer shared before each
+ * account got its own. Nothing browses on it any more; it is emptied once,
+ * on the first run that has per-account jars.
+ */
+export const LEGACY_BROWSER_VIEW_PARTITION = "persist:traycer-browser";
+const BROWSER_VIEW_ACCOUNT_PARTITION_PREFIX = "persist:traycer-browser-";
 export const BROWSER_VIEW_EPHEMERAL_PARTITION = "traycer-browser-ephemeral";
 const BROWSER_VIEW_ISOLATED_PARTITION_PREFIX = "traycer-isolated-";
 
 /**
- * Which jar a browser guest gets. `primary` is the one shared identity (user
- * tabs, agent Electron tabs, popups); `isolated` is a per-session throwaway
- * partition that shares cookies with nothing and dies with the session.
+ * Which jar a browser guest gets. `primary` is the signed-in account's
+ * identity (user tabs, agent Electron tabs, popups); `isolated` is a
+ * per-session throwaway partition that shares cookies with nothing and dies
+ * with the session.
  */
 export type BrowserSessionProfile = "primary" | "isolated";
 
@@ -212,8 +219,52 @@ const pendingReleasesByPartition = new Map<string, Promise<void>>();
 const browserCookieDeltaListeners = new Set<
   (delta: BrowserPrimaryProfileDelta) => void
 >();
-/** One per process: the durable `primary` jar is the only observed partition. */
+/**
+ * The observer of the current account's durable jar, the only observed
+ * partition. An account switch ends it, so a delta of one account's jar is
+ * never sent while another account is signed in.
+ */
 let primaryCookieObserver: BrowserCookieChangeObserver | null = null;
+/**
+ * The verified account whose durable jar `primary` names. Null while nobody
+ * is signed in, or the sign-in is not verified: `primary` is then the
+ * throwaway jar, so no account browses on another's sign-ins.
+ */
+let primaryAccountId: string | null = null;
+
+/** The account's own durable jar. Its name carries a hash, not the id. */
+export function browserViewPartitionForAccount(userId: string): string {
+  const digest = createHash("sha256").update(userId).digest("hex");
+  return `${BROWSER_VIEW_ACCOUNT_PARTITION_PREFIX}${digest}`;
+}
+
+/** The verified account's durable jar, or null when there is no such account. */
+export function durablePrimaryPartition(): string | null {
+  return primaryAccountId === null
+    ? null
+    : browserViewPartitionForAccount(primaryAccountId);
+}
+
+/**
+ * Names the verified account `primary` browses as, or null for none. True
+ * when that changed. The previous account's observer ends without flushing:
+ * its homes are no longer this computer's to tell. The new account's jar is
+ * observed at once if it is already open this run, and otherwise when it is.
+ */
+export function setBrowserPrimaryAccount(userId: string | null): boolean {
+  if (userId === primaryAccountId) return false;
+  primaryAccountId = userId;
+  const previous = primaryCookieObserver;
+  primaryCookieObserver = null;
+  previous?.dispose();
+  const partition = durablePrimaryPartition();
+  if (partition === null) return true;
+  const opened = sessionsByPartition.get(partition);
+  if (opened !== undefined) {
+    observePrimaryProfileCookieChanges(partition, opened);
+  }
+  return true;
+}
 
 export function ensureBrowserViewSession(
   request: BrowserSessionProfileRequest,
@@ -248,19 +299,35 @@ export function ensureBrowserViewSessionForPartition(
 }
 
 /**
- * Cookie deltas come from the durable `primary` jar and nowhere else: the
- * ephemeral jar's logins are gone at quit, and an isolated partition shares
- * nothing by construction (spec §6.1).
+ * Empties the jar every account shared before each got its own. It is no
+ * account's jar, so no cookie observer is ever on it, and none of the
+ * removals this fires is reported to a home as a sign-out.
+ */
+export async function clearLegacyBrowserViewJar(): Promise<void> {
+  await ensureBrowserViewSessionForPartition(
+    LEGACY_BROWSER_VIEW_PARTITION,
+  ).clearStorageData();
+}
+
+/**
+ * Cookie deltas come from the current account's durable jar and nowhere
+ * else: the ephemeral jar's logins are gone at quit, an isolated partition
+ * shares nothing by construction (spec §6.1), and another account's jar is
+ * not this account's to report.
  *
- * This runs on the FIRST materialization of that partition, not at app start:
- * the observer's startup grace window is therefore anchored to the user's
- * first browser tile of the run. See `attach()` for what that costs.
+ * This runs on the FIRST materialization of that partition, or on the switch
+ * to its account, not at app start: the observer's startup grace window is
+ * therefore anchored to the account's first browser tile of the run. See
+ * `attach()` for what that costs.
  */
 function observePrimaryProfileCookieChanges(
   partition: string,
   browserSession: Session,
 ): void {
-  if (partition !== BROWSER_VIEW_PARTITION || primaryCookieObserver !== null) {
+  if (
+    partition !== durablePrimaryPartition() ||
+    primaryCookieObserver !== null
+  ) {
     return;
   }
   const observer = new BrowserCookieChangeObserver({
@@ -355,7 +422,8 @@ export function createBrowserViewWebPreferences(
 
 /**
  * The single place that decides whether a guest gets a durable jar. `primary`
- * is durable unless the user turned saved logins off on this machine.
+ * is the verified account's own durable jar, unless the user turned saved
+ * logins off on this machine or no account is verified.
  */
 export function partitionForProfile(
   profile: BrowserSessionProfile,
@@ -369,8 +437,9 @@ export function partitionForProfile(
   if (profile === "isolated") {
     return `${BROWSER_VIEW_ISOLATED_PARTITION_PREFIX}${sessionId}`;
   }
-  return isBrowserSavedLoginsEnabled()
-    ? BROWSER_VIEW_PARTITION
+  const durable = durablePrimaryPartition();
+  return isBrowserSavedLoginsEnabled() && durable !== null
+    ? durable
     : BROWSER_VIEW_EPHEMERAL_PARTITION;
 }
 

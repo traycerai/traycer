@@ -140,12 +140,12 @@ export interface BrowserObservedProfileTraceContext {
 export interface BrowserObservedProfileTarget {
   readonly session: BrowserStorageSession;
   /**
-   * True only for `BROWSER_VIEW_PARTITION`. False means saved logins are off
-   * on this machine and the write is going to the in-memory jar, so no custody
-   * claim is taken at all: a durable mark describes the durable jar, and one
-   * recorded for a cookie that dies at quit would still be there - as a
-   * standing update right over the user's own login - the day they turn saved
-   * logins back on.
+   * True only for the verified account's durable jar. False means saved
+   * logins are off on this machine, or nobody is verified, and the write is
+   * going to the in-memory jar, so no custody claim is taken at all: a
+   * durable mark describes the durable jar, and one recorded for a cookie
+   * that dies at quit would still be there - as a standing update right over
+   * the user's own login - the day they turn saved logins back on.
    *
    * The cost is stated and accepted: in that mode a host may ADD to the
    * ephemeral jar but not update what it added, because nothing recorded that

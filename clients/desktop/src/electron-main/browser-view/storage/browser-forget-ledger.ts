@@ -1,4 +1,5 @@
 import { app } from "electron";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -58,6 +59,11 @@ import {
  * Two files would be two answers to "what does this machine remember about the
  * user's logins".
  *
+ * ONE LEDGER PER ACCOUNT. Each account browses on its own durable jar, so
+ * each has its own ledger, kept in one file under a hash of the account id.
+ * Only the verified account's ledger is read or written; with no such account
+ * the ledger is an empty one held in memory, for the throwaway jar.
+ *
  * KNOWN LIMITATION, accepted (single primary desktop is the supported model):
  * this ledger is per machine, and a forget performed here
  * is never pushed to another desktop of the same user. A second desktop keeps
@@ -65,7 +71,14 @@ import {
  * attach, and the host's replay can then hand it back to this one. Two
  * desktops converge on the union of what they hold, not on the forget.
  */
-const FORGET_LEDGER_FILE_NAME = "browser-forget-ledger.json";
+const FORGET_LEDGERS_FILE_NAME = "browser-forget-ledgers.json";
+
+/**
+ * Accounts whose ledger this file keeps, the least recently signed in dropped
+ * first. A dropped account's next sign-in starts from an empty ledger, which
+ * under-tells its homes rather than over-telling them.
+ */
+const MAX_LEDGER_ACCOUNTS = 16;
 
 /**
  * Hosts whose acked revision this file remembers. Far above the number of
@@ -161,6 +174,20 @@ const recordSchema = z.strictObject({
 });
 type ForgetLedgerRecord = z.infer<typeof recordSchema>;
 
+const ledgersFileSchema = z.strictObject({
+  /** Each account's ledger, the most recently signed in last. */
+  accounts: z.array(
+    z.strictObject({
+      /** sha256 of the account id, hex. */
+      account: z.string(),
+      record: recordSchema,
+    }),
+  ),
+});
+type ForgetLedgersFile = z.infer<typeof ledgersFileSchema>;
+
+const EMPTY_LEDGERS_FILE: ForgetLedgersFile = { accounts: [] };
+
 const EMPTY_RECORD: ForgetLedgerRecord = {
   revision: 0,
   clearedThrough: 0,
@@ -183,7 +210,11 @@ export interface BrowserForgetLedgerAck {
   readonly sentRevision: number;
 }
 
-let store: StrictJsonFileStore<ForgetLedgerRecord> | null = null;
+let store: StrictJsonFileStore<ForgetLedgersFile> | null = null;
+/** Every account's ledger as last written, the current one included. */
+let ledgers: ForgetLedgersFile = EMPTY_LEDGERS_FILE;
+/** The hashed id of the account whose ledger `ledger` is, or null for none. */
+let ledgerAccount: string | null = null;
 let ledger: ForgetLedgerRecord = EMPTY_RECORD;
 /**
  * The acked revision of each LIVE stream incarnation, in memory only.
@@ -223,35 +254,91 @@ let deferredNotificationDepth = 0;
 let notificationPending = false;
 
 export function browserForgetLedgerFilePath(): string {
-  return join(app.getPath("userData"), FORGET_LEDGER_FILE_NAME);
+  return join(app.getPath("userData"), FORGET_LEDGERS_FILE_NAME);
 }
 
 /**
- * `on-ready`, beside the saved-logins pref. A missing or unparseable file reads
- * back as an EMPTY ledger at revision 0 - nothing forgotten, nobody acked -
- * rather than wedging: a corrupt ledger must not be able to stop the user
- * signing in, and the worst it costs is that hosts are not re-told about
+ * `on-ready`, beside the saved-logins pref. The account already selected, if
+ * any, reads its ledger from the file; otherwise none is current until
+ * {@link selectBrowserForgetLedgerAccount} names one. A missing or
+ * unparseable file reads back as no ledgers at all - nothing forgotten, nobody
+ * acked - rather than wedging: a corrupt ledger must not be able to stop the
+ * user signing in, and the worst it costs is that hosts are not re-told about
  * forgets this machine can no longer name.
  */
 export async function initBrowserForgetLedger(filePath: string): Promise<void> {
-  store = createJsonFileStore<ForgetLedgerRecord>(
+  store = createJsonFileStore<ForgetLedgersFile>(
     filePath,
-    EMPTY_RECORD,
-    (value) => recordSchema.safeParse(value).data ?? EMPTY_RECORD,
+    EMPTY_LEDGERS_FILE,
+    (value) => ledgersFileSchema.safeParse(value).data ?? EMPTY_LEDGERS_FILE,
   );
-  completedClears.clear();
-  openBrackets.clear();
+  const loaded = await store.load();
+  ledgers = {
+    accounts: loaded.accounts.slice(-MAX_LEDGER_ACCOUNTS).map((entry) => ({
+      account: entry.account,
+      record: clampedLoadedRecord(entry.record),
+    })),
+  };
+  startLedger(recordOf(ledgerAccount));
   deferredNotificationDepth = 0;
   notificationPending = false;
-  const loaded = await store.load();
-  // Clamped to the SAME bounds the write path applies. The schema puts none on
-  // these three lists, and every limit in this file lives on a mutation
-  // (`trimDomains`, MAX_ACKED_HOSTS, MAX_HEADLESS_ORIGIN_KEYS) - so a file
-  // grown past them, whether by an older build or by hand, is loaded whole and
-  // only comes back under the bound the next time that particular list is
-  // written. Clamping on load makes the bound a property of the ledger rather
-  // than of the last mutation to touch it.
-  ledger = {
+  log.info("[browser-view] forget ledgers loaded", {
+    accounts: ledgers.accounts.length,
+  });
+}
+
+/**
+ * Makes `userId`'s ledger the one every read and write below uses, or an
+ * empty in-memory one for `null` (nobody verified, so `primary` is the
+ * throwaway jar). True when that changed.
+ *
+ * Synchronous on purpose: a host stream reads its digest the moment it
+ * attaches, and an account's ledger that was still loading would read as
+ * "nothing was ever forgotten" - the one wrong answer this file has.
+ *
+ * What belongs to a connection or a capture goes with the account: every
+ * connection that acked the previous ledger was the previous account's. The
+ * streams are not told: a digest goes only to a connection of the account
+ * it is for, and each new connection reads its own.
+ */
+export function selectBrowserForgetLedgerAccount(
+  userId: string | null,
+): boolean {
+  const account =
+    userId === null ? null : createHash("sha256").update(userId).digest("hex");
+  if (account === ledgerAccount) return false;
+  keepCurrentLedger();
+  ledgerAccount = account;
+  startLedger(recordOf(account));
+  return true;
+}
+
+function recordOf(account: string | null): ForgetLedgerRecord {
+  return (
+    ledgers.accounts.find((entry) => entry.account === account)?.record ??
+    EMPTY_RECORD
+  );
+}
+
+function startLedger(record: ForgetLedgerRecord): void {
+  ledger = record;
+  ackedByConnectionId.clear();
+  completedClears.clear();
+  openBrackets.clear();
+  reindexHeadlessOriginKeys();
+}
+
+/**
+ * Clamped to the SAME bounds the write path applies. The schema puts none on
+ * these three lists, and every limit in this file lives on a mutation
+ * (`trimDomains`, MAX_ACKED_HOSTS, MAX_HEADLESS_ORIGIN_KEYS) - so a file grown
+ * past them, whether by an older build or by hand, is loaded whole and only
+ * comes back under the bound the next time that particular list is written.
+ * Clamping on load makes the bound a property of the ledger rather than of
+ * the last mutation to touch it.
+ */
+function clampedLoadedRecord(loaded: ForgetLedgerRecord): ForgetLedgerRecord {
+  return {
     ...loaded,
     domains: trimDomains(normalizedLoadedDomains(loaded.domains)),
     ackedByHost: loaded.ackedByHost.slice(-MAX_ACKED_HOSTS),
@@ -259,12 +346,6 @@ export async function initBrowserForgetLedger(filePath: string): Promise<void> {
       -MAX_HEADLESS_ORIGIN_KEYS,
     ),
   };
-  reindexHeadlessOriginKeys();
-  log.info("[browser-view] forget ledger loaded", {
-    revision: ledger.revision,
-    domains: ledger.domains.length,
-    forgetAll: ledger.forgetAll !== null,
-  });
 }
 
 /**
@@ -891,7 +972,7 @@ export async function releaseHeadlessOriginCookieKeys(
   try {
     // `saveStrict` rather than `save`: same queue, but the failure reaches
     // here instead of being swallowed as a generic store warning.
-    await store?.saveStrict(ledger);
+    await saveLedger((file) => store?.saveStrict(file));
   } catch (error) {
     // No cookie name or domain: a warn line is the user's browsing history if
     // it carries one.
@@ -982,7 +1063,35 @@ function mutate(next: ForgetLedgerRecord): void {
  * them.
  */
 function persist(): Promise<void> {
-  return store?.save(ledger) ?? Promise.resolve();
+  return saveLedger((file) => store?.save(file));
+}
+
+/**
+ * Writes the current account's ledger back to the file. The account-less
+ * ledger is never written: it belongs to the throwaway jar, which nothing
+ * outlives.
+ */
+function saveLedger(
+  write: (file: ForgetLedgersFile) => Promise<void> | undefined,
+): Promise<void> {
+  if (!keepCurrentLedger()) return Promise.resolve();
+  return write(ledgers) ?? Promise.resolve();
+}
+
+/**
+ * Puts the current account's ledger in `ledgers`, as its most recently
+ * signed-in account. False for the account-less ledger, which is kept nowhere.
+ */
+function keepCurrentLedger(): boolean {
+  const account = ledgerAccount;
+  if (account === null) return false;
+  ledgers = {
+    accounts: [
+      ...ledgers.accounts.filter((entry) => entry.account !== account),
+      { account, record: ledger },
+    ].slice(-MAX_LEDGER_ACCOUNTS),
+  };
+  return true;
 }
 
 /**
