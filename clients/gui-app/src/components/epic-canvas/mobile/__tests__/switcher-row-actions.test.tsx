@@ -375,6 +375,36 @@ describe("SwitcherRowActions chat controls when the owner's computer cannot take
     });
   });
 
+  it.each([
+    ["team computer", "teamComputers"],
+    ["cloud sandbox", "sandboxes"],
+  ] as const)(
+    "leaves Rename and Delete enabled on Traycer cloud for a %s that is up and not dialed",
+    (_name, field) => {
+      mountWriteGateFleet({
+        servedBy: "cloud",
+        computers: {},
+        [field]: { [HOST_B]: "connecting" },
+      });
+      const menu = openMenu();
+
+      expect(isDisabled(menu.rename)).toBe(false);
+      expect(isDisabled(menu.delete)).toBe(false);
+    },
+  );
+
+  it("shows Rename and Delete disabled on Traycer cloud for a team computer whose lease is dead", () => {
+    mountWriteGateFleet({
+      servedBy: "cloud",
+      computers: {},
+      teamComputers: { [HOST_B]: "offline" },
+    });
+    const menu = openMenu();
+
+    expect(isDisabled(menu.rename)).toBe(true);
+    expect(isDisabled(menu.delete)).toBe(true);
+  });
+
   it("shows Rename and Delete disabled on a computer whose chat's computer is offline", () => {
     mountWriteGateFleet({
       servedBy: { computer: STAND_IN },

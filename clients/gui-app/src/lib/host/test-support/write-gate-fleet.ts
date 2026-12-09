@@ -8,6 +8,14 @@ function remoteComputer(hostId: string): HostFleetEntry {
   return { hostId, kind: "remote", teamOwned: false, route: "relay" };
 }
 
+function teamComputer(hostId: string): HostFleetEntry {
+  return { hostId, kind: "remote", teamOwned: true, route: "relay" };
+}
+
+function cloudSandbox(hostId: string): HostFleetEntry {
+  return { hostId, kind: "sandbox", teamOwned: false, route: "relay" };
+}
+
 /**
  * The selection authority for a chat write's gate, driven by the real engine:
  * who serves the app, and each computer's lease.
@@ -20,7 +28,24 @@ function remoteComputer(hostId: string): HostFleetEntry {
 export function mountWriteGateFleet(args: {
   readonly servedBy: "cloud" | { readonly computer: string };
   readonly computers: Readonly<Record<string, FleetComputerState>>;
+  readonly teamComputers?: Readonly<Record<string, FleetComputerState>>;
+  readonly sandboxes?: Readonly<Record<string, FleetComputerState>>;
 }): void {
+  const teamStates = args.teamComputers ?? {};
+  const sandboxStates = args.sandboxes ?? {};
+  const unwatched: ReadonlyArray<HostFleetEntry> = [
+    ...Object.keys(teamStates).map(teamComputer),
+    ...Object.keys(sandboxStates).map(cloudSandbox),
+  ];
+  const unwatchedState = (hostId: string): FleetComputerState | undefined =>
+    teamStates[hostId] ?? sandboxStates[hostId];
+  const unwatchedIds = unwatched.map((entry) => entry.hostId);
+  const unwatchedReady = unwatchedIds.filter(
+    (hostId) => unwatchedState(hostId) === "ready",
+  );
+  const unwatchedOffline = unwatchedIds.filter(
+    (hostId) => unwatchedState(hostId) === "offline",
+  );
   const ids = Object.keys(args.computers);
   const stateOf = (hostId: string): FleetComputerState | undefined =>
     args.computers[hostId];
@@ -33,11 +58,13 @@ export function mountWriteGateFleet(args: {
       throw new Error(`The serving computer ${computer} must be ready`);
     }
     const authority = mountTestSelectionAuthority({
-      hosts: ids.map(remoteComputer),
+      hosts: [...ids.map(remoteComputer), ...unwatched],
       savedPick: computer,
-      readyComputers: readyIds,
+      readyComputers: [...readyIds, ...unwatchedReady],
     });
-    for (const hostId of offlineIds) authority.goCold(hostId);
+    for (const hostId of [...offlineIds, ...unwatchedOffline]) {
+      authority.goCold(hostId);
+    }
     return;
   }
 
@@ -57,8 +84,11 @@ export function mountWriteGateFleet(args: {
         ? []
         : [{ ...remoteComputer(returning), kind: "local" as const }]),
       ...others.map(remoteComputer),
+      ...unwatched,
     ],
     returning,
   );
   if (returning !== null) authority.connectComputer(returning);
+  for (const hostId of unwatchedReady) authority.connectComputer(hostId);
+  for (const hostId of unwatchedOffline) authority.goCold(hostId);
 }

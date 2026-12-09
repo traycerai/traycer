@@ -256,6 +256,74 @@ describe("a task served by Traycer cloud, a stand-in computer ready", () => {
   });
 });
 
+async function renameTo(title: string): Promise<void> {
+  const user = userEvent.setup();
+  await openMoreMenu();
+  const { rename } = await entries("more");
+  expect(isDisabled(rename)).toBe(false);
+
+  await user.click(rename);
+  const input = await screen.findByTestId(`epic-sidebar-rename-input-${CHAT}`);
+  await user.clear(input);
+  await user.type(input, `${title}{Enter}`);
+}
+
+describe.each([
+  ["team computer", "teamComputers"],
+  ["cloud sandbox", "sandboxes"],
+] as const)(
+  "a task served by Traycer cloud, the chat's %s is up and not dialed",
+  (_name, field) => {
+    beforeEach(() => {
+      mountWriteGateFleet({
+        servedBy: "cloud",
+        computers: {},
+        [field]: { [OWNER]: "connecting" },
+      });
+      openTask(POOL_HOST_ID);
+    });
+
+    it("enables Delete", async () => {
+      await openMoreMenu();
+      expect(isDisabled((await entries("more")).delete)).toBe(false);
+    });
+
+    it("enables Rename and sends it to the computer", async () => {
+      await renameTo("Renamed");
+
+      await waitFor(() => {
+        expect(sends.rename).toHaveBeenCalledExactlyOnceWith({
+          epicId: "epic-chat-tree",
+          chatId: CHAT,
+          title: "Renamed",
+          hostId: OWNER,
+        });
+      });
+    });
+  },
+);
+
+describe("a task served by Traycer cloud, the chat's team computer is dead", () => {
+  it("shows Rename and Delete disabled and opens no editor", async () => {
+    mountWriteGateFleet({
+      servedBy: "cloud",
+      computers: {},
+      teamComputers: { [OWNER]: "offline" },
+    });
+    openTask(POOL_HOST_ID);
+    await openMoreMenu();
+    const menu = await entries("more");
+    expect(isDisabled(menu.rename)).toBe(true);
+    expect(isDisabled(menu.delete)).toBe(true);
+
+    await userEvent.setup().click(menu.rename);
+    expect(
+      screen.queryByTestId(`epic-sidebar-rename-input-${CHAT}`),
+    ).toBeNull();
+    expect(sends.rename).not.toHaveBeenCalled();
+  });
+});
+
 describe("a task served by a computer, the chat's computer online", () => {
   beforeEach(() => {
     mountWriteGateFleet({
@@ -343,6 +411,29 @@ describe("a task served by a computer, the chat's computer offline", () => {
       screen.queryByTestId(`epic-sidebar-rename-input-${CHAT}`),
     ).toBeNull();
     expect(sends.rename).not.toHaveBeenCalled();
+  });
+});
+
+describe("a task served by a computer, dragging a chat to a new parent", () => {
+  it.each([
+    ["is disabled while the chat's computer is off", "offline", "true"],
+    [
+      "stays enabled while the chat's computer is not yet dialed",
+      "connecting",
+      "false",
+    ],
+  ] as const)("%s", (_name, ownerState, disabled) => {
+    mountWriteGateFleet({
+      servedBy: { computer: STAND_IN },
+      computers: { [OWNER]: ownerState, [STAND_IN]: "ready" },
+    });
+    openTask(STAND_IN);
+
+    expect(
+      screen
+        .getByTestId(`epic-sidebar-item-${CHAT}`)
+        .getAttribute("aria-disabled"),
+    ).toBe(disabled);
   });
 });
 

@@ -1,3 +1,4 @@
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
   act,
   cleanup,
@@ -183,9 +184,11 @@ function viewModel(
 
 function renderCard(model: SetupCardViewModel) {
   return render(
-    <TooltipProvider>
-      <SetupCardSegment model={model} viewTabId={VIEW_TAB_ID} />
-    </TooltipProvider>,
+    <TabHostProvider hostId="host-1">
+      <TooltipProvider>
+        <SetupCardSegment model={model} viewTabId={VIEW_TAB_ID} />
+      </TooltipProvider>
+    </TabHostProvider>,
   );
 }
 
