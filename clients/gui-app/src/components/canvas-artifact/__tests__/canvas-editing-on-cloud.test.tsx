@@ -432,7 +432,7 @@ afterEach(() => {
 });
 
 describe("the canvas editor on a tile whose task Traycer cloud holds", () => {
-  it("shows one Connect a computer, disables the properties controls, opens no editor on a double-click, ignores a paste and sends no edit", async () => {
+  it("shows Connect a computer in the panel and in place of the text editor, disables the properties controls, ignores a paste and sends no edit", async () => {
     await openTileOn(POOL_HOST_ID);
 
     expect(
@@ -447,19 +447,17 @@ describe("the canvas editor on a tile whose task Traycer cloud holds", () => {
       expect(control.hasAttribute("disabled")).toBe(true);
     }
 
-    await act(async () => {
+    pasteMarkup();
+    act(() => {
       homeFrame().onDoubleClick?.(headline());
-      await Promise.resolve();
     });
+
+    expect(
+      await screen.findByTestId("canvas-retype-computer-needed"),
+    ).toBeTruthy();
     expect(
       screen.queryByRole("textbox", { name: "Edit element text" }),
     ).toBeNull();
-
-    pasteMarkup();
-    await act(async () => {
-      await Promise.resolve();
-    });
-
     expect(editFrames()).toEqual([]);
   });
 
