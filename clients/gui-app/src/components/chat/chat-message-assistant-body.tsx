@@ -1024,17 +1024,52 @@ function ReplyReadAloudButton({
   boundaryReplySegments: ReadonlyArray<MessageSegment> | null;
 }) {
   if (boundaryReplySegments === null) {
-    return <ReadAloudButton readParagraphs={readRenderedReply} />;
+    return <RenderedReplyReadAloudButton />;
   }
   return <BoundaryReplyReadAloudButton segments={boundaryReplySegments} />;
+}
+
+function RenderedReplyReadAloudButton() {
+  const queryClient = use(QueryClientContext);
+  const read = useCallback(
+    (button: HTMLButtonElement | null) =>
+      readRenderedReply(button, queryClient),
+    [queryClient],
+  );
+  return <ReadAloudButton readParagraphs={read} />;
+}
+
+/**
+ * Validates a rendered thread chip against the current held-thread index at
+ * Play time so a revoked or retired thread's excerpt is never spoken while its
+ * batched chip redraw is still pending.
+ */
+function isHeldThreadChipReadable(
+  queryClient: QueryClient | undefined,
+  token: string,
+  threadId: string,
+  botLifetime: string | null,
+): boolean {
+  if (queryClient === undefined || botLifetime === null) return false;
+  const held = findHeldBotThread(queryClient, token);
+  return (
+    held !== null &&
+    held.thread.threadId === threadId &&
+    String(held.botLifetime) === botLifetime
+  );
 }
 
 /** The row draws its reply: read what it shows, from its own DOM. */
 function readRenderedReply(
   button: HTMLButtonElement | null,
+  queryClient: QueryClient | undefined,
 ): ReadonlyArray<string> {
   const turn = button?.closest("[data-assistant-turn]") ?? null;
-  return turn === null ? [] : spokenParagraphsFromRenderedReply(turn);
+  return turn === null
+    ? []
+    : spokenParagraphsFromRenderedReply(turn, (token, threadId, botLifetime) =>
+        isHeldThreadChipReadable(queryClient, token, threadId, botLifetime),
+      );
 }
 
 /**

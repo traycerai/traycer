@@ -1,4 +1,3 @@
-import { currentBotLifetime } from "@/lib/bots/bot-lifetime";
 import { FIND_BLOCK_ATTR } from "@/lib/find-engine/find-blocks";
 import { SPOKEN_BLOCK_TAGS } from "./spoken-block-tags";
 
@@ -43,6 +42,12 @@ const READ_CONTROL_SELECTOR = [
 
 const BLOCK_SELECTOR = SPOKEN_BLOCK_TAGS.join(",");
 
+type HeldThreadChipReadability = (
+  token: string,
+  threadId: string,
+  botLifetime: string | null,
+) => boolean;
+
 /**
  * A reply's paragraphs as the reader sees them, read from the reply's own
  * rendered DOM when Play is pressed. Speech is the display by construction:
@@ -54,8 +59,11 @@ const BLOCK_SELECTOR = SPOKEN_BLOCK_TAGS.join(",");
  * conversation inside it renders through the same text segment, and is not
  * this reply.
  */
-export function spokenParagraphsFromRenderedReply(turn: Element): string[] {
-  const reader = new ParagraphReader();
+export function spokenParagraphsFromRenderedReply(
+  turn: Element,
+  isHeldThreadReadable: HeldThreadChipReadability,
+): string[] {
+  const reader = new ParagraphReader(isHeldThreadReadable);
   for (const root of turn.querySelectorAll(`[${SPOKEN_TEXT_ATTR}]`)) {
     if (root.closest("[data-subagent-conversation]") !== null) continue;
     reader.flush();
@@ -68,6 +76,11 @@ export function spokenParagraphsFromRenderedReply(turn: Element): string[] {
 class ParagraphReader {
   readonly paragraphs: string[] = [];
   private current = "";
+  private readonly isHeldThreadReadable: HeldThreadChipReadability;
+
+  constructor(isHeldThreadReadable: HeldThreadChipReadability) {
+    this.isHeldThreadReadable = isHeldThreadReadable;
+  }
 
   flush(): void {
     const paragraph = this.current.replace(/\s+/g, " ").trim();
@@ -87,13 +100,13 @@ class ParagraphReader {
         continue;
       }
       if (child.matches("[data-thread-reference]")) {
-        if (
-          child.getAttribute("data-bot-lifetime") ===
-          String(currentBotLifetime())
-        ) {
+        const token = child.getAttribute("data-thread-token") ?? "";
+        const threadId = child.getAttribute("data-thread-reference") ?? "";
+        const botLifetime = child.getAttribute("data-bot-lifetime");
+        if (this.isHeldThreadReadable(token, threadId, botLifetime)) {
           this.readSpaced(child);
         } else {
-          this.current += child.getAttribute("data-thread-token") ?? "";
+          this.current += token;
         }
         continue;
       }
@@ -107,7 +120,7 @@ class ParagraphReader {
   private readSpaced(element: Element): void {
     const parts: string[] = [];
     for (const child of shownChildren(element)) {
-      const partReader = new ParagraphReader();
+      const partReader = new ParagraphReader(this.isHeldThreadReadable);
       if (child.nodeType === Node.TEXT_NODE) {
         partReader.current += child.textContent ?? "";
       } else if (child instanceof Element && shown(child)) {

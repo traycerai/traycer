@@ -184,17 +184,6 @@ function readCachedTaskReference(
   );
   if (settledLoss) return { kind: "not-a-task" };
   const liveTitle = liveEpicTitleFromHandle(getOpenEpicRegistry().peek(taskId));
-  const scope: CloudEpicTasksCacheScope | null =
-    userId === null ? null : { hostId: null, userId };
-  const listTitle =
-    scope === null
-      ? null
-      : (readEpicTitlesFromCloudTaskCaches(queryClient, scope, [taskId])[
-          taskId
-        ] ?? null);
-  const lookupTitle =
-    scope === null ? null : cachedLookupTitle(queryClient, scope, taskId);
-  const windowTitle = pickWindowTaskTitle(liveTitle, listTitle, lookupTitle);
   const ownLookupKey = hostQueryEntryKey<
     HostRpcRegistry,
     "epic.getTaskContexts"
@@ -206,13 +195,38 @@ function readCachedTaskReference(
     cacheKeyIdentity: taskReferenceLookupCacheIdentity(userId),
     serving: readAppServingDecision(),
   });
-  const ownLookupData =
-    queryClient.getQueryData<GetTaskContextsResponse>(ownLookupKey);
+  const ownLookupAnswer =
+    queryClient.getQueryData<GetTaskContextsResponse>(ownLookupKey)?.tasks[
+      taskId
+    ];
+  if (verdictOf(ownLookupAnswer) !== null) {
+    return resolveTaskReference({
+      settledLoss,
+      liveTitle,
+      windowTitle: null,
+      ownLookupAnswer,
+    });
+  }
+  const nonEmptyLiveTitle = nonEmptyTitle(liveTitle);
+  const scope: CloudEpicTasksCacheScope | null =
+    userId === null ? null : { hostId: null, userId };
+  let windowTitle = nonEmptyLiveTitle;
+  if (windowTitle === null && scope !== null) {
+    const listTitles = readEpicTitlesFromCloudTaskCaches(queryClient, scope, [
+      taskId,
+    ]);
+    const listTitle = Object.hasOwn(listTitles, taskId)
+      ? listTitles[taskId]
+      : null;
+    const lookupTitle =
+      listTitle === null ? cachedLookupTitle(queryClient, scope, taskId) : null;
+    windowTitle = pickWindowTaskTitle(liveTitle, listTitle, lookupTitle);
+  }
   return resolveTaskReference({
     settledLoss,
     liveTitle,
     windowTitle,
-    ownLookupAnswer: ownLookupData?.tasks[taskId],
+    ownLookupAnswer,
   });
 }
 
