@@ -59,6 +59,7 @@ async function load() {
     coalesceWindowMs: 50,
     includeSessionCookieRemovals: true,
     onLocalCookieWrite: () => undefined,
+    onSiteRemoval: () => undefined,
   });
   observer.attach();
 
