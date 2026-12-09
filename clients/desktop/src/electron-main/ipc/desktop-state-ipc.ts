@@ -486,7 +486,8 @@ export function registerDesktopStateIpc(
       // nothing. Real tabs' remote partitions go next, guests closed, data and
       // index rows proven on disk, before the reply, so a reply still means
       // they are gone too. Then this desktop names itself anew to every home.
-      // The primary jar is not touched here.
+      // The primary jar is not touched here, so neither are the sign-outs from
+      // it a home has not answered: each stays held until its home answers.
       const done = await service.clear({ requestId: request.requestId });
       const reply = { ...done, admission: accounts.current() };
       await removeRemotePartitions(() => true);

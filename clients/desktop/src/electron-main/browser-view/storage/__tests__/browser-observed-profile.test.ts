@@ -1304,6 +1304,7 @@ describe("observed sign-in echo", () => {
       // faked clock answers for both.
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
       includeSessionCookieRemovals: false,
+      onSiteRemoval: () => undefined,
       onLocalCookieWrite: () => undefined,
     });
     observer.attach();

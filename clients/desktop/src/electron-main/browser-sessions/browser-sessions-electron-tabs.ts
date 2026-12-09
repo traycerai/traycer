@@ -23,6 +23,7 @@ import type {
   BrowserViewHomePartitionGate,
   BrowserViewNativeTabTransfer,
   BrowserViewOrphanTabRelease,
+  BrowserViewPrimaryJarGate,
 } from "../browser-view/browser-view-port";
 import { describeLogError, log } from "../app/logger";
 import type { NativeCaptureSource } from "../browser-view/capture/native-capture-source";
@@ -174,6 +175,8 @@ export interface ElectronTabsOptions {
    * as a create arrives and carried on its seed: see `BrowserViewSeed`.
    */
   readonly forgetLedgerAcked: () => number;
+  /** Read as a create arrives and carried on its seed: see `BrowserViewSeed`. */
+  readonly primaryJarGate: () => BrowserViewPrimaryJarGate;
   /** Read as a create arrives and carried on its seed: see `BrowserViewSeed`. */
   readonly homePartitionGate: () => BrowserViewHomePartitionGate | null;
   readonly sendFrame: (frame: BrowserSessionsClientFrame) => void;
@@ -741,6 +744,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
               : {
                   ...frame.seedStorageState,
                   forgetLedgerAcked: options.forgetLedgerAcked(),
+                  primaryJar: options.primaryJarGate(),
                   homePartition: options.homePartitionGate(),
                 },
           connectionId: options.connectionId(),

@@ -190,6 +190,9 @@ class FailingReadCookieChangeSource extends FakeCookieChangeSource {
  */
 const localWrites: BrowserCookieKey[] = [];
 
+/** Every site the observer reported a removal of, as the jar performed it. */
+const siteRemovals: string[] = [];
+
 /**
  * A removed key as the observer names it: with the digest of the value the
  * jar dropped, which for a fixture cookie is `<name>-value`, and unmarked.
@@ -223,6 +226,7 @@ function attachPrimaryObserver(
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
     includeSessionCookieRemovals: false,
     onLocalCookieWrite: (key) => localWrites.push(key),
+    onSiteRemoval: (site) => siteRemovals.push(site),
   });
   observer.attach();
   return observer;
@@ -247,6 +251,7 @@ beforeEach(() => {
   // is an absence.
   vi.clearAllMocks();
   localWrites.length = 0;
+  siteRemovals.length = 0;
   removalGraceClockMs = 0;
 });
 
@@ -930,6 +935,32 @@ describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
     observer.dispose();
   });
 
+  it("reports a removal's site as the jar performs it, before its window closes, and no housekeeping or refresh", () => {
+    const source = new FakeCookieChangeSource();
+    const swept = makeCookie({ name: "stale", domain: "example.com" });
+    const evicted = makeCookie({ name: "old", domain: "example.com" });
+    const refreshed = makeCookie({ name: "pref", domain: "example.com" });
+    const signedOut = makeCookie({ name: "sid", domain: "www.example.com" });
+    const session = makeSessionCookie({ name: "tab", domain: "example.com" });
+    for (const cookie of [swept, evicted, refreshed, signedOut, session]) {
+      source.seed(cookie);
+    }
+    const observer = makeObserver(source, []);
+
+    source.removeWithCause(swept, "expired");
+    source.removeWithCause(evicted, "evicted");
+    source.removeWithCause(refreshed, "overwrite");
+    expect(siteRemovals).toEqual([]);
+
+    // A session cookie's removal is no sign-out a home is told of, but it is
+    // still one a home's older write must not undo.
+    source.removeWithCause(signedOut, "expired-overwrite");
+    source.remove(session);
+    expect(siteRemovals).toEqual(["example.com", "example.com"]);
+
+    observer.dispose();
+  });
+
   it("names the copy a sign-out ended, so a restored tab's stale session is not the home's newer one", async () => {
     const source = new FakeCookieChangeSource();
     // A tab restored with an older copy of the session; the home has since
@@ -1184,6 +1215,7 @@ function makeRemoteObserver(
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
     includeSessionCookieRemovals: true,
     onLocalCookieWrite: (key) => localWrites.push(key),
+    onSiteRemoval: (site) => siteRemovals.push(site),
   });
   observer.attach();
   return observer;

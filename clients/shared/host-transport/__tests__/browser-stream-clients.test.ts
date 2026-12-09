@@ -64,7 +64,10 @@ const CLOSE_TAB_FRAME: BrowserSessionsClientFrame = {
 };
 
 /** A primary-jar delta with one removal from the desktop's first minute. */
-const PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL: BrowserSessionsClientFrame = {
+const PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL: Extract<
+  BrowserSessionsClientFrame,
+  { kind: "primaryProfileDelta" }
+> = {
   kind: "primaryProfileDelta",
   hasBinaryPayload: false,
   domain: "example.com",
@@ -98,7 +101,15 @@ const PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL: BrowserSessionsClientFrame = {
     },
   ],
   issuedAt: 1_000,
+  removalId: "primary-removal-1",
+  removalsOnly: false,
 };
+/** The same delta as a line that answers no removal takes it: unnamed. */
+const {
+  removalId: _removalId,
+  removalsOnly: _removalsOnly,
+  ...PRIMARY_DELTA_UNNAMED
+} = PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL;
 
 class StubStreamWebSocket implements StreamWebSocketLike {
   onopen: ((event: WebSocketOpenEvent) => void) | null = null;
@@ -842,7 +853,7 @@ describe("BrowserSessionsStreamClient against a @1-only host (epic scope)", () =
     const sent = sockets[0].textSent.slice(sentBefore).map(parseSent);
     expect(sent).toHaveLength(1);
     expect(browserSessionsClientFrameSchemaV10.parse(sent[0])).toEqual({
-      ...PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL,
+      ...PRIMARY_DELTA_UNNAMED,
       removedKeys: [{ domain: "example.com", name: "later", path: "/" }],
     });
     stream.close();
@@ -1882,7 +1893,7 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
 
     expect(sentAtMinor(6)).toEqual([
       {
-        ...PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL,
+        ...PRIMARY_DELTA_UNNAMED,
         removedKeys: [{ domain: "example.com", name: "later", path: "/" }],
       },
     ]);

@@ -2175,7 +2175,7 @@ export type BrowserSessionsServerFrameV26 = z.infer<
   typeof browserSessionsServerFrameV26Schema
 >;
 
-// --- browser.sessions@2.7 server line: remote-partition removal answer ----
+// --- browser.sessions@2.7 server line: removal answers --------------------
 
 const browserSessionsServerFrameV27Arms = [
   lazySchema(() =>
@@ -2187,6 +2187,20 @@ const browserSessionsServerFrameV27Arms = [
         // unchanged. Sent on every live connection of the account: a desktop
         // holding no such id ignores it.
         kind: z.literal("remotePartitionRemovalApplied"),
+        ...textFrameFields,
+        removalId: z.string(),
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
+        // Answers a `primaryProfileDelta` that named its removals, once this
+        // home has applied them to its store: durably, or by replay when the
+        // store is sealed. `removalId` is the desktop's, unchanged. Sent on
+        // every live connection of the account: a desktop holding no such id
+        // ignores it.
+        kind: z.literal("primaryProfileRemovalApplied"),
         ...textFrameFields,
         removalId: z.string(),
       })
@@ -2350,7 +2364,9 @@ export type BrowserSessionsClientFrameV26 = z.infer<
 // --- browser.sessions@2.7: a removal names the copy it ended --------------
 //
 // No new frame kind: the two delta arms are replaced by ones whose removed
-// keys carry `valueDigest`, and the forget arm by one naming its desktop
+// keys carry `valueDigest` and whose removals name themselves (`removalId`),
+// a primary one sent again saying it carries its removals alone
+// (`removalsOnly`), and the forget arm by one naming its desktop
 // (`writerId`). A 2.6 peer's strict arms reject those keys, so a sender
 // projects with `projectBrowserSessionsClientFrameToV26`, which drops them.
 
@@ -2362,6 +2378,23 @@ export const browserSessionsClientFrameSchema = lazySchema(() =>
         kind: z.literal("primaryProfileDelta"),
         ...textFrameFields,
         ...browserPrimaryProfileDeltaSchema.shape,
+        /**
+         * Names this delta's removals, so the home can say its store holds
+         * them (`primaryProfileRemovalApplied`): a UUID the desktop mints
+         * exactly when `removedKeys` is non-empty, `null` otherwise. Until
+         * that answer, the desktop takes no sign-in for the delta's site from
+         * that home. A delta with removals and no id is applied as before and
+         * never answered.
+         */
+        removalId: z.string().nullable().default(null),
+        /**
+         * `true` on a named delta the desktop sends again, unanswered, on a
+         * new connection: it carries its removals alone, so the home applies
+         * those and buries nothing by absence. `false` on every delta as it
+         * happens, whose `cookies` are the domain's complete picture, empty
+         * included.
+         */
+        removalsOnly: z.boolean().default(false),
       })
       .strict(),
     z
@@ -2485,6 +2518,7 @@ export function projectBrowserSessionsServerFrameToV26(
 ): BrowserSessionsServerFrameV26 | null {
   switch (frame.kind) {
     case "remotePartitionRemovalApplied":
+    case "primaryProfileRemovalApplied":
       return null;
     default:
       return frame;
@@ -2559,8 +2593,9 @@ export function projectBrowserSessionsClientFrameToV25(
 
 /**
  * A primary-jar delta as a peer on 2.6 or older takes it, `@1` included: keys
- * without the 2.7 value digest, and no removal made within the sender's first
- * minute, which a sender on those lines held back (`withinRemovalGrace`).
+ * without the 2.7 value digest, no removal id or removals-only mark, and no
+ * removal made within the sender's first minute, which a sender on those
+ * lines held back (`withinRemovalGrace`).
  */
 export function projectBrowserPrimaryProfileDeltaToV26(
   frame: Extract<BrowserSessionsClientFrame, { kind: "primaryProfileDelta" }>,
@@ -2580,8 +2615,8 @@ export function projectBrowserPrimaryProfileDeltaToV26(
 
 /**
  * A live client frame as a 2.6 peer may receive it: removed keys without the
- * 2.7 value digest, which that peer's strict arms reject, a remote
- * partition's delta without its removal id, and a forget without its writer.
+ * 2.7 value digest, which that peer's strict arms reject, a delta without its
+ * removal id or removals-only mark, and a forget without its writer.
  * The removal is then unconditional, as every removal was before 2.7, and
  * never answered.
  */
@@ -2781,8 +2816,10 @@ export const BROWSER_SESSIONS_JAR_SERVER_FRAME_KINDS = [
   // 2.6: the answer to a remote partition's forget retires main's pending
   // forget, and main is the only reader.
   "remotePartitionForgetApplied",
-  // 2.7: so does the answer to one of its removals.
+  // 2.7: so does the answer to one of its removals, and to one of the
+  // primary jar's.
   "remotePartitionRemovalApplied",
+  "primaryProfileRemovalApplied",
 ] as const;
 
 export type BrowserSessionsJarServerFrame = Extract<
@@ -2970,9 +3007,11 @@ export const browserSessionsV26 = defineStreamRpcContract({
 /**
  * A witnessed cookie removal names the copy it ended (`valueDigest` on the
  * removed keys of `primaryProfileDelta` and `remotePartitionCookiesDelta`), so
- * a home removes its own copy only when it is that same copy. A remote
- * partition's removals name themselves (`removalId`), and the home answers
- * once its slice holds them (`remotePartitionRemovalApplied`).
+ * a home removes its own copy only when it is that same copy. The removals
+ * of both deltas name themselves (`removalId`), and the home answers once it
+ * holds them (`remotePartitionRemovalApplied`, `primaryProfileRemovalApplied`).
+ * A primary delta sent again unanswered carries its removals alone
+ * (`removalsOnly`).
  */
 export const browserSessionsV27 = defineStreamRpcContract({
   method: "browser.sessions",

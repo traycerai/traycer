@@ -28,6 +28,7 @@ import {
   clearBrowserSite,
   cookieKeyId,
 } from "../storage/browser-storage-state";
+import { SiteRemovalMarks } from "../storage/site-removal-marks";
 import type { RemoteEgressMode } from "./remote-destination";
 import {
   REMOTE_CONNECT_TIMEOUT_MS,
@@ -245,9 +246,8 @@ export class RemoteNetworks {
   private readonly forgetsMade = new Map<string, number>();
   /** The latest Remove all each home answered this run. */
   private readonly forgetsAnswered = new Map<string, number>();
-  private removalCount = 0;
-  /** The {@link removalCount} at each (home, site)'s latest removal. */
-  private readonly siteRemovals = new Map<string, number>();
+  /** One-site removals from every home's partition, keyed by (home, site). */
+  private readonly siteRemovals = new SiteRemovalMarks();
   /**
    * The origins each remote partition's pages showed this run. localStorage
    * is not enumerable, so these are the only names a site clear has for the
@@ -748,7 +748,7 @@ export class RemoteNetworks {
 
   /** Counts every one-site removal from a remote partition, of any home. */
   removalGeneration(): number {
-    return this.removalCount;
+    return this.siteRemovals.generation();
   }
 
   /** Whether `site` was removed from this home's partition after `generation`. */
@@ -758,9 +758,9 @@ export class RemoteNetworks {
     site: string,
     generation: number,
   ): boolean {
-    return (
-      (this.siteRemovals.get(siteRemovalKey(userId, hostId, site)) ?? 0) >
-      generation
+    return this.siteRemovals.removedSince(
+      siteRemovalKey(userId, hostId, site),
+      generation,
     );
   }
 
@@ -828,14 +828,12 @@ export class RemoteNetworks {
     partition: string,
     delta: BrowserRemotePartitionCookiesDelta,
   ): Promise<void> {
-    // Marked whether or not it can go home: a seed older than it, waiting in
-    // the site's queue behind the clear that carries it, sees it.
+    // The partition's observer marks a removal as the jar performs it; a
+    // removal is marked here too, as it is sent. Marked whether or not it can
+    // go home: a seed older than it, waiting in the site's queue behind the
+    // clear that carries it, sees it.
     if (delta.removedKeys.length > 0) {
-      this.removalCount += 1;
-      this.siteRemovals.set(
-        siteRemovalKey(userId, hostId, delta.domain),
-        this.removalCount,
-      );
+      this.siteRemovals.mark(siteRemovalKey(userId, hostId, delta.domain));
     }
     if (this.disposed || this.isKnownTeamHost(hostId)) return Promise.resolve();
     if (this.deps.userId() !== userId) return Promise.resolve();
@@ -1148,6 +1146,9 @@ export class RemoteNetworks {
       now: () => Date.now(),
       removalGraceClock: null,
       onLocalCookieWrite: () => undefined,
+      onSiteRemoval: (site) => {
+        this.siteRemovals.mark(siteRemovalKey(userId, target.hostId, site));
+      },
       emit: (delta: BrowserPrimaryProfileDelta) => {
         if (this.observers.get(partition)?.observer !== observer) return;
         void this.dispatchOrQueueDelta(userId, target.hostId, partition, {

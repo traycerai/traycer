@@ -33,6 +33,7 @@ import {
   BrowserCookieChangeObserver,
   BROWSER_COOKIE_DELTA_WINDOW_MS,
 } from "./storage/browser-cookie-change-observer";
+import { SiteRemovalMarks } from "./storage/site-removal-marks";
 
 /**
  * The one durable jar every account on this computer shared before each
@@ -251,6 +252,12 @@ const browserCookieDeltaListeners = new Set<
  */
 let primaryCookieObserver: BrowserCookieChangeObserver | null = null;
 /**
+ * The removals the observed durable jar performed this run. Kept across an
+ * account switch: a home's write is held only to removals made after it
+ * arrived.
+ */
+const primarySiteRemovals = new SiteRemovalMarks();
+/**
  * The verified account whose durable jar `primary` names. Null while nobody
  * is signed in, or the sign-in is not verified: `primary` is then the
  * throwaway jar, so no account browses on another's sign-ins.
@@ -368,9 +375,28 @@ function observePrimaryProfileCookieChanges(
     // chain, and a failure to reach disk is warned about there rather than
     // rejecting into nothing.
     onLocalCookieWrite: (key) => void releaseHeadlessOriginCookieKeys([key]),
+    onSiteRemoval: (site) => {
+      primarySiteRemovals.mark(site);
+    },
   });
   observer.attach();
   primaryCookieObserver = observer;
+}
+
+/**
+ * The count of removals the durable `primary` jar has performed. Read as a
+ * home's write to that jar arrives, and carried with it.
+ */
+export function browserPrimaryRemovalGeneration(): number {
+  return primarySiteRemovals.generation();
+}
+
+/** Whether the durable `primary` jar removed a cookie of `site` after `generation`. */
+export function browserPrimarySiteRemovedSince(
+  site: string,
+  generation: number,
+): boolean {
+  return primarySiteRemovals.removedSince(site, generation);
 }
 
 /**

@@ -230,6 +230,10 @@ import {
   initBrowserForgetLedger,
 } from "../browser-view/storage/browser-forget-ledger";
 import {
+  browserPrimaryUnansweredRemovalsFilePath,
+  initBrowserPrimaryUnansweredRemovals,
+} from "../browser-view/storage/browser-primary-unanswered-removals";
+import {
   keepLegacyBrowserForgets,
   retireLegacyBrowserJar,
 } from "../browser-view/storage/browser-legacy-jar";
@@ -708,6 +712,13 @@ async function runOnReady(state: BootState): Promise<void> {
     // as "nothing was ever forgotten" - the one wrong answer this file has.
     timed("on-ready", "browser-forget-ledger", () =>
       initBrowserForgetLedger(browserForgetLedgerFilePath()),
+    ),
+    // The sign-outs from this desktop's own jar each home has not answered:
+    // read before any host stream can attach, so each connection holds them.
+    timed("on-ready", "browser-primary-unanswered-removals", () =>
+      initBrowserPrimaryUnansweredRemovals(
+        browserPrimaryUnansweredRemovalsFilePath(),
+      ),
     ),
     // Once, on the first start where each account has its own jar: the jar
     // every account shared, and its ledger, go. What that ledger still owes,

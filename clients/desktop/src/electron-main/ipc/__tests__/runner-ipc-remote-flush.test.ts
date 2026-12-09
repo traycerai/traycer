@@ -1011,6 +1011,44 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
     expect(remoteSession.framesOfKind("forgetLogins")).toHaveLength(1);
     expect(sandboxSession.framesOfKind("forgetLogins")).toEqual([]);
   });
+  it("tells a personal sandbox a Remove all, hears its ack, and tells it nothing more at its next attach", async () => {
+    const { sandboxSession, invoke } = await setupBridgeAndOpenHosts();
+    const digestOf = (frame: unknown) =>
+      z
+        .object({ forgetAllAt: z.number().nullable(), revision: z.number() })
+        .parse(frame);
+
+    expect(
+      await invoke(RunnerHostInvoke.browserViewForgetLogins, undefined),
+    ).toBe(true);
+    const told = digestOf(
+      sandboxSession.framesOfKind("primaryProfileForgetLedger").at(-1),
+    );
+    expect(told.forgetAllAt).not.toBeNull();
+
+    sandboxSession.emit(
+      {
+        kind: "primaryProfileForgetLedgerAck",
+        hasBinaryPayload: false,
+        revision: told.revision,
+      },
+      null,
+    );
+    const sent = sandboxSession.framesOfKind(
+      "primaryProfileForgetLedger",
+    ).length;
+    sandboxSession.emitStatus("reconnecting");
+    sandboxSession.emitStatus("open");
+
+    const atAttach = sandboxSession.framesOfKind("primaryProfileForgetLedger");
+    expect(atAttach).toHaveLength(sent + 1);
+    expect(atAttach.at(-1)).toMatchObject({
+      forgetAllAt: null,
+      domains: [],
+      revision: told.revision,
+    });
+  });
+
   it("flushes local last-tab close before retiring primary ownership, and queues clearRemoteSiteForUser offline once no primary tab remains", async () => {
     const { remoteSession, invoke } = await setupBridgeAndOpenHosts();
     const remotePartition = remotePartitionFor("user-1", "remote-a");

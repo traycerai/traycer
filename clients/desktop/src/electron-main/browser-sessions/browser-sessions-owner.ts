@@ -42,7 +42,14 @@ import {
 } from "@traycer-clients/shared/platform/browser-view";
 import { registrableDomain } from "@traycer/protocol/host/browser/registrable-domain";
 import { describeLogError, log } from "../app/logger";
-import type { BrowserViewHomePartitionGate } from "../browser-view/browser-view-port";
+import type {
+  BrowserViewHomePartitionGate,
+  BrowserViewPrimaryJarGate,
+} from "../browser-view/browser-view-port";
+import type {
+  BrowserPrimaryNamedRemoval,
+  BrowserPrimaryUnansweredRemoval,
+} from "../browser-view/storage/browser-primary-unanswered-removals";
 import type { BrowserPrimaryProfileCaptureResult } from "../browser-view/storage/browser-storage-state";
 import type { DesktopIdentityAttestation } from "../browser-view/storage/browser-desktop-identity";
 import {
@@ -173,6 +180,7 @@ export interface BrowserSessionsJarPort {
   applyObservedProfile(input: {
     readonly connectionId: string;
     readonly forgetLedgerAcked: number;
+    readonly primaryJar: BrowserViewPrimaryJarGate;
     readonly hostId: string;
     readonly domain: string;
     readonly cookies: BrowserSessionsObservedCookies;
@@ -196,6 +204,29 @@ export interface BrowserSessionsJarPort {
    * that writes to the jar arrives, and carried with that write.
    */
   readForgetLedgerAck(connectionId: string): number;
+  /**
+   * The count of removals the durable `primary` jar has performed. Read as a
+   * frame that writes to the jar arrives, and carried with that write.
+   */
+  readRemovalGeneration(): number;
+  /**
+   * A removal from the durable `primary` jar named to a home, kept until that
+   * home answers it, across restarts. Held at once; on disk once this
+   * resolves.
+   */
+  recordUnansweredPrimaryRemoval(
+    sent: BrowserPrimaryUnansweredRemoval,
+  ): Promise<void>;
+  /** The removals `(userId, hostId)` has not answered, oldest first. */
+  unansweredPrimaryRemovals(
+    userId: string,
+    hostId: string,
+  ): readonly BrowserPrimaryNamedRemoval[];
+  retireUnansweredPrimaryRemoval(
+    userId: string,
+    hostId: string,
+    removalId: string,
+  ): Promise<void>;
   recordForgetLedgerAck(input: {
     readonly hostId: string;
     readonly connectionId: string;
@@ -784,11 +815,29 @@ export class BrowserSessionsRegistry {
         carriers.set(stream.hostId, stream);
       }
     }
+    // One id for the delta's removals, the same at every home it reaches.
+    const removalId = delta.removedKeys.length > 0 ? randomUUID() : null;
+    const named: BrowserPrimaryUnansweredRemoval[] = [];
     for (const stream of this.streams.values()) {
       const carrier = carriers.get(stream.hostId);
       // Until an ack proves authorization, preserve delivery on every ready stream.
-      if (carrier === undefined || carrier === stream) {
-        stream.sendPrimaryProfileDelta(delta);
+      if (carrier !== undefined && carrier !== stream) continue;
+      const sent = stream.sendPrimaryProfileDelta(delta, removalId);
+      if (sent !== null) named.push(sent);
+    }
+    // A home answers on every connection it holds, and another window's
+    // connection may carry a sign-in the home built before it applied this.
+    for (const sent of named) {
+      void this.deps.jar
+        .recordUnansweredPrimaryRemoval(sent)
+        .catch((error: unknown) => {
+          log.warn("[browser-sessions] keeping a primary removal failed", {
+            hostId: sent.hostId,
+            error: describeLogError(error),
+          });
+        });
+      for (const stream of this.streams.values()) {
+        stream.holdPrimaryRemoval(sent);
       }
     }
   }
@@ -865,6 +914,19 @@ class BrowserSessionsStream {
    * connection's attach, for the same reason a removal is.
    */
   private heldForgetAt: number | null = null;
+  /**
+   * The removals from this desktop's own jar the home has not answered on
+   * this connection, by id. Held on every live connection to a home the
+   * delta was named to, from when it was sent or from the connection's open,
+   * and released only by this connection's own answer. A home's sign-in for
+   * one of their sites, seeded or observed, lands nothing.
+   */
+  private readonly unansweredPrimaryRemovals = new Map<
+    string,
+    BrowserPrimaryNamedRemoval
+  >();
+  /** The connection the held removals were last sent again on. */
+  private primaryRemovalsResentConnectionId: string | null = null;
   private rendererHeld = false;
   private tearingDown = false;
   private preparationUnavailable = false;
@@ -1135,6 +1197,9 @@ class BrowserSessionsStream {
       .then((target) => {
         if (this.disposed || generation !== this.generation) return;
         if (target === null) {
+          log.info("[browser-sessions] host not in the directory", {
+            hostId: this.hostId,
+          });
           this.failToOpen("This host is not in the directory.");
           return;
         }
@@ -1204,6 +1269,7 @@ class BrowserSessionsStream {
         this.connectionId === null
           ? 0
           : this.deps.jar.readForgetLedgerAck(this.connectionId),
+      primaryJarGate: () => this.primaryJarGate(),
       homePartitionGate: () => this.homePartitionGate(),
       sendFrame: (frame) => {
         this.sendClientFrame(frame);
@@ -1403,6 +1469,15 @@ class BrowserSessionsStream {
     this.unansweredRemovals.set(sent.removal.removalId, sent.removal);
   }
 
+  /**
+   * A removal from this desktop's own jar reached `sent`'s home under its
+   * id: a connection to that home holds its site until it hears it answered.
+   */
+  holdPrimaryRemoval(sent: BrowserPrimaryUnansweredRemoval): void {
+    if (!this.isLiveConnectionTo(sent.userId, sent.hostId)) return;
+    this.unansweredPrimaryRemovals.set(sent.removal.removalId, sent.removal);
+  }
+
   /** See {@link BrowserSessionsRegistry.holdRemotePartitionForget}. */
   holdForget(userId: string, hostId: string, forgottenAt: number): void {
     if (!this.isLiveConnectionTo(userId, hostId)) return;
@@ -1431,7 +1506,7 @@ class BrowserSessionsStream {
     if (
       userId === null ||
       delta.removedKeys.length === 0 ||
-      !client.supportsRemotePartitionRemovalAnswers()
+      !client.supportsRemovalAnswers()
     ) {
       return client.sendRemotePartitionCookiesDelta(delta);
     }
@@ -1463,6 +1538,26 @@ class BrowserSessionsStream {
   }
 
   /**
+   * What a home's write to this desktop's own jar, arriving now, is held to
+   * (see `BrowserViewPrimaryJarGate`).
+   */
+  private primaryJarGate(): BrowserViewPrimaryJarGate {
+    return {
+      unansweredRemovalSites:
+        this.client?.supportsRemovalAnswers() === true
+          ? [
+              ...new Set(
+                [...this.unansweredPrimaryRemovals.values()].map(
+                  (removal) => removal.delta.domain,
+                ),
+              ),
+            ]
+          : null,
+      removalGeneration: this.deps.jar.readRemovalGeneration(),
+    };
+  }
+
+  /**
    * What a create arriving now is held to in this home's partition (see
    * `BrowserViewHomePartitionGate`). `null` on any route but a personal
    * home's that takes its partition's write-back.
@@ -1479,7 +1574,7 @@ class BrowserSessionsStream {
       return null;
     }
     const partitions = this.deps.remotePartitions;
-    if (!client.supportsRemotePartitionRemovalAnswers()) {
+    if (!client.supportsRemovalAnswers()) {
       // A home below 2.7 answers a Remove all on the connection it came on
       // alone, so there the first answer holds for every connection.
       return {
@@ -1541,13 +1636,85 @@ class BrowserSessionsStream {
     );
   }
 
-  sendPrimaryProfileDelta(delta: BrowserPrimaryProfileDelta): void {
-    if (!this.primaryProfileReady) return;
+  /**
+   * Whether this route's home hears this person's forget ledger, and is
+   * heard acking it: the jar plane's, and every other personal home, a
+   * sandbox no team owns included. A forget can only remove, so a home the
+   * jar is not authorized for still hears it.
+   */
+  private get hearsForgetLedger(): boolean {
+    return this.openedJarAuthorized || this.openedPersonalRemote;
+  }
+
+  /** An open or held route whose home {@link hearsForgetLedger}. */
+  private get forgetLedgerRouteOpen(): boolean {
+    return (
+      this.hearsForgetLedger &&
+      this.ownerIsCurrent() &&
+      (this.connectionStatus === "open" || this.streamHeld)
+    );
+  }
+
+  /**
+   * Sends one delta of this desktop's own jar. Answers the removal it named
+   * to this connection's home, or `null`: a delta with no `removalId`, and
+   * one to a home below `browser.sessions@2.7`, which gets it unnamed and
+   * answers none.
+   */
+  sendPrimaryProfileDelta(
+    delta: BrowserPrimaryProfileDelta,
+    removalId: string | null,
+  ): BrowserPrimaryUnansweredRemoval | null {
+    if (!this.primaryProfileReady) return null;
     this.sendClientFrame({
       kind: "primaryProfileDelta",
       hasBinaryPayload: false,
       ...delta,
+      removalId,
+      removalsOnly: false,
     });
+    const userId = this.openedUserId;
+    if (
+      removalId === null ||
+      userId === null ||
+      this.client?.supportsRemovalAnswers() !== true
+    ) {
+      return null;
+    }
+    return {
+      userId,
+      hostId: this.hostId,
+      removal: { removalId, delta: { ...delta, cookies: [] } },
+    };
+  }
+
+  /**
+   * Sends again, once per connection and as soon as it carries this jar's
+   * deltas, each removal from this desktop's own jar it holds: oldest first,
+   * under its own id and time, marked as carrying its removals alone. The
+   * home answers each on this connection too.
+   */
+  private resendUnansweredPrimaryRemovals(connectionId: string): void {
+    if (
+      !this.primaryProfileReady ||
+      this.client?.supportsRemovalAnswers() !== true ||
+      this.primaryRemovalsResentConnectionId === connectionId
+    ) {
+      return;
+    }
+    this.primaryRemovalsResentConnectionId = connectionId;
+    for (const {
+      removalId,
+      delta,
+    } of this.unansweredPrimaryRemovals.values()) {
+      this.sendClientFrame({
+        kind: "primaryProfileDelta",
+        hasBinaryPayload: false,
+        ...delta,
+        removalId,
+        removalsOnly: true,
+      });
+    }
   }
 
   /** Re-drives the attach burst once this machine has a host id to declare. */
@@ -1881,9 +2048,13 @@ class BrowserSessionsStream {
       this.holdUnansweredOnOpen();
       this.electronTabs?.connect();
       this.sendLifecycleReadyIfReady();
-      // A desktop with no host of its own never sends the local readiness
-      // burst that carries the digest, so its remote routes are told here.
-      if (this.openedLocally === false && this.deps.localHostId() === null) {
+      // The local readiness burst carries the digest only on a route the
+      // jar is authorized for, and only from a desktop with a host of its
+      // own, so every other remote route is told here.
+      if (
+        this.openedLocally === false &&
+        (this.deps.localHostId() === null || !this.openedJarAuthorized)
+      ) {
         this.pushForgetLedger("attach");
       }
     } else if (status === "open") {
@@ -1937,14 +2108,23 @@ class BrowserSessionsStream {
   }
 
   /**
-   * A new connection has heard nothing answered: every kept removal, and any
-   * Remove all no connection has heard answered, is unanswered on it.
+   * A new connection has heard nothing answered: every kept removal, any
+   * Remove all no connection has heard answered, and every removal from this
+   * desktop's own jar its home has not answered is unanswered on it.
    */
   private holdUnansweredOnOpen(): void {
     this.unansweredRemovals.clear();
     this.heldForgetAt = null;
+    this.unansweredPrimaryRemovals.clear();
     const userId = this.openedUserId;
-    if (userId === null || !this.openedPersonalRemote) return;
+    if (userId === null) return;
+    for (const removal of this.deps.jar.unansweredPrimaryRemovals(
+      userId,
+      this.hostId,
+    )) {
+      this.unansweredPrimaryRemovals.set(removal.removalId, removal);
+    }
+    if (!this.openedPersonalRemote) return;
     const partitions = this.deps.remotePartitions;
     for (const removal of partitions.unansweredRemovals(userId, this.hostId)) {
       this.unansweredRemovals.set(removal.removalId, removal);
@@ -2009,7 +2189,7 @@ class BrowserSessionsStream {
         this.answerIdentityChallenge(frame.requestId, frame.nonce);
         return;
       case "primaryProfileForgetLedgerAck":
-        if (!this.openedJarAuthorized) return;
+        if (!this.hearsForgetLedger) return;
         this.handleForgetLedgerAck(frame.revision);
         return;
       case "remotePartitionForgetApplied":
@@ -2018,6 +2198,31 @@ class BrowserSessionsStream {
       case "remotePartitionRemovalApplied":
         this.handleRemotePartitionRemovalApplied(frame.removalId);
         return;
+      case "primaryProfileRemovalApplied": {
+        // The home's store holds it, and the home says so on every connection
+        // it holds: this one no longer holds its site, and no connection that
+        // opens from now on does. An id this connection does not hold is
+        // ignored.
+        const userId = this.openedUserId;
+        if (
+          userId !== null &&
+          this.unansweredPrimaryRemovals.delete(frame.removalId)
+        ) {
+          void this.deps.jar
+            .retireUnansweredPrimaryRemoval(
+              userId,
+              this.hostId,
+              frame.removalId,
+            )
+            .catch((error: unknown) => {
+              log.warn("[browser-sessions] retiring a primary removal failed", {
+                hostId: this.hostId,
+                error: describeLogError(error),
+              });
+            });
+        }
+        return;
+      }
       default:
         // A jar kind with no case here would be dropped without a trace.
         frame satisfies never;
@@ -2168,6 +2373,9 @@ class BrowserSessionsStream {
       }
       this.sendNativeGuestReleaseCapabilityOnce(connectionId);
     }
+    // Ahead of any delta or sign-in this connection carries: a connection
+    // held through a drop that comes back as a new one sends no burst.
+    this.resendUnansweredPrimaryRemovals(connectionId);
   }
 
   private emitRemoteDesktopLifecycleReady(
@@ -2348,7 +2556,7 @@ class BrowserSessionsStream {
     if (forgottenAt !== null && !this.sendForget(client, forgottenAt)) {
       return null;
     }
-    const answered = client.supportsRemotePartitionRemovalAnswers();
+    const answered = client.supportsRemovalAnswers();
     for (const delta of this.unansweredRemovals.values()) {
       if (!client.sendRemotePartitionCookiesDelta(delta)) return null;
       // A home below `browser.sessions@2.7` answers none: once it has the
@@ -2624,15 +2832,16 @@ class BrowserSessionsStream {
    * and the revision only - never a domain, which would put the user's sites
    * in a log that gets pasted into support threads.
    *
-   * Pushed on any jar-plane route, ready or not: an erase discloses nothing
-   * and unseals nothing, and a home this desktop never enrolled still keeps a
-   * copy of the person's sign-ins. A team host is never told: the digest
-   * names sites. Nor, before its jar plane is ready, is another person's
-   * host: it would refuse a digest from a desktop it never granted, so
-   * sending one would only show it this user's sites.
+   * Pushed on any route to a personal home, ready or not (see
+   * {@link forgetLedgerRouteOpen}): an erase discloses nothing and unseals
+   * nothing, and a home this desktop never enrolled still keeps a copy of the
+   * person's sign-ins. A team host is never told: the digest names sites.
+   * Nor, before its jar plane is ready, is another person's host: it would
+   * refuse a digest from a desktop it never granted, so sending one would
+   * only show it this user's sites.
    */
   private pushForgetLedger(stage: "attach" | "forget"): void {
-    if (!this.jarRouteOpen) return;
+    if (!this.forgetLedgerRouteOpen) return;
     if (!this.primaryProfileReady && !this.openedOwnedByUser) return;
     const ledger = this.forgetLedgerDigest(stage);
     this.sendClientFrame({
@@ -2907,6 +3116,7 @@ class BrowserSessionsStream {
       .applyObservedProfile({
         connectionId,
         forgetLedgerAcked: this.deps.jar.readForgetLedgerAck(connectionId),
+        primaryJar: this.primaryJarGate(),
         hostId: this.hostId,
         domain,
         cookies,

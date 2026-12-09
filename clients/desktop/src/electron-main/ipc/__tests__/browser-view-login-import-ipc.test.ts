@@ -96,6 +96,8 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
 vi.mock("../../browser-view/browser-session", () => {
   const fakeSession = { partition: "persist:traycer-browser" };
   return {
+    browserPrimaryRemovalGeneration: () => 0,
+    browserPrimarySiteRemovedSince: () => false,
     durablePrimaryPartition: () => "persist:traycer-browser",
     setBrowserPrimaryAccount: vi.fn(() => true),
     BROWSER_VIEW_EPHEMERAL_PARTITION: "traycer-browser-ephemeral",

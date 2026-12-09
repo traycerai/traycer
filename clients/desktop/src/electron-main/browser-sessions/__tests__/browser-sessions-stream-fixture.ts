@@ -15,6 +15,7 @@ import type {
   BrowserSessionsJarPort,
   BrowserSessionsRegistryDeps,
 } from "../browser-sessions-owner";
+import type { BrowserPrimaryUnansweredRemoval } from "../../browser-view/storage/browser-primary-unanswered-removals";
 import type { BrowserPrimaryProfileCaptureResult } from "../../browser-view/storage/browser-storage-state";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 export {
@@ -26,12 +27,14 @@ import type {
   BrowserViewEnsureTab,
   BrowserViewNativeTabTransfer,
   BrowserViewOrphanTabRelease,
+  BrowserViewPrimaryJarGate,
 } from "../../browser-view/browser-view-port";
 
 export interface JarRecorder {
   readonly observed: Array<{
     readonly connectionId: string;
     readonly forgetLedgerAcked: number;
+    readonly primaryJar: BrowserViewPrimaryJarGate;
     readonly hostId: string;
     readonly domain: string;
     readonly cookieNames: readonly string[];
@@ -47,6 +50,10 @@ export interface JarRecorder {
   readonly unwrapped: string[];
   readonly attested: Array<{ readonly hostId: string; readonly nonce: string }>;
   captures: number;
+  /** What `readRemovalGeneration` answers: the primary jar's removal count. */
+  removalGeneration: number;
+  /** The primary jar's unanswered removals the port keeps, oldest first. */
+  readonly primaryRemovals: BrowserPrimaryUnansweredRemoval[];
   ledger: BrowserForgetLedger;
   emitLedgerChange: () => void;
   emitDelta: (delta: BrowserPrimaryProfileDelta) => void;
@@ -123,6 +130,8 @@ export function createJarRecorder(): JarRecorder {
     unwrapped: [],
     attested: [],
     captures: 0,
+    removalGeneration: 0,
+    primaryRemovals: [],
     deferCaptures: false,
     failNextCapture: null,
     deferBarrier: false,
@@ -187,6 +196,7 @@ export function createJarRecorder(): JarRecorder {
         recorder.observed.push({
           connectionId: input.connectionId,
           forgetLedgerAcked: input.forgetLedgerAcked,
+          primaryJar: input.primaryJar,
           hostId: input.hostId,
           domain: input.domain,
           cookieNames: input.cookies.map((cookie) => cookie.name),
@@ -222,6 +232,31 @@ export function createJarRecorder(): JarRecorder {
             .filter((ack) => ack.connectionId === connectionId)
             .map((ack) => Math.min(ack.revision, ack.sentRevision)),
         ),
+      readRemovalGeneration: () => recorder.removalGeneration,
+      recordUnansweredPrimaryRemoval: (sent) => {
+        const held = recorder.primaryRemovals.some(
+          (kept) =>
+            kept.userId === sent.userId &&
+            kept.hostId === sent.hostId &&
+            kept.removal.removalId === sent.removal.removalId,
+        );
+        if (!held) recorder.primaryRemovals.push(sent);
+        return Promise.resolve();
+      },
+      unansweredPrimaryRemovals: (userId, hostId) =>
+        recorder.primaryRemovals
+          .filter((kept) => kept.userId === userId && kept.hostId === hostId)
+          .map((kept) => kept.removal),
+      retireUnansweredPrimaryRemoval: (userId, hostId, removalId) => {
+        const index = recorder.primaryRemovals.findIndex(
+          (kept) =>
+            kept.userId === userId &&
+            kept.hostId === hostId &&
+            kept.removal.removalId === removalId,
+        );
+        if (index >= 0) recorder.primaryRemovals.splice(index, 1);
+        return Promise.resolve();
+      },
       recordForgetLedgerAck: (ack) => {
         recorder.acks.push(ack);
         return Promise.resolve();

@@ -1257,6 +1257,43 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     ).toBe(false);
   });
 
+  it("marks a sign-out in a home's partition as the jar performs it, before its window closes", async () => {
+    const networks = makeNetworks({
+      userId: () => "user-a",
+      entries: new Map<string, HostDirectoryEntry>([
+        [
+          "live-home",
+          makeRemoteEntry({
+            hostId: "live-home",
+            label: "Live Home",
+            kind: "personal",
+            ownerId: "user-a",
+            ownerKind: "user",
+          }),
+        ],
+      ]),
+      delivered: [],
+      online: () => true,
+      onPortOpen: () => undefined,
+    });
+    const live = await networks.ensure("live-home");
+    if (live.kind !== "ready") throw new Error("expected ready");
+    const liveSession = getOrCreateSession(live.partition);
+    const signedIn = makeCookie({ name: "sid", domain: "signed-out.test" });
+    liveSession.seed(signedIn);
+    const before = networks.removalGeneration();
+
+    liveSession.removeLocalWithCause(signedIn, "expired-overwrite");
+
+    // Its delta goes home only when the window closes; a seed applied
+    // meanwhile already sees it.
+    const removedSince = (site: string): boolean =>
+      networks.siteRemovedSince("user-a", "live-home", site, before);
+    expect(removedSince("signed-out.test")).toBe(true);
+    expect(removedSince("other.test")).toBe(false);
+    await networks.flushAllPartitions();
+  });
+
   it("reports a Remove all of a home's partition pending from its start until a connection hears it answered, and one an earlier run left pending", async () => {
     const makeHomeNetworks = (): RemoteNetworks =>
       makeNetworks({

@@ -1383,14 +1383,19 @@ function createHarnessWithOptions(
         ? harnessOptions.resolvePartition(input)
         : partitionForProfile(input.profile, input.sessionId),
     // The real one validates and narrows; this harness is about the manager,
-    // so it echoes what it was handed - the narrowing has its own suite.
+    // so it returns the seed's storage unnarrowed - the narrowing has its own
+    // suite. Like the real one, it returns storage alone: the seed's gates
+    // are not storage, and the seed script's strict parse rejects them.
     seedStorageState: async (input, webContents) => {
       seededWebContents.push(webContents);
       changed();
       const hold = pendingSeedHold;
       pendingSeedHold = null;
       if (hold !== null) await hold;
-      return input.seedStorageState;
+      const seed = input.seedStorageState;
+      return seed === null
+        ? null
+        : { cookies: seed.cookies, origins: seed.origins };
     },
     observePrimaryProfileOrigin: (url, _webContents, profile) => {
       if (profile !== "primary") return;
@@ -2710,6 +2715,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
           },
         ],
         forgetLedgerAcked: 0,
+        primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
         homePartition: null,
       },
       connectionId: null,
@@ -4172,6 +4178,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
           },
         ],
         forgetLedgerAcked: 0,
+        primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
         homePartition: null,
       },
       connectionId: null,
@@ -6699,6 +6706,7 @@ describe("BrowserViewManager renderer guest capability", () => {
           },
         ],
         forgetLedgerAcked: 0,
+        primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
         homePartition: null,
       },
       connectionId: null,
@@ -9628,6 +9636,7 @@ describe("BrowserViewManager orphan release", () => {
           },
         ],
         forgetLedgerAcked: 0,
+        primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
         homePartition: null,
       },
     });
@@ -10010,6 +10019,7 @@ describe("BrowserViewManager last-tab cookie observer flush (RT-5B)", () => {
         },
       },
       emit: (delta) => deltas.push(delta),
+      onSiteRemoval: () => undefined,
       onLocalCookieWrite: () => undefined,
       now: () => Date.now(),
       removalGraceClock: null,

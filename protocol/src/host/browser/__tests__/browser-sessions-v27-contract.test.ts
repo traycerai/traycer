@@ -47,6 +47,8 @@ const primaryDelta = {
   cookies: [sampleCookie],
   removedKeys: [{ ...removedWithDigest, withinRemovalGrace: false }],
   issuedAt: 1_000,
+  removalId: "primary-removal-1",
+  removalsOnly: false,
 } as const;
 
 const remotePartitionDelta = {
@@ -121,8 +123,13 @@ describe("browser.sessions@2.7 contract", () => {
   it("keeps the digest and the removal id off the frozen 2.6 and older lines, and projects them away for them", () => {
     const { removalId: _removalId, ...remotePartitionDeltaV26 } =
       remotePartitionDelta;
+    const {
+      removalId: _primaryRemovalId,
+      removalsOnly: _removalsOnly,
+      ...primaryDeltaV26
+    } = primaryDelta;
     for (const [frame, frozen] of [
-      [primaryDelta, primaryDelta],
+      [primaryDelta, primaryDeltaV26],
       [remotePartitionDelta, remotePartitionDeltaV26],
     ] as const) {
       expect(browserSessionsClientFrameV26Schema.safeParse(frame).success).toBe(
@@ -142,7 +149,7 @@ describe("browser.sessions@2.7 contract", () => {
     );
     expect(browserSessionsClientFrameV25Schema.parse(projectedPrimary)).toEqual(
       {
-        ...primaryDelta,
+        ...primaryDeltaV26,
         removedKeys: [{ domain: "example.com", name: "sid", path: "/" }],
       },
     );
@@ -169,26 +176,65 @@ describe("browser.sessions@2.7 contract", () => {
     ]);
 
     const bareKeys = [{ domain: "example.com", name: "sid", path: "/" }];
+    const {
+      removalId: _removalId,
+      removalsOnly: _removalsOnly,
+      ...unnamed
+    } = primaryDelta;
     expect(
       browserSessionsClientFrameV26Schema.parse(
         projectBrowserSessionsClientFrameToV26(frame),
       ),
-    ).toEqual({ ...primaryDelta, removedKeys: bareKeys });
+    ).toEqual({ ...unnamed, removedKeys: bareKeys });
     expect(
       browserSessionsClientFrameV25Schema.parse(
         projectBrowserSessionsClientFrameToV25(frame),
       ),
-    ).toEqual({ ...primaryDelta, removedKeys: bareKeys });
+    ).toEqual({ ...unnamed, removedKeys: bareKeys });
   });
 
-  it("names a remote partition's removals, and reads a delta without a removal id as naming none", () => {
-    const { removalId: _removalId, ...unnamed } = remotePartitionDelta;
+  it("names the removals of both deltas, and reads a delta without a removal id as naming none", () => {
+    for (const named of [remotePartitionDelta, primaryDelta]) {
+      const { removalId, ...unnamed } = named;
+      expect(browserSessionsClientFrameSchema.parse(named)).toMatchObject({
+        removalId,
+      });
+      expect(browserSessionsClientFrameSchema.parse(unnamed)).toMatchObject({
+        removalId: null,
+      });
+    }
+  });
 
+  it("marks a primary removal sent again as removals only, reads an unmarked delta as its domain's complete picture, and keeps the mark off the frozen 2.6 line", () => {
+    const resent = { ...primaryDelta, cookies: [], removalsOnly: true };
+    const { removalsOnly: _removalsOnly, ...unmarked } = primaryDelta;
+
+    expect(browserSessionsClientFrameSchema.parse(resent)).toEqual(resent);
+    expect(browserSessionsClientFrameSchema.parse(unmarked)).toEqual(
+      primaryDelta,
+    );
     expect(
-      browserSessionsClientFrameSchema.parse(remotePartitionDelta),
-    ).toMatchObject({ removalId: "removal-1" });
-    expect(browserSessionsClientFrameSchema.parse(unnamed)).toMatchObject({
-      removalId: null,
+      browserSessionsClientFrameSchema.safeParse({
+        ...resent,
+        removalsOnly: "yes",
+      }).success,
+    ).toBe(false);
+    expect(browserSessionsClientFrameV26Schema.safeParse(resent).success).toBe(
+      false,
+    );
+    expect(
+      browserSessionsClientFrameV26Schema.parse(
+        projectBrowserSessionsClientFrameToV26(
+          browserSessionsClientFrameSchema.parse(resent),
+        ),
+      ),
+    ).toEqual({
+      kind: "primaryProfileDelta",
+      hasBinaryPayload: false,
+      domain: "example.com",
+      cookies: [],
+      removedKeys: [{ domain: "example.com", name: "sid", path: "/" }],
+      issuedAt: 1_000,
     });
   });
 
@@ -222,26 +268,27 @@ describe("browser.sessions@2.7 contract", () => {
     ).toEqual(unnamed);
   });
 
-  it("answers a removal on the 2.7 server line only, as a frame main consumes", () => {
-    const answer = {
-      kind: "remotePartitionRemovalApplied",
-      hasBinaryPayload: false,
-      removalId: "removal-1",
-    } as const;
+  it("answers a removal of either delta on the 2.7 server line only, as a frame main consumes", () => {
     const forgetApplied = {
       kind: "remotePartitionForgetApplied",
       hasBinaryPayload: false,
       forgottenAt: 3_000,
     } as const;
 
-    const parsed = browserSessionsServerFrameSchema.parse(answer);
-    expect(parsed).toEqual(answer);
-    expect(browserSessionsServerFrameV26Schema.safeParse(answer).success).toBe(
-      false,
-    );
-    expect(projectBrowserSessionsServerFrameToV26(parsed)).toBeNull();
-    expect(projectBrowserSessionsServerFrameToV25(parsed)).toBeNull();
-    expect(isBrowserSessionsJarServerFrame(parsed)).toBe(true);
+    for (const kind of [
+      "remotePartitionRemovalApplied",
+      "primaryProfileRemovalApplied",
+    ] as const) {
+      const answer = { kind, hasBinaryPayload: false, removalId: "removal-1" };
+      const parsed = browserSessionsServerFrameSchema.parse(answer);
+      expect(parsed).toEqual(answer);
+      expect(
+        browserSessionsServerFrameV26Schema.safeParse(answer).success,
+      ).toBe(false);
+      expect(projectBrowserSessionsServerFrameToV26(parsed)).toBeNull();
+      expect(projectBrowserSessionsServerFrameToV25(parsed)).toBeNull();
+      expect(isBrowserSessionsJarServerFrame(parsed)).toBe(true);
+    }
     // A frame 2.6 already spoke reaches a 2.6 peer unchanged.
     expect(
       projectBrowserSessionsServerFrameToV26(
