@@ -9,6 +9,7 @@ import {
   PROFILE_RECORD_FAILURE_COPY,
   type ProfileRecordActionSuccess,
 } from "@traycer-clients/shared/host-client/profile-record-actions";
+import { handOverToHost } from "@/hooks/environment/use-environment-cloud";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useAuthService, useHostClient } from "@/lib/host";
 import { expectedHostOf } from "@/lib/host/expected-host";
@@ -71,6 +72,9 @@ export function useProfileRecordPersonAction(
               null,
             );
       if (result.kind !== "ok") throw new Error(result.message);
+      // The list re-read on success comes from the computer's own copy, which
+      // has this write only once the computer has read the cloud's list again.
+      await handOverToHost(client, environmentId);
       return result;
     },
     onMutate: () => ({ hostId: client.getActiveHostId() }),

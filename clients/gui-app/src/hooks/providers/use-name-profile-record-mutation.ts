@@ -7,6 +7,7 @@ import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { expectedHostOf } from "@/lib/host/expected-host";
 import { providersMutationKeys } from "@/lib/query-keys";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import { handOverToHost } from "@/hooks/environment/use-environment-cloud";
 import { useCachedProviderProfilesReader } from "./use-cached-providers-list";
 import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 import type { RenameProviderProfileRequest } from "./use-rename-provider-profile-mutation";
@@ -34,10 +35,10 @@ export function useNameProfileRecordForClient(
     mutationFn: async (variables) => {
       if (environmentId === undefined)
         throw new Error(HOST_UNSUPPORTED_MESSAGE);
-      const context = pinnedClient?.getRequestContext();
+      const context = pinnedClient?.getRequestContext() ?? null;
       if (
+        pinnedClient === null ||
         context === null ||
-        context === undefined ||
         context.abortSignal.aborted
       ) {
         throw new Error(PROFILE_RECORD_FAILURE_COPY.action.name);
@@ -51,6 +52,10 @@ export function useNameProfileRecordForClient(
         { profileId: variables.profileId, name: variables.label },
         context.abortSignal,
       );
+      // The list re-read below comes from the computer's own copy, which has
+      // this write only once the computer has read the cloud's list again.
+      if (result.kind === "ok")
+        await handOverToHost(pinnedClient, environmentId);
       await reader.rereadList();
       if (result.kind !== "ok") throw new Error(result.message);
       return result.name;

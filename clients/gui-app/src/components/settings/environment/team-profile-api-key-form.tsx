@@ -12,6 +12,7 @@ import type {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { useEnvironmentHandOver } from "@/hooks/environment/use-environment-cloud";
 import { useHostBinding } from "@/lib/host";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { environmentMutationKeys } from "@/lib/query-keys";
@@ -38,6 +39,7 @@ export function TeamProfileApiKeyForm(props: {
 }): ReactNode {
   const inputId = useId();
   const auth = useHostBinding()?.auth ?? null;
+  const handOver = useEnvironmentHandOver();
   const [draft, setDraft] = useState("");
   const [result, setResult] = useState<EnvironmentApiKeyReplaceResult | null>(
     null,
@@ -69,8 +71,10 @@ export function TeamProfileApiKeyForm(props: {
       setResult(answer);
       if (answer.kind === "ok") setDraft("");
     },
-    onSettled: async () => {
+    onSettled: async (answer) => {
       submittedKey.clear();
+      // This page reads the cloud's list; a computer runs from its own copy.
+      if (answer?.kind === "ok") await handOver(props.environmentId);
       try {
         await props.reread();
       } catch {

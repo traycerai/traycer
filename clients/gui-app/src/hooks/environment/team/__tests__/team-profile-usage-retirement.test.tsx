@@ -9,11 +9,14 @@ import { observeProfileUsageRetirements } from "@/lib/rate-limits/observe-profil
 import { retireProfileUsageForRecord } from "@/lib/rate-limits/retire-profile-usage";
 import { useTeamProfileActions } from "@/hooks/environment/team/use-team-profile-actions";
 
-vi.mock("@/lib/host", () => ({
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
   useAuthService: () => ({
     signOutProfileRecord: () => Promise.resolve({ kind: "ok" }),
     removeProfileRecord: () => Promise.resolve({ kind: "ok" }),
   }),
+  // No bound computer, so there is nothing to hand a write over to.
+  useHostBinding: () => null,
 }));
 function usage(host: string, profileId: string) {
   return hostQueryKeys.method<HostRpcRegistry, "host.getRateLimitUsage">(

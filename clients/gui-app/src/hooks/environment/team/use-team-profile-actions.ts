@@ -4,6 +4,7 @@ import { retireTeamProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
 import { toast } from "sonner";
 import { useAuthService } from "@/lib/host";
 import { environmentMutationKeys } from "@/lib/query-keys";
+import { useEnvironmentHandOver } from "@/hooks/environment/use-environment-cloud";
 
 interface TeamProfileActionRequest {
   readonly environmentId: string;
@@ -11,9 +12,14 @@ interface TeamProfileActionRequest {
   readonly profileId: string;
 }
 
-/** A team page names its environment; no computer's placement chose it, so its writes name no computer. */
+/**
+ * A team page names its environment; no computer's placement chose it, so its
+ * writes name no computer. Each accepted write is handed over: this page reads
+ * the cloud's list, and a computer runs from its own copy.
+ */
 export function useTeamProfileActions(reread: () => Promise<unknown>) {
   const auth = useAuthService();
+  const handOver = useEnvironmentHandOver();
   const queryClient = useQueryClient();
   const retire = (request: TeamProfileActionRequest): void => {
     const provider = providerIdSchema.safeParse(request.providerId);
@@ -36,6 +42,7 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
         null,
       );
       if (result.kind !== "ok") throw new Error(result.message);
+      await handOver(request.environmentId);
     },
     onSuccess: (_data, request) => retire(request),
     onError: (error: Error) => toast.error(error.message),
@@ -52,6 +59,7 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
         null,
       );
       if (result.kind !== "ok") throw new Error(result.message);
+      await handOver(request.environmentId);
     },
     onSuccess: (_data, request) => retire(request),
     onError: (error: Error) => toast.error(error.message),
@@ -70,6 +78,7 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
         null,
       );
       if (result.kind !== "ok") throw new Error(result.message);
+      await handOver(request.environmentId);
       return result.name;
     },
     onError: (error: Error) => toast.error(error.message),

@@ -41,17 +41,18 @@ export async function writeConfigViaRunningHost<
 /**
  * Hands a save authn accepted in `environmentId` to this computer's running
  * host, under `signIn`, and returns once that host has read it, so the next
- * terminal or agent it starts has the save. With no host running, an older
- * host, a host that cannot read now, or any failure or timeout of the call,
- * it returns as if nothing were asked: the save stands and the host's bell
- * brings it.
+ * terminal or agent it starts has the save. From any session, Desktop's and
+ * an agent's included: the host serves its own copy of the environment, which
+ * no shared file stands in for. With no host running, an older host, a host
+ * that cannot read now, or any failure or timeout of the call, it returns as
+ * if nothing were asked: the save stands and the host's bell brings it.
  */
 export async function handSaveToRunningHost(
   signIn: HostAuth,
   environmentId: string,
 ): Promise<void> {
   try {
-    await askRunningHost("environment.readNow", { environmentId }, signIn);
+    await askHostAtEndpoint("environment.readNow", { environmentId }, signIn);
   } catch {
     // The save is made; the host learns of it from its bell.
   }
@@ -116,12 +117,10 @@ export function askedWhilePlacementUnread(signIn: HostAuth): HostAuth {
   return signIn;
 }
 
+type ConfigReadMethod = "config.env.list" | "config.shell.get";
+
 async function askRunningHost<
-  Method extends
-    | ConfigWriteMethod
-    | "config.env.list"
-    | "config.shell.get"
-    | "environment.readNow",
+  Method extends ConfigWriteMethod | ConfigReadMethod,
 >(
   method: Method,
   params: RequestOfMethod<HostRpcRegistry, Method>,
@@ -136,6 +135,17 @@ async function askRunningHost<
     return null;
   const auth = signIn ?? (await resolveHostAuth("optional"));
   if (auth === null) return null;
+  return askHostAtEndpoint(method, params, auth);
+}
+
+/** The running host's answer under `auth`, or null when no host is running. */
+async function askHostAtEndpoint<
+  Method extends ConfigWriteMethod | ConfigReadMethod | "environment.readNow",
+>(
+  method: Method,
+  params: RequestOfMethod<HostRpcRegistry, Method>,
+  auth: HostAuth,
+): Promise<ResponseOfMethod<HostRpcRegistry, Method> | null> {
   let endpoint: HostTransportEndpoint;
   try {
     endpoint = await resolveEndpoint();
