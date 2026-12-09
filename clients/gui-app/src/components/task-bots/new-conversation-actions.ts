@@ -138,6 +138,18 @@ export function newTaskSendHold(draftId: string | null): Promise<void> | null {
   });
 }
 
+/**
+ * Forget every request, draft and held send waiting for a target, and the
+ * target itself: one test's module state is not the next one's. Held sends
+ * are dropped, not released.
+ */
+export function __resetNewTaskActionsForTesting(): void {
+  newTaskRequested = null;
+  draftsAwaitingNewTask.clear();
+  heldSends.clear();
+  useNewTaskTargetStore.setState({ current: null });
+}
+
 /** `replace`: the new task takes the place of the entry being left. */
 export interface NewTaskOptions {
   readonly replace: boolean;

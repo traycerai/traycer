@@ -1550,6 +1550,14 @@ function ComputerLandingComposer(
     },
     [actions, composerSurfaceKey, raiseHostNotice],
   );
+  /** Whether this composer is mounted: a held send goes on only while it is. */
+  const composerMountedRef = useRef(false);
+  useEffect(() => {
+    composerMountedRef.current = true;
+    return () => {
+      composerMountedRef.current = false;
+    };
+  }, []);
   /** `send`, admitted (`admitAndSend`) once its draft may go. */
   const admitThenSend = useCallback(
     (send: () => boolean | Promise<boolean>): boolean | Promise<boolean> => {
@@ -1565,7 +1573,10 @@ function ComputerLandingComposer(
         draftsWithHeldSend.add(sendingDraftId);
         return hold.then(() => {
           draftsWithHeldSend.delete(sendingDraftId);
-          return landingDraftOpenNow(sendingDraftId)
+          // A composer gone meanwhile has no editor to send from: nothing is
+          // sent, and the draft keeps its text for the next send.
+          return composerMountedRef.current &&
+            landingDraftOpenNow(sendingDraftId)
             ? admitAndSend(sendingDraftId, send)
             : false;
         });
