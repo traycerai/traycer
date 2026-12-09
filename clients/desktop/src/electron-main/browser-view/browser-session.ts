@@ -314,11 +314,6 @@ export async function clearLegacyBrowserViewJar(): Promise<void> {
  * else: the ephemeral jar's logins are gone at quit, an isolated partition
  * shares nothing by construction (spec §6.1), and another account's jar is
  * not this account's to report.
- *
- * This runs on the FIRST materialization of that partition, or on the switch
- * to its account, not at app start: the observer's startup grace window is
- * therefore anchored to the account's first browser tile of the run. See
- * `attach()` for what that costs.
  */
 function observePrimaryProfileCookieChanges(
   partition: string,
@@ -336,7 +331,6 @@ function observePrimaryProfileCookieChanges(
       browserCookieDeltaListeners.forEach((listener) => listener(delta));
     },
     now: () => Date.now(),
-    monotonicNow: () => performance.now(),
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
     includeSessionCookieRemovals: false,
     // The handler is synchronous, so the promise cannot be awaited here. It

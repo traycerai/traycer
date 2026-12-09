@@ -230,7 +230,6 @@ describe("carry-over loop, desktop side of the wire", () => {
       now: () => Date.now(),
       // Additions only, which no removal guard touches, so one faked clock
       // answers for both.
-      monotonicNow: () => Date.now(),
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
       includeSessionCookieRemovals: false,
       // This suite is about the echo, not about ownership attribution, which
@@ -289,7 +288,6 @@ describe("carry-over loop, desktop side of the wire", () => {
       cookies: harness.jar,
       emit: () => undefined,
       now: () => Date.now(),
-      monotonicNow: () => Date.now(),
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
       includeSessionCookieRemovals: false,
       onLocalCookieWrite: (key) => {
@@ -350,7 +348,6 @@ describe("orphan observer mark on an unchanged replay (ticket 03 fixup-01)", () 
       cookies: harness.jar,
       emit: () => undefined,
       now: () => Date.now(),
-      monotonicNow: () => Date.now(),
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
       includeSessionCookieRemovals: false,
       onLocalCookieWrite: (key) => {
@@ -420,7 +417,6 @@ describe("orphan observer mark on an unchanged replay (ticket 03 fixup-01)", () 
       cookies: harness.jar,
       emit: () => undefined,
       now: () => Date.now(),
-      monotonicNow: () => Date.now(),
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
       includeSessionCookieRemovals: false,
       onLocalCookieWrite: (key) => {

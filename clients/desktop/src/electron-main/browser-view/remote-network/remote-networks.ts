@@ -779,33 +779,14 @@ export class RemoteNetworks {
 
   /**
    * "Clear" one site on a real tab: the site's cookies in that tab's own
-   * partition, and nowhere else. Its removals flow to that home's slice: the
-   * partition's observer witnesses them, and the clear carries them itself
-   * only if that observer would withhold them.
+   * partition, and nowhere else. Its removals flow to that home's slice
+   * through the partition's observer, which witnesses them.
    */
   async clearSiteInTab(domain: string, guestSession: object): Promise<void> {
     const partitionSession = this.sessions.get(guestSession);
     if (partitionSession === undefined) return;
-    const visitedOrigins = (): readonly string[] =>
-      this.visitedOriginsOf(partitionSession);
-    const record = [...this.observers.values()].find(
-      (candidate) => candidate.session === partitionSession,
-    );
-    if (record === undefined || !record.observer.withholdsRemovalsNow()) {
-      await clearBrowserSite(domain, partitionSession, visitedOrigins);
-      return;
-    }
-    await clearSiteCarryingRemovals(
-      domain,
-      partitionSession,
-      visitedOrigins,
-      (delta) =>
-        this.dispatchOrQueueDelta(
-          record.userId,
-          record.hostId,
-          record.partition,
-          delta,
-        ),
+    await clearBrowserSite(domain, partitionSession, () =>
+      this.visitedOriginsOf(partitionSession),
     );
   }
 
@@ -1044,13 +1025,8 @@ export class RemoteNetworks {
     const observer = new BrowserCookieChangeObserver({
       cookies: partitionSession.cookies,
       includeSessionCookieRemovals: true,
-      // The housekeeping causes alone cover this jar's boot-time cleanup, so a
-      // page's sign-out is witnessed from the first event, on every attach.
-      // See BROWSER_COOKIE_REMOVAL_GRACE_MS.
-      startupRemovalGrace: false,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
       now: () => Date.now(),
-      monotonicNow: () => performance.now(),
       onLocalCookieWrite: () => undefined,
       emit: (delta: BrowserPrimaryProfileDelta) => {
         if (this.observers.get(partition)?.observer !== observer) return;
@@ -1174,7 +1150,7 @@ async function clearSiteCarryingRemovals(
  * `userId`, opened this run or not. Every partition is attempted; the first
  * failure is re-thrown at the end. A persisted personal partition's removals
  * reach its home: witnessed by its observer, or carried by the clear itself
- * when it has none or its observer is still withholding removals.
+ * when it has none.
  */
 export async function clearRemoteSiteForUser(
   userId: string,
@@ -1185,7 +1161,7 @@ export async function clearRemoteSiteForUser(
       active?.visitedOriginsOf(partitionSession) ?? [];
     const observer = active?.observerForPartition(entry.partition) ?? null;
     if (
-      (observer !== null && !observer.withholdsRemovalsNow()) ||
+      observer !== null ||
       !isPersistedRemotePartition(entry.partition) ||
       active?.isKnownTeamHost(entry.hostId) === true
     ) {

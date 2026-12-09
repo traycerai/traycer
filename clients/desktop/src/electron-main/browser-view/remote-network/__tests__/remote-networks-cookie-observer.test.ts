@@ -211,10 +211,7 @@ vi.mock("../../browser-session", () => ({
 }));
 
 import { log } from "../../../app/logger";
-import {
-  BROWSER_COOKIE_DELTA_WINDOW_MS,
-  BROWSER_COOKIE_REMOVAL_GRACE_MS,
-} from "../../storage/browser-cookie-change-observer";
+import { BROWSER_COOKIE_DELTA_WINDOW_MS } from "../../storage/browser-cookie-change-observer";
 import {
   initBrowserSavedLogins,
   setBrowserSavedLoginsEnabled,
@@ -528,7 +525,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
         const answer = await networks.ensure(hostId);
         if (answer.kind !== "ready") throw new Error("expected ready");
       }
-      await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_REMOVAL_GRACE_MS);
       getOrCreateSession(secondPartition).seed(doomed);
 
       let settled = false;
@@ -592,8 +588,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     expect(offered).toEqual([]);
     expect(delivered).toEqual([]);
 
-    // Pass grace window, then remove a session cookie while offline.
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_REMOVAL_GRACE_MS);
+    // Remove a session cookie while offline.
     const sessionCookie = makeSessionCookie({
       name: "offline_logout_sid",
       domain: "logout.test",
@@ -673,7 +668,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     });
     const first = await networks.ensure("home-1");
     if (first.kind !== "ready") throw new Error("expected ready");
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_REMOVAL_GRACE_MS);
 
     // Saving off ends the persisted network and its observer; saving on
     // builds both again over the same, already-loaded partition Session.
@@ -797,9 +791,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     teamSession.seed(
       makeCookie({ name: "team_sess", domain: "clear-me.test" }),
     );
-
-    // Advance past grace window so live observer witnesses removals.
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_REMOVAL_GRACE_MS);
 
     await networks.clearSiteInTab("tab-clear.test", liveSession);
     await networks.flushPartition(live.partition);
@@ -954,11 +945,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
         domain: "settings-clear.test",
       }),
     );
-    // A remote partition takes no startup window, so its observer witnesses
-    // the clear's removals itself.
-    expect(
-      networks.observerForPartition(fresh.partition)?.withholdsRemovalsNow(),
-    ).toBe(false);
 
     const removalsFor = (domain: string): readonly unknown[] =>
       delivered
@@ -1034,8 +1020,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     ) {
       throw new Error("expected ready");
     }
-
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_REMOVAL_GRACE_MS);
 
     getOrCreateSession(online.partition).seed(
       makeCookie({ name: "online_sid", domain: "example.com" }),
@@ -1298,7 +1282,6 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
 
     const secretCookieName = "top_secret_cookie_name_rt5b";
     const secretCookieValue = "top_secret_cookie_value_998877";
-    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_REMOVAL_GRACE_MS);
 
     await sess.cookies.set({
       url: "https://secret-site.test/",

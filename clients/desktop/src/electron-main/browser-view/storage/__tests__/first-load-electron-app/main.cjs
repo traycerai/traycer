@@ -55,10 +55,8 @@ async function load() {
     cookies,
     emit: (delta) => deltas.push(delta),
     now: () => Date.now(),
-    monotonicNow: () => performance.now(),
     coalesceWindowMs: 50,
     includeSessionCookieRemovals: true,
-    startupRemovalGrace: false,
     onLocalCookieWrite: () => undefined,
   });
   observer.attach();
