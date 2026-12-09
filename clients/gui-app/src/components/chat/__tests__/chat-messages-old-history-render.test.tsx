@@ -14,7 +14,7 @@ import {
   proseRow,
   scene,
   settle,
-} from "./chat-messages-old-history-support";
+} from "./chat-messages-old-history-helpers";
 
 vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
   useOwnerPrItems: () => [],

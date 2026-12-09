@@ -9,7 +9,7 @@ import {
   mount,
   scene,
   settle,
-} from "./chat-messages-old-history-support";
+} from "./chat-messages-old-history-helpers";
 import { advanceLegendListTime } from "./legend-list-test-environment";
 
 vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
