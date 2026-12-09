@@ -481,6 +481,7 @@ describe("native browser tab IPC", () => {
         },
       ],
       forgetLedgerAcked: 0,
+      homePartition: null,
     };
     const input: BrowserViewEnsureTab = {
       hostId: "host-1",

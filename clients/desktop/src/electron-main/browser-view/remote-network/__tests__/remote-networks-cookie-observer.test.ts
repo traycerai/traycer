@@ -220,6 +220,7 @@ import {
 import {
   browserRemotePartitionsFilePath,
   initRemotePartitionStore,
+  recordPendingRemotePartitionForget,
   recordRemotePartition,
   remotePartitionEntryFor,
   remotePartitionFor,
@@ -1168,6 +1169,97 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       ).toBe(call.forget.forgottenAt);
     }
     expect(getOrCreateSession(team.partition).clearStorageDataCalls).toBe(1);
+  });
+
+  it("marks a site removed from a home's partition as its removal is carried home, and no other site or home", async () => {
+    const entries = new Map<string, HostDirectoryEntry>([
+      [
+        "live-home",
+        makeRemoteEntry({
+          hostId: "live-home",
+          label: "Live Home",
+          kind: "personal",
+          ownerId: "user-a",
+          ownerKind: "user",
+        }),
+      ],
+    ]);
+    const networks = makeNetworks({
+      userId: () => "user-a",
+      entries,
+      delivered: [],
+      online: () => true,
+      onPortOpen: () => undefined,
+    });
+    const live = await networks.ensure("live-home");
+    if (live.kind !== "ready") throw new Error("expected ready");
+    const coldPartition = remotePartitionFor("user-a", "cold-home");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "cold-home",
+      partition: coldPartition,
+    });
+    getOrCreateSession(coldPartition).seed(
+      makeCookie({ name: "cold_sid", domain: "clear-me.test" }),
+    );
+    const liveSession = getOrCreateSession(live.partition);
+    liveSession.seed(
+      makeCookie({ name: "live_sid", domain: "tab-clear.test" }),
+    );
+    const before = networks.removalGeneration();
+
+    await networks.clearSiteInTab("tab-clear.test", liveSession);
+    await clearRemoteSiteForUser("user-a", "clear-me.test");
+
+    const removedSince = (hostId: string, site: string): boolean =>
+      networks.siteRemovedSince("user-a", hostId, site, before);
+    expect(removedSince("live-home", "tab-clear.test")).toBe(true);
+    expect(removedSince("cold-home", "clear-me.test")).toBe(true);
+    expect(removedSince("live-home", "clear-me.test")).toBe(false);
+    expect(removedSince("cold-home", "tab-clear.test")).toBe(false);
+    expect(
+      networks.siteRemovedSince(
+        "user-a",
+        "live-home",
+        "tab-clear.test",
+        networks.removalGeneration(),
+      ),
+    ).toBe(false);
+  });
+
+  it("holds a Remove all of a home's partition unanswered from its start until the home answers it, and one an earlier run left pending", async () => {
+    const makeHomeNetworks = (): RemoteNetworks =>
+      makeNetworks({
+        userId: () => "user-a",
+        entries: new Map(),
+        delivered: [],
+        online: () => true,
+        onPortOpen: () => undefined,
+      });
+    const networks = makeHomeNetworks();
+    const unanswered = (): boolean =>
+      networks.isForgetUnanswered("user-a", "home");
+
+    expect(unanswered()).toBe(false);
+    networks.bumpForgetEpoch("user-a", "home", 1_000);
+    expect(unanswered()).toBe(true);
+    networks.noteForgetAnswered("user-a", "home", 999);
+    expect(unanswered()).toBe(true);
+    networks.noteForgetAnswered("user-a", "home", 1_000);
+    expect(unanswered()).toBe(false);
+    networks.bumpForgetEpoch("user-a", "home", 2_000);
+    expect(unanswered()).toBe(true);
+
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "cold-home",
+      partition: remotePartitionFor("user-a", "cold-home"),
+    });
+    await recordPendingRemotePartitionForget("user-a", "cold-home", 500);
+    const restarted = makeHomeNetworks();
+    expect(restarted.isForgetUnanswered("user-a", "cold-home")).toBe(true);
+    restarted.noteForgetAnswered("user-a", "cold-home", 500);
+    expect(restarted.isForgetUnanswered("user-a", "cold-home")).toBe(false);
   });
 
   it("disposes observers on removePartition, endNetworksExcept, retireListener, followDirectory (removed/owner/team), and dispose", async () => {

@@ -1253,6 +1253,7 @@ describe("remote-network IPC wiring", () => {
       tabs: port,
       connectionId: () => "connection-1",
       forgetLedgerAcked: () => 0,
+      homePartitionGate: () => null,
       sendFrame: (frame) => sent.push(frame),
       onTabBound: () => undefined,
       onTabReleased: () => undefined,

@@ -60,6 +60,7 @@ import {
   setBrowserSavedLoginsEnabled,
 } from "../../storage/browser-saved-logins";
 import type {
+  BrowserRemotePartitionCookiesDelta,
   BrowserRemovedCookieKey,
   BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
@@ -74,12 +75,16 @@ import {
   recordPendingRemotePartitionForget,
   recordPendingRemotePartitionRemovals,
   recordRemotePartition,
+  recordUnansweredRemotePartitionRemoval,
+  REMOTE_REMOVAL_ANSWER_HORIZON_MS,
   remotePartitionEntryFor,
   remotePartitionFor,
   remotePartitionsOfUser,
   removeRemotePartitions,
+  retireRemotePartitionRemoval,
   setRemotePartitionRemovalHook,
   setRemotePartitionsWipedHook,
+  unansweredRemotePartitionRemovals,
   type PendingRemotePartitionWriteBack,
 } from "../remote-partition-store";
 
@@ -880,5 +885,118 @@ describe("remote-partition-store", () => {
     expect(
       capped?.pendingRemovals.some((item) => item.domain === "first.test"),
     ).toBe(false);
+  });
+
+  describe("removals sent to a home and not yet answered", () => {
+    const GONE_KEY: BrowserRemovedCookieKey = {
+      domain: "gone.test",
+      name: "sid",
+      path: "/",
+      valueDigest: "digest-of-the-removed-value",
+    };
+    const SIGNED_IN: BrowserStorageCookie = {
+      name: "other_sid",
+      value: "other-sid-secret-value",
+      domain: "gone.test",
+      path: "/",
+      expires: -1,
+      httpOnly: true,
+      secure: true,
+      sameSite: "Lax",
+      partitionKey: null,
+    };
+
+    function removalOf(
+      domain: string,
+      capturedAt: number,
+    ): BrowserRemotePartitionCookiesDelta {
+      return {
+        domain,
+        cookies: [SIGNED_IN],
+        removedKeys: [{ ...GONE_KEY, domain }],
+        capturedAt,
+        removalId: null,
+      };
+    }
+
+    it("keeps each one across a restart, with no cookie value, until it is retired or passes the home's horizon", async () => {
+      const now = Date.now();
+      await recordUnansweredRemotePartitionRemoval({
+        userId: "user-a",
+        hostId: "host-1",
+        removalId: "removal-1",
+        delta: removalOf("gone.test", now),
+      });
+      await recordUnansweredRemotePartitionRemoval({
+        userId: "user-a",
+        hostId: "host-1",
+        removalId: "removal-past-horizon",
+        delta: removalOf(
+          "old.test",
+          now - REMOTE_REMOVAL_ANSWER_HORIZON_MS - 1,
+        ),
+      });
+      await recordUnansweredRemotePartitionRemoval({
+        userId: "user-a",
+        hostId: "host-2",
+        removalId: "removal-2",
+        delta: removalOf("gone.test", now),
+      });
+      await initRemotePartitionStore(browserRemotePartitionsFilePath());
+
+      expect(unansweredRemotePartitionRemovals("user-a", "host-1")).toEqual([
+        {
+          domain: "gone.test",
+          cookies: [],
+          removedKeys: [GONE_KEY],
+          capturedAt: now,
+          removalId: "removal-1",
+        },
+      ]);
+      expect(
+        await readFile(
+          join(
+            electronState.userDataDir,
+            "browser-remote-partition-unanswered-removals.json",
+          ),
+          "utf8",
+        ),
+      ).not.toContain(SIGNED_IN.value);
+
+      await retireRemotePartitionRemoval("user-a", "host-1", "removal-1");
+      await initRemotePartitionStore(browserRemotePartitionsFilePath());
+      expect(unansweredRemotePartitionRemovals("user-a", "host-1")).toEqual([]);
+      expect(
+        unansweredRemotePartitionRemovals("user-a", "host-2").map(
+          (delta) => delta.removalId,
+        ),
+      ).toEqual(["removal-2"]);
+    });
+
+    it("drops a home's with its partition, and keeps another home's", async () => {
+      for (const hostId of ["host-1", "host-2"]) {
+        await recordRemotePartition({
+          userId: "user-a",
+          hostId,
+          partition: remotePartitionFor("user-a", hostId),
+        });
+        await recordUnansweredRemotePartitionRemoval({
+          userId: "user-a",
+          hostId,
+          removalId: `removal-${hostId}`,
+          delta: removalOf("gone.test", Date.now()),
+        });
+      }
+
+      await removeRemotePartitions((entry) => entry.hostId === "host-1");
+      await initRemotePartitionStore(browserRemotePartitionsFilePath());
+
+      expect(unansweredRemotePartitionRemovals("user-a", "host-1")).toEqual([]);
+      expect(
+        unansweredRemotePartitionRemovals("user-a", "host-2").map(
+          (delta) => delta.removalId,
+        ),
+      ).toEqual(["removal-host-2"]);
+    });
   });
 });

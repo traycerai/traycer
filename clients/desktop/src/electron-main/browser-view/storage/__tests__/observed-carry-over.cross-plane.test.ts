@@ -179,6 +179,7 @@ class DesktopReceiveHarness {
     const result = await applyBrowserObservedProfile(observed, {
       now: () => Date.now(),
       isForgottenPendingAck: isBrowserForgetLedgerPendingAck,
+      isRemovalUnanswered: () => false,
       isHeadlessOriginKey: isHeadlessOriginCookieKey,
       // Wired exactly as `browser-view-ipc.ts` wires it, observer half
       // included - the half `ObservedApplyHarness` has no observer for.

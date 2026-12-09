@@ -2656,6 +2656,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
           },
         ],
         forgetLedgerAcked: 0,
+        homePartition: null,
       },
       connectionId: null,
     });
@@ -4117,6 +4118,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
           },
         ],
         forgetLedgerAcked: 0,
+        homePartition: null,
       },
       connectionId: null,
     } satisfies BrowserViewEnsureTab;
@@ -6643,6 +6645,7 @@ describe("BrowserViewManager renderer guest capability", () => {
           },
         ],
         forgetLedgerAcked: 0,
+        homePartition: null,
       },
       connectionId: null,
     });
@@ -9571,6 +9574,7 @@ describe("BrowserViewManager orphan release", () => {
           },
         ],
         forgetLedgerAcked: 0,
+        homePartition: null,
       },
     });
     const view = harness.guests[0];

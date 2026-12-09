@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import {
   browserCookieKeySchema,
+  browserRemovedCookieKeySchema,
   type BrowserRemotePartitionCookiesDelta,
   type BrowserRemovedCookieKey,
   type BrowserStorageCookie,
@@ -77,6 +78,39 @@ const removalDigestsSchema = z.strictObject({
 type RemovalDigests = z.infer<typeof removalDigestsSchema>;
 const EMPTY_REMOVAL_DIGESTS: RemovalDigests = { digests: {} };
 
+/**
+ * The removals this desktop named and sent a home on `browser.sessions@2.7`,
+ * each kept until that home answers `remotePartitionRemovalApplied` for it:
+ * only the answer proves the home's slice holds it. Kept apart from the
+ * index, which an older desktop reads strictly. Keys and value digests only;
+ * no cookie value is kept.
+ */
+const UNANSWERED_REMOVALS_FILE_NAME =
+  "browser-remote-partition-unanswered-removals.json";
+/** Unanswered removals kept per home; past it the oldest go first. */
+const MAX_UNANSWERED_REMOTE_REMOVALS = 1_024;
+/**
+ * How long a removal is kept unanswered. A home keeps a removed key's
+ * tombstone this long behind its slice's latest write, and drops a removal
+ * captured before the newest tombstone it pruned without answering it, so
+ * one older than this may never be answered.
+ */
+export const REMOTE_REMOVAL_ANSWER_HORIZON_MS = 30 * 24 * 60 * 60 * 1_000;
+const unansweredRemovalSchema = z.strictObject({
+  userId: z.string().min(1),
+  hostId: z.string().min(1),
+  removalId: z.string().min(1),
+  domain: z.string().min(1),
+  removedKeys: z.array(browserRemovedCookieKeySchema),
+  capturedAt: z.number(),
+});
+type UnansweredRemoval = z.infer<typeof unansweredRemovalSchema>;
+const unansweredRemovalsSchema = z.strictObject({
+  removals: z.array(unansweredRemovalSchema),
+});
+type UnansweredRemovals = z.infer<typeof unansweredRemovalsSchema>;
+const EMPTY_UNANSWERED_REMOVALS: UnansweredRemovals = { removals: [] };
+
 const indexEntrySchema = z.strictObject({
   userId: z.string().min(1),
   hostId: z.string().min(1),
@@ -118,6 +152,9 @@ let persisted: readonly RemotePartitionEntry[] = [];
 let digestStore: StrictJsonFileStore<RemovalDigests> | null = null;
 /** Every pending row's digest, as {@link REMOVAL_DIGESTS_FILE_NAME} holds it. */
 let removalDigests: ReadonlyMap<string, string> = new Map();
+let unansweredStore: StrictJsonFileStore<UnansweredRemovals> | null = null;
+/** Oldest first, as {@link UNANSWERED_REMOVALS_FILE_NAME} holds them. */
+let unanswered: readonly UnansweredRemoval[] = [];
 /** In-memory partitions opened this run: nothing on disk, so no index row. */
 const inMemory = new Map<string, RemotePartitionEntry>();
 /**
@@ -170,6 +207,14 @@ export async function initRemotePartitionStore(
       removalDigestsSchema.safeParse(value).data ?? EMPTY_REMOVAL_DIGESTS,
   );
   removalDigests = new Map(Object.entries((await digestStore.load()).digests));
+  unansweredStore = createJsonFileStore<UnansweredRemovals>(
+    join(dirname(filePath), UNANSWERED_REMOVALS_FILE_NAME),
+    EMPTY_UNANSWERED_REMOVALS,
+    (value) =>
+      unansweredRemovalsSchema.safeParse(value).data ??
+      EMPTY_UNANSWERED_REMOVALS,
+  );
+  unanswered = (await unansweredStore.load()).removals;
   const read = await readIndexRows(filePath);
   persisted = read.entries;
   if (read.damaged && (await setDamagedIndexAside(filePath))) {
@@ -736,6 +781,109 @@ export function flushPendingRemotePartitionWriteBack(
   });
 }
 
+function isOfHome(
+  removal: UnansweredRemoval,
+  userId: string,
+  hostId: string,
+): boolean {
+  return removal.userId === userId && removal.hostId === hostId;
+}
+
+/** Drops each removal past {@link REMOTE_REMOVAL_ANSWER_HORIZON_MS}; answers whether any went. */
+function dropAbandonedRemovals(): boolean {
+  const horizon = Date.now() - REMOTE_REMOVAL_ANSWER_HORIZON_MS;
+  const kept = unanswered.filter((removal) => removal.capturedAt >= horizon);
+  if (kept.length === unanswered.length) return false;
+  unanswered = kept;
+  return true;
+}
+
+function saveUnansweredRemovals(): Promise<void> {
+  return runSerialized(async () => {
+    if (unansweredStore === null) {
+      throw new Error("remote partition store is not initialised");
+    }
+    await unansweredStore.saveStrict({ removals: [...unanswered] });
+  });
+}
+
+/**
+ * A removal just sent to `(userId, hostId)` under `removalId`. It is held at
+ * once, so the next read of {@link unansweredRemotePartitionRemovals} names
+ * it, and is on disk once this resolves.
+ */
+export function recordUnansweredRemotePartitionRemoval(input: {
+  readonly userId: string;
+  readonly hostId: string;
+  readonly removalId: string;
+  readonly delta: BrowserRemotePartitionCookiesDelta;
+}): Promise<void> {
+  const { userId, hostId, removalId, delta } = input;
+  dropAbandonedRemovals();
+  const ofHome = unanswered.filter((removal) =>
+    isOfHome(removal, userId, hostId),
+  );
+  const overflow = ofHome.length + 1 - MAX_UNANSWERED_REMOTE_REMOVALS;
+  const dropped = new Set(overflow > 0 ? ofHome.slice(0, overflow) : []);
+  unanswered = [
+    ...unanswered.filter((removal) => !dropped.has(removal)),
+    {
+      userId,
+      hostId,
+      removalId,
+      domain: delta.domain,
+      removedKeys: [...delta.removedKeys],
+      capturedAt: delta.capturedAt,
+    },
+  ];
+  return saveUnansweredRemovals();
+}
+
+/**
+ * The removals `(userId, hostId)` has not answered, oldest first, each as the
+ * delta that names it, past none given up on
+ * ({@link REMOTE_REMOVAL_ANSWER_HORIZON_MS}). They carry no cookies: the
+ * attach snapshot that follows them carries what the partition holds now.
+ */
+export function unansweredRemotePartitionRemovals(
+  userId: string,
+  hostId: string,
+): readonly (BrowserRemotePartitionCookiesDelta & {
+  readonly removalId: string;
+})[] {
+  if (dropAbandonedRemovals()) {
+    void saveUnansweredRemovals().catch((error: unknown) => {
+      log.warn("[remote-network] unanswered removals not written", {
+        error: describeLogError(error),
+      });
+    });
+  }
+  return unanswered
+    .filter((removal) => isOfHome(removal, userId, hostId))
+    .map((removal) => ({
+      domain: removal.domain,
+      cookies: [],
+      removedKeys: removal.removedKeys,
+      capturedAt: removal.capturedAt,
+      removalId: removal.removalId,
+    }));
+}
+
+/** The home answered `removalId`, or can never answer it: it is no longer sent. */
+export function retireRemotePartitionRemoval(
+  userId: string,
+  hostId: string,
+  removalId: string,
+): Promise<void> {
+  const next = unanswered.filter(
+    (removal) =>
+      !isOfHome(removal, userId, hostId) || removal.removalId !== removalId,
+  );
+  if (next.length === unanswered.length) return Promise.resolve();
+  unanswered = next;
+  return saveUnansweredRemovals();
+}
+
 /**
  * Removes every remote partition `select` names: its guests and network go
  * first (the hook), then its storage, then its index row, which is on disk
@@ -801,12 +949,26 @@ async function removeNow(
   for (const partition of removed) inMemory.delete(partition);
   const next = persisted.filter((entry) => !removed.has(entry.partition));
   if (next.length !== persisted.length) {
-    if (store === null) {
+    if (store === null || unansweredStore === null) {
       throw new Error("remote partition store is not initialised");
     }
+    const removedRows = persisted.filter((entry) =>
+      removed.has(entry.partition),
+    );
     await store.saveStrict({ entries: next });
     persisted = next;
     await writeRemovalDigests(new Map());
+    // Its unanswered removals go with the row, as its pending ones do.
+    const keptRemovals = unanswered.filter(
+      (removal) =>
+        !removedRows.some((entry) =>
+          isOfHome(removal, entry.userId, entry.hostId),
+        ),
+    );
+    if (keptRemovals.length !== unanswered.length) {
+      unanswered = keptRemovals;
+      await unansweredStore.saveStrict({ removals: [...unanswered] });
+    }
   }
   if (
     sweep !== null &&

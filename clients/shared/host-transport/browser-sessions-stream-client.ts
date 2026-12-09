@@ -147,6 +147,15 @@ export class BrowserSessionsStreamClient {
     return this.supportsV2Minor(6);
   }
 
+  /**
+   * Whether this session negotiated `browser.sessions@2.7`, so the home
+   * answers a remote partition's named removal once its slice holds it.
+   * `false` until the handshake settles.
+   */
+  supportsRemotePartitionRemovalAnswers(): boolean {
+    return this.supportsV2Minor(7);
+  }
+
   sendRemotePartitionCookiesSnapshot(
     snapshot: BrowserRemotePartitionCookiesSnapshot,
   ): boolean {

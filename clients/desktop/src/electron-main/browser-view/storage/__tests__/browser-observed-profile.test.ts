@@ -198,6 +198,7 @@ class ObservedApplyHarness {
       now: () => Date.now(),
       isForgottenPendingAck: (gate) =>
         (this.forgottenAt.get(gate.domain) ?? 0) > gate.acked,
+      isRemovalUnanswered: () => false,
       isHeadlessOriginKey: (keyId) =>
         !this.ownershipRuleEnabled || this.headlessOriginKeyIds.has(keyId),
       claimHeadlessOriginKeys: (keys) => {

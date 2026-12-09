@@ -1433,6 +1433,7 @@ describe("in-flight observation across a local clear", () => {
       {
         now: () => Date.now(),
         isForgottenPendingAck: isBrowserForgetLedgerPendingAck,
+        isRemovalUnanswered: () => false,
         isHeadlessOriginKey: isHeadlessOriginCookieKey,
         claimHeadlessOriginKeys: recordHeadlessOriginCookieKeys,
         noteAppliedKeys: (_key) => undefined,

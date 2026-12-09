@@ -70,7 +70,14 @@ export type BrowserObservedProfileReason =
    * - and this one also covers the case a local check never could, an
    * observation captured on a remote host BEFORE it heard about the forget.
    */
-  | "ledger-unacked";
+  | "ledger-unacked"
+  /**
+   * A seed bound for a home's partition, for a site this desktop removed
+   * there: by a Remove all, a Clear or a sign-out the home had not answered
+   * when the create arrived, or by one made after it arrived. The home built
+   * the seed from what its slice held before that removal.
+   */
+  | "removal-unanswered";
 
 /**
  * The frame-level verdict. `expired-cookie` and `owned-by-desktop` are missing
@@ -171,6 +178,12 @@ export interface BrowserObservedProfileDependencies {
     readonly acked: number;
     readonly domain: string;
   }) => boolean;
+  /**
+   * Has this desktop removed the site from the home's partition the write is
+   * bound for, where the write is older than that removal? Asked in the
+   * site's queue, which a removal from a home's partition takes too.
+   */
+  readonly isRemovalUnanswered: (domain: string) => boolean;
   /**
    * Did an observation put this key in the jar? See
    * `isHeadlessOriginCookieKey` in `browser-forget-ledger.ts`, which is where
@@ -432,6 +445,9 @@ export async function applyBrowserObservedProfile(
         })
       ) {
         return refuseFrame(scope, "ledger-unacked");
+      }
+      if (dependencies.isRemovalUnanswered(scope)) {
+        return refuseFrame(scope, "removal-unanswered");
       }
       const target = dependencies.getTargetJar();
       // Read inside the serialized section for both ownership and comparison.

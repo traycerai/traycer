@@ -1138,6 +1138,7 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(harness.tabs.ensured[0]?.input.seedStorageState).toEqual({
       ...SEED,
       forgetLedgerAcked: 0,
+      homePartition: null,
     });
     expect(harness.tabs.ensured[0]?.input.connectionId).not.toBeNull();
     expect(harness.tabs.ensured[0]?.windowId).toBe("window-1");

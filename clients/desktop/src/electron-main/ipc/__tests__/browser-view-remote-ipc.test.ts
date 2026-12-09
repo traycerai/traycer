@@ -410,6 +410,7 @@ describe("browser-view-ipc remote partition and primary-jar isolation", () => {
 
     const seedPayload: BrowserViewSeed = {
       forgetLedgerAcked: 0,
+      homePartition: null,
       cookies: [
         {
           name: "sid",

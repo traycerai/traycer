@@ -20,6 +20,7 @@ import {
 import type {
   BrowserViewElectronTabCdpDispatch,
   BrowserViewEnsureTab,
+  BrowserViewHomePartitionGate,
   BrowserViewNativeTabTransfer,
   BrowserViewOrphanTabRelease,
 } from "../browser-view/browser-view-port";
@@ -173,6 +174,8 @@ export interface ElectronTabsOptions {
    * as a create arrives and carried on its seed: see `BrowserViewSeed`.
    */
   readonly forgetLedgerAcked: () => number;
+  /** Read as a create arrives and carried on its seed: see `BrowserViewSeed`. */
+  readonly homePartitionGate: () => BrowserViewHomePartitionGate | null;
   readonly sendFrame: (frame: BrowserSessionsClientFrame) => void;
   /**
    * The renderer's half of a native tab: identity only, never the seed. It is
@@ -738,6 +741,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
               : {
                   ...frame.seedStorageState,
                   forgetLedgerAcked: options.forgetLedgerAcked(),
+                  homePartition: options.homePartitionGate(),
                 },
           connectionId: options.connectionId(),
         })

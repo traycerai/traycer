@@ -61,6 +61,7 @@ describe("observed sign-in debug drop is dev-build-only (ticket 04)", () => {
       {
         now: () => Date.now(),
         isForgottenPendingAck: () => false,
+        isRemovalUnanswered: () => false,
         isHeadlessOriginKey: () => false,
         claimHeadlessOriginKeys: () => Promise.resolve(),
         noteAppliedKeys: () => undefined,
