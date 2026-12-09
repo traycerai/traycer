@@ -11,6 +11,7 @@ import {
   openChatEventSchemaPreProviderSelection,
   openMessageSchema,
   openMessageSchemaPreRemoteShell,
+  openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreSandboxSetupProposal,
   openMessageSchemaPreSandbox,
   openMessageSchemaPreFeedbackOrigin,
@@ -918,9 +919,15 @@ export const openChatTranscriptWindowSchemaPreRemoteShell = lazySchema(() =>
     messages: z.array(openMessageSchemaPreRemoteShell),
   }),
 );
-/** The live tail: `chat.subscribe@1.51` adds host, last status and deleted to shell cards, and a tool call's quoted person message. */
-export const openChatTranscriptWindowSchema = lazySchema(() =>
+/** The tail `chat.subscribe@1.51` ships: host, last status and deleted on shell cards, and no quoted person message. */
+export const openChatTranscriptWindowSchemaPreQuotedPerson = lazySchema(() =>
   openChatTranscriptWindowSchemaPreRemoteShell.extend({
+    messages: z.array(openMessageSchemaPreQuotedPerson),
+  }),
+);
+/** The live tail: `chat.subscribe@1.52` adds a tool call's quoted person message. */
+export const openChatTranscriptWindowSchema = lazySchema(() =>
+  openChatTranscriptWindowSchemaPreQuotedPerson.extend({
     messages: z.array(openMessageSchema),
   }),
 );
@@ -1376,9 +1383,15 @@ export const openChatRangeResponseSchemaPreRemoteShell = lazySchema(() =>
     messages: z.array(openMessageSchemaPreRemoteShell),
   }),
 );
-/** The live range response: `chat.subscribe@1.51` adds host, last status and deleted to shell cards, and a tool call's quoted person message. */
-export const openChatRangeResponseSchema = lazySchema(() =>
+/** The range response `chat.subscribe@1.51` ships: host, last status and deleted on shell cards, and no quoted person message. */
+export const openChatRangeResponseSchemaPreQuotedPerson = lazySchema(() =>
   openChatRangeResponseSchemaPreRemoteShell.extend({
+    messages: z.array(openMessageSchemaPreQuotedPerson),
+  }),
+);
+/** The live range response: `chat.subscribe@1.52` adds a tool call's quoted person message. */
+export const openChatRangeResponseSchema = lazySchema(() =>
+  openChatRangeResponseSchemaPreQuotedPerson.extend({
     messages: z.array(openMessageSchema),
   }),
 );

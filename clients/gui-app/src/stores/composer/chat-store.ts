@@ -226,7 +226,7 @@ export interface ToolSegment {
   // every call the agent made.
   readonly sandbox?: ToolCallSandboxCreated;
   // The person's message a send to them answers, as the host read it from the
-  // conversation when it accepted the send (`chat.subscribe@1.51`). Absent for
+  // conversation when it accepted the send (`chat.subscribe@1.52`). Absent for
   // every other call and from an older host.
   quotedPersonMessage?: ToolCallQuotedPersonMessage;
 }

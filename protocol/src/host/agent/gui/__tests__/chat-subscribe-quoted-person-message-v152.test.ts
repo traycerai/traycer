@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import {
-  chatSubscribeV150,
   chatSubscribeV151,
+  chatSubscribeV152,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
@@ -13,10 +13,10 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 
 /**
- * `chat.subscribe@1.51`: `quotedPersonMessage` on a send's `tool_call` block and
+ * `chat.subscribe@1.52`: `quotedPersonMessage` on a send's `tool_call` block and
  * on its `tool_call.completed` event - the person's message the send answers.
- * 1.50 and older bind frozen copies without the key, so a frame carrying it
- * parses there with the key gone; a frame without it reads on 1.51 with no
+ * 1.51 and older bind frozen copies without the key, so a frame carrying it
+ * parses there with the key gone; a frame without it reads on 1.52 with no
  * quote and no error.
  */
 
@@ -176,45 +176,45 @@ const CARRIERS: readonly Carrier[] = [
   ],
 ];
 
-describe("chat.subscribe@1.51 registration", () => {
-  it("is the head, with its own contract and 1.50's open request and client frames", () => {
-    expect(line.latestMinor).toBe(51);
-    expect(line.versions[51].contract).toBe(chatSubscribeV151);
-    expect(chatSubscribeV151.schemaVersion).toEqual({ major: 1, minor: 51 });
-    expect(chatSubscribeV151.openRequestSchema).toBe(
-      chatSubscribeV150.openRequestSchema,
+describe("chat.subscribe@1.52 registration", () => {
+  it("is the head, with its own contract and 1.51's open request and client frames", () => {
+    expect(line.latestMinor).toBe(52);
+    expect(line.versions[52].contract).toBe(chatSubscribeV152);
+    expect(chatSubscribeV152.schemaVersion).toEqual({ major: 1, minor: 52 });
+    expect(chatSubscribeV152.openRequestSchema).toBe(
+      chatSubscribeV151.openRequestSchema,
     );
-    expect(chatSubscribeV151.clientFrameSchema).toBe(
-      chatSubscribeV150.clientFrameSchema,
+    expect(chatSubscribeV152.clientFrameSchema).toBe(
+      chatSubscribeV151.clientFrameSchema,
     );
-    expect(chatSubscribeV151.serverFrameSchema).not.toBe(
-      chatSubscribeV150.serverFrameSchema,
+    expect(chatSubscribeV152.serverFrameSchema).not.toBe(
+      chatSubscribeV151.serverFrameSchema,
     );
   });
 });
 
 describe.each(CARRIERS)("the quote on %s", (_name, frameOf, holderOf) => {
-  it("reaches a 1.51 client intact from a new host", () => {
-    const parsed = chatSubscribeV151.serverFrameSchema.parse(frameOf(true));
+  it("reaches a 1.52 client intact from a new host", () => {
+    const parsed = chatSubscribeV152.serverFrameSchema.parse(frameOf(true));
     expect(holderOf(parsed).quotedPersonMessage).toEqual(QUOTE);
     expect(holderOf(parsed)).toMatchObject({
       toolName: "traycer_send_message",
     });
   });
 
-  it("is absent for a 1.51 client reading an old host's frame without it", () => {
-    const parsed = chatSubscribeV151.serverFrameSchema.parse(frameOf(false));
+  it("is absent for a 1.52 client reading an old host's frame without it", () => {
+    const parsed = chatSubscribeV152.serverFrameSchema.parse(frameOf(false));
     expect(Object.hasOwn(holderOf(parsed), "quotedPersonMessage")).toBe(false);
     expect(holderOf(parsed)).toMatchObject({
       toolName: "traycer_send_message",
     });
   });
 
-  it("is dropped by 1.50's own schema, keeping the rest of the frame", () => {
-    const parsed = chatSubscribeV150.serverFrameSchema.parse(frameOf(true));
+  it("is dropped by 1.51's own schema, keeping the rest of the frame", () => {
+    const parsed = chatSubscribeV151.serverFrameSchema.parse(frameOf(true));
     expect(Object.hasOwn(holderOf(parsed), "quotedPersonMessage")).toBe(false);
     expect(holderOf(parsed)).toEqual(
-      holderOf(chatSubscribeV150.serverFrameSchema.parse(frameOf(false))),
+      holderOf(chatSubscribeV151.serverFrameSchema.parse(frameOf(false))),
     );
   });
 });

@@ -1237,6 +1237,15 @@ export const toolCallBlockSchemaPreRemoteShell = lazySchema(() =>
     sandbox: toolCallSandboxCreatedSchema.nullable().default(null),
   }),
 );
+/**
+ * The tool block `chat.subscribe@1.51` ships: the shell stamp that names its
+ * host, last status and deleted mark, and no quoted person message.
+ */
+export const toolCallBlockSchemaPreQuotedPerson = lazySchema(() =>
+  toolCallBlockSchemaPreRemoteShell.extend({
+    managedCommand: toolCallManagedCommandSchema.nullable().default(null),
+  }),
+);
 
 /**
  * The person's message a send to them answers, stamped by the host from that
@@ -1257,11 +1266,10 @@ export type ToolCallQuotedPersonMessage = z.infer<
 >;
 
 export const toolCallBlockSchema = lazySchema(() =>
-  toolCallBlockSchemaPreRemoteShell.extend({
-    managedCommand: toolCallManagedCommandSchema.nullable().default(null),
+  toolCallBlockSchemaPreQuotedPerson.extend({
     /**
      * The person's message this send to them answers
-     * (`chat.subscribe@1.51`). Absent for every other call.
+     * (`chat.subscribe@1.52`). Absent for every other call.
      */
     quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
   }),

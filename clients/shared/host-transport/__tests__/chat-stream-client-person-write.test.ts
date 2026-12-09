@@ -7,7 +7,7 @@ import {
 } from "./chat-stream-client-test-support";
 
 /**
- * `personWriteChanged` (`chat.subscribe@1.51`): the chat's own host restates
+ * `personWriteChanged` (`chat.subscribe@1.52`): the chat's own host restates
  * its answer to a person's write. The client hands it to
  * `onPersonWriteChanged` and to no other callback, on the windowed line and on
  * the legacy one.
@@ -53,7 +53,7 @@ function recordedCallbacks(calls: Array<{ name: string; frame: unknown }>) {
 }
 
 describe.each([
-  ["the windowed line (1.51)", { major: 1, minor: 51 }],
+  ["the windowed line (1.52)", { major: 1, minor: 52 }],
   ["the legacy line (1.7)", { major: 1, minor: 7 }],
 ] as const)("ChatStreamClient personWriteChanged on %s", (_line, version) => {
   it("reaches onPersonWriteChanged with the frame, and no other callback", () => {

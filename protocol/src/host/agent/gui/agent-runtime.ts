@@ -613,11 +613,16 @@ export const toolCallCompletedEventSchemaPreRemoteShell = lazySchema(() =>
     sandbox: toolCallSandboxCreatedSchema.nullable().optional(),
   }),
 );
-export const toolCallCompletedEventSchema = lazySchema(() =>
+/** Tool-call completion on `chat.subscribe@1.51`: the shell stamp names its host, and no quoted person message. */
+export const toolCallCompletedEventSchemaPreQuotedPerson = lazySchema(() =>
   toolCallCompletedEventSchemaPreRemoteShell.extend({
     managedCommand: toolCallManagedCommandSchema.nullable().optional(),
+  }),
+);
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPreQuotedPerson.extend({
     // The person's message a send to them answers, host-stamped like
-    // `artifact` (`chat.subscribe@1.51`). Optional for the same reason.
+    // `artifact` (`chat.subscribe@1.52`). Optional for the same reason.
     quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
   }),
 );

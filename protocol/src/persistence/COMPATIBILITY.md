@@ -768,7 +768,7 @@ unchanged. `chat.subscribe@1.51` carries the fields in tool completions and
 message blocks. Below 1.51 the host strips them, and omits from the shell list
 every shell that runs on another host.
 
-### Quoted person message (chat-sync 1.18)
+### Quoted person message (chat-sync 1.19)
 
 A tool block for a send to the person may carry an optional
 `quotedPersonMessage`: the id, first line and sender of the person's message
@@ -776,11 +776,13 @@ the send answers. The host stamps it from that message's own row when it
 accepts the send, never from the sender's input, so a reader may show it as
 the person's words. Its absence means the send names no message.
 
-`chat.subscribe` 1.51 carries it on rows in full snapshots, tails and ranges
-and on `tool_call.completed`. Every line through 1.50 keeps its frozen
+`chat.subscribe` 1.52 carries it on rows in full snapshots, tails and ranges
+and on `tool_call.completed`. Every line through 1.51 keeps its frozen
 tool-block and completed-event leaves, and outbound projection removes the
 key for them. (This line was chat-sync 1.17 and `chat.subscribe` 1.50 until
-main took both numbers for the sandbox creation stamp.) No reader floor: an older chat-sync reader keeps the raw block,
-which its preserved variant re-emits verbatim. The legacy epic record is
+main took both numbers for the sandbox creation stamp, then chat-sync 1.18
+and `chat.subscribe` 1.51 until main took those for shells on another host.)
+No reader floor: an older chat-sync reader keeps the raw block, which its
+preserved variant re-emits verbatim. The legacy epic record is
 unchanged and never carries the key; a reader of it shows the send without a
 quote.

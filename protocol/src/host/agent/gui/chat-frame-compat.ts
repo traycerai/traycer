@@ -1717,13 +1717,14 @@ export const CHAT_SUBSCRIBE_CHECKPOINT_ARTIFACT_KINDS_MINOR = 33;
  * answers (`tool_call.quotedPersonMessage`), on rows and on
  * `tool_call.completed`; the host deletes the key below it.
  *
- * 1.51 is unreleased: no release tag speaks it. It was 1.50 until `main`
- * took 1.50 for the sandbox card; if `main` reaches its own 1.51 first, this
- * line is renumbered above main's at the merge, and this threshold moves with
- * it. Once a released host speaks 1.51, a new field needs a new minor, a
- * strip below it and a `COMPATIBILITY.md` entry.
+ * 1.52 is unreleased: no release tag speaks it. It was 1.50 until `main`
+ * took 1.50 for the sandbox card, and 1.51 until `main` took 1.51 for shells
+ * on another host; if `main` reaches its own 1.52 first, this line is
+ * renumbered above main's at the merge, and this threshold moves with it.
+ * Once a released host speaks 1.52, a new field needs a new minor, a strip
+ * below it and a `COMPATIBILITY.md` entry.
  */
-export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 51;
+export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 52;
 
 /**
  * Older peers receive no `personWriteChanged` frame (dropped, never a floor)
@@ -1731,14 +1732,14 @@ export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 51;
  * host's answer to a person's write. A reader takes the keys' absence as
  * unknown, never as open.
  *
- * Rides the same unreleased 1.51 as
+ * Rides the same unreleased 1.52 as
  * {@link CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR}, under its rule: if
- * `main` reaches its own 1.51 first, this line is renumbered above main's at
+ * `main` reaches its own 1.52 first, this line is renumbered above main's at
  * the merge and this threshold moves with it; once a released host speaks
- * 1.51, a new field needs a new minor, a strip below it and a
+ * 1.52, a new field needs a new minor, a strip below it and a
  * `COMPATIBILITY.md` entry.
  */
-export const CHAT_SUBSCRIBE_PERSON_WRITE_MINOR = 51;
+export const CHAT_SUBSCRIBE_PERSON_WRITE_MINOR = 52;
 
 export function chatSubscribeSupportsPersonWrite(
   negotiated: SchemaVersion | null,

@@ -38,7 +38,7 @@ import {
 import { BRANCH_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 // What a chat's own host says of a person's write on its stream
-// (`chat.subscribe@1.51`) decides the tile's message box, over the task's view
+// (`chat.subscribe@1.52`) decides the tile's message box, over the task's view
 // of the chat, short of a chat the task's host set aside. A chat whose host
 // says nothing is as it was.
 
