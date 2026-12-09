@@ -69,6 +69,14 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
  * concealed body. A disabled read's render-time call, or one rendered in the
  * scope gate's hidden body, is not a read and never appears in a report.
  *
+ * What "run" does and does not prove: it is the query's status, so a disabled
+ * read on a key that already holds data, and a `subscribed: false` read,
+ * count as run; a batched read with a `combine` shows no per-request status,
+ * so each request counts as run; a stream binding has no run of its own (the
+ * client is built in an effect, and a binding to no host builds none), so it
+ * counts once it renders outside a concealed body. A hidden `<Activity>` does
+ * not keep an enabled read idle, so only the concealed flag excludes it.
+ *
  * The Settings sweep: every page of a group, mounted with the app served by
  * Traycer cloud (the process plan has a pool, and the pool is the effective
  * host) and two computers on the account - Studio, which the app can connect
@@ -235,6 +243,28 @@ export const ERROR_LINE = /Couldn't/;
 /** Each error line on screen, with a few words before it, for a failure to name. */
 export function errorLines(text: string): string[] {
   return [...text.matchAll(/.{0,60}Couldn't[^.]{0,60}/g)].map((m) => m[0]);
+}
+
+/** Empties everything the recorders hold, so one section's reads never reach the next. */
+export function resetRecords(): void {
+  refusals.length = 0;
+  reads.length = 0;
+  streamBindings.length = 0;
+}
+
+/** The computer-only reads that ran with no host or the pool, inside a concealed body. */
+export function concealedNullBoundReads(): string[] {
+  return reads
+    .filter((read) => {
+      const route = hostRpcRouteOf(read.method);
+      return (
+        (route === "target-host" || route === "sender-host") &&
+        (read.hostId === null || read.hostId === POOL_HOST_ID) &&
+        read.ran &&
+        read.concealed
+      );
+    })
+    .map((read) => `${read.method}@${read.hostId ?? "none"}`);
 }
 
 /** The methods the page asked for and the host each client addressed. */
@@ -428,6 +458,7 @@ export function nullBoundReadReport(): string[] {
   }
   for (const binding of streamBindings) {
     if (binding.hostId !== null && binding.hostId !== POOL_HOST_ID) continue;
+    if (binding.concealed) continue;
     lines.add(
       `stream binding -> ${binding.hostId === null ? "none" : "pool"} via ${binding.chain[0] ?? "(unknown)"}`,
     );
@@ -474,9 +505,7 @@ export function registerSweepHarness(shell: WindowShell): void {
   });
   beforeEach(() => {
     applyWindowShell(shell);
-    refusals.length = 0;
-    reads.length = 0;
-    streamBindings.length = 0;
+    resetRecords();
     expectedNullBoundReads = [];
     teamListed = false;
     harness = mountTeamPageOnPoolBuild(poolSource("owner"), {
@@ -689,10 +718,7 @@ export function describeSweep(
             expectedSurfaces(section.id, scenario.name),
           );
           if (scenario.kind === "window") {
-            expect({ errors: errorLines(text), reads: readSummary() }).toEqual({
-              errors: [],
-              reads: readSummary(),
-            });
+            expect(errorLines(text), readSummary().join("\n")).toEqual([]);
           }
           // A computer's own section (the Host group) held on an unreachable
           // computer keeps its place - the gate's notice, the page's own
@@ -744,10 +770,7 @@ export function describeWindowSweep(title: string, shell: WindowShell): void {
         expect(visibleSurfaces(view.container)).toEqual(
           expectedSurfaces(section.id, "the window"),
         );
-        expect({ errors: errorLines(text), reads: readSummary() }).toEqual({
-          errors: [],
-          reads: readSummary(),
-        });
+        expect(errorLines(text), readSummary().join("\n")).toEqual([]);
       });
     }
   });

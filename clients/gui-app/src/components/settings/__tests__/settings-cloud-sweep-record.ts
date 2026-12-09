@@ -30,11 +30,17 @@ interface RecordedRead {
   readonly chain: readonly string[];
   /**
    * The read left its idle pending state: it fetched, or settled. A read its
-   * caller holds disabled, or one rendered inside a hidden `<Activity>` (whose
-   * effects, and so its query observer, never run), stays idle and pending.
+   * caller holds disabled stays idle and pending. This is a status test, not
+   * proof of an observer, so a disabled read on a key that already holds data
+   * counts as run, and so does one with `subscribed: false`.
    */
   readonly ran: boolean;
-  /** Rendered inside a scope gate's hidden body, which nothing on screen shows. */
+  /**
+   * Rendered inside a scope gate's hidden body, which nothing on screen shows.
+   * A hidden `<Activity>` does not keep an enabled read idle: TanStack's
+   * optimistic result reports it fetching at render. Only this flag keeps such
+   * a read out of the report.
+   */
   readonly concealed: boolean;
 }
 
@@ -192,6 +198,8 @@ export function recordingQueries<Hook extends (...args: never[]) => unknown>(
           method,
           hostId,
           chain,
+          // A `combine` returns one folded value, so a request's own status is
+          // not visible: it counts as run.
           ran: Array.isArray(result) ? queryRan(result[index]) : true,
           concealed,
         });
@@ -204,11 +212,19 @@ export function recordingQueries<Hook extends (...args: never[]) => unknown>(
 interface RecordedStreamBinding {
   readonly hostId: string | null;
   readonly chain: readonly string[];
+  /** Rendered inside a scope gate's hidden body. */
+  readonly concealed: boolean;
 }
 
 export const streamBindings: RecordedStreamBinding[] = [];
 
-/** Wraps the stream-client hook so each call records the host it is bound to and the component chain. */
+/**
+ * Wraps the stream-client hook so each call records the host it is bound to,
+ * the component chain and whether it rendered concealed. The hook builds the
+ * client in an effect and answers `null` for a binding with no host, so there
+ * is no per-binding "ran" to read: a binding counts once it renders outside a
+ * concealed body.
+ */
 export function recordingStreamBinding<
   Target extends { readonly hostId: string } | null,
   Auth,
@@ -216,10 +232,12 @@ export function recordingStreamBinding<
 >(
   actual: (target: Target, auth: Auth) => Result,
 ): (target: Target, auth: Auth) => Result {
-  return (target, auth) => {
+  return function useRecordedStreamBinding(target, auth) {
+    const concealed = usePortalConcealed();
     streamBindings.push({
       hostId: target?.hostId ?? null,
       chain: componentChain(),
+      concealed,
     });
     return actual(target, auth);
   };

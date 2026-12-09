@@ -7,6 +7,7 @@ import {
   RAW_REFUSAL,
   refusalReport,
   renderSection,
+  resetRecords,
   registerSweepHarness,
 } from "./settings-cloud-sweep-support";
 import { SETTINGS_SECTIONS } from "@/lib/settings-sections";
@@ -114,6 +115,7 @@ const SCOPED_SECTIONS = SETTINGS_SECTIONS.filter(
 async function visitScopedSections(): Promise<string[]> {
   const problems: string[] = [];
   for (const section of SCOPED_SECTIONS) {
+    resetRecords();
     let view: RenderResult;
     try {
       view = await renderSection(section);
@@ -154,8 +156,10 @@ describe("Settings opened naming Traycer cloud as the machine, served by Traycer
 
     const state = scopeState();
     const visits = await visitScopedSections();
-    expect({ permissions, namesPool: namesPool(state), state, visits }).toEqual(
-      { permissions: "rendered", namesPool: false, state, visits: [] },
-    );
+    expect({ permissions, namesPool: namesPool(state), visits }).toEqual({
+      permissions: "rendered",
+      namesPool: false,
+      visits: [],
+    });
   });
 });

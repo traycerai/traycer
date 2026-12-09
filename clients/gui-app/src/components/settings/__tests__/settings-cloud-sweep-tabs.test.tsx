@@ -76,10 +76,7 @@ function assertCleanCloud(container: HTMLElement, checkErrors: boolean): void {
   const text = container.textContent;
   expect(text).not.toMatch(RAW_REFUSAL);
   if (checkErrors) {
-    expect({ errors: errorLines(text), reads: readSummary() }).toEqual({
-      errors: [],
-      reads: readSummary(),
-    });
+    expect(errorLines(text), readSummary().join("\n")).toEqual([]);
   } else {
     expect(text).not.toMatch(ERROR_LINE);
   }
