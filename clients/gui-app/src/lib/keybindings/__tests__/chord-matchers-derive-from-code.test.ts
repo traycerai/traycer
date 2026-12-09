@@ -233,6 +233,10 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/lib/composer/startup-keys.ts": 6,
   "gui-app/src/lib/keybindings/bare-key-owner.ts": 1,
   "gui-app/src/lib/keybindings/chord.ts": 4,
+  // Cmd+Fn+Delete deletes to the end of the line in every text box: the named
+  // Delete key, for the platform text-editing convention macOS binds nothing
+  // to. Not a registered chord.
+  "gui-app/src/lib/keybindings/delete-to-line-end.ts": 1,
   // The macOS Ctrl+N/P/J/K list aliases are a platform text-editing
   // convention, so they follow the letter the layout produces, the same way
   // the system text bindings they stand in for do.
@@ -250,7 +254,7 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // produce, and keeps Tab for the app's own focus order; both are reads of
   // the key, not chords.
   "gui-app/src/lib/simulator-view/simulator-input-encoding.ts": 2,
-  "gui-app/src/lib/terminal-line-edit.ts": 6,
+  "gui-app/src/lib/terminal-line-edit.ts": 7,
   // The code a highlight slot shows (`ShownCode`) has a `code` and a `key`
   // field, so the scan reads it as an event; the `.key` there is its cache
   // key, not a keyboard key.

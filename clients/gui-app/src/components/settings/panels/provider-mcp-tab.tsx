@@ -25,6 +25,7 @@ import type {
   ProviderMcpServer,
   ProviderMcpServerStatus,
   ProviderMcpTool,
+  ProviderNativeAccountSelector,
   ProviderNativeScope,
 } from "@traycer/protocol/host/provider-native-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -76,6 +77,12 @@ import { cn } from "@/lib/utils";
 import type { McpPendingAuthEntry } from "@/stores/settings/mcp-pending-auth-store";
 import { useMcpPendingAuthStore } from "@/stores/settings/mcp-pending-auth-store";
 import { ProviderMcpAddDialog } from "./provider-mcp-add-dialog";
+import { AntigravityAccountScopeBar } from "./antigravity-account-scope-bar";
+import {
+  antigravityAccountKey,
+  antigravityAccountSelectionFor,
+  type AntigravityAccountTabContext,
+} from "./antigravity-account-selection";
 import {
   McpScopePicker,
   type McpScopeTarget,
@@ -113,6 +120,7 @@ type McpConfirmationScope = {
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
+  readonly account?: ProviderNativeAccountSelector | null;
 };
 type McpConfirmationTarget =
   | {
@@ -375,6 +383,7 @@ export function ProviderMcpTab(props: {
   readonly providerId: ProviderId;
   readonly capabilities: ProviderMcpCapabilities;
   readonly providerLabel: string;
+  readonly accountContext?: AntigravityAccountTabContext | null;
   /**
    * `state.cliBinaryResolved` - whether the host resolved a runnable CLI for
    * this provider. Passed down rather than re-derived from `candidates`: it is
@@ -383,7 +392,38 @@ export function ProviderMcpTab(props: {
    */
   readonly cliBinaryResolved: boolean;
 }): ReactNode {
-  const { providerId, capabilities, providerLabel, cliBinaryResolved } = props;
+  const accountContext = props.accountContext ?? null;
+  return (
+    <ProviderMcpTabBody
+      key={antigravityAccountKey(accountContext)}
+      providerId={props.providerId}
+      capabilities={props.capabilities}
+      providerLabel={props.providerLabel}
+      accountContext={accountContext}
+      cliBinaryResolved={props.cliBinaryResolved}
+    />
+  );
+}
+
+// eslint-disable-next-line complexity
+function ProviderMcpTabBody(props: {
+  readonly providerId: ProviderId;
+  readonly capabilities: ProviderMcpCapabilities;
+  readonly providerLabel: string;
+  readonly accountContext: AntigravityAccountTabContext | null;
+  readonly cliBinaryResolved: boolean;
+}): ReactNode {
+  const {
+    providerId,
+    capabilities,
+    providerLabel,
+    accountContext,
+    cliBinaryResolved,
+  } = props;
+  const accountSelection = antigravityAccountSelectionFor(accountContext);
+  const requiresAccount = providerId === "antigravity";
+  const activeAccount = accountSelection?.account ?? null;
+  const accountReady = !requiresAccount || activeAccount !== null;
   const scopeState = useProviderNativeScope(capabilities.actionScopes.list);
   const {
     hostId,
@@ -436,8 +476,12 @@ export function ProviderMcpTab(props: {
     providerId,
     scope: "project",
     workspaceRoot,
+    account: activeAccount,
     enabled:
-      multiScope && effectiveScope === "global" && workspaceRoot !== null,
+      accountReady &&
+      multiScope &&
+      effectiveScope === "global" &&
+      workspaceRoot !== null,
     pollWhilePending: false,
   });
 
@@ -447,7 +491,8 @@ export function ProviderMcpTab(props: {
     providerId,
     scope: effectiveScope,
     workspaceRoot: listWorkspaceRoot,
-    enabled: listEnabled,
+    account: activeAccount,
+    enabled: listEnabled && accountReady,
     pollWhilePending: authAwaitingNames.size > 0,
   });
 
@@ -548,7 +593,7 @@ export function ProviderMcpTab(props: {
   // delete, so the confirmation names where it really goes.
   const deleteTargetPersonal = usePersonalEntryApplied(
     "mcp",
-    deleteTarget,
+    providerId === "antigravity" ? null : deleteTarget,
     effectiveScope,
   );
 
@@ -593,8 +638,9 @@ export function ProviderMcpTab(props: {
       providerId,
       scope: effectiveScope,
       workspaceRoot: listWorkspaceRoot,
+      ...(activeAccount !== null ? { account: activeAccount } : {}),
     }),
-    [providerId, effectiveScope, listWorkspaceRoot],
+    [activeAccount, effectiveScope, listWorkspaceRoot, providerId],
   );
   const confirmationScope = useMemo<McpConfirmationScope>(
     () => ({ hostId, ...scopeTuple }),
@@ -720,6 +766,7 @@ export function ProviderMcpTab(props: {
         providerId: target.scope.providerId,
         scope: target.scope.scope,
         workspaceRoot: target.scope.workspaceRoot,
+        account: target.scope.account,
         mutation: { action: "applyRemedy", remedyId: target.remedy.id },
         suppressToast: true,
       })
@@ -974,15 +1021,25 @@ export function ProviderMcpTab(props: {
     [canAuth, handleAuth],
   );
 
+  const canAddEffective = canAdd && accountReady && !blockingNoRows;
+  const listPending = accountReady && listQuery.isPending;
+
   return (
     <div className="flex flex-col gap-3" data-testid="provider-mcp-tab">
+      {accountContext !== null && accountSelection !== null ? (
+        <AntigravityAccountScopeBar
+          context={accountContext}
+          selection={accountSelection}
+          surfaceLabel="MCP servers"
+        />
+      ) : null}
       <McpScopeHeader
         multiScope={multiScope}
         effectiveScope={effectiveScope}
         targets={targets}
         workspaceRoot={workspaceRoot}
         workspacesLoading={workspacesLoading}
-        canAdd={canAdd}
+        canAdd={canAddEffective}
         projectNeedsWorkspace={projectNeedsWorkspace}
         browsePending={browsePending}
         onBrowse={handleBrowse}
@@ -1034,20 +1091,21 @@ export function ProviderMcpTab(props: {
 
       <McpServerList
         markTarget={{ entryKind: "mcp", providerId, scope: effectiveScope }}
-        canAdd={canAdd}
+        canAdd={canAddEffective}
         onAdd={() => {
           setAddOpen(true);
         }}
         projectNeedsWorkspace={projectNeedsWorkspace}
         multiWorkspace={multiWorkspace}
         workspacesLoading={workspacesLoading}
-        listPending={listQuery.isPending}
+        listPending={listPending}
         listHasData={listData !== undefined}
         listIdentity={JSON.stringify([
           hostId,
           providerId,
           effectiveScope,
           listWorkspaceRoot,
+          activeAccount,
         ])}
         listError={listError !== null}
         listFailure={listQuery.error}
@@ -1754,7 +1812,7 @@ function McpServerRow(props: {
   // tool switches for it, so turning the server on or off is the dashboard's.
   const personal = usePersonalEntryApplied(
     "mcp",
-    server.name,
+    props.markTarget.providerId === "antigravity" ? null : server.name,
     props.markTarget.scope,
   );
 

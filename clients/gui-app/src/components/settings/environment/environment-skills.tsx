@@ -946,7 +946,9 @@ function SkillsPageList(props: {
           }
           removed={open === null}
           configuration={name}
-          providerId={providers.at(0) ?? "claude-code"}
+          providerId={
+            providers.find((id) => id !== "antigravity") ?? "claude-code"
+          }
           canEdit={editable(props.canEdit, detailSkill)}
           canUpdate={canUpdate(detailSkill)}
           updatePending={update.isPending}
@@ -1194,8 +1196,10 @@ function EnvironmentSkillDetail(props: {
   const source = useConfigurationSource();
   const name = props.configuration;
   const hostId = useAddressableHostId();
+  const projectedProviderId =
+    props.providerId === "antigravity" ? "claude-code" : props.providerId;
   const list = useProvidersSkillsList({
-    providerId: props.providerId,
+    providerId: projectedProviderId,
     scope: "global",
     workspaceRoot: null,
     enabled: true,

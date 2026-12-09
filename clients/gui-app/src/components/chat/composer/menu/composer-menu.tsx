@@ -18,6 +18,7 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { DialogOverlayBoundaryContext } from "@/providers/dialog-overlay-boundary-context";
 import {
   type MentionFlowStep,
   type MentionMenuCopy,
@@ -426,7 +427,15 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
 
   return (
     <>
-      {createPortal(menu, document.body)}
+      {/* The menu portals to `document.body`, so overlays it opens (the
+          GitHub filter) portal there too and paint above it rather than
+          inside a dialog it covers (see `DialogOverlayBoundaryContext`). */}
+      {createPortal(
+        <DialogOverlayBoundaryContext.Provider value={null}>
+          {menu}
+        </DialogOverlayBoundaryContext.Provider>,
+        document.body,
+      )}
       {/* Pointer-and-keyboard chrome only. The panel is a SIDE surface - it
           anchors beside the active row - and a phone has no side room for
           any row, because the menu already spans the width. Every placement

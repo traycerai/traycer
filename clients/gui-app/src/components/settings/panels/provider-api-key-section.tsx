@@ -5,6 +5,7 @@ import {
   PROVIDER_DISPLAY_NAMES,
   type ProviderCliState,
 } from "@traycer/protocol/host/provider-schemas";
+import { providerApiKeyPlaceholder } from "@/lib/providers/provider-api-key-placeholder";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -198,7 +199,7 @@ export function ProviderApiKeySection({
           placeholder={
             state.apiKey.source === "stored"
               ? "Replace stored key…"
-              : `Paste your ${PROVIDER_DISPLAY_NAMES[providerId]} API key`
+              : providerApiKeyPlaceholder(providerId)
           }
           value={draft}
           onChange={(e) => onDraftChange(e.target.value)}

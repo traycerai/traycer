@@ -13,21 +13,22 @@ export function providerKeyEnvironmentName(
 }
 
 /**
- * The providers whose key, saved through `providers.setApiKey` on a host
- * running Personal, becomes Personal's `provider` secret: the host forwards it
- * (`forwardProviderApiKey`) only for a provider with a server address to send
- * it to. Kiro and Droid have none, so theirs stays on the host that saved it.
+ * The providers whose key, saved on a host running Personal, becomes
+ * Personal's `provider` secret: the host's environment migration uploads a
+ * provider key as one only for a provider with a server address to bind it to.
+ * Kiro and Droid have none, so theirs stays on the host that saved it.
  *
  * A mirror, since the wire does not carry it. Its source of truth is the
  * non-empty `providerHosts` rows of
- * `packages/common/src/sandbox-secrets/harness-profiles.ts`; a provider added
- * there is added here.
+ * `packages/common/src/sandbox-secrets/harness-profiles.ts`, which the host's
+ * migration plan reads; a provider added there is added here.
  */
 const PERSONAL_SECRET_KEY_PROVIDERS: ReadonlySet<ProviderId> = new Set([
   "cursor",
   "openrouter",
   "huggingface",
   "amp",
+  "antigravity",
 ]);
 
 /** Whether a provider key saved on a host running `principal` becomes Personal's secret. */

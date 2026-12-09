@@ -12,6 +12,7 @@ import {
   type RateLimitChatCredential,
   type RateLimitUnavailableReason,
 } from "@traycer/protocol/host/rate-limit";
+import type { ProviderId } from "@traycer/protocol/host/provider-ids";
 import type { ProviderProfileRateLimitStatus } from "@traycer/protocol/host/provider-schemas";
 import {
   envelopeDegradedReason,
@@ -74,8 +75,14 @@ export type ProfileUsageProjection =
         | "expired"
         | "missing_windows"
         | "unknown";
-      /** The credential chats use instead of the plan, when the host named one. */
-      readonly chatCredential: RateLimitChatCredential | null;
+      /**
+       * The credential chats use instead of the provider's plan, when the
+       * host named one.
+       */
+      readonly chatCredential: {
+        readonly provider: ProviderId;
+        readonly credential: RateLimitChatCredential;
+      } | null;
     });
 
 export interface ProfileUsageProjectionInput {
@@ -587,7 +594,13 @@ export function projectProfileUsage(
       kind: "unavailable",
       severity: "unknown",
       reason: retained.reason,
-      chatCredential: retained.chatCredential ?? null,
+      chatCredential:
+        retained.chatCredential === undefined
+          ? null
+          : {
+              provider: retained.provider,
+              credential: retained.chatCredential,
+            },
       compactWindow: null,
       windows: [],
       checkedAt: input.usageUpdatedAt,

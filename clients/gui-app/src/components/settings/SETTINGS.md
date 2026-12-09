@@ -3207,12 +3207,21 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   candidates - the host-bundled binary, the binary auto-detected on PATH
   (shown by its real absolute path), and any custom paths the user added
   (deletable). The radio picks the active binary; "Add custom path" reveals an
-  inline input with a live `--version` probe. For Antigravity that button is
-  HELD (disabled, the reason as its tooltip): its agent runs as the ACP server
-  its managed pack ships with a companion, and the `agy` CLI users reach for is
-  a different program. `providerSupportsCustomCliPath` mirrors the host's id
-  check of the same name, which refuses the write and reads a path saved
-  earlier as absent. The rail + config area fills the
+  inline input with a live `--version` probe (`providers.detectVersion@1.1`
+  names the provider: for Antigravity the host runs the save's own `agy`
+  identity check, and a path the save would refuse previews that refusal,
+  never a "Detected" version; the picker's floors below do not include
+  `providers.detectVersion@1.1`, and a host that answers only `@1.0` returns
+  no refusal, so its preview is the plain probe and the refusal arrives at the
+  save). A refused save toasts the host's reason after
+  "Couldn't add custom CLI path.". For Antigravity, personal hosts
+  satisfying `ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS` (`providers.list@10.17`,
+  `providers.setSelection@2.4`, `providers.addCustomPath@2.2`,
+  `providers.removeCustomPath@2.2`, `providers.ensurePack@1.1`) manage the `agy`
+  CLI (`antigravity-cli` pack, PATH `agy`, and verified custom `agy >= 1.5.23`
+  paths stored under `antigravityCli` without affecting `agy_acp_server`), and
+  retry targets only `antigravity-cli`; on older hosts or team computers that
+  button stays HELD (disabled, the reason as its tooltip). The rail + config area fills the
   settings scroll container's height (via the shell's `fillHeight`, capped by
   `bodyClassName` max-height) so switching providers never resizes it; the
   config pane - not the outer overlay - owns the scroll, and the height follows
@@ -8348,6 +8357,15 @@ construction, not by assumption:
 The settings surface is a real local settings shell; every row is wired into
 runtime behavior. The previously-inert Language, Speed, Show in menu bar, and
 Default workspace mode rows were removed.
+
+- **Antigravity per-account native tabs (`antigravity-account-scope-bar.tsx`)**:
+  Local Antigravity `MCP`, `Plugins`, and `Skills` tabs carry an explicit
+  account selector (`{ kind: "terminal" }` vs `{ kind: "managed", profileId }`)
+  synchronized with `ProviderDetail`'s `selectedProfileId`, disclose shared
+  `~/.gemini` writes when the Terminal account is selected, render `Skills`
+  read-only when the selected account uses the legacy server runtime, and gate
+  tab visibility + pre-send dispatch on `providers.list@10.16` and
+  `providers.nativeMutate@1.6`.
 
 ## Maintenance Note
 

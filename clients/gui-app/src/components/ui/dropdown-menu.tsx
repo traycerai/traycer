@@ -4,7 +4,11 @@ import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 import { CheckIcon, ChevronRightIcon } from "lucide-react";
 import { usePaneAwareContentGuard } from "@/components/epic-tabs/pane-visibility-context";
-import { useDialogOverlayBoundaryEl } from "@/providers/dialog-overlay-boundary-context";
+import {
+  DialogOverlayBoundaryContext,
+  nestedOverlayBoundary,
+  useDialogOverlayBoundaryEl,
+} from "@/providers/dialog-overlay-boundary-context";
 import { useSurfaceOverlayContainerEl } from "@/providers/surface-overlay-container-context";
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
@@ -71,10 +75,9 @@ function DropdownMenuContent({
   const safeAreaInsets = useSafeAreaCollisionPadding();
   const contentRef = useOverlayDragSuppressionRef(ref);
   if (!paneFocused || concealed) return null;
+  const portalContainer = container ?? surfaceContainer ?? null;
   return (
-    <DropdownMenuPrimitive.Portal
-      container={container ?? surfaceContainer ?? undefined}
-    >
+    <DropdownMenuPrimitive.Portal container={portalContainer ?? undefined}>
       <DropdownMenuPrimitive.Content
         ref={contentRef}
         data-slot="dropdown-menu-content"
@@ -95,7 +98,11 @@ function DropdownMenuContent({
       >
         {/* Mounted with the open menu: no hover card opens meanwhile. */}
         <MenuOpenMarker />
-        {children}
+        <DialogOverlayBoundaryContext.Provider
+          value={nestedOverlayBoundary(portalContainer)}
+        >
+          {children}
+        </DialogOverlayBoundaryContext.Provider>
       </DropdownMenuPrimitive.Content>
     </DropdownMenuPrimitive.Portal>
   );
@@ -364,17 +371,20 @@ function DropdownMenuSubContent({
   collisionPadding,
   container,
   layout = "menu",
+  children,
   ...props
 }: DropdownMenuSubContentProps) {
+  // The parent menu publishes where it portalled, so the submenu lands beside
+  // it (see `DialogOverlayBoundaryContext`).
   const dialogBoundary = useDialogOverlayBoundaryEl();
   const surfaceContainer = useSurfaceOverlayContainerEl();
   // A submenu opens sideways from a row that is itself already near an edge, so
   // it is the surface most likely to need the clamp its parent content has.
   const safeAreaInsets = useSafeAreaCollisionPadding();
+  const portalContainer =
+    container ?? dialogBoundary ?? surfaceContainer ?? null;
   return (
-    <DropdownMenuPrimitive.Portal
-      container={container ?? dialogBoundary ?? surfaceContainer ?? undefined}
-    >
+    <DropdownMenuPrimitive.Portal container={portalContainer ?? undefined}>
       <DropdownMenuPrimitive.SubContent
         ref={ref}
         data-slot="dropdown-menu-sub-content"
@@ -389,7 +399,13 @@ function DropdownMenuSubContent({
           className,
         )}
         {...props}
-      />
+      >
+        <DialogOverlayBoundaryContext.Provider
+          value={nestedOverlayBoundary(portalContainer)}
+        >
+          {children}
+        </DialogOverlayBoundaryContext.Provider>
+      </DropdownMenuPrimitive.SubContent>
     </DropdownMenuPrimitive.Portal>
   );
 }

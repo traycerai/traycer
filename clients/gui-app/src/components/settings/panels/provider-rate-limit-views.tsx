@@ -12,6 +12,7 @@ import type {
   RateLimitChatCredential,
   RateLimitUnavailableReason,
 } from "@traycer/protocol/host";
+import type { ProviderId } from "@traycer/protocol/host/provider-ids";
 import {
   classifyProviderRateLimitWindow,
   isOpenCodeGoRateLimitWindowLimited,
@@ -1672,7 +1673,12 @@ export function ProviderRateLimitBody(
   }
   const data = state.data;
   if (!data.available && data.chatCredential !== undefined) {
-    return <ChatCredentialNotice credential={data.chatCredential} />;
+    return (
+      <ChatCredentialNotice
+        provider={data.provider}
+        credential={data.chatCredential}
+      />
+    );
   }
   if (
     !data.available &&
@@ -1736,14 +1742,16 @@ export function ProviderRateLimitBody(
  * header popover so both say the same thing.
  */
 export function ChatCredentialNotice({
+  provider,
   credential,
 }: {
+  readonly provider: ProviderId;
   readonly credential: RateLimitChatCredential;
 }): ReactNode {
   return (
     <p className="rounded-md border border-warning/30 bg-warning/10 px-2 py-1.5 text-ui-xs text-warning-foreground">
       {/* A notice's runs never repeat, so each run's text is its key. */}
-      {formatChatCredentialNotice(credential).map((part) =>
+      {formatChatCredentialNotice(provider, credential).map((part) =>
         part.code ? (
           <code key={part.text} className="font-mono">
             {part.text}
