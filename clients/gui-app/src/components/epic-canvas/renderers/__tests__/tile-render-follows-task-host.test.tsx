@@ -59,11 +59,19 @@ import {
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { createAppQueryClient } from "@/lib/query-client";
 import {
-  COMPUTER_A,
-  startTaskHostPeers,
-  type TaskHostPeers,
-} from "./task-host-peers";
+  createTwoPeerHostClient,
+  type TwoPeerHostClient,
+} from "@/lib/host/test-support/two-peer-host-client";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { taskHostState } from "./task-host-state";
 
+/** Computer "A", one of the two servers a task can be on; the pool is the other. */
+const COMPUTER_A: HostDirectoryEntry = {
+  ...mockLocalHostEntry,
+  hostId: "host-a",
+  label: "Studio Mac",
+};
 const A = COMPUTER_A.hostId;
 const EPIC_ID = "epic-1";
 const VIEW_TAB_ID = "view-1";
@@ -189,7 +197,7 @@ vi.mock("@/components/html-artifact/html-artifact-comment-surface", () => ({
 }));
 
 let queryClient: QueryClient;
-let peers: TaskHostPeers;
+let peers: TwoPeerHostClient;
 const sessions: OpenedStoreForTest[] = [];
 
 function writeArtifact(
@@ -321,8 +329,9 @@ const COMPUTER_HOLDS = [
 
 /** A computer "A" that answers in its own words, and the pool in its own. */
 function startPeers(): void {
-  peers = startTaskHostPeers({
+  peers = createTwoPeerHostClient({
     queryClient,
+    computer: COMPUTER_A,
     computerHandlers: {
       "epic.readArtifactObject": () => bytesOf(FROM_COMPUTER),
       "epic.listFileArtifactVersions": () => NO_VERSIONS,
@@ -334,6 +343,7 @@ function startPeers(): void {
         bytesOf(FROM_CLOUD.padEnd(FROM_COMPUTER.length)),
     },
   });
+  taskHostState.spine = peers.spine;
   recordNegotiatedHostMethods(A, COMPUTER_HOLDS);
   recordNegotiatedHostMethods(POOL_HOST_ID, ["epic.readArtifactObject"]);
 }
