@@ -50,6 +50,7 @@ import {
   artifactImageElements,
   attachmentHeldBy,
   finishOwedArtifactImage,
+  finishOwedArtifactImageAfterReadOnly,
   removeArtifactImagesAt,
   reportArtifactImageFailure,
   type OwedArtifactImage,
@@ -93,10 +94,13 @@ interface LiveImageState {
 type ImageCommitOutcome =
   | { readonly kind: "committed" }
   | { readonly kind: "moved" }
+  /** The server does not let this account write the task. */
+  | { readonly kind: "read-only" }
   | { readonly kind: "refused"; readonly error: Error };
 
 const COMMITTED: ImageCommitOutcome = { kind: "committed" };
 const MOVED: ImageCommitOutcome = { kind: "moved" };
+const READ_ONLY: ImageCommitOutcome = { kind: "read-only" };
 
 interface InsertedArtifactImage {
   readonly position: Y.RelativePosition;
@@ -115,70 +119,6 @@ const pendingImageSettlements = new WeakMap<
   () => void
 >();
 const bodyUndoManagers = new WeakMap<Y.Doc, Set<Y.UndoManager>>();
-const pendingBodyImages = new WeakMap<Y.Doc, Set<PreparedArtifactImage>>();
-
-function beginBodyImageSettlement(
-  editor: Editor,
-  images: ReadonlyArray<PreparedArtifactImage>,
-): () => void {
-  const releaseEditor = beginArtifactImageSettlement(editor);
-  const doc = collaborationFragment(editor)?.doc;
-  if (doc === null || doc === undefined) return releaseEditor;
-  let pending = pendingBodyImages.get(doc);
-  if (pending === undefined) {
-    pending = new Set();
-    pendingBodyImages.set(doc, pending);
-  }
-  for (const image of images) pending.add(image);
-  return () => {
-    for (const image of images) pending.delete(image);
-    if (pending.size === 0) pendingBodyImages.delete(doc);
-    releaseEditor();
-  };
-}
-
-function preventPendingImageDrag(editor: Editor): () => void {
-  const dom = editor.view.dom;
-  const prevent = (event: DragEvent): void => {
-    const binding = editorYjsBinding(editor);
-    if (binding === null) return;
-    const pending = pendingBodyImages.get(binding.doc);
-    if (pending === undefined) return;
-    const nodes = new Set<unknown>();
-    for (const image of pending) {
-      const inserted = insertedArtifactImages.get(image);
-      if (inserted === undefined) continue;
-      const current: unknown = Y.createAbsolutePositionFromRelativePosition(
-        inserted.position,
-        inserted.doc,
-      )?.type;
-      if (current instanceof Y.XmlElement)
-        nodes.add(binding.mapping.get(current));
-    }
-    const { from, to } = editor.state.selection;
-    const result = { blocked: false };
-    editor.state.doc.descendants((node, pos) => {
-      if (!nodes.has(node)) return true;
-      const nodeDom = editor.view.nodeDOM(pos);
-      const target = event.target;
-      if (
-        (from < pos + node.nodeSize && pos < to) ||
-        (nodeDom !== null && target instanceof Node && nodeDom.contains(target))
-      )
-        result.blocked = true;
-      return !result.blocked;
-    });
-    if (result.blocked) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    }
-  };
-  dom.addEventListener("dragstart", prevent, true);
-  return () => {
-    dom.removeEventListener("dragstart", prevent, true);
-  };
-}
-
 function editorUndoManager(editor: Editor): Y.UndoManager | null {
   return (
     (
@@ -218,7 +158,7 @@ function insertWithImageSettlement(
   insert: () => boolean,
 ): boolean {
   const image = images[0];
-  pendingImageSettlements.set(image, beginBodyImageSettlement(editor, images));
+  pendingImageSettlements.set(image, beginArtifactImageSettlement(editor));
   let inserted = false;
   try {
     inserted = insert();
@@ -236,12 +176,7 @@ function collaborationFragment(editor: Editor): Y.XmlFragment | null {
 // A refused image must not be restored by undo or redo. Remove only its Yjs
 // item from restoration ranges, preserving other edits in those same history
 // entries.
-function forgetImageRestoration(
-  undo: Y.UndoManager | null,
-  image: Y.XmlElement,
-): void {
-  const id = image._item?.id;
-  if (undo === null || id === undefined) return;
+function forgetImageRestoration(undo: Y.UndoManager, id: Y.ID): void {
   for (const entry of [...undo.undoStack, ...undo.redoStack]) {
     const ranges = entry.deletions.clients.get(id.client);
     if (ranges === undefined) continue;
@@ -302,17 +237,16 @@ function forgetRefusedImages(
   inserted: InsertedArtifactImage | undefined,
   removed: readonly Y.XmlElement[],
 ): void {
-  const own: unknown =
+  const own =
     inserted === undefined
-      ? null
+      ? undefined
       : Y.createAbsolutePositionFromRelativePosition(
           inserted.position,
           inserted.doc,
-        )?.type;
-  const nodes =
-    own instanceof Y.XmlElement
-      ? [...removed, own as Y.XmlElement]
-      : [...removed];
+        )?.type._item?.id;
+  const ids: Y.ID[] = [];
+  for (const id of [...removed.map((node) => node._item?.id), own])
+    if (id !== undefined) ids.push(id);
   const managers = new Set<Y.UndoManager>();
   for (const source of [doc, inserted?.doc ?? null])
     for (const undo of source === null
@@ -322,7 +256,7 @@ function forgetRefusedImages(
   if (inserted !== undefined && inserted.undo !== null)
     managers.add(inserted.undo);
   for (const undo of managers)
-    for (const node of nodes) forgetImageRestoration(undo, node);
+    for (const id of ids) forgetImageRestoration(undo, id);
 }
 
 /** Removes every image at `src` from an editor with no collaborative body. */
@@ -453,12 +387,7 @@ export function useArtifactImagePaste(
   const { canInsert, subscribe: subscribeReadiness } = readiness;
   useLayoutEffect(() => {
     if (editor === null || editor.isDestroyed) return;
-    const unregister = registerBodyUndoManager(editor);
-    const removeDragGuard = preventPendingImageDrag(editor);
-    return () => {
-      unregister();
-      removeDragGuard();
-    };
+    return registerBodyUndoManager(editor);
   });
   const runnerHost = useRunnerHost();
   const operations = useArtifactImageOperations(epicId);
@@ -624,6 +553,49 @@ export function useArtifactImagePaste(
           void abortImage(image).catch(() => {});
         }
       };
+      // What a Finish that did not answer committed means for the image.
+      const failedCommit = async (
+        image: PreparedArtifactImage,
+        sentAs: { readonly epoch: number; readonly userId: string | null },
+        cause: unknown,
+      ): Promise<ImageCommitOutcome> => {
+        const sent = image.client;
+        const sentHostId = sent?.getActiveHostId() ?? null;
+        if (movedFrom(sent, sentAs.epoch, cause)) return MOVED;
+        if (
+          cause instanceof HostRpcError &&
+          cause.code === "E_EPIC_READ_ONLY"
+        ) {
+          void abortImage(image).catch(() => {});
+          return READ_ONLY;
+        }
+        if (!isRefusal(cause, sentHostId)) {
+          // The answer was lost, or the server lost the operation: the bytes
+          // may be there. Verify through the requester that sent Finish;
+          // otherwise the owner commits them, which is harmless if they
+          // landed.
+          const unknownOnPool =
+            sentHostId === POOL_HOST_ID &&
+            cause instanceof HostRpcError &&
+            hostWriteFailureOutcome(cause, sentHostId) === "unknown";
+          return unknownOnPool &&
+            (await verifyPoolAttachment(
+              sent,
+              image.attachmentHash,
+              sentAs.userId,
+            ))
+            ? COMMITTED
+            : MOVED;
+        }
+        void abortImage(image).catch(() => {});
+        return {
+          kind: "refused",
+          error:
+            cause instanceof Error
+              ? cause
+              : new Error("The artifact image could not be committed."),
+        };
+      };
       const commitImage = async (
         image: PreparedArtifactImage,
       ): Promise<ImageCommitOutcome> => {
@@ -632,41 +604,22 @@ export function useArtifactImagePaste(
           void abortImage(image).catch(() => {});
           return MOVED;
         }
-        const epoch = admission.current.epoch;
-        const sentHostId = sent?.getActiveHostId() ?? null;
-        const userId = sent?.getRequestContextUserId() ?? null;
+        const sentAs = {
+          epoch: admission.current.epoch,
+          userId: sent?.getRequestContextUserId() ?? null,
+        };
         const { operations } = live.current;
         try {
           await commitArtifactImageWithRetry((attempt) =>
             operations.commit(sent, artifactId, image.operationId, attempt),
           );
           image.abortPending = false;
-          return COMMITTED;
+          // Committed on a server the task has left: the next one may not
+          // hold those bytes yet, so the owner commits them there too.
+          return live.current.client === sent ? COMMITTED : MOVED;
         } catch (cause) {
           image.abortPending = false;
-          if (movedFrom(sent, epoch, cause)) return MOVED;
-          if (!isRefusal(cause, sentHostId)) {
-            // The answer was lost, or the server lost the operation: the
-            // bytes may be there. Verify through the requester that sent
-            // Finish; otherwise the owner commits them, which is harmless if
-            // they landed.
-            const unknownOnPool =
-              sentHostId === POOL_HOST_ID &&
-              cause instanceof HostRpcError &&
-              hostWriteFailureOutcome(cause, sentHostId) === "unknown";
-            return unknownOnPool &&
-              (await verifyPoolAttachment(sent, image.attachmentHash, userId))
-              ? COMMITTED
-              : MOVED;
-          }
-          void abortImage(image).catch(() => {});
-          return {
-            kind: "refused",
-            error:
-              cause instanceof Error
-                ? cause
-                : new Error("The artifact image could not be committed."),
-          };
+          return failedCommit(image, sentAs, cause);
         }
       };
       return {
@@ -743,9 +696,16 @@ export function useArtifactImagePaste(
           // carries the body, and these images wait for the move.
           outcomes.forEach((outcome, index) => {
             const image = accepted[index];
-            if (ownedHere(image) && outcome.kind === "moved")
+            if (!ownedHere(image)) return;
+            if (outcome.kind === "moved")
               void finishOwedArtifactImage(
                 owedImage(epicId, artifactId, image),
+              );
+            // That session is not tried again for these bytes.
+            if (outcome.kind === "read-only")
+              void finishOwedArtifactImageAfterReadOnly(
+                owedImage(epicId, artifactId, image),
+                image.client,
               );
           });
           const failure = outcomes.find(

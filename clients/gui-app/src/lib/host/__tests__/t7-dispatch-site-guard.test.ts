@@ -619,7 +619,7 @@ const methodCensus: readonly (readonly [
     "src/hooks/artifacts/use-artifact-image-operations.ts",
     "Task session image operations, in React and for an owed image outside it",
     {
-      "epic.prepareArtifactImage": 4,
+      "epic.prepareArtifactImage": 6,
       "epic.finishArtifactImage": 5,
     },
   ],

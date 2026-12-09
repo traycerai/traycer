@@ -7,6 +7,7 @@ import {
   commitArtifactImageWithRetry,
 } from "@/hooks/artifacts/commit-artifact-image-with-retry";
 import {
+  ArtifactImagePrepareRefusal,
   artifactImageOperationsOutsideReact as operations,
   type ArtifactImageClient,
   type ArtifactImagePreparation,
@@ -327,20 +328,52 @@ function untilAnswer<T>(
   });
 }
 
-/** Settles on the next change to the registry, the controller or `handle`. */
-function nextSessionChange(handle: OpenEpicStoreHandle): Promise<void> {
-  let changed = false;
-  return untilAnswer(
-    () => {
-      if (!changed) {
-        changed = true;
-        return null;
+/**
+ * Settles `"changed"` when the serving pair changes - the registry holds
+ * another session, the session has another client, or its transport left
+ * "open" and came back - or `"elapsed"` after `delayMs`. Any other change to
+ * the task (a chat delta, an artifact update) is not one: sending the bytes
+ * again on the same healthy session waits for the delay.
+ */
+function nextServingChange(
+  serving: ServingSession,
+  image: OwedArtifactImage,
+  delayMs: number,
+): Promise<"changed" | "elapsed"> {
+  return new Promise((resolve) => {
+    let transportLeft = false;
+    let settled = false;
+    const stops: (() => void)[] = [];
+    const settle = (why: "changed" | "elapsed"): void => {
+      if (settled) return;
+      settled = true;
+      for (const stop of stops) stop();
+      resolve(why);
+    };
+    const check = (): void => {
+      if (!stillServes(serving, image)) {
+        settle("changed");
+        return;
       }
-      return true;
-    },
-    () => handle,
-  ).then(() => undefined);
+      const open =
+        serving.handle.store.getState().hostTransportStatus === "open";
+      if (!open) transportLeft = true;
+      else if (transportLeft) settle("changed");
+    };
+    const timer = setTimeout(() => settle("elapsed"), delayMs);
+    stops.push(
+      () => clearTimeout(timer),
+      getOpenEpicRegistry().subscribe(check),
+      getEpicSessionController().subscribe(check),
+      serving.handle.store.subscribe(check),
+    );
+    check();
+  });
 }
+
+/** The wait before sending again on the same session: 2 s, doubling to 5 min. */
+const RETRY_FIRST_DELAY_MS = 2_000;
+const RETRY_MAX_DELAY_MS = 5 * 60_000;
 
 function holdsImage(
   fragment: Y.XmlFragment,
@@ -353,9 +386,16 @@ function holdsImage(
  * How one round ended. `moved`: the task left the server, or its transport
  * failed, before the bytes landed. `lost`: the server holds no operation
  * under the id it prepared, and no move explains it. `read-only`: this server
- * does not let this account write the task.
+ * does not let this account write the task. `unavailable`: this server
+ * cannot take the bytes now (it is out of memory for them, or its storage
+ * failed), which says nothing about the picture.
  */
-type RoundOutcome = OwedArtifactImageOutcome | "moved" | "lost" | "read-only";
+type RoundOutcome =
+  | OwedArtifactImageOutcome
+  | "moved"
+  | "lost"
+  | "read-only"
+  | "unavailable";
 
 interface RoundResult {
   readonly outcome: RoundOutcome;
@@ -364,6 +404,18 @@ interface RoundResult {
 
 function isReadOnlyAnswer(cause: unknown): boolean {
   return cause instanceof HostRpcError && cause.code === "E_EPIC_READ_ONLY";
+}
+
+/**
+ * A Prepare refusal about the server, not the picture: it is out of memory
+ * for the bytes now, or its storage failed. Only a picture it cannot read,
+ * or one too large, is refused.
+ */
+function isServerUnavailableAnswer(cause: unknown): boolean {
+  return (
+    cause instanceof ArtifactImagePrepareRefusal &&
+    (cause.state === "budget-exceeded" || cause.state === "io-error")
+  );
 }
 
 /**
@@ -412,7 +464,13 @@ async function commitRound(
   } catch (cause) {
     if (movedFrom(cause)) return { outcome: "moved", error: cause };
     if (isReadOnlyAnswer(cause)) return { outcome: "read-only", error: cause };
-    return { outcome: "refused", error: cause };
+    // Only the server refusing the picture or the task refuses it; a failure
+    // of this app's own says nothing about the picture.
+    const refusal =
+      (cause instanceof ArtifactImagePrepareRefusal &&
+        !isServerUnavailableAnswer(cause)) ||
+      cause instanceof HostRpcError;
+    return { outcome: refusal ? "refused" : "unavailable", error: cause };
   }
   try {
     await commitArtifactImageWithRetry((attempt) =>
@@ -466,19 +524,18 @@ async function settleRound(
 
 /**
  * Holds the body on `serving`, waits until it is served, and runs one round
- * there. `again`: the session moved, or could not hold the body, before any
- * round ran.
+ * there. `again`: the session moved before any round ran. `unheld`: the body
+ * could not be held on it.
  */
 async function roundOnHeldBody(
   image: OwedArtifactImage,
   serving: ServingSession,
-): Promise<RoundResult | "again"> {
+): Promise<RoundResult | "again" | "unheld"> {
   let hold: ArtifactBodyHold;
   try {
     hold = await holdArtifactBody(serving.handle, image.artifactId, "linger");
   } catch {
-    await nextSessionChange(serving.handle);
-    return "again";
+    return "unheld";
   }
   try {
     const body = await untilAnswer(
@@ -530,24 +587,54 @@ const owing = new Map<string, Promise<OwedArtifactImageOutcome>>();
  *
  * Each round waits for a session of this account, holds the body, prepares
  * the kept bytes on the serving client and commits them; a commit changes no
- * document. A move, an operation the server lost, or a server that does not
- * let this account write the task, sends the next round to the next session.
- * Only a refusal settles it refused, with today's message once: a refusal of
- * the bytes or the body, which covers every copy, removes every image at its
- * `src` unless the server may hold those bytes.
+ * document. A move goes to the next session at once. An operation the server
+ * lost, a server that cannot take the bytes now, or a failure on a session
+ * that still serves, sends again on that session after a wait that doubles
+ * from 2 s to 5 min, or at once when the serving session changes. A server
+ * that does not let this account write the task is not tried again until
+ * another serves. Only a refusal settles it refused, with today's message
+ * once: a refusal of the picture or the body, which covers every copy,
+ * removes every image at its `src` unless the server may hold those bytes.
  */
 export function finishOwedArtifactImage(
   image: OwedArtifactImage,
+): Promise<OwedArtifactImageOutcome> {
+  return startOwedArtifactImage(image, null);
+}
+
+/**
+ * {@link finishOwedArtifactImage} for an image whose first commit `client`
+ * already answered read-only: that session is not tried again.
+ */
+export function finishOwedArtifactImageAfterReadOnly(
+  image: OwedArtifactImage,
+  client: ArtifactImageClient,
+): Promise<OwedArtifactImageOutcome> {
+  const handle = getOpenEpicRegistry().peek(image.epicId);
+  const readOnly =
+    handle !== null &&
+    client !== null &&
+    getEpicSessionHandleHostClient(handle) === client
+      ? { handle, client }
+      : null;
+  return startOwedArtifactImage(image, readOnly);
+}
+
+function startOwedArtifactImage(
+  image: OwedArtifactImage,
+  readOnly: ReadOnlyServer | null,
 ): Promise<OwedArtifactImageOutcome> {
   const key = owedImageKey(image);
   const joined = owing.get(key);
   if (joined !== undefined) return joined;
   for (const observer of observers) observer.owed(image);
-  const outcome = settleOwedArtifactImage(key, image).then((settled) => {
-    owing.delete(key);
-    for (const observer of observers) observer.settled(image, settled);
-    return settled;
-  });
+  const outcome = settleOwedArtifactImage(key, image, readOnly).then(
+    (settled) => {
+      owing.delete(key);
+      for (const observer of observers) observer.settled(image, settled);
+      return settled;
+    },
+  );
   owing.set(key, outcome);
   return outcome;
 }
@@ -564,18 +651,42 @@ function settledBy(round: RoundResult): OwedArtifactImageOutcome | null {
     case "lost":
     case "moved":
     case "read-only":
+    case "unavailable":
       return null;
   }
+}
+
+/** Whether the round sends again on the same session only after a wait. */
+function waitsBeforeRetry(
+  round: RoundResult | "unheld",
+  lostBefore: boolean,
+): boolean {
+  if (round === "unheld") return true;
+  switch (round.outcome) {
+    case "moved":
+    case "unavailable":
+      return true;
+    case "lost":
+      return lostBefore;
+    default:
+      return false;
+  }
+}
+
+function signedInUserId(): string | null {
+  return useAuthStore.getState().profile?.userId ?? null;
 }
 
 async function settleOwedArtifactImage(
   key: string,
   image: OwedArtifactImage,
+  seededReadOnly: ReadOnlyServer | null,
 ): Promise<OwedArtifactImageOutcome> {
   const registry = getOpenEpicRegistry();
-  let readOnly: ReadOnlyServer | null = null;
+  let readOnly = seededReadOnly;
   let demand: (() => void) | null = null;
-  let lostHere = false;
+  let lostBefore = false;
+  let delayMs = RETRY_FIRST_DELAY_MS;
   const releaseDemand = (): void => {
     demand?.();
     demand = null;
@@ -583,7 +694,11 @@ async function settleOwedArtifactImage(
   try {
     for (;;) {
       const serving = await untilAnswer(
-        () => sessionVerdict(registry.peek(image.epicId), image, readOnly),
+        () => {
+          // Another account holds none of this image's residency.
+          if (signedInUserId() !== image.userId) releaseDemand();
+          return sessionVerdict(registry.peek(image.epicId), image, readOnly);
+        },
         () => registry.peek(image.epicId),
       );
       if (serving instanceof Error) {
@@ -593,21 +708,25 @@ async function settleOwedArtifactImage(
       demand ??= owedImageDemand(key, image.epicId);
       const round = await roundOnHeldBody(image, serving);
       if (round === "again") continue;
-      const settled = settledBy(round);
-      if (settled !== null) return settled;
-      if (round.outcome === "read-only") {
-        // Waits for a different server, without keeping this one resident
-        // for bytes it does not take.
-        readOnly = serving;
-        releaseDemand();
-        continue;
+      if (round !== "unheld") {
+        const settled = settledBy(round);
+        if (settled !== null) return settled;
+        if (round.outcome === "read-only") {
+          // Waits for a different server, without keeping this one resident
+          // for bytes it does not take.
+          readOnly = serving;
+          releaseDemand();
+          continue;
+        }
       }
-      // A lost operation prepares again at once, then waits for the session
-      // to change before each further try.
-      const waits =
-        stillServes(serving, image) && (round.outcome === "moved" || lostHere);
-      lostHere = round.outcome === "lost";
-      if (waits) await nextSessionChange(serving.handle);
+      const waits = waitsBeforeRetry(round, lostBefore);
+      lostBefore = round !== "unheld" && round.outcome === "lost";
+      if (!waits || !stillServes(serving, image)) continue;
+      const why = await nextServingChange(serving, image, delayMs);
+      delayMs =
+        why === "changed"
+          ? RETRY_FIRST_DELAY_MS
+          : Math.min(delayMs * 2, RETRY_MAX_DELAY_MS);
     }
   } finally {
     releaseDemand();

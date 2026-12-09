@@ -14,6 +14,7 @@ import {
 } from "@testing-library/react";
 import { Editor as TiptapEditor } from "@tiptap/core";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { ArtifactImagePrepareRefusal } from "@/hooks/artifacts/use-artifact-image-operations";
 import { observeOwedArtifactImages } from "@/lib/artifacts/owed-artifact-images";
 import type { ComponentProps, ReactElement } from "react";
 import {
@@ -374,34 +375,45 @@ const imageOperations = vi.hoisted(() => ({
       ) => Promise<unknown>
     >(),
 }));
-vi.mock("@/hooks/artifacts/use-artifact-image-operations", () => ({
-  useArtifactImageOperations: () => ({
-    supported: true,
-    ...imageOperations,
+vi.mock(
+  "@/hooks/artifacts/use-artifact-image-operations",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/artifacts/use-artifact-image-operations")
+    >()),
+    useArtifactImageOperations: () => ({
+      supported: true,
+      ...imageOperations,
+    }),
+    // The owner of an image whose tile is gone sends through these; they record
+    // on the same mocks, so one assertion names the server any send reached.
+    artifactImageOperationsOutsideReact: {
+      prepareBytes: (
+        client: unknown,
+        _epicId: string,
+        bytes: Uint8Array,
+      ): Promise<unknown> => imageOperations.prepareBytes(client, bytes),
+      commit: (
+        client: unknown,
+        request: { readonly artifactId: string },
+        operationId: string,
+        attempt: number,
+      ): Promise<unknown> =>
+        imageOperations.commit(
+          client,
+          request.artifactId,
+          operationId,
+          attempt,
+        ),
+      abort: (
+        client: unknown,
+        request: { readonly artifactId: string },
+        operationId: string,
+      ): Promise<unknown> =>
+        imageOperations.abort(client, request.artifactId, operationId),
+    },
   }),
-  // The owner of an image whose tile is gone sends through these; they record
-  // on the same mocks, so one assertion names the server any send reached.
-  artifactImageOperationsOutsideReact: {
-    prepareBytes: (
-      client: unknown,
-      _epicId: string,
-      bytes: Uint8Array,
-    ): Promise<unknown> => imageOperations.prepareBytes(client, bytes),
-    commit: (
-      client: unknown,
-      request: { readonly artifactId: string },
-      operationId: string,
-      attempt: number,
-    ): Promise<unknown> =>
-      imageOperations.commit(client, request.artifactId, operationId, attempt),
-    abort: (
-      client: unknown,
-      request: { readonly artifactId: string },
-      operationId: string,
-    ): Promise<unknown> =>
-      imageOperations.abort(client, request.artifactId, operationId),
-  },
-}));
+);
 const reportableErrorToast = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/reportable-error-toast", () => ({ reportableErrorToast }));
 vi.mock(
@@ -3098,15 +3110,15 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         expect(reportableErrorToast).not.toHaveBeenCalled();
       });
 
-      it("closing the tile mid-Finish ignores the tile's own refusal: the owner commits it again, the image stays and nothing is shown", async () => {
-        const refusal = HostRpcError.fromWireEnvelope(
-          { code: "E_READ_ONLY", message: "This artifact is read-only." },
-          "finish-image-refused",
+      it("closing the tile mid-Finish ignores the tile's own read-only answer: the owner commits it again, the image stays and nothing is shown", async () => {
+        const readOnly = HostRpcError.fromWireEnvelope(
+          { code: "E_EPIC_READ_ONLY", message: "This task is read-only." },
+          "finish-image-read-only",
           "epic.finishArtifactImage",
         );
-        markTargetAnswer(refusal);
+        markTargetAnswer(readOnly);
         const m = await closeTheTileMidFinish(
-          (held) => held.resolve(Promise.reject(refusal)),
+          (held) => held.resolve(Promise.reject(readOnly)),
           () => Promise.resolve({ committed: true }),
         );
 
@@ -3117,17 +3129,27 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         expect(reportableErrorToast).not.toHaveBeenCalled();
       });
 
-      it("closing the tile mid-Finish, then the owner's own commit is refused with no bytes on the server: the owner removes the image and toasts once", async () => {
-        const refusal = HostRpcError.fromWireEnvelope(
-          { code: "E_READ_ONLY", message: "This artifact is read-only." },
-          "finish-image-refused",
-          "epic.finishArtifactImage",
+      it("closing the tile mid-Finish, then the owner's own Prepare is refused as an invalid image with no bytes on the server: the owner removes the image and toasts once", async () => {
+        const m = await mountMovable(plainSeed());
+        const held = deferred<unknown>();
+        imageOperations.commit.mockImplementation(() => held.promise);
+        m.pasteImage();
+        await waitFor(() => expect(imageOperations.commit).toHaveBeenCalled());
+        const tilePrepare =
+          imageOperations.prepareBytes.getMockImplementation();
+        imageOperations.prepareBytes.mockImplementation((...args) =>
+          imageOperations.prepareBytes.mock.calls.length > 1
+            ? Promise.reject(
+                new ArtifactImagePrepareRefusal(
+                  "invalid-image",
+                  "The image could not be read.",
+                ),
+              )
+            : (tilePrepare?.(...args) ??
+              Promise.reject(new Error("no prepare"))),
         );
-        markTargetAnswer(refusal);
-        const m = await closeTheTileMidFinish(
-          (held) => held.resolve({ committed: true }),
-          () => Promise.reject(refusal),
-        );
+        m.view.unmount();
+        held.resolve({ committed: true });
 
         await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
         expect(reportableErrorToast).toHaveBeenCalledTimes(1);
@@ -3138,7 +3160,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         );
         expect(sessionImages(m)).toEqual([]);
         expect(imageOperations.prepareBytes).toHaveBeenCalledTimes(2);
-        expect(imageOperations.commit).toHaveBeenCalledTimes(2);
+        expect(imageOperations.commit).toHaveBeenCalledTimes(1);
       });
 
       it.each([
@@ -3149,15 +3171,24 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         async (_name, held, remaining) => {
           const m = await mountMovable(seedWithCommittedImage());
           attachmentOnServers.held = held;
-          const refusal = HostRpcError.fromWireEnvelope(
-            { code: "E_READ_ONLY", message: "This artifact is read-only." },
-            "finish-image-b",
-            "epic.finishArtifactImage",
+          // The owner's Prepare on the new server refuses the picture.
+          const original = imageOperations.prepareBytes.getMockImplementation();
+          imageOperations.prepareBytes.mockImplementation((client, bytes) =>
+            client === m.clientB
+              ? Promise.reject(
+                  new ArtifactImagePrepareRefusal(
+                    "invalid-image",
+                    "The image could not be read.",
+                  ),
+                )
+              : (original?.(client, bytes) ??
+                Promise.reject(new Error("no prepare"))),
           );
-          markTargetAnswer(refusal);
           const heldCommit = deferred<unknown>();
           imageOperations.commit.mockImplementation((client: unknown) =>
-            client === m.clientA ? heldCommit.promise : Promise.reject(refusal),
+            client === m.clientA
+              ? heldCommit.promise
+              : Promise.resolve({ committed: true }),
           );
           m.editor.commands.setTextSelection(1);
           m.pasteImage();
@@ -3211,36 +3242,97 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         expect(imageOperations.abort).toHaveBeenCalledTimes(1);
       });
 
-      it("a refusal after the move (read-only) removes the node and shows today's message", async () => {
+      it("a read-only answer after the move aborts the tile's operation and removes nothing; the owner prepares nothing on that server and commits on the next", async () => {
         const m = await mountMovable(plainSeed());
-        const refusal = HostRpcError.fromWireEnvelope(
-          { code: "E_READ_ONLY", message: "This artifact is read-only." },
+        const readOnly = HostRpcError.fromWireEnvelope(
+          { code: "E_EPIC_READ_ONLY", message: "This task is read-only." },
           "finish-image-b",
           "epic.finishArtifactImage",
         );
-        markTargetAnswer(refusal);
+        markTargetAnswer(readOnly);
+        const clientC = handoverClient("server-c", undefined, undefined);
         imageOperations.commit.mockImplementation((client: unknown) =>
           client === m.clientB
-            ? Promise.reject(refusal)
+            ? Promise.reject(readOnly)
             : Promise.resolve({ committed: true }),
         );
+        const settled = deferred<void>();
+        const stop = observeOwedArtifactImages({
+          owed: () => undefined,
+          settled: () => settled.resolve(undefined),
+        });
         m.move();
         m.pasteImage();
         m.endMove();
 
-        await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
-        expect(reportableErrorToast).toHaveBeenCalledWith(
-          "Couldn't add the image to this artifact.",
-          expect.anything(),
-          expect.anything(),
+        await waitFor(() =>
+          expect(imageOperations.abort).toHaveBeenCalledWith(
+            m.clientB,
+            NODE_A.id,
+            expect.any(String),
+          ),
         );
-        expect(images(m.editor)).toEqual([]);
-        expect(imageOperations.commit).toHaveBeenCalledWith(
-          m.clientB,
+        // The owner takes the image over and does not try this server.
+        expect(imageOperations.prepareBytes.mock.calls).toHaveLength(1);
+        expect(reportableErrorToast).not.toHaveBeenCalled();
+        expect(images(m.editor)).toHaveLength(1);
+
+        // A different session serves, and commits it.
+        handleHostClients.set(m.rig.handle, clientC);
+        setReconnecting(m.rig, true);
+        setReconnecting(m.rig, false);
+        await settled.promise;
+        stop();
+
+        expect(
+          imageOperations.prepareBytes.mock.calls.map(([client]) => client),
+        ).toEqual([m.clientB, clientC]);
+        expect(imageOperations.commit).toHaveBeenLastCalledWith(
+          clientC,
           NODE_A.id,
           expect.any(String),
           0,
         );
+        expect(reportableErrorToast).not.toHaveBeenCalled();
+        expect(images(m.editor)).toHaveLength(1);
+      });
+
+      it("a commit answered committed by the server the task left, with the tile kept open, is committed again by the owner on the new server", async () => {
+        const m = await mountMovable(plainSeed());
+        const heldCommit = deferred<unknown>();
+        imageOperations.commit.mockImplementation((client: unknown) =>
+          client === m.clientA
+            ? heldCommit.promise
+            : Promise.resolve({ committed: true }),
+        );
+        m.pasteImage();
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientA,
+            NODE_A.id,
+            "op-server-a-1",
+            0,
+          ),
+        );
+
+        m.move();
+        m.endMove();
+        heldCommit.resolve({ committed: true });
+
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientB,
+            NODE_A.id,
+            "op-server-b-2",
+            0,
+          ),
+        );
+        expect(m.prepares.map((p) => p.server)).toEqual([
+          "server-a",
+          "server-b",
+        ]);
+        expect(images(m.editor)).toHaveLength(1);
+        expect(reportableErrorToast).not.toHaveBeenCalled();
       });
     });
   });

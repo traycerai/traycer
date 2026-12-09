@@ -23,6 +23,7 @@ import {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostRpcRegistry } from "@/lib/host";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import {
@@ -56,6 +57,7 @@ import {
 } from "@/lib/epics/epic-draft-guard";
 import {
   finishOwedArtifactImage,
+  finishOwedArtifactImageAfterReadOnly,
   observeOwedArtifactImages,
   type OwedArtifactImage,
   type OwedArtifactImageOutcome,
@@ -94,6 +96,8 @@ interface ServerCall {
 
 interface FakeServer {
   readonly client: HostClient<HostRpcRegistry>;
+  /** What the client's requests reach, at the transport edge. */
+  readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly calls: ServerCall[];
   /** The `epic.fetchArtifactAttachment` reads this server was asked. */
   fetches: number;
@@ -181,6 +185,7 @@ function fakeServerAt(
     invalidator: createHostQueryInvalidator(createAppQueryClient()),
     findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
     messenger,
+    schedulingPolicy: hostRpcSchedulingPolicy,
   });
   const client = spine.createRequester(entry);
   client.setRequestContext(
@@ -191,6 +196,7 @@ function fakeServerAt(
   );
   const server: FakeServer = {
     client,
+    messenger,
     calls,
     fetches: 0,
     prepare: () => ({
@@ -282,6 +288,14 @@ function serveBodyOn<Handle extends OpenEpicStoreHandle>(
 ) {
   const body = new Y.Doc().getXmlFragment("artifact-body");
   body.insert(0, [...initialBody]);
+  return serveFragmentOn(handle, body);
+}
+
+/** `handle`'s artifact body, served from `body`, a fragment of the test's own. */
+function serveFragmentOn<Handle extends OpenEpicStoreHandle>(
+  handle: Handle,
+  body: Y.XmlFragment,
+) {
   const state = handle.store.getState;
   const release = vi.fn<() => void>();
   /** Whether the artifact was marked read-only at each lease taken. */
@@ -323,10 +337,10 @@ function setReadOnly(handle: OpenEpicStoreHandle, readOnly: boolean): void {
  * owner has no timer, so nothing can move it but an event, and a negative
  * assertion is an advance past any budget.
  */
-async function advanceWithoutAnyEvent(): Promise<void> {
+async function advanceWithoutAnyEvent(ms: number): Promise<void> {
   vi.useFakeTimers();
   try {
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(ms);
   } finally {
     vi.useRealTimers();
   }
@@ -340,6 +354,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   __getOpenEpicRegistryForTests().disposeAll();
   openedHandles.splice(0).forEach((handle) => handle.dispose());
@@ -508,7 +523,19 @@ describe("finishOwedArtifactImage", () => {
     expect(reportableErrorToast).not.toHaveBeenCalled();
   });
 
-  it("a lost operation prepares again at once, then waits for a session change; two devices owing the same bytes lose nothing and both commit", async () => {
+  it("a lost operation prepares again at once, then waits for a session change; two devices with synced bodies, each owing a copy of the same bytes, lose nothing and both commit", async () => {
+    vi.useFakeTimers();
+    // Two devices' documents, synced to each other: each holds both pastes.
+    const docA = new Y.Doc();
+    const docB = new Y.Doc();
+    docA.on("update", (update: Uint8Array) => Y.applyUpdate(docB, update));
+    docB.on("update", (update: Uint8Array) => Y.applyUpdate(docA, update));
+    const bodyA = docA.getXmlFragment("artifact-body");
+    const bodyB = docB.getXmlFragment("artifact-body");
+    bodyA.insert(0, [imageElement()]);
+    bodyB.insert(0, [imageElement()]);
+    expect(srcsInBody(bodyA)).toEqual([SRC, SRC]);
+    expect(srcsInBody(bodyB)).toEqual([SRC, SRC]);
     const secondCommit = Promise.withResolvers<void>();
     const lost = fakeServer(() => true);
     lost.commit = () => {
@@ -516,11 +543,18 @@ describe("finishOwedArtifactImage", () => {
         secondCommit.resolve();
       return artifactImageFinishResponseFixtures.commit.unknownOperation;
     };
-    const deviceA = mountServingOf(lost, [imageElement()], "user-a");
+    const deviceA = serveFragmentOn(
+      openLoadedEpicSessionOf(EPIC_ID, "test-host", "user-a"),
+      bodyA,
+    );
+    openedHandles.push(deviceA.handle);
+    mountEpicSession(deviceA.handle);
+    serve(deviceA.handle, lost);
     const ownerA = finishOwedArtifactImage(owedImage("user-a"));
     const ownerB = finishOwedArtifactImage(owedImage("user-b"));
     await secondCommit.promise;
-    await advanceWithoutAnyEvent();
+    // Short of the first retry delay, and with no change of the serving pair.
+    await vi.advanceTimersByTimeAsync(1_999);
 
     expect(callMethods(lost)).toEqual([
       "prepare",
@@ -528,14 +562,21 @@ describe("finishOwedArtifactImage", () => {
       "prepare",
       "commit",
     ]);
-    expect(srcsInBody(deviceA.body)).toEqual([SRC]);
+    expect(srcsInBody(bodyA)).toEqual([SRC, SRC]);
+    expect(srcsInBody(bodyB)).toEqual([SRC, SRC]);
     expect(reportableErrorToast).not.toHaveBeenCalled();
 
     // The next session of account B serves, then one of account A again.
     const serverB = fakeServer(() => true);
-    const sessionB = sessionOfWithBody([imageElement()], "user-b");
+    const sessionB = serveFragmentOn(
+      openLoadedEpicSessionOf(EPIC_ID, "test-host", "user-b"),
+      bodyB,
+    );
     const serverA = fakeServer(() => true);
-    const sessionA = sessionOfWithBody([imageElement()], "user-a");
+    const sessionA = serveFragmentOn(
+      openLoadedEpicSessionOf(EPIC_ID, "test-host", "user-a"),
+      bodyA,
+    );
     openedHandles.push(sessionB.handle, sessionA.handle);
     serve(sessionB.handle, serverB);
     serve(sessionA.handle, serverA);
@@ -546,9 +587,8 @@ describe("finishOwedArtifactImage", () => {
 
     expect(callMethods(serverB)).toEqual(["prepare", "commit"]);
     expect(callMethods(serverA)).toEqual(["prepare", "commit"]);
-    expect(srcsInBody(deviceA.body)).toEqual([SRC]);
-    expect(srcsInBody(sessionB.body)).toEqual([SRC]);
-    expect(srcsInBody(sessionA.body)).toEqual([SRC]);
+    expect(srcsInBody(bodyA)).toEqual([SRC, SRC]);
+    expect(srcsInBody(bodyB)).toEqual([SRC, SRC]);
     expect(reportableErrorToast).not.toHaveBeenCalled();
   });
 
@@ -581,7 +621,7 @@ describe("finishOwedArtifactImage", () => {
       // The session changes without being replaced: it is still read-only.
       first.handle.store.setState({ permissionRole: "owner" });
       first.handle.store.setState({ permissionRole: "editor" });
-      await advanceWithoutAnyEvent();
+      await advanceWithoutAnyEvent(60_000);
 
       expect(readOnly.calls.filter((c) => c.method === "prepare")).toHaveLength(
         1,
@@ -825,5 +865,288 @@ describe("an image owed after the surface that held its session is evicted", () 
 
     expect(callMethods(server)).toEqual(["prepare", "commit"]);
     expect(srcsInBody(body)).toEqual([SRC]);
+  });
+});
+
+/**
+ * Scripts the Prepare answers of `server`, one function per call (the last
+ * answers every later call), and records when each call arrived on the fake
+ * clock. `reached(n)` settles once n Prepares have arrived.
+ */
+function scriptPrepares(
+  server: FakeServer,
+  answers: ReadonlyArray<() => PrepareArtifactImageResponse>,
+) {
+  const times: number[] = [];
+  const waiting: Array<{ n: number; resolve: () => void }> = [];
+  server.prepare = () => {
+    times.push(Date.now());
+    for (const wait of waiting) if (times.length >= wait.n) wait.resolve();
+    return answers[Math.min(times.length, answers.length) - 1]();
+  };
+  return {
+    times,
+    reached: (n: number): Promise<void> =>
+      times.length >= n
+        ? Promise.resolve()
+        : new Promise((resolve) => waiting.push({ n, resolve })),
+  };
+}
+
+function prepareRefused(
+  state: "budget-exceeded" | "io-error",
+): () => PrepareArtifactImageResponse {
+  return () => ({ ok: false, state, message: "The server could not take it." });
+}
+
+function prepareAccepted(): PrepareArtifactImageResponse {
+  return {
+    ok: true,
+    operationId: "op-1",
+    attachmentHash: HASH,
+    mediaType: "image/png",
+    src: SRC,
+  };
+}
+
+describe("an owed image the serving session cannot take now", () => {
+  it.each(["budget-exceeded", "io-error"] as const)(
+    "a Prepare answered %s is no refusal: nothing is removed, no message, no presence read, and the retry after 2 s commits",
+    async (state) => {
+      vi.useFakeTimers();
+      const server = fakeServer(() => true);
+      const prepares = scriptPrepares(server, [
+        prepareRefused(state),
+        prepareAccepted,
+      ]);
+      const { body } = mountServing(server, [imageElement()]);
+
+      const finished = finishOwedArtifactImage(owedImage(null));
+      await prepares.reached(1);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(prepares.times).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+
+      await expect(finished).resolves.toBe("committed");
+      expect(prepares.times).toHaveLength(2);
+      expect(prepares.times[1] - prepares.times[0]).toBe(2_000);
+      expect(srcsInBody(body)).toEqual([SRC]);
+      expect(server.fetches).toBe(0);
+      expect(reportableErrorToast).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["an unavailable server", "unavailable"],
+    ["a transport failure", "moved"],
+  ] as const)(
+    "after %s on a session that still serves, other changes to that session send nothing before 2 s, and a change of its client sends once at once",
+    async (_name, kind) => {
+      vi.useFakeTimers();
+      const first = fakeServer(() => true);
+      const prepares = scriptPrepares(first, [
+        kind === "unavailable"
+          ? prepareRefused("budget-exceeded")
+          : () => {
+              throw targetAnswer("E_IDEMPOTENCY_OUTCOME_UNKNOWN");
+            },
+        prepareAccepted,
+      ]);
+      const { handle } = mountServing(first, [imageElement()]);
+      const second = fakeServer(() => true);
+
+      const finished = finishOwedArtifactImage(owedImage(null));
+      await prepares.reached(1);
+      await vi.advanceTimersByTimeAsync(0);
+      // A chat delta and an unrelated state change on the same session.
+      handle.store.setState({ permissionRole: "owner" });
+      handle.store.setState({ permissionRole: "editor" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(prepares.times).toHaveLength(1);
+      expect(second.calls).toEqual([]);
+
+      // The session now has another client.
+      handleHostClients.set(handle, second.client);
+      handle.store.setState({ hostTransportStatus: "open" });
+
+      await expect(finished).resolves.toBe("committed");
+      expect(prepares.times).toHaveLength(1);
+      expect(callMethods(second)).toEqual(["prepare", "commit"]);
+      expect(Date.now() - prepares.times[0]).toBe(1_000);
+    },
+  );
+
+  it("repeated unavailable answers on one session prepare at 2 s, 4 s and 8 s, doubling to a 5 minute cap, and a transport that leaves open and comes back retries at once", async () => {
+    vi.useFakeTimers();
+    const server = fakeServer(() => true);
+    const prepares = scriptPrepares(server, [prepareRefused("io-error")]);
+    const { handle } = mountServing(server, [imageElement()]);
+
+    const finished = finishOwedArtifactImage(owedImage(null));
+    await prepares.reached(1);
+    const gapsSeconds = [2, 4, 8, 16, 32, 64, 128, 256, 300, 300];
+    for (const [index, gap] of gapsSeconds.entries()) {
+      await vi.advanceTimersByTimeAsync(gap * 1_000 - 1);
+      expect(prepares.times).toHaveLength(index + 1);
+      const next = prepares.reached(index + 2);
+      await vi.advanceTimersByTimeAsync(1);
+      await next;
+    }
+    expect(
+      prepares.times.slice(1).map((at, i) => (at - prepares.times[i]) / 1_000),
+    ).toEqual(gapsSeconds);
+
+    // A transport that leaves open and returns is a change of the serving
+    // pair: it prepares at once, and the delay starts again at 2 s.
+    const count = prepares.times.length;
+    const resumed = prepares.reached(count + 1);
+    handle.store.setState({ hostTransportStatus: "reconnecting" });
+    handle.store.setState({ hostTransportStatus: "open" });
+    await resumed;
+    expect(prepares.times).toHaveLength(count + 1);
+    expect(prepares.times[count] - prepares.times[count - 1]).toBeLessThan(
+      300_000,
+    );
+    const afterReset = prepares.reached(count + 2);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await afterReset;
+    expect(prepares.times[count + 1] - prepares.times[count]).toBe(2_000);
+
+    // End the owed image: a refusal of the picture settles it.
+    server.prepare = () => REFUSED_PREPARE;
+    await vi.advanceTimersByTimeAsync(4_000);
+    await expect(finished).resolves.toBe("refused");
+  }, 30_000);
+
+  it("sends the owner's Prepare on its sized 240 000 ms response budget, through the real client and policy", async () => {
+    const server = fakeServer(() => true);
+    const timeouts = vi.spyOn(server.messenger, "requestWithResponseTimeout");
+    mountServing(server, [imageElement()]);
+
+    await expect(finishOwedArtifactImage(owedImage(null))).resolves.toBe(
+      "committed",
+    );
+
+    expect(
+      timeouts.mock.calls.map(([method, , responseTimeoutMs]) => [
+        method,
+        responseTimeoutMs,
+      ]),
+    ).toEqual([["epic.prepareArtifactImage", 240_000]]);
+  });
+});
+
+describe("an owed image of an account that is no longer signed in", () => {
+  afterEach(() => {
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
+  });
+
+  function signInAs(userId: string): void {
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId, userName: userId, email: userId },
+      contextMetadata: { userId, username: userId },
+    });
+  }
+
+  it("releases the epic's demand and the park guard while another account is signed in, and takes them again and commits when a session of the image's account serves", async () => {
+    // Counts the holds the owner takes of the real controller, and their releases.
+    const controller = getEpicSessionController();
+    const realHold = controller.holdOwedWrite.bind(controller);
+    const heldEpics: string[] = [];
+    vi.spyOn(controller, "holdOwedWrite").mockImplementation((epicId) => {
+      const stop = realHold(epicId);
+      heldEpics.push(epicId);
+      return () => {
+        const at = heldEpics.indexOf(epicId);
+        if (at >= 0) heldEpics.splice(at, 1);
+        stop();
+      };
+    });
+    signInAs("alice");
+    const unavailable = fakeServer(() => true);
+    const prepares = scriptPrepares(unavailable, [
+      prepareRefused("budget-exceeded"),
+    ]);
+    const alice = sessionOfWithBody([imageElement()], "alice");
+    openedHandles.push(alice.handle);
+    mountEpicSession(alice.handle);
+    serve(alice.handle, unavailable);
+    vi.useFakeTimers();
+
+    const finished = finishOwedArtifactImage(owedImage("alice"));
+    await prepares.reached(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
+    expect(heldEpics).toEqual([EPIC_ID]);
+
+    // Another account signs in: its session replaces the task's.
+    signInAs("bob");
+    const bob = sessionOfWithBody([imageElement()], "bob");
+    openedHandles.push(bob.handle);
+    serve(
+      bob.handle,
+      fakeServer(() => true),
+    );
+    replaceMountedEpicSession(alice.handle, bob.handle);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
+    expect(heldEpics).toEqual([]);
+
+    // The account signs back in and a writable session of it serves.
+    signInAs("alice");
+    const writable = fakeServer(() => true);
+    const again = sessionOfWithBody([imageElement()], "alice");
+    openedHandles.push(again.handle);
+    serve(again.handle, writable);
+    replaceMountedEpicSession(bob.handle, again.handle);
+
+    await expect(finished).resolves.toBe("committed");
+    expect(callMethods(writable)).toEqual(["prepare", "commit"]);
+    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
+    expect(heldEpics).toEqual([]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+  });
+});
+
+describe("finishOwedArtifactImageAfterReadOnly", () => {
+  it("does not prepare on the session whose client answered read-only, and a different session then commits", async () => {
+    const readOnly = fakeServer(() => true);
+    const first = mountServing(readOnly, [imageElement()]);
+
+    const finished = finishOwedArtifactImageAfterReadOnly(
+      owedImage(null),
+      readOnly.client,
+    );
+    await advanceWithoutAnyEvent(60_000);
+    expect(readOnly.calls).toEqual([]);
+
+    const writable = fakeServer(() => true);
+    const successor = sessionWithBody([imageElement()]);
+    openedHandles.push(successor.handle);
+    serve(successor.handle, writable);
+    replaceMountedEpicSession(first.handle, successor.handle);
+
+    await expect(finished).resolves.toBe("committed");
+    expect(callMethods(writable)).toEqual(["prepare", "commit"]);
+    expect(readOnly.calls).toEqual([]);
+  });
+
+  it("seeds nothing for a client that is not the serving one: the session is tried", async () => {
+    const serving = fakeServer(() => true);
+    mountServing(serving, [imageElement()]);
+    const other = fakeServer(() => true);
+
+    await expect(
+      finishOwedArtifactImageAfterReadOnly(owedImage(null), other.client),
+    ).resolves.toBe("committed");
+
+    expect(callMethods(serving)).toEqual(["prepare", "commit"]);
+    expect(other.calls).toEqual([]);
   });
 });

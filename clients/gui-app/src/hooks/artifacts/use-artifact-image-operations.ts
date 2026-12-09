@@ -13,10 +13,13 @@ import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-cli
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import {
   dispatchHostMutation,
+  hostClientUnavailableError,
   useHostMutation,
 } from "@/hooks/host/use-host-query";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { bytesToBase64 } from "@/lib/composer/image-base64";
+import { ARTIFACT_IMAGE_PREPARE_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/artifact-image-prepare-response-timeout";
+import { withHostMutationErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import { epicMutationKeys } from "@/lib/query-keys";
 
 export const PREPARE_ARTIFACT_IMAGE_METHOD = "epic.prepareArtifactImage";
@@ -32,10 +35,28 @@ const commitKey = (operationId: string, attempt: number): string =>
 const abortKey = (operationId: string): string =>
   `artifact-image:${operationId}:abort`;
 
+/** Why a server would not prepare an image, as it said. */
+export type ArtifactImagePrepareState = Extract<
+  PrepareArtifactImageResponse,
+  { readonly ok: false }
+>["state"];
+
+/** A server's answer that it would not prepare the bytes, with its reason. */
+export class ArtifactImagePrepareRefusal extends Error {
+  readonly state: ArtifactImagePrepareState;
+
+  constructor(state: ArtifactImagePrepareState, message: string) {
+    super(message);
+    this.name = "ArtifactImagePrepareRefusal";
+    this.state = state;
+  }
+}
+
 function preparedImage(
   response: PrepareArtifactImageResponse,
 ): ArtifactImagePreparation {
-  if (!response.ok) throw new Error(response.message);
+  if (!response.ok)
+    throw new ArtifactImagePrepareRefusal(response.state, response.message);
   return response;
 }
 
@@ -209,19 +230,22 @@ export function useArtifactImageOperations(
  * a body whose bytes are owed after the task moved, which outlives its tile.
  */
 export const artifactImageOperationsOutsideReact = {
+  /** On the extended Prepare budget: the bytes may take minutes to send. */
   prepareBytes: (
     client: ArtifactImageClient,
     epicId: string,
     bytes: Uint8Array,
   ): Promise<ArtifactImagePreparation> =>
-    dispatchHostMutation(
-      {
-        client,
-        method: PREPARE_ARTIFACT_IMAGE_METHOD,
-        mapVariables: (request: PrepareArtifactImageRequest) => request,
-      },
-      { epicId, source: { kind: "bytes", base64: bytesToBase64(bytes) } },
-      null,
+    withHostMutationErrorBoundary(PREPARE_ARTIFACT_IMAGE_METHOD, () =>
+      client === null
+        ? Promise.reject(
+            hostClientUnavailableError(PREPARE_ARTIFACT_IMAGE_METHOD),
+          )
+        : client.requestWithResponseTimeout(
+            PREPARE_ARTIFACT_IMAGE_METHOD,
+            { epicId, source: { kind: "bytes", base64: bytesToBase64(bytes) } },
+            ARTIFACT_IMAGE_PREPARE_RESPONSE_TIMEOUT_MS,
+          ),
     ).then(preparedImage),
   commit: (
     client: ArtifactImageClient,
