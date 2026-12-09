@@ -37,49 +37,69 @@ const APP_UPDATE_REPORT_CONTEXT = createReportIssueContext({
 type AppUpdateStatus = DesktopAppUpdateSnapshot["status"];
 
 /**
- * Whether the toast of the status now showing has closed. A closed toast stays
- * closed while its status lasts: a later snapshot in the same status (a newer
- * build on offer, a download progress tick) updates an open toast but never
- * reopens a closed one. The next status starts afresh.
+ * The update toast the person closed, so that later snapshots do not keep
+ * putting it back. A closed toast stays closed while its status lasts: a newer
+ * build replacing the offer, or a download progress tick, updates an open toast
+ * but never reopens a closed one.
+ *
+ * A closed offer reopens for the answer to a check the person ran after
+ * closing it. The snapshot itself says so (a manual check, answered after the
+ * close), because the "checking" in between can go unseen: renders batch, and
+ * the host dialog holds toasts back.
  */
-interface ClosedToastScope {
-  status: AppUpdateStatus | null;
-  closed: boolean;
+interface UpdateToastState {
+  // The status of the toast this controller last put up. Sonner merges a
+  // replacement into the toast it replaces, close handlers included, so a close
+  // counts only for the toast still showing.
+  shownStatus: AppUpdateStatus | null;
+  closed: { readonly status: AppUpdateStatus; readonly atMs: number } | null;
 }
 
-// Moves the scope to `status`, afresh when the status changed, and says
-// whether that status's toast has been closed.
-function enterToastScope(
-  status: AppUpdateStatus,
-  scope: ClosedToastScope,
+function isToastClosed(
+  snapshot: DesktopAppUpdateSnapshot,
+  state: UpdateToastState,
 ): boolean {
-  if (scope.status !== status) {
-    scope.status = status;
-    scope.closed = false;
-  }
-  return scope.closed;
+  const closed = state.closed;
+  if (closed === null) return false;
+  const reopened =
+    closed.status !== snapshot.status ||
+    (snapshot.status === "available" &&
+      answersCheckRunAfter(snapshot, closed.atMs));
+  if (reopened) state.closed = null;
+  return !reopened;
 }
 
-// Every status moves the scope before the replay filter runs: a manual check
-// that joins a running check carries that check's older timestamp, and it must
-// still reopen an offer the person closed.
+function answersCheckRunAfter(
+  snapshot: DesktopAppUpdateSnapshot,
+  atMs: number,
+): boolean {
+  if (
+    snapshot.lastCheckIntent !== "manual" ||
+    snapshot.lastCheckedAt === null
+  ) {
+    return false;
+  }
+  return Date.parse(snapshot.lastCheckedAt) > atMs;
+}
+
 function isToastHeldBack(
   snapshot: DesktopAppUpdateSnapshot,
-  scope: ClosedToastScope,
+  state: UpdateToastState,
   mountedAtMs: number,
 ): boolean {
-  const closed = enterToastScope(snapshot.status, scope);
-  return closed || isManualReplayFromBeforeMount(snapshot, mountedAtMs);
+  return (
+    isToastClosed(snapshot, state) ||
+    isManualReplayFromBeforeMount(snapshot, mountedAtMs)
+  );
 }
 
-// Keyed by the status a toast was shown for. Sonner merges a replacement into
-// the toast it replaces, close handlers included, so a later status's toast
-// can still carry this one's handler.
-function closeToastScope(
+function recordToastClosed(
   status: AppUpdateStatus,
-  scope: ClosedToastScope,
+  state: UpdateToastState,
 ): void {
-  if (scope.status === status) scope.closed = true;
+  if (state.shownStatus === status) {
+    state.closed = { status, atMs: Date.now() };
+  }
 }
 
 export function AppUpdateToastController(): null {
@@ -136,9 +156,9 @@ export function AppUpdateToastController(): null {
     undefined,
   );
   const mountedAtMsRef = useRef<number | null>(null);
-  const closedToastScopeRef = useRef<ClosedToastScope>({
-    status: null,
-    closed: false,
+  const toastStateRef = useRef<UpdateToastState>({
+    shownStatus: null,
+    closed: null,
   });
 
   useEffect(() => {
@@ -148,8 +168,8 @@ export function AppUpdateToastController(): null {
       bridgeRef.current = bridge;
       handledSequenceRef.current = 0;
       handledReportCapabilityRef.current = null;
-      closedToastScopeRef.current.status = null;
-      closedToastScopeRef.current.closed = false;
+      toastStateRef.current.shownStatus = null;
+      toastStateRef.current.closed = null;
       if (!isInitialBridge) {
         mountedAtMsRef.current = Date.now();
       }
@@ -194,15 +214,12 @@ export function AppUpdateToastController(): null {
       settleUpdateDownloadOutcome(snapshot.status, snapshot.errorMessage);
     }
     if (
-      isToastHeldBack(
-        snapshot,
-        closedToastScopeRef.current,
-        mountedAtMsRef.current,
-      )
+      isToastHeldBack(snapshot, toastStateRef.current, mountedAtMsRef.current)
     ) {
       return;
     }
 
+    toastStateRef.current.shownStatus = snapshot.status;
     showAppUpdateToast(snapshot, {
       onDownload: () => {
         trackUpdateDownloadStarted("direct_ui");
@@ -231,7 +248,7 @@ export function AppUpdateToastController(): null {
         ? () => openReportIssueWithContext(APP_UPDATE_REPORT_CONTEXT)
         : null,
       onToastClosed: (status) =>
-        closeToastScope(status, closedToastScopeRef.current),
+        recordToastClosed(status, toastStateRef.current),
     });
   }, [
     bridge,

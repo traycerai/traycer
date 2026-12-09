@@ -1028,6 +1028,87 @@ describe("desktop app update UI", () => {
         expect(toastMock).toHaveBeenCalledTimes(2);
       });
     });
+
+    function answeredAfterClose(
+      sequence: number,
+      lastCheckIntent: DesktopAppUpdateCheckIntent,
+    ): DesktopAppUpdateSnapshot {
+      return {
+        ...newerAvailableSnapshot(sequence),
+        lastCheckedAt: new Date(Date.now() + 60_000).toISOString(),
+        lastCheckIntent,
+      };
+    }
+
+    it("shows the toast again for a manual check answered while the narrator held toasts back", async () => {
+      const bridge = new FakeAppUpdatesBridge(IDLE_SNAPSHOT);
+      const harness = renderWithReadiness(
+        <AppUpdateToastController />,
+        bridge,
+        READY_READINESS,
+      );
+      await waitFor(() => {
+        expect(bridge.subscriptionCount()).toBe(1);
+      });
+      act(() => {
+        bridge.emit(availableSnapshot(1));
+      });
+      await waitFor(() => {
+        expect(toastMock).toHaveBeenCalledTimes(1);
+      });
+      const [message, options] = toastMock.mock.lastCall ?? [];
+      const onDismiss = options?.onDismiss;
+      if (message === undefined || onDismiss === undefined) {
+        throw new Error("Expected a dismissible update available toast");
+      }
+      render(<>{message}</>);
+      fireEvent.click(screen.getByRole("button", { name: "Later" }));
+      onDismiss();
+
+      harness.rerenderReadiness(LOADING_HOST_READINESS);
+      act(() => {
+        bridge.emit({
+          ...availableSnapshot(2),
+          status: "checking",
+          lastCheckedAt: new Date(Date.now() + 60_000).toISOString(),
+          lastCheckIntent: "manual",
+        });
+      });
+      act(() => {
+        bridge.emit(answeredAfterClose(3, "manual"));
+      });
+      expect(toastMock).toHaveBeenCalledTimes(1);
+      harness.rerenderReadiness(READY_READINESS);
+
+      await waitFor(() => {
+        expect(toastMock).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it("shows the toast again for a manual check's answer that arrives with no checking before it", async () => {
+      const { bridge, closeToast } = await renderOfferedUpdate();
+      closeToast();
+
+      act(() => {
+        bridge.emit(answeredAfterClose(2, "manual"));
+      });
+
+      await waitFor(() => {
+        expect(toastMock).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it("keeps a closed toast closed for an automatic refresh, however fresh", async () => {
+      const { bridge, closeToast } = await renderOfferedUpdate();
+      closeToast();
+
+      act(() => {
+        bridge.emit(answeredAfterClose(2, "automatic"));
+      });
+
+      await screen.findByRole("button", { name: "Download update v1.3.0" });
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("clears stale download progress copy when the update becomes ready", async () => {

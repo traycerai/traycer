@@ -641,6 +641,13 @@ function handleUpdateAvailable(info: UpdateInfo): void {
         latestVersion: info.version,
         latestCompatibilityEpoch: readCandidateCompatibilityEpoch(info),
         lastCheckedAt: new Date().toISOString(),
+        // Only an automatic check reaches a standing offer, since a manual one
+        // shows "checking" first. Saying so keeps the toast from reading the
+        // refresh as an answer to the person. A download keeps its own intent.
+        lastCheckIntent:
+          currentSnapshot.status === "available"
+            ? "automatic"
+            : currentSnapshot.lastCheckIntent,
       });
     }
     return;
@@ -1709,16 +1716,16 @@ export function startUpdateDownload(): DesktopAppUpdateSnapshot {
   // into the one `.catch`, so either way the download takes the single
   // reset/error transition in `handleUpdaterError`.
   let managedOrigins = selectedDesktopRelease?.origins !== undefined;
+  // The offer can be hours old, and staging ships several builds a day. The
+  // download asks again and fetches the newest build, so the restart does not
+  // land on a build that is already behind. A check still running finishes
+  // first, so the two cannot point the updater at different releases.
+  // Meanwhile the availability handlers may withdraw the offer, or a channel
+  // change may reset it. Either ends this download, success or failure, and the
+  // channel change's own check answers for the new channel.
+  const generation = channelGeneration;
+  const ended = () => !downloadInProgress || generation !== channelGeneration;
   void (async () => {
-    // The offer can be hours old, and staging ships several builds a day. Ask
-    // again and fetch the newest build, so the restart does not land on a
-    // build that is already behind. A check still running finishes first, so
-    // the two cannot point the updater at different releases. Meanwhile the
-    // availability handlers may withdraw the offer, or a channel change may
-    // reset it. Either ends this download, and the channel change's own check
-    // answers for the new channel.
-    const generation = channelGeneration;
-    const ended = () => !downloadInProgress || generation !== channelGeneration;
     await checkSettled;
     if (ended()) return;
     const asked = await checkNewestRelease();
@@ -1758,6 +1765,7 @@ export function startUpdateDownload(): DesktopAppUpdateSnapshot {
     }
   })().catch((err: unknown) => {
     log.warn("[updater] download failed", credentialSafeLogValue(err));
+    if (generation !== channelGeneration) return;
     handleUpdaterError(err, managedOrigins);
   });
   return currentSnapshot;

@@ -434,6 +434,80 @@ describe("desktop app updater", () => {
     expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
   });
 
+  it("ignores a feed read that fails after a channel change reset the download", async () => {
+    const persistControl: PersistPrereleaseControl = { calls: [], gate: null };
+    const persistGate: { release: (() => void) | null } = { release: null };
+    persistControl.gate = new Promise<void>((resolve) => {
+      persistGate.release = resolve;
+    });
+    const { autoUpdater, updater } = await loadUpdaterWithControls(
+      NOT_LINUX_GUIDANCE,
+      { kind: "immediate" },
+      persistControl,
+      STABLE_APP_VERSION,
+      "dev",
+      false,
+    );
+    const feedRead = gatedFailingFeedRead();
+    vi.stubGlobal("fetch", feedRead.fetch);
+    await updater.installAutoUpdater(true, makeDeps(true));
+    autoUpdater.emit("update-available", { version: "2.0.0" });
+
+    const statuses: string[] = [];
+    updater.onAppUpdateChange((snapshot) => statuses.push(snapshot.status));
+    const channelChange = updater.setAllowPrereleaseUpdates(true);
+    await vi.waitFor(() => {
+      expect(persistControl.calls).toEqual([true]);
+    });
+    updater.startUpdateDownload();
+    await vi.waitFor(() => {
+      expect(feedRead.fetch).toHaveBeenCalled();
+    });
+    persistGate.release?.();
+    await channelChange;
+    // The new channel's own check is running when the stale read fails. A
+    // manual one, because only a manual check publishes its own failure.
+    const newChannelCheck = updater.checkForUpdatesNow(false, "manual");
+    await vi.waitFor(() => {
+      expect(feedRead.fetch).toHaveBeenCalledTimes(2);
+    });
+    feedRead.failStaleRead();
+    await vi.waitFor(() => {
+      expect(feedRead.fetch).toHaveBeenCalledTimes(3);
+    });
+    feedRead.answerNewCheck();
+    await newChannelCheck;
+
+    expect(statuses).not.toContain("error");
+    expect(updater.getAppUpdateSnapshot()).toMatchObject({
+      status: "up-to-date",
+      allowPrerelease: true,
+      errorMessage: null,
+    });
+    expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+  });
+
+  it("marks a newer build found by an automatic check as an automatic answer", async () => {
+    const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
+    let feedVersion = "2.0.0";
+    autoUpdater.checkForUpdates.mockImplementation(() => {
+      autoUpdater.emit("update-available", { version: feedVersion });
+      return Promise.resolve(null);
+    });
+    await updater.installAutoUpdater(true, makeDeps(true));
+    await updater.checkForUpdatesNow(false, "manual");
+    expect(updater.getAppUpdateSnapshot().lastCheckIntent).toBe("manual");
+
+    feedVersion = "2.1.0";
+    await updater.checkForUpdatesNow(false, "automatic");
+
+    expect(updater.getAppUpdateSnapshot()).toMatchObject({
+      status: "available",
+      latestVersion: "2.1.0",
+      lastCheckIntent: "automatic",
+    });
+  });
+
   it("lets a manual click claim an in-flight automatic check result", async () => {
     const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
     const checkControl: { finish: (() => void) | null } = { finish: null };
@@ -5182,17 +5256,10 @@ function expectPublicFeedUrl(autoUpdater: FakeAutoUpdater, url: string): void {
   });
 }
 
-// A stable release index whose head is the running build, which a fetch
-// answers only once the test releases it: the CDN feed then finds nothing newer
-// than the running build, at the moment the test chooses.
-function gatedRunningBuildIndex(): { fetch: Mock; release: () => void } {
-  const gate: { open: (() => void) | null } = { open: null };
-  const opened = new Promise<void>((resolve) => {
-    gate.open = resolve;
-  });
+function runningBuildIndex(): unknown {
   const version = STABLE_APP_VERSION;
   const tag = `desktop-v${version}`;
-  const index = {
+  return {
     schemaVersion: 1,
     channel: "stable",
     generatedAt: "2026-01-01T00:00:00.000Z",
@@ -5212,12 +5279,63 @@ function gatedRunningBuildIndex(): { fetch: Mock; release: () => void } {
       },
     ],
   };
+}
+
+// A stable release index whose head is the running build, which a fetch
+// answers only once the test releases it: the CDN feed then finds nothing newer
+// than the running build, at the moment the test chooses.
+function gatedRunningBuildIndex(): { fetch: Mock; release: () => void } {
+  const gate: { open: (() => void) | null } = { open: null };
+  const opened = new Promise<void>((resolve) => {
+    gate.open = resolve;
+  });
+  const index = runningBuildIndex();
   return {
     fetch: vi.fn(async () => {
       await opened;
       return new Response(JSON.stringify(index), { status: 200 });
     }),
     release: () => gate.open?.(),
+  };
+}
+
+// Three requests, told apart by their order. The first is the stale feed read's
+// CDN index request, held until the test fails it. The second is the new
+// channel's check, held until the test answers it. The third is the stale
+// read's GitHub fallback, which fails at once. Anything later is answered.
+function gatedFailingFeedRead(): {
+  fetch: Mock;
+  failStaleRead: () => void;
+  answerNewCheck: () => void;
+} {
+  const staleGate: { open: (() => void) | null } = { open: null };
+  const staleFails = new Promise<void>((resolve) => {
+    staleGate.open = resolve;
+  });
+  const checkGate: { open: (() => void) | null } = { open: null };
+  const checkAnswered = new Promise<void>((resolve) => {
+    checkGate.open = resolve;
+  });
+  const index = runningBuildIndex();
+  let requestsMade = 0;
+  return {
+    fetch: vi.fn(async (input: unknown) => {
+      requestsMade += 1;
+      if (requestsMade === 1) {
+        await staleFails;
+        throw new Error("feed unreachable");
+      }
+      if (requestsMade === 2) await checkAnswered;
+      if (requestsMade === 3) throw new Error("feed unreachable");
+      // The channel change moved the feed read to the GitHub listing, which
+      // has no release.
+      const noReleases = String(input).includes("per_page");
+      return new Response(JSON.stringify(noReleases ? [] : index), {
+        status: 200,
+      });
+    }),
+    failStaleRead: () => staleGate.open?.(),
+    answerNewCheck: () => checkGate.open?.(),
   };
 }
 
