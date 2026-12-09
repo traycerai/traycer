@@ -172,6 +172,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         sessions: null,
         updatesExternallyManaged: null,
         previousExit: null,
+        recordsHub: false,
       }),
       "bot.list": () => ({
         bots: [bot(BOT_ID, "Release Bot"), bot(OTHER_BOT_ID, "Notes Bot")],

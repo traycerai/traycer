@@ -205,6 +205,7 @@ export function buildOverviewHostFixture(options: {
         sessions: null,
         updatesExternallyManaged: options.updatesExternallyManaged ?? null,
         previousExit: null,
+        recordsHub: false,
       };
     },
     "host.identity.get": () => ({ ...identity }),

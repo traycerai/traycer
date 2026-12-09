@@ -342,6 +342,7 @@ export function parkedContinuationFixture(): {
         sessions: null,
         updatesExternallyManaged: null,
         previousExit: null,
+        recordsHub: false,
       }),
       "host.update.check": () => ({
         outcome: "ok" as const,

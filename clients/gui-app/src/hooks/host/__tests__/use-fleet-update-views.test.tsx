@@ -123,6 +123,7 @@ function idleStatus(version: string) {
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
   };
 }
 

@@ -1056,6 +1056,7 @@ const DOWNLOADING_STATUS: ResponseOfMethod<HostRpcRegistry, "host.status"> = {
   sessions: null,
   updatesExternallyManaged: null,
   previousExit: null,
+  recordsHub: false,
 };
 
 function completeStatus(
@@ -1095,6 +1096,7 @@ function completeStatus(
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
   };
 }
 
@@ -1118,6 +1120,7 @@ function pendingDrainStatus(
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
   };
 }
 
@@ -1346,6 +1349,7 @@ describe("the one-wait rule: the account's drain gate withdraws once the host re
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
       },
     });
@@ -1765,6 +1769,7 @@ describe("the bound activation offer's auto-open reaches a person who has moved 
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         "host.update.check": () => ({
           outcome: "ok" as const,
@@ -1885,6 +1890,7 @@ describe("the staged-wait Force update… dialog dispatches through the same bus
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         "host.update.check": () => ({
           outcome: "ok" as const,

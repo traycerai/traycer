@@ -598,6 +598,7 @@ describe("createLocalMaintenanceFallbackClient", () => {
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           };
         },
       },
