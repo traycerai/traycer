@@ -482,7 +482,6 @@ describe("Local pick of a computer the HOSTS list shows offline", () => {
           scopedHostId: AWAY_HOST_ID,
           setScopedHostId: () => undefined,
           defaultsToFirstHost: true,
-          offlineReadsAway: false,
         }),
       {
         wrapper: (props) => (

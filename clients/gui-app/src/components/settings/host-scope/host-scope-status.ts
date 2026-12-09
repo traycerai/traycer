@@ -91,8 +91,8 @@ export function hostRowDemotion(input: {
 
 /**
  * A remote computer the HOSTS list shows offline: the row's own verdict, with
- * no version folded in, which `deriveHostScopeStatus` reads as away on a
- * surface that asks it to.
+ * no version folded in, which `deriveHostScopeStatus` reads as away unless
+ * this app holds a `ready` session lease for it.
  */
 export function hostListedOffline(host: HostScopeOption): boolean {
   return !host.isLocalMachine && host.health.state === "offline";
@@ -214,8 +214,8 @@ export function deriveHostScopeStatus(input: {
   readonly hasRequestAuthority: boolean;
   readonly listsResolved: boolean;
   /**
-   * The surface reads a remote computer the HOSTS list shows offline as away
-   * (`HostScopeSelection.offlineReadsAway`); `false` for every other surface.
+   * The HOSTS list shows this remote computer offline, and this app holds no
+   * `ready` session lease for it: away, whichever surface reads it.
    */
   readonly listedOffline: boolean;
 }): HostScopeStatus {

@@ -1,3 +1,4 @@
+import { useHostLease } from "@/hooks/host/use-host-lease";
 import {
   useSettingsDefaultHostCapture,
   useSettingsDefaultHostId,
@@ -175,13 +176,6 @@ export interface HostScopeSelection {
    * host (`resolveScopedHost`).
    */
   readonly defaultsToFirstHost: boolean;
-  /**
-   * A computer the HOSTS list shows offline reads `unreachable` at once,
-   * without this surface dialling it on its own: only the Environment pages
-   * under a Local pick. Every other surface keeps riding out the relay fuse
-   * grace with its own dial.
-   */
-  readonly offlineReadsAway: boolean;
 }
 
 /** The Settings Host scope, with what only Settings knows of its host. */
@@ -327,7 +321,6 @@ export function useHostScope(): SettingsHostScope {
         fromRow?.hostId ?? (selection ?? hosts.at(0))?.hostId ?? null,
       setScopedHostId,
       defaultsToFirstHost: true,
-      offlineReadsAway: false,
     },
     fromRow === null ? mainOptions : { ...options, hosts, retryLists },
   );
@@ -553,7 +546,6 @@ export const WINDOW_HOST_SELECTION: HostScopeSelection = {
   scopedHostId: null,
   setScopedHostId: noScopedHostWrite,
   defaultsToFirstHost: false,
-  offlineReadsAway: false,
 };
 
 function noScopedHostWrite(): void {
@@ -581,24 +573,19 @@ function usePersonalScope(defaultsToFirstHost: boolean): HostScope {
       scopedHostId: localHostId,
       setScopedHostId: noScopedHostWrite,
       defaultsToFirstHost,
-      offlineReadsAway: localHostId !== null,
     }),
     [localHostId, defaultsToFirstHost],
   );
   return useHostScopeFor(selection);
 }
 
-/**
- * One named computer, for a surface nothing on it can re-point. A remote
- * computer the account lists offline reads as away, as a Local pick's does.
- */
+/** One named computer, for a surface nothing on it can re-point. */
 export function useNamedHostScope(hostId: string): HostScope {
   const selection = useMemo(
     (): HostScopeSelection => ({
       scopedHostId: hostId,
       setScopedHostId: noScopedHostWrite,
       defaultsToFirstHost: false,
-      offlineReadsAway: true,
     }),
     [hostId],
   );
@@ -621,6 +608,18 @@ export function useAccountHostScope(): HostScope {
  */
 export function useHostScopeFor(selection: HostScopeSelection): HostScope {
   return useHostScopeWithOptions(selection, useHostOptions());
+}
+
+/**
+ * A remote computer the HOSTS list shows offline reads as away on every
+ * surface, unless this app holds a `ready` session lease for it: the registry
+ * row can lag a computer this app is connected to. The relay fuse's grace
+ * keeps such an entry dialable for hours, but that is the transport's
+ * recovery dial, not evidence the computer is there.
+ */
+function useListedAway(host: HostScopeOption | null): boolean {
+  const lease = useHostLease(host === null ? null : host.hostId);
+  return host !== null && hostListedOffline(host) && lease?.status !== "ready";
 }
 
 function useHostScopeWithOptions(
@@ -675,10 +674,8 @@ function useHostScopeWithOptions(
   // entry can still carry a stale URL, so keying on the entry built a
   // live-looking client for a host the status machine was about to call `unreachable`.
   // The rule itself lives in `transientClientEntry`, where a test can reach it.
-  // A remote computer the HOSTS list shows offline, on a surface that reads
-  // it as away: no client is built for it, so nothing here dials it.
-  const listedOffline =
-    selection.offlineReadsAway && host !== null && hostListedOffline(host);
+  // No client is built for an away computer, so nothing here dials it.
+  const listedOffline = useListedAway(host);
   const overrideEntry = useMemo(
     () => transientClientEntry(listedOffline ? null : host, isFollowing),
     [isFollowing, host, listedOffline],
