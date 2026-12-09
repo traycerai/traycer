@@ -436,7 +436,7 @@ function SavedWebsiteSessionsRow(props: {
     return (
       <SavedWebsiteSessionsState
         status="Locked"
-        message="Connect this desktop to unlock saved website sessions. If this computer has no system keyring, Traycer cannot encrypt them here, so they stay locked and nothing new is saved."
+        message="Connect this desktop to unlock saved website sessions."
         onRetry={null}
         onRemoveAll={removeAll}
       />

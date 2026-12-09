@@ -9,6 +9,7 @@ import {
   browserDesktopIdentityFilePath,
   resetDesktopIdentityForTests,
 } from "../browser-desktop-identity";
+import { acceptKeyringlessKeystore } from "../browser-saved-logins";
 
 /**
  * The desktop half of H09. Nothing here is stubbed below the keystore: the
@@ -20,6 +21,7 @@ const userData = { path: "" };
 const keystore = {
   encrypting: true,
   backend: "gnome_libsecret",
+  plainText: false,
   encrypt: vi.fn((value: string) => Buffer.from(value, "utf8")),
   decrypt: vi.fn((blob: Buffer) => blob.toString("utf8")),
 };
@@ -27,7 +29,15 @@ const keystore = {
 vi.mock("electron", () => ({
   app: { getPath: () => userData.path },
   safeStorage: {
-    isEncryptionAvailable: () => keystore.encrypting,
+    // As Electron on Linux: `basic_text` is available only once plain-text
+    // encryption is switched on.
+    isEncryptionAvailable: () =>
+      keystore.backend === "basic_text"
+        ? keystore.plainText
+        : keystore.encrypting,
+    setUsePlainTextEncryption: (on: boolean) => {
+      keystore.plainText = on;
+    },
     getSelectedStorageBackend: () => keystore.backend,
     // The real keystore is opaque; a reversible stand-in is enough, and the
     // test never asserts on its bytes - only that the private half stays here.
@@ -70,10 +80,13 @@ const HOST_ID = "host-1";
 const NONCE = Buffer.alloc(32, 7).toString("base64");
 
 describe("this installation's browser identity", () => {
+  const platform = process.platform;
+
   beforeEach(async () => {
     userData.path = await mkdtemp(join(tmpdir(), "desktop-identity-"));
     keystore.encrypting = true;
     keystore.backend = "gnome_libsecret";
+    keystore.plainText = false;
     keystore.encrypt.mockClear();
     keystore.decrypt.mockClear();
     writeGate.failNext = false;
@@ -81,6 +94,7 @@ describe("this installation's browser identity", () => {
   });
 
   afterEach(async () => {
+    Object.defineProperty(process, "platform", { value: platform });
     await rm(userData.path, { recursive: true, force: true });
   });
 
@@ -182,54 +196,84 @@ describe("this installation's browser identity", () => {
     expect(keystore.encrypt).toHaveBeenCalled();
   });
 
-  it("V-9: still attests on a keystore that does not encrypt, with jarEligible: false and no wrap call", async () => {
-    // `basic_text` is a Linux-only backend, and the refusal is asked only
-    // there, so the platform has to be the real input. Tying placement to the
-    // wrapped key would refuse such a machine a native tab entirely, so it
-    // must still mint and attest - just never claim eligibility for the
-    // encrypted jar slice.
-    const platform = process.platform;
+  it("is jarEligible on a Linux desktop with no keyring, with the private half wrapped as Chrome keeps cookies there", async () => {
+    // `basic_text` is a Linux-only backend.
     Object.defineProperty(process, "platform", { value: "linux" });
-    try {
-      keystore.backend = "basic_text";
-      const attestation = await attestDesktopIdentity({
-        hostId: HOST_ID,
-        nonce: NONCE,
-      });
-      if (attestation === null) throw new Error("expected an attestation");
+    keystore.backend = "basic_text";
+    acceptKeyringlessKeystore();
 
-      expect(attestation.jarEligible).toBe(false);
-      expect(keystore.encrypt).not.toHaveBeenCalled();
-      // Still a valid signature over the same canonical bytes as the
-      // encrypting case - the downgrade is only in `jarEligible`.
-      expect(
-        cryptoVerify(
-          null,
-          canonicalDesktopIdentityAttestBytes({
-            hostId: HOST_ID,
-            nonce: NONCE,
-            publicKey: attestation.publicKey,
-          }),
-          createPublicKey({
-            key: Buffer.from(attestation.publicKey, "base64"),
-            format: "der",
-            type: "spki",
-          }),
-          Buffer.from(attestation.signature, "base64"),
-        ),
-      ).toBe(true);
+    const attestation = await attestDesktopIdentity({
+      hostId: HOST_ID,
+      nonce: NONCE,
+    });
+    if (attestation === null) throw new Error("expected an attestation");
+    expect(attestation.jarEligible).toBe(true);
+    expect(keystore.encrypt).toHaveBeenCalled();
 
-      // Durable across a restart: the same key comes back, not a fresh one.
-      resetDesktopIdentityForTests();
-      const second = await attestDesktopIdentity({
-        hostId: HOST_ID,
-        nonce: Buffer.alloc(32, 9).toString("base64"),
-      });
-      expect(second?.publicKey).toBe(attestation.publicKey);
-      expect(second?.jarEligible).toBe(false);
-    } finally {
-      Object.defineProperty(process, "platform", { value: platform });
-    }
+    // Durable across a restart: the same key comes back, still eligible.
+    resetDesktopIdentityForTests();
+    const second = await attestDesktopIdentity({
+      hostId: HOST_ID,
+      nonce: Buffer.alloc(32, 9).toString("base64"),
+    });
+    expect(second?.publicKey).toBe(attestation.publicKey);
+    expect(second?.jarEligible).toBe(true);
+  });
+
+  it("V-9: still attests on a machine with no keystore at all, with jarEligible: false and no wrap call", async () => {
+    // Tying placement to the wrapped key would refuse such a machine a native
+    // tab entirely, so it must still mint and attest - just never claim
+    // eligibility for the encrypted jar slice.
+    keystore.encrypting = false;
+    const attestation = await attestDesktopIdentity({
+      hostId: HOST_ID,
+      nonce: NONCE,
+    });
+    if (attestation === null) throw new Error("expected an attestation");
+
+    expect(attestation.jarEligible).toBe(false);
+    expect(keystore.encrypt).not.toHaveBeenCalled();
+    // Still a valid signature over the same canonical bytes as the
+    // encrypting case - the downgrade is only in `jarEligible`.
+    expect(
+      cryptoVerify(
+        null,
+        canonicalDesktopIdentityAttestBytes({
+          hostId: HOST_ID,
+          nonce: NONCE,
+          publicKey: attestation.publicKey,
+        }),
+        createPublicKey({
+          key: Buffer.from(attestation.publicKey, "base64"),
+          format: "der",
+          type: "spki",
+        }),
+        Buffer.from(attestation.signature, "base64"),
+      ),
+    ).toBe(true);
+  });
+
+  it("becomes jarEligible once a keyring-less keystore is accepted, keeping the identity it minted in the clear before", async () => {
+    // `basic_text` is a Linux-only backend.
+    Object.defineProperty(process, "platform", { value: "linux" });
+    keystore.backend = "basic_text";
+    const before = await attestDesktopIdentity({
+      hostId: HOST_ID,
+      nonce: NONCE,
+    });
+    if (before === null) throw new Error("expected an attestation");
+    expect(before.jarEligible).toBe(false);
+
+    // The update's first start.
+    acceptKeyringlessKeystore();
+    resetDesktopIdentityForTests();
+    const after = await attestDesktopIdentity({
+      hostId: HOST_ID,
+      nonce: Buffer.alloc(32, 9).toString("base64"),
+    });
+
+    expect(after?.publicKey).toBe(before.publicKey);
+    expect(after?.jarEligible).toBe(true);
   });
 
   it("R3-7: clears the mint memo on a rejected durable write, so recovery is not refused forever", async () => {

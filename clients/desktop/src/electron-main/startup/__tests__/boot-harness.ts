@@ -522,6 +522,7 @@ vi.mock("../../ipc/soundtrack-recording-ipc", () => ({
 }));
 vi.mock("../../browser-view/storage/browser-saved-logins", () => ({
   browserSavedLoginsFilePath: () => "/tmp/browser-saved-logins.json",
+  acceptKeyringlessKeystore: () => undefined,
   initBrowserSavedLogins: () => Promise.resolve(),
 }));
 vi.mock("../../browser-view/storage/browser-forget-ledger", () => ({

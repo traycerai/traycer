@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  acceptKeyringlessKeystore,
   initBrowserSavedLogins,
   unwrapStoreKey,
   wrapStoreKey,
@@ -22,6 +23,7 @@ import {
 const keystore = vi.hoisted(() => ({
   available: true,
   backend: "gnome_libsecret",
+  plainText: false,
   encrypt: vi.fn((value: string) => Buffer.from(`sealed:${value}`)),
   decrypt: vi.fn((blob: Buffer) => {
     const text = blob.toString("utf8");
@@ -33,7 +35,15 @@ const keystore = vi.hoisted(() => ({
 vi.mock("electron", () => ({
   app: { getPath: () => tmpdir() },
   safeStorage: {
-    isEncryptionAvailable: () => keystore.available,
+    // As Electron on Linux: `basic_text` is available only once plain-text
+    // encryption is switched on.
+    isEncryptionAvailable: () =>
+      keystore.backend === "basic_text"
+        ? keystore.plainText
+        : keystore.available,
+    setUsePlainTextEncryption: (on: boolean) => {
+      keystore.plainText = on;
+    },
     getSelectedStorageBackend: () => keystore.backend,
     encryptString: (value: string) => keystore.encrypt(value),
     decryptString: (blob: Buffer) => keystore.decrypt(blob),
@@ -60,6 +70,7 @@ describe("desktop store-key custody", () => {
     directory = await mkdtemp(join(tmpdir(), "store-key-ledger-"));
     keystore.available = true;
     keystore.backend = "gnome_libsecret";
+    keystore.plainText = false;
     keystore.encrypt.mockClear();
     keystore.decrypt.mockClear();
     await initBrowserSavedLogins(join(directory, "browser-saved-logins.json"));
@@ -92,20 +103,29 @@ describe("desktop store-key custody", () => {
     expect(keystore.decrypt).not.toHaveBeenCalled();
   });
 
-  it("refuses to wrap when the keystore does not encrypt", async () => {
-    // Linux with no keyring: `safeStorage` silently falls back to `basic_text`,
-    // which round-trips, so a wrap would SUCCEED and hand the host a blob
-    // anyone holding the file can open. `null` leaves the host sealed, which is
-    // the honest state for such a machine.
+  it("wraps on a Linux desktop with no keyring, as Chrome keeps cookies there, and unwraps it", async () => {
     const platform = process.platform;
     Object.defineProperty(process, "platform", { value: "linux" });
     keystore.backend = "basic_text";
     try {
-      expect(wrapStoreKey(RAW_KEY, USER_A, HOST_A)).toBeNull();
-      expect(keystore.encrypt).not.toHaveBeenCalled();
+      acceptKeyringlessKeystore();
+
+      const wrapped = wrapStoreKey(RAW_KEY, USER_A, HOST_A);
+      if (wrapped === null) throw new Error("expected a wrap");
+
+      expect(unwrapStoreKey(wrapped, USER_A)).toBe(RAW_KEY);
     } finally {
       Object.defineProperty(process, "platform", { value: platform });
     }
+  });
+
+  it("refuses to wrap when this machine has no keystore at all", async () => {
+    // `null` leaves the host sealed, which is the honest state for a machine
+    // with nothing to keep the key under.
+    keystore.available = false;
+
+    expect(wrapStoreKey(RAW_KEY, USER_A, HOST_A)).toBeNull();
+    expect(keystore.encrypt).not.toHaveBeenCalled();
   });
 
   it("keeps the ledger across a restart", async () => {
