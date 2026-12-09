@@ -430,11 +430,11 @@ export function registerBrowserViewIpc(
             try {
               await forgetRemoteLoginsForUser(
                 forgettingUserId,
-                (hostId, forget) =>
+                (hostId, forgottenAt) =>
                   sessions.sendForgetRemotePartitionCookies(
                     forgettingUserId,
                     hostId,
-                    forget,
+                    forgottenAt,
                   ),
                 (hostId, forgottenAt) => {
                   sessions.holdRemotePartitionForget(

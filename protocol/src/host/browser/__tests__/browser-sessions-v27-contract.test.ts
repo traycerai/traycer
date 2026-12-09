@@ -192,6 +192,36 @@ describe("browser.sessions@2.7 contract", () => {
     });
   });
 
+  it("names a forget's desktop on 2.7, reads a forget naming none as null, and keeps the writer off the frozen 2.6 line", () => {
+    const named = {
+      kind: "forgetRemotePartitionCookies",
+      hasBinaryPayload: false,
+      forgottenAt: 3_000,
+      writerId: "desktop-1",
+    } as const;
+    const { writerId: _writerId, ...unnamed } = named;
+
+    expect(browserSessionsClientFrameSchema.parse(named)).toEqual(named);
+    expect(browserSessionsClientFrameSchema.parse(unnamed)).toEqual({
+      ...unnamed,
+      writerId: null,
+    });
+    expect(
+      browserSessionsClientFrameSchema.safeParse({ ...named, writerId: "" })
+        .success,
+    ).toBe(false);
+    expect(browserSessionsClientFrameV26Schema.safeParse(named).success).toBe(
+      false,
+    );
+    expect(
+      browserSessionsClientFrameV26Schema.parse(
+        projectBrowserSessionsClientFrameToV26(
+          browserSessionsClientFrameSchema.parse(named),
+        ),
+      ),
+    ).toEqual(unnamed);
+  });
+
   it("answers a removal on the 2.7 server line only, as a frame main consumes", () => {
     const answer = {
       kind: "remotePartitionRemovalApplied",

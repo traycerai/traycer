@@ -1,7 +1,6 @@
 import type { AuthInfo, Session } from "electron";
 import type {
   BrowserCookieKey,
-  BrowserForgetRemotePartitionCookies,
   BrowserPrimaryProfileDelta,
   BrowserRemotePartitionCookiesDelta,
   BrowserRemovedCookieKey,
@@ -1350,10 +1349,7 @@ export async function clearRemoteSiteForUser(
  */
 export async function forgetRemoteLoginsForUser(
   userId: string,
-  sendForgetToHost: (
-    hostId: string,
-    forget: BrowserForgetRemotePartitionCookies,
-  ) => boolean,
+  sendForgetToHost: (hostId: string, forgottenAt: number) => boolean,
   holdForgetOnHost: (hostId: string, forgottenAt: number) => void,
 ): Promise<void> {
   const forgottenAt = Date.now();
@@ -1368,11 +1364,11 @@ export async function forgetRemoteLoginsForUser(
     }
     if (active?.isKnownTeamHost(entry.hostId) === true) return;
     if (!isPersistedRemotePartition(entry.partition)) {
-      sendForgetToHost(entry.hostId, { forgottenAt });
+      sendForgetToHost(entry.hostId, forgottenAt);
       return;
     }
     await recordPendingRemotePartitionForget(userId, entry.hostId, forgottenAt);
-    sendForgetToHost(entry.hostId, { forgottenAt });
+    sendForgetToHost(entry.hostId, forgottenAt);
   });
 }
 
