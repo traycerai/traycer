@@ -8,6 +8,11 @@ import {
   StreamRuntimeContext,
   type StreamRuntimeBinding,
 } from "@/lib/host/stream-runtime-context";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS } from "@traycer/protocol/host/registry";
 import { HostImportMigrationSection } from "@/components/settings/panels/host-import-migration-section";
 import {
   progressEntryFrom,
@@ -106,6 +111,7 @@ describe("Import your work row (via HostImportMigrationSection)", () => {
 
   afterEach(() => {
     cleanup();
+    resetNegotiatedManifests();
   });
 
   function renderPanel(): void {
@@ -206,6 +212,41 @@ describe("Import your work row (via HostImportMigrationSection)", () => {
     expect(
       screen.getByText(
         "Bring work you already started in Claude Code, Codex, or OpenCode into Traycer as tasks.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("names Antigravity only on a host that serves the agy CLI picker", () => {
+    sessionImportStatusMock.data = statusOf({});
+    // The release host 1.5.5's lines: the picker's methods are all below floor.
+    recordNegotiatedHostManifest(HOST, {
+      "providers.list": { major: 10, minor: 7 },
+      "providers.setSelection": { major: 2, minor: 3 },
+      "providers.addCustomPath": { major: 2, minor: 1 },
+      "providers.removeCustomPath": { major: 2, minor: 1 },
+      "providers.ensurePack": { major: 1, minor: 0 },
+    });
+    renderPanel();
+    expect(
+      screen.getByText(
+        "Bring work you already started in Claude Code, Codex, or OpenCode into Traycer as tasks.",
+      ),
+    ).toBeTruthy();
+    cleanup();
+
+    recordNegotiatedHostManifest(
+      HOST,
+      Object.fromEntries(
+        ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS.map((req) => [
+          req.method,
+          req.version,
+        ]),
+      ),
+    );
+    renderPanel();
+    expect(
+      screen.getByText(
+        "Bring work you already started in Claude Code, Codex, Antigravity, or OpenCode into Traycer as tasks.",
       ),
     ).toBeTruthy();
   });
