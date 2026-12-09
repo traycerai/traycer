@@ -226,6 +226,8 @@ export function createJarRecorder(): JarRecorder {
           },
         };
       },
+      readLegacyForgets: () => null,
+      recordLegacyForgetAck: () => Promise.resolve(),
       onPrimaryProfileDelta: (listener) => {
         deltaListeners.add(listener);
         return {

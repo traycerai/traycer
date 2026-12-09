@@ -258,6 +258,46 @@ export function browserForgetLedgerFilePath(): string {
 }
 
 /**
+ * What the single ledger every account shared, before each had its own,
+ * told each home and that home never acked: per home, the forgets above its
+ * acked revision, under that ledger's revision. A home the file never
+ * recorded an ack from is left out, because nothing names it. `null` when
+ * `raw` is not such a ledger.
+ */
+export function unackedLegacyForgetsByHost(
+  raw: unknown,
+): readonly LegacyHostForgets[] | null {
+  const parsed = recordSchema.safeParse(raw);
+  if (!parsed.success) return null;
+  const legacy = clampedLoadedRecord(parsed.data);
+  return legacy.ackedByHost.flatMap((acked): LegacyHostForgets[] => {
+    const forgetAllAt =
+      legacy.forgetAll !== null && legacy.forgetAll.revision > acked.revision
+        ? legacy.forgetAll.at
+        : null;
+    const domains = legacy.domains
+      .filter((entry) => entry.revision > acked.revision)
+      .map((entry) => ({
+        domain: entry.domain,
+        forgottenAt: entry.forgottenAt,
+      }));
+    if (forgetAllAt === null && domains.length === 0) return [];
+    return [
+      {
+        hostId: acked.hostId,
+        digest: { forgetAllAt, domains, revision: legacy.revision },
+      },
+    ];
+  });
+}
+
+/** One home's share of {@link unackedLegacyForgetsByHost}. */
+export interface LegacyHostForgets {
+  readonly hostId: string;
+  readonly digest: BrowserForgetLedger;
+}
+
+/**
  * `on-ready`, beside the saved-logins pref. The account already selected, if
  * any, reads its ledger from the file; otherwise none is current until
  * {@link selectBrowserForgetLedgerAccount} names one. A missing or

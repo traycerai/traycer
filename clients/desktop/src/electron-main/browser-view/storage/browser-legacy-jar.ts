@@ -1,44 +1,160 @@
-import { access, rm, writeFile } from "node:fs/promises";
+import { access, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { app } from "electron";
+import { z } from "zod";
+import {
+  browserForgetLedgerSchema,
+  type BrowserForgetLedger,
+} from "@traycer/protocol/host/browser/contracts";
+import {
+  createJsonFileStore,
+  type StrictJsonFileStore,
+} from "../../app/json-file-store";
 import { clearLegacyBrowserViewJar } from "../browser-session";
+import { unackedLegacyForgetsByHost } from "./browser-forget-ledger";
+
+/**
+ * Before each account had its own durable jar, every account on this computer
+ * browsed on one jar, with one forget ledger. The first start with
+ * per-account jars empties that jar and deletes that ledger, once, so no
+ * account inherits another's sign-ins.
+ *
+ * What that ledger told a home and the home never acked is not dropped with
+ * it. Each such home keeps its own pending digest, sent to that home alone on
+ * each attach, whichever account is signed in, until it acks. No site goes to
+ * a home it was not already addressed to.
+ */
 
 const LEGACY_JAR_RETIRED_MARKER_FILE_NAME = "browser-legacy-jar-retired";
 const LEGACY_FORGET_LEDGER_FILE_NAME = "browser-forget-ledger.json";
+const LEGACY_FORGETS_FILE_NAME = "browser-legacy-forgets.json";
 
-interface LegacyBrowserJarRetirement {
+const legacyForgetsSchema = z.strictObject({
+  homes: z.array(
+    z.strictObject({ hostId: z.string(), digest: browserForgetLedgerSchema }),
+  ),
+});
+type LegacyForgets = z.infer<typeof legacyForgetsSchema>;
+
+const NO_LEGACY_FORGETS: LegacyForgets = { homes: [] };
+
+let store: StrictJsonFileStore<LegacyForgets> | null = null;
+let pending: LegacyForgets = NO_LEGACY_FORGETS;
+
+interface LegacyBrowserJarPaths {
   readonly markerPath: string;
   readonly legacyLedgerPath: string;
-  readonly clearLegacyJar: () => Promise<void>;
+  readonly legacyForgetsPath: string;
+}
+
+function legacyBrowserJarPaths(): LegacyBrowserJarPaths {
+  const userData = app.getPath("userData");
+  return {
+    markerPath: join(userData, LEGACY_JAR_RETIRED_MARKER_FILE_NAME),
+    legacyLedgerPath: join(userData, LEGACY_FORGET_LEDGER_FILE_NAME),
+    legacyForgetsPath: join(userData, LEGACY_FORGETS_FILE_NAME),
+  };
+}
+
+/** {@link keepLegacyBrowserForgetsIn} for this computer's own files. */
+export function keepLegacyBrowserForgets(): Promise<void> {
+  return keepLegacyBrowserForgetsIn(legacyBrowserJarPaths());
 }
 
 /** {@link retireLegacyBrowserJarOnce} for this computer's own files. */
 export function retireLegacyBrowserJar(): Promise<boolean> {
-  const userData = app.getPath("userData");
   return retireLegacyBrowserJarOnce({
-    markerPath: join(userData, LEGACY_JAR_RETIRED_MARKER_FILE_NAME),
-    legacyLedgerPath: join(userData, LEGACY_FORGET_LEDGER_FILE_NAME),
+    ...legacyBrowserJarPaths(),
     clearLegacyJar: clearLegacyBrowserViewJar,
   });
 }
 
 /**
- * Before each account had its own durable jar, every account on this
- * computer browsed on one jar, with one forget ledger. The first start with
- * per-account jars empties that jar and deletes that ledger, once, so no
- * account inherits another's sign-ins. True when this call retired them.
- *
- * The marker is written last: a clear that fails leaves none, and the next
- * start tries again.
+ * Every start, before any home can attach: each home's pending digest, taken
+ * from the shared ledger the first time and read back after that. Taken only
+ * while that ledger is still there, and never again once kept, so a home that
+ * acked its share is not handed it back.
+ */
+export async function keepLegacyBrowserForgetsIn(
+  paths: LegacyBrowserJarPaths,
+): Promise<void> {
+  store = createJsonFileStore<LegacyForgets>(
+    paths.legacyForgetsPath,
+    NO_LEGACY_FORGETS,
+    (value) => legacyForgetsSchema.safeParse(value).data ?? NO_LEGACY_FORGETS,
+  );
+  const alreadyKept =
+    (await fileExists(paths.markerPath)) ||
+    (await fileExists(paths.legacyForgetsPath));
+  if (alreadyKept) {
+    pending = await store.load();
+    return;
+  }
+  pending = { homes: await unackedForgetsIn(paths.legacyLedgerPath) };
+  await store.saveStrict(pending);
+}
+
+/**
+ * Empties the shared jar and deletes the shared ledger, once. True when this
+ * call did. Refused until each home's pending digest is kept, so the marker,
+ * written last, never stands for a retirement that dropped one; a clear that
+ * fails leaves no marker, and the next start tries again.
  */
 export async function retireLegacyBrowserJarOnce(
-  retirement: LegacyBrowserJarRetirement,
+  retirement: LegacyBrowserJarPaths & {
+    readonly clearLegacyJar: () => Promise<void>;
+  },
 ): Promise<boolean> {
   if (await fileExists(retirement.markerPath)) return false;
+  if (!(await fileExists(retirement.legacyForgetsPath))) {
+    throw new Error("The shared ledger's unacked forgets are not kept yet.");
+  }
   await retirement.clearLegacyJar();
   await rm(retirement.legacyLedgerPath, { force: true });
   await writeFile(retirement.markerPath, "");
   return true;
+}
+
+/** What the shared ledger still owes `hostId`, or null for nothing. */
+export function legacyForgetsForHost(
+  hostId: string,
+): BrowserForgetLedger | null {
+  return pending.homes.find((home) => home.hostId === hostId)?.digest ?? null;
+}
+
+/** `hostId` acked its share of the shared ledger, so nothing is owed it. */
+export async function recordLegacyForgetAck(hostId: string): Promise<void> {
+  if (legacyForgetsForHost(hostId) === null) return;
+  pending = {
+    homes: pending.homes.filter((home) => home.hostId !== hostId),
+  };
+  await store?.saveStrict(pending);
+}
+
+/**
+ * A missing ledger owes nothing, and so does one that does not parse: the
+ * ledger's own reading of a corrupt file. Any other read failure throws, so
+ * it is never taken for "nothing owed", and the next start takes it again.
+ */
+async function unackedForgetsIn(
+  legacyLedgerPath: string,
+): Promise<LegacyForgets["homes"]> {
+  let text: string;
+  try {
+    text = await readFile(legacyLedgerPath, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return [];
+    }
+    throw error;
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  return [...(unackedLegacyForgetsByHost(raw) ?? [])];
 }
 
 async function fileExists(path: string): Promise<boolean> {

@@ -112,6 +112,10 @@ import {
   selectBrowserForgetLedgerAccount,
   withoutUnclearedForgets,
 } from "../browser-view/storage/browser-forget-ledger";
+import {
+  legacyForgetsForHost,
+  recordLegacyForgetAck,
+} from "../browser-view/storage/browser-legacy-jar";
 import { trustBrowserCertificate } from "../app/cert-trust";
 import {
   isRemoteDebuggingOn,
@@ -1070,6 +1074,8 @@ export function registerBrowserViewIpc(
       recordForgetLedgerAck,
       releaseForgetLedgerConnection: releaseBrowserForgetLedgerConnection,
       onForgetLedgerChanged: onBrowserForgetLedgerChanged,
+      readLegacyForgets: legacyForgetsForHost,
+      recordLegacyForgetAck,
       onPrimaryProfileDelta: (listener) => {
         const stop = onBrowserPrimaryProfileDelta(listener);
         return { dispose: stop };

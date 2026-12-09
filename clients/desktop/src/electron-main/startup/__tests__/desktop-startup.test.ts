@@ -465,6 +465,7 @@ vi.mock("../../browser-view/storage/browser-forget-ledger", () => ({
   initBrowserForgetLedger: () => Promise.resolve(),
 }));
 vi.mock("../../browser-view/storage/browser-legacy-jar", () => ({
+  keepLegacyBrowserForgets: () => Promise.resolve(),
   retireLegacyBrowserJar: () => Promise.resolve(false),
 }));
 vi.mock("../../host/host-key-pins", () => ({

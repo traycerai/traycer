@@ -228,7 +228,10 @@ import {
   browserForgetLedgerFilePath,
   initBrowserForgetLedger,
 } from "../browser-view/storage/browser-forget-ledger";
-import { retireLegacyBrowserJar } from "../browser-view/storage/browser-legacy-jar";
+import {
+  keepLegacyBrowserForgets,
+  retireLegacyBrowserJar,
+} from "../browser-view/storage/browser-legacy-jar";
 import { installProductionProxyAuthHandler } from "../app/proxy-auth";
 import {
   browserRemotePartitionsFilePath,
@@ -703,9 +706,12 @@ async function runOnReady(state: BootState): Promise<void> {
       initBrowserForgetLedger(browserForgetLedgerFilePath()),
     ),
     // Once, on the first start where each account has its own jar: the jar
-    // every account shared, and its ledger, go. Not awaited - no account
-    // browses on that jar, so nothing waits for it to empty.
-    timed("on-ready", "browser-legacy-jar", () => {
+    // every account shared, and its ledger, go. What that ledger still owes
+    // each home is kept first, and read on every start before any host
+    // stream can attach. The clear is not awaited: no account browses on
+    // that jar, so nothing waits for it to empty.
+    timed("on-ready", "browser-legacy-jar", async () => {
+      await keepLegacyBrowserForgets();
       void retireLegacyBrowserJar().catch((error: unknown) => {
         log.warn("[browser-view] retiring the shared browser jar failed", {
           error: describeLogError(error),

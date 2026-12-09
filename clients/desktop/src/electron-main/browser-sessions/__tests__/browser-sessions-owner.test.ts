@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
   async (importOriginal) => {
@@ -43,6 +43,15 @@ import {
   type FakeStreamSession,
   type RegistryHarness,
 } from "./browser-sessions-stream-fixture";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  keepLegacyBrowserForgetsIn,
+  legacyForgetsForHost,
+  recordLegacyForgetAck,
+  retireLegacyBrowserJarOnce,
+} from "../../browser-view/storage/browser-legacy-jar";
 
 /**
  * The jar plane in the main process (browser-security-hardening H10).
@@ -57,6 +66,12 @@ import {
 vi.mock("../../app/logger", () => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   describeLogError: (error: unknown) => String(error),
+}));
+vi.mock("electron", () => ({
+  app: { getPath: () => "/tmp/traycer-desktop-test" },
+}));
+vi.mock("../../browser-view/browser-session", () => ({
+  clearLegacyBrowserViewJar: () => Promise.resolve(),
 }));
 
 const OPEN_REQUEST = {
@@ -3655,5 +3670,120 @@ describe("status events carry the negotiated reopenTabHere capability", () => {
 
   it("is false on a stream that negotiated browser.sessions@2.4", async () => {
     expect(await liveStatusAt(4)).toBe(false);
+  });
+});
+
+describe("what the ledger every account shared still owes each home", () => {
+  let harness: RegistryHarness;
+  let registry: BrowserSessionsRegistry;
+  let directory = "";
+  let legacyForgetsPath = "";
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), "legacy-forgets-"));
+    legacyForgetsPath = join(directory, "browser-legacy-forgets.json");
+    const paths = {
+      markerPath: join(directory, "browser-legacy-jar-retired"),
+      legacyLedgerPath: join(directory, "browser-forget-ledger.json"),
+      legacyForgetsPath,
+    };
+    // The shared ledger as the last build left it: host-1 acked through
+    // revision 1, so it never confirmed example.com's forget at 2; host-2
+    // confirmed it.
+    await writeFile(
+      paths.legacyLedgerPath,
+      JSON.stringify({
+        revision: 2,
+        clearedThrough: 2,
+        forgetAll: null,
+        domains: [{ domain: "example.com", forgottenAt: 10, revision: 2 }],
+        ackedByHost: [
+          { hostId: "host-1", revision: 1 },
+          { hostId: "host-2", revision: 2 },
+        ],
+        headlessOriginKeys: [],
+      }),
+    );
+    // The update's first start.
+    await keepLegacyBrowserForgetsIn(paths);
+    await retireLegacyBrowserJarOnce({
+      ...paths,
+      clearLegacyJar: () => Promise.resolve(),
+    });
+    harness = createRegistryHarness();
+    registry = new BrowserSessionsRegistry({
+      ...harness.deps,
+      jar: {
+        ...harness.jar.port,
+        readLegacyForgets: legacyForgetsForHost,
+        recordLegacyForgetAck,
+      },
+    });
+  });
+
+  afterEach(async () => {
+    registry.dispose();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  it("reaches the home that never acked them on its next attach, until it acks", async () => {
+    const session = await openLiveStream(harness, registry, "window-1");
+
+    expect(
+      session
+        .framesOfKind("primaryProfileForgetLedger")
+        .map(({ domains, revision }) => ({ domains, revision })),
+    ).toEqual([
+      { domains: [{ domain: "example.com", forgottenAt: 10 }], revision: 2 },
+      { domains: [], revision: 0 },
+    ]);
+
+    session.emit(
+      {
+        kind: "primaryProfileForgetLedgerAck",
+        hasBinaryPayload: false,
+        revision: 2,
+      },
+      null,
+    );
+    // That ack was for the shared ledger, not the signed-in account's.
+    expect(harness.jar.acks).toEqual([]);
+    await vi.waitFor(async () => {
+      const kept: unknown = JSON.parse(
+        await readFile(legacyForgetsPath, "utf8"),
+      );
+      expect(kept).toEqual({ homes: [] });
+    });
+
+    session.emitStatus("reconnecting");
+    session.emitStatus("open");
+    session.emit(snapshotFrame(), null);
+
+    const digests = session.framesOfKind("primaryProfileForgetLedger");
+    expect(digests).toHaveLength(3);
+    expect(digests[2]?.domains).toEqual([]);
+  });
+
+  it("never reaches a home it was not owed to", async () => {
+    const caughtUp = await openLiveStreamForHost(
+      harness,
+      registry,
+      "window-1",
+      "host-2",
+    );
+    const neverNamed = await openLiveStreamForHost(
+      harness,
+      registry,
+      "window-1",
+      "host-3",
+    );
+
+    for (const session of [caughtUp, neverNamed]) {
+      expect(
+        session
+          .framesOfKind("primaryProfileForgetLedger")
+          .map(({ domains, revision }) => ({ domains, revision })),
+      ).toEqual([{ domains: [], revision: 0 }]);
+    }
   });
 });

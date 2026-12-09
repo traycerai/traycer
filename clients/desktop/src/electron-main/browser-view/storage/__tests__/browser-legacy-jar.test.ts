@@ -2,16 +2,31 @@ import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { retireLegacyBrowserJarOnce } from "../browser-legacy-jar";
+import {
+  keepLegacyBrowserForgetsIn,
+  legacyForgetsForHost,
+  recordLegacyForgetAck,
+  retireLegacyBrowserJarOnce,
+} from "../browser-legacy-jar";
 
 vi.mock("electron", () => ({
   app: { getPath: () => "/tmp/traycer-desktop-test" },
 }));
 
 let directory = "";
+let paths = {
+  markerPath: "",
+  legacyLedgerPath: "",
+  legacyForgetsPath: "",
+};
 
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "legacy-jar-"));
+  paths = {
+    markerPath: join(directory, "browser-legacy-jar-retired"),
+    legacyLedgerPath: join(directory, "browser-forget-ledger.json"),
+    legacyForgetsPath: join(directory, "browser-legacy-forgets.json"),
+  };
 });
 
 afterEach(async () => {
@@ -25,48 +40,87 @@ async function exists(path: string): Promise<boolean> {
   );
 }
 
+/** The shared ledger: host-1 never acked example.com's forget. */
+async function writeLegacyLedger(): Promise<void> {
+  await writeFile(
+    paths.legacyLedgerPath,
+    JSON.stringify({
+      revision: 2,
+      clearedThrough: 2,
+      forgetAll: null,
+      domains: [{ domain: "example.com", forgottenAt: 10, revision: 2 }],
+      ackedByHost: [{ hostId: "host-1", revision: 1 }],
+      headlessOriginKeys: [],
+    }),
+  );
+}
+
 describe("retireLegacyBrowserJarOnce", () => {
   it("empties the shared jar and deletes its ledger on the first start only", async () => {
-    const legacyLedgerPath = join(directory, "browser-forget-ledger.json");
-    await writeFile(legacyLedgerPath, "{}");
+    await writeLegacyLedger();
     const clearLegacyJar = vi.fn(async () => undefined);
-    const retirement = {
-      markerPath: join(directory, "browser-legacy-jar-retired"),
-      legacyLedgerPath,
-      clearLegacyJar,
-    };
+    const retirement = { ...paths, clearLegacyJar };
+    await keepLegacyBrowserForgetsIn(paths);
 
     await expect(retireLegacyBrowserJarOnce(retirement)).resolves.toBe(true);
     expect(clearLegacyJar).toHaveBeenCalledTimes(1);
-    expect(await exists(legacyLedgerPath)).toBe(false);
+    expect(await exists(paths.legacyLedgerPath)).toBe(false);
 
     // A later start leaves whatever is there alone.
-    await writeFile(legacyLedgerPath, "{}");
+    await writeFile(paths.legacyLedgerPath, "{}");
     await expect(retireLegacyBrowserJarOnce(retirement)).resolves.toBe(false);
     expect(clearLegacyJar).toHaveBeenCalledTimes(1);
-    expect(await exists(legacyLedgerPath)).toBe(true);
+    expect(await exists(paths.legacyLedgerPath)).toBe(true);
   });
 
   it("tries again on the next start when the clear fails, keeping the ledger until then", async () => {
-    const legacyLedgerPath = join(directory, "browser-forget-ledger.json");
-    await writeFile(legacyLedgerPath, "{}");
+    await writeLegacyLedger();
     const clearLegacyJar = vi
       .fn<() => Promise<void>>()
       .mockRejectedValueOnce(new Error("clear failed"))
       .mockResolvedValue(undefined);
-    const retirement = {
-      markerPath: join(directory, "browser-legacy-jar-retired"),
-      legacyLedgerPath,
-      clearLegacyJar,
-    };
+    const retirement = { ...paths, clearLegacyJar };
+    await keepLegacyBrowserForgetsIn(paths);
 
     await expect(retireLegacyBrowserJarOnce(retirement)).rejects.toThrow(
       "clear failed",
     );
-    expect(await exists(legacyLedgerPath)).toBe(true);
+    expect(await exists(paths.legacyLedgerPath)).toBe(true);
 
     await expect(retireLegacyBrowserJarOnce(retirement)).resolves.toBe(true);
     expect(clearLegacyJar).toHaveBeenCalledTimes(2);
-    expect(await exists(legacyLedgerPath)).toBe(false);
+    expect(await exists(paths.legacyLedgerPath)).toBe(false);
+  });
+
+  it("refuses to retire anything until each home's unacked forgets are kept", async () => {
+    await writeLegacyLedger();
+    const clearLegacyJar = vi.fn(async () => undefined);
+
+    await expect(
+      retireLegacyBrowserJarOnce({ ...paths, clearLegacyJar }),
+    ).rejects.toThrow();
+    expect(clearLegacyJar).not.toHaveBeenCalled();
+    expect(await exists(paths.legacyLedgerPath)).toBe(true);
+    expect(await exists(paths.markerPath)).toBe(false);
+  });
+});
+
+describe("keepLegacyBrowserForgetsIn", () => {
+  it("does not hand a home back the forgets it acked when the retirement is retried", async () => {
+    await writeLegacyLedger();
+    await keepLegacyBrowserForgetsIn(paths);
+    expect(legacyForgetsForHost("host-1")).not.toBeNull();
+    await recordLegacyForgetAck("host-1");
+    await expect(
+      retireLegacyBrowserJarOnce({
+        ...paths,
+        clearLegacyJar: () => Promise.reject(new Error("clear failed")),
+      }),
+    ).rejects.toThrow("clear failed");
+
+    // The next start: the shared ledger is still there, the marker is not.
+    await keepLegacyBrowserForgetsIn(paths);
+
+    expect(legacyForgetsForHost("host-1")).toBeNull();
   });
 });
