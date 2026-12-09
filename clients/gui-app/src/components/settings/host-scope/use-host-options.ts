@@ -110,6 +110,8 @@ export interface HostOptions {
 export interface LocalHostReading {
   /** Its process answers on this machine. */
   readonly running: boolean;
+  /** The host controller's lane is bringing it up. */
+  readonly settingUp: boolean;
   /** The host controller's lane is taking it down. */
   readonly takingDown: boolean;
 }
@@ -429,16 +431,22 @@ export function useHostOptions(): HostOptions {
       void sandboxListQuery.refetch();
     },
     nowMs,
-    localHost: localHostReading(localService, provisioningLaneKind),
+    localHost: localHostReading(
+      localService,
+      localHostSettingUp,
+      provisioningLaneKind,
+    ),
   };
 }
 
 function localHostReading(
   service: ServiceStatusSnapshot | undefined,
+  settingUp: boolean,
   laneKind: MutationKind | null,
 ): LocalHostReading {
   return {
     running: service?.state === "running",
+    settingUp,
     takingDown: laneKind !== null && mutationTakesHostDown(laneKind),
   };
 }

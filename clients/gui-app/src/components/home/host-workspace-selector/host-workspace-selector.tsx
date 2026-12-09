@@ -758,13 +758,13 @@ function useActiveHostRows(args: {
   // The directory's retained id: known before this machine's row is listed,
   // and kept while its host is down.
   const localHostId = useReactiveLocalHostId();
-  // A host already running needs no stand-in: the composer gets its host as
-  // soon as the authority dials it.
+  // A host already running needs no stand-in once nothing is bringing it up:
+  // the composer gets its host as soon as the authority dials it.
   const awaitedLocalHostId =
     args.following &&
     startPageAwaitingHost &&
     args.surface === "landing" &&
-    !args.localHost.running
+    (!args.localHost.running || args.localHost.settingUp)
       ? localHostId
       : null;
   const lease = useHostLease(args.activeHostId ?? awaitedLocalHostId);

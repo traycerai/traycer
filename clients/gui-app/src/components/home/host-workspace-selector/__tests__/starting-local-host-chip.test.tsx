@@ -427,12 +427,6 @@ interface MountedAuthority {
   readonly failEnsure: () => Promise<void>;
 }
 
-/** The host controller's lane is busy with this machine's host. */
-const EXPECTED_OUTAGE: LocalHostOutageSignal = {
-  inExpectedOutage: () => true,
-  onChanged: () => ({ dispose: () => undefined }),
-};
-
 /**
  * The real selection engine, published into the real authority store before
  * the chip mounts. Its ensure of this machine's host is held in flight, which
@@ -466,20 +460,42 @@ function mountAuthority(
 /**
  * The engine under an expected outage from before it learns of any host: it
  * asks for no ensure of its own, and this machine's lease reads
- * `restarting-expected`.
+ * `restarting-expected` until the test ends the outage.
  */
 function mountAuthorityUnderOutage(
   hosts: readonly HostFleetEntry[],
   readyComputers: readonly string[],
-): void {
+): OutageAuthority {
+  let inOutage = true;
+  let notify: (inExpectedOutage: boolean) => void = () => undefined;
+  const localHostOutage: LocalHostOutageSignal = {
+    inExpectedOutage: () => inOutage,
+    onChanged: (listener) => {
+      notify = listener;
+      return { dispose: () => undefined };
+    },
+  };
   const authority = mountTestSelectionAuthority({
     hosts: [],
     discovery: "pending",
-    localHostOutage: EXPECTED_OUTAGE,
+    localHostOutage,
   });
   authority.publishFleet(hosts, LOCAL_ID);
   for (const hostId of readyComputers) authority.connectComputer(hostId);
   expect(leaseStatus(LOCAL_ID)).toBe("restarting-expected");
+  return {
+    authority,
+    endOutage: () => {
+      inOutage = false;
+      notify(false);
+    },
+  };
+}
+
+interface OutageAuthority {
+  readonly authority: SelectionAuthorityFixture;
+  /** The host controller's lane frees; published with the fixture's next call. */
+  readonly endOutage: () => void;
 }
 
 type EnsureOutcome =
@@ -834,6 +850,36 @@ describe("composer host chip while this machine's host starts", () => {
 
       rig.arriveStatus(SETTING_UP_STATUS);
       expect(chipText()).toBe(`${LOCAL_NAME} setting up`);
+    });
+
+    it("keeps this machine's row while it runs and the lane is still setting it up", () => {
+      const rig = buildRig();
+      const { authority, endOutage } = mountAuthorityUnderOutage(
+        [LOCAL_FLEET_ENTRY],
+        [],
+      );
+      expect(useSelectionAuthorityStore.getState().attached).toBe(true);
+      expectNoEffectiveHost();
+      renderChip(rig, ACTIVE_SCOPE, true);
+      listLocalRow("offline");
+
+      rig.arriveStatus(SETTING_UP_STATUS);
+      expect(chipText()).toBe(`${LOCAL_NAME} setting up`);
+
+      startLocalHost(rig);
+      expectNoEffectiveHost();
+      expect(chipText()).toBe(`${LOCAL_NAME} setting up`);
+
+      rig.arriveStatus(IDLE_STATUS);
+      act(() => {
+        endOutage();
+        authority.connectComputer(LOCAL_ID);
+      });
+      expect(leaseStatus(LOCAL_ID)).toBe("ready");
+      expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
+        LOCAL_ID,
+      );
+      expect(chipText()).toBe(LOCAL_NAME);
     });
 
     it("asks for a host when this machine's host already runs but is not listed", () => {
