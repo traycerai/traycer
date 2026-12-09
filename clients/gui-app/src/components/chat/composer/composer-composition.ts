@@ -1,4 +1,11 @@
-import { createContext, use, useEffect } from "react";
+import {
+  createContext,
+  use,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { Editor } from "@tiptap/core";
 import { flushEditorDOM } from "@/editor-core/flush-editor-dom";
 
@@ -13,6 +20,61 @@ export const ComposerCompositionContext = createContext<
   ((composing: boolean) => void) | null
 >(null);
 
+/** Whether a word is being composed in a chat's message box, and its report. */
+export interface ChatTileComposition {
+  readonly composing: boolean;
+  readonly report: (composing: boolean) => void;
+}
+
+/**
+ * A live chat tile's composition state, owned as high as the swaps that would
+ * remove its message box: the tab's copy substitution, the tile's session
+ * routing and the composer's own pool actions each hold while a word is
+ * composed.
+ */
+export const ChatTileCompositionContext =
+  createContext<ChatTileComposition | null>(null);
+
+/** The composition state of the owner above, or this component's own. */
+export function useChatTileComposition(): ChatTileComposition {
+  const above = use(ChatTileCompositionContext);
+  const [composing, setComposing] = useState(false);
+  const own = useMemo(() => ({ composing, report: setComposing }), [composing]);
+  return above ?? own;
+}
+
+const composingChatTiles = new Set<string>();
+const composingChatTileListeners = new Set<() => void>();
+
+/**
+ * Whether the live chat tile `instanceId` has a word being composed in its
+ * message box. The tile paints in the stable surface host, apart from the tab
+ * body that decides to swap it for the published copy, so the body reads it
+ * here rather than through a context.
+ */
+export function reportChatTileComposing(
+  instanceId: string,
+  composing: boolean,
+): void {
+  if (composingChatTiles.has(instanceId) === composing) return;
+  if (composing) composingChatTiles.add(instanceId);
+  else composingChatTiles.delete(instanceId);
+  for (const listener of [...composingChatTileListeners]) listener();
+}
+
+export function useChatTileComposing(instanceId: string): boolean {
+  return useSyncExternalStore(subscribeComposingChatTiles, () =>
+    composingChatTiles.has(instanceId),
+  );
+}
+
+function subscribeComposingChatTiles(listener: () => void): () => void {
+  composingChatTileListeners.add(listener);
+  return () => {
+    composingChatTileListeners.delete(listener);
+  };
+}
+
 /**
  * Reports `editor`'s compositions to the nearest
  * {@link ComposerCompositionContext}.
@@ -22,20 +84,30 @@ export const ComposerCompositionContext = createContext<
  * task, not at `compositionend`: some keyboards deliver the committed text
  * after it, in the same task. The DOM is read into the document first, so its
  * update has written the draft before anyone acts on the report.
+ *
+ * A composition that never ends ends here when the editor loses focus, with
+ * the DOM read in the same way: a keyboard that left the box holds nothing.
  */
 export function useComposerCompositionReport(editor: Editor | null): void {
   const report = use(ComposerCompositionContext);
   useEffect(() => {
     if (editor === null || report === null) return;
     const dom = editor.view.dom;
+    let composing = false;
     let ending: number | null = null;
     const cancelEnding = () => {
       if (ending === null) return;
       window.clearTimeout(ending);
       ending = null;
     };
+    const finish = () => {
+      composing = false;
+      flushEditorDOM(editor.view);
+      report(false);
+    };
     const start = () => {
       cancelEnding();
+      composing = true;
       report(true);
     };
     const end = () => {
@@ -43,15 +115,20 @@ export function useComposerCompositionReport(editor: Editor | null): void {
       ending = window.setTimeout(() => {
         ending = null;
         if (editor.isDestroyed || editor.view.composing) return;
-        flushEditorDOM(editor.view);
-        report(false);
+        finish();
       }, 0);
+    };
+    const leave = () => {
+      cancelEnding();
+      if (composing && !editor.isDestroyed) finish();
     };
     dom.addEventListener("compositionstart", start);
     dom.addEventListener("compositionend", end);
+    dom.addEventListener("blur", leave);
     return () => {
       dom.removeEventListener("compositionstart", start);
       dom.removeEventListener("compositionend", end);
+      dom.removeEventListener("blur", leave);
       cancelEnding();
       report(false);
     };

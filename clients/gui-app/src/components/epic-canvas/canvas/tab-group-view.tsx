@@ -1,4 +1,5 @@
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
@@ -2164,7 +2165,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   // graph id is epic-derived, and an output id belongs to a managed command;
   // each surface owns its own lifecycle instead.
   const {
-    fallbackRef: publishedFallbackRef,
+    fallbackRef: copyRef,
     qualifiedCopy,
     ownerHostLabel,
     bannerReason: substitutionBanner,
@@ -2194,6 +2195,10 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
       retractedAsDeleted: tabRetraction === "deleted",
     },
   });
+  // The swap to the copy removes the live tile's message box, and a word
+  // still being composed in it with it: the live tile stays until it is in.
+  const liveTileComposing = useChatTileComposing(activeTab.instanceId);
+  const publishedFallbackRef = liveTileComposing ? null : copyRef;
   const retireRefusedAddressOpen = useCallback(
     (members: ReadonlySet<string>) => {
       navigateNested(

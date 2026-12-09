@@ -42,7 +42,10 @@ import {
   type ChatComposerSubmitInput,
 } from "@/components/chat/composer/chat-composer";
 import { ChatComposerBannerPortalProvider } from "@/components/chat/composer/chat-composer-banner-portal";
-import { ComposerCompositionContext } from "@/components/chat/composer/composer-composition";
+import {
+  ComposerCompositionContext,
+  useChatTileComposition,
+} from "@/components/chat/composer/composer-composition";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { useKeyboardFocusLayoutWithin } from "@/hooks/ui/use-keyboard-focus-layout";
@@ -990,7 +993,8 @@ function ComposerSurface(props: {
   const footerBlocksComposer = useContext(
     ChatSandboxFooterBlocksComposerContext,
   );
-  const [composing, setComposing] = useState(false);
+  const composition = useChatTileComposition();
+  const { composing } = composition;
   // Before the snapshot the pre-content body says the state line instead.
   const hideComposer = composerSlotHidden(
     model,
@@ -1106,7 +1110,7 @@ function ComposerSurface(props: {
   return (
     <>
       {escapeHatch}
-      <ComposerCompositionContext value={setComposing}>
+      <ComposerCompositionContext value={composition.report}>
         <LiveChatComposer
           model={model}
           topSpacing={belowSpacing}
