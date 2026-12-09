@@ -4839,6 +4839,32 @@ describe("BrowserViewManager native tab lifecycle", () => {
       });
     }
 
+    it("names the address that was still loading when its page crashed", async () => {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        PAGE,
+      );
+      view.nextLoadURLDeferred = Promise.withResolvers<void>();
+      await harness.manager.controlElectronTab("window-1", {
+        ...capability,
+        action: { kind: "navigate", url: "https://typed.example/" },
+        origin: "tileChrome",
+      });
+
+      view.emit("render-process-gone", {}, { reason: "crashed" });
+
+      // As Chrome's address bar does. The home records this url, so its
+      // Reload places the tab again at the address the person asked for.
+      expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
+        status: "dead",
+        url: "https://typed.example/",
+        title: null,
+      });
+    });
+
     it("stays dead: the crash alone does not tell its home", async () => {
       const harness = createHarness();
       await crashedTab(harness);
@@ -5021,7 +5047,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     });
   });
 
-  it("keeps a typed address's certificate error up when its load then fails", async () => {
+  it("keeps a typed address's certificate error up, naming that address, when its load then fails", async () => {
     const harness = createHarness();
     const { capability, view } = await attachNativeTab(
       harness,
@@ -5037,7 +5063,8 @@ describe("BrowserViewManager native tab lifecycle", () => {
       origin: "tileChrome",
     });
 
-    // Electron reports the certificate first, then rejects `loadURL` for it.
+    // Electron reports the certificate first, then commits the error page for
+    // it, then rejects `loadURL`.
     harness.emitCertificateError({
       webContentsId: view.id,
       certificateErrorId: "certificate-1",
@@ -5048,12 +5075,23 @@ describe("BrowserViewManager native tab lifecycle", () => {
       subject: "subject",
       issuer: "issuer",
     });
+    view.emit(
+      "did-fail-provisional-load",
+      {},
+      -202,
+      "ERR_CERT_AUTHORITY_INVALID",
+      "https://self-signed.example/",
+      true,
+    );
     load.reject(new Error("ERR_CERT_AUTHORITY_INVALID"));
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     const last = harness.nativeTabStatuses.at(-1);
     expect(last?.status).toBe("dead");
     expect(last?.reason).toBe(BROWSER_VIEW_CERTIFICATE_ERROR_REASON);
+    // As Chrome's address bar does, the tab names the site whose certificate
+    // was refused, not the page it left.
+    expect(last?.url).toBe("https://self-signed.example/");
     expect(
       harness.manager.canTrustCertificateError("window-1", {
         ...BASE_TILE_KEY,
