@@ -543,9 +543,10 @@ function projectAutoJudgeVerdictToV10(
  *
  * The generic dispatcher only re-parses within a major, and that re-parse
  * REJECTS a `{ source: "fallback" }` answer outright instead of degrading it.
- * So host dispatch calls this after canonical validation and before the
- * caller's `1.0` parse. That is `projectResponseWithinMajor` in
- * `traycer-host`'s `handler.ts`, the seam `agent.roles.claim` uses. The
+ * So the dispatcher calls this after canonical validation and before the
+ * caller's `1.0` parse, from the same-major projection table
+ * (`WITHIN_MAJOR_RESPONSE_PROJECTIONS` in `@traycerai/common`, applied by
+ * `projectResponseWithinMajor`), the seam `agent.roles.claim` uses. The
  * registry's `responseGrowthProjectionGated` on `1.1` is the reviewed claim
  * that this projection runs. The `1.0` contract is never wrapped in a
  * preprocess, because its schema object identity is what the freeze tests pin.
