@@ -97,7 +97,14 @@ export interface WindowStateView extends HydratedRangeView {
   readonly runStatus: string;
 }
 
+export interface SliceIntegrityReport {
+  readonly frames: number;
+  readonly emptyHydratedRows: readonly string[];
+  readonly followWithZeroRows: readonly string[];
+}
+
 export interface ChatScrollModelProbe {
+  watchSliceIntegrity?: () => () => SliceIntegrityReport;
   /** `legacy`: every row hydrated. `windowed`: production's line. */
   line: () => "legacy" | "windowed";
   /** One streamed token into the last reply. */
