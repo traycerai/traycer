@@ -272,7 +272,7 @@ function renderHookWithQueryClient<Result>(callback: () => Result) {
           value={
             harness.pageDefault === null
               ? null
-              : { hostId: harness.pageDefault, capture: () => undefined }
+              : { hostId: harness.pageDefault }
           }
         >
           {children}

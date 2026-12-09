@@ -1,9 +1,6 @@
-import {
-  useSettingsDefaultHostCapture,
-  useSettingsDefaultHostId,
-} from "@/components/settings/settings-default-host";
+import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { HostIdentityGetResponse } from "@traycer/protocol/host/identity/schemas";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { hostMaintenanceMutationKeys } from "@/lib/query-keys";
@@ -633,7 +630,6 @@ function useHostScopeWithOptions(
 
   const { setScopedHostId, defaultsToFirstHost } = selection;
   const pageHostId = useSettingsDefaultHostId(null);
-  const captureDefaultHost = useSettingsDefaultHostCapture();
   const scopedHostId = selection.scopedHostId ?? pageHostId;
   const { makeActive, isActivating } = useMakeActiveHost(hosts);
 
@@ -662,10 +658,6 @@ function useHostScopeWithOptions(
   );
 
   const host = resolved.host;
-  useEffect(() => {
-    if (selection.scopedHostId === null && host !== null)
-      captureDefaultHost?.(host.hostId);
-  }, [captureDefaultHost, host, selection.scopedHostId]);
   const isFollowing =
     resolved.vanishedHostId === null &&
     host !== null &&
