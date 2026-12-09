@@ -31,6 +31,8 @@ import {
 } from "@tanstack/react-router";
 import { useEpicOpenInNewWindowFlow } from "@/components/layout/hooks/use-epic-open-in-new-window";
 import type { EpicNewWindowFlow } from "@/components/layout/hooks/use-epic-open-in-new-window";
+import { useTabOpenInNewWindowFlow } from "@/components/layout/tabs/use-tab-open-in-new-window";
+import type { TabNewWindowFlow } from "@/components/layout/tabs/use-tab-open-in-new-window";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import type {
   DesktopPerWindowStatePatch,
@@ -69,6 +71,7 @@ import {
   projectTabsForDesktop,
 } from "@/stores/epics/canvas/canvas-desktop-projection";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   MANUAL_TILE_OPEN,
   commitWithoutNavigation,
@@ -98,6 +101,7 @@ const CAPABILITIES = {
 const MOVING: TabRef = { kind: "epic", id: "moving-tab" };
 const PARTNER: TabRef = { kind: "epic", id: "partner-tab" };
 const MOVING_ROUTE = "/epics/epic-moving/moving-tab";
+const PARTNER_ROUTE = "/epics/epic-partner/partner-tab";
 
 const fakeStreamClientFactory: EpicStreamClientFactory = () => ({
   applyUpdate: () => undefined,
@@ -371,25 +375,45 @@ function expectPartnerWithout(
 }
 
 let flowRef: EpicNewWindowFlow | null = null;
+let tabRequestOpenRef: TabNewWindowFlow["requestOpen"] | null = null;
 
 function FlowHarness(): ReactNode {
   const flow = useEpicOpenInNewWindowFlow();
+  const { requestOpen } = useTabOpenInNewWindowFlow();
   useEffect(() => {
     flowRef = flow;
+    tabRequestOpenRef = requestOpen;
   });
   return null;
 }
 
-function renderFlow() {
+function renderFlow(initialRoute: string) {
   const rootRoute = createRootRoute({ component: FlowHarness });
   const router = createRouter({
     routeTree: rootRoute,
     history: createMemoryHistory({
-      initialEntries: [MOVING_ROUTE],
+      initialEntries: [initialRoute],
     }),
   });
   render(<RouterProvider router={router} />);
   return router;
+}
+
+interface NavigableRouter {
+  readonly history: { readonly push: (path: string) => void };
+  readonly load: () => Promise<void>;
+  readonly state: { readonly location: { readonly pathname: string } };
+}
+
+async function navigateTo(
+  router: NavigableRouter,
+  path: string,
+): Promise<void> {
+  await act(async () => {
+    router.history.push(path);
+    await router.load();
+  });
+  expect(router.state.location.pathname).toBe(path);
 }
 
 async function flush(): Promise<void> {
@@ -406,7 +430,9 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     __getOpenEpicRegistryForTests().disposeAll();
     resetTabStructuralLockForTesting();
+    __resetTabNavigationControllerForTesting();
     flowRef = null;
+    tabRequestOpenRef = null;
   });
 
   afterEach(() => {
@@ -427,7 +453,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     setDesktopEpicOwnershipBridge(windows.bridge);
     installControllableDesktopTabsPersistence();
     const separateSpy = vi.spyOn(tabCommandCoordinator, "separateBeforeMove");
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -465,7 +491,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     setDesktopEpicOwnershipBridge(windows.bridge);
     const persistence = installControllableDesktopTabsPersistence();
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -518,7 +544,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     setEpicCanvasDesktopProjectionBridge(projection);
     useEpicCanvasStore.getState().openTileInTab(MOVING.id, SPEC_A);
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
     act(() => {
       flowRef?.requestOpenInNewWindow({
@@ -611,7 +637,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     store.openTileInTab(MOVING.id, SPEC_A);
     store.openTileInTab(MOVING.id, SPEC_C);
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
     act(() => {
       flowRef?.requestOpenInNewWindow({
@@ -774,7 +800,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
           ?.tilesByInstanceId ?? {},
       );
 
-      renderFlow();
+      renderFlow(MOVING_ROUTE);
       await flush();
       act(() => {
         flowRef?.requestOpenInNewWindow({
@@ -814,7 +840,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     setDesktopEpicOwnershipBridge(windows.bridge);
     const persistence = installControllableDesktopTabsPersistence();
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -848,7 +874,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     setDesktopEpicOwnershipBridge(windows.bridge);
     const persistence = installControllableDesktopTabsPersistence();
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -879,7 +905,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     const persistence = installControllableDesktopTabsPersistence();
     const removeMovedRefSpy = vi.spyOn(tabCommandCoordinator, "removeMovedRef");
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -926,7 +952,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     const persistence = installControllableDesktopTabsPersistence();
     const removeMovedRefSpy = vi.spyOn(tabCommandCoordinator, "removeMovedRef");
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -964,7 +990,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     setDesktopEpicOwnershipBridge(windows.bridge);
     const persistence = installControllableDesktopTabsPersistence();
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -1014,7 +1040,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     // Deliberately do NOT install a persistence controller - mirrors
     // `desktop-dialog-host.test.tsx`'s fixture, which never installs one.
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -1039,7 +1065,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     setDesktopEpicOwnershipBridge(windows.bridge);
     const persistence = installControllableDesktopTabsPersistence();
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -1118,7 +1144,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
       (ref) => ref.kind === PARTNER.kind && ref.id === PARTNER.id,
     );
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -1148,4 +1174,66 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
 
     unregister();
   });
+
+  it("keeps both open-in-new-window callbacks across a navigation", async () => {
+    seedPairedSplit();
+    const router = renderFlow(MOVING_ROUTE);
+    await flush();
+    const requestOpenInNewWindow = flowRef?.requestOpenInNewWindow;
+    const requestOpen = tabRequestOpenRef;
+    expect(requestOpenInNewWindow).toBeDefined();
+    expect(requestOpen).not.toBeNull();
+
+    await navigateTo(router, PARTNER_ROUTE);
+    await flush();
+
+    expect(flowRef?.requestOpenInNewWindow).toBe(requestOpenInNewWindow);
+    expect(tabRequestOpenRef).toBe(requestOpen);
+  });
+
+  it.each([
+    {
+      name: "navigates to the fallback tab when the moved tab became active",
+      from: "/epics",
+      to: MOVING_ROUTE,
+      landsOn: PARTNER_ROUTE,
+    },
+    {
+      name: "stays put when the moved tab is no longer active",
+      from: MOVING_ROUTE,
+      to: "/epics",
+      landsOn: "/epics",
+    },
+  ])(
+    "reads the route when the move is requested: $name",
+    async ({ from, to, landsOn }) => {
+      seedPairedSplit();
+      const windows = createControllableWindowsBridge();
+      setDesktopEpicOwnershipBridge(windows.bridge);
+      const router = renderFlow(from);
+      await flush();
+      // Held from before the navigation, as a memoized tab holds it.
+      const requestOpenInNewWindow = flowRef?.requestOpenInNewWindow;
+      await navigateTo(router, to);
+
+      act(() => {
+        requestOpenInNewWindow?.({
+          epicId: "epic-moving",
+          tabId: MOVING.id,
+          title: "Moving",
+        });
+      });
+      await flush();
+      act(() => {
+        windows.resolveOpenInNewWindow({
+          result: "moved",
+          windowId: "window-b",
+        });
+      });
+      await flush();
+
+      expect(useEpicCanvasStore.getState().tabsById[MOVING.id]).toBeUndefined();
+      expect(router.state.location.pathname).toBe(landsOn);
+    },
+  );
 });

@@ -25,7 +25,6 @@ const QUIET: LeaderState = {
   modOwnerScopeId: null,
   altOwnerScopeId: null,
   modShiftOwnerScopeId: null,
-  pathname: "/",
 };
 
 function codexHarness(): HarnessOption {

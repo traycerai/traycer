@@ -239,13 +239,37 @@ const hostClientTestState = vi.hoisted((): { activeHostId: string | null } => ({
 }));
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
+  // One object, as the real hook returns: the pin dispatch is keyed on it.
+  const hostClient = {
+    getActiveHostId: () => hostClientTestState.activeHostId,
+  };
   return {
     ...actual,
-    useHostClient: () => ({
-      getActiveHostId: () => hostClientTestState.activeHostId,
-    }),
+    useHostClient: () => hostClient,
   };
 });
+
+// A passthrough over the real hook, which every top-strip tab calls once per
+// render: it records which tabs rendered.
+const stripTabRenders = vi.hoisted((): string[] => []);
+vi.mock(
+  "@/components/layout/tabs/use-strip-tab-item",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/layout/tabs/use-strip-tab-item")
+      >();
+    return {
+      ...actual,
+      useStripTabItem: (
+        input: Parameters<typeof actual.useStripTabItem>[0],
+      ) => {
+        stripTabRenders.push(input.tab.id);
+        return actual.useStripTabItem(input);
+      },
+    };
+  },
+);
 
 vi.mock("sonner", () => ({
   toast: {
@@ -3055,6 +3079,27 @@ describe("<TabStrip />", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("does not re-render a tab that a route change leaves alone", async () => {
+    // The last tab is neither end of the switch, nor a neighbour of one.
+    [1, 2, 3, 4].forEach((index) => openEpicFixture(epicFixture(index)));
+    const router = buildRouter("/epics/e-1/e-1");
+    render(
+      <KeybindingProvider router={router}>
+        <RouterProvider router={router} />
+      </KeybindingProvider>,
+    );
+    await screen.findByTestId("tab-epic-e-4");
+    await act(flushNav);
+    stripTabRenders.length = 0;
+
+    fireEvent.click(screen.getByTestId("tab-epic-e-2"));
+    await act(flushNav);
+
+    expect(router.state.location.pathname).toBe("/epics/e-2/e-2");
+    expect(stripTabRenders).toContain("e-2");
+    expect(stripTabRenders).not.toContain("e-4");
   });
 
   it("does not close the previous epic canvas tab when Cmd-W follows new draft activation", async () => {
