@@ -392,7 +392,6 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       renderAddDialog(
         harness,
         makeProviderState("antigravity", [], DEFAULT_ANTIGRAVITY_CLI),
-        null,
       );
 
       fireEvent.click(screen.getByRole("radio", { name: labelPattern }));
@@ -617,6 +616,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       profileId: "p1",
       createProfile: null,
       holderId: "holder-v18-required",
+      target: null,
       antigravityMethod: "oauth-business",
     });
     expect(mockHarness.messenger.calls[0]?.requiredHostMethodVersion).toEqual({
@@ -629,6 +629,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       profileId: "p1",
       createProfile: null,
       holderId: "holder-v18-default",
+      target: null,
       antigravityMethod: null,
     });
     expect(
@@ -659,6 +660,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       profileId: "p1",
       createProfile: null,
       holderId: "holder-gate",
+      target: null,
       antigravityMethod: "oauth-business",
     });
     const outcome = pending.then(

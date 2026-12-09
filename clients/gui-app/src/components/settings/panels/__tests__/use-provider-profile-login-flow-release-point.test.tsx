@@ -330,7 +330,7 @@ function LoginFlowHarness(props: {
       <button
         type="button"
         onClick={() =>
-          flow.start({ label: "Test profile", shareSkillsAndPlugins: false })
+          flow.start({ label: "Test profile", shareSkillsAndPlugins: false, antigravityMethod: null })
         }
       >
         start
