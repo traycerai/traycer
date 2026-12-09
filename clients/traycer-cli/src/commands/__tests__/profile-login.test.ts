@@ -588,6 +588,7 @@ describe("profile add (create)", () => {
       holderId: HOLDER_ID,
       profileId: null,
       createProfile: { label: "Work", shareSkillsAndPlugins: false },
+      target: null,
     });
     expectStartDispatch(startDispatch);
 
@@ -842,6 +843,7 @@ describe("profile login (existing)", () => {
       holderId: HOLDER_ID,
       profileId: "prof_work",
       createProfile: null,
+      target: null,
     });
     const [, awaitParams] = onlyCallTo("providers.awaitLogin");
     expect(awaitParams).toEqual({
@@ -1128,6 +1130,7 @@ describe("profile login (ambient)", () => {
       holderId: HOLDER_ID,
       profileId: null,
       createProfile: null,
+      target: null,
     });
     const [, awaitParams] = onlyCallTo("providers.awaitLogin");
     expect(awaitParams).toEqual({ providerId: "claude-code", profileId: null });

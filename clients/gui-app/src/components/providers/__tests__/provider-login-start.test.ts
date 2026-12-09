@@ -24,6 +24,7 @@ const REQUEST: ProviderStartLoginRequest = {
   profileId: null,
   createProfile: null,
   holderId: null,
+  target: null,
 };
 
 function answer(
@@ -37,6 +38,7 @@ function answer(
     failure: null,
     pending: null,
     pack: null,
+    acceptsCode: null,
     ...overrides,
   };
 }

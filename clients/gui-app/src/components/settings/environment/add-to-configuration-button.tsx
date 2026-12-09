@@ -65,6 +65,7 @@ export function AddToConfigurationButton(props: {
                 scope: props.scope,
                 workspaceRoot: props.workspaceRoot,
                 name: props.name,
+                intentOperationId: null,
               },
               executableWriteGrant: null,
               expectedEnvironmentId: source.environmentId,

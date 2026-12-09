@@ -118,6 +118,7 @@ function AddToPersonalButton(props: {
                 scope: "global",
                 workspaceRoot: null,
                 name: props.name,
+                intentOperationId: null,
               },
               executableWriteGrant: null,
               expectedEnvironmentId: null,
