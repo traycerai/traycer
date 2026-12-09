@@ -14,8 +14,23 @@ const CONTEXTS = [
   "flex-row-size-3",
   "sentence",
   "sentence-size-3",
+  // Each of these hands the box a `text-align` or a direction other than the
+  // start of a left-to-right line; a `<button>` centres by default.
+  "button",
+  "button-sm",
+  "icon-button",
+  "text-center",
+  "text-right",
+  "sentence-rtl",
 ];
-const SENTENCES = ["sentence", "sentence-size-3"];
+/** The places whose text can be selected; a `Button`'s label cannot. */
+const SENTENCES = [
+  "sentence",
+  "sentence-size-3",
+  "text-center",
+  "text-right",
+  "sentence-rtl",
+];
 
 /** `AgentSpinningDots`' `dots` preset: these ten glyphs, 80 ms each. */
 const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];

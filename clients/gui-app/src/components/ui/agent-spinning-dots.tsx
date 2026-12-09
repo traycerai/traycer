@@ -734,10 +734,14 @@ export function AgentSpinningDots(props: AgentSpinningDotsProps) {
   //   included, and its negative end margin puts the next frame on top of it.
   //   The box is an `inline-block` with no line height of its own, so its
   //   line is the frames' and its baseline is a frame's, as the flex box's
-  //   was its glyph's. Every glyph keeps its size and place to the pixel, and
-  //   the frames stay inline-level, so text copied across a spinner in a
-  //   sentence reads as it did, with no line break around the glyph. A shown
-  //   frame's `visibility` is `inherit`, so an ancestor hidden with
+  //   was its glyph's. That line is zero wide, so the box aligns it to its
+  //   start: an inherited `text-align` (a `<button>` centres) would otherwise
+  //   push every frame off its place, and the margin is a logical one so a
+  //   right-to-left line overlaps the same way. The flex box centred its glyph
+  //   whatever the alignment around it, and so does each frame. The frames
+  //   stay inline-level, so text copied across a spinner in a sentence reads
+  //   as it did, with no line break around the glyph. A shown frame's
+  //   `visibility` is `inherit`, so an ancestor hidden with
   //   `visibility: hidden` still hides it.
   // - No node is inserted or removed per frame. A child-list mutation inside
   //   a `:has()` subject (the tab strip's `.group/tab:has(:focus-visible)`)
@@ -815,7 +819,7 @@ export function AgentSpinningDots(props: AgentSpinningDotsProps) {
         // coverage, and an inherited 500 (active tab / Button `font-medium`)
         // makes Chromium's fallback pick the hollow-grid "Apple Braille
         // Outline" faces instead of the filled-dot regular face.
-        "inline-block h-3.5 min-w-3.5 shrink-0 whitespace-pre font-mono text-code font-normal leading-0 tabular-nums",
+        "inline-block h-3.5 min-w-3.5 shrink-0 text-start whitespace-pre font-mono text-code font-normal leading-0 tabular-nums",
         SPINNER_TONE[tone],
         props.className,
       )}
@@ -826,7 +830,7 @@ export function AgentSpinningDots(props: AgentSpinningDotsProps) {
         // frames repeat within one, so the position is the identity.
         <span
           key={index}
-          className="invisible inline-flex size-full -mr-[100%] items-center justify-center leading-none"
+          className="invisible inline-flex size-full -me-[100%] items-center justify-center leading-none"
         >
           {frame}
         </span>
