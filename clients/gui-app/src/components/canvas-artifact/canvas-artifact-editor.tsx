@@ -491,6 +491,7 @@ function buildBoardFlowNode(input: {
   readonly activeFullscreen: string | null;
   readonly pageBoards: readonly (readonly [string, CanvasBoard])[];
   readonly live: boolean;
+  readonly paused: boolean;
   readonly play: boolean;
 }): CanvasFlowNode {
   const frame = boardFrame(input.board);
@@ -521,6 +522,7 @@ function buildBoardFlowNode(input: {
       board: input.board,
       note: null,
       live: input.live,
+      paused: input.paused,
       play: input.play,
     },
   };
@@ -557,6 +559,7 @@ function buildNoteFlowNode(input: {
       board: null,
       note: input.note,
       live: false,
+      paused: false,
       play: false,
     },
   };
@@ -733,10 +736,13 @@ function CanvasEditorSurface({
     setSizing,
     rememberBoard,
     liveBoards,
+    pausedBoards,
+    resumeBoard,
     onBoardStatus,
     renderedBoards,
     shownViewport,
   } = useCanvasPresentation({
+    artifactId,
     snapshot,
     items,
     boardByteLengths,
@@ -783,6 +789,7 @@ function CanvasEditorSurface({
           activeFullscreen,
           pageBoards: items.boards,
           live: liveBoards.has(path),
+          paused: pausedBoards.has(path),
           play: playingBoard === path,
         }),
       ),
@@ -805,6 +812,7 @@ function CanvasEditorSurface({
       remoteBoardDrags,
       remoteNoteDrags,
       liveBoards,
+      pausedBoards,
       editingDisabled,
       playingBoard,
       activeFullscreen,
@@ -1003,9 +1011,9 @@ function CanvasEditorSurface({
       setPlayingBoard(path);
       setCommenting(false);
       setSpaceHeld(false);
-      rememberBoard(path);
+      resumeBoard(path);
     },
-    [clearNodeSelection, frameEvents, playingBoard, rememberBoard],
+    [clearNodeSelection, frameEvents, playingBoard, resumeBoard],
   );
   // Fullscreen is orthogonal to in-place play: it is its own play surface and
   // leaving it changes nothing on the canvas.
@@ -1014,10 +1022,10 @@ function CanvasEditorSurface({
       clearNodeSelection();
       frameEvents?.onBoardSelect?.(null);
       setSpaceHeld(false);
-      rememberBoard(path);
+      resumeBoard(path);
       setFullscreen(path);
     },
-    [clearNodeSelection, frameEvents, rememberBoard, setFullscreen],
+    [clearNodeSelection, frameEvents, resumeBoard, setFullscreen],
   );
   useEffect(() => {
     frameEvents?.onCanvasView?.({
@@ -1197,6 +1205,7 @@ function CanvasEditorSurface({
       },
       frameEvents: boardEvents,
       fullscreen: openFullscreen,
+      resumeBoard,
       fullscreenPath: activeFullscreen,
       startPlay,
       stopPlay,
@@ -1279,6 +1288,7 @@ function CanvasEditorSurface({
       editingNote,
       commenting,
       openFullscreen,
+      resumeBoard,
       activeFullscreen,
       startPlay,
       stopPlay,

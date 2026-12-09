@@ -169,6 +169,7 @@ import type {
   TraycerShellProbeResult,
   TrayEpic,
   TrayIndicatorState,
+  ShownCanvas,
   VisibleScreen,
 } from "../../platform/runner-host";
 import { defaultShellArgs } from "@traycer/protocol/config/shell-family";
@@ -997,6 +998,15 @@ export class MockRunnerHost implements IRunnerHost {
   reportVisibleScreen(screen: VisibleScreen): void {
     // No crash reports of its own to name it on.
     void screen;
+  }
+
+  rememberShownCanvas(canvas: ShownCanvas | null): void {
+    // No page process of its own to outlive.
+    void canvas;
+  }
+
+  takeCanvasBeforePageEnded(): Promise<ShownCanvas | null> {
+    return Promise.resolve(null);
   }
 
   onVoiceTrayAction(handler: (action: VoiceTrayAction) => void): Disposable {

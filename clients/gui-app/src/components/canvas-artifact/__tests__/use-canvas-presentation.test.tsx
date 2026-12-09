@@ -42,6 +42,7 @@ function Harness(props: {
   readonly onResult: (result: PresentationHarnessResult) => void;
 }) {
   const result = useCanvasPresentation({
+    artifactId: "canvas",
     snapshot,
     items,
     boardByteLengths: null,

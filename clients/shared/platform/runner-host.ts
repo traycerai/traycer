@@ -257,6 +257,12 @@ export type VisibleScreenKind =
  * A canvas's boards, and how many of them are live: rendered as a page
  * rather than a placeholder, which is what a canvas costs in memory.
  */
+/** A canvas on screen, by its artifact id, and the paths of its live boards. */
+export interface ShownCanvas {
+  readonly artifactId: string;
+  readonly liveBoards: readonly string[];
+}
+
 export interface CanvasBoardCounts {
   readonly boards: number;
   readonly liveBoards: number;
@@ -660,6 +666,20 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * Shells with no crash reports of their own take no action.
    */
   reportVisibleScreen(screen: VisibleScreen): void;
+  /**
+   * Tells the shell which canvas is on screen and which of its boards are
+   * live, each time that changes; null when none is. The iOS shell keeps the
+   * last one in memory only, for `takeCanvasBeforePageEnded`. Other shells
+   * take no action.
+   */
+  rememberShownCanvas(canvas: ShownCanvas | null): void;
+  /**
+   * The canvas `rememberShownCanvas` last named before this page's process
+   * ended, once: iOS ends that process when the page outgrows the memory it
+   * may use, and loading the same boards again could end it again. Null when
+   * the process did not end, the shell keeps none, or it was already taken.
+   */
+  takeCanvasBeforePageEnded(): Promise<ShownCanvas | null>;
   createSandbox(
     bearerToken: string,
     request: SandboxCreateRequest,

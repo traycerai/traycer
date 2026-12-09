@@ -147,6 +147,41 @@ export function adjacentFullscreenBoard(
   const index = sequence.indexOf(path);
   return index < 0 ? null : (sequence[index + direction] ?? null);
 }
+/** The page's boards nearest the centre of the view first, page order breaking ties. */
+function nearestBoards(
+  boards: Readonly<Record<string, CanvasBoard>>,
+  pageBoards: readonly string[],
+  viewport: CanvasBoardFrame,
+): { readonly path: string; readonly visible: boolean }[] {
+  return pageBoards
+    .filter((path) => Object.hasOwn(boards, path))
+    .map((path, order) => {
+      const frame = boardFrame(boards[path]);
+      return {
+        path,
+        order,
+        visible:
+          frame.x < viewport.x + viewport.w &&
+          frame.x + frame.w > viewport.x &&
+          frame.y < viewport.y + viewport.h &&
+          frame.y + frame.h > viewport.y,
+        distance:
+          (frame.x + frame.w / 2 - viewport.x - viewport.w / 2) ** 2 +
+          (frame.y + frame.h / 2 - viewport.y - viewport.h / 2) ** 2,
+      };
+    })
+    .sort((a, b) => a.distance - b.distance || a.order - b.order);
+}
+/** The page's boards in the view, nearest its centre first. */
+export function boardsOnScreen(
+  boards: Readonly<Record<string, CanvasBoard>>,
+  pageBoards: readonly string[],
+  viewport: CanvasBoardFrame,
+): readonly string[] {
+  return nearestBoards(boards, pageBoards, viewport)
+    .filter((board) => board.visible)
+    .map((board) => board.path);
+}
 /** Insertion order is also the mount order, so visible boards load first. */
 export function selectLiveBoards({
   boards,
@@ -172,24 +207,7 @@ export function selectLiveBoards({
   const available = (path: string): boolean =>
     Object.hasOwn(boards, path) &&
     (byteLengths === null || Object.hasOwn(byteLengths, path));
-  const nearest = pageBoards
-    .filter(available)
-    .map((path, order) => {
-      const frame = boardFrame(boards[path]);
-      return {
-        path,
-        order,
-        visible:
-          frame.x < viewport.x + viewport.w &&
-          frame.x + frame.w > viewport.x &&
-          frame.y < viewport.y + viewport.h &&
-          frame.y + frame.h > viewport.y,
-        distance:
-          (frame.x + frame.w / 2 - viewport.x - viewport.w / 2) ** 2 +
-          (frame.y + frame.h / 2 - viewport.y - viewport.h / 2) ** 2,
-      };
-    })
-    .sort((a, b) => a.distance - b.distance || a.order - b.order);
+  const nearest = nearestBoards(boards, pageBoards.filter(available), viewport);
   const candidates = new Set([
     ...(fullscreenBoard === null ? [] : [fullscreenBoard]),
     ...(playingBoard === null ? [] : [playingBoard]),

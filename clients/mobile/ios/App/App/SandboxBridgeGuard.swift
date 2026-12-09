@@ -103,6 +103,7 @@ final class SandboxNavigationGuard: NSObject, WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         if reportsProcessEnd {
             CrashReporting.reportWebContentProcessEnded(.main)
+            CanvasRecoveryPlugin.pageProcessEnded()
         }
         inner?.webViewWebContentProcessDidTerminate?(webView)
     }

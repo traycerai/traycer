@@ -12,6 +12,8 @@ export interface CanvasNodeData extends Record<string, unknown> {
   readonly board: CanvasBoard | null;
   readonly note: CanvasNote | null;
   readonly live: boolean;
+  /** Stepped back to save memory: a card until tapped. */
+  readonly paused: boolean;
   readonly play: boolean;
 }
 export type CanvasFlowNode = Node<CanvasNodeData>;
@@ -58,6 +60,8 @@ export interface CanvasNodeActions {
   /** Writes a measured height for a board whose layout entry has none yet. */
   readonly fitBoardHeight: (path: string, height: number) => void;
   readonly fullscreen: (path: string) => void;
+  /** Shows a board paused to save memory again. */
+  readonly resumeBoard: (path: string) => void;
 }
 export const CanvasNodeContext = createContext<CanvasNodeActions | null>(null);
 export function useCanvasNodeActions(): CanvasNodeActions {

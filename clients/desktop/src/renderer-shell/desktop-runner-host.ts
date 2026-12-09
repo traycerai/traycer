@@ -107,6 +107,7 @@ import type {
   TraycerShellConfig,
   TraycerShellConfigSetInput,
   TraycerShellProbeResult,
+  ShownCanvas,
   VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
 import type {
@@ -1582,6 +1583,15 @@ export class DesktopRunnerHost implements IRunnerHost {
   reportVisibleScreen(screen: VisibleScreen): void {
     // The desktop's reports are unchanged: it names no screen.
     void screen;
+  }
+
+  rememberShownCanvas(canvas: ShownCanvas | null): void {
+    // The desktop's page process does not end for memory as a phone's does.
+    void canvas;
+  }
+
+  takeCanvasBeforePageEnded(): Promise<ShownCanvas | null> {
+    return Promise.resolve(null);
   }
 
   getTraycerModels(bearerToken: string): Promise<TraycerModelsFetchResult> {

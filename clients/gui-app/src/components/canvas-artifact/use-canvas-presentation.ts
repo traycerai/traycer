@@ -8,6 +8,7 @@ import {
 import {
   adjacentFullscreenBoard,
   boardFrame,
+  boardsOnScreen,
   selectLiveBoards,
   type CanvasPageItems,
 } from "./canvas-model";
@@ -15,6 +16,12 @@ import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-sel
 import { useCanvasBoardMounts } from "./use-canvas-board-mounts";
 import type { CanvasFullscreenSizing } from "./canvas-fullscreen";
 import { useCanvasFullscreenSurface } from "./use-canvas-fullscreen-surface";
+import {
+  useCanvasMemorySteps,
+  useMemoryPressure,
+  useRememberShownCanvas,
+  withoutSteppedBack,
+} from "./use-canvas-memory-steps";
 
 function currentFullscreen(
   boards: Readonly<Record<string, unknown>>,
@@ -24,6 +31,7 @@ function currentFullscreen(
 }
 
 export function useCanvasPresentation({
+  artifactId,
   snapshot,
   items,
   boardByteLengths,
@@ -33,6 +41,7 @@ export function useCanvasPresentation({
   settledViewport,
   playingBoard,
 }: {
+  readonly artifactId: string;
   readonly snapshot: CanvasLayoutSnapshot;
   readonly items: CanvasPageItems;
   readonly boardByteLengths: Readonly<Record<string, number>> | null;
@@ -85,38 +94,67 @@ export function useCanvasPresentation({
     closeFullscreen,
     stepFullscreen,
   );
+  const view = useMemo(
+    () => ({
+      x: -settledViewport.x / settledViewport.zoom,
+      y: -settledViewport.y / settledViewport.zoom,
+      w: size.width / settledViewport.zoom,
+      h: size.height / settledViewport.zoom,
+    }),
+    [settledViewport, size],
+  );
+  const pageBoards = useMemo(
+    () => items.boards.map(([path]) => path),
+    [items.boards],
+  );
+  const onScreen = useMemo(
+    () => boardsOnScreen(snapshot.boards, pageBoards, view),
+    [snapshot.boards, pageBoards, view],
+  );
+  const memory = useCanvasMemorySteps(artifactId);
   const desiredBoards = useMemo(
     () =>
-      selectLiveBoards({
-        boards: snapshot.boards,
-        pageBoards: items.boards.map(([path]) => path),
-        byteLengths: boardByteLengths,
-        viewport: {
-          x: -settledViewport.x / settledViewport.zoom,
-          y: -settledViewport.y / settledViewport.zoom,
-          w: size.width / settledViewport.zoom,
-          h: size.height / settledViewport.zoom,
-        },
-        fullscreenBoard: activeFullscreen,
-        playingBoard,
-        recentBoards,
-        slotBudget: liveSlotBudget,
-      }),
+      withoutSteppedBack(
+        selectLiveBoards({
+          boards: snapshot.boards,
+          pageBoards,
+          byteLengths: boardByteLengths,
+          viewport: view,
+          fullscreenBoard: activeFullscreen,
+          playingBoard,
+          recentBoards,
+          slotBudget: liveSlotBudget,
+        }),
+        memory.steps,
+        new Set(onScreen),
+        [activeFullscreen, playingBoard],
+      ),
     [
-      items.boards,
+      pageBoards,
       snapshot.boards,
       boardByteLengths,
-      size,
-      settledViewport,
+      view,
       activeFullscreen,
       playingBoard,
       recentBoards,
       liveSlotBudget,
+      memory.steps,
+      onScreen,
     ],
   );
   const { liveBoards, onBoardStatus } = useCanvasBoardMounts(
     desiredBoards,
     paneVisible && tabSelected,
+  );
+  useMemoryPressure((level) => memory.step(level, liveBoards, onScreen));
+  useRememberShownCanvas(artifactId, liveBoards);
+  const { resume } = memory;
+  const resumeBoard = useCallback(
+    (path: string): void => {
+      resume(path);
+      rememberBoard(path);
+    },
+    [resume, rememberBoard],
   );
   const renderedBoards = useMemo(
     () => [
@@ -183,6 +221,8 @@ export function useCanvasPresentation({
     setSurface,
     rememberBoard,
     liveBoards,
+    pausedBoards: memory.steps.paused,
+    resumeBoard,
     onBoardStatus,
     renderedBoards,
     shownViewport,

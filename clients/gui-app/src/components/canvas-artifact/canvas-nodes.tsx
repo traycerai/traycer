@@ -87,14 +87,18 @@ function CanvasBoardOverlay({
   width,
   height,
   interactive,
+  pausedCard,
   actions,
 }: {
   readonly path: string;
   readonly width: number;
   readonly height: number;
   readonly interactive: boolean;
+  /** The paused card is the way back, with no page under it to shield. */
+  readonly pausedCard: boolean;
   readonly actions: CanvasNodeActions;
 }) {
+  if (pausedCard) return null;
   const playSurface = interactive && !actions.commentMode;
   // The fullscreen board is a play surface whatever tool was armed inline:
   // there is no toolbar there to disarm a hand tool, so no pan shield either.
@@ -119,6 +123,57 @@ function CanvasBoardOverlay({
       height={height}
       actions={actions}
     />
+  );
+}
+
+/**
+ * A board with no frame: its title and size, and while it is paused to save
+ * memory, a tap to show it again. A paused board keeps its frame until the
+ * frame has let go of its memory, so this shows once it has.
+ */
+function CanvasBoardStandIn({
+  title,
+  width,
+  height,
+  paused,
+  onResume,
+}: {
+  readonly title: string;
+  readonly width: number;
+  readonly height: number;
+  readonly paused: boolean;
+  readonly onResume: () => void;
+}) {
+  const details = (
+    <>
+      <span className="max-w-full truncate px-4 text-ui-sm">{title}</span>
+      <span className="text-ui-xs tabular-nums">
+        {Math.round(width)} × {Math.round(height)}
+      </span>
+    </>
+  );
+  if (!paused)
+    return (
+      <div
+        role="img"
+        aria-label={`${title} preview`}
+        className="flex h-full w-full flex-col items-center justify-center gap-2 bg-foreground/5 text-muted-foreground"
+      >
+        {details}
+      </div>
+    );
+  return (
+    <button
+      type="button"
+      className="touch-auto flex h-full w-full flex-col items-center justify-center gap-2 bg-foreground/5 text-muted-foreground [container-type:size] [&]:pointer-events-auto"
+      onClick={onResume}
+    >
+      {details}
+      {/* Sized by the card, so it still reads with the canvas zoomed out. */}
+      <span className="px-4 text-center text-[max(0.8125rem,4cqw)] text-foreground">
+        Paused to save memory · Tap to show
+      </span>
+    </button>
   );
 }
 
@@ -303,6 +358,7 @@ export const CanvasBoardNode = memo(function CanvasBoardNode({
   const fullscreen = actions.fullscreenPath === data.path;
   // Fullscreen is its own play surface, orthogonal to the in-place play state.
   const interactive = data.play || fullscreen;
+  const pausedCard = data.paused && source === null;
   return (
     <div
       className={cn(
@@ -335,16 +391,13 @@ export const CanvasBoardNode = memo(function CanvasBoardNode({
       )}
       <div className="relative h-full w-full overflow-hidden rounded-(--canvas-radius)">
         {source === null ? (
-          <div
-            role="img"
-            aria-label={`${title} preview`}
-            className="flex h-full w-full flex-col items-center justify-center gap-2 bg-foreground/5 text-muted-foreground"
-          >
-            <span className="max-w-full truncate px-4 text-ui-sm">{title}</span>
-            <span className="text-ui-xs tabular-nums">
-              {Math.round(frame.w)} × {Math.round(frame.h)}
-            </span>
-          </div>
+          <CanvasBoardStandIn
+            title={title}
+            width={frame.w}
+            height={frame.h}
+            paused={data.paused}
+            onResume={() => actions.resumeBoard(data.path)}
+          />
         ) : (
           <div
             className={cn(
@@ -371,6 +424,7 @@ export const CanvasBoardNode = memo(function CanvasBoardNode({
           width={frame.w}
           height={frame.h}
           interactive={interactive}
+          pausedCard={pausedCard}
           actions={actions}
         />
       </div>

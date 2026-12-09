@@ -475,6 +475,8 @@ export function createFakeRunnerHost(
     setVoiceSessionLive: () => Promise.resolve(),
     setVoiceSessionIndicator: () => Promise.resolve(),
     reportVisibleScreen: () => undefined,
+    rememberShownCanvas: () => undefined,
+    takeCanvasBeforePageEnded: () => Promise.resolve(null),
     requestHostRespawn: () => Promise.resolve({ kind: "restarted" as const }),
     forceRestartUnresponsiveHost: () =>
       Promise.resolve({ kind: "restarted" as const }),

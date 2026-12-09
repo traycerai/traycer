@@ -154,6 +154,7 @@ import type {
   SignInSaveResult,
   TrayEpic,
   TrayIndicatorState,
+  ShownCanvas,
   VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { HostPageViewBridge } from "@traycer-clients/shared/platform/host-page-view";
@@ -280,6 +281,7 @@ import type { MobileAuthSheet } from "./auth-sheet";
 import type { MobileVoiceAudio } from "./voice-audio";
 import type { MobilePushRegistration } from "./push-registration";
 import { approveVisibleScreen } from "./sentry";
+import * as canvasRecovery from "./canvas-recovery";
 import { MobileAppIconBadge, type AppBadgePluginSlice } from "./app-badge";
 import { SignedInUser } from "./signed-in-user";
 import {
@@ -1352,6 +1354,14 @@ export class MobileRunnerHost implements IRunnerHost {
 
   reportVisibleScreen(screen: VisibleScreen): void {
     approveVisibleScreen(screen);
+  }
+
+  rememberShownCanvas(canvas: ShownCanvas | null): void {
+    canvasRecovery.rememberShownCanvas(canvas);
+  }
+
+  takeCanvasBeforePageEnded(): Promise<ShownCanvas | null> {
+    return canvasRecovery.takeCanvasBeforePageEnded();
   }
 
   createSandbox(
