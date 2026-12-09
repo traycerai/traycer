@@ -200,6 +200,8 @@ interface MountOptions {
   readonly firstPlanError?: Error;
   readonly stageError?: Error;
   readonly statusUnreadable?: boolean;
+  /** `false`: the account's environment list holds no Personal row yet. */
+  readonly personalListed?: boolean;
 }
 
 function mount(options: MountOptions): Harness {
@@ -314,7 +316,12 @@ function mountWithRunning(
   fixtureMock.binding = {
     auth: {
       environmentCloud: () => authn.cloud,
-      listEnvironments: () => Promise.resolve(PERSONAL_DIRECTORY),
+      listEnvironments: () =>
+        Promise.resolve(
+          options.personalListed === false
+            ? { kind: "ok", list: { environments: [] } }
+            : PERSONAL_DIRECTORY,
+        ),
     },
     directory: emptyHostDirectory(),
   };
@@ -991,6 +998,37 @@ describe("<MoveSheet />", () => {
         request.url.endsWith("/api/v3/environments/me"),
       ),
     ).toHaveLength(2);
+  });
+
+  it("moves into the Personal that /me created when the environment list does not hold it yet", async () => {
+    const harness = mount({
+      plans: [FIRST_PLAN],
+      personalListed: false,
+      authnAnswer: (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/environments/me"))
+          return { status: 200, body: { environmentId: ENVIRONMENT_ID } };
+        if (path.endsWith(`/environments/${ENVIRONMENT_ID}/items`))
+          return { status: 200, body: { items: [] } };
+        if (path.endsWith(`/environments/${ENVIRONMENT_ID}/secrets`))
+          return { status: 200, body: { secrets: [], removed: [] } };
+        if (path.endsWith(`/environments/${ENVIRONMENT_ID}/profile-records`))
+          return { status: 404, body: {} };
+        if (path.endsWith("/move-acceptances"))
+          return { status: 201, body: { acceptanceId: ACCEPTANCE_ID } };
+        throw new Error(
+          `Unexpected environment request: ${request.method} ${path}`,
+        );
+      },
+    });
+    await settle();
+
+    expect(harness.plans.map((plan) => plan.target)).toEqual([
+      { kind: "personal", environmentId: ENVIRONMENT_ID },
+    ]);
+    expect(
+      screen.getByTestId("move-sheet-accept").hasAttribute("disabled"),
+    ).toBe(false);
   });
 
   it("does not start or close when the sign-in changes during acceptance", async () => {

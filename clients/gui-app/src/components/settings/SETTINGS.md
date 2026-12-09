@@ -842,7 +842,8 @@ show, or one already partly moved, is not opened on. An account that has never
 used Personal (authn creates it on first use) has an answered, empty list.
 While Personal's host list cannot be read, that window's default waits, and
 the dropdown shows "Couldn't load your hosts" with Try again where the computer
-rows go. A listed sandbox defaults to Personal without a Local status read. The stored default belongs to the window host it was derived for;
+rows go. A listed sandbox defaults to Personal while it runs Personal, without
+a Local status read. The stored default belongs to the window host it was derived for;
 a host change makes readers unresolved immediately, before upkeep runs.
 An explicit choice still takes precedence.
 A pending Settings host entry waits for a reachable computer's failed status

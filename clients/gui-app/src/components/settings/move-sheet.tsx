@@ -75,6 +75,10 @@ import {
   MOVE_NEEDS_CONNECTION,
 } from "@/lib/environment/computer-needs-connection";
 import { usePersonalForMoveQuery } from "@/hooks/environment/use-personal-for-move-query";
+import type {
+  PersonalForMove,
+  PersonalForMoveRead,
+} from "@traycer-clients/shared/environment/personal-for-move";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
@@ -130,6 +134,27 @@ export function MoveSheet(): ReactNode {
   );
 }
 
+/**
+ * The Personal a plan and Accept name, and what the plan compares. The list
+ * names it; an account that has never used Personal has none in its list
+ * until it is read again, so the id `/me` created for this read names it.
+ */
+function movePersonal(
+  listed: { readonly environmentId: string | null; readonly absent: boolean },
+  read: PersonalForMoveRead | null | undefined,
+): {
+  readonly environmentId: string | null;
+  readonly comparison: PersonalForMove | { readonly personal: null };
+} {
+  const comparison = read?.comparison ?? { personal: null };
+  if (listed.environmentId !== null)
+    return { environmentId: listed.environmentId, comparison };
+  return {
+    environmentId: listed.absent ? (read?.environmentId ?? null) : null,
+    comparison,
+  };
+}
+
 function MoveSheetBody(props: {
   readonly target: MoveSheetTarget;
   readonly onClose: () => void;
@@ -149,20 +174,23 @@ function MoveSheetBody(props: {
   // The computer draws the sheet against what this app read of Personal, on
   // the person's own sign-in; the plan waits for that read.
   const personalRead = usePersonalForMoveQuery(supported === true);
-  const comparison = personalRead.data ?? { personal: null };
+  const { environmentId, comparison } = movePersonal(
+    personal,
+    personalRead.data,
+  );
   const rerun = useMoveRerun(client, target.hostId);
   const plan = useHostQuery<HostRpcRegistry, "environment.move.plan">({
     cacheKeyIdentity: rerun.planKey,
     client,
     method: "environment.move.plan",
     params: {
-      target: { kind: "personal", environmentId: personal.environmentId ?? "" },
+      target: { kind: "personal", environmentId: environmentId ?? "" },
       ...comparison,
     },
     options: {
       enabled:
         supported === true &&
-        personal.environmentId !== null &&
+        environmentId !== null &&
         personalRead.data !== undefined &&
         rerun.planReadable,
       refetchOnWindowFocus: false,
@@ -279,7 +307,6 @@ function MoveSheetBody(props: {
     readable: rerun.planReadable,
     answered: planAnswered,
   });
-  const environmentId = personal.environmentId;
   const versionDiffers = disclosureDiffers(shownPlan);
   return (
     <>
