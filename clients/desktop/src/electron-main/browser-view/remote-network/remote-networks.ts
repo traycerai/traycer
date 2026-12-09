@@ -828,8 +828,10 @@ export class RemoteNetworks {
     partition: string,
     delta: BrowserRemotePartitionCookiesDelta,
   ): Promise<void> {
-    // Marked whether or not it can go home: a seed older than it, waiting in
-    // the site's queue behind the clear that carries it, sees it.
+    // The partition's observer marks a removal as the jar performs it; a
+    // removal is marked here too, as it is sent. Marked whether or not it can
+    // go home: a seed older than it, waiting in the site's queue behind the
+    // clear that carries it, sees it.
     if (delta.removedKeys.length > 0) {
       this.siteRemovals.mark(siteRemovalKey(userId, hostId, delta.domain));
     }

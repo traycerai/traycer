@@ -4279,7 +4279,7 @@ describe("a removal from this desktop's own jar", () => {
     registry.dispose();
   });
 
-  it("drops what a connection holds when the connection ends", async () => {
+  it("holds an unanswered removal on each new connection to its home, sends it there again first, and lets the home's seeds in once answered", async () => {
     const harness = createRegistryHarness();
     const registry = new BrowserSessionsRegistry(harness.deps);
     const session = await openStreamWithVersion(
@@ -4289,28 +4289,63 @@ describe("a removal from this desktop's own jar", () => {
       OPEN_REQUEST.hostId,
       7,
     );
-    const heldThenEnded = async (end: () => void): Promise<void> => {
-      harness.jar.emitDelta(signOut);
-      expect(heldOnArrival(harness, session)).toMatchObject({
-        unansweredRemovalSites: ["example.com"],
+    /** What a create's seed arriving on the session now is held to. */
+    const seedHeldOnCreate = async (): Promise<unknown> => {
+      const created = harness.tabs.ensured.length + 1;
+      session.emit(
+        {
+          ...createTabFrame(),
+          requestId: `create-${created}`,
+          tabId: `tab-${created}`,
+        },
+        null,
+      );
+      await vi.waitFor(() => {
+        expect(harness.tabs.ensured).toHaveLength(created);
       });
-      end();
-      expect(heldOnArrival(harness, session)).toMatchObject({
-        unansweredRemovalSites: [],
-      });
+      return harness.tabs.ensured.at(-1)?.input.seedStorageState?.primaryJar;
+    };
+    // A sign-out that leaves another of the site's cookies in the jar.
+    harness.jar.emitDelta({ ...signOut, cookies: SEED.cookies });
+    const [removalId] = removalIdsSent(session);
+    if (removalId === undefined || removalId === null) {
+      throw new Error("expected a named removal");
+    }
+    const resent = {
+      kind: "primaryProfileDelta",
+      hasBinaryPayload: false,
+      ...signOut,
+      removalId,
     };
 
     // A connection that drops, and one held through a drop that comes back
-    // as a new connection.
-    await heldThenEnded(() => {
-      session.emitStatus("reconnecting");
-      session.emitStatus("open");
-      session.emit(snapshotFrame(), null);
+    // as a new connection, both before the home answers.
+    session.emitStatus("reconnecting");
+    session.emitStatus("open");
+    session.emit(snapshotFrame(), null);
+    expect(session.framesOfKind("primaryProfileDelta").at(-1)).toEqual(resent);
+    expect(await seedHeldOnCreate()).toMatchObject({
+      unansweredRemovalSites: ["example.com"],
     });
-    await heldThenEnded(() => {
-      session.emitContinuityStatus("reconnecting", "held");
-      session.emitContinuityStatus("open", null);
-      session.emit(snapshotFrame(), null);
+    session.emitContinuityStatus("reconnecting", "held");
+    session.emitContinuityStatus("open", null);
+    expect(session.framesOfKind("primaryProfileDelta")).toHaveLength(3);
+    expect(session.framesOfKind("primaryProfileDelta").at(-1)).toEqual(resent);
+    expect(await seedHeldOnCreate()).toMatchObject({
+      unansweredRemovalSites: ["example.com"],
+    });
+
+    session.emit(removalAnswer(removalId), null);
+    expect(await seedHeldOnCreate()).toMatchObject({
+      unansweredRemovalSites: [],
+    });
+    // Answered once, it is neither held nor sent on the next connection.
+    session.emitStatus("reconnecting");
+    session.emitStatus("open");
+    session.emit(snapshotFrame(), null);
+    expect(session.framesOfKind("primaryProfileDelta")).toHaveLength(3);
+    expect(await seedHeldOnCreate()).toMatchObject({
+      unansweredRemovalSites: [],
     });
     registry.dispose();
   });
