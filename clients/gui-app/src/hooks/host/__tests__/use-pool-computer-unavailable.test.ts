@@ -17,6 +17,9 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 
 const local = vi.hoisted(() => ({ hostId: null as string | null }));
 
+vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
+  useReactiveLocalHostId: () => local.hostId,
+}));
 vi.mock("@/lib/host/local-host-id-snapshot", () => ({
   readLocalHostIdSnapshot: () => local.hostId,
 }));

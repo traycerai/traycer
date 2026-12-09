@@ -1,3 +1,4 @@
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import {
@@ -18,8 +19,8 @@ import {
  *   authority watches (`returnWatchHostIds`), whose watch holds a session, or
  *   this machine's own host, which its own transport holds. Short of `ready`,
  *   either is not answering. This machine's host id is read only here
- *   (`readLocalHostId`), the one case that needs it; it is the directory's
- *   durable local identity, the same one the authority's fleet is given.
+ *   (`readLocalHostId`), the one case that needs it. The renderer's directory
+ *   reads it from the same pid metadata the authority's fleet is built from.
  *
  * A host whose lease nothing holds live (a sandbox, another member's team
  * computer) reads `connecting` while it is up and no surface holds a session
@@ -45,8 +46,11 @@ export function poolComputerUnavailable(
 
 /** {@link poolComputerUnavailable} as a reactive read. */
 export function usePoolComputerUnavailable(hostId: string | null): boolean {
+  // Reactive, so a verdict drawn before the directory knew this machine's
+  // host is redrawn when it learns it, not at the next authority publish.
+  const localHostId = useReactiveLocalHostId();
   return useSelectionAuthorityStore((state) =>
-    poolComputerUnavailable(state, hostId, readLocalHostIdSnapshot),
+    poolComputerUnavailable(state, hostId, () => localHostId),
   );
 }
 

@@ -29,6 +29,7 @@
  * the transition it matters for - a host GAINING a record plane - moves rows
  * from enabled to disabled, and the epic re-projects when it happens.
  */
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useCallback, useSyncExternalStore } from "react";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -180,6 +181,8 @@ export function readChatWriteRoute(args: {
   readonly nodeId: string;
   readonly sessionHostId: string | null;
   readonly method: ChatWriteMethod;
+  /** This machine's host id (`readHostCannotTakeWrite`). */
+  readonly readLocalHostId: () => string | null;
 }): ChatWriteRoute {
   const route = resolveChatWriteRoute(args);
   if (!args.isChatRow || route !== "registry-rpc") return route;
@@ -188,6 +191,7 @@ export function readChatWriteRoute(args: {
     : undefined;
   return readHostCannotTakeWrite(
     chatWriteTarget(chat, args.method, args.sessionHostId),
+    args.readLocalHostId,
   )
     ? "computer-needed"
     : route;
@@ -236,6 +240,7 @@ export function useChatWriteRoute(
 ): ChatWriteRoute {
   const sessionHostId = useEpicSessionHostId();
   const handle = useMaybeOpenEpicHandle();
+  const localHostId = useReactiveLocalHostId();
   const subscribe = useCallback(
     (onStoreChange: () => void): (() => void) =>
       subscribeChatWriteRoute(handle, onStoreChange),
@@ -252,8 +257,9 @@ export function useChatWriteRoute(
         nodeId,
         sessionHostId,
         method,
+        readLocalHostId: () => localHostId,
       }),
-    [handle, isChatRow, method, nodeId, sessionHostId],
+    [handle, isChatRow, localHostId, method, nodeId, sessionHostId],
   );
   return useSyncExternalStore(subscribe, getSnapshot);
 }

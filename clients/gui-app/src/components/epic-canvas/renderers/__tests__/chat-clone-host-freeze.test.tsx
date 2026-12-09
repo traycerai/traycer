@@ -38,7 +38,12 @@ vi.mock("sonner", () => ({
 
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({
-    directory: { findById: () => null, getSelected: () => null },
+    directory: {
+      findById: () => null,
+      getSelected: () => null,
+      onChange: () => ({ dispose() {} }),
+      getLocalHostId: () => null,
+    },
     hostClient: { getActiveHostId: () => "host-source" },
   }),
 }));

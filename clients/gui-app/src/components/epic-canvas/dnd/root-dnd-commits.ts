@@ -9,6 +9,7 @@
  * resolved drop (pointer-up can race the final collision update), which the
  * provider tracks in a ref and hands in here.
  */
+import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { v4 as uuidv4 } from "uuid";
 import {
   ACTIVE_AGENT_DND_TYPE,
@@ -772,7 +773,10 @@ export async function commitSidebarReparentDrop(
   // row that moves and then snaps back.
   if (agentRoute === "unavailable") return;
   if (agentRoute === "registry-rpc") {
-    if (readAgentReparentBlocked(agentRoute, ownerHostId)) return;
+    if (
+      readAgentReparentBlocked(agentRoute, ownerHostId, readLocalHostIdSnapshot)
+    )
+      return;
     // The agent family's parent pointer lives on the HOST's chat registry
     // row, not on the doc: a doc write would land on an entry that no longer
     // exists or, for a pre-migration entry, lose to the row in the union.
@@ -835,7 +839,9 @@ export async function commitSidebarReparentDrop(
       }
     };
     // The owner's lease can change while the worker prepares the overlay.
-    if (readAgentReparentBlocked(agentRoute, ownerHostId)) {
+    if (
+      readAgentReparentBlocked(agentRoute, ownerHostId, readLocalHostIdSnapshot)
+    ) {
       void retire("failed");
       return;
     }
