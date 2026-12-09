@@ -450,7 +450,7 @@ describe("a window whose first open is refused", () => {
     const themesB = await import("@/stores/settings/theme-library-store");
     expect(settingsB.useSettingsStore.getState().theme).toBe("system");
 
-    settingsB.useSettingsStore.getState().setShowGreeting(false);
+    settingsB.useSettingsStore.getState().setPointerCursors(false);
     let answered = false;
     const saving = themesB.useThemeLibraryStore
       .getState()
@@ -465,10 +465,12 @@ describe("a window whose first open is refused", () => {
 
     expect(await saving).toBe(true);
     await vi.waitFor(() => {
-      expect(settingsA.useSettingsStore.getState().showGreeting).toBe(false);
+      expect(settingsA.useSettingsStore.getState().pointerCursors).toBe(false);
     });
     vi.useRealTimers();
-    expect((await reopenedState(main, SETTINGS_KEY)).showGreeting).toBe(false);
+    expect((await reopenedState(main, SETTINGS_KEY)).pointerCursors).toBe(
+      false,
+    );
     expect((await reopenedState(main, THEME_KEY)).themes).toEqual([
       lightTheme("from-b"),
     ]);
@@ -482,12 +484,14 @@ describe("a window whose first open is refused", () => {
     const settingsB = await import("@/stores/settings/settings-store");
     await main.bridge.clear({ requestId: "clear-before-edit" });
 
-    settingsB.useSettingsStore.getState().setShowGreeting(false);
+    settingsB.useSettingsStore.getState().setPointerCursors(false);
     await vi.advanceTimersByTimeAsync(250);
     await main.flush();
 
     vi.useRealTimers();
-    expect((await reopenedState(main, SETTINGS_KEY)).showGreeting).toBe(false);
+    expect((await reopenedState(main, SETTINGS_KEY)).pointerCursors).toBe(
+      false,
+    );
   });
 
   it("drops an edit made before a clear whose notice arrives after the open", async () => {
@@ -500,13 +504,13 @@ describe("a window whose first open is refused", () => {
     // The window has read main's clear revision before it edits.
     await vi.advanceTimersByTimeAsync(0);
 
-    settingsB.useSettingsStore.getState().setShowGreeting(false);
+    settingsB.useSettingsStore.getState().setPointerCursors(false);
     await main.bridge.clear({ requestId: "clear-after-edit" });
     await vi.advanceTimersByTimeAsync(250);
     bridge.releaseCleared();
     await main.flush();
 
-    expect(settingsB.useSettingsStore.getState().showGreeting).toBe(true);
+    expect(settingsB.useSettingsStore.getState().pointerCursors).toBe(true);
     vi.useRealTimers();
     const fresh = await main.reopen();
     const snapshot = await fresh.open({
@@ -574,7 +578,7 @@ describe("a window whose first open is refused", () => {
     const setItem = vi.spyOn(bridge, "setItem");
     const saveConfirmed = vi.spyOn(bridge, "saveConfirmed");
 
-    settingsB.useSettingsStore.getState().setShowGreeting(false);
+    settingsB.useSettingsStore.getState().setPointerCursors(false);
     const saving = themesB.useThemeLibraryStore
       .getState()
       .saveTheme(lightTheme("from-b"));
@@ -585,14 +589,14 @@ describe("a window whose first open is refused", () => {
     expect(saveConfirmed).not.toHaveBeenCalled();
     expect(settingsB.useSettingsStore.getState()).toMatchObject({
       theme: "dark",
-      showGreeting: false,
+      pointerCursors: false,
     });
     expect(themesB.useThemeLibraryStore.getState().themes).toEqual([
       lightTheme("from-b"),
     ]);
     expect(
       JSON.parse(window.localStorage.getItem(SETTINGS_KEY) ?? "null"),
-    ).toMatchObject({ state: { theme: "dark", showGreeting: false } });
+    ).toMatchObject({ state: { theme: "dark", pointerCursors: false } });
   });
 });
 

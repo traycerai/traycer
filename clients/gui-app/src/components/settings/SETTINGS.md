@@ -102,7 +102,7 @@ is on screen (`settings-master-detail-area.ts`):
   keywords name only what that first area holds.
 - **A link from outside Settings** to something that is not in the first area
   arms the same reveal a search result does, with the group's anchor (the
-  start page's "Customize start page" button).
+  rate-limit popover's link to the status bar row).
 
 ## Getting started
 
@@ -2131,8 +2131,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     Strong endpoints, for every effect: it sets the neutral veil behind the
     composer, and for dot pattern and film grain the texture as well), Tint wallpaper
     with theme accent color (`Switch`, dot pattern only; off dithers each RGB channel on its
-    own so the image keeps its own colours), Greeting and
-    Recent tasks (`showGreeting` / `showRecentHistory` switches). The style,
+    own so the image keeps its own colours). The style,
     intensity, tint, the chosen file's `name` and the `curatedId` all live in
     the settings store (`startPageWallpaper`); the bytes live only in the
     appearance blob store.
@@ -2141,9 +2140,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     `removeStartPageWallpaper`), and each
     writes BOTH stores - that is what keeps a name from outliving the bytes it
     describes, and is why the name can be an ordinary settings field rather
-    than a `File` subclass smuggled through IndexedDB. The start
-    page's own `Paintbrush` button opens this panel - there is no separate
-    appearance editor.
+    than a `File` subclass smuggled through IndexedDB. There is no
+    separate appearance editor.
     - **Curated wallpapers.** A small set we host, catalogued by a remote
       manifest (`lib/appearance/curated-wallpapers.ts`) so adding one needs no
       app release.

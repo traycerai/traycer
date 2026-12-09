@@ -55,12 +55,12 @@ describe("Clear local app state", () => {
       clearRevision: revision,
       edit: {
         version: 1,
-        fields: [{ kind: "set", path: ["showGreeting"], value: false }],
+        fields: [{ kind: "set", path: ["pointerCursors"], value: false }],
       },
     });
 
     await late.attach();
-    expect(useSettingsStore.getState().showGreeting).toBe(false);
+    expect(useSettingsStore.getState().pointerCursors).toBe(false);
     expect(useSettingsStore.getState().theme).toBe("system");
   });
 

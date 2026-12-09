@@ -514,7 +514,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
     // can deliver it absent at runtime - the type is a serialization-boundary
     // guarantee the wire can violate. Coerce here so it is never absent
     // downstream; otherwise startup consumers throw on it:
-    // `readFirstName(userName).replace(...)` in HomeHero and
+    // `readFirstName(userName)` in the bot's greeting and
     // `computeInitials(userName).trim()` in the header avatar.
     const safeProfile = {
       ...profile,
@@ -547,8 +547,9 @@ export const useAuthStore = create<AuthState>()((set) => ({
   ) => {
     // Same runtime coercion as `setSignedIn`, and for a sharper reason: this
     // profile comes off the credentials FILE, which a stale writer can leave
-    // partial. `readFirstName(userName)` in HomeHero throws on an absent one,
-    // and HomeHero is on the very surface this state exists to render.
+    // partial. `readFirstName(userName)` in the bot's greeting throws on an
+    // absent one, and that greeting is on the very surface this state exists
+    // to render.
     set({
       status: "unverified",
       signingInAttempt: null,

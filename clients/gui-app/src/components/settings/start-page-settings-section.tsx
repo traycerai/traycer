@@ -115,14 +115,6 @@ function usePendingCuratedId(): string | null {
 export function StartPageSettingsSection() {
   const wallpaper = useSettingsStore((state) => state.startPageWallpaper);
   const setWallpaper = useSettingsStore((state) => state.setStartPageWallpaper);
-  const showGreeting = useSettingsStore((state) => state.showGreeting);
-  const setShowGreeting = useSettingsStore((state) => state.setShowGreeting);
-  const showRecentHistory = useSettingsStore(
-    (state) => state.showRecentHistory,
-  );
-  const setShowRecentHistory = useSettingsStore(
-    (state) => state.setShowRecentHistory,
-  );
   const image = useStartPageWallpaperImage();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
@@ -411,33 +403,6 @@ export function StartPageSettingsSection() {
           )}
         </>
       )}
-
-      <SettingsRow
-        row={APPEARANCE.definitions.showGreeting}
-        control={
-          <Switch
-            checked={showGreeting}
-            onCheckedChange={(next) => {
-              trackSettingChanged("appearance", "showGreeting");
-              setShowGreeting(next);
-            }}
-            aria-label="Show greeting"
-          />
-        }
-      />
-      <SettingsRow
-        row={APPEARANCE.definitions.showRecentTasks}
-        control={
-          <Switch
-            checked={showRecentHistory}
-            onCheckedChange={(next) => {
-              trackSettingChanged("appearance", "showRecentHistory");
-              setShowRecentHistory(next);
-            }}
-            aria-label="Show tasks on the start page"
-          />
-        }
-      />
     </SettingsGroup>
   );
 }

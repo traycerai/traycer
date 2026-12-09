@@ -141,7 +141,7 @@ describe("a write sent later than it was made", () => {
       key,
       {
         version: 1,
-        fields: [{ kind: "set", path: ["showGreeting"], value: false }],
+        fields: [{ kind: "set", path: ["pointerCursors"], value: false }],
       },
       preferenceStorage.editClearRevision(),
     );

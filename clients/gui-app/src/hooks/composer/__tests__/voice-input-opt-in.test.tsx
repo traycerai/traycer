@@ -201,9 +201,12 @@ describe("voice input opt-in", () => {
 
   it("persists the earlier enabled default when another setting changes", async () => {
     // An older runtime started with voice enabled even without the setter being used.
-    useSettingsStore.setState({ voiceInputEnabled: true, showGreeting: true });
+    useSettingsStore.setState({
+      voiceInputEnabled: true,
+      pointerCursors: true,
+    });
     window.localStorage.clear();
-    useSettingsStore.getState().setShowGreeting(false);
+    useSettingsStore.getState().setPointerCursors(false);
 
     const persisted = window.localStorage.getItem("traycer-gui-app:settings");
     expect(readPersistedSettings().voiceInputEnabled).toBe(true);

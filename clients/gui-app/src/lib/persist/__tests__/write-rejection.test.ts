@@ -32,19 +32,19 @@ describe("a rejected preference write", () => {
 
     const restored = Promise.withResolvers<void>();
     const stopWatching = store.subscribe((state) => {
-      if (state.showGreeting) restored.resolve();
+      if (state.pointerCursors) restored.resolve();
     });
-    store.getState().setShowGreeting(false);
-    expect(store.getState().showGreeting).toBe(false);
+    store.getState().setPointerCursors(false);
+    expect(store.getState().pointerCursors).toBe(false);
     await restored.promise;
     stopWatching();
     expect(rejected).toHaveBeenCalledOnce();
-    expect(store.getState().showGreeting).toBe(true);
+    expect(store.getState().pointerCursors).toBe(true);
     vi.resetModules();
     const reopened = await import("@/lib/persist/preference-storage");
     await reopened.openDesktopPreferences(main.openWindow("window-2"));
     const fresh = await import("@/stores/settings/settings-store");
     await fresh.useSettingsStore.persist.rehydrate();
-    expect(fresh.useSettingsStore.getState().showGreeting).toBe(true);
+    expect(fresh.useSettingsStore.getState().pointerCursors).toBe(true);
   });
 });

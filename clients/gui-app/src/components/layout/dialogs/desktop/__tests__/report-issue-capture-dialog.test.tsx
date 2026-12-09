@@ -782,7 +782,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Review" }));
       expect(screen.getByText("Where")).not.toBeNull();
-      expect(screen.getByText("Start page")).not.toBeNull();
+      expect(screen.getByText("New task")).not.toBeNull();
     });
 
     it("shows the typed label for the current route on a plain manual open, never 'Current location' (ADV-L6)", async () => {
@@ -804,7 +804,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
 
       fireEvent.click(screen.getByRole("combobox"));
       expect(
-        await screen.findByRole("option", { name: "Start page (current)" }),
+        await screen.findByRole("option", { name: "New task (current)" }),
       ).not.toBeNull();
       expect(
         screen.queryByRole("option", { name: "Current location (current)" }),

@@ -131,31 +131,7 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     availableWhen: alwaysAvailable,
     keywords: [],
   },
-  showGreeting: {
-    kind: "row",
-    group: "startPage",
-    search: { anchor: "appearance-show-greeting" },
-    label: "Show greeting",
-    description: null,
-    availableWhen: alwaysAvailable,
-    keywords: ["welcome", "hello", "home"],
-  },
-  showRecentTasks: {
-    kind: "row",
-    group: "startPage",
-    search: { anchor: "appearance-show-recent-tasks" },
-    label: "Show tasks on the start page",
-    description: null,
-    availableWhen: alwaysAvailable,
-    keywords: [
-      "history",
-      "current tasks",
-      "pinned",
-      "in progress",
-      "open tabs",
-      "home",
-    ],
-  },
+
   // App-wide chrome: zoom, the pointer cursor, and how panels move and read.
   // Motion and readability used to be a group of its own beside this one; the
   // two are one area of the page now, so its vocabulary folds in here.

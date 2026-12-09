@@ -262,7 +262,7 @@ describe("<DraftsDialog />", () => {
 
     expect(optionIds()).toHaveLength(3);
     const listText = document.body.textContent;
-    expect(listText).toContain("Start page");
+    expect(listText).toContain("New task");
     expect(listText).toContain("Payments · Sibling chat");
     expect(listText).toContain("Billing · New agent");
   });

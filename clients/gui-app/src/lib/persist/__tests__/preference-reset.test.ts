@@ -221,7 +221,7 @@ describe("preference reset", () => {
           [SETTINGS_KEY]: record(
             envelope({
               theme: "dark",
-              showGreeting: false,
+              pointerCursors: false,
               workspaceFileWordWrap: true,
             }),
             4,
@@ -238,7 +238,7 @@ describe("preference reset", () => {
         settings.useSettingsStore.persist.onFinishHydration(listener),
     );
     expect(settings.useSettingsStore.getState().theme).toBe("dark");
-    expect(settings.useSettingsStore.getState().showGreeting).toBe(false);
+    expect(settings.useSettingsStore.getState().pointerCursors).toBe(false);
     expect(settings.useSettingsStore.getState().workspaceFileWordWrap).toBe(
       true,
     );
@@ -258,7 +258,7 @@ describe("preference reset", () => {
       null,
     );
     expect(settings.useSettingsStore.getState().theme).toBe("system");
-    expect(settings.useSettingsStore.getState().showGreeting).toBe(true);
+    expect(settings.useSettingsStore.getState().pointerCursors).toBe(true);
 
     const writes = bridge.written.length;
     settings.useSettingsStore.getState().setWorkspaceFileWordWrap(false);
@@ -272,7 +272,7 @@ describe("preference reset", () => {
       false,
     );
     expect(settings.useSettingsStore.getState().theme).toBe("system");
-    expect(settings.useSettingsStore.getState().showGreeting).toBe(true);
+    expect(settings.useSettingsStore.getState().pointerCursors).toBe(true);
   });
 
   it("keeps a write that lands between the two deliveries of one clear", async () => {

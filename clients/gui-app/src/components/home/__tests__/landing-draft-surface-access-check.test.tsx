@@ -61,10 +61,6 @@ vi.mock("@/components/home/composer/surface-activity-context", () => ({
 vi.mock("@/components/home/host-update-banner", () => ({
   HostUpdateBanner: () => <div data-testid="host-update-banner-fixture" />,
 }));
-vi.mock("@/components/home/home-hero", () => ({ HomeHero: () => null }));
-vi.mock("@/components/home/current-tasks-section", () => ({
-  CurrentTasksSection: () => null,
-}));
 vi.mock("@/components/home/landing-appearance-wallpaper", () => ({
   LandingAppearanceWallpaper: () => null,
 }));

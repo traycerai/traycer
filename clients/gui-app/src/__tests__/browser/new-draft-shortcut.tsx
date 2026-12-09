@@ -304,11 +304,7 @@ function seedStartPage(): string {
 }
 
 const firstDraftId = seedStartPage();
-useSettingsStore.setState({
-  uiFontSize: 16,
-  showGreeting: true,
-  showRecentHistory: true,
-});
+useSettingsStore.setState({ uiFontSize: 16 });
 
 const SIGN_IN_TOKEN = "new-draft-shortcut-token";
 const baseUser = createAuthenticatedUserFixture(undefined);
