@@ -126,11 +126,14 @@ export function openPoolTaskOnShell(
   };
   return {
     ...openTask(FIRST_TASK),
-    result: renderSessionSurface({
-      controller,
-      epicId: FIRST_TASK.epicId,
-      tabId: FIRST_TASK.tabId,
-    }),
+    result: renderSessionSurface(
+      {
+        controller,
+        epicId: FIRST_TASK.epicId,
+        tabId: FIRST_TASK.tabId,
+      },
+      [],
+    ),
     authority,
     attempts: environment.attempts,
     openTask,

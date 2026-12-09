@@ -13,6 +13,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { SessionSurface, type SurfaceRig } from "./epic-shell-typing-surface";
 
 const noop = (): void => undefined;
@@ -38,8 +39,14 @@ const router: KeybindingRouter = {
   canGoForward: () => false,
 };
 
-/** The real shell under the controller's snapshot, inside the host providers it needs. */
-export function renderSessionSurface(rig: SurfaceRig): RenderResult {
+/**
+ * The real shell under the controller's snapshot, inside the host providers it
+ * needs. `remoteHosts` is what the host directory lists, which names them.
+ */
+export function renderSessionSurface(
+  rig: SurfaceRig,
+  remoteHosts: readonly RemoteHostDirectoryEntry[],
+): RenderResult {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -62,7 +69,7 @@ export function renderSessionSurface(rig: SurfaceRig): RenderResult {
             invalidator={null}
             requestId={null}
             remoteFetcher={() =>
-              Promise.resolve({ kind: "hosts", entries: [] })
+              Promise.resolve({ kind: "hosts", entries: [...remoteHosts] })
             }
             fallback={null}
           >

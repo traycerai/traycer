@@ -1414,22 +1414,27 @@ describe("a task tab whose computer falls below the minimum host version", () =>
         expect(observedSessionClients.at(-1)).not.toBe(outgoingRequestClient);
         return;
       }
-      const card = await screen.findByTestId("epic-repoint-failure");
+      // A fresh open past the deadline is still trying: the loading body says
+      // so beside Retry, and no failure card shows.
+      const line = await screen.findByText(
+        "Still connecting to Traycer cloud…",
+      );
+      const delay = line.parentElement;
+      assertTestFixture(delay, "expected the delay line's row");
       expect(
-        within(card).getByText("Couldn't load this task from Traycer cloud."),
-      ).toBeTruthy();
-      expect(
-        within(card)
+        within(delay)
           .getAllByRole("button")
           .map((button) => button.textContent),
       ).toEqual(["Retry"]);
+      expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+      expect(screen.getByTestId("tile-canvas-loading")).toBeTruthy();
       expect(screen.queryByTestId("tile-canvas-stub")).toBeNull();
 
       const subscriptionsAtFailure = endpoint.sockets.reduce(
         (count, socket) => count + socket.subscriptions.length,
         0,
       );
-      fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
+      fireEvent.click(within(delay).getByRole("button", { name: "Retry" }));
       await waitFor(() => {
         const totalSubscriptions = endpoint.sockets.reduce(
           (count, socket) => count + socket.subscriptions.length,
