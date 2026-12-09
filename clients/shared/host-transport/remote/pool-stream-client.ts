@@ -74,7 +74,7 @@ class RefusedStreamSession implements IStreamSession {
   constructor(method: string) {
     this.details = {
       code: "E_COMPUTER_NEEDED",
-      reason: `${method} needs one of your computers`,
+      reason: method,
       incompatibleMethods: null,
       upgradeGuidance: null,
     };
