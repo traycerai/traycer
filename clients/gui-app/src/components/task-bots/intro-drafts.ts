@@ -124,14 +124,14 @@ export function useOpenIntroDrafts(): readonly IntroDraft[] {
 
 /**
  * Open the person's new task or factory: the open draft of that kind when
- * there is one, else a fresh draft marked with `spec`, which `onMarked`
- * hears.
+ * there is one, else a fresh draft marked with `spec`: `provisional` when
+ * `spec` was read before the environment directory answered.
  */
 export function openIntroDraft(
   navigate: UseNavigateResult<string>,
   spec: IntroDraftSpec,
   options: { readonly replace: boolean } | undefined,
-  onMarked: ((draftId: string) => void) | null,
+  provisional: boolean,
 ): void {
   const existing = openIntroDraftId(spec.kind);
   if (existing !== null) {
@@ -142,7 +142,7 @@ export function openIntroDraft(
     useLandingDraftStore.getState().drafts.map((draft) => draft.id),
   );
   navigateToTabIntent(navigate, newDraftTabIntent(null), options);
-  claimOpenedDraft(before, spec, onMarked);
+  claimOpenedDraft(before, spec, provisional);
 }
 
 /** Who owns a computer, or `unknown` while that has not been read. */
@@ -399,7 +399,9 @@ export function introDraftMarker(
 
 /**
  * Whether draft `draftId` is marked now as it was when its text was sent
- * under `intro`: that very marker, or none as then.
+ * under `intro`: that very marker, or none as then. A provisional marker
+ * confirmed since (`confirmProvisionalNewTasks`) is still the marker it was
+ * sent under: nobody marked the draft anew.
  */
 export function introDraftMarkedAs(
   draftId: string,
@@ -407,7 +409,13 @@ export function introDraftMarkedAs(
 ): boolean {
   const held = introDraftMarker(draftId);
   if (held === null || intro === null) return held === intro;
-  return sameLandingDraftIntro(held, intro);
+  if (sameLandingDraftIntro(held, intro)) return true;
+  if (intro.provisional !== true || held.provisional === true) return false;
+  const { provisional: _provisional, ...sent } = intro;
+  return sameLandingDraftIntro(held, {
+    ...sent,
+    environment: held.environment,
+  });
 }
 
 /**
@@ -464,7 +472,11 @@ function openIntroDraftId(kind: IntroDraftKind): string | null {
  * Mark draft `draftId` as a new task or factory under `spec`, in one write,
  * with the account signed in and the composer's host now.
  */
-export function markIntroDraft(draftId: string, spec: IntroDraftSpec): void {
+export function markIntroDraft(
+  draftId: string,
+  spec: IntroDraftSpec,
+  provisional: boolean,
+): void {
   useLandingDraftStore.getState().setDraftIntro(draftId, {
     kind: spec.kind,
     environment: spec.environment,
@@ -472,6 +484,7 @@ export function markIntroDraft(draftId: string, spec: IntroDraftSpec): void {
     openedAt: Date.now(),
     accountId: signedInUserId(),
     hostId: readComposerHostIdSnapshot(),
+    ...(provisional ? { provisional: true as const } : {}),
   });
 }
 
@@ -483,6 +496,7 @@ export function markIntroDraft(draftId: string, spec: IntroDraftSpec): void {
 export function markOpenedDraftAsNewTask(
   draftId: string,
   spec: IntroDraftSpec,
+  provisional: boolean,
 ): boolean {
   const draft = useLandingDraftStore
     .getState()
@@ -494,35 +508,33 @@ export function markOpenedDraftAsNewTask(
   ) {
     return false;
   }
-  markIntroDraft(draftId, spec);
+  markIntroDraft(draftId, spec, provisional);
   return true;
 }
 
 /**
- * Give new task `draftId` the environment of `spec`: it was marked before the
- * environments were read, so its environment was never anyone's choice. Only
- * while it is open: a draft sent, closed, or no longer a new task is left as
- * it is.
+ * Give every open new task whose environment the opener set provisionally
+ * (before the environment directory answered) the answered `spec`'s
+ * environment, and confirm it. A draft sent, closed, no longer a new task,
+ * or whose environment is not provisional is left as it is.
  */
-export function remarkNewTaskDraft(
-  draftId: string,
-  spec: IntroDraftSpec,
-): void {
-  const draft = useLandingDraftStore
-    .getState()
-    .drafts.find((candidate) => candidate.id === draftId);
-  const intro = draft?.intro;
-  if (
-    draft === undefined ||
-    intro === undefined ||
-    intro.kind !== "task" ||
-    !isOpenLandingDraft(draft)
-  ) {
-    return;
+export function confirmProvisionalNewTasks(spec: IntroDraftSpec): void {
+  const store = useLandingDraftStore.getState();
+  for (const draft of store.drafts) {
+    const intro = draft.intro;
+    if (
+      intro?.kind !== "task" ||
+      intro.provisional !== true ||
+      !isOpenLandingDraft(draft)
+    ) {
+      continue;
+    }
+    const { provisional: _provisional, ...confirmed } = intro;
+    store.setDraftIntro(draft.id, {
+      ...confirmed,
+      environment: spec.environment,
+    });
   }
-  const next = { ...intro, environment: spec.environment };
-  if (sameLandingDraftIntro(next, intro)) return;
-  useLandingDraftStore.getState().setDraftIntro(draftId, next);
 }
 
 /**
@@ -533,11 +545,10 @@ export function remarkNewTaskDraft(
 function claimOpenedDraft(
   before: ReadonlySet<string>,
   spec: IntroDraftSpec,
-  onMarked: ((draftId: string) => void) | null,
+  provisional: boolean,
 ): void {
   const mark = (draftId: string): void => {
-    markIntroDraft(draftId, spec);
-    onMarked?.(draftId);
+    markIntroDraft(draftId, spec, provisional);
   };
   const opened = openedDraftId(before);
   if (opened !== null) {

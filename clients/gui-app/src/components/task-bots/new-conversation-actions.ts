@@ -12,7 +12,7 @@ import { onNewDraftOpened } from "@/lib/drafts/new-draft-opened";
 import {
   markOpenedDraftAsNewTask,
   openIntroDraft,
-  remarkNewTaskDraft,
+  confirmProvisionalNewTasks,
   type IntroDraftSpec,
 } from "./intro-drafts";
 
@@ -61,8 +61,8 @@ interface NewTaskTarget {
   readonly navigate: UseNavigateResult<string>;
   /**
    * Whether `spec` is read from the answered environment directory. A new
-   * task never waits for it: one opened before it answers takes the answered
-   * environment once it does (`draftsMarkedBeforeAnswer`).
+   * task never waits for it: one opened before it answers is marked
+   * provisional, and takes the answered environment once it does.
    */
   readonly answered: boolean;
 }
@@ -77,15 +77,9 @@ let newTaskRequested: NewTaskOptions | null = null;
 /** Drafts opened as a new task before the shell published a target. */
 const draftsAwaitingNewTask = new Set<string>();
 
-/**
- * Drafts marked under a target read before the directory answered: once it
- * answers, each one still open takes the environment read from it.
- */
-const draftsMarkedBeforeAnswer = new Set<string>();
-
 export function registerNewTaskTarget(target: NewTaskTarget): () => void {
   useNewTaskTargetStore.setState({ current: target });
-  if (target.answered) remarkDraftsMarkedBeforeAnswer(target.spec);
+  if (target.answered) confirmProvisionalNewTasks(target.spec);
   for (const draftId of draftsAwaitingNewTask) markNewTask(draftId, target);
   draftsAwaitingNewTask.clear();
   const requested = newTaskRequested;
@@ -100,16 +94,8 @@ export function registerNewTaskTarget(target: NewTaskTarget): () => void {
   };
 }
 
-function remarkDraftsMarkedBeforeAnswer(spec: IntroDraftSpec): void {
-  for (const draftId of draftsMarkedBeforeAnswer) {
-    remarkNewTaskDraft(draftId, spec);
-  }
-  draftsMarkedBeforeAnswer.clear();
-}
-
 function markNewTask(draftId: string, target: NewTaskTarget): void {
-  if (!markOpenedDraftAsNewTask(draftId, target.spec)) return;
-  if (!target.answered) draftsMarkedBeforeAnswer.add(draftId);
+  markOpenedDraftAsNewTask(draftId, target.spec, !target.answered);
 }
 
 /** `replace`: the new task takes the place of the entry being left. */
@@ -118,9 +104,7 @@ export interface NewTaskOptions {
 }
 
 function openNewTask(target: NewTaskTarget, options: NewTaskOptions): void {
-  openIntroDraft(target.navigate, target.spec, options, (draftId) => {
-    if (!target.answered) draftsMarkedBeforeAnswer.add(draftId);
-  });
+  openIntroDraft(target.navigate, target.spec, options, !target.answered);
   // A folded category draws only its selected task, so the draft's row needs it open.
   useSideTabStripStore.getState().setCategoryFolded("tasks", false);
 }

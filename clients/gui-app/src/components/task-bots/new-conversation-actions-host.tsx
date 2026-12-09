@@ -35,7 +35,7 @@ export function NewConversationActionsHost(props: {
             toast.info(FACTORY_NEEDS_SHARED_ENVIRONMENT);
             return;
           }
-          openIntroDraft(navigate, targets.factory, undefined, null);
+          openIntroDraft(navigate, targets.factory, undefined, false);
           // A folded category draws only its selected task, so the draft's row needs it open.
           useSideTabStripStore.getState().setCategoryFolded("factories", false);
         },

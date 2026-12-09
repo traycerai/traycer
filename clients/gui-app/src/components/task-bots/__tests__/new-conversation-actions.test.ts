@@ -466,3 +466,76 @@ describe("a draft marked before the environment directory answered", () => {
     expect(row(draftId)?.intro?.environment).toEqual(PERSONAL);
   });
 });
+
+describe("the provisional environment and a person's choice", () => {
+  it("marks a draft opened before the directory answered as provisional, and confirms it once it does", async () => {
+    const { actions, useLandingDraftStore, navigate, row } = await load();
+    actions.registerNewTaskTarget(
+      target(taskSpec(PERSONAL), navigate, { answered: false }),
+    );
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    actions.markNewDraftAsNewTask(draftId);
+    expect(row(draftId)?.intro?.provisional).toBe(true);
+
+    actions.registerNewTaskTarget(
+      target(taskSpec(TEAM), navigate, { answered: true }),
+    );
+
+    expect(row(draftId)?.intro?.environment).toEqual(TEAM);
+    expect(row(draftId)?.intro?.provisional).toBeUndefined();
+  });
+
+  it("does not mark a draft opened under the answered directory as provisional", async () => {
+    const { actions, useLandingDraftStore, navigate, row } = await load();
+    actions.registerNewTaskTarget(
+      target(taskSpec(PERSONAL), navigate, { answered: true }),
+    );
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+
+    actions.markNewDraftAsNewTask(draftId);
+
+    expect(row(draftId)?.intro?.provisional).toBeUndefined();
+  });
+
+  it("keeps an environment written without the provisional mark, as a person's choice is", async () => {
+    const { actions, useLandingDraftStore, navigate, row } = await load();
+    actions.registerNewTaskTarget(
+      target(taskSpec(TEAM), navigate, { answered: false }),
+    );
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    actions.markNewDraftAsNewTask(draftId);
+    const marked = row(draftId)?.intro;
+    if (marked === undefined) throw new Error("expected a marker");
+    const { provisional: _provisional, ...chosen } = marked;
+    useLandingDraftStore
+      .getState()
+      .setDraftIntro(draftId, { ...chosen, environment: PERSONAL });
+
+    actions.registerNewTaskTarget(
+      target(taskSpec(TEAM), navigate, { answered: true }),
+    );
+
+    expect(row(draftId)?.intro?.environment).toEqual(PERSONAL);
+  });
+
+  it("confirms a provisional draft restored from storage, which no earlier run of this window marked", async () => {
+    const { actions, useLandingDraftStore, navigate, row } = await load();
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    useLandingDraftStore.getState().setDraftIntro(draftId, {
+      kind: "task",
+      environment: PERSONAL,
+      badgeColor: null,
+      openedAt: 1,
+      accountId: null,
+      hostId: null,
+      provisional: true,
+    });
+
+    actions.registerNewTaskTarget(
+      target(taskSpec(TEAM), navigate, { answered: true }),
+    );
+
+    expect(row(draftId)?.intro?.environment).toEqual(TEAM);
+    expect(row(draftId)?.intro?.provisional).toBeUndefined();
+  });
+});
