@@ -344,6 +344,7 @@ function DeletedArtifactsTileContent(props: {
         epicId={props.node.epicId}
         firstPage={deleted.data}
         firstPageFailed={deleted.isError}
+        firstPageFetching={deleted.isFetching}
         canRestore={canRestore}
         onRefresh={refreshDeleted}
       />
@@ -453,6 +454,7 @@ function RecordsDeletedArtifactsTile(props: {
   readonly epicId: string;
   readonly firstPage: RecordsDeletedPage;
   readonly firstPageFailed: boolean;
+  readonly firstPageFetching: boolean;
   readonly canRestore: boolean;
   readonly onRefresh: () => void;
 }): ReactNode {
@@ -633,7 +635,19 @@ function RecordsDeletedArtifactsTile(props: {
               <p className="text-muted-foreground">
                 Couldn't refresh deleted artifacts.
               </p>
-              <Button variant="outline" size="sm" onClick={onRefresh}>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={props.firstPageFetching}
+                onClick={onRefresh}
+              >
+                {props.firstPageFetching ? (
+                  <AgentSpinningDots
+                    className={undefined}
+                    testId={undefined}
+                    variant={undefined}
+                  />
+                ) : null}
                 Retry
               </Button>
             </div>
@@ -646,10 +660,18 @@ function RecordsDeletedArtifactsTile(props: {
               <Button
                 variant="outline"
                 size="sm"
+                disabled={failedPage.isFetching}
                 onClick={() => {
                   void failedPage.refetch();
                 }}
               >
+                {failedPage.isFetching ? (
+                  <AgentSpinningDots
+                    className={undefined}
+                    testId={undefined}
+                    variant={undefined}
+                  />
+                ) : null}
                 Retry
               </Button>
             </div>

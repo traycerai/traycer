@@ -52,6 +52,7 @@ const state = vi.hoisted(() => ({
   /** Cursors the host currently fails to list. */
   failingCursors: new Set<string | null>(),
   holdPage: null as Promise<void> | null,
+  holdFirstPage: null as Promise<void> | null,
   revives: [] as unknown[],
   /** Every method the tile sent the host, in order. */
   methods: [] as string[],
@@ -84,7 +85,7 @@ const hostClient = vi.hoisted(() => {
         return Promise.reject(listFailure());
       return (
         cursor === null
-          ? Promise.resolve()
+          ? (state.holdFirstPage ?? Promise.resolve())
           : (state.holdPage ?? Promise.resolve())
       ).then(() => ({
         source: "records",
@@ -261,6 +262,7 @@ beforeEach(() => {
   state.listCursors = [];
   state.failingCursors = new Set();
   state.holdPage = null;
+  state.holdFirstPage = null;
   state.revives = [];
   state.methods = [];
   state.previews = new Map();
@@ -767,7 +769,12 @@ describe("the Deleted tile on records", () => {
 
     state.failingCursors.clear();
     state.pages.set(null, { entries: [newest], nextCursor: null });
+    const release = Promise.withResolvers<void>();
+    state.holdFirstPage = release.promise;
     fireEvent.click(retry);
+    await waitFor(() => expect(retry.hasAttribute("disabled")).toBe(true));
+    expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    release.resolve();
     await waitFor(() => expect(listedTitles()).toEqual(["Newest"]));
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
