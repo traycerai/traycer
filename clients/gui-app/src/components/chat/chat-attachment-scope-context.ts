@@ -59,10 +59,9 @@ export interface ChatAttachmentReadClient {
  * Because resolving it is a `useHostDirectoryList()` query subscription, and a
  * transcript can hold a hundred image thumbnails. Resolving per thumbnail would
  * put a query observer behind every image and force every surface that renders
- * a chat message into a `QueryClientProvider`. The tile already knows its host -
- * it is `<TabHostProvider>`-bound for life - so it resolves the client once and
- * hands it down. `null` is the ordinary "not ready / signed out" value that
- * `useTabHostClient` already returns.
+ * a chat message into a `QueryClientProvider`. The tile already knows which
+ * peer serves its transcript, so it resolves that peer's client once and hands
+ * it down. `null` is the ordinary "not ready / signed out" value.
  *
  * Deliberately its own context rather than fields borrowed off
  * `ChatPlanActionsContext` (which happens to carry the same epic/chat pair): a
@@ -76,11 +75,29 @@ export interface ChatAttachmentReadClient {
 export interface ChatAttachmentScopeValue {
   readonly epicId: string;
   readonly chatId: string;
-  /** The tile's bound host - the one asked for chat-plane bytes. */
+  /**
+   * The tile's bound host: the identity a read's answer is kept under, so a
+   * rendered image keeps its bytes when the serving peer changes.
+   */
   readonly hostId: string;
   /**
-   * That host's BUILD, from its directory entry; `null` while the directory
-   * has not resolved one.
+   * The peer asked for chat-plane bytes: the one serving the chat's
+   * transcript. The chat's computer while the chat is live on it, Traycer
+   * cloud (`POOL_HOST_ID`) while the chat is at rest, its computer is offline,
+   * or its computer evicted it.
+   */
+  readonly servingHostId: string;
+  /**
+   * The chat's computer cannot be asked: the bound host is Traycer cloud, or
+   * it is known to be unreachable (the reading the tile's own offline notices
+   * take), read once per tile. What lives only on the chat's computer
+   * (snapshot diffs, an MCP App's session, the workspace) is then not asked.
+   * Never true while reachability is still being established.
+   */
+  readonly computerOutOfReach: boolean;
+  /**
+   * The serving peer's BUILD, from its directory entry; `null` while the
+   * directory has not resolved one.
    *
    * Carried alongside the id because a host upgrade keeps its id: Traycer can
    * install and activate a newer build under the same `hostId` with no
@@ -89,7 +106,7 @@ export interface ChatAttachmentScopeValue {
    * upgrade re-probes instead of staying degraded for the session.
    */
   readonly hostVersion: string | null;
-  /** Routed to `hostId`; `null` until the directory resolves it. */
+  /** Routed to `servingHostId`; `null` until the directory resolves it. */
   readonly client: ChatAttachmentReadClient | null;
 }
 

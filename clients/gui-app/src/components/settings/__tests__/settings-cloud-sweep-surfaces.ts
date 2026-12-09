@@ -1,9 +1,9 @@
 /**
  * The scope notices each Settings section draws on Traycer cloud, by section
- * and scenario, in the exact words and buttons on screen today. Audit-M3
- * changes the rows that name a missing computer to "Start a sandbox" plus
- * "Connect a computer"; this is the one table it edits. A section and
- * scenario with no row shows none of these surfaces.
+ * and scenario, in the exact words and buttons on screen. A notice that names
+ * a missing computer carries "Start a sandbox" and "Connect a computer"
+ * (audit-M3), and no "Back to" while the app has no active computer. A
+ * section and scenario with no row shows none of these surfaces.
  *
  * The surfaces, as `visibleSurfaces` prints them:
  * - `host-scope-empty` (EmptyHostNotice) and `host-scope-unreachable`
@@ -19,14 +19,26 @@
  * `settings-cloud-sweep-computer-needed.test.tsx`.
  */
 
-const UNREACHABLE_LAPTOP =
-  "host-scope-unreachable: Can't reach Laptop from here / This host is in your account, but this app has no connection to it right now. Its status above is from your account, not a live link. []";
-const UNREACHABLE_LAPTOP_BACK =
-  "host-scope-unreachable: Can't reach Laptop from here / This host is in your account, but this app has no connection to it right now. Its status above is from your account, not a live link. [Back to your active host]";
-const HOST_PAGE_OFFLINE =
-  "cant-reach in host-overview-offline-notice: Can't reach Laptop. Everything here needs a connection.";
-const NO_HOSTS =
-  "host-scope-empty: No hosts yet / Install the Traycer host on a computer and sign in — it appears here on its own. []";
+/** The two buttons, as the sweep lists them inside the notice `testId`. */
+function computerNeededButtons(testId: string): readonly string[] {
+  return [
+    `button "Start a sandbox" in ${testId}`,
+    `button "Connect a computer" in ${testId}`,
+  ];
+}
+
+const UNREACHABLE_LAPTOP = [
+  "host-scope-unreachable: Can't reach Laptop from here / This host is in your account, but this app has no connection to it right now. Its status above is from your account, not a live link. [Start a sandbox | Connect a computer]",
+  ...computerNeededButtons("host-scope-unreachable"),
+];
+const HOST_PAGE_OFFLINE = [
+  "cant-reach in host-overview-offline-notice: Can't reach Laptop. Everything here needs a connection.",
+  ...computerNeededButtons("host-overview-notices"),
+];
+const NO_HOSTS = [
+  "host-scope-empty:  [Start a sandbox | Connect a computer]",
+  ...computerNeededButtons("host-scope-empty"),
+];
 
 const LAPTOP_DROPDOWN = "the Environment dropdown on Laptop";
 const LAPTOP_HOST_GROUP = "the Host group on Laptop";
@@ -46,18 +58,15 @@ export const M3_SURFACES: Readonly<Record<string, readonly string[]>> = {
       "secrets",
       "sandboxes",
       "storage",
-    ].map((section) => [
-      `${section} / ${LAPTOP_DROPDOWN}`,
-      [UNREACHABLE_LAPTOP],
-    ]),
+    ].map((section) => [`${section} / ${LAPTOP_DROPDOWN}`, UNREACHABLE_LAPTOP]),
   ),
   // Host pages on the unreachable Laptop.
-  [`worktrees / ${LAPTOP_HOST_GROUP}`]: [UNREACHABLE_LAPTOP_BACK],
-  [`worktrees / ${LAPTOP_DROPDOWN}`]: [UNREACHABLE_LAPTOP_BACK],
-  [`diagnostics / ${LAPTOP_HOST_GROUP}`]: [UNREACHABLE_LAPTOP_BACK],
-  [`diagnostics / ${LAPTOP_DROPDOWN}`]: [UNREACHABLE_LAPTOP_BACK],
-  [`host / ${LAPTOP_HOST_GROUP}`]: [HOST_PAGE_OFFLINE],
-  [`host / ${LAPTOP_DROPDOWN}`]: [HOST_PAGE_OFFLINE],
+  [`worktrees / ${LAPTOP_HOST_GROUP}`]: UNREACHABLE_LAPTOP,
+  [`worktrees / ${LAPTOP_DROPDOWN}`]: UNREACHABLE_LAPTOP,
+  [`diagnostics / ${LAPTOP_HOST_GROUP}`]: UNREACHABLE_LAPTOP,
+  [`diagnostics / ${LAPTOP_DROPDOWN}`]: UNREACHABLE_LAPTOP,
+  [`host / ${LAPTOP_HOST_GROUP}`]: HOST_PAGE_OFFLINE,
+  [`host / ${LAPTOP_DROPDOWN}`]: HOST_PAGE_OFFLINE,
   // A team whose configuration runs on no computer, or only on Laptop.
   "providers / the team with no computer": [
     "needs-host-line: Rate limits need a host running Acme. / Start an Acme sandbox to see them. []",
@@ -66,7 +75,7 @@ export const M3_SURFACES: Readonly<Record<string, readonly string[]>> = {
     "needs-host-line: No host running Acme can be reached. [Retry]",
   ],
   // An account with no computer at all.
-  [`host / ${NO_COMPUTER}`]: [NO_HOSTS],
-  [`worktrees / ${NO_COMPUTER}`]: [NO_HOSTS],
-  [`diagnostics / ${NO_COMPUTER}`]: [NO_HOSTS],
+  [`host / ${NO_COMPUTER}`]: NO_HOSTS,
+  [`worktrees / ${NO_COMPUTER}`]: NO_HOSTS,
+  [`diagnostics / ${NO_COMPUTER}`]: NO_HOSTS,
 };

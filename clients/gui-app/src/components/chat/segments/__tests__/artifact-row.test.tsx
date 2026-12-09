@@ -362,6 +362,8 @@ const SCOPE_BASE = {
   epicId: "epic-1",
   chatId: "chat-1",
   hostId: "host-1",
+  servingHostId: "host-1",
+  computerOutOfReach: false,
   hostVersion: "1.30.0",
 };
 

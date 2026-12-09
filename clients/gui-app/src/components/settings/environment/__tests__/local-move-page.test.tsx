@@ -297,6 +297,8 @@ describe("LocalMovePageOr", () => {
         statuses: new Map([[HOST_ID, status]]),
         versions: new Map([[HOST_ID, { major: 1, minor: 1 }]]),
         windowHostId: null,
+        running: { state: "loading", hosts: [] },
+        accountHosts: [],
       });
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false } },

@@ -26,6 +26,11 @@ import type { JsonObject } from "@traycer/protocol/persistence/chat-sync/json";
 import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
 import type { ToolCallMcpAppStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
+import { useChatComputerOutOfReach } from "@/hooks/chats/use-chat-computer-out-of-reach";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useHostReachability } from "@/hooks/agent/use-host-reachability";
+import { quotedHostReference } from "@/lib/host/host-name";
 import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
 import { SandboxFrame } from "@/components/sandbox/sandbox-frame";
@@ -151,7 +156,7 @@ export function McpAppRow(props: McpAppRowProps): ReactNode {
       fallback={props.fallback}
       epicId={scope.epicId}
       chatId={scope.chatId}
-      hostId={scope.hostId}
+      hostId={scope.servingHostId}
     />
   );
 }
@@ -912,6 +917,13 @@ function UnreachableNotice(props: {
   readonly reason: McpAppUnreachableReason;
 }) {
   const copy = UNREACHABLE_COPY[props.reason](props.server);
+  // Named only for a computer known to be unreachable: a tile bound to
+  // Traycer cloud names none, and keeps the offline notice's own words.
+  const scope = useChatAttachmentScope();
+  const onComputer =
+    useChatComputerOutOfReach() &&
+    scope?.hostId !== POOL_HOST_ID &&
+    props.reason === "offline";
   return (
     <div
       role="status"
@@ -924,9 +936,25 @@ function UnreachableNotice(props: {
       />
       <div className="min-w-0 flex-1">
         <div className="font-medium text-warning-foreground">{copy.title}</div>
-        <div className="text-foreground/90">{copy.detail}</div>
+        <div className="text-foreground/90">
+          {onComputer ? <AppSessionOnComputerDetail /> : copy.detail}
+        </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * The offline detail while the chat's computer is known to be unreachable: the
+ * app's session is on it, so the notice names it, as a file-change row does.
+ */
+function AppSessionOnComputerDetail(): ReactNode {
+  const { hostLabel } = useHostReachability(useTabHostId());
+  return (
+    <>
+      This app's session is on {quotedHostReference(hostLabel, false)}, which is
+      currently unreachable. The app still shows its last result.
+    </>
   );
 }
 

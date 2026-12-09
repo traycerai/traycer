@@ -12,6 +12,7 @@ import {
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { buildChatLinkPolicy } from "@/components/chat/build-chat-link-policy";
+import { useChatComputerOutOfReach } from "@/hooks/chats/use-chat-computer-out-of-reach";
 import { useTracyTranscriptOrigin } from "@/components/bots/tracy-transcript-origin-context";
 import { toast } from "sonner";
 
@@ -97,6 +98,7 @@ function MarkdownLinkPolicyProvider({
   const { openTile } = useEpicTileNavigation();
   const queryClient = useQueryClient();
   const tabHostClient = useTabHostClient();
+  const computerOutOfReach = useChatComputerOutOfReach();
   const navigate = useNavigate();
   const tracyOrigin = useTracyTranscriptOrigin();
   const openEpicId = openEpic?.epicId ?? "";
@@ -145,6 +147,7 @@ function MarkdownLinkPolicyProvider({
       queryClient,
       client: tabHostClient,
       workspaceClient: opensFiles ? tabHostClient : null,
+      computerOutOfReach,
       navigate,
       tracyOrigin,
       openTile,
@@ -156,6 +159,7 @@ function MarkdownLinkPolicyProvider({
     openTile,
     opensFiles,
     queryClient,
+    computerOutOfReach,
     tabHostClient,
     tabHostId,
     tabId,

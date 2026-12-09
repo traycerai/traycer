@@ -430,6 +430,23 @@ describe("<AppStatusBar />", () => {
     expect(useWatchHostStore.getState().scopedHostId).toBeNull();
   });
 
+  it("offers no return from the notice when the app has no active host", () => {
+    useWatchHostStore.setState({ scopedHostId: "host-b" });
+    scope = hostScopeFixture({
+      hosts: [HOST_B],
+      host: HOST_B,
+      activeHostId: null,
+      activeHost: null,
+      isViewingActive: false,
+      status: "unreachable",
+    });
+
+    render(<AppStatusBar />);
+
+    expect(screen.getByTestId("status-bar-host-unavailable")).not.toBeNull();
+    expect(screen.queryByTestId("status-bar-host-return-to-active")).toBeNull();
+  });
+
   it("offers no return while a pick is still connecting", () => {
     // `connecting` needs a moment, not an action - the difference the three
     // notice arms exist to carry.
