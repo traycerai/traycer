@@ -9,22 +9,11 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
 const mocks = vi.hoisted(() => ({
   comparison: null as ProfileUsageComparison | null,
   openSettings: vi.fn(),
-  binding: "personal" as "local" | "personal" | "team" | "unresolved",
 }));
 
 vi.mock("@/hooks/rate-limits/use-profile-usage-comparison", () => ({
   useProfileUsageComparison: () => mocks.comparison,
 }));
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
-  useHostEnvironmentBindings: () => ({
-    ownSettingsHostIds: mocks.binding === "local" ? ["run-host"] : [],
-    byHostId:
-      mocks.binding === "personal" || mocks.binding === "team"
-        ? new Map([["run-host", { explicit: mocks.binding === "team" }]])
-        : new Map(),
-  }),
-}));
-
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: mocks.openSettings }),
 }));
@@ -87,7 +76,6 @@ function presentationFor(profiles: ReadonlyArray<ProviderProfile>) {
 describe("useProfileUsagePresentation Antigravity sign-in", () => {
   beforeEach(() => {
     mocks.openSettings.mockReset();
-    mocks.binding = "personal";
     useProvidersFocusStore.setState(useProvidersFocusStore.getInitialState());
     useSettingsHostScopeStore.setState(
       useSettingsHostScopeStore.getInitialState(),
@@ -135,29 +123,21 @@ describe("useProfileUsagePresentation Antigravity sign-in", () => {
     expect(presentation.entries.get("work")?.onSignIn).toBeUndefined();
   });
 
-  it.each([
-    ["local", true],
-    ["personal", true],
-    ["team", false],
-    ["unresolved", false],
-  ] as const)(
-    "offers ambient sign-in for %s only when supported",
-    (binding, allowed) => {
-      mocks.binding = binding;
-      mocks.comparison = comparisonOf([null], "not_signed_in");
-      const ambient = profile({
-        profileId: "ambient",
-        kind: "ambient",
-        label: "Terminal",
-        rateLimitStatus: "unknown",
-        rateLimitLimitedScopes: null,
-        authenticated: true,
-      });
-      const entry = presentationFor([ambient]).entries.get(null);
-      expect(entry?.requiresSignIn).toBe(true);
-      expect(entry?.onSignIn !== undefined).toBe(allowed);
-    },
-  );
+  it("offers the Terminal account sign-in as it does a managed profile's", () => {
+    mocks.comparison = comparisonOf([null], "not_signed_in");
+    const ambient = profile({
+      profileId: "ambient",
+      kind: "ambient",
+      label: "Terminal",
+      rateLimitStatus: "unknown",
+      rateLimitLimitedScopes: null,
+      authenticated: true,
+    });
+    const entry = presentationFor([ambient]).entries.get(null);
+
+    expect(entry?.requiresSignIn).toBe(true);
+    expect(entry?.onSignIn).toBeDefined();
+  });
 
   it("offers no sign-in for any other unavailable reason", () => {
     mocks.comparison = comparisonOf(["work"], "cli_not_found");
