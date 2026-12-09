@@ -2,7 +2,10 @@ import { MessageSquare } from "lucide-react";
 import { useCallback, type MouseEvent, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
-import { useAgentReferenceQuery } from "@/hooks/agent/use-agent-reference-query";
+import {
+  locatedAgentFromLookup,
+  useAgentReferenceQuery,
+} from "@/hooks/agent/use-agent-reference-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { titleOrUntitled } from "@/markdown/components/agent-chip-label";
 import { TraycerReferenceChip } from "@/markdown/components/traycer-reference-chip";
@@ -35,14 +38,17 @@ export function LocatedAgentReferenceChip(props: {
   // An answer kept from before the lookup could no longer run (the method
   // gone, the host not ready, no cloud verdict), or from before a read that
   // has since failed, is not drawn: the chip shows the fallback.
-  const result =
-    lookup.isEnabled && !lookup.isError ? lookup.data?.result : undefined;
-  if (taskId === null || result === undefined || result.match !== "agent") {
+  const agent = locatedAgentFromLookup({
+    enabled: taskId !== null && lookup.isEnabled,
+    isError: lookup.isError,
+    data: lookup.data,
+  });
+  if (taskId === null || agent === null) {
     return props.fallback;
   }
   return (
     <HostAnsweredAgentChip
-      agent={result.agent}
+      agent={agent}
       askedTaskId={taskId}
       askedText={props.publicId}
       hostClient={props.hostClient}
