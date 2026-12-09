@@ -25,6 +25,7 @@ import {
 } from "@/components/home/data/landing-options";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { sortGuiHarnessesByProviderOrder } from "@/lib/provider-ordering";
+import { isHarnessRowSignedOut } from "@/lib/providers/provider-ambient-auth";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 
 /**
@@ -862,6 +863,39 @@ function pickFitsSurface(
   return picked === undefined || picked.modes.includes("tui");
 }
 
+function hasReadyAuthStatus(harness: HarnessOption): boolean {
+  return (
+    harness.authStatus === "authenticated" ||
+    harness.authStatus === "configured"
+  );
+}
+
+/**
+ * On the terminal surface only TUI-capable harnesses are eligible, so a
+ * GUI-only selection carried over from chat is rerouted off it - mirroring
+ * the availability reroute. Capability is the runtime `modes` advertised by
+ * `listGuiHarnesses` (the same signal the terminal picker filters its rail
+ * by), not the schema id.
+ */
+function harnessFitsSurface(harness: HarnessOption, tuiOnly: boolean): boolean {
+  return harness.available && (!tuiOnly || harness.modes.includes("tui"));
+}
+
+/**
+ * The reroute target among eligible harnesses in canonical order: the first
+ * signed in or configured, else the first not signed out, else the first.
+ */
+function fallbackHarness(
+  eligible: ReadonlyArray<HarnessOption>,
+): HarnessOption | null {
+  return (
+    eligible.find(hasReadyAuthStatus) ??
+    eligible.find((harness) => !isHarnessRowSignedOut(harness)) ??
+    eligible.at(0) ??
+    null
+  );
+}
+
 function effectiveSelectionFromHarnesses(
   selection: HarnessModelSelection,
   harnesses: ReadonlyArray<HarnessOption> | undefined,
@@ -872,7 +906,7 @@ function effectiveSelectionFromHarnesses(
   if (keepsUnavailablePick && pickFitsSurface(selection, harnesses, tuiOnly)) {
     return selection;
   }
-  let firstEligible: HarnessOption | null = null;
+  const eligible: HarnessOption[] = [];
   for (const harness of sortGuiHarnessesByProviderOrder(harnesses)) {
     // A harness whose availability probe is still in flight is NOT yet known to
     // be unavailable. Keep the user's selection on it rather than rerouting to
@@ -889,19 +923,14 @@ function effectiveSelectionFromHarnesses(
     ) {
       return selection;
     }
-    if (!harness.available) continue;
-    // On the terminal surface only TUI-capable harnesses are eligible, so a
-    // GUI-only selection carried over from chat is rerouted off it - mirroring
-    // the availability reroute. Capability is the runtime `modes` advertised by
-    // `listGuiHarnesses` (the same signal the terminal picker filters its rail
-    // by), not the schema id.
-    if (tuiOnly && !harness.modes.includes("tui")) continue;
-    firstEligible ??= harness;
+    if (!harnessFitsSurface(harness, tuiOnly)) continue;
     if (harness.id === selection.harnessId) return selection;
+    eligible.push(harness);
   }
-  if (firstEligible === null) return selection;
+  const fallback = fallbackHarness(eligible);
+  if (fallback === null) return selection;
   // A forced surface reroute switches provider entirely - the old selection's
   // profile belongs to the harness being rerouted OFF of, so it never carries
   // over onto the new one.
-  return { harnessId: firstEligible.id, modelSlug: "", profileId: null };
+  return { harnessId: fallback.id, modelSlug: "", profileId: null };
 }

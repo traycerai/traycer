@@ -27,6 +27,7 @@ import {
   type GuiHarnessCatalog,
 } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { isHarnessRowSignedOut } from "@/lib/providers/provider-ambient-auth";
+import { sortGuiHarnessesByProviderOrder } from "@/lib/provider-ordering";
 import { useHostBinding } from "@/lib/host";
 import { resolveSubtreeHostClient } from "@/lib/host/binding-host-client";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
@@ -369,7 +370,8 @@ function providerSignedOutInPalette(provider: HarnessOption): boolean {
 }
 
 /**
- * Signed-out providers sort last, keeping catalog order within each group.
+ * Signed-out providers sort last, keeping canonical provider order within each
+ * group.
  *
  * Generic over the row so the caller keeps the catalog's own element type -
  * `HarnessOption` is the narrow shape the item builders read (`id`, `label`),
@@ -379,13 +381,13 @@ function providerSignedOutInPalette(provider: HarnessOption): boolean {
 function paletteProviderOrder<T extends HarnessOption>(
   harnesses: ReadonlyArray<T>,
 ): ReadonlyArray<T> {
-  return harnesses
-    .filter((provider) => providerOfferableInPalette(provider))
-    .toSorted(
-      (left, right) =>
-        Number(providerSignedOutInPalette(left)) -
-        Number(providerSignedOutInPalette(right)),
-    );
+  return sortGuiHarnessesByProviderOrder(
+    harnesses.filter((provider) => providerOfferableInPalette(provider)),
+  ).toSorted(
+    (left, right) =>
+      Number(providerSignedOutInPalette(left)) -
+      Number(providerSignedOutInPalette(right)),
+  );
 }
 
 function useProviderSubpageItems(): ReadonlyArray<CommandItem> {
