@@ -16,11 +16,11 @@ export function HostCompatibilityProvider(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const effectiveHostId = useEffectiveHostId();
-  const compatibility = useHostCompatibilityProbe();
+  const probe = useHostCompatibilityProbe();
   // The probe's verdict is also SELECTION evidence (D13/C4): reported from
   // here, one level up from the state machine, because that machine is a
   // render function and reporting from render double-fires under StrictMode.
-  useHostCompatibilityAuthorityReport(compatibility, effectiveHostId);
+  useHostCompatibilityAuthorityReport(probe, effectiveHostId);
   // A host becoming effective re-probes it. Here rather than inside the probe
   // hook because the trigger is the POINTER moving, which the probe cannot
   // see: it only ever knows the host it is currently keyed to.
@@ -48,7 +48,7 @@ export function HostCompatibilityProvider(props: {
     ];
   });
   return (
-    <HostCompatibilityContext.Provider value={compatibility}>
+    <HostCompatibilityContext.Provider value={probe.verdict}>
       {recoveryHosts.map((host) => (
         <IncompatibleHostRecoveryProbe
           key={host.hostId}
@@ -86,11 +86,11 @@ function IncompatibleHostRecoveryProbe(props: {
     (props.condemnedVersion !== null
       ? props.version !== props.condemnedVersion
       : props.version !== baselineVersion);
-  const compatibility = useHostCompatibilityProbeForClient(
+  const probe = useHostCompatibilityProbeForClient(
     armed ? client : null,
     props.hostId,
   );
-  useHostCompatibilityAuthorityReport(compatibility, props.hostId);
+  useHostCompatibilityAuthorityReport(probe, props.hostId);
   useHostStatusReprobeOnRowVersionChange(props.hostId, props.version);
   return null;
 }

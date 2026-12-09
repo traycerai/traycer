@@ -176,6 +176,14 @@ const compatibleHostStatus: HostStatusResponse = {
   recordsHub: false,
 };
 
+const idleBreakdown = {
+  workingAgents: 0,
+  activeTerminalAgents: 0,
+  busyTerminals: 0,
+  shells: null,
+  scheduledWakes: null,
+};
+
 interface Deferred<T> {
   readonly promise: Promise<T>;
   readonly resolve: (value: T) => void;
@@ -289,8 +297,16 @@ function mount(
   return { queryClient, reportSpy };
 }
 
+/**
+ * The verdict of every render of the consumer below. The provider passes it the
+ * same element each time, so it renders again only when the context value
+ * changes identity.
+ */
+const renderedVerdicts: HostCompatibility[] = [];
+
 function CompatibilityStatusProbe(): React.ReactNode {
   const compatibility = useHostCompatibility();
+  renderedVerdicts.push(compatibility);
   return React.createElement(
     React.Fragment,
     null,
@@ -343,6 +359,17 @@ function lastReportFor(
   return undefined;
 }
 
+/**
+ * Re-asks `host.status`, the way the banner's poll does, with the wall clock a
+ * second on so the answer is a newer one.
+ */
+async function askAgain(queryClient: QueryClient): Promise<void> {
+  vi.setSystemTime(Date.now() + 1_000);
+  await act(async () => {
+    await queryClient.refetchQueries();
+  });
+}
+
 function terminalIncompatibleError(): HostRpcError {
   return new HostRpcError({
     code: "INCOMPATIBLE",
@@ -357,10 +384,12 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
   beforeEach(() => {
     restoreFetch = installAuthFetch();
     useAuthStore.getState().setSignedOut();
+    renderedVerdicts.length = 0;
   });
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     restoreFetch();
     useAuthStore.getState().setSignedOut();
     useSelectionAuthorityStore.getState().reset();
@@ -494,6 +523,99 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
     const report = lastReportFor(reportSpy, hostId);
     expect(report?.probedOnSessionId).toBe("s-t11");
     expect(report?.probedOnSessionId).not.toBeNull();
+
+    queryClient.clear();
+  });
+
+  it("leaves its consumers alone when a poll repeats the verdict, and still reports it again once a newer session produced it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const hostId = "desktop-repeat";
+    transportEvidenceRelay.sessionEstablished(
+      hostId,
+      "s-A",
+      "local-ws",
+      undefined,
+    );
+    // Every answer is a new object whose four verdict fields repeat while
+    // another field of the response moves.
+    let answers = 0;
+    const { reportSpy, queryClient } = mount(hostId, () => {
+      answers += 1;
+      return {
+        ...compatibleHostStatus,
+        busyBreakdown: { ...idleBreakdown },
+        recordsHub: answers % 2 === 0,
+      };
+    });
+    await waitFor(() => {
+      expect(getCompatibilityStatusText()).toBe("compatible");
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(lastReportFor(reportSpy, hostId)?.probedOnSessionId).toBe("s-A");
+    const renders = renderedVerdicts.length;
+    const answersBefore = answers;
+    reportSpy.mockClear();
+
+    await askAgain(queryClient);
+
+    act(() => {
+      transportEvidenceRelay.sessionLost(hostId, "s-A", "local-ws");
+      transportEvidenceRelay.sessionEstablished(
+        hostId,
+        "s-B",
+        "local-ws",
+        undefined,
+      );
+    });
+    await askAgain(queryClient);
+
+    await waitFor(() => {
+      expect(lastReportFor(reportSpy, hostId)?.probedOnSessionId).toBe("s-B");
+    });
+    expect(answers).toBe(answersBefore + 2);
+    // The answer on the same session was not reported again.
+    expect(
+      reportSpy.mock.calls.map(([input]) => input.probedOnSessionId),
+    ).toEqual(["s-B"]);
+    expect(renderedVerdicts).toHaveLength(renders);
+
+    queryClient.clear();
+  });
+
+  it("hands its consumers one new verdict for each change to a field the verdict carries", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let answer: HostStatusResponse = {
+      ...compatibleHostStatus,
+      busyBreakdown: idleBreakdown,
+    };
+    const { queryClient } = mount("desktop-change", () => answer);
+    await waitFor(() => {
+      expect(getCompatibilityStatusText()).toBe("compatible");
+      expect(queryClient.isFetching()).toBe(0);
+    });
+
+    const changes: ReadonlyArray<Partial<HostStatusResponse>> = [
+      { busy: true },
+      { busySessionCount: 1 },
+      { busyBreakdown: { ...idleBreakdown, workingAgents: 1 } },
+      { hostVersion: "1.2.4" },
+    ];
+    for (const change of changes) {
+      const renders = renderedVerdicts.length;
+      // A poll that changes nothing the verdict carries, then one that does.
+      answer = { ...answer, recordsHub: !answer.recordsHub };
+      await askAgain(queryClient);
+      answer = { ...answer, ...change };
+      await askAgain(queryClient);
+
+      await waitFor(() => {
+        expect(renderedVerdicts.at(-1)).toMatchObject({
+          status: "compatible",
+          hostStatus: change,
+        });
+      });
+      expect(renderedVerdicts).toHaveLength(renders + 1);
+    }
 
     queryClient.clear();
   });

@@ -4,7 +4,10 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import type { ClientCompatibilityRequirement } from "@traycer/protocol/framework/index";
 import { useHostCompatibilityAuthorityReport } from "@/lib/host/compatibility-state";
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
-import type { HostCompatibility } from "@/lib/host/compatibility-state";
+import type {
+  HostCompatibility,
+  HostCompatibilityProbe,
+} from "@/lib/host/compatibility-state";
 import type { SelectionIncompatibility } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 
 /**
@@ -120,14 +123,16 @@ function driveVerdicts(
   );
   spy.mockClear();
   try {
+    // Each verdict arrives as a newer probe answer, so the report's effect
+    // runs for every one and only its key can drop a repeat.
     const { rerender } = renderHook(
-      ({ compatibility }: { compatibility: HostCompatibility }) => {
-        useHostCompatibilityAuthorityReport(compatibility, "host-a");
+      (probe: HostCompatibilityProbe) => {
+        useHostCompatibilityAuthorityReport(probe, "host-a");
       },
-      { initialProps: { compatibility: verdicts[0] } },
+      { initialProps: { verdict: verdicts[0], answeredAt: 1 } },
     );
-    for (const compatibility of verdicts.slice(1)) {
-      rerender({ compatibility });
+    for (const [index, verdict] of verdicts.slice(1).entries()) {
+      rerender({ verdict, answeredAt: index + 2 });
     }
     return reportedRequirements(spy);
   } finally {
@@ -171,7 +176,7 @@ describe("compat verdict dedupe and the client-compatibility requirement", () =>
     });
   });
 
-  it("STILL dedupes an identical verdict re-rendered", () => {
+  it("STILL dedupes an identical verdict answered again", () => {
     // The other half. This hook runs in a dialog that re-renders on every
     // lease delivery in the app, so a key that changed per render would flood
     // the authority with duplicate verdicts - each of which it ranks and
