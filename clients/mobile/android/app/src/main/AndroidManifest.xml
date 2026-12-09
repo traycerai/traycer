@@ -74,6 +74,20 @@
 
         </activity>
 
+        <!--
+            Firebase draws a push that carries a `notification` block while the
+            app is in the background, and takes its small icon and tint from
+            these two entries. Without them it falls back to the launcher icon,
+            whose opaque background leaves a blank silhouette. The tint is the
+            launcher icon's background, so the two match.
+        -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_traycer" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/ic_launcher_background" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
