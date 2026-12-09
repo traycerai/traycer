@@ -10343,3 +10343,82 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the own com
     authority.dispose();
   });
 });
+
+describe("SelectionAuthorityEngineImpl - a host-list read that failed lets an open cloud serve", () => {
+  /** A phone or browser whose host list has not answered yet. */
+  function unansweredFleet(poolSessionOpen: boolean) {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: { identityGeneration: 0, localHostId: null, hosts: [] },
+      initialIdentityKey: "account",
+      clock,
+      poolConfigured: true,
+    });
+    const window = attachReporter(authority.engine, "window");
+    if (poolSessionOpen) poolOpen(authority, window);
+    return { authority, window };
+  }
+
+  it("serves the open cloud once the read fails", () => {
+    const { authority } = unansweredFleet(true);
+
+    authority.fleet.publishReadFailed(0);
+
+    expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    authority.dispose();
+  });
+
+  it("serves a ready computer from the list that answers later", () => {
+    const { authority, window } = unansweredFleet(true);
+    authority.fleet.publishReadFailed(0);
+
+    authority.fleet.publish(0, null, [fleetHost("Q", "remote")]);
+    establish(authority, window, "Q", "q-1");
+
+    expect(authority.engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "Q",
+    });
+    authority.dispose();
+  });
+
+  it("answers no peer when the read fails and the cloud's session is not open", () => {
+    const { authority } = unansweredFleet(false);
+
+    authority.fleet.publishReadFailed(0);
+
+    expect(authority.engine.snapshot()).toMatchObject({
+      servingPeer: null,
+      noPeerPresentation: "connecting",
+    });
+    authority.dispose();
+  });
+
+  it("changes nothing when a read fails after the list answered, and keeps the pick and its evidence", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("P", "remote")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      seedPreferred: "P",
+      poolConfigured: true,
+    });
+    const window = attachReporter(authority.engine, "window");
+    poolOpen(authority, window);
+    establish(authority, window, "P", "p-1");
+    const before = authority.engine.snapshot();
+
+    authority.fleet.publishReadFailed(0);
+
+    expect(authority.engine.snapshot()).toEqual(before);
+    expect(before).toMatchObject({
+      preferredHostId: "P",
+      servingPeer: { kind: "computer", hostId: "P" },
+    });
+    authority.dispose();
+  });
+});

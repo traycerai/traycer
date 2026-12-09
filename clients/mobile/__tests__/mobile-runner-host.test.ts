@@ -4500,4 +4500,57 @@ describe("MobileRunnerHost", () => {
       });
     });
   });
+
+  describe("MobileRunnerHost: a host list that could not be read", () => {
+    beforeEach(() => {
+      window.localStorage.clear();
+    });
+
+    afterEach(() => {
+      window.localStorage.clear();
+      vi.restoreAllMocks();
+    });
+
+    it("reads the host list again when the network changes after a read that failed, and gives the authority the fleet", async () => {
+      let reads = 0;
+      let listAnswers = false;
+      const host = runnerWithFleet(() => {
+        reads += 1;
+        return Promise.resolve(
+          listAnswers
+            ? [
+                {
+                  hostId: "computer-a",
+                  sandbox: false,
+                  teamOwned: false,
+                  route: "relay" as const,
+                },
+              ]
+            : null,
+        );
+      });
+      await vi.waitFor(() =>
+        expect(capacitorEventMocks.networkListeners.length).toBeGreaterThan(0),
+      );
+      await host.tokenStore.signIn(
+        { token: "bearer-account-a", refreshToken: "refresh-account-a" },
+        { id: "account-a", email: "account-a@example.com", name: "account-a" },
+      );
+      await vi.waitFor(() => {
+        expect(host.selectionIdentity.current().identityKey).toBe("account-a");
+      });
+      expect(await host.refreshHostFleet()).toEqual({ kind: "unavailable" });
+      const readsAfterFailure = reads;
+
+      listAnswers = true;
+      fireNetworkStatus({ connected: true, connectionType: "cellular" });
+
+      await vi.waitFor(() => {
+        expect(
+          host.selectionFleet.snapshot().hosts.map((entry) => entry.hostId),
+        ).toEqual(["computer-a"]);
+      });
+      expect(reads).toBe(readsAfterFailure + 1);
+    });
+  });
 });

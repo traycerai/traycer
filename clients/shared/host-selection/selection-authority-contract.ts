@@ -1501,6 +1501,14 @@ export interface HostFleetSource {
   onChanged(
     listener: (snapshot: HostFleetSnapshot) => void,
   ): SelectionSubscription;
+  /**
+   * A read of the fleet failed under this identity generation: the list could
+   * not be fetched, which says nothing about membership. A source whose first
+   * answer cannot fail never calls it.
+   */
+  onReadFailed(
+    listener: (identityGeneration: number) => void,
+  ): SelectionSubscription;
 }
 
 /**

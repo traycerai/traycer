@@ -117,6 +117,9 @@ export class InMemoryHostFleetSource implements HostFleetSource {
   private current: HostFleetSnapshot;
   private revisionCounter: number;
   private readonly listeners = new Set<(snapshot: HostFleetSnapshot) => void>();
+  private readonly readFailedListeners = new Set<
+    (identityGeneration: number) => void
+  >();
 
   constructor(initial: HostFleetSnapshot) {
     this.current = initial;
@@ -136,6 +139,24 @@ export class InMemoryHostFleetSource implements HostFleetSource {
         this.listeners.delete(listener);
       },
     };
+  }
+
+  onReadFailed(
+    listener: (identityGeneration: number) => void,
+  ): SelectionSubscription {
+    this.readFailedListeners.add(listener);
+    return {
+      dispose: () => {
+        this.readFailedListeners.delete(listener);
+      },
+    };
+  }
+
+  /** Reports that a read under `identityGeneration` failed. */
+  publishReadFailed(identityGeneration: number): void {
+    for (const listener of Array.from(this.readFailedListeners)) {
+      listener(identityGeneration);
+    }
   }
 
   /** Publishes a new membership tuple at the next revision. */

@@ -919,6 +919,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * nothing, so `runIdentityTransition` puts it back.
    */
   private hasFleetAnswer = false;
+  /**
+   * The identity generation whose fleet read failed before any answer came
+   * (the port's `onReadFailed`). Read only while no fleet has answered for
+   * that generation, and only by {@link choosePeer}: a failed read lets an
+   * open pool serve, and it neither prunes evidence nor clears the pick,
+   * since it is no membership answer.
+   */
+  private fleetReadFailedGeneration: number | null = null;
   private identityKey: string | null = null;
   private identityGeneration = UNSET_IDENTITY_GENERATION;
 
@@ -1146,6 +1154,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     this.portSubscriptions.push(
       options.fleet.onChanged((snapshot) => {
         this.applyFleetSnapshot(snapshot, "published");
+      }),
+      options.fleet.onReadFailed((identityGeneration) => {
+        this.applyFleetReadFailed(identityGeneration);
       }),
     );
     // THE SEED READ IS NOT AN ANSWER unless it already names hosts. It is
@@ -2161,6 +2172,31 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     );
   }
 
+  /**
+   * A fleet read failed. Before any answer for this identity, the pool may
+   * serve on it (see {@link fleetReadFailedGeneration}); after one, a failed
+   * read changes nothing.
+   */
+  private applyFleetReadFailed(identityGeneration: number): void {
+    if (
+      identityGeneration !== this.identityGeneration ||
+      this.hasFleetAnswer ||
+      this.fleetReadFailedGeneration === identityGeneration
+    ) {
+      return;
+    }
+    this.fleetReadFailedGeneration = identityGeneration;
+    this.commit("fleet-shift");
+  }
+
+  /** Whether the fleet answered for this identity, or its read failed. */
+  private fleetAnsweredOrReadFailed(): boolean {
+    return (
+      this.hasFleetAnswer ||
+      this.fleetReadFailedGeneration === this.identityGeneration
+    );
+  }
+
   private ownershipAllowsAppWideSelection(entry: HostFleetEntry): boolean {
     return (
       !entry.teamOwned ||
@@ -2590,7 +2626,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   ): ServingPeer | null | "no-peer" {
     if (
       effectiveHostId === null &&
-      (!this.hasFleetAnswer ||
+      (!this.fleetAnsweredOrReadFailed() ||
         (!poolOpen && this.coldStartTargetHeld(targetHostId, leases, now)))
     ) {
       this.returnReady = null;
@@ -2693,7 +2729,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
 
     this.returnReady = null;
-    if (!poolOpen || !this.hasFleetAnswer) return "no-peer";
+    if (!poolOpen || !this.fleetAnsweredOrReadFailed()) return "no-peer";
     if (this.servedByComputer) this.poolAfterLoss = true;
     return POOL_SERVING_PEER;
   }

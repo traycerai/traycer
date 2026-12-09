@@ -398,6 +398,15 @@ export class DesktopHostFleetSource implements HostFleetSource {
   }
 
   /**
+   * Never called: the local-only fleet this port publishes first already
+   * answers, so a later failed registry read is no first answer to stand in
+   * for.
+   */
+  onReadFailed(): SelectionSubscription {
+    return { dispose: () => undefined };
+  }
+
+  /**
    * Re-reads this machine's identity and the account's registry rows, then
    * publishes ONE tuple. Safe to call at any time; a failed fetch publishes
    * nothing rather than clobbering known membership with a network error.

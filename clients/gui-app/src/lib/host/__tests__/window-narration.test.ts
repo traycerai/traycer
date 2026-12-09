@@ -27,6 +27,7 @@ import {
   useHostDoorStateStore,
 } from "@/stores/host/host-door-state-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { poolSessionPresence } from "@traycer-clients/shared/host-transport/remote/pool-session-presence";
 
@@ -1593,5 +1594,37 @@ describe("useWindowNarration when Traycer cloud refuses this app's version", () 
       kind: "narrating",
       variant: { kind: "update-host", hostId: "host-a" },
     });
+  });
+});
+
+describe("a host list that could not be read, with Traycer cloud open", () => {
+  afterEach(() => {
+    useSelectionAuthorityStore.getState().reset();
+  });
+
+  it("is served by the cloud through the real engine, with no host-list-unavailable card", () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [],
+      discovery: "pending",
+      pool: "ready",
+    });
+    const snapshot = authority.failFleetRead();
+
+    const state = deriveWindowNarration(
+      baseInput({
+        attached: true,
+        effectiveHostId: snapshot.effectiveHostId,
+        targetHostId: snapshot.targetHostId,
+        leases: snapshot.leases,
+        localHostExpected: false,
+        localHostId: null,
+        discoveryConcluded: true,
+        discoveryFailed: true,
+        servedByPool: snapshot.servingPeer?.kind === "pool",
+        noPeerPresentation: snapshot.noPeerPresentation,
+      }),
+    );
+
+    expect(state).toEqual({ kind: "silent" });
   });
 });

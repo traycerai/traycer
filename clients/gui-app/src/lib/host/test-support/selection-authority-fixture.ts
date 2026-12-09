@@ -39,6 +39,8 @@ export interface SelectionAuthorityFixture {
     localHostId: string | null,
   ) => SelectionAuthoritySnapshot;
   readonly openPool: () => SelectionAuthoritySnapshot;
+  /** The host-list read fails, as a phone or browser reports it. */
+  readonly failFleetRead: () => SelectionAuthoritySnapshot;
   readonly connectComputer: (hostId: string) => SelectionAuthoritySnapshot;
   readonly loseSession: (hostId: string) => SelectionAuthoritySnapshot;
   readonly succeedDial: (hostId: string) => SelectionAuthoritySnapshot;
@@ -244,6 +246,10 @@ export function mountTestSelectionAuthority(
     openPool: () => {
       if (pool === "disabled") throw new Error("The pool is not configured");
       return connect(POOL_HOST_ID);
+    },
+    failFleetRead: () => {
+      fleet.publishReadFailed(0);
+      return publish();
     },
     connectComputer: (hostId) => {
       requireComputerId(hostId);
