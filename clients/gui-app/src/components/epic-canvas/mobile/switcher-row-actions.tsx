@@ -105,8 +105,9 @@ function rowMenuEntries(
 ): ReadonlyArray<SidebarRowMenuEntry> {
   const { nodeId, kind, canMutate, renameRoute, deleteRoute } = input;
   const isTerminal = kind === "terminal";
-  // Only the unadopted arm explains itself; on Traycer cloud a control that
-  // needs a computer is shown disabled with no copy of its own.
+  // Only the unadopted arm explains itself; a control whose computer cannot
+  // take the write (on Traycer cloud, or a dead computer whoever serves) is
+  // shown disabled with no copy of its own.
   const blockedTooltip = (route: ChatWriteRoute): string | null =>
     route === "unavailable" ? CHAT_NOT_ADOPTED_COPY : null;
   const exportEntry = (

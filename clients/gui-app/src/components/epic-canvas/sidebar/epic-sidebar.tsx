@@ -1,9 +1,6 @@
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { applyAccountWrite } from "@/lib/persist/preference-storage";
-import {
-  useSelectionAuthorityStore,
-  type SelectionAuthorityStoreState,
-} from "@/stores/host/selection-authority-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { isCommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 /**
@@ -76,6 +73,7 @@ import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import {
   describeBlockedChatWrites,
+  readChatWriteRoute,
   resolveChatWriteRoute,
   useChatsByIdForWriteRoute,
 } from "@/hooks/epic/use-chat-write-route";
@@ -1955,23 +1953,37 @@ function useSelectedChatArchive(canMutate: boolean): SelectedChatArchiveAction {
     [selection.selectedVisibleIds, tree],
   );
   const ownerHostIds = useEpicNodeHostIds(selectedRootIds);
+  const chatsById = useChatsByIdForWriteRoute();
   // Each record is gated on the host its archive will be SENT to (a live
-  // stand-in when its owner is down), as the row's own control is.
-  const supported = useSyncExternalStore(subscribeRecordWriteRouting, () =>
-    (ownerHostIds.length === 0 ? [sessionHostId] : ownerHostIds).every(
-      (ownerHostId) => {
-        const hostId = readRecordWriteServingHostId(
-          ownerHostId ?? sessionHostId,
-          "epic.setChatArchived",
-          sessionHostId,
-        );
-        return (
-          hostId !== null &&
-          getNegotiatedHostMethods(hostId)?.has(SET_CHAT_ARCHIVED_METHOD) ===
-            true
-        );
-      },
-    ),
+  // stand-in when its owner is down): that host answers the method, and the
+  // row's own Archive rule lets it through.
+  const supported = useSyncExternalStore(
+    subscribeRecordWriteRouting,
+    () =>
+      (ownerHostIds.length === 0 ? [sessionHostId] : ownerHostIds).every(
+        (ownerHostId) => {
+          const hostId = readRecordWriteServingHostId(
+            ownerHostId ?? sessionHostId,
+            "epic.setChatArchived",
+            sessionHostId,
+          );
+          return (
+            hostId !== null &&
+            getNegotiatedHostMethods(hostId)?.has(SET_CHAT_ARCHIVED_METHOD) ===
+              true
+          );
+        },
+      ) &&
+      selectedRootIds.every(
+        (chatId) =>
+          readChatWriteRoute({
+            chatsById,
+            isChatRow: true,
+            nodeId: chatId,
+            sessionHostId,
+            method: "epic.setChatArchived",
+          }) === "registry-rpc",
+      ),
   );
   const selectedHasActiveAgent =
     sidebarIdsWithinRoots({
@@ -2692,28 +2704,32 @@ function useBulkDeleteUnavailable(
       isAgentId: (id) => isAgentRecord(recordById.get(id)),
     });
   }, [ids, recordById, tree]);
-  const isUnavailable = useCallback(
-    ({ servingPeer }: SelectionAuthorityStoreState) =>
-      servingPeer?.kind === "pool" &&
-      deleteIds.some(
-        (id) =>
-          resolveChatWriteRoute({
-            chatsById,
-            isChatRow: isAgentRecord(recordById.get(id)),
-            nodeId: id,
-            sessionHostId,
-          }) === "unavailable",
-      ),
-    [chatsById, deleteIds, recordById, sessionHostId],
+  // Each row's own Delete rule: a row whose computer cannot take the delete
+  // disables the whole action, whoever serves, and so does an unadopted row
+  // on Traycer cloud. On a computer the confirmation names unadopted rows
+  // instead (`blockedDeleteReason`).
+  const readUnavailable = useCallback(() => {
+    const servedByCloud =
+      useSelectionAuthorityStore.getState().servingPeer?.kind === "pool";
+    return deleteIds.some((id) => {
+      const route = readChatWriteRoute({
+        chatsById,
+        isChatRow: isAgentRecord(recordById.get(id)),
+        nodeId: id,
+        sessionHostId,
+        method: "epic.deleteChat",
+      });
+      return (
+        route === "computer-needed" ||
+        (servedByCloud && route === "unavailable")
+      );
+    });
+  }, [chatsById, deleteIds, recordById, sessionHostId]);
+  const unavailable = useSyncExternalStore(
+    subscribeRecordWriteRouting,
+    readUnavailable,
   );
-  const unavailable = useSelectionAuthorityStore(isUnavailable);
-  return {
-    unavailable,
-    readUnavailable: useCallback(
-      () => isUnavailable(useSelectionAuthorityStore.getState()),
-      [isUnavailable],
-    ),
-  };
+  return { unavailable, readUnavailable };
 }
 
 function SidebarBulkSelectionActions() {

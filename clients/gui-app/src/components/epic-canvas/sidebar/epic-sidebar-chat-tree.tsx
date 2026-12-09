@@ -1,5 +1,5 @@
 import { useStableValue } from "@/hooks/ui/use-stable-value";
-import { usePoolSidebarReparentBlocked } from "@/components/epic-canvas/dnd/sidebar-agent-reparent-route";
+import { useSidebarReparentBlocked } from "@/components/epic-canvas/dnd/sidebar-agent-reparent-route";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
@@ -3000,7 +3000,7 @@ function ChatRowButton(props: ChatRowButtonProps) {
     [epicId, nodeId, sourceHostId, viewTabId],
   );
   const dragDisabled = useDragSourceDisabled();
-  const reparentBlocked = usePoolSidebarReparentBlocked(nodeId, sessionHostId);
+  const reparentBlocked = useSidebarReparentBlocked(nodeId, sessionHostId);
   const {
     attributes,
     listeners,
@@ -3613,8 +3613,9 @@ interface ChatRowMenuEntriesProps {
   /**
    * Whether each of this row's registry-backed mutations can be sent. Anything
    * but `"registry-rpc"` disables that entry: `"unavailable"` with
-   * {@link CHAT_NOT_ADOPTED_COPY}, `"computer-needed"` (Traycer cloud serves
-   * and the computer it would be sent to is not ready) with no copy.
+   * {@link CHAT_NOT_ADOPTED_COPY}, `"computer-needed"` (the computer it would
+   * be sent to cannot take it: on Traycer cloud by the cloud's rule, and on a
+   * computer when that computer's lease is dead) with no copy.
    *
    * Never a doc write: on a host with a record plane the doc is not the
    * authority, so a local edit loses to record-wins on the next answer and the

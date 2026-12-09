@@ -59,9 +59,10 @@ export type ChatWriteRoute =
    */
   | "unavailable"
   /**
-   * The computer the write would be sent to cannot take it now (on Traycer
-   * cloud, not ready; on a computer, known to be down). The affordance is
-   * shown DISABLED, with no copy of its own; nothing is sent.
+   * The computer the write would be sent to cannot take it now
+   * (`readHostCannotTakeWrite`: on Traycer cloud by the cloud's rule, on a
+   * computer when it is known to be down). The affordance is shown DISABLED,
+   * with no copy of its own; nothing is sent.
    */
   | "computer-needed";
 

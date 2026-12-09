@@ -7,8 +7,6 @@ import {
   X,
 } from "lucide-react";
 import { useContext, useMemo, useState } from "react";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
   WorktreeBindingOwnerKind,
   WorktreeFolderIntent,
@@ -30,6 +28,7 @@ import {
   type EpicTerminalRefOverrides,
 } from "@/components/epic-canvas/renderers/chat-tile-focus-terminal";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
 import { useTerminalListFor } from "@/hooks/terminal/use-terminal-list-for-query";
 import { useWorktreeRetrySetupFor } from "@/hooks/worktree/use-worktree-retry-setup-mutation";
@@ -161,7 +160,9 @@ export function SetupCardSegment(props: {
   // `useFocusEpicTerminalSession` already scopes to the tab host.
   const focusTerminal = useFocusEpicTerminalSession(viewTabId);
   const tabClient = useTabHostClient();
-  const retryBlocked = useRetryBlocked(tabClient);
+  // Retry is shown disabled while the tab's computer cannot take it, rather
+  // than sending a retry nothing receives.
+  const retryBlocked = useHostCannotTakeWrite(useTabHostId());
   const retrySetup = useWorktreeRetrySetupFor(tabClient);
   const worktreeCreate = useWorktreeCreateForClient(tabClient);
   const terminalList = useTerminalListFor(tabClient, {
@@ -653,17 +654,6 @@ function OpenTerminalButton(props: {
       <ArrowRight aria-hidden />
     </Button>
   );
-}
-
-/**
- * The tab's computer cannot take a retry now (on Traycer cloud, not ready; on
- * a computer, known to be down): Retry is shown disabled rather than sending
- * a retry nothing receives.
- */
-function useRetryBlocked(
-  tabClient: HostClient<HostRpcRegistry> | null,
-): boolean {
-  return useHostCannotTakeWrite(tabClient?.getActiveHostId() ?? null);
 }
 
 function RetryButton(props: {

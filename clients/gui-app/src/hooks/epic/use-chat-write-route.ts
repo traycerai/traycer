@@ -168,6 +168,31 @@ function chatWriteTarget(
     : readRecordWriteServingHostId(ownerHostId, method, sessionHostId);
 }
 
+/**
+ * The route for one of a chat row's writes now: {@link resolveChatWriteRoute},
+ * then `"computer-needed"` when the computer that write would be sent to
+ * cannot take it ({@link readHostCannotTakeWrite}). The one rule for a row's
+ * control and for a selection that sends the same write to several rows.
+ */
+export function readChatWriteRoute(args: {
+  readonly chatsById: Readonly<Record<string, ChatProjection>>;
+  readonly isChatRow: boolean;
+  readonly nodeId: string;
+  readonly sessionHostId: string | null;
+  readonly method: ChatWriteMethod;
+}): ChatWriteRoute {
+  const route = resolveChatWriteRoute(args);
+  if (!args.isChatRow || route !== "registry-rpc") return route;
+  const chat = Object.hasOwn(args.chatsById, args.nodeId)
+    ? args.chatsById[args.nodeId]
+    : undefined;
+  return readHostCannotTakeWrite(
+    chatWriteTarget(chat, args.method, args.sessionHostId),
+  )
+    ? "computer-needed"
+    : route;
+}
+
 function subscribeChatWriteRoute(
   handle: OpenEpicStoreHandle | null,
   onStoreChange: () => void,
@@ -182,10 +207,10 @@ function subscribeChatWriteRoute(
 }
 
 /**
- * {@link resolveChatWriteRoute} against the live epic session, for one of the
+ * {@link readChatWriteRoute} against the live epic session, for one of the
  * row's chat writes: `"computer-needed"` when the computer that write would be
- * sent to cannot take it ({@link readHostCannotTakeWrite}), so the control is shown
- * disabled instead of sending to a computer that cannot answer.
+ * sent to cannot take it, so the control is shown disabled instead of sending
+ * to a computer that cannot answer.
  *
  * Returns a plain string union, so an unchanged verdict is `Object.is`-equal
  * and re-renders nobody.
@@ -216,23 +241,20 @@ export function useChatWriteRoute(
       subscribeChatWriteRoute(handle, onStoreChange),
     [handle],
   );
-  const getSnapshot = useCallback((): ChatWriteRoute => {
-    const chatsById =
-      handle === null ? EMPTY_CHATS_BY_ID : handle.store.getState().chats.byId;
-    const route = resolveChatWriteRoute({
-      chatsById,
-      isChatRow,
-      nodeId,
-      sessionHostId,
-    });
-    if (!isChatRow || route !== "registry-rpc") return route;
-    const chat = Object.hasOwn(chatsById, nodeId)
-      ? chatsById[nodeId]
-      : undefined;
-    return readHostCannotTakeWrite(chatWriteTarget(chat, method, sessionHostId))
-      ? "computer-needed"
-      : route;
-  }, [handle, isChatRow, method, nodeId, sessionHostId]);
+  const getSnapshot = useCallback(
+    (): ChatWriteRoute =>
+      readChatWriteRoute({
+        chatsById:
+          handle === null
+            ? EMPTY_CHATS_BY_ID
+            : handle.store.getState().chats.byId,
+        isChatRow,
+        nodeId,
+        sessionHostId,
+        method,
+      }),
+    [handle, isChatRow, method, nodeId, sessionHostId],
+  );
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 
