@@ -307,7 +307,7 @@ describe("<DraftsDialog />", () => {
     );
     await user.keyboard("{Enter}");
 
-    expect(screen.getByRole("checkbox", { name: "Start pages" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "New tasks" })).toBeTruthy();
     expect(actionsMock.openRow).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });
@@ -366,10 +366,10 @@ describe("<DraftsDialog />", () => {
     renderDialog({ activeEpicId: "epic-1", onClose: noop });
     openFilter();
 
-    toggle("Start pages");
+    toggle("New tasks");
     expect(optionIds()).not.toContain("d-landing");
     expect(optionIds()).toHaveLength(2);
-    toggle("Start pages");
+    toggle("New tasks");
 
     toggle("This task");
     expect(optionIds()).not.toContain("d-here");
@@ -386,7 +386,7 @@ describe("<DraftsDialog />", () => {
     openFilter();
 
     expect(screen.getByRole("checkbox", { name: "Other tasks" })).toBeTruthy();
-    expect(screen.getByRole("checkbox", { name: "Start pages" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "New tasks" })).toBeTruthy();
     expect(screen.queryByRole("checkbox", { name: "This task" })).toBeNull();
   });
 
@@ -411,7 +411,7 @@ describe("<DraftsDialog />", () => {
     renderDialog({ activeEpicId: null, onClose: noop });
     openFilter();
 
-    toggle("Start pages");
+    toggle("New tasks");
 
     expect(screen.getByText("No drafts match")).toBeTruthy();
   });
@@ -422,7 +422,7 @@ describe("<DraftsDialog />", () => {
     openFilter();
     trackSpy.mockClear();
 
-    toggle("Start pages");
+    toggle("New tasks");
 
     expect(trackSpy).toHaveBeenCalledTimes(1);
     expect(trackSpy).toHaveBeenCalledWith(AnalyticsEvent.DraftsFilterChanged, {

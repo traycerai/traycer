@@ -193,7 +193,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "tab.switch.byDigit",
     label: "Switch tab by number",
     description:
-      "Hold the primary leader modifier and press 1-9 to jump to that tab in the active Epic group, or in the start page's terminal panel.",
+      "Hold the primary leader modifier and press 1-9 to jump to that tab in the active Epic group, or in a new task's terminal panel.",
     category: "tabs",
     kind: "digit",
     defaultChord: "mod",
@@ -280,7 +280,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "tab.new",
     label: "New tab",
     description:
-      "Open a new blank tab in the active group; the inline opener is focused so you can pick what to open. On the start page, opens a new terminal tab instead.",
+      "Open a new blank tab in the active group; the inline opener is focused so you can pick what to open. On a new task, opens a new terminal tab instead.",
     category: "tabs",
     kind: "chord",
     defaultChord: "mod+t",
@@ -293,7 +293,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "tab.close",
     label: "Close tab",
     description:
-      "Close the active tab. On the last tab in a non-root group, the group collapses and the sibling absorbs. On the start page, closes the active terminal tab.",
+      "Close the active tab. On the last tab in a non-root group, the group collapses and the sibling absorbs. On a new task, closes the active terminal tab.",
     category: "tabs",
     kind: "chord",
     defaultChord: "mod+w",
@@ -333,7 +333,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "tab.close-all",
     label: "Close all tabs in group",
     description:
-      "Close every tab in the focused group. Non-root groups collapse afterwards. On the start page, closes every terminal tab.",
+      "Close every tab in the focused group. Non-root groups collapse afterwards. On a new task, closes every terminal tab.",
     category: "tabs",
     kind: "chord",
     // ⌘⇧⌥W - the "close" W family; all three modifiers signal the widest scope.
@@ -347,7 +347,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "tab.next",
     label: "Next tab",
     description:
-      "Activate the next tab in the focused group, or in the start page's terminal panel.",
+      "Activate the next tab in the focused group, or in a new task's terminal panel.",
     category: "tabs",
     kind: "chord",
     defaultChord: "mod+]",
@@ -360,7 +360,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "tab.prev",
     label: "Previous tab",
     description:
-      "Activate the previous tab in the focused group, or in the start page's terminal panel.",
+      "Activate the previous tab in the focused group, or in a new task's terminal panel.",
     category: "tabs",
     kind: "chord",
     defaultChord: "mod+[",
@@ -798,7 +798,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "app.terminal.toggle",
     label: "Toggle terminal panel",
     description:
-      "Show or hide the terminal panel on the start page. When several directories are attached, choose where to open it.",
+      "Show or hide the terminal panel on a new task. When several directories are attached, choose where to open it.",
     category: "app",
     kind: "chord",
     defaultChord: "mod+j",
@@ -811,7 +811,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "app.terminal.new",
     label: "New terminal",
     description:
-      "Open a new terminal tab in the start page's terminal panel, choosing a directory when several are attached.",
+      "Open a new terminal tab in a new task's terminal panel, choosing a directory when several are attached.",
     category: "app",
     kind: "chord",
     defaultChord: "mod+shift+j",
@@ -824,7 +824,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "app.browser.new",
     label: "New browser tab",
     description:
-      "Open a new browser tab in the start page's panel, on the selected device.",
+      "Open a new browser tab in a new task's panel, on the selected device.",
     category: "app",
     kind: "chord",
     // ⌘⌥B: B for browser, in the ⌘⌥ family the panel already uses (⌘⌥J
@@ -850,7 +850,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "app.terminal.maximize",
     label: "Maximize terminal panel",
     description:
-      "Toggle the start page's terminal panel between maximized and its docked width, revealing the panel if it is collapsed.",
+      "Toggle a new task's terminal panel between maximized and its docked width, revealing the panel if it is collapsed.",
     category: "app",
     kind: "chord",
     // ⌘⌥J extends the ⌘J terminal family; ⌥ marks the layout variant, the

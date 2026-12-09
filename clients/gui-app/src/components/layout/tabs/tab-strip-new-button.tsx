@@ -4,7 +4,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { useBindingForAction } from "@/stores/settings/keybinding-store";
 
-const NEW_TAB_PLACEHOLDER = "Start Page";
+const NEW_TAB_PLACEHOLDER = "New task";
 
 interface TabStripNewButtonProps {
   readonly onNewTab: () => void;

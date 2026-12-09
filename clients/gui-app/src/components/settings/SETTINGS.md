@@ -122,7 +122,7 @@ moves into a control, the coachmark does not take it back. Text fields and picke
 keep their own keys.
 Escape closes the guide and returns focus to its target, and it works from anywhere on the surface rather than only from the card or its target - unless a picker, menu or dialog is open, which answers its own Escape first.
 
-`onboarding-store` also keeps local setup progress, which the sidebar's progress ring and the start page's reminder count: -1 means not started, and a guide's length in `stores/onboarding/setup-guides.ts` means complete.
+`onboarding-store` also keeps local setup progress, which the sidebar's progress ring and the Getting started reminder count: -1 means not started, and a guide's length in `stores/onboarding/setup-guides.ts` means complete.
 That file is React-free and holds only what the stored format and those counts need: each guide's length and whether this shell can offer it.
 A guide gated out (`requiresBrowserView` on a build with no browser bridge) drops out of the numerator and the denominator alike.
 
@@ -147,7 +147,7 @@ Anchoring inside the drawer is what `guide-overlays.ts` is for: a modal surface 
 
 Getting started leads the sidebar in its own unlabeled Guide group, above
 Application. It uses the first settings leader digit; General uses the second.
-The start page offers the checklist through a persistent, dismissible toast once
+A new task offers the checklist through a persistent, dismissible toast once
 the first-task guide ends. Dismissing it is remembered locally across reloads;
 the checklist remains available in Settings. Completed checklists hide the toast.
 While this computer runs its own settings, the move's own invitation stands
@@ -410,7 +410,7 @@ different answers:
   A subgroup IS indexed, anchored on its inset card, so a result for one of
   its rows lands on the switch that reveals the row.
 - **Gated on DATA** ("Detected dev origins" and its Browser card, which render
-  only once a terminal has printed a local URL; the start page's Wallpaper
+  only once a terminal has printed a local URL; the Wallpaper group's Wallpaper
   effect, Effect strength and Tint rows, which render only once a wallpaper is
   chosen, and Tint only for the effect it adjusts; Layout's per-provider rows,
   which exist only for providers the watched host has reported) —

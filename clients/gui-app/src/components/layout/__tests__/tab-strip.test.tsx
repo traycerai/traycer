@@ -2327,7 +2327,7 @@ describe("<TabStrip />", () => {
     render(<RouterProvider router={router} />);
 
     const newTaskButton = await screen.findByRole("button", {
-      name: "Start Page",
+      name: "New task",
     });
     expect(
       anyTooltipHasText(`New task (${formatChordForDisplay("mod+n")})`),
