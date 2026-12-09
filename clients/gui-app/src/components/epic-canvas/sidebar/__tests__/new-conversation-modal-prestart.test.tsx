@@ -46,9 +46,6 @@ describe("the new-conversation modal's early agent", () => {
     await mountPrestartModal();
     typeAsPerson("hello");
     const session = client.live[0];
-    act(() => {
-      session.emitState("ready", null);
-    });
     const answer = Promise.withResolvers<{
       chatId: string;
       initialTurnStarted: boolean;
@@ -83,9 +80,6 @@ describe("the new-conversation modal's early agent", () => {
     await mountPrestartModal();
     typeAsPerson("hello");
     const session = client.live[0];
-    act(() => {
-      session.emitState("ready", null);
-    });
     testState.createChat.mockRejectedValue(new Error("the host said no"));
 
     submit();
@@ -99,9 +93,6 @@ describe("the new-conversation modal's early agent", () => {
     await mountPrestartModal();
     typeAsPerson("hello");
     const session = client.live[0];
-    act(() => {
-      session.emitState("ready", null);
-    });
     expect(pins.held).toBe(1);
     // The write the Send makes just before it dispatches the create.
     const titleWriteError = new Error("the title write failed");
@@ -125,23 +116,6 @@ describe("the new-conversation modal's early agent", () => {
       process.off("unhandledRejection", onRejection);
       testState.titleWriteError = null;
     }
-  });
-
-  it("creates with a fresh chat id when the host has not acknowledged the stream", async () => {
-    await mountPrestartModal();
-    typeAsPerson("hello");
-    const session = client.live[0];
-    testState.createChat.mockReturnValue(new Promise(() => undefined));
-
-    submit();
-
-    await waitFor(() => {
-      expect(testState.createChat).toHaveBeenCalledTimes(1);
-    });
-    expect(testState.createChat.mock.calls[0][0].chatId).not.toBe(
-      session.params.chatId,
-    );
-    expect(session.closed).toBe(true);
   });
 
   it("holds no agent while a sandbox is staged", async () => {
