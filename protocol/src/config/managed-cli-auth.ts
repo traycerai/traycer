@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { errorCode } from "./credentials-fs";
 
@@ -27,12 +27,30 @@ export function readCliAuthModeSync(hostDataDir: string): CliAuthMode {
   }
 }
 
+const MANAGED_MARKER = "managed\n";
+
+/**
+ * Marks the command line of the host whose data directory is `hostDataDir` as
+ * managed: the machine holds no person's sign-in, so its command line acts
+ * through the host's own door. The sandbox images write the same file at
+ * install; a host that is the only writer at its boot (the Automations pod)
+ * calls this. Replaced in one rename, so a reader never sees half of it.
+ */
+export async function writeManagedCliAuthMode(
+  hostDataDir: string,
+): Promise<void> {
+  const marker = markerPath(hostDataDir);
+  const staged = `${marker}.${process.pid}.tmp`;
+  await writeFile(staged, MANAGED_MARKER, { mode: 0o644 });
+  await rename(staged, marker);
+}
+
 function markerPath(hostDataDir: string): string {
   return join(hostDataDir, "cli-auth-mode");
 }
 
 function classifyMarker(marker: string): CliAuthMode {
-  return marker === "managed\n" ? "managed" : "interactive";
+  return marker === MANAGED_MARKER ? "managed" : "interactive";
 }
 
 function classifyMarkerError(error: unknown): CliAuthMode {

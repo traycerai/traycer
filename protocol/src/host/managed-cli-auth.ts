@@ -1,4 +1,3 @@
-import type { HostRpcRegistry } from "./registry";
 import { lazySchema } from "../framework/lazy-schema";
 import { z } from "zod";
 
@@ -14,14 +13,12 @@ export const MANAGED_CLI_UNCONFIRMED =
   "Could not confirm this machine's Traycer account.";
 export const MANAGED_CLI_RETRY = MANAGED_CLI_UNCONFIRMED + " Try again.";
 export const MANAGED_CLI_REFUSAL = "Sign-in is managed for this machine.";
-
-export const MANAGED_CLI_UNARY_METHODS = [
-  "host.status",
-  "lifecycle.claimShutdown",
-  "lifecycle.commitShutdown",
-  "lifecycle.releaseShutdown",
-  "worktree.listBindingsForEpic",
-] as const satisfies readonly (keyof HostRpcRegistry & string)[];
+/** `MANAGED_NEEDS_PERSON`: a method that reads or acts on a person's data, from a command line that acts for no one. */
+export const MANAGED_CLI_NEEDS_PERSON =
+  "This machine's command line acts for no one, so it can't reach a person's tasks, chats or agents here. Use the Traycer app, signed in.";
+/** `MANAGED_NARROW`: a team's machine whose command line acts for no member reaches only status and stopping. */
+export const MANAGED_CLI_NARROW =
+  "This machine's command line acts for no team member, so it can only check status and stop Traycer here. Use the Traycer app, signed in.";
 
 const userIdentitySchema = lazySchema(() =>
   z.object({

@@ -1,9 +1,10 @@
 import {
   encodeManagedCliOpen,
+  MANAGED_CLI_NARROW,
+  MANAGED_CLI_NEEDS_PERSON,
   MANAGED_CLI_REFUSAL,
   MANAGED_CLI_WAITING,
   MANAGED_CLI_RPC_PATH,
-  MANAGED_CLI_UNARY_METHODS,
 } from "@traycer/protocol/host/managed-cli-auth";
 import {
   isManagedCliAuth,
@@ -495,7 +496,6 @@ export async function requireHostRpcCapabilityAtEndpoint(
   endpoint: HostTransportEndpoint,
   capability: string,
 ): Promise<void> {
-  if (isManagedCliAuth()) throw managedSignInRefusal();
   if (
     endpoint.websocketUrl === null ||
     !isValidLocalHostWebsocketUrl(endpoint.websocketUrl)
@@ -919,7 +919,17 @@ function recordingSocketFactory(localDoor: LocalHostDoor): IWebSocketFactory {
   };
 }
 
-const managedMethods = new Set<string>(MANAGED_CLI_UNARY_METHODS);
+/**
+ * The refusal an older host's managed door gives a method it does not take:
+ * shown as this machine's managed sign-in line, and marked so a read can go
+ * on to the shared file as it did before the door took it.
+ */
+const olderDoorRefusals = new WeakSet<object>();
+
+/** Whether `error` is an older managed door's refusal of the method asked. */
+export function isOlderManagedDoorRefusal(error: unknown): boolean {
+  return typeof error === "object" && error !== null && olderDoorRefusals.has(error);
+}
 
 async function requestWithManagedHostAuth<
   Method extends keyof HostRpcRegistry & string,
@@ -929,7 +939,6 @@ async function requestWithManagedHostAuth<
   endpoint: HostTransportEndpoint,
   dispatch: HostRpcDispatch,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
-  if (!managedMethods.has(method)) throw managedSignInRefusal();
   if (
     endpoint.websocketUrl === null ||
     !isValidLocalHostWebsocketUrl(endpoint.websocketUrl)
@@ -980,6 +989,28 @@ async function requestWithManagedHostAuth<
       throw managedUnavailable(true);
     if (refusal instanceof HostRpcError && refusal.code === "UNAUTHORIZED")
       throw managedUnavailable(false);
+    // The managed door's own refusals: this machine's command line acts for
+    // no one, or for no team member.
+    if (
+      refusal instanceof HostRpcError &&
+      (refusal.code === "MANAGED_NEEDS_PERSON" ||
+        refusal.code === "MANAGED_NARROW")
+    )
+      throw cliError({
+        code: CLI_ERROR_CODES.AUTH_REJECTED,
+        message:
+          refusal.code === "MANAGED_NEEDS_PERSON"
+            ? MANAGED_CLI_NEEDS_PERSON
+            : MANAGED_CLI_NARROW,
+        details: null,
+        exitCode: 1,
+      });
+    // Only a door from before those codes answers a bare VERB_NOT_ALLOWED.
+    if (refusal instanceof HostRpcError && refusal.code === "VERB_NOT_ALLOWED") {
+      const older = managedSignInRefusal();
+      olderDoorRefusals.add(older);
+      throw older;
+    }
     throw error;
   }
 }

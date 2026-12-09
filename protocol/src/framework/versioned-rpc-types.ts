@@ -23,6 +23,13 @@ export const RPC_ERROR_CODES = [
   // Additive and degrade-safe: old peers narrow the unknown code to
   // RPC_ERROR while preserving the response status and message.
   "VERB_NOT_ALLOWED",
+  // The machine's managed command line acts for no person and the method needs
+  // one; or it acts for no team member and has only the narrow methods. Its
+  // own codes, so a command line never reads them as an older door's
+  // VERB_NOT_ALLOWED. Additive: an old peer narrows them to RPC_ERROR, keeping
+  // status and message.
+  "MANAGED_NEEDS_PERSON",
+  "MANAGED_NARROW",
   "E_HOST_UNSUPPORTED",
   "WORKTREE_BUSY",
   "WORKTREE_HOLDERS_CHANGED",
