@@ -263,6 +263,15 @@ interface BrowserViewManagerOptions {
     input: BrowserViewEnsureTab,
     webContents: BrowserViewWebContents,
   ) => Promise<BrowserStorageState | null>;
+  /**
+   * Whether the seed's site was removed from the tab's jar after the seed was
+   * taken: its localStorage script would then write back storage the person
+   * cleared, so it is dropped before the tab's first navigation.
+   */
+  readonly seedIsStale: (
+    input: BrowserViewEnsureTab,
+    webContents: BrowserViewWebContents,
+  ) => boolean;
   readonly observePrimaryProfileOrigin: (
     url: string,
     webContents: BrowserViewWebContents,
@@ -610,6 +619,7 @@ export class BrowserViewManager {
       attachRendererGuest: options.attachRendererGuest,
       releaseRendererGuest: options.releaseRendererGuest,
       seedStorageState: options.seedStorageState,
+      seedIsStale: options.seedIsStale,
       closeEntry: (entry) => this.closeEntry(entry),
       releaseIsolatedSessionStorage: (entry) => {
         this.releaseIsolatedSessionStorage(entry);

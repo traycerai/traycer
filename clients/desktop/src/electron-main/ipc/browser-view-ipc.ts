@@ -880,6 +880,24 @@ export function registerBrowserViewIpc(
       }
       return { cookies: [], origins };
     },
+    // The gate the seed's cookies passed at provisioning, asked again as the
+    // home accepts the tab: a removal of its site since then, a Settings or
+    // tab clear included, keeps the seed's localStorage script off the page.
+    seedIsStale: (input, webContents) => {
+      const scope = registrableDomainForUrl(input.requestedUrl);
+      if (scope === null || input.seedStorageState === null) return false;
+      const { homePartition, primaryJar } = input.seedStorageState;
+      if (homePartition !== null) {
+        return isHomePartitionSeedStale(homePartition, input.hostId, scope);
+      }
+      const durablePartition = durablePrimaryPartition();
+      return (
+        durablePartition !== null &&
+        webContents.session ===
+          ensureBrowserViewSessionForPartition(durablePartition) &&
+        isPrimaryJarWriteStale(primaryJar, scope)
+      );
+    },
     observePrimaryProfileOrigin: (url, webContents, profile) => {
       // The primary capture reads the shared jar only. Isolated and remote
       // partitions must never enter it.
