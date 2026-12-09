@@ -559,12 +559,16 @@ export function mountOnThePool(
   access: ChatAccessFixture,
   source: ChatSourceFixture,
 ): Promise<Mounted> {
-  return mountOnThePoolBoundTo(HOST_ID, access, source);
+  return mountOnThePoolBoundTo(HOST_ID, AT_REST, access, source);
 }
 
-/** The tile's bound host is `tabHostId`: its node and its tab both carry it. */
+/**
+ * The tile's bound host is `tabHostId`: its node and its tab both carry it.
+ * `serving` is what the serving witness first says of the chat.
+ */
 export async function mountOnThePoolBoundTo(
   tabHostId: string,
+  serving: ChatServing,
   access: ChatAccessFixture,
   source: ChatSourceFixture,
 ): Promise<Mounted> {
@@ -577,7 +581,7 @@ export async function mountOnThePoolBoundTo(
     });
     act(() => {
       mounted.witnessClient.sessions[0]?.emit(
-        { kind: "serving", hasBinaryPayload: false, serving: AT_REST },
+        { kind: "serving", hasBinaryPayload: false, serving },
         null,
       );
     });

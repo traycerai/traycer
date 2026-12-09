@@ -86,6 +86,7 @@ const poolActionHarness = vi.hoisted(() => {
     },
     directory: {
       knownHostIds: () => [],
+      getLocalHostId: () => null,
       refresh: vi.fn(),
       findById: (hostId: string) =>
         poolActionHarness.directoryEntry?.hostId === hostId

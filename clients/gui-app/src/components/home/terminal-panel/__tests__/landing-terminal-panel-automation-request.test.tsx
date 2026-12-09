@@ -53,7 +53,11 @@ const world = vi.hoisted(() => ({
   },
   hostBinding: {
     auth: { openSandboxAutomation: vi.fn(), getSandboxAutomation: vi.fn() },
-    directory: { refresh: vi.fn() },
+    directory: {
+      refresh: vi.fn(),
+      onChange: () => ({ dispose() {} }),
+      getLocalHostId: () => null,
+    },
   },
   request:
     vi.fn<

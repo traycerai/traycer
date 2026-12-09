@@ -282,6 +282,10 @@ import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rp
 import { describeCloudChatRefusal } from "@/lib/chats/cloud-chat-refusal";
 import { useHostBinding, useOptionalHostClient } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import {
+  ChatTileSessionContext,
+  type ChatTileSessionValue,
+} from "@/components/chat/chat-tile-session-context";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
@@ -794,7 +798,14 @@ function useChatTileTranscript(
     ),
     () => handle?.store.getState().poolChatIdentityMismatch === true,
   );
-  return { handle, servingHostId, eviction, snapshotLoaded, identityMismatch };
+  return {
+    handle,
+    address: binding?.address ?? null,
+    servingHostId,
+    eviction,
+    snapshotLoaded,
+    identityMismatch,
+  };
 }
 
 /**
@@ -967,13 +978,24 @@ function LiveChatTile(props: ChatTileProps) {
   // render, immediately after the disposal.
   const epicParked = useEpicParked(epicId);
   const servingKey = { hostId: tabHostId, epicId, chatId: node.id };
-  const { handle, servingHostId, eviction, snapshotLoaded, identityMismatch } =
-    useChatTileTranscript(
-      node,
-      servingKey,
-      chatRecord !== null || isCrossHostOpen || recordlessEvidence,
-      epicParked,
-    );
+  const {
+    handle,
+    address,
+    servingHostId,
+    eviction,
+    snapshotLoaded,
+    identityMismatch,
+  } = useChatTileTranscript(
+    node,
+    servingKey,
+    chatRecord !== null || isCrossHostOpen || recordlessEvidence,
+    epicParked,
+  );
+  // The session this tile acquired, for the transcript's own readers of it.
+  const tileSession = useMemo<ChatTileSessionValue | null>(
+    () => (address === null ? null : { epicId, address, hostId: tabHostId }),
+    [address, epicId, tabHostId],
+  );
   // After the transcript's serving read has its own retain: a click that
   // placed this tile parked the serving state its open was decided on until
   // now.
@@ -1180,21 +1202,23 @@ function LiveChatTile(props: ChatTileProps) {
             <ChatStateLineContext value={stateLine}>
               <PaneActivationFocusIntentContext value={loadFocusHold.intent}>
                 <ChatLoadAutofocusContext value={loadFocusHold.loadAutofocus}>
-                  <ChatTileSessionView
-                    titleOwner={titleOwner}
-                    handle={handle}
-                    node={node}
-                    viewTabId={viewTabId}
-                    tileId={props.tileId}
-                    isActive={isActive}
-                    currentEpicId={epicId}
-                    ownerHostId={tabHostId}
-                    restingSandbox={wakeOf(sandbox)}
-                    evictedSend={evictedSend}
-                    readOnlyNotice={readOnlyNotice}
-                    isLiveSession
-                    preContent={preContentFrame}
-                  />
+                  <ChatTileSessionContext value={tileSession}>
+                    <ChatTileSessionView
+                      titleOwner={titleOwner}
+                      handle={handle}
+                      node={node}
+                      viewTabId={viewTabId}
+                      tileId={props.tileId}
+                      isActive={isActive}
+                      currentEpicId={epicId}
+                      ownerHostId={tabHostId}
+                      restingSandbox={wakeOf(sandbox)}
+                      evictedSend={evictedSend}
+                      readOnlyNotice={readOnlyNotice}
+                      isLiveSession
+                      preContent={preContentFrame}
+                    />
+                  </ChatTileSessionContext>
                 </ChatLoadAutofocusContext>
               </PaneActivationFocusIntentContext>
             </ChatStateLineContext>
