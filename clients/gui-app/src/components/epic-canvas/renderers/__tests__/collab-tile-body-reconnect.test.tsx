@@ -13,6 +13,8 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { Editor as TiptapEditor } from "@tiptap/core";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { observeOwedArtifactImages } from "@/lib/artifacts/owed-artifact-images";
 import type { ComponentProps, ReactElement } from "react";
 import {
   afterEach,
@@ -1022,6 +1024,9 @@ function makeImageBodySeed(docGuid: string, src: string): HostBodySeed {
   return seed;
 }
 
+/** Whether the handover clients' servers hold the pasted image's bytes. */
+const attachmentOnServers = { held: false };
+
 function handoverClient(
   hostId: string,
   onCreate: ((request: CreateCommentThreadRequest) => void) | undefined,
@@ -1040,6 +1045,10 @@ function handoverClient(
           onCreate?.(request);
           return reply ?? { threadId: "thread-handover" };
         },
+        "epic.fetchArtifactAttachment": () =>
+          attachmentOnServers.held
+            ? { ok: true, bytesBase64: "AQID", mediaType: "image/png" }
+            : { ok: false, reason: "missing" },
       },
     }),
   });
@@ -2680,6 +2689,11 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         imageOperations.commit.mockReset();
         imageOperations.abort.mockReset();
         realImagePaste.enabled = true;
+        attachmentOnServers.held = false;
+        for (const server of ["server-a", "server-b"])
+          recordNegotiatedHostManifest(server, {
+            "epic.fetchArtifactAttachment": { major: 1, minor: 1 },
+          });
         imageOperations.prepareBytes.mockReset();
         // The session is the one the image's owner finds in the registry once
         // its tile is gone: same epic, same account, stamped with its client.
@@ -2779,7 +2793,6 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
       interface ImageInBody {
         readonly src: string;
-        readonly pasteId: string | null;
         readonly textBefore: string;
       }
 
@@ -2789,10 +2802,6 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           if (node.type.name === "image")
             found.push({
               src: String(node.attrs.src),
-              pasteId:
-                typeof node.attrs.pasteId === "string"
-                  ? node.attrs.pasteId
-                  : null,
               textBefore: editor.state.doc.textBetween(0, pos, "|"),
             });
         });
@@ -2810,10 +2819,8 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           for (const child of parent.toArray()) {
             if (!(child instanceof Y.XmlElement)) continue;
             if (child.nodeName === "image") {
-              const pasteId: unknown = child.getAttribute("pasteId");
               found.push({
                 src: String(child.getAttribute("src")),
-                pasteId: typeof pasteId === "string" ? pasteId : null,
                 textBefore: "",
               });
             }
@@ -2923,23 +2930,6 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         ]);
       });
 
-      it("while the commit is pending the inserted node carries a pasteId, and once it lands the node carries none", async () => {
-        const m = await mountMovable(plainSeed());
-        const heldCommit = deferred<unknown>();
-        imageOperations.commit.mockReturnValue(heldCommit.promise);
-        m.pasteImage();
-        await waitFor(() => expect(imageOperations.commit).toHaveBeenCalled());
-
-        const pending = images(m.editor);
-        expect(pending).toHaveLength(1);
-        expect(pending[0].pasteId).toEqual(expect.any(String));
-
-        heldCommit.resolve({ committed: true });
-
-        await waitFor(() => expect(images(m.editor)[0].pasteId).toBeNull());
-        expect(images(m.editor)).toHaveLength(1);
-      });
-
       /**
        * The tile pasted the image and then went away: it closed, or the
        * least-recently-used surface was evicted while its session stayed warm.
@@ -2986,30 +2976,53 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           "server-b",
         ]);
         expect(m.prepares[1].bytes).toEqual(m.prepares[0].bytes);
-        await waitFor(() =>
-          expect(sessionImages(m).map((i) => i.pasteId)).toEqual([null]),
-        );
+        expect(sessionImages(m)).toHaveLength(1);
         expect(reportableErrorToast).not.toHaveBeenCalled();
       });
 
-      it("a tile's lost hands over with retryLost false; one more unknown-operation rolls back", async () => {
+      it("a lost operation is no refusal: the owner prepares again once, then waits for a session change and commits on the next server, and the image stays", async () => {
         const m = await mountMovable(plainSeed());
-        imageOperations.commit.mockResolvedValue({
-          status: "unknown-operation",
+        const outcomes: string[] = [];
+        const settled = deferred<void>();
+        const stop = observeOwedArtifactImages({
+          owed: () => undefined,
+          settled: (_image, outcome) => {
+            outcomes.push(outcome);
+            settled.resolve();
+          },
         });
+        imageOperations.commit.mockImplementation((client: unknown) =>
+          client === m.clientA
+            ? Promise.resolve({ status: "unknown-operation" })
+            : Promise.resolve({ committed: true }),
+        );
 
         m.pasteImage();
-
-        await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
-        expect(reportableErrorToast).toHaveBeenCalledTimes(1);
-        expect(reportableErrorToast).toHaveBeenCalledWith(
-          "Couldn't add the image to this artifact.",
-          expect.anything(),
-          expect.anything(),
+        // The tile's own commit, then the owner's round and its one immediate
+        // second prepare: all on the server that lost the operation.
+        await waitFor(() =>
+          expect(
+            imageOperations.commit.mock.calls.filter(
+              ([client]) => client === m.clientA,
+            ),
+          ).toHaveLength(3),
         );
-        // The tile's own answer and the owner's: two in all, not three.
-        expect(imageOperations.commit).toHaveBeenCalledTimes(2);
-        expect(images(m.editor)).toEqual([]);
+        expect(reportableErrorToast).not.toHaveBeenCalled();
+        expect(sessionImages(m)).toHaveLength(1);
+
+        m.moveSession();
+        await settled.promise;
+        stop();
+
+        expect(outcomes).toEqual(["committed"]);
+        expect(imageOperations.commit).toHaveBeenCalledWith(
+          m.clientB,
+          NODE_A.id,
+          expect.any(String),
+          0,
+        );
+        expect(sessionImages(m)).toHaveLength(1);
+        expect(reportableErrorToast).not.toHaveBeenCalled();
       });
 
       /**
@@ -3034,26 +3047,17 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         return m;
       }
 
-      it("closing the tile mid-Finish, then that Finish commits: the owner sends nothing again, clears pasteId and keeps the image", async () => {
-        // Any second send would be refused, so it would show as a removal.
-        const refusal = HostRpcError.fromWireEnvelope(
-          { code: "E_READ_ONLY", message: "This artifact is read-only." },
-          "finish-image-refused",
-          "epic.finishArtifactImage",
-        );
-        markTargetAnswer(refusal);
+      it("closing the tile mid-Finish ignores the tile's own commit's answer: the owner commits it again, once, and the image stays", async () => {
         const m = await closeTheTileMidFinish(
           (held) => held.resolve({ committed: true }),
-          () => Promise.reject(refusal),
+          () => Promise.resolve({ committed: true }),
         );
 
         await waitFor(() =>
-          expect(sessionImages(m).map((image) => image.pasteId)).toEqual([
-            null,
-          ]),
+          expect(imageOperations.commit).toHaveBeenCalledTimes(2),
         );
-        expect(imageOperations.prepareBytes).toHaveBeenCalledTimes(1);
-        expect(imageOperations.commit).toHaveBeenCalledTimes(1);
+        expect(imageOperations.prepareBytes).toHaveBeenCalledTimes(2);
+        expect(sessionImages(m)).toHaveLength(1);
         expect(reportableErrorToast).not.toHaveBeenCalled();
       });
 
@@ -3086,11 +3090,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
             0,
           ),
         );
-        await waitFor(() =>
-          expect(sessionImages(m).map((image) => image.pasteId)).toEqual([
-            null,
-          ]),
-        );
+        expect(sessionImages(m)).toHaveLength(1);
         expect(m.prepares.map((p) => p.server)).toEqual([
           "server-a",
           "server-b",
@@ -3098,7 +3098,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         expect(reportableErrorToast).not.toHaveBeenCalled();
       });
 
-      it("closing the tile mid-Finish, then that Finish is refused: the owner removes the node and toasts once, without a second send", async () => {
+      it("closing the tile mid-Finish ignores the tile's own refusal: the owner commits it again, the image stays and nothing is shown", async () => {
         const refusal = HostRpcError.fromWireEnvelope(
           { code: "E_READ_ONLY", message: "This artifact is read-only." },
           "finish-image-refused",
@@ -3110,6 +3110,25 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           () => Promise.resolve({ committed: true }),
         );
 
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledTimes(2),
+        );
+        expect(sessionImages(m)).toHaveLength(1);
+        expect(reportableErrorToast).not.toHaveBeenCalled();
+      });
+
+      it("closing the tile mid-Finish, then the owner's own commit is refused with no bytes on the server: the owner removes the image and toasts once", async () => {
+        const refusal = HostRpcError.fromWireEnvelope(
+          { code: "E_READ_ONLY", message: "This artifact is read-only." },
+          "finish-image-refused",
+          "epic.finishArtifactImage",
+        );
+        markTargetAnswer(refusal);
+        const m = await closeTheTileMidFinish(
+          (held) => held.resolve({ committed: true }),
+          () => Promise.reject(refusal),
+        );
+
         await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
         expect(reportableErrorToast).toHaveBeenCalledTimes(1);
         expect(reportableErrorToast).toHaveBeenCalledWith(
@@ -3118,51 +3137,53 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           expect.anything(),
         );
         expect(sessionImages(m)).toEqual([]);
-        expect(imageOperations.prepareBytes).toHaveBeenCalledTimes(1);
-        expect(imageOperations.commit).toHaveBeenCalledTimes(1);
+        expect(imageOperations.prepareBytes).toHaveBeenCalledTimes(2);
+        expect(imageOperations.commit).toHaveBeenCalledTimes(2);
       });
 
-      it("a refusal after a move removes only the new node; the same image committed earlier elsewhere in the document stays", async () => {
-        const m = await mountMovable(seedWithCommittedImage());
-        const refusal = HostRpcError.fromWireEnvelope(
-          { code: "E_READ_ONLY", message: "This artifact is read-only." },
-          "finish-image-b",
-          "epic.finishArtifactImage",
-        );
-        markTargetAnswer(refusal);
-        const heldCommit = deferred<unknown>();
-        imageOperations.commit.mockImplementation((client: unknown) =>
-          client === m.clientA ? heldCommit.promise : Promise.reject(refusal),
-        );
-        m.editor.commands.setTextSelection(1);
-        m.pasteImage();
-        await waitFor(() =>
-          expect(imageOperations.commit).toHaveBeenCalledWith(
-            m.clientA,
-            NODE_A.id,
-            "op-server-a-1",
-            0,
-          ),
-        );
-        expect(images(m.editor).map((i) => i.pasteId)).toEqual([
-          expect.any(String),
-          null,
-        ]);
-        m.move();
-        m.endMove();
-        heldCommit.resolve({ status: "unknown-operation" });
+      it.each([
+        ["no bytes on the server", false, 0],
+        ["the bytes on the server", true, 2],
+      ] as const)(
+        "a refusal after a move, with %s, removes every image at its src, including one committed earlier elsewhere, only when the server holds none",
+        async (_name, held, remaining) => {
+          const m = await mountMovable(seedWithCommittedImage());
+          attachmentOnServers.held = held;
+          const refusal = HostRpcError.fromWireEnvelope(
+            { code: "E_READ_ONLY", message: "This artifact is read-only." },
+            "finish-image-b",
+            "epic.finishArtifactImage",
+          );
+          markTargetAnswer(refusal);
+          const heldCommit = deferred<unknown>();
+          imageOperations.commit.mockImplementation((client: unknown) =>
+            client === m.clientA ? heldCommit.promise : Promise.reject(refusal),
+          );
+          m.editor.commands.setTextSelection(1);
+          m.pasteImage();
+          await waitFor(() =>
+            expect(imageOperations.commit).toHaveBeenCalledWith(
+              m.clientA,
+              NODE_A.id,
+              "op-server-a-1",
+              0,
+            ),
+          );
+          expect(images(m.editor)).toHaveLength(2);
+          m.move();
+          m.endMove();
+          heldCommit.resolve({ status: "unknown-operation" });
 
-        await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
-        expect(reportableErrorToast).toHaveBeenCalledTimes(1);
-        expect(reportableErrorToast).toHaveBeenCalledWith(
-          "Couldn't add the image to this artifact.",
-          expect.anything(),
-          expect.anything(),
-        );
-        expect(images(m.editor)).toMatchObject([
-          { src: "images/shot.png", pasteId: null },
-        ]);
-      });
+          await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
+          expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+          expect(reportableErrorToast).toHaveBeenCalledWith(
+            "Couldn't add the image to this artifact.",
+            expect.anything(),
+            expect.anything(),
+          );
+          expect(images(m.editor)).toHaveLength(remaining);
+        },
+      );
 
       it("closing the tile during the wait inserts nothing and aborts the operation", async () => {
         const m = await mountMovable(plainSeed());

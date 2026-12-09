@@ -11,7 +11,6 @@ import {
   type ArtifactDocumentNodeContract,
 } from "@traycer/protocol/persistence/epic/artifact-document-contract";
 import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
-import { ARTIFACT_IMAGE_PASTE_ID_ATTR } from "@/editor-core/nodes/image/artifact-image-node";
 
 /**
  * Replay reads persisted bodies, compares them and writes the decoded document
@@ -114,30 +113,14 @@ export const artifactReplaySchema = new Schema({
   marks: replayMarks(),
 });
 
-/**
- * Attributes a proof does not count although the host lists them. They mark
- * a write this app has not finished (an image whose bytes are still owed) and
- * are removed when it finishes, so they are never part of what a successor
- * must hold, and a computer on a host that does not keep them yet would
- * otherwise never seed a body that proves equal while one is pending.
- */
-const TRANSIENT_NODE_ATTRIBUTES: ReadonlyMap<
-  string,
-  ReadonlySet<string>
-> = new Map([["image", new Set([ARTIFACT_IMAGE_PASTE_ID_ATTR])]]);
-
-/**
- * `declared` without the attributes the host contract does not list, and
- * without `transient` ones.
- */
+/** `declared` without the attributes the host contract does not list. */
 function hostKept(
   declared: Readonly<Record<string, AttributeSpec>> | undefined,
   host: ArtifactDocumentAttributesContract | undefined,
-  transient: ReadonlySet<string> | undefined,
 ): Record<string, AttributeSpec> | undefined {
   if (declared === undefined || host === undefined) return declared;
-  const kept = Object.entries(declared).filter(
-    ([name]) => Object.hasOwn(host, name) && transient?.has(name) !== true,
+  const kept = Object.entries(declared).filter(([name]) =>
+    Object.hasOwn(host, name),
   );
   return kept.length === Object.keys(declared).length
     ? declared
@@ -185,7 +168,6 @@ function proofNodes() {
       Object.hasOwn(HOST_ARTIFACT_DOCUMENT_NODES, name)
         ? HOST_ARTIFACT_DOCUMENT_NODES[name].attributes
         : undefined,
-      TRANSIENT_NODE_ATTRIBUTES.get(name),
     );
     if (attrs !== spec.attrs) nodes = nodes.update(name, { ...spec, attrs });
   });
@@ -200,7 +182,6 @@ function proofMarks() {
       Object.hasOwn(HOST_ARTIFACT_DOCUMENT_MARKS, name)
         ? HOST_ARTIFACT_DOCUMENT_MARKS[name]
         : undefined,
-      undefined,
     );
     if (attrs !== spec.attrs) marks = marks.update(name, { ...spec, attrs });
   });

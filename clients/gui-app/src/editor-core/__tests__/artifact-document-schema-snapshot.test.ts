@@ -148,21 +148,9 @@ function describeSchema(): Record<string, TypeShape> {
 }
 
 describe("artifact document schema", () => {
-  it("is the schema from before, plus one inline atom `mention` node and the image node's `pasteId` attribute", () => {
+  it("is the schema from before, plus one inline atom `mention` node", () => {
     const expected: Record<string, TypeShape> = {
       ...SCHEMA_BEFORE_MENTION,
-      image: node(
-        "block",
-        null,
-        {
-          src: null,
-          alt: null,
-          attachmentHash: null,
-          mediaType: null,
-          pasteId: null,
-        },
-        "plain",
-      ),
       mention: node(
         "inline",
         null,

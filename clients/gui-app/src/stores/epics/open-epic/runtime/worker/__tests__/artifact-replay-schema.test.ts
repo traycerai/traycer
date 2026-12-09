@@ -210,14 +210,12 @@ describe("artifactReplaySchema", () => {
 });
 
 describe("artifactProofSchema", () => {
-  it("declares on each node and mark exactly the attributes the host contract lists, but for an image's transient pasteId", () => {
+  it("declares on each node and mark exactly the attributes the host contract lists", () => {
     for (const [name, contract] of Object.entries(
       HOST_ARTIFACT_DOCUMENT_NODES,
     )) {
       expect(nodeAttributes(artifactProofSchema, name).sort()).toEqual(
-        Object.keys(contract.attributes)
-          .filter((attribute) => !(name === "image" && attribute === "pasteId"))
-          .sort(),
+        Object.keys(contract.attributes).sort(),
       );
     }
     for (const [name, attributes] of Object.entries(
@@ -251,7 +249,7 @@ describe("artifactProofSchema", () => {
   // is derived from the contract, not kept by hand: an attribute leaves it
   // when the host starts declaring it, and one only the editor declares
   // joins it.
-  it("leaves out only the attributes the host does not keep, and an image's transient pasteId", () => {
+  it("leaves out only the attributes the host does not keep", () => {
     const left: string[] = [];
     for (const name of Object.keys(artifactReplaySchema.nodes)) {
       const kept = new Set(nodeAttributes(artifactProofSchema, name));
@@ -266,56 +264,12 @@ describe("artifactProofSchema", () => {
 
     expect(left).toEqual([
       "node orderedList.type",
-      "node image.pasteId",
       "node tableHeader.align",
       "node tableCell.align",
       "mark link.rel",
       "mark link.class",
       "mark link.title",
     ]);
-  });
-
-  it("a body holding an owed image (pasteId) proves equal to a seed whose image has no pasteId", () => {
-    const name = artifactBodyFragmentName("spec-proof-owed-image");
-    const body = (attrs: Record<string, unknown>): Y.Doc =>
-      prosemirrorJSONToYDoc(
-        artifactReplaySchema,
-        {
-          type: "doc",
-          content: [
-            {
-              type: "image",
-              attrs: {
-                src: "images/shot.png",
-                alt: "shot.png",
-                attachmentHash: "b".repeat(64),
-                mediaType: "image/png",
-                ...attrs,
-              },
-            },
-          ],
-        },
-        name,
-      );
-    const read = (doc: Y.Doc, schema: Schema) =>
-      yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment(name), schema);
-    const owed = body({ pasteId: "paste-1" });
-    const seed = body({});
-    const otherImage = body({ src: "images/other.png" });
-    onTestFinished(() => {
-      for (const doc of [owed, seed, otherImage]) doc.destroy();
-    });
-
-    expect(
-      read(owed, artifactProofSchema).eq(read(seed, artifactProofSchema)),
-    ).toBe(true);
-    // The pasteId is the only difference ignored: another image still differs.
-    expect(
-      read(otherImage, artifactProofSchema).eq(read(seed, artifactProofSchema)),
-    ).toBe(false);
-    expect(
-      read(owed, artifactReplaySchema).eq(read(seed, artifactReplaySchema)),
-    ).toBe(false);
   });
 
   it("reads an app-written body the same as the host's copy without an attribute the host does not keep, and tells apart one it does keep", () => {

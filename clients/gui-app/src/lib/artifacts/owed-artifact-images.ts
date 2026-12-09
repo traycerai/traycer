@@ -1,5 +1,4 @@
 import * as Y from "yjs";
-import { ARTIFACT_IMAGE_PASTE_ID_ATTR } from "@/editor-core/nodes/image/artifact-image-node";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { serverBodyStatus } from "@/components/epic-canvas/renderers/use-artifact-server-actions";
@@ -12,11 +11,12 @@ import {
   type ArtifactImageClient,
   type ArtifactImagePreparation,
 } from "@/hooks/artifacts/use-artifact-image-operations";
-import { isEditableRole } from "@/lib/epic-permissions";
+import { setEpicDraftHeld } from "@/lib/epics/epic-draft-guard";
 import {
   holdArtifactBody,
   type ArtifactBodyHold,
 } from "@/lib/epic-replica-reads";
+import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
@@ -37,8 +37,6 @@ import type {
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 
-export { ARTIFACT_IMAGE_PASTE_ID_ATTR } from "@/editor-core/nodes/image/artifact-image-node";
-
 export function artifactImageElements(
   parent: Y.XmlFragment | Y.XmlElement,
 ): Y.XmlElement[] {
@@ -51,166 +49,100 @@ export function artifactImageElements(
   return images;
 }
 
-export function findArtifactImageByPasteId(
-  fragment: Y.XmlFragment,
-  pasteId: string,
-): Y.XmlElement | null {
-  return (
-    artifactImageElements(fragment).find(
-      (image) => image.getAttribute(ARTIFACT_IMAGE_PASTE_ID_ATTR) === pasteId,
-    ) ?? null
-  );
-}
-
-function removeElement(element: Y.XmlElement): boolean {
-  const parent = element.parent;
-  if (!(parent instanceof Y.XmlFragment || parent instanceof Y.XmlElement))
-    return false;
-  const index = parent.toArray().indexOf(element);
-  if (index < 0) return false;
-  parent.delete(index, 1);
-  return true;
-}
-
-export function removeArtifactImageByPasteId(
-  fragment: Y.XmlFragment,
-  pasteId: string,
-): boolean {
-  const image = findArtifactImageByPasteId(fragment, pasteId);
-  return image !== null && removeElement(image);
-}
-
-/** Where an owed image was inserted, to aim at it once its pasteId is gone. */
-export interface OwedArtifactImageAnchor {
-  /** Inside the image node: resolves while the body keeps that item. */
-  readonly node: Y.RelativePosition;
-  /** At the top-level block that held it: outlives the image's own item. */
-  readonly place: Y.RelativePosition;
-}
-
-/** `image`'s anchor, captured as it enters `fragment`. */
-export function anchorArtifactImage(
-  fragment: Y.XmlFragment,
-  image: Y.XmlElement,
-): OwedArtifactImageAnchor | null {
-  const index = topLevelIndexOf(fragment, image);
-  return index === null
-    ? null
-    : {
-        node: Y.createRelativePositionFromTypeIndex(image, 0),
-        place: Y.createRelativePositionFromTypeIndex(fragment, index),
-      };
-}
-
-function topLevelIndexOf(
-  fragment: Y.XmlFragment,
-  element: Y.XmlElement,
-): number | null {
-  let block: unknown = element;
-  while (block instanceof Y.XmlElement && block.parent !== fragment)
-    block = block.parent;
-  if (!(block instanceof Y.XmlElement)) return null;
-  const index = fragment.toArray().indexOf(block);
-  return index < 0 ? null : index;
-}
-
-/** What a rollback needs to find the image it removes. */
-export type RefusedArtifactImage = Pick<
-  OwedArtifactImage,
-  "pasteId" | "src" | "anchor"
->;
-
-/**
- * The node to remove for a refused image that no node names any more (a
- * writer that does not keep `pasteId` dropped it): of the images showing its
- * `src` that name no paste, since one that does is another owed image, the one
- * nearest where it was inserted.
- */
-function aimedUnnamedImage(
-  fragment: Y.XmlFragment,
-  image: RefusedArtifactImage,
-): Y.XmlElement | null {
-  const eligible = artifactImageElements(fragment).filter(
-    (element) =>
-      element.getAttribute("src") === image.src &&
-      (element.getAttribute(ARTIFACT_IMAGE_PASTE_ID_ATTR) ?? null) === null,
-  );
-  const last = eligible.at(-1) ?? null;
-  const { doc } = fragment;
-  if (last === null || image.anchor === null || doc === null) return last;
-  const own: unknown = Y.createAbsolutePositionFromRelativePosition(
-    image.anchor.node,
-    doc,
-  )?.type;
-  const named = eligible.find((element) => element === own);
-  if (named !== undefined) return named;
-  const place = Y.createAbsolutePositionFromRelativePosition(
-    image.anchor.place,
-    doc,
-  );
-  if (place === null || place.type !== fragment) return last;
-  const distance = (element: Y.XmlElement): number =>
-    Math.abs((topLevelIndexOf(fragment, element) ?? Infinity) - place.index);
-  return eligible.reduce((nearest, element) =>
-    distance(element) < distance(nearest) ? element : nearest,
+function imagesAt(fragment: Y.XmlFragment, src: string): Y.XmlElement[] {
+  return artifactImageElements(fragment).filter(
+    (element) => element.getAttribute("src") === src,
   );
 }
 
 /**
- * Whether `client`'s server holds the image's bytes. Read failures answer yes,
- * so a rollback that cannot tell never removes an image that may render.
+ * Removes every image showing `src`. `src` depends only on the bytes, so
+ * these are every copy of one picture, and none of them renders unless the
+ * server holds those bytes. Returns the elements removed.
  */
-export function attachmentHeldBy(
-  client: ArtifactImageClient,
+export function removeArtifactImagesAt(
+  fragment: Y.XmlFragment,
+  src: string,
+): Y.XmlElement[] {
+  const removed: Y.XmlElement[] = [];
+  for (const image of imagesAt(fragment, src)) {
+    const parent = image.parent;
+    if (!(parent instanceof Y.XmlFragment || parent instanceof Y.XmlElement))
+      continue;
+    const index = parent.toArray().indexOf(image);
+    if (index < 0) continue;
+    parent.delete(index, 1);
+    removed.push(image);
+  }
+  return removed;
+}
+
+/** Whether a server holds an image's bytes for its artifact. */
+type AttachmentPresence = "present" | "missing" | "unknown";
+
+/**
+ * Asks `client`'s server for the bytes at the image's hash in its artifact.
+ * `missing` is definite only from a server that tells it apart from bytes it
+ * is still fetching (`1.1`); a `1.0` server, or a read that failed, says
+ * nothing either way. It reads the bytes themselves, as no call answers
+ * existence alone, which is why only a refusal or a lost answer asks.
+ */
+async function attachmentPresence(
+  client: NonNullable<ArtifactImageClient>,
   image: Pick<OwedArtifactImage, "epicId" | "artifactId" | "attachmentHash">,
-): Promise<boolean> {
-  if (client === null) return Promise.resolve(true);
-  return client
-    .request("epic.fetchArtifactAttachment", {
+): Promise<AttachmentPresence> {
+  const hostId = client.getActiveHostId();
+  try {
+    const response = await client.request("epic.fetchArtifactAttachment", {
       epicId: image.epicId,
       artifactId: image.artifactId,
       hash: image.attachmentHash,
-    })
-    .then(
-      (response) => response.ok,
-      () => true,
-    );
+    });
+    if (response.ok || response.reason === "downloading") return "present";
+    const version =
+      hostId === null
+        ? null
+        : readNegotiatedMethodVersion(hostId, "epic.fetchArtifactAttachment");
+    return version !== null &&
+      version !== false &&
+      (version.major > 1 || version.minor >= 1)
+      ? "missing"
+      : "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 /**
- * Removes the image a refusal rolls back: the node naming its paste. When no
- * node does, every image at its `src` shows the same bytes, so one is removed
- * only if the server holds none of them, which leaves no working image behind;
- * the one removed is the nearest unnamed image to where it was inserted.
+ * Whether a refused image's bytes may be on `client`'s server: anything but
+ * a definite `missing` says they may, so a refusal never removes a picture
+ * that renders.
  */
-export async function removeRefusedArtifactImage(
-  fragment: Y.XmlFragment,
-  image: RefusedArtifactImage,
-  attachmentHeld: () => Promise<boolean>,
-): Promise<void> {
-  if (findArtifactImageByPasteId(fragment, image.pasteId) !== null) {
-    rollbackAdmittedBodyWrite(() => {
-      removeArtifactImageByPasteId(fragment, image.pasteId);
-    });
-    return;
-  }
-  if (await attachmentHeld()) return;
-  rollbackAdmittedBodyWrite(() => {
-    const target = aimedUnnamedImage(fragment, image);
-    if (target !== null) removeElement(target);
-  });
+export async function attachmentHeldBy(
+  client: ArtifactImageClient,
+  image: Pick<OwedArtifactImage, "epicId" | "artifactId" | "attachmentHash">,
+): Promise<boolean> {
+  if (client === null) return true;
+  return (await attachmentPresence(client, image)) !== "missing";
 }
 
-/** The commit landed: the node is an ordinary image from now on. */
-export function clearArtifactImagePasteId(
+/**
+ * The refusal rule, for the tile's refusal and the owner's alike: when the
+ * server may hold the bytes, every image at `src` renders, so nothing is
+ * removed; otherwise every image at `src` is removed, since none of them can.
+ * Returns the elements removed.
+ */
+async function removeRefusedArtifactImages(
   fragment: Y.XmlFragment,
-  pasteId: string,
-): void {
+  src: string,
+  attachmentHeld: () => Promise<boolean>,
+): Promise<Y.XmlElement[]> {
+  if (await attachmentHeld()) return [];
+  let removed: Y.XmlElement[] = [];
   rollbackAdmittedBodyWrite(() => {
-    findArtifactImageByPasteId(fragment, pasteId)?.removeAttribute(
-      ARTIFACT_IMAGE_PASTE_ID_ATTR,
-    );
+    removed = removeArtifactImagesAt(fragment, src);
   });
+  return removed;
 }
 
 /** Today's message for an image the server refused. */
@@ -229,25 +161,24 @@ export function reportArtifactImageFailure(error: unknown): void {
   );
 }
 
-/** An image in an artifact's body whose bytes no server has committed yet. */
+/**
+ * Bytes this app owes an artifact's body: an image showing them is in the
+ * body, and no server has committed them yet. One per picture: two pastes of
+ * the same bytes into one artifact are one owed image.
+ */
 export interface OwedArtifactImage {
   readonly epicId: string;
   readonly artifactId: string;
   /** The account that pasted it; only its own sessions commit it. */
   readonly userId: string | null;
-  readonly pasteId: string;
   readonly bytes: Uint8Array;
   readonly src: string;
-  readonly alt: string;
   readonly attachmentHash: string;
-  readonly mediaType: string;
-  /** Where it was inserted, when known; aims a rollback that lost the paste. */
-  readonly anchor: OwedArtifactImageAnchor | null;
 }
 
 /**
- * `removed`: the node left the body (the person deleted it) or the artifact or
- * task was deleted, so nothing is owed.
+ * `removed`: no image at its `src` is left in the body (the person deleted
+ * it), so nothing is owed.
  */
 export type OwedArtifactImageOutcome = "committed" | "refused" | "removed";
 
@@ -275,38 +206,57 @@ interface ServingSession {
   readonly client: NonNullable<ArtifactImageClient>;
 }
 
-function artifactGone(state: OpenEpicState, image: OwedArtifactImage): boolean {
-  return (
+/**
+ * Why a session settles an owed image refused without trying it: this
+ * account lost the task, the task or artifact was deleted, or the artifact's
+ * body was refused for good.
+ */
+function terminalRefusal(
+  state: OpenEpicState,
+  image: OwedArtifactImage,
+): Error | null {
+  if (state.accessLost)
+    return new Error("You no longer have access to this task.");
+  if (
     state.epicDeleted !== null ||
     Object.hasOwn(state.deletedArtifacts.byId, image.artifactId)
-  );
+  )
+    return new Error("The artifact was deleted.");
+  if (
+    state.artifactRooms.terminalRefusalByArtifactId?.[image.artifactId] === true
+  )
+    return new Error("The artifact can't be edited.");
+  return null;
 }
 
-/** A session of this account on the task, with a client that can write. */
+/** A server whose body this account may not write, so a later one must. */
+interface ReadOnlyServer {
+  readonly handle: OpenEpicStoreHandle;
+  readonly client: NonNullable<ArtifactImageClient>;
+}
+
+/**
+ * A session of this account on the task, with a client, other than the one
+ * last found read-only; a terminal refusal; or `null` to keep waiting.
+ */
 function sessionVerdict(
   handle: OpenEpicStoreHandle | null,
   image: OwedArtifactImage,
-): ServingSession | "gone" | null {
+  readOnly: ReadOnlyServer | null,
+): ServingSession | Error | null {
   if (handle === null || handle.userId !== image.userId) return null;
   const state = handle.store.getState();
-  if (artifactGone(state, image)) return "gone";
+  const refusal = terminalRefusal(state, image);
+  if (refusal !== null) return refusal;
   const client = getEpicSessionHandleHostClient(handle);
   if (
     client === null ||
     state.hostTransportStatus !== "open" ||
     !Object.hasOwn(state.artifacts.byId, image.artifactId) ||
-    !mayWrite(state, image)
+    (readOnly?.handle === handle && readOnly.client === client)
   )
     return null;
   return { handle, client };
-}
-
-/** What a session must allow before the owner holds the body it writes. */
-function mayWrite(state: OpenEpicState, image: OwedArtifactImage): boolean {
-  return (
-    isEditableRole(state.permissionRole) &&
-    state.artifactRooms.readOnlyByArtifactId?.[image.artifactId] !== true
-  );
 }
 
 function stillServes(
@@ -320,26 +270,22 @@ function stillServes(
 }
 
 /**
- * Whether the held body can take this write on that session now. `released`:
- * the session no longer lets this account write it, so the hold is given back
- * rather than kept on a body nothing shows.
+ * Whether the held body is served on that session now. A read-only body is
+ * served too: the server's own answer decides whether it takes the bytes.
  */
 function bodyVerdict(
   serving: ServingSession,
   image: OwedArtifactImage,
-): "writable" | "moved" | "gone" | "released" | null {
+): "ready" | "moved" | Error | null {
   if (!stillServes(serving, image)) return "moved";
   const state = serving.handle.store.getState();
-  if (artifactGone(state, image)) return "gone";
-  if (
-    !Object.hasOwn(state.artifacts.byId, image.artifactId) ||
-    !mayWrite(state, image)
-  )
-    return "released";
+  const refusal = terminalRefusal(state, image);
+  if (refusal !== null) return refusal;
+  if (!Object.hasOwn(state.artifacts.byId, image.artifactId)) return "moved";
   const kind = state.artifacts.byId[image.artifactId].kind;
   return serverBodyStatus(serving.handle, state, image.artifactId, kind) ===
     "ready"
-    ? "writable"
+    ? "ready"
     : null;
 }
 
@@ -400,26 +346,24 @@ function holdsImage(
   fragment: Y.XmlFragment,
   image: OwedArtifactImage,
 ): boolean {
-  return artifactImageElements(fragment).some(
-    (element) => element.getAttribute("src") === image.src,
-  );
+  return imagesAt(fragment, image.src).length > 0;
 }
 
-type RoundOutcome = OwedArtifactImageOutcome | "moved" | "lost";
+/**
+ * How one round ended. `moved`: the task left the server, or its transport
+ * failed, before the bytes landed. `lost`: the server holds no operation
+ * under the id it prepared, and no move explains it. `read-only`: this server
+ * does not let this account write the task.
+ */
+type RoundOutcome = OwedArtifactImageOutcome | "moved" | "lost" | "read-only";
 
-/** One commit of an image's bytes on one server. */
-export type ArtifactImageCommitOutcome =
-  | { readonly kind: "committed" }
-  /** The task moved before the commit landed. */
-  | { readonly kind: "moved" }
-  /** The server holds no operation under this id, and no move explains it. */
-  | { readonly kind: "lost" }
-  | { readonly kind: "refused"; readonly error: Error };
+interface RoundResult {
+  readonly outcome: RoundOutcome;
+  readonly error: unknown;
+}
 
-/** A commit a tile started and handed over still running, and its server. */
-export interface ArtifactImageFirstCommit {
-  readonly outcome: Promise<ArtifactImageCommitOutcome>;
-  readonly client: ArtifactImageClient;
+function isReadOnlyAnswer(cause: unknown): boolean {
+  return cause instanceof HostRpcError && cause.code === "E_EPIC_READ_ONLY";
 }
 
 /**
@@ -440,23 +384,15 @@ async function poolHoldsBytes(
     !authorizesCloudCapability(useAuthStore.getState().status)
   )
     return false;
-  return client
-    .request("epic.fetchArtifactAttachment", {
-      epicId: image.epicId,
-      artifactId: image.artifactId,
-      hash: image.attachmentHash,
-    })
-    .then(
-      (response) => response.ok,
-      () => false,
-    );
+  return (await attachmentPresence(client, image)) === "present";
 }
 
+/** Prepares and commits the bytes on the serving client. */
 async function commitRound(
   image: OwedArtifactImage,
   serving: ServingSession,
   fragment: Y.XmlFragment,
-): Promise<{ readonly outcome: RoundOutcome; readonly error: unknown }> {
+): Promise<RoundResult> {
   const { client } = serving;
   const request = { epicId: image.epicId, artifactId: image.artifactId };
   const moved = (): boolean => !stillServes(serving, image);
@@ -474,7 +410,9 @@ async function commitRound(
       image.bytes,
     );
   } catch (cause) {
-    return { outcome: movedFrom(cause) ? "moved" : "refused", error: cause };
+    if (movedFrom(cause)) return { outcome: "moved", error: cause };
+    if (isReadOnlyAnswer(cause)) return { outcome: "read-only", error: cause };
+    return { outcome: "refused", error: cause };
   }
   try {
     await commitArtifactImageWithRetry((attempt) =>
@@ -496,6 +434,7 @@ async function commitRound(
     void operations
       .abort(client, request, preparation.operationId)
       .catch(() => {});
+    if (isReadOnlyAnswer(cause)) return { outcome: "read-only", error: cause };
     // Retries ran out because the image is gone, not because it was refused.
     if (!holdsImage(fragment, image))
       return { outcome: "removed", error: null };
@@ -504,120 +443,35 @@ async function commitRound(
 }
 
 /**
- * Commits an image that is already in the body on whichever server holds the
- * task once one can take it, independent of any tile: closing or evicting the
- * tile that pasted it neither aborts nor removes it.
- *
- * Each round holds the body itself, waits until that session can write it,
- * prepares the kept bytes on the serving client and commits them. `src`
- * depends only on the bytes, so the commit changes no document. A move,
- * including one that starts while a commit is in flight, restarts the round
- * on the next server. Only a refusal by the server that holds the task
- * removes the node, aimed by its `pasteId`, and shows today's message. The
- * image is settled as removed only when no image with its `src` is left, since
- * a writer that does not keep `pasteId` may have dropped it.
- *
- * `retryLost`: whether one `unknown-operation` with no move between may still
- * prepare again; false when the caller's own commit already got one.
- */
-export async function finishOwedArtifactImage(
-  image: OwedArtifactImage,
-  retryLost: boolean,
-): Promise<OwedArtifactImageOutcome> {
-  for (const observer of observers) observer.owed(image);
-  const outcome = await settleOwedArtifactImage(image, retryLost, null);
-  for (const observer of observers) observer.settled(image, outcome);
-  return outcome;
-}
-
-/**
- * {@link finishOwedArtifactImage} for an image whose tile closed while its
- * first commit still ran. That commit is awaited and decides the first round
- * on the server it went to, so the bytes are not sent again beside it, and a
- * second send's refusal can never remove an image the first one committed.
- */
-export async function finishOwedArtifactImageAfter(
-  image: OwedArtifactImage,
-  first: ArtifactImageFirstCommit,
-): Promise<OwedArtifactImageOutcome> {
-  for (const observer of observers) observer.owed(image);
-  const answer = await first.outcome;
-  const outcome = await settleOwedArtifactImage(
-    image,
-    answer.kind !== "lost",
-    answer.kind === "committed" || answer.kind === "refused"
-      ? { answer, client: first.client }
-      : null,
-  );
-  for (const observer of observers) observer.settled(image, outcome);
-  return outcome;
-}
-
-interface AnsweredFirstCommit {
-  readonly answer: Extract<
-    ArtifactImageCommitOutcome,
-    { kind: "committed" | "refused" }
-  >;
-  readonly client: ArtifactImageClient;
-}
-
-/** What carries from one round to the next. */
-interface RoundState {
-  /** One more `unknown-operation` with no move between may prepare again. */
-  mayRetryLost: boolean;
-  /** A tile's first commit, answered, not yet applied to a round. */
-  first: AnsweredFirstCommit | null;
-}
-
-interface RoundResult {
-  readonly outcome: RoundOutcome;
-  readonly error: unknown;
-}
-
-/**
- * One round on a held body, as one admitted write: the commit, or the
- * carried answer of a commit a tile made on this server, then what its
- * outcome does to the node.
+ * One round on a held body, as one admitted write: the commit, then what a
+ * refusal does to the body. A body this account may not write keeps every
+ * image, since none can be removed from it.
  */
 async function settleRound(
   image: OwedArtifactImage,
   serving: ServingSession,
   fragment: Y.XmlFragment,
-  state: RoundState,
 ): Promise<RoundResult> {
-  // An answer from the server that holds the task now settles the first
-  // round; one from a server the task has since left does not.
-  const carried =
-    state.first?.client === serving.client ? state.first.answer : null;
-  state.first = null;
-  const result =
-    carried === null
-      ? await commitRound(image, serving, fragment)
-      : {
-          outcome: carried.kind,
-          error: carried.kind === "refused" ? carried.error : null,
-        };
-  if (result.outcome === "committed")
-    clearArtifactImagePasteId(fragment, image.pasteId);
-  if (
-    result.outcome === "refused" ||
-    (result.outcome === "lost" && !state.mayRetryLost)
-  )
-    await removeRefusedArtifactImage(fragment, image, () =>
+  const result = await commitRound(image, serving, fragment);
+  const readOnlyBody =
+    serving.handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+      image.artifactId
+    ] === true;
+  if (result.outcome === "refused" && !readOnlyBody)
+    await removeRefusedArtifactImages(fragment, image.src, () =>
       attachmentHeldBy(serving.client, image),
     );
   return result;
 }
 
 /**
- * Holds the body on `serving`, waits until it can be written, and runs one
- * round there. `again`: the session moved, stopped allowing the write, or
- * could not hold the body, before any round ran.
+ * Holds the body on `serving`, waits until it is served, and runs one round
+ * there. `again`: the session moved, or could not hold the body, before any
+ * round ran.
  */
 async function roundOnHeldBody(
   image: OwedArtifactImage,
   serving: ServingSession,
-  state: RoundState,
 ): Promise<RoundResult | "again"> {
   let hold: ArtifactBodyHold;
   try {
@@ -631,24 +485,75 @@ async function roundOnHeldBody(
       () => bodyVerdict(serving, image),
       () => serving.handle,
     );
-    if (body === "gone") return { outcome: "removed", error: null };
-    if (body !== "writable") return "again";
+    if (body instanceof Error) return { outcome: "refused", error: body };
+    if (body === "moved") return "again";
     if (!holdsImage(hold.fragment, image))
       return { outcome: "removed", error: null };
     const { fragment } = hold;
-    return await runEpicWrite(() =>
-      settleRound(image, serving, fragment, state),
-    );
+    return await runEpicWrite(() => settleRound(image, serving, fragment));
   } finally {
     hold.release();
   }
 }
 
+/**
+ * Residency while a session that can write serves: the session controller
+ * keeps it built, and parking leaves it, so the image is committed without
+ * the person reopening the task. Released while waiting for another server.
+ */
+function owedImageDemand(key: string, epicId: string): () => void {
+  const release = getEpicSessionController().holdOwedWrite(epicId);
+  setEpicDraftHeld(epicId, key, true);
+  return () => {
+    setEpicDraftHeld(epicId, key, false);
+    release();
+  };
+}
+
+function owedImageKey(image: OwedArtifactImage): string {
+  return [
+    "owed-artifact-image",
+    image.epicId,
+    image.artifactId,
+    image.userId ?? "",
+    image.attachmentHash,
+  ].join("\u0000");
+}
+
+const owing = new Map<string, Promise<OwedArtifactImageOutcome>>();
+
+/**
+ * Commits an image that is already in the body on whichever server holds the
+ * task once one can take it, independent of any tile: closing or evicting the
+ * tile that pasted it neither aborts nor removes it. An image whose bytes are
+ * already owed joins that one, since one commit serves every copy.
+ *
+ * Each round waits for a session of this account, holds the body, prepares
+ * the kept bytes on the serving client and commits them; a commit changes no
+ * document. A move, an operation the server lost, or a server that does not
+ * let this account write the task, sends the next round to the next session.
+ * Only a refusal settles it refused, with today's message once: a refusal of
+ * the bytes or the body, which covers every copy, removes every image at its
+ * `src` unless the server may hold those bytes.
+ */
+export function finishOwedArtifactImage(
+  image: OwedArtifactImage,
+): Promise<OwedArtifactImageOutcome> {
+  const key = owedImageKey(image);
+  const joined = owing.get(key);
+  if (joined !== undefined) return joined;
+  for (const observer of observers) observer.owed(image);
+  const outcome = settleOwedArtifactImage(key, image).then((settled) => {
+    owing.delete(key);
+    for (const observer of observers) observer.settled(image, settled);
+    return settled;
+  });
+  owing.set(key, outcome);
+  return outcome;
+}
+
 /** The outcome a round settles the image with, or null to go on. */
-function settledBy(
-  round: RoundResult,
-  state: RoundState,
-): OwedArtifactImageOutcome | null {
+function settledBy(round: RoundResult): OwedArtifactImageOutcome | null {
   switch (round.outcome) {
     case "committed":
     case "removed":
@@ -657,38 +562,54 @@ function settledBy(
       reportArtifactImageFailure(round.error);
       return "refused";
     case "lost":
-      if (!state.mayRetryLost) {
-        reportArtifactImageFailure(round.error);
-        return "refused";
-      }
-      state.mayRetryLost = false;
-      return null;
     case "moved":
-      state.mayRetryLost = true;
+    case "read-only":
       return null;
   }
 }
 
 async function settleOwedArtifactImage(
+  key: string,
   image: OwedArtifactImage,
-  retryLost: boolean,
-  answered: AnsweredFirstCommit | null,
 ): Promise<OwedArtifactImageOutcome> {
-  const state: RoundState = { mayRetryLost: retryLost, first: answered };
   const registry = getOpenEpicRegistry();
-  for (;;) {
-    const serving = await untilAnswer(
-      () => sessionVerdict(registry.peek(image.epicId), image),
-      () => registry.peek(image.epicId),
-    );
-    if (serving === "gone") return "removed";
-    const round = await roundOnHeldBody(image, serving, state);
-    if (round === "again") continue;
-    const settled = settledBy(round, state);
-    if (settled !== null) return settled;
-    // A failure with the same session still serving waits for something to
-    // change rather than sending again at once.
-    if (round.outcome === "moved" && stillServes(serving, image))
-      await nextSessionChange(serving.handle);
+  let readOnly: ReadOnlyServer | null = null;
+  let demand: (() => void) | null = null;
+  let lostHere = false;
+  const releaseDemand = (): void => {
+    demand?.();
+    demand = null;
+  };
+  try {
+    for (;;) {
+      const serving = await untilAnswer(
+        () => sessionVerdict(registry.peek(image.epicId), image, readOnly),
+        () => registry.peek(image.epicId),
+      );
+      if (serving instanceof Error) {
+        reportArtifactImageFailure(serving);
+        return "refused";
+      }
+      demand ??= owedImageDemand(key, image.epicId);
+      const round = await roundOnHeldBody(image, serving);
+      if (round === "again") continue;
+      const settled = settledBy(round);
+      if (settled !== null) return settled;
+      if (round.outcome === "read-only") {
+        // Waits for a different server, without keeping this one resident
+        // for bytes it does not take.
+        readOnly = serving;
+        releaseDemand();
+        continue;
+      }
+      // A lost operation prepares again at once, then waits for the session
+      // to change before each further try.
+      const waits =
+        stillServes(serving, image) && (round.outcome === "moved" || lostHere);
+      lostHere = round.outcome === "lost";
+      if (waits) await nextSessionChange(serving.handle);
+    }
+  } finally {
+    releaseDemand();
   }
 }

@@ -644,6 +644,14 @@ export interface EpicSessionController {
    * wakes a suspended entry.
    */
   attachSurface(epicId: string, tabId: string): () => void;
+  /**
+   * Work this window still owes the epic's session (an image whose bytes are
+   * not committed yet) demands its residency as a pane does, for as long as
+   * the returned release is not called, so the session is built, kept and
+   * woken without one. An epic with no open tab in this window has no entry,
+   * and the hold changes nothing for it.
+   */
+  holdOwedWrite(epicId: string): () => void;
   readTabSnapshot(epicId: string, tabId: string): EpicSessionTabSnapshot;
   subscribe(listener: () => void): () => void;
   /**
@@ -682,6 +690,8 @@ function createEpicSessionController(): EpicSessionController {
    * the panes that never unmounted.
    */
   const surfaces = new Map<string, Set<string>>();
+  /** Per epic, how many owed writes hold its residency (`holdOwedWrite`). */
+  const owedWrites = new Map<string, number>();
   const listeners = new Set<() => void>();
   const deniedListeners = new Set<(epicId: string, tabId: string) => void>();
   const returnPauseLifecycle = createReturnPauseLifecycle();
@@ -715,6 +725,10 @@ function createEpicSessionController(): EpicSessionController {
 
   function surfaceCount(epicId: string): number {
     return surfaces.get(epicId)?.size ?? 0;
+  }
+
+  function owedWriteCount(epicId: string): number {
+    return owedWrites.get(epicId) ?? 0;
   }
 
   // ── Snapshots ─────────────────────────────────────────────────────────────
@@ -1129,7 +1143,10 @@ function createEpicSessionController(): EpicSessionController {
       if (membership.ownership !== "unclaimed") continue;
       const shown = surfaced?.has(tabId) === true;
       const holdsMetadataDemand = !entry.suspended && !tabHasRealName(tabId);
-      if (shown || holdsMetadataDemand) claimTab(entry, tabId);
+      const holdsOwedDemand =
+        !entry.suspended && owedWriteCount(entry.epicId) > 0;
+      if (shown || holdsMetadataDemand || holdsOwedDemand)
+        claimTab(entry, tabId);
     }
   }
 
@@ -1523,7 +1540,11 @@ function createEpicSessionController(): EpicSessionController {
   // ── Demand ────────────────────────────────────────────────────────────────
 
   function wantsDemand(entry: ControllerEntry): boolean {
-    return surfaceCount(entry.epicId) > 0 || entry.metadataHold !== null;
+    return (
+      surfaceCount(entry.epicId) > 0 ||
+      entry.metadataHold !== null ||
+      owedWriteCount(entry.epicId) > 0
+    );
   }
 
   /**
@@ -1627,6 +1648,25 @@ function createEpicSessionController(): EpicSessionController {
       if (current === undefined) return;
       current.delete(tabId);
       if (current.size === 0) surfaces.delete(epicId);
+      requestReconcile(epicId);
+    };
+  }
+
+  function holdOwedWrite(epicId: string): () => void {
+    owedWrites.set(epicId, owedWriteCount(epicId) + 1);
+    const entry = entries.get(epicId);
+    if (entry !== undefined && !isEpicParked(epicId)) {
+      entry.suspended = false;
+      restartRunIfSessionless(entry);
+    }
+    requestReconcile(epicId);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const remaining = owedWriteCount(epicId) - 1;
+      if (remaining > 0) owedWrites.set(epicId, remaining);
+      else owedWrites.delete(epicId);
       requestReconcile(epicId);
     };
   }
@@ -3442,6 +3482,7 @@ function createEpicSessionController(): EpicSessionController {
   return {
     syncOpenTabs,
     attachSurface,
+    holdOwedWrite,
     readTabSnapshot: (epicId, tabId) => {
       const entry = entries.get(epicId);
       if (entry === undefined) return NO_SESSION_SNAPSHOT;
@@ -3510,6 +3551,7 @@ function createEpicSessionController(): EpicSessionController {
       }
       entries.clear();
       surfaces.clear();
+      owedWrites.clear();
       pendingReconcile.clear();
       reconcileAllPending = false;
       authEpoch += 1;

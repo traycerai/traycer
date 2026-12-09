@@ -3,8 +3,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  poolHostDirectoryEntry,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   artifactImageFinishResponseFixtures,
   type CommitArtifactImageResponse,
@@ -21,7 +31,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import {
   mountEpicSession,
-  openLoadedEpicSession,
+  openLoadedEpicSessionOf,
   replaceMountedEpicSession,
 } from "@/lib/registries/test-support/epic-session-swap-test-support";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
@@ -34,12 +44,17 @@ import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-d
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
 import type { ArtifactBodyResidentLease } from "@/stores/epics/open-epic/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { EpicArtifactRoomAvailability } from "@/stores/epics/open-epic/types";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
-  anchorArtifactImage,
+  __resetEpicDraftGuardForTests,
+  epicHoldsUnsavedDraft,
+} from "@/lib/epics/epic-draft-guard";
+import {
   finishOwedArtifactImage,
   observeOwedArtifactImages,
   type OwedArtifactImage,
@@ -52,36 +67,72 @@ vi.mock("@/lib/reportable-error-toast", () => ({ reportableErrorToast }));
 const EPIC_ID = "epic-owed-image";
 const ARTIFACT_ID = "artifact-owed-image";
 const SRC = "images/shot.png";
+const OTHER_SRC = "images/unrelated.png";
 const HASH = "b".repeat(64);
 const TODAYS_MESSAGE = "Couldn't add the image to this artifact.";
-const methods = [
-  "epic.prepareArtifactImage",
-  "epic.finishArtifactImage",
-  "epic.fetchArtifactAttachment",
-];
+
+type Attachment = "found" | "missing" | "downloading" | "throws";
+
+/** What a server negotiated for `epic.fetchArtifactAttachment`. */
+type NegotiatedAttachmentVersion = { major: number; minor: number } | null;
+
+/** Records what the mock host negotiated, as a handshake's `openAck` does. */
+function negotiateAttachmentRead(version: NegotiatedAttachmentVersion): void {
+  recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
+    "epic.prepareArtifactImage": { major: 1, minor: 0 },
+    "epic.finishArtifactImage": { major: 1, minor: 0 },
+    ...(version === null ? {} : { "epic.fetchArtifactAttachment": version }),
+  });
+}
 
 interface ServerCall {
   readonly method: "prepare" | "commit" | "abort";
   /** Whether a session was serving the task when the call arrived. */
   readonly servingWhenCalled: boolean;
   readonly operationId: string | null;
-  readonly idempotencyKey: string | null;
 }
 
 interface FakeServer {
   readonly client: HostClient<HostRpcRegistry>;
   readonly calls: ServerCall[];
-  /** What this server answers a Prepare with. */
+  /** The `epic.fetchArtifactAttachment` reads this server was asked. */
+  fetches: number;
+  /** What this server answers a Prepare with; may throw. */
   prepare: () => PrepareArtifactImageResponse;
-  /** What this server answers a commit with. */
+  /** What this server answers a commit with; may throw. */
   commit: () =>
     | CommitArtifactImageResponse
     | Promise<CommitArtifactImageResponse>;
-  /** Whether the server holds the attachment when asked for it. */
-  attachmentExists: boolean;
+  /** What the server answers when asked for the attachment. */
+  attachment: Attachment;
+}
+
+function targetAnswer(code: string): HostRpcError {
+  const error = HostRpcError.fromWireEnvelope(
+    { code, message: "The server answered." },
+    "owed-image-answer",
+    "epic.finishArtifactImage",
+  );
+  markTargetAnswer(error);
+  return error;
+}
+
+function readOnlyAnswer(): HostRpcError {
+  return targetAnswer("E_EPIC_READ_ONLY");
+}
+
+function callMethods(server: FakeServer): string[] {
+  return server.calls.map((call) => call.method);
 }
 
 function fakeServer(isServing: () => boolean): FakeServer {
+  return fakeServerAt(isServing, mockLocalHostEntry);
+}
+
+function fakeServerAt(
+  isServing: () => boolean,
+  entry: HostDirectoryEntry,
+): FakeServer {
   const calls: ServerCall[] = [];
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -92,20 +143,32 @@ function fakeServer(isServing: () => boolean): FakeServer {
           method: "prepare",
           servingWhenCalled: isServing(),
           operationId: null,
-          idempotencyKey: null,
         });
         return server.prepare();
       },
-      "epic.fetchArtifactAttachment": () =>
-        server.attachmentExists
-          ? { ok: true, bytesBase64: "AQID", mediaType: "image/png" }
-          : { ok: false, reason: "missing" },
+      "epic.fetchArtifactAttachment": () => {
+        server.fetches += 1;
+        switch (server.attachment) {
+          case "found":
+            return { ok: true, bytesBase64: "AQID", mediaType: "image/png" };
+          case "missing":
+            return { ok: false, reason: "missing" };
+          case "downloading":
+            return {
+              ok: false,
+              reason: "downloading",
+              receivedBytes: 1,
+              totalBytes: 2,
+            };
+          case "throws":
+            throw targetAnswer("E_FETCH_FAILED");
+        }
+      },
       "epic.finishArtifactImage": (request: FinishArtifactImageRequest) => {
         calls.push({
           method: request.commit ? "commit" : "abort",
           servingWhenCalled: isServing(),
           operationId: request.operationId,
-          idempotencyKey: null,
         });
         return request.commit
           ? server.commit()
@@ -116,17 +179,20 @@ function fakeServer(isServing: () => boolean): FakeServer {
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(createAppQueryClient()),
-    findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+    findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
     messenger,
   });
-  const client = spine.createRequester(mockLocalHostEntry);
+  const client = spine.createRequester(entry);
   client.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "tok" }),
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "tok",
+    }),
   );
   const server: FakeServer = {
     client,
     calls,
+    fetches: 0,
     prepare: () => ({
       ok: true,
       operationId: "op-1",
@@ -135,22 +201,27 @@ function fakeServer(isServing: () => boolean): FakeServer {
       src: SRC,
     }),
     commit: () => artifactImageFinishResponseFixtures.commit.committed,
-    attachmentExists: false,
+    attachment: "missing",
   };
   return server;
 }
 
-function imageElement(pasteId: string | null): Y.XmlElement {
-  return imageElementAt(SRC, pasteId);
+const REFUSED_PREPARE: PrepareArtifactImageResponse = {
+  ok: false,
+  state: "invalid-image",
+  message: "The image could not be read.",
+};
+
+function imageElement(): Y.XmlElement {
+  return imageElementAt(SRC);
 }
 
-function imageElementAt(src: string, pasteId: string | null): Y.XmlElement {
+function imageElementAt(src: string): Y.XmlElement {
   const image = new Y.XmlElement("image");
   image.setAttribute("src", src);
   image.setAttribute("alt", "shot.png");
   image.setAttribute("attachmentHash", HASH);
   image.setAttribute("mediaType", "image/png");
-  if (pasteId !== null) image.setAttribute("pasteId", pasteId);
   return image;
 }
 
@@ -164,32 +235,24 @@ function srcsInBody(body: Y.XmlFragment): string[] {
     .map((image) => String(image.getAttribute("src")));
 }
 
-function pasteIdsInBody(body: Y.XmlFragment): (string | null)[] {
-  return body
-    .toArray()
-    .filter(
-      (node): node is Y.XmlElement =>
-        node instanceof Y.XmlElement && node.nodeName === "image",
-    )
-    .map((image) => {
-      const pasteId: unknown = image.getAttribute("pasteId");
-      return typeof pasteId === "string" ? pasteId : null;
-    });
-}
-
-function owedImage(pasteId: string): OwedArtifactImage {
+function owedImage(userId: string | null): OwedArtifactImage {
   return {
     epicId: EPIC_ID,
     artifactId: ARTIFACT_ID,
-    userId: null,
-    pasteId,
+    userId,
     bytes: new Uint8Array([1, 2, 3]),
     src: SRC,
-    alt: "shot.png",
     attachmentHash: HASH,
-    mediaType: "image/png",
-    anchor: null,
   };
+}
+
+function expectTodaysMessageOnce(): void {
+  expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+  expect(reportableErrorToast).toHaveBeenCalledWith(
+    TODAYS_MESSAGE,
+    expect.anything(),
+    expect.anything(),
+  );
 }
 
 /**
@@ -198,7 +261,18 @@ function owedImage(pasteId: string): OwedArtifactImage {
  * waits for the task to be served, which `serve` makes true.
  */
 function sessionWithBody(initialBody: ReadonlyArray<Y.XmlElement>) {
-  return serveBodyOn(openLoadedEpicSession(EPIC_ID), initialBody);
+  return sessionOfWithBody(initialBody, null);
+}
+
+/** `sessionWithBody`, opened for the account `userId`. */
+function sessionOfWithBody(
+  initialBody: ReadonlyArray<Y.XmlElement>,
+  userId: string | null,
+) {
+  return serveBodyOn(
+    openLoadedEpicSessionOf(EPIC_ID, "test-host", userId),
+    initialBody,
+  );
 }
 
 /** `handle`'s artifact body, served from a document of the test's own. */
@@ -244,17 +318,33 @@ function setReadOnly(handle: OpenEpicStoreHandle, readOnly: boolean): void {
   });
 }
 
+/**
+ * Lets everything the code can do without a change run, on a fake clock: the
+ * owner has no timer, so nothing can move it but an event, and a negative
+ * assertion is an advance past any budget.
+ */
+async function advanceWithoutAnyEvent(): Promise<void> {
+  vi.useFakeTimers();
+  try {
+    await vi.advanceTimersByTimeAsync(60_000);
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 const openedHandles: OpenedStoreForTest[] = [];
 
 beforeEach(() => {
   reportableErrorToast.mockReset();
-  recordNegotiatedHostMethods(mockLocalHostEntry.hostId, methods);
+  negotiateAttachmentRead({ major: 1, minor: 1 });
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
   __getOpenEpicRegistryForTests().disposeAll();
   openedHandles.splice(0).forEach((handle) => handle.dispose());
+  __resetEpicDraftGuardForTests();
+  resetNegotiatedManifests();
 });
 
 /** Makes `handle` the session that serves the task with `server`. */
@@ -283,275 +373,321 @@ function serve(handle: OpenEpicStoreHandle, server: FakeServer): void {
   });
 }
 
+/** Mounts a session of `userId` serving `initialBody` through `server`. */
+function mountServingOf(
+  server: FakeServer,
+  initialBody: ReadonlyArray<Y.XmlElement>,
+  userId: string | null,
+) {
+  const session = sessionOfWithBody(initialBody, userId);
+  openedHandles.push(session.handle);
+  mountEpicSession(session.handle);
+  serve(session.handle, server);
+  return session;
+}
+
+/** `mountServingOf`, for a session with no account. */
+function mountServing(
+  server: FakeServer,
+  initialBody: ReadonlyArray<Y.XmlElement>,
+) {
+  return mountServingOf(server, initialBody, null);
+}
+
 describe("finishOwedArtifactImage", () => {
-  it("waits while nothing serves the task, then commits on the session that serves it and leaves an ordinary image", async () => {
+  it("waits while nothing serves the task, then commits on the session that serves it and writes nothing to the body", async () => {
     let serving = false;
     const server = fakeServer(() => serving);
-    const { handle, body } = sessionWithBody([imageElement("paste-1")]);
+    const { handle, body } = sessionWithBody([imageElement()]);
     openedHandles.push(handle);
     mountEpicSession(handle);
 
-    const finished = finishOwedArtifactImage(owedImage("paste-1"), true);
+    const finished = finishOwedArtifactImage(owedImage(null));
     serving = true;
     serve(handle, server);
 
     await expect(finished).resolves.toBe("committed");
-    expect(server.calls.map((call) => call.method)).toEqual([
-      "prepare",
-      "commit",
-    ]);
+    expect(callMethods(server)).toEqual(["prepare", "commit"]);
     expect(server.calls.every((call) => call.servingWhenCalled)).toBe(true);
-    expect(pasteIdsInBody(body)).toEqual([null]);
+    expect(srcsInBody(body)).toEqual([SRC]);
     expect(reportableErrorToast).not.toHaveBeenCalled();
   });
 
-  it("removes only the node it owes when the server refuses, beside the same image committed earlier, and shows today's message once", async () => {
+  it("settles two owed pastes of the same bytes as one: one promise, one prepare, one commit, one owed and one settled", async () => {
     const server = fakeServer(() => true);
-    server.prepare = () => ({
-      ok: false,
-      state: "invalid-image",
-      message: "The image could not be read.",
+    const { body } = mountServing(server, [imageElement(), imageElement()]);
+    const seen: string[] = [];
+    const stop = observeOwedArtifactImages({
+      owed: () => seen.push("owed"),
+      settled: (_image, outcome) => seen.push(`settled:${outcome}`),
     });
-    const { handle, body } = sessionWithBody([
-      imageElement("paste-1"),
-      imageElement(null),
+
+    const first = finishOwedArtifactImage(owedImage(null));
+    const second = finishOwedArtifactImage(owedImage(null));
+
+    expect(second).toBe(first);
+    await expect(first).resolves.toBe("committed");
+    stop();
+    expect(callMethods(server)).toEqual(["prepare", "commit"]);
+    expect(seen).toEqual(["owed", "settled:committed"]);
+    expect(srcsInBody(body)).toEqual([SRC, SRC]);
+  });
+
+  it("removes every image at its src, and only those, when the server refuses and the attachment is absent, and shows today's message once", async () => {
+    const server = fakeServer(() => true);
+    server.prepare = () => REFUSED_PREPARE;
+    server.attachment = "missing";
+    const { body } = mountServing(server, [
+      imageElement(),
+      imageElementAt(OTHER_SRC),
+      imageElement(),
     ]);
-    openedHandles.push(handle);
-    mountEpicSession(handle);
-    serve(handle, server);
 
-    await expect(
-      finishOwedArtifactImage(owedImage("paste-1"), true),
-    ).resolves.toBe("refused");
-
-    expect(pasteIdsInBody(body)).toEqual([null]);
-    expect(reportableErrorToast).toHaveBeenCalledTimes(1);
-    expect(reportableErrorToast).toHaveBeenCalledWith(
-      TODAYS_MESSAGE,
-      expect.anything(),
-      expect.anything(),
+    await expect(finishOwedArtifactImage(owedImage(null))).resolves.toBe(
+      "refused",
     );
+
+    expect(srcsInBody(body)).toEqual([OTHER_SRC]);
+    expect(server.fetches).toBe(1);
+    expectTodaysMessageOnce();
   });
 
   it.each([
-    ["is absent from the server", false, ["images/unrelated.png"]],
-    ["exists on the server", true, ["images/unrelated.png", SRC]],
+    ["found", "found", { major: 1, minor: 1 }],
+    ["downloading", "downloading", { major: 1, minor: 1 }],
+    ["missing at 1.0", "missing", { major: 1, minor: 0 }],
+    ["missing at an unknown version", "missing", null],
+    ["a failed read", "throws", { major: 1, minor: 1 }],
   ] as const)(
-    "a refused commit whose pasteId a writer dropped, with the attachment %s, leaves the right images",
-    async (_state, attachmentExists, expectedSrcs) => {
+    "removes nothing when the server refuses and the read answers %s, and shows today's message once",
+    async (_name, attachment, version) => {
+      negotiateAttachmentRead(version);
       const server = fakeServer(() => true);
-      server.attachmentExists = attachmentExists;
-      server.prepare = () => ({
-        ok: false,
-        state: "invalid-image",
-        message: "The image could not be read.",
-      });
-      const { handle, body } = sessionWithBody([
-        imageElementAt("images/unrelated.png", null),
-        imageElement(null),
+      server.prepare = () => REFUSED_PREPARE;
+      server.attachment = attachment;
+      const { body } = mountServing(server, [
+        imageElement(),
+        imageElementAt(OTHER_SRC),
+        imageElement(),
       ]);
-      openedHandles.push(handle);
-      mountEpicSession(handle);
-      serve(handle, server);
 
-      await expect(
-        finishOwedArtifactImage(owedImage("paste-1"), true),
-      ).resolves.toBe("refused");
-
-      expect(srcsInBody(body)).toEqual(expectedSrcs);
-      expect(reportableErrorToast).toHaveBeenCalledTimes(1);
-      expect(reportableErrorToast).toHaveBeenCalledWith(
-        TODAYS_MESSAGE,
-        expect.anything(),
-        expect.anything(),
+      await expect(finishOwedArtifactImage(owedImage(null))).resolves.toBe(
+        "refused",
       );
+
+      expect(srcsInBody(body)).toEqual([SRC, OTHER_SRC, SRC]);
+      expect(server.fetches).toBe(1);
+      expectTodaysMessageOnce();
     },
   );
 
-  it("a refused image whose pasteId was dropped leaves a later committed copy of the same picture in place", async () => {
+  it("removes nothing from a read-only body when the server refuses, and still shows today's message", async () => {
     const server = fakeServer(() => true);
-    server.attachmentExists = true;
-    server.prepare = () => ({
-      ok: false,
-      state: "invalid-image",
-      message: "The image could not be read.",
-    });
-    const { handle, body } = sessionWithBody([
-      imageElement(null),
-      imageElement(null),
-    ]);
-    openedHandles.push(handle);
-    mountEpicSession(handle);
-    serve(handle, server);
+    server.prepare = () => REFUSED_PREPARE;
+    server.attachment = "missing";
+    const { handle, body } = mountServing(server, [imageElement()]);
+    setReadOnly(handle, true);
 
-    await expect(
-      finishOwedArtifactImage(owedImage("paste-1"), true),
-    ).resolves.toBe("refused");
-
-    expect(srcsInBody(body)).toEqual([SRC, SRC]);
-    expect(reportableErrorToast).toHaveBeenCalledTimes(1);
-  });
-
-  it("a refused image whose pasteId was dropped leaves a later pending copy alone, and that copy still commits", async () => {
-    const server = fakeServer(() => true);
-    server.attachmentExists = false;
-    let prepares = 0;
-    const committable = server.prepare;
-    server.prepare = () => {
-      prepares += 1;
-      return prepares === 1
-        ? {
-            ok: false,
-            state: "invalid-image",
-            message: "The image could not be read.",
-          }
-        : committable();
-    };
-    const { handle, body } = sessionWithBody([
-      imageElement(null),
-      imageElement("p2"),
-    ]);
-    openedHandles.push(handle);
-    mountEpicSession(handle);
-    serve(handle, server);
-
-    await expect(
-      finishOwedArtifactImage(owedImage("paste-1"), true),
-    ).resolves.toBe("refused");
-    expect(pasteIdsInBody(body)).toEqual(["p2"]);
-
-    await expect(finishOwedArtifactImage(owedImage("p2"), true)).resolves.toBe(
-      "committed",
+    await expect(finishOwedArtifactImage(owedImage(null))).resolves.toBe(
+      "refused",
     );
-    expect(pasteIdsInBody(body)).toEqual([null]);
-    expect(reportableErrorToast).toHaveBeenCalledTimes(1);
-  });
 
-  it("a refused image whose pasteId was dropped removes the copy nearest where it was inserted", async () => {
-    const server = fakeServer(() => true);
-    server.attachmentExists = false;
-    server.prepare = () => ({
-      ok: false,
-      state: "invalid-image",
-      message: "The image could not be read.",
-    });
-    const owed = imageElement("paste-1");
-    const later = imageElement(null);
-    later.setAttribute("alt", "later.png");
-    const { handle, body } = sessionWithBody([owed, later]);
-    openedHandles.push(handle);
-    mountEpicSession(handle);
-    serve(handle, server);
-    const anchor = anchorArtifactImage(body, owed);
-    owed.removeAttribute("pasteId");
-
-    await expect(
-      finishOwedArtifactImage({ ...owedImage("paste-1"), anchor }, true),
-    ).resolves.toBe("refused");
-
-    expect(
-      body
-        .toArray()
-        .map((node) =>
-          node instanceof Y.XmlElement ? node.getAttribute("alt") : null,
-        ),
-    ).toEqual(["later.png"]);
+    expect(srcsInBody(body)).toEqual([SRC]);
+    expectTodaysMessageOnce();
   });
 
   it("settles as removed, and prepares nothing, when no image with its src is left in the body", async () => {
     const server = fakeServer(() => true);
-    const { handle } = sessionWithBody([]);
-    openedHandles.push(handle);
-    mountEpicSession(handle);
-    serve(handle, server);
+    mountServing(server, [imageElementAt(OTHER_SRC)]);
 
-    await expect(
-      finishOwedArtifactImage(owedImage("paste-1"), true),
-    ).resolves.toBe("removed");
+    await expect(finishOwedArtifactImage(owedImage(null))).resolves.toBe(
+      "removed",
+    );
 
     expect(server.calls).toEqual([]);
     expect(reportableErrorToast).not.toHaveBeenCalled();
   });
 
-  it("a writer drops pasteId from the pending image; the owner still commits the bytes", async () => {
-    const server = fakeServer(() => true);
-    const { handle, body } = sessionWithBody([imageElement(null)]);
-    openedHandles.push(handle);
-    mountEpicSession(handle);
-    serve(handle, server);
+  it("a lost operation prepares again at once, then waits for a session change; two devices owing the same bytes lose nothing and both commit", async () => {
+    const secondCommit = Promise.withResolvers<void>();
+    const lost = fakeServer(() => true);
+    lost.commit = () => {
+      if (lost.calls.filter((call) => call.method === "commit").length === 2)
+        secondCommit.resolve();
+      return artifactImageFinishResponseFixtures.commit.unknownOperation;
+    };
+    const deviceA = mountServingOf(lost, [imageElement()], "user-a");
+    const ownerA = finishOwedArtifactImage(owedImage("user-a"));
+    const ownerB = finishOwedArtifactImage(owedImage("user-b"));
+    await secondCommit.promise;
+    await advanceWithoutAnyEvent();
 
-    await expect(
-      finishOwedArtifactImage(owedImage("paste-1"), true),
-    ).resolves.toBe("committed");
-
-    expect(server.calls.map((call) => call.method)).toEqual([
+    expect(callMethods(lost)).toEqual([
+      "prepare",
+      "commit",
       "prepare",
       "commit",
     ]);
-    expect(pasteIdsInBody(body)).toEqual([null]);
+    expect(srcsInBody(deviceA.body)).toEqual([SRC]);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
+
+    // The next session of account B serves, then one of account A again.
+    const serverB = fakeServer(() => true);
+    const sessionB = sessionOfWithBody([imageElement()], "user-b");
+    const serverA = fakeServer(() => true);
+    const sessionA = sessionOfWithBody([imageElement()], "user-a");
+    openedHandles.push(sessionB.handle, sessionA.handle);
+    serve(sessionB.handle, serverB);
+    serve(sessionA.handle, serverA);
+    replaceMountedEpicSession(deviceA.handle, sessionB.handle);
+    await expect(ownerB).resolves.toBe("committed");
+    replaceMountedEpicSession(sessionB.handle, sessionA.handle);
+    await expect(ownerA).resolves.toBe("committed");
+
+    expect(callMethods(serverB)).toEqual(["prepare", "commit"]);
+    expect(callMethods(serverA)).toEqual(["prepare", "commit"]);
+    expect(srcsInBody(deviceA.body)).toEqual([SRC]);
+    expect(srcsInBody(sessionB.body)).toEqual([SRC]);
+    expect(srcsInBody(sessionA.body)).toEqual([SRC]);
     expect(reportableErrorToast).not.toHaveBeenCalled();
   });
 
-  it("while the artifact is read-only the owner holds no body lease, and takes one and commits once it is writable", async () => {
+  it.each(["prepare", "finish"] as const)(
+    "a read-only answer to %s is no refusal: no message, one prepare on that session however it changes, demand released, and a writable computer then commits",
+    async (answeredBy) => {
+      const readOnly = fakeServer(() => true);
+      const answered = Promise.withResolvers<void>();
+      if (answeredBy === "prepare")
+        readOnly.prepare = () => {
+          answered.resolve();
+          throw readOnlyAnswer();
+        };
+      else
+        readOnly.commit = () => {
+          answered.resolve();
+          throw readOnlyAnswer();
+        };
+      const first = warmControllerSession(readOnly, [imageElement()]);
+      const finished = finishOwedArtifactImage(owedImage("alice"));
+      await answered.promise;
+
+      await vi.waitFor(() => {
+        expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
+        expect(
+          getEpicSessionController().readEntryStatusForTests(EPIC_ID)
+            ?.demandHeld,
+        ).toBe(false);
+      });
+      // The session changes without being replaced: it is still read-only.
+      first.handle.store.setState({ permissionRole: "owner" });
+      first.handle.store.setState({ permissionRole: "editor" });
+      await advanceWithoutAnyEvent();
+
+      expect(readOnly.calls.filter((c) => c.method === "prepare")).toHaveLength(
+        1,
+      );
+      expect(reportableErrorToast).not.toHaveBeenCalled();
+      expect(srcsInBody(first.body)).toEqual([SRC]);
+
+      // The task's tab closes, so no controller entry follows what mounts
+      // next: a computer's session of the same account.
+      closeTestEpicTab("tab-owed-image");
+      const computer = fakeServer(() => true);
+      const successor = sessionOfWithBody([imageElement()], "alice");
+      openedHandles.push(successor.handle);
+      serve(successor.handle, computer);
+      mountEpicSession(successor.handle);
+
+      await expect(finished).resolves.toBe("committed");
+      expect(callMethods(computer)).toEqual(["prepare", "commit"]);
+      expect(readOnly.calls.filter((c) => c.method === "prepare")).toHaveLength(
+        1,
+      );
+      expect(reportableErrorToast).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      "access is lost",
+      (handle: OpenEpicStoreHandle) =>
+        handle.store.setState({ accessLost: true }),
+    ],
+    [
+      "the artifact is deleted",
+      (handle: OpenEpicStoreHandle) =>
+        handle.store.setState({
+          deletedArtifacts: {
+            byId: {
+              [ARTIFACT_ID]: {
+                id: ARTIFACT_ID,
+                kind: "spec",
+                title: "notes",
+                deletedAt: "2026-01-01T00:00:00Z",
+                status: null,
+              },
+            },
+            allIds: [ARTIFACT_ID],
+          },
+        }),
+    ],
+    [
+      "the body is refused for good",
+      (handle: OpenEpicStoreHandle) =>
+        handle.store.setState({
+          artifactRooms: {
+            ...handle.store.getState().artifactRooms,
+            terminalRefusalByArtifactId: { [ARTIFACT_ID]: true },
+          },
+        }),
+    ],
+  ] as const)(
+    "settles refused with today's message once, and sends nothing, when %s",
+    async (_name, makeTerminal) => {
+      const server = fakeServer(() => true);
+      const { handle } = mountServing(server, [imageElement()]);
+      makeTerminal(handle);
+
+      await expect(finishOwedArtifactImage(owedImage(null))).resolves.toBe(
+        "refused",
+      );
+
+      expect(server.calls).toEqual([]);
+      expect(server.fetches).toBe(0);
+      expectTodaysMessageOnce();
+    },
+  );
+
+  it("holds the epic's demand and the park guard from the round's start until it settles", async () => {
+    const commitStarted = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<CommitArtifactImageResponse>();
     const server = fakeServer(() => true);
-    const { handle, readOnlyAtAcquire } = sessionWithBody([
-      imageElement("paste-1"),
-    ]);
-    openedHandles.push(handle);
-    mountEpicSession(handle);
-    serve(handle, server);
-    setReadOnly(handle, true);
+    server.commit = () => {
+      commitStarted.resolve();
+      return answer.promise;
+    };
+    warmControllerSession(server, [imageElement()]);
+    const controller = getEpicSessionController();
+    expect(controller.readEntryStatusForTests(EPIC_ID)?.demandHeld).toBe(false);
+    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
 
-    const finished = finishOwedArtifactImage(owedImage("paste-1"), true);
-    // A turn of the event loop runs everything the owner can do while the
-    // artifact is read-only: a lease taken now is taken against the mark.
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(readOnlyAtAcquire).toEqual([]);
-    expect(server.calls).toEqual([]);
-    setReadOnly(handle, false);
+    const finished = finishOwedArtifactImage(owedImage("alice"));
+    await commitStarted.promise;
 
+    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
+    expect(controller.readEntryStatusForTests(EPIC_ID)?.demandHeld).toBe(true);
+
+    answer.resolve(artifactImageFinishResponseFixtures.commit.committed);
     await expect(finished).resolves.toBe("committed");
-    expect(readOnlyAtAcquire.length).toBeGreaterThan(0);
-    expect(readOnlyAtAcquire.every((readOnly) => !readOnly)).toBe(true);
-    expect(server.calls.map((call) => call.method)).toEqual([
-      "prepare",
-      "commit",
-    ]);
+    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
+    await vi.waitFor(() =>
+      expect(controller.readEntryStatusForTests(EPIC_ID)?.demandHeld).toBe(
+        false,
+      ),
+    );
   });
 
-  it("a hold taken while writable is given back when the body turns read-only", async () => {
-    const server = fakeServer(() => true);
-    const { handle, release, readOnlyAtAcquire, control } = sessionWithBody([
-      imageElement("paste-1"),
-    ]);
-    openedHandles.push(handle);
-    mountEpicSession(handle);
-    serve(handle, server);
-    // The body is not ready yet, so the hold waits on it.
-    control.availability = "unavailable";
-    const released = Promise.withResolvers<void>();
-    release.mockImplementation(() => released.resolve());
-
-    const finished = finishOwedArtifactImage(owedImage("paste-1"), true);
-    await vi.waitFor(() => expect(readOnlyAtAcquire).toEqual([false]));
-    expect(release).not.toHaveBeenCalled();
-    setReadOnly(handle, true);
-    await released.promise;
-
-    expect(server.calls).toEqual([]);
-    release.mockReset();
-    control.availability = "ready";
-    setReadOnly(handle, false);
-
-    await expect(finished).resolves.toBe("committed");
-    expect(readOnlyAtAcquire).toEqual([false, false]);
-    expect(server.calls.map((call) => call.method)).toEqual([
-      "prepare",
-      "commit",
-    ]);
-  });
-
-  it("a second move starts during the owner's Finish; the successor ends with the bytes committed and no pasteId", async () => {
+  it("a second move starts during the owner's Finish; the successor takes the next round and the bytes are committed", async () => {
     const commitStarted = Promise.withResolvers<void>();
     const firstCommit = Promise.withResolvers<CommitArtifactImageResponse>();
     const first = fakeServer(() => true);
@@ -560,97 +696,115 @@ describe("finishOwedArtifactImage", () => {
       return firstCommit.promise;
     };
     const second = fakeServer(() => true);
-    const outgoing = sessionWithBody([imageElement("paste-1")]);
-    const successor = sessionWithBody([imageElement("paste-1")]);
+    const outgoing = sessionWithBody([imageElement()]);
+    const successor = sessionWithBody([imageElement()]);
     openedHandles.push(outgoing.handle, successor.handle);
     mountEpicSession(outgoing.handle);
     serve(outgoing.handle, first);
     serve(successor.handle, second);
 
-    const finished = finishOwedArtifactImage(owedImage("paste-1"), true);
+    const finished = finishOwedArtifactImage(owedImage(null));
     await commitStarted.promise;
     replaceMountedEpicSession(outgoing.handle, successor.handle);
     firstCommit.resolve(artifactImageFinishResponseFixtures.commit.committed);
 
     await expect(finished).resolves.toBe("committed");
-    expect(second.calls.map((call) => call.method)).toEqual([
-      "prepare",
-      "commit",
-    ]);
-    expect(pasteIdsInBody(successor.body)).toEqual([null]);
+    expect(callMethods(second)).toEqual(["prepare", "commit"]);
+    expect(srcsInBody(successor.body)).toEqual([SRC]);
     expect(reportableErrorToast).not.toHaveBeenCalled();
-  });
-
-  it("a hand-over with retryLost false rolls back after one more unknown-operation, the second answer in all", async () => {
-    const server = fakeServer(() => true);
-    server.commit = () =>
-      artifactImageFinishResponseFixtures.commit.unknownOperation;
-    const { handle, body } = sessionWithBody([imageElement("paste-1")]);
-    openedHandles.push(handle);
-    mountEpicSession(handle);
-    serve(handle, server);
-
-    await expect(
-      finishOwedArtifactImage(owedImage("paste-1"), false),
-    ).resolves.toBe("refused");
-
-    expect(server.calls.map((call) => call.method)).toEqual([
-      "prepare",
-      "commit",
-    ]);
-    expect(pasteIdsInBody(body)).toEqual([]);
-    expect(reportableErrorToast).toHaveBeenCalledTimes(1);
-    expect(reportableErrorToast).toHaveBeenCalledWith(
-      TODAYS_MESSAGE,
-      expect.anything(),
-      expect.anything(),
-    );
-  });
-
-  it("refuses, removes the node and shows today's message when the server twice no longer holds the operation with no move between", async () => {
-    const server = fakeServer(() => true);
-    server.commit = () =>
-      artifactImageFinishResponseFixtures.commit.unknownOperation;
-    const { handle, body } = sessionWithBody([imageElement("paste-1")]);
-    openedHandles.push(handle);
-    mountEpicSession(handle);
-    serve(handle, server);
-
-    await expect(
-      finishOwedArtifactImage(owedImage("paste-1"), true),
-    ).resolves.toBe("refused");
-
-    expect(
-      server.calls.filter((call) => call.method === "prepare"),
-    ).toHaveLength(2);
-    expect(pasteIdsInBody(body)).toEqual([]);
-    expect(reportableErrorToast).toHaveBeenCalledTimes(1);
-    expect(reportableErrorToast).toHaveBeenCalledWith(
-      TODAYS_MESSAGE,
-      expect.anything(),
-      expect.anything(),
-    );
   });
 
   it("reports the hand-over and then the outcome to an observer", async () => {
     const server = fakeServer(() => true);
-    const { handle } = sessionWithBody([imageElement("paste-1")]);
-    openedHandles.push(handle);
-    mountEpicSession(handle);
-    serve(handle, server);
+    mountServing(server, [imageElement()]);
     const seen: string[] = [];
     const stop = observeOwedArtifactImages({
-      owed: (image) => seen.push(`owed:${image.pasteId}`),
+      owed: (image) => seen.push(`owed:${image.src}`),
       settled: (image, outcome: OwedArtifactImageOutcome) =>
-        seen.push(`settled:${image.pasteId}:${outcome}`),
+        seen.push(`settled:${image.src}:${outcome}`),
     });
 
-    await finishOwedArtifactImage(owedImage("paste-1"), true);
+    await finishOwedArtifactImage(owedImage(null));
     stop();
 
-    expect(seen).toEqual(["owed:paste-1", "settled:paste-1:committed"]);
+    expect(seen).toEqual([`owed:${SRC}`, `settled:${SRC}:committed`]);
+  });
+
+  it("commits a pool Finish whose answer was lost when the requester that sent it reads the bytes", async () => {
+    const unknown = (): HostRpcError =>
+      targetAnswer("E_IDEMPOTENCY_OUTCOME_UNKNOWN");
+    const pool = poolHostDirectoryEntry("wss://pool.traycer.invalid/rpc");
+    if (pool === null) throw new Error("expected a pool entry");
+    const server = fakeServerAt(() => true, pool);
+    server.commit = () => {
+      throw unknown();
+    };
+    useAuthStore.setState({ status: "signed-in" });
+    server.attachment = "found";
+    mountServingOf(server, [imageElement()], AUTHENTICATED_USER_FIXTURE_ID);
+
+    await expect(
+      finishOwedArtifactImage(owedImage(AUTHENTICATED_USER_FIXTURE_ID)),
+    ).resolves.toBe("committed");
+
+    expect(callMethods(server)).toEqual(["prepare", "commit"]);
+    expect(server.fetches).toBe(1);
+    expect(reportableErrorToast).not.toHaveBeenCalled();
   });
 });
+
+function closeTestEpicTab(tabId: string): void {
+  const state = useEpicCanvasStore.getState();
+  const { [tabId]: _closed, ...tabsById } = state.tabsById;
+  useEpicCanvasStore.setState({
+    tabsById,
+    openTabOrder: state.openTabOrder.filter((id) => id !== tabId),
+  });
+  __syncEpicParkingOpenTabsForTests();
+}
+
+/**
+ * A session the controller built for an open tab of the task, then left warm
+ * with no surface and no demand, serving `server` with `initialBody`.
+ */
+function warmControllerSession(
+  server: FakeServer,
+  initialBody: ReadonlyArray<Y.XmlElement>,
+) {
+  resetFakeDurableStreamTransports();
+  installTestEpicSessionEnvironment({
+    ...defaultTestEpicSessionEnvironment(),
+    resolveHostClient: () => server.client,
+  });
+  mountTestSelectionAuthority({
+    hosts: [
+      { hostId: "host-a", kind: "remote", teamOwned: false, route: "relay" },
+    ],
+    savedPick: "host-a",
+    readyComputers: ["host-a"],
+    pool: "disabled",
+  });
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId: "alice", userName: "alice", email: "alice" },
+    contextMetadata: { userId: "alice", username: "alice" },
+  });
+  openTestEpicTab("tab-owed-image", EPIC_ID, "Named");
+  setEpicSurfaceVisibility(EPIC_ID, "tab-owed-image", true);
+  const detach = getEpicSessionController().attachSurface(
+    EPIC_ID,
+    "tab-owed-image",
+  );
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error("the controller opened no session");
+  const session = serveBodyOn(handle, initialBody);
+  serve(handle, server);
+  // The tab strip evicts the surface: the session is warm, with no demand.
+  setEpicSurfaceVisibility(EPIC_ID, "tab-owed-image", false);
+  detach();
+  expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).toBe(handle);
+  return session;
+}
 
 describe("an image owed after the surface that held its session is evicted", () => {
   afterEach(() => {
@@ -662,51 +816,14 @@ describe("an image owed after the surface that held its session is evicted", () 
   });
 
   it("is committed on the session the controller keeps warm, and stays", async () => {
-    resetFakeDurableStreamTransports();
     const server = fakeServer(() => true);
-    installTestEpicSessionEnvironment({
-      ...defaultTestEpicSessionEnvironment(),
-      resolveHostClient: () => server.client,
-    });
-    mountTestSelectionAuthority({
-      hosts: [
-        { hostId: "host-a", kind: "remote", teamOwned: false, route: "relay" },
-      ],
-      savedPick: "host-a",
-      readyComputers: ["host-a"],
-      pool: "disabled",
-    });
-    useAuthStore.setState({
-      status: "signed-in",
-      profile: { userId: "alice", userName: "alice", email: "alice" },
-      contextMetadata: { userId: "alice", username: "alice" },
-    });
-    openTestEpicTab("tab-owed-image", EPIC_ID, "Named");
-    setEpicSurfaceVisibility(EPIC_ID, "tab-owed-image", true);
-    const detach = getEpicSessionController().attachSurface(
-      EPIC_ID,
-      "tab-owed-image",
+    const { body } = warmControllerSession(server, [imageElement()]);
+
+    await expect(finishOwedArtifactImage(owedImage("alice"))).resolves.toBe(
+      "committed",
     );
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (handle === null) throw new Error("the controller opened no session");
-    const { body } = serveBodyOn(handle, [imageElement("paste-1")]);
-    serve(handle, server);
-    // The tab strip evicts the surface: the session is warm, with no demand.
-    setEpicSurfaceVisibility(EPIC_ID, "tab-owed-image", false);
-    detach();
-    expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).toBe(handle);
 
-    await expect(
-      finishOwedArtifactImage(
-        { ...owedImage("paste-1"), userId: "alice" },
-        true,
-      ),
-    ).resolves.toBe("committed");
-
-    expect(server.calls.map((call) => call.method)).toEqual([
-      "prepare",
-      "commit",
-    ]);
-    expect(pasteIdsInBody(body)).toEqual([null]);
+    expect(callMethods(server)).toEqual(["prepare", "commit"]);
+    expect(srcsInBody(body)).toEqual([SRC]);
   });
 });

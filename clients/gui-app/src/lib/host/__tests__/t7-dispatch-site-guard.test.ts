@@ -474,7 +474,7 @@ const censusRows: ReadonlyArray<{
     route: "task-session-image-finish",
     sites: [
       {
-        name: "Owed image commit after a move",
+        name: "Owed image commit",
         source: "src/lib/artifacts/owed-artifact-images.ts",
         evidence: "operations.commit",
         relatedEvidence: ["operations.prepareBytes"],
