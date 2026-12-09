@@ -16,6 +16,7 @@ import type {
   SelectionAuthorityClient,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { toast } from "sonner";
+import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
@@ -630,6 +631,7 @@ function useHostScopeWithOptions(
 
   const { setScopedHostId, defaultsToFirstHost } = selection;
   const pageHostId = useSettingsDefaultHostId(null);
+  const servingHostId = useEffectiveHostId();
   const scopedHostId = selection.scopedHostId ?? pageHostId;
   const { makeActive, isActivating } = useMakeActiveHost(hosts);
 
@@ -658,10 +660,14 @@ function useHostScopeWithOptions(
   );
 
   const host = resolved.host;
+  // Following hands the scope the ambient client, which addresses the
+  // computer that SERVES. So a scope follows only the host that serves, never
+  // the authority's pick while another computer serves in its place: that
+  // would read and write one computer under the other's name.
   const isFollowing =
     resolved.vanishedHostId === null &&
     host !== null &&
-    host.hostId === activeHostId;
+    host.hostId === servingHostId;
 
   // Gated on `connectable`, not on the entry's mere existence: an unavailable
   // entry can still carry a stale URL, so keying on the entry built a
