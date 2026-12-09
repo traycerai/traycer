@@ -29,6 +29,9 @@ export function useCanvasEditAction(artifactId: string) {
     selection: CanvasSelection,
     edit: ArtboardEdit,
   ): Promise<boolean> => {
+    // The surfaces draw disabled while a computer is needed; a path that
+    // still reaches here sends nothing and claims no failure.
+    if (mutation.computerNeeded) return false;
     if (selection.element.generated) {
       setMessage("Ask the agent to change this element.");
       return false;
@@ -52,5 +55,11 @@ export function useCanvasEditAction(artifactId: string) {
       return false;
     }
   };
-  return { apply, message, setMessage, pending: mutation.isPending };
+  return {
+    apply,
+    message,
+    setMessage,
+    pending: mutation.isPending,
+    computerNeeded: mutation.computerNeeded,
+  };
 }

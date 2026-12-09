@@ -68,6 +68,11 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   follow the peer selected for their stream. `host.usage.summary` too: the
  *   account's usage, which Settings asks of whoever serves the app, while a
  *   chat's usage and a session with no cloud verdict ask one computer's.
+ *   And the task records the cloud holds, which a computer relays and the
+ *   pool answers itself: a task's browser tabs (`browser.catalog.read`), its
+ *   titles and contexts (`epic.getTaskContexts`), its host list
+ *   (`epic.listTaskHosts`), its simulator catalog (`simulator.catalog.read`)
+ *   and its agent graph feed (`host.communicationGraph.subscribe`).
  * - `target-host-live-pool-at-rest` - a chat's transcript: its host serves
  *   it while it is live, the pool at rest (a team sandbox that is not awake,
  *   or a machine that dropped the chat's records). Which one is the caller's
@@ -665,7 +670,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "bot.updateReplyMode": "target-host",
   "bot.updateRunSettings": "target-host",
   "bot.updateTitle": "target-host",
-  "browser.catalog.read": "target-host",
+  "browser.catalog.read": "addressed-peer",
   "browser.repl.releaseRealm": "target-host",
   "browser.repl.requestApproval": "target-host",
   "browser.repl.runCell": "target-host",
@@ -863,7 +868,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.getChatRunSettings": "target-host",
   "epic.getChatRunSettingsBatch": "target-host",
   "epic.getChatTitle": "account-wide",
-  "epic.getTaskContexts": "target-host",
+  "epic.getTaskContexts": "addressed-peer",
   "epic.getWorkspaceContext": "target-host",
   "epic.grantAccess": "addressed-peer",
   // On the chat's own host: the pool holds the copy, never the records.
@@ -876,7 +881,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.listCommentThreads": "addressed-peer",
   "epic.listFileArtifactVersions": "target-host",
   "epic.listHtmlArtifactVersions": "target-host",
-  "epic.listTaskHosts": "target-host",
+  "epic.listTaskHosts": "addressed-peer",
   // History: the server pool's pages. What only a host knows - its
   // local-homed rows, preserved orphans and tombstones - comes from that
   // host's own `epic.localHistory.read`, and the app composes the two.
@@ -1065,7 +1070,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "sandboxSetup.recordTaskStarted": "target-host",
   "sessionImport.status": "target-host",
   "simulator.action": "target-host",
-  "simulator.catalog.read": "target-host",
+  "simulator.catalog.read": "addressed-peer",
   "simulator.close": "target-host",
   "simulator.detail": "target-host",
   "simulator.instances": "target-host",
@@ -1160,7 +1165,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "git.subscribeStatus": "target-host",
   "host.browserPreparation.subscribe": "target-host",
   "host.chatRecords.subscribe": "target-host",
-  "host.communicationGraph.subscribe": "target-host",
+  "host.communicationGraph.subscribe": "addressed-peer",
   "host.hostInventory.subscribe": "target-host",
   "host.notifications.cloudFeed.subscribe": "account-wide",
   "host.notifications.feed.subscribe": "target-host",

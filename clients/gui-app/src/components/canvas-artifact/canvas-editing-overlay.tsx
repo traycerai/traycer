@@ -18,6 +18,7 @@ import {
   type CanvasBoardDocument,
 } from "./canvas-board-document";
 import { CanvasInlineTextEditor } from "./canvas-inline-text-editor";
+import { useCanvasEditComputerNeeded } from "./use-artboard-edit";
 import { canvasRetypeTarget } from "./canvas-inline-text-edit";
 import { CANVAS_SCRIPT_TEXT_NOTE } from "./canvas-text-validation";
 import type { CanvasElementLocator } from "@/lib/sandbox/canvas-bridge";
@@ -81,7 +82,9 @@ function EditingControls(props: {
   readonly onClose: () => void;
 }) {
   const request = props.request;
-  if (request === null) return null;
+  // Retyping saves through an element edit, which needs a computer.
+  const computerNeeded = useCanvasEditComputerNeeded();
+  if (request === null || computerNeeded) return null;
   const source =
     props.document?.sha256 === props.selection.servedSha256
       ? canvasSourceElement(props.document, props.selection.element)

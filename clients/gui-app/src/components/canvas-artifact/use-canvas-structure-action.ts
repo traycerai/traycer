@@ -40,7 +40,8 @@ export function useCanvasStructureAction(
       bridge === null ||
       locator === null ||
       busy.current ||
-      action.pending
+      action.pending ||
+      action.computerNeeded
     )
       return;
     const generation = useCanvasSelectionStore.getState().generation;
@@ -77,5 +78,6 @@ export function useCanvasStructureAction(
     message: action.message,
     setMessage: action.setMessage,
     pending: action.pending || checking,
+    computerNeeded: action.computerNeeded,
   };
 }

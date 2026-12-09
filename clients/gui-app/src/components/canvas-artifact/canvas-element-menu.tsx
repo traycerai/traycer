@@ -90,7 +90,11 @@ export function CanvasSelectionMenu(props: {
   return (
     <div className="flex flex-col gap-1">
       <CanvasElementMenu
-        disabled={props.selection.element.generated || action.pending}
+        disabled={
+          props.selection.element.generated ||
+          action.pending ||
+          action.computerNeeded
+        }
         onEdit={(edit) => {
           void action.apply(props.selection, edit);
         }}
