@@ -262,17 +262,19 @@ function SettingsSidebarHostPicker(props: {
           surface can be in, so it never waits to be noticed.
 
           "Active host", not "this window runs on": `activeHost` is the
-          app-wide EFFECTIVE host, and after a failover or an explicit pick
-          that can be a machine across the room - a developer on their laptop
-          read "this window runs on <their iMac>" as a claim about the
-          computer in front of them. */}
-      {scope.host === null || scope.isViewingActive ? null : (
+          computer that serves the app, and after a failover or an explicit
+          pick that can be a machine across the room - a developer on their
+          laptop read "this window runs on <their iMac>" as a claim about the
+          computer in front of them. While Traycer cloud serves there is no
+          active host to set the shown one against, so nothing is said. */}
+      {scope.host === null ||
+      scope.isViewingActive ||
+      scope.activeHost === null ? null : (
         <p
           className="px-1 text-[0.6875rem] leading-snug text-muted-foreground/80"
           data-testid="settings-host-viewing-note"
         >
-          Viewing — the active host is{" "}
-          {scope.activeHost?.name ?? "another host"}.
+          Viewing — the active host is {scope.activeHost.name}.
         </p>
       )}
     </div>

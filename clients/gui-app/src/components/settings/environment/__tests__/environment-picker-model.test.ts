@@ -21,6 +21,7 @@ import {
 const PERSONAL_LIST_UNANSWERED = {
   running: { state: "loading", hosts: [] },
   accountHosts: [],
+  leases: [],
 } as const;
 
 const awayComputer = (hostId: string, name: string) =>
@@ -261,6 +262,7 @@ describe("environmentPickerModel", () => {
       // window's own host still decides.
       running: { state: "ready" as const, hosts: [] },
       accountHosts: [awayComputer("away", "Away")],
+      leases: [],
     };
     expect(
       environmentPickerModel({
@@ -297,6 +299,7 @@ describe("environmentPickerModel", () => {
       versions: new Map<string, NegotiatedMethodVersion>(),
       windowHostId: null,
       accountHosts,
+      leases: [],
     };
 
     it("opens on the first computer that runs its own settings when no computer runs Personal", () => {
@@ -475,6 +478,33 @@ describe("environmentPickerModel", () => {
     });
     expect(greyed.localRows[0]?.needsUpdate).toBe(true);
     expect(greyed.defaultPick).toEqual(PERSONAL_PICK);
+  });
+});
+
+describe("a listed-offline account computer's away row", () => {
+  const input = {
+    hosts: [],
+    statuses: statusMap([]),
+    versions: new Map<string, NegotiatedMethodVersion>(),
+    windowHostId: null,
+    running: { state: "ready" as const, hosts: [] },
+    accountHosts: [{ ...awayComputer("m", "M"), connectable: true }],
+  };
+
+  it("gets no away row while a ready lease shows it serving", () => {
+    const model = environmentPickerModel({
+      ...input,
+      leases: [{ hostId: "m", status: "ready", dead: null }],
+    });
+
+    expect(model.localRows).toEqual([]);
+  });
+
+  it("gets the away row when no lease shows it serving", () => {
+    const model = environmentPickerModel({ ...input, leases: [] });
+
+    expect(model.localRows.map((row) => row.hostId)).toEqual(["m"]);
+    expect(model.localRows[0]?.subtitle).toContain("Can't reach");
   });
 });
 

@@ -1035,6 +1035,46 @@ describe("<SettingsSidebar /> scope groups", () => {
       ).toBe(false);
     }
   });
+  describe("the Viewing note on the Host group", () => {
+    async function showHost(activeName: string | null): Promise<void> {
+      const { hostScopeOptionFixture } =
+        await import("@/components/settings/host-scope/host-scope-fixture");
+      const shown = hostScopeOptionFixture({
+        hostId: "host-a",
+        name: "Computer A",
+        isLocalMachine: false,
+      });
+      scopeOverrides.current = {
+        client: null,
+        host: shown,
+        hosts: [shown],
+        isViewingActive: false,
+        activeHost:
+          activeName === null
+            ? null
+            : hostScopeOptionFixture({
+                hostId: "host-b",
+                name: activeName,
+                isLocalMachine: false,
+              }),
+      };
+      await renderRail();
+    }
+
+    it("says nothing while Traycer cloud serves and no computer is active", async () => {
+      await showHost(null);
+
+      expect(screen.queryByTestId("settings-host-viewing-note")).toBeNull();
+    });
+
+    it("names the computer that serves when the Host group shows another one", async () => {
+      await showHost("Computer B");
+
+      expect(screen.getByTestId("settings-host-viewing-note").textContent).toBe(
+        "Viewing — the active host is Computer B.",
+      );
+    });
+  });
 });
 
 describe("<SettingsSidebar /> Environment pick", () => {

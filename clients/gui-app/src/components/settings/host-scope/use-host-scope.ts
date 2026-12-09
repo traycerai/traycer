@@ -1,9 +1,7 @@
-import {
-  useSettingsDefaultHostCapture,
-  useSettingsDefaultHostId,
-} from "@/components/settings/settings-default-host";
+import { useHostLease } from "@/hooks/host/use-host-lease";
+import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { HostIdentityGetResponse } from "@traycer/protocol/host/identity/schemas";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { hostMaintenanceMutationKeys } from "@/lib/query-keys";
@@ -19,6 +17,7 @@ import type {
   SelectionAuthorityClient,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { toast } from "sonner";
+import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
@@ -28,7 +27,7 @@ import { appLogger } from "@/lib/logger";
 import { UNNAMED_HOST_LABEL } from "@/hooks/agent/use-host-reachability";
 import {
   deriveHostScopeStatus,
-  hostListedOffline,
+  hostReadsAway,
   hostRowDemotion,
   isHostScopeUsable,
   type HostScopeStatus,
@@ -94,7 +93,7 @@ export interface HostScope {
    * `returnToActive` do nothing, so no notice offers them.
    */
   readonly readOnly: boolean;
-  /** The app-wide active host — where new work lands and the bell reads from. */
+  /** The computer that serves the app, or `null` while Traycer cloud serves. */
   readonly activeHostId: string | null;
   readonly activeHost: HostScopeOption | null;
   /** True when the administered host is also the active one. */
@@ -175,13 +174,6 @@ export interface HostScopeSelection {
    * host (`resolveScopedHost`).
    */
   readonly defaultsToFirstHost: boolean;
-  /**
-   * A computer the HOSTS list shows offline reads `unreachable` at once,
-   * without this surface dialling it on its own: only the Environment pages
-   * under a Local pick. Every other surface keeps riding out the relay fuse
-   * grace with its own dial.
-   */
-  readonly offlineReadsAway: boolean;
 }
 
 /** The Settings Host scope, with what only Settings knows of its host. */
@@ -207,6 +199,7 @@ export interface SettingsHostScope extends HostScope {
  */
 export function useHostScope(): SettingsHostScope {
   const options = useHostOptions();
+  const servingHostId = useEffectiveHostId();
   const pick = useEnvironmentPick();
   const pendingHostId = useSettingsHostScopeStore((s) => s.pendingHostId);
   const pendingAct = useSettingsHostScopeStore((s) => s.pendingAct);
@@ -268,7 +261,7 @@ export function useHostScope(): SettingsHostScope {
       pinned: selection !== null,
       environmentPicked,
       pick,
-      activeHostId: options.activeHostId,
+      activeHostId: servingHostId,
     }),
   );
   const refusal = useHostReadRefusal(waited?.hostId ?? null);
@@ -327,7 +320,6 @@ export function useHostScope(): SettingsHostScope {
         fromRow?.hostId ?? (selection ?? hosts.at(0))?.hostId ?? null,
       setScopedHostId,
       defaultsToFirstHost: true,
-      offlineReadsAway: false,
     },
     fromRow === null ? mainOptions : { ...options, hosts, retryLists },
   );
@@ -338,7 +330,7 @@ export function useHostScope(): SettingsHostScope {
       refusal.retryStatus,
       entry.retryStatus,
     ),
-    activeHost: findHostOption(options.hosts, options.activeHostId),
+    activeHost: findHostOption(options.hosts, servingHostId),
     vanishedSelection:
       scope.vanishedHostId !== null && selection !== null
         ? { name: selection.name, forget: () => chooseHost(pick, null) }
@@ -553,7 +545,6 @@ export const WINDOW_HOST_SELECTION: HostScopeSelection = {
   scopedHostId: null,
   setScopedHostId: noScopedHostWrite,
   defaultsToFirstHost: false,
-  offlineReadsAway: false,
 };
 
 function noScopedHostWrite(): void {
@@ -581,24 +572,19 @@ function usePersonalScope(defaultsToFirstHost: boolean): HostScope {
       scopedHostId: localHostId,
       setScopedHostId: noScopedHostWrite,
       defaultsToFirstHost,
-      offlineReadsAway: localHostId !== null,
     }),
     [localHostId, defaultsToFirstHost],
   );
   return useHostScopeFor(selection);
 }
 
-/**
- * One named computer, for a surface nothing on it can re-point. A remote
- * computer the account lists offline reads as away, as a Local pick's does.
- */
+/** One named computer, for a surface nothing on it can re-point. */
 export function useNamedHostScope(hostId: string): HostScope {
   const selection = useMemo(
     (): HostScopeSelection => ({
       scopedHostId: hostId,
       setScopedHostId: noScopedHostWrite,
       defaultsToFirstHost: false,
-      offlineReadsAway: true,
     }),
     [hostId],
   );
@@ -623,17 +609,26 @@ export function useHostScopeFor(selection: HostScopeSelection): HostScope {
   return useHostScopeWithOptions(selection, useHostOptions());
 }
 
+/** {@link hostReadsAway} for the scope's host, reading its lease. */
+function useListedAway(host: HostScopeOption | null): boolean {
+  const lease = useHostLease(host === null ? null : host.hostId);
+  return host !== null && hostReadsAway(host, lease);
+}
+
 function useHostScopeWithOptions(
   selection: HostScopeSelection,
   options: HostOptions,
 ): HostScope {
   const ambientClient = useHostClient();
   const runnerHost = useRunnerHost();
-  const { hosts, activeHostId, listsResolved, listsFailed, nowMs } = options;
+  const { hosts, listsResolved, listsFailed, nowMs } = options;
 
   const { setScopedHostId, defaultsToFirstHost } = selection;
   const pageHostId = useSettingsDefaultHostId(null);
-  const captureDefaultHost = useSettingsDefaultHostCapture();
+  // The scope's active host is the computer that SERVES, not the authority's
+  // pick: it is the unpicked default, the host the scope follows and the one
+  // its "Viewing" and "Back to" name. While Traycer cloud serves it is none.
+  const activeHostId = useEffectiveHostId();
   const scopedHostId = selection.scopedHostId ?? pageHostId;
   const { makeActive, isActivating } = useMakeActiveHost(hosts);
 
@@ -662,10 +657,10 @@ function useHostScopeWithOptions(
   );
 
   const host = resolved.host;
-  useEffect(() => {
-    if (selection.scopedHostId === null && host !== null)
-      captureDefaultHost?.(host.hostId);
-  }, [captureDefaultHost, host, selection.scopedHostId]);
+  // Following hands the scope the ambient client, which addresses the
+  // computer that SERVES. So a scope follows only the host that serves, never
+  // the authority's pick while another computer serves in its place: that
+  // would read and write one computer under the other's name.
   const isFollowing =
     resolved.vanishedHostId === null &&
     host !== null &&
@@ -675,10 +670,8 @@ function useHostScopeWithOptions(
   // entry can still carry a stale URL, so keying on the entry built a
   // live-looking client for a host the status machine was about to call `unreachable`.
   // The rule itself lives in `transientClientEntry`, where a test can reach it.
-  // A remote computer the HOSTS list shows offline, on a surface that reads
-  // it as away: no client is built for it, so nothing here dials it.
-  const listedOffline =
-    selection.offlineReadsAway && host !== null && hostListedOffline(host);
+  // No client is built for an away computer, so nothing here dials it.
+  const listedOffline = useListedAway(host);
   const overrideEntry = useMemo(
     () => transientClientEntry(listedOffline ? null : host, isFollowing),
     [isFollowing, host, listedOffline],

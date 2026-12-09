@@ -42,7 +42,8 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   HostRpcError,
@@ -119,6 +120,10 @@ function refusal(): HostRpcError {
     fatalDetails: null,
   });
 }
+
+beforeEach(() => {
+  serveComputer("host-a");
+});
 
 afterEach(() => {
   cleanup();

@@ -1,3 +1,4 @@
+import { useHostLease } from "@/hooks/host/use-host-lease";
 import type { ReactNode } from "react";
 import { SANDBOXES } from "@/components/settings/environment/sandboxes-page.definitions";
 import { STORAGE } from "@/components/settings/environment/storage-page.definitions";
@@ -8,7 +9,7 @@ import { SKILLS } from "@/components/settings/panels/skills.definitions";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { UnreachableNotice } from "@/components/settings/host-scope/host-scope-gate";
 import {
-  hostListedOffline,
+  hostReadsAway,
   hostScopeNeedsUpdate,
 } from "@/components/settings/host-scope/host-scope-status";
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
@@ -108,12 +109,13 @@ function LocalMovePage(props: {
   // the away notice takes the place of the offer. `unreachable` also covers
   // a computer below the minimum version, which this page has no update path
   // for, so a reachable one keeps the offer; one the HOSTS list shows offline
-  // is away whatever its version.
+  // and not serving here is away whatever its version.
   const scope = usePersonalHostScope();
+  const lease = useHostLease(scope.host === null ? null : scope.host.hostId);
   const away =
     scope.status === "unreachable" &&
     scope.host !== null &&
-    (hostListedOffline(scope.host) || !hostScopeNeedsUpdate(scope.host));
+    (hostReadsAway(scope.host, lease) || !hostScopeNeedsUpdate(scope.host));
   const progress = useMoveProgress(hostId, hostName, !away);
   if (progress === null && away) {
     return (
