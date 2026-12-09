@@ -183,3 +183,72 @@ test("a re-index straight after the reader scrolls on keeps where they scrolled 
   await nextFrames(page, 30);
   await expectHeld(page, paragraph);
 });
+
+test("a delayed wheel leaves size changes to the list until the new reading point settles", async ({
+  page,
+}) => {
+  const before = await park(page, "&shape=longTail");
+  const scroller = page.getByTestId("chat-messages-scroll");
+
+  await scroller.evaluate((node) => {
+    node.setAttribute("data-explicit-holds", "0");
+    node.addEventListener("legend-list-reader-anchor-held", () => {
+      const held = Number(node.getAttribute("data-explicit-holds"));
+      node.setAttribute("data-explicit-holds", String(held + 1));
+    });
+    // Separate the input from its native movement, as a loaded browser can.
+    node.dispatchEvent(new WheelEvent("wheel", { deltaY: -40, bubbles: true }));
+    // A scrollend from before the new wheel's first movement cannot settle it.
+    node.dispatchEvent(new Event("scrollend"));
+  });
+  await nextFrames(page, 4);
+
+  const height = await scroller.evaluate((node) => node.scrollHeight);
+  await scroller.evaluate((node, paragraph) => {
+    const row = node.querySelector(
+      `[data-message-id="${paragraph.messageId}"]`,
+    );
+    const body = row?.querySelector<HTMLElement>("p");
+    if (!body) throw new Error("no paragraph above the reading point");
+    body.style.paddingBottom = "80px";
+  }, before);
+  await expect
+    .poll(() => scroller.evaluate((node) => node.scrollHeight))
+    .toBeGreaterThan(height);
+  await expectHeld(page, before);
+  await expect(scroller).toHaveAttribute("data-explicit-holds", "0");
+
+  const moved = await scroller.evaluate((node) => {
+    node.addEventListener(
+      "legend-list-scroller-settled",
+      () => node.setAttribute("data-wheel-settled", ""),
+      { once: true },
+    );
+    node.scrollTop -= 40;
+    return node.scrollTop;
+  });
+  await expect(scroller).toHaveAttribute("data-wheel-settled", "");
+  expect((await readView(page)).scrollTop).toBe(moved);
+  await nextFrames(page, 2);
+  const after = await paragraphAtTop(page);
+  if (after === null) throw new Error("the wheel left no reading point");
+
+  const settledHeight = await scroller.evaluate((node) => node.scrollHeight);
+  await scroller.evaluate((node, paragraph) => {
+    const row = node.querySelector(
+      `[data-message-id="${paragraph.messageId}"]`,
+    );
+    const body = row?.querySelector<HTMLElement>("p");
+    if (!body) throw new Error("no paragraph above the reading point");
+    body.style.paddingBottom = "144px";
+  }, after);
+  await expect
+    .poll(() => scroller.evaluate((node) => node.scrollHeight))
+    .toBeGreaterThan(settledHeight);
+  await expectHeld(page, after);
+  await expect
+    .poll(async () =>
+      Number(await scroller.getAttribute("data-explicit-holds")),
+    )
+    .toBeGreaterThan(0);
+});

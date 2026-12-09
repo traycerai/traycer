@@ -125,7 +125,7 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // drag or resize in flight. Named keys, not registered chords.
   "gui-app/src/components/canvas-artifact/canvas-selection-overlay.tsx": 2,
   "gui-app/src/components/canvas-artifact/use-canvas-structure-gesture.ts": 1,
-  "gui-app/src/components/chat/chat-messages.tsx": 10,
+  "gui-app/src/components/chat/chat-messages.tsx": 11,
   // Marks editor input before Tiptap handles editing keys and layout-aware
   // undo or redo. The event still goes to the editor's normal keymaps.
   "gui-app/src/components/chat/composer/composer-prompt-editor.tsx": 5,
