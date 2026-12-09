@@ -30,6 +30,7 @@ type ReaderAnchorTravel =
   | {
       readonly kind: "gesture";
       accountedTop: number | null;
+      observedScrollEnd: number | null;
       credited: boolean;
     }
   | { readonly kind: "touch"; lifted: boolean };
@@ -154,30 +155,54 @@ export function announceChatTimelineReveal(element: Element): void {
   );
 }
 
+function maxScrollTop(geometry: ChatTimelineScrollGeometry): number {
+  return Math.max(0, geometry.scrollHeight - geometry.clientHeight);
+}
+
 /** Where the view rests: iOS reports an elastic overscroll past either edge,
  *  and the browser springs it back by itself. */
 function restingScrollTop(geometry: ChatTimelineScrollGeometry): number {
-  return Math.max(
-    0,
-    Math.min(geometry.scrollTop, geometry.scrollHeight - geometry.clientHeight),
-  );
+  return Math.max(0, Math.min(geometry.scrollTop, maxScrollTop(geometry)));
 }
 
-// Real native travel can be as small as a pixel. Accounted browser moves
-// and announced writes only carry the baseline for the current input.
+// Account for the range on every geometry read. A transient clamp can
+// precede the report that would otherwise make it look like reader travel.
+function accountReaderAnchorRange(
+  travel: ReaderAnchorTravel | null,
+  geometry: ChatTimelineScrollGeometry | null,
+  droppedEndWrite: boolean,
+): void {
+  if (
+    travel?.kind !== "gesture" ||
+    travel.credited ||
+    geometry === null ||
+    !isChatTimelineGeometryMeasurable(geometry)
+  )
+    return;
+  accountReaderAnchorEnd(travel, maxScrollTop(geometry));
+  if (droppedEndWrite) travel.accountedTop = restingScrollTop(geometry);
+}
+
+function accountReaderAnchorEnd(
+  travel: Extract<ReaderAnchorTravel, { kind: "gesture" }>,
+  end: number,
+): void {
+  const previousEnd = travel.observedScrollEnd;
+  travel.observedScrollEnd = end;
+  const reference = travel.accountedTop;
+  if (reference !== null && previousEnd !== null && end < previousEnd) {
+    travel.accountedTop = Math.min(reference, end);
+  }
+}
+
+// Only the native report credits the residual against the accounted offset.
 function creditReaderAnchorTravel(
   travel: ReaderAnchorTravel | null,
-  geometry: ChatTimelineScrollGeometry,
   resting: number,
-  droppedEndWrite: boolean,
 ): void {
   if (travel?.kind !== "gesture" || travel.credited) return;
   const reference = travel.accountedTop;
-  if (
-    reference === null ||
-    droppedEndWrite ||
-    (resting < reference && isChatTimelineAtStrictBottom(geometry))
-  ) {
+  if (reference === null) {
     travel.accountedTop = resting;
     return;
   }
@@ -2142,7 +2167,11 @@ export function useChatTimelineFollowLatch(
   // caret in view): their anchor gives way to it. The list's own writes are
   // what holds the anchor.
   const noteReaderAnchorWrite = useCallback(
-    (move: ChatTimelineScrollerMove, droppedEndWrite: boolean): void => {
+    (
+      move: ChatTimelineScrollerMove,
+      geometry: ChatTimelineScrollGeometry | null,
+      droppedEndWrite: boolean,
+    ): void => {
       if (move.source === "app") {
         readerAnchorTravelRef.current = null;
         retireReaderAnchorForMove("move");
@@ -2150,10 +2179,14 @@ export function useChatTimelineFollowLatch(
       }
       const travel = readerAnchorTravelRef.current;
       if (travel?.kind === "gesture" && travel.accountedTop !== null) {
+        if (geometry !== null && isChatTimelineGeometryMeasurable(geometry)) {
+          accountReaderAnchorEnd(travel, Math.max(0, move.fromEnd));
+        }
         travel.accountedTop = droppedEndWrite
           ? move.to
           : travel.accountedTop + move.to - move.from;
       }
+      accountReaderAnchorRange(travel, geometry, false);
     },
     [retireReaderAnchorForMove],
   );
@@ -2509,6 +2542,8 @@ export function useChatTimelineFollowLatch(
               accountedTop:
                 accountedBeforeInput ??
                 (reference === null ? null : restingScrollTop(reference)),
+              observedScrollEnd:
+                reference === null ? null : maxScrollTop(reference),
               credited: false,
             }
           : null;
@@ -2701,6 +2736,11 @@ export function useChatTimelineFollowLatch(
       // arrives, as a report can (`noteReportMovement`).
       const expected = expectedScrollTopRef.current;
       const droppedEndWrite = isDroppedEndWrite(geometry, false, expected);
+      accountReaderAnchorRange(
+        readerAnchorTravelRef.current,
+        geometry,
+        droppedEndWrite,
+      );
       if (expected === null) return false;
       const resting = restingScrollTop(geometry);
       noteUnannouncedDetachedMove(geometry, expected, droppedEndWrite);
@@ -2779,10 +2819,6 @@ export function useChatTimelineFollowLatch(
       const departure = readerDepartureScrollTopRef.current;
       if (departure !== null) {
         readerDepartureScrollTopRef.current = departure + delta;
-      }
-      const travel = readerAnchorTravelRef.current;
-      if (travel?.kind === "gesture" && travel.accountedTop !== null) {
-        travel.accountedTop += delta;
       }
       armedReaderDepartureRef.current = armCarriedBy(
         armedReaderDepartureRef.current,
@@ -3302,7 +3338,7 @@ export function useChatTimelineFollowLatch(
         expectedScrollTopRef.current = base + delta;
       }
       if (geometry !== null) noteEndWrite(move, geometry);
-      noteReaderAnchorWrite(move, droppedEndWrite);
+      noteReaderAnchorWrite(move, geometry, droppedEndWrite);
     },
     [isDroppedEndWriteAtOrigin, noteEndWrite, noteReaderAnchorWrite],
   );
@@ -3344,12 +3380,9 @@ export function useChatTimelineFollowLatch(
       const expected = expectedScrollTopRef.current;
       const droppedEndWrite = isDroppedEndWrite(geometry, true, expected);
       const resting = restingScrollTop(geometry);
-      creditReaderAnchorTravel(
-        readerAnchorTravelRef.current,
-        geometry,
-        resting,
-        droppedEndWrite,
-      );
+      const travel = readerAnchorTravelRef.current;
+      accountReaderAnchorRange(travel, geometry, droppedEndWrite);
+      creditReaderAnchorTravel(travel, resting);
       noteUnannouncedDetachedMove(geometry, expected, droppedEndWrite);
       expectedScrollTopRef.current = resting;
       return (

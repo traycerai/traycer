@@ -10250,6 +10250,7 @@ describe("useChatTimelineFollowLatch", () => {
     interface MountOverrides {
       readonly following: boolean;
       readonly scrollTop: number;
+      readonly scrollHeight: number;
       readonly isCorrectionSuppressed: (() => boolean) | undefined;
       readonly isReattachSuppressed: (() => boolean) | undefined;
       readonly onReaderContact: (() => void) | undefined;
@@ -10261,6 +10262,7 @@ describe("useChatTimelineFollowLatch", () => {
     const NO_OVERRIDES: MountOverrides = {
       following: false,
       scrollTop: 500,
+      scrollHeight: 3000,
       isCorrectionSuppressed: undefined,
       isReattachSuppressed: undefined,
       onReaderContact: undefined,
@@ -10274,7 +10276,7 @@ describe("useChatTimelineFollowLatch", () => {
       const options = { ...NO_OVERRIDES, ...overrides };
       const node = shim.makeNode({
         scrollTop: options.scrollTop,
-        scrollHeight: 3000,
+        scrollHeight: options.scrollHeight,
         clientHeight: VIEWPORT_HEIGHT,
       });
       const listRef = mountAnchorList(node, rows);
@@ -10466,7 +10468,7 @@ describe("useChatTimelineFollowLatch", () => {
       node.dispatchEvent(new Event("scrollend"));
       expect(captureOf(result)?.generation).toBe(1);
     });
-    it("takes no anchor while a finger is down, and takes one once it lifts and the view rests", () => {
+    it("resumes capture when a motionless touch lifts and the list settles", () => {
       const { node, result } = mountDetached([ROW_A], {});
 
       fireTouch(node, "touchstart", 300);
@@ -10587,6 +10589,45 @@ describe("useChatTimelineFollowLatch", () => {
         },
       );
 
+      it.each(["wheel", "keyboard"] as const)(
+        "credits a one-pixel %s departure from the bottom with the same scroll range",
+        (input) => {
+          const { node, result } = mountCaptured({
+            scrollHeight: 1100,
+            isReattachSuppressed: () => true,
+          });
+          expect(captureOf(result)?.generation).toBe(1);
+          if (input === "wheel") {
+            node.dispatchEvent(
+              new WheelEvent("wheel", { deltaY: -1, bubbles: true }),
+            );
+          } else {
+            result.current.noteReaderGesture(READER_AWAY);
+          }
+
+          node.scrollTop = 499;
+          fireNativeScroll(node);
+          expect(captureOf(result)).toBeNull();
+          settleReaderTravel(node, "scroll");
+
+          expect(captureOf(result)?.generation).toBe(2);
+          expect(node.scrollTop).toBe(499);
+        },
+      );
+
+      it("credits travel above the new maximum when the range shrinks during a wheel", () => {
+        const { node, result } = mountCaptured({
+          isReattachSuppressed: () => true,
+        });
+        result.current.noteReaderGesture(READER_AWAY);
+        shim.setGeometry(node, { scrollTop: 497, scrollHeight: 1098 });
+        fireNativeScroll(node);
+        settleReaderTravel(node, "scroll");
+
+        expect(captureOf(result)?.generation).toBe(2);
+        expect(node.scrollTop).toBe(497);
+      });
+
       it("does not credit a browser clamp when content grows back below the reader", () => {
         const { node, result } = mountCaptured({
           isReattachSuppressed: () => true,
@@ -10598,6 +10639,46 @@ describe("useChatTimelineFollowLatch", () => {
         fireNativeScroll(node);
         settleReaderTravel(node, "scroll");
 
+        expect(captureOf(result)).toBeNull();
+      });
+
+      it("accounts for a clamp seen by maintenance before the scroll range regrows", () => {
+        const { node, result } = mountCaptured({
+          isReattachSuppressed: () => true,
+        });
+        result.current.noteReaderGesture(READER_AWAY);
+        shim.setGeometry(node, { scrollTop: 497, scrollHeight: 1097 });
+        result.current.followEndIfPermitted();
+
+        shim.setGeometry(node, { scrollHeight: 3000 });
+        fireNativeScroll(node);
+        settleReaderTravel(node, "scroll");
+        expect(captureOf(result)).toBeNull();
+
+        node.scrollTop = 496;
+        fireNativeScroll(node);
+        settleReaderTravel(node, "scroll");
+        expect(captureOf(result)?.generation).toBe(2);
+      });
+
+      it("accounts for a smaller range announced just before an offset write", () => {
+        const { node, result } = mountCaptured({});
+        result.current.noteReaderGesture(READER_AWAY);
+        node.scrollTop = 507;
+        node.dispatchEvent(
+          new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, {
+            detail: {
+              from: 497,
+              fromEnd: 497,
+              to: 507,
+              intended: 507,
+              cause: "offset",
+            },
+          }),
+        );
+
+        fireNativeScroll(node);
+        settleReaderTravel(node, "scroll");
         expect(captureOf(result)).toBeNull();
       });
 
