@@ -968,12 +968,37 @@ function twoRowList(
   return { ctx: { state: proxy }, data, averageSizes, itemTypeChangedInBatch };
 }
 
+interface ScrollReport {
+  nativeEvent: {
+    contentOffset: { x: number; y: number };
+    contentSize: { height: number; width: number };
+  };
+}
+
+function scrollReport(y: number): ScrollReport {
+  return {
+    nativeEvent: {
+      contentOffset: { x: 0, y },
+      contentSize: { height: 2000, width: 400 },
+    },
+  };
+}
+
 interface InitialScrollState {
-  props: { horizontal: boolean; drawDistance: number };
+  props: {
+    horizontal: boolean;
+    drawDistance: number;
+    onLoad?: () => void;
+    onScroll?: (report: ScrollReport) => void;
+  };
+  deferredPublicOnScrollEvent: ScrollReport | undefined;
   scrollHistory: unknown[];
   scroll: number;
   scrollPending: number;
-  scheduledWork: { cancel: (name: string) => void };
+  scheduledWork: {
+    cancel: (name: string) => void;
+    frame: (callback: () => void, name: string) => void;
+  };
   refScroller: { current: null };
   didContainersLayout: boolean;
   didFinishInitialScroll: boolean;
@@ -1002,13 +1027,21 @@ function initialScrollInFlight(): {
   };
   state: InitialScrollState;
   isReadyToRender: () => boolean;
+  runFrames: () => void;
 } {
+  const frames: Array<() => void> = [];
   const state: InitialScrollState = {
     props: { horizontal: false, drawDistance: 0 },
     scrollHistory: [],
     scroll: 0,
     scrollPending: 900,
-    scheduledWork: { cancel: () => undefined },
+    scheduledWork: {
+      cancel: () => undefined,
+      frame: (callback) => {
+        frames.push(callback);
+      },
+    },
+    deferredPublicOnScrollEvent: undefined,
     refScroller: { current: null },
     didContainersLayout: true,
     didFinishInitialScroll: false,
@@ -1027,16 +1060,25 @@ function initialScrollInFlight(): {
     ctx: { state, values, listeners: new Map() },
     state,
     isReadyToRender: () => values.get("readyToRender") === true,
+    runFrames: () => {
+      for (const frame of frames.splice(0)) frame();
+    },
   };
 }
 
 /**
- * `scrollTo` of the installed build with the build's own handling of the
- * initial scroll: the yield, the session and preserved-target bookkeeping, the
- * native watchdog and the render-state flip. Stubbed: the offset math, the
- * render-range pin, the scroller writes, and what first render sets off.
+ * `scrollTo` and `onScroll` of the installed build with the build's own
+ * handling of the initial scroll: the yield, the session and preserved-target
+ * bookkeeping, the native watchdog, the render-state flip and the held scroll
+ * report. Stubbed: the offset math, the render-range pin, the layout update
+ * (which only records the offset), the edge anchor, the completion check, what
+ * first render sets off, and the scroller write, whose offsets are `writes`.
  */
-function loadScrollTo(source: string): (ctx: object, params: object) => void {
+function loadScrollRuntime(source: string): {
+  scrollTo: (ctx: object, params: object) => void;
+  onScroll: (ctx: object, report: ScrollReport) => void;
+  writes: number[];
+} {
   const functions = [
     "scrollTo",
     "yieldInitialScrollToCommand",
@@ -1053,6 +1095,13 @@ function loadScrollTo(source: string): (ctx: object, params: object) => void {
     "clearPreservedInitialScrollTargetTimeout",
     "peek$",
     "set$",
+    "onScroll",
+    "shouldDeferPublicOnScroll",
+    "cloneScrollEvent",
+    "releaseDeferredPublicOnScroll",
+    "withResolvedContentOffset",
+    "trackInitialScrollNativeProgress",
+    "clearFinishedBootstrapInitialScrollTargetIfMovedAway",
   ].map((name) => sliceFunction(source, name));
   const objects = ["initialScrollCompletion", "initialScrollWatchdog"].map(
     (name) => {
@@ -1064,7 +1113,8 @@ function loadScrollTo(source: string): (ctx: object, params: object) => void {
       return source.slice(start, end + 3);
     },
   );
-  const scrollTo: unknown = runInNewContext(
+  const writes: number[] = [];
+  const built: unknown = runInNewContext(
     `const INITIAL_SCROLL_MIN_TARGET_OFFSET = 1;
     const INITIAL_DRAW_DISTANCE = 100;
     const Platform = { OS: "web" };
@@ -1073,18 +1123,34 @@ function loadScrollTo(source: string): (ctx: object, params: object) => void {
     const getAverageSizeSnapshot = () => undefined;
     const cancelScrollCompletionChecks = () => {};
     const pinScrollTargetRenderRange = () => {};
-    const updateScroll = () => {};
-    const doScrollTo = () => {};
+    const updateScroll = (ctx, offset) => { ctx.state.scroll = offset; };
+    const doScrollTo = (ctx, { offset }) => { recordWrite(offset); };
+    const recordEdgeAnchor = () => {};
+    const checkFinishedScroll = () => {};
     const resumeReaderAnchor = () => {};
     const setAdaptiveRender = () => {};
     const scheduleFullDrawDistancePrewarm = () => {};
     ${[...objects, ...functions].join("\n")}
-    scrollTo`,
-    {},
+    ({ scrollTo, onScroll })`,
+    {
+      recordWrite: (offset: number): void => {
+        writes.push(offset);
+      },
+    },
   );
-  if (typeof scrollTo !== "function") throw new Error("no scrollTo");
-  return (ctx, params) => {
-    Reflect.apply(scrollTo, undefined, [ctx, params]);
+  if (!isRecord(built)) throw new Error("no scroll runtime");
+  const { scrollTo, onScroll } = built;
+  if (typeof scrollTo !== "function" || typeof onScroll !== "function") {
+    throw new Error("scrollTo and onScroll are not in the installed build");
+  }
+  return {
+    scrollTo: (ctx, params) => {
+      Reflect.apply(scrollTo, undefined, [ctx, params]);
+    },
+    onScroll: (ctx, report) => {
+      Reflect.apply(onScroll, undefined, [ctx, report]);
+    },
+    writes,
   };
 }
 
@@ -1109,7 +1175,7 @@ describe("@legendapp/list web patch", () => {
     ])(
       `${file} yields the initial scroll in flight to a command for $target`,
       ({ command }) => {
-        const scrollTo = loadScrollTo(
+        const { scrollTo, writes } = loadScrollRuntime(
           readFileSync(join(packageDir, file), "utf8"),
         );
         const { ctx, state, isReadyToRender } = initialScrollInFlight();
@@ -1123,6 +1189,7 @@ describe("@legendapp/list web patch", () => {
         expect(state.preservedEndAnchorCorrection).toBeUndefined();
         expect(state.scrollingTo).toMatchObject(command);
         expect(state.scrollingTo?.isInitialScroll).toBeUndefined();
+        expect(writes).toEqual([command.offset]);
       },
     );
 
@@ -1152,7 +1219,7 @@ describe("@legendapp/list web patch", () => {
         params: { offset: 300 },
       },
     ])(`${file} does not yield the initial scroll to $write`, (row) => {
-      const scrollTo = loadScrollTo(
+      const { scrollTo } = loadScrollRuntime(
         readFileSync(join(packageDir, file), "utf8"),
       );
       const { ctx, state, isReadyToRender } = initialScrollInFlight();
@@ -1168,6 +1235,77 @@ describe("@legendapp/list web patch", () => {
       expect(state.initialScroll).toBe(target);
       expect(state.preservedEndAnchorCorrection).toBe(correction);
       expect(state.initialScrollSession?.bootstrap).toBeDefined();
+    });
+
+    it(`${file} leaves the scroller to a command issued while the initial scroll yields`, () => {
+      const { scrollTo, writes } = loadScrollRuntime(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const { ctx, state } = initialScrollInFlight();
+      state.props.onLoad = () => {
+        scrollTo(ctx, { offset: 600, animated: false });
+      };
+
+      scrollTo(ctx, { offset: 300, animated: false });
+
+      expect(state.scrollingTo?.offset).toBe(600);
+      expect(writes).toEqual([600]);
+    });
+
+    it(`${file} delivers the report held at the yield on the next frame, at the settled offset`, () => {
+      const { scrollTo } = loadScrollRuntime(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const { ctx, state, runFrames } = initialScrollInFlight();
+      const delivered: number[] = [];
+      state.props.onScroll = (report) => {
+        delivered.push(report.nativeEvent.contentOffset.y);
+      };
+      state.deferredPublicOnScrollEvent = scrollReport(900);
+
+      scrollTo(ctx, { offset: 300, animated: false });
+      expect(delivered).toEqual([]);
+      // The scroller settles short of the command's target before the frame.
+      state.scroll = 280;
+      runFrames();
+
+      expect(delivered).toEqual([280]);
+    });
+
+    it(`${file} drops the report held at the yield once a fresher one arrives before the frame`, () => {
+      const { scrollTo, onScroll } = loadScrollRuntime(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const { ctx, state, runFrames } = initialScrollInFlight();
+      const delivered: number[] = [];
+      state.props.onScroll = (report) => {
+        delivered.push(report.nativeEvent.contentOffset.y);
+      };
+      state.deferredPublicOnScrollEvent = scrollReport(900);
+
+      scrollTo(ctx, { offset: 300, animated: false });
+      onScroll(ctx, scrollReport(500));
+      runFrames();
+
+      expect(delivered).toEqual([500]);
+    });
+
+    it(`${file} retires a held report before it delivers a fresh one`, () => {
+      const { onScroll } = loadScrollRuntime(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const { ctx, state } = initialScrollInFlight();
+      state.didFinishInitialScroll = true;
+      state.scrollingTo = undefined;
+      state.deferredPublicOnScrollEvent = scrollReport(900);
+      const heldAtDelivery: Array<ScrollReport | undefined> = [];
+      state.props.onScroll = () => {
+        heldAtDelivery.push(state.deferredPublicOnScrollEvent);
+      };
+
+      onScroll(ctx, scrollReport(500));
+
+      expect(heldAtDelivery).toEqual([undefined]);
     });
 
     it(`${file} renders the requested key while the index belongs to the previous slice`, () => {
