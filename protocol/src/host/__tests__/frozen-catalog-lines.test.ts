@@ -35,7 +35,18 @@ import {
 import {
   providersListRequestSchema,
   providersListRequestSchemaBeforeV70,
+  providersListRequestSchemaV1016,
   providersListResponseSchema,
+  providersListResponseSchemaV1013Preimage,
+  providersListResponseSchemaV1014Preimage,
+  providersListResponseSchemaV1015Preimage,
+  providersListResponseSchemaV1016Preimage,
+  providersListResponseSchemaV1017Preimage,
+  providersListResponseSchemaV108Preimage,
+  providersListResponseSchemaV109Preimage,
+  providersListResponseSchemaV1010Preimage,
+  providersListResponseSchemaV1011Preimage,
+  providersListResponseSchemaV1012Preimage,
   providersListResponseSchemaV100Preimage,
   providersListResponseSchemaV101Preimage,
   providersListResponseSchemaV102Preimage,
@@ -43,6 +54,7 @@ import {
   providersListResponseSchemaV104Preimage,
   providersListResponseSchemaV105Preimage,
   providersListResponseSchemaV106Preimage,
+  providersListResponseSchemaV107Preimage,
   providersUsePackVersionResponseSchema,
   providersUsePackVersionResponseSchemaV10,
   providersListResponseSchemaV70,
@@ -299,9 +311,34 @@ const LIVE_FROZEN_EXPORTS = {
   // 10.6 froze when `chatsFollow` opened 10.7. Its dump did not change by the
   // freeze.
   "providers.list@10.6": providersListResponseSchemaV106Preimage,
-  // The head line: it names the LIVE schema, so the next growth of the provider
-  // state fails here first.
-  "providers.list@10.7": providersListResponseSchema,
+  // 10.7 froze when `nativeMemory` and `nativeMemorySupported` opened 10.8.
+  // Its dump did not change by the freeze.
+  "providers.list@10.7": providersListResponseSchemaV107Preimage,
+  // 10.8 froze when credential projections opened 10.9; its released shape
+  // must stay byte-identical.
+  "providers.list@10.8": providersListResponseSchemaV108Preimage,
+  // 10.9 froze when `hiddenModelProviders` opened 10.10. Its dump did not
+  // change by the freeze.
+  "providers.list@10.9": providersListResponseSchemaV109Preimage,
+  // 10.10 froze when the profile-sync keys opened 10.11. Its dump did not
+  // change by the freeze.
+  "providers.list@10.10": providersListResponseSchemaV1010Preimage,
+  // 10.11 froze when the sign-in offer flag opened 10.12. Its dump did not
+  // change by the freeze.
+  "providers.list@10.11": providersListResponseSchemaV1011Preimage,
+  // 10.12 froze when the key-record environment fact opened 10.13.
+  "providers.list@10.12": providersListResponseSchemaV1012Preimage,
+  // 10.13 froze when the list began carrying its mirror environment.
+  "providers.list@10.13": providersListResponseSchemaV1013Preimage,
+  // 10.14 froze when the list began naming each act's environment item.
+  "providers.list@10.14": providersListResponseSchemaV1014Preimage,
+  // 10.15 froze when account-scoped Antigravity tabs and read-only skills opened 10.16.
+  "providers.list@10.15": providersListResponseSchemaV1015Preimage,
+  // 10.16 froze when the Antigravity row began stating whether it projects the CLI picker.
+  "providers.list@10.16": providersListResponseSchemaV1016Preimage,
+  // 10.17 froze when the row began carrying the observed Antigravity CLI.
+  "providers.list@10.17": providersListResponseSchemaV1017Preimage,
+  "providers.list@10.18": providersListResponseSchema,
   // 1.0 is hand-frozen at the three-code failure arm when `macos-ineligible`
   // opened 1.1; its dump did not change by the freeze.
   "providers.usePackVersion@1.0": providersUsePackVersionResponseSchemaV10,
@@ -335,6 +372,7 @@ const LIVE_FROZEN_EXPORTS = {
   "epic.getChatRunSettingsBatch@2.0": getChatRunSettingsBatchResponseSchema,
   "providers.list@1.0..6.0 request": providersListRequestSchemaBeforeV70,
   "providers.list@7.0 request": providersListRequestSchema,
+  "providers.list@10.16..10.18 request": providersListRequestSchemaV1016,
 } as const;
 
 describe("frozen catalog line snapshots", () => {
