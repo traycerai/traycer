@@ -28,6 +28,7 @@ import type { TranscriptRowContext } from "@traycer/protocol/persistence/chat-tr
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type {
   ProtectedBytes,
   ProtectedRegionKind,
@@ -2775,10 +2776,14 @@ function seatSnapshotTailSpan(input: {
   // The same held-copy preference the range seat applies: a bulk snapshot
   // can be serialized before block deltas that arrive ahead of it, and its
   // tail must not displace the delta-rewritten copy of the streaming body.
-  const messages = preferFresherHeldMessages(
-    completeBase,
-    tail.messages,
-    input.activeTurnId,
+  const messages = keepEqualHeldCopies(
+    completeBase.records,
+    preferFresherHeldMessages(
+      completeBase,
+      tail.messages,
+      input.activeTurnId,
+      witnesses,
+    ),
     witnesses,
   );
   // Captures land post-reset: a snapshot-seated copy stamps against the
@@ -4735,22 +4740,30 @@ export function activeTurnOrdinalsOf(
  * turn on the mark alone declared the row current while the copy on screen was
  * the torn one the answer had been sent to replace.
  *
- * Identity is the exact test, and it is available because the seat stores the
- * message objects it was handed by reference (`seatLedgerRecords`); a
- * substituted copy is a different object.
+ * So each record must pass two tests. THIS fold seated it: every seat stamps
+ * `servedAt` past the clock of the window the answer was applied to, the held
+ * object {@link keepEqualHeldCopies} kept included, while a record the fold
+ * withheld (its row served incomplete) keeps the older stamp it already had.
+ * And what it seated is the served body: the served object, or a held one
+ * content-equal to it. A substituted copy that differs is refused.
  */
 export function rangeRecordsInstalled(
-  window: TranscriptWindow,
+  before: TranscriptWindow,
+  seated: TranscriptWindow,
   messages: readonly OpenMessage[],
   activeTurnId: string | null,
 ): boolean {
   if (activeTurnId === null) return false;
   const served = messages.filter(assistantMessageOfTurn(activeTurnId));
   if (served.length === 0) return false;
-  return served.every(
-    (message) =>
-      window.records.messages.get(message.messageId)?.record === message,
-  );
+  return served.every((message) => {
+    const entry = seated.records.messages.get(message.messageId);
+    return (
+      entry !== undefined &&
+      entry.servedAt > before.clock &&
+      jsonValuesEqual(entry.record, message)
+    );
+  });
 }
 
 const assistantMessageOfTurn =
@@ -4826,17 +4839,25 @@ function preferFresherHeldMessages(
   const substitutions = new Map<number, OpenMessage>();
   messages.forEach((message, index) => {
     if (message.role !== "assistant") return;
+    // A delayed same-epoch range response framed before `turnStateChanged` can
+    // still carry the provisional launch `turnId` for the active turn's
+    // assistant record after the client already remapped the held copy to the
+    // provider `turnId`. Check both `message` and `held` against `activeTurnId`
+    // so that delayed response does not revert `turnId` back to the provisional
+    // id while keeping the fast exit for idle versionless scrollback.
+    if (activeTurnId === null && message.blocksVersion === undefined) return;
+    const held = heldMessageCopy(window, message.messageId);
+    if (held === null) return;
     const active =
-      activeTurnId !== null && assistantTurnKey(message) === activeTurnId;
+      activeTurnId !== null &&
+      (assistantTurnKey(message) === activeTurnId ||
+        (held.role === "assistant" && assistantTurnKey(held) === activeTurnId));
     // The ARM decides which rules run: the active arm never consults the
     // settled evidence rules - the stream is its authority, and
     // `heldCopyIsBehindServed` alone displaces it. A SETTLED record is only
     // substituted on positive proof, so a serve with no version to compare is
-    // not worth the held-copy scan (unchanged from before the evidence rules:
-    // this guard bounds reachability, not the rules' semantics).
+    // not worth the evidence scan.
     if (!active && message.blocksVersion === undefined) return;
-    const held = heldMessageCopy(window, message.messageId);
-    if (held === null) return;
     if (
       active
         ? heldCopyIsBehindServed(held, message)
@@ -4848,6 +4869,40 @@ function preferFresherHeldMessages(
   });
   if (substitutions.size === 0) return messages;
   return messages.map((message, index) => substitutions.get(index) ?? message);
+}
+
+/**
+ * The seat's records, each content-equal serve replaced by the copy the
+ * ledger already holds.
+ *
+ * What reads the transcript caches by object identity: a rendered user row by
+ * its record, an assistant turn by its blocks array. An aux-only snapshot
+ * re-serves the whole tail at each turn-state change, so seating every fresh
+ * parse rebuilt each row's model and redrew every visible row several times
+ * per Send, for records nothing had changed.
+ *
+ * A kept copy takes the image evidence the serve would have taken (see
+ * {@link ImageWitnessStore.reseatHeldCopy}); after a snapshot's reset that is
+ * a fresh capture with no stamps, as for a new object. A copy
+ * {@link preferFresherHeldMessages} substituted is the ledger's own object
+ * already, so it keeps its evidence.
+ */
+function keepEqualHeldCopies(
+  ledger: RecordLedger,
+  messages: readonly OpenMessage[],
+  witnesses: ImageWitnessStore | null,
+): readonly OpenMessage[] {
+  let kept: OpenMessage[] | null = null;
+  for (let index = 0; index < messages.length; index += 1) {
+    const served = messages[index];
+    const held = ledger.messages.get(served.messageId)?.record;
+    if (held === undefined || held === served) continue;
+    if (!jsonValuesEqual(held, served)) continue;
+    witnesses?.reseatHeldCopy(held);
+    kept ??= [...messages];
+    kept[index] = held;
+  }
+  return kept ?? messages;
 }
 
 /**
@@ -5185,10 +5240,14 @@ export function applyRangeResponse(
   );
   const clock = completeWindow.clock + 1;
   const contextBytes = contextByteLength(response.rowContext);
-  const messages = preferFresherHeldMessages(
-    completeWindow,
-    response.messages,
-    activeTurnId,
+  const messages = keepEqualHeldCopies(
+    completeWindow.records,
+    preferFresherHeldMessages(
+      completeWindow,
+      response.messages,
+      activeTurnId,
+      witnesses,
+    ),
     witnesses,
   );
   // Range seats stamp; they never reset.

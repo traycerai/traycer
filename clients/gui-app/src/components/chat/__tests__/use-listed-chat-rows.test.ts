@@ -284,6 +284,7 @@ describe("a ready list row over a projection chat the host is converting", () =>
       chatId: CHAT,
       ownerUserId: OWNER,
       ownerHostId: HOST_ID,
+      publicId: "pub-1",
     });
 
     expect(listedAgentMatch(state(false), agent, HOST_ID)).toBe("same");

@@ -63,6 +63,8 @@ import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ListedEvicted } from "./chat-tile-evicted-send-listed";
+import { PaneVisibleHost } from "./chat-tile-evicted-send-pane-visibility";
+import { resetEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
@@ -302,6 +304,24 @@ export function openStream(
   managedCommands: readonly ManagedCommand[] | undefined,
   ownerUserId: string,
 ): void {
+  openStreamInTurn(stream, access, {
+    managedCommands,
+    ownerUserId,
+    turn: "settled",
+  });
+}
+
+/** `openStream` whose snapshot says a turn is streaming, or idle. */
+export function openStreamInTurn(
+  stream: ChatStream,
+  access: ChatAccessFixture,
+  options: {
+    readonly managedCommands: readonly ManagedCommand[] | undefined;
+    readonly ownerUserId: string;
+    readonly turn: "streaming" | "settled";
+  },
+): void {
+  const { managedCommands, ownerUserId, turn } = options;
   if (
     access.role === "owner" &&
     (access.ownerUserId !== ownerUserId ||
@@ -310,7 +330,11 @@ export function openStream(
     throw new Error("expected live access for the saved creator");
   }
   act(() => {
-    stream.callbacks.onConnectionStatus("open", null, null, null);
+    // A streaming turn opens after its snapshot, so the session is never
+    // idle-and-open between the two, which a hidden tile would catch up on.
+    if (turn === "settled") {
+      stream.callbacks.onConnectionStatus("open", null, null, null);
+    }
     stream.callbacks.onSnapshot({
       kind: "snapshot",
       hasBinaryPayload: false,
@@ -363,8 +387,9 @@ export function openStream(
           canAct: access.canAct,
         },
         queue: { status: "idle", items: [] },
-        runStatus: "idle",
+        runStatus: turn === "streaming" ? "running" : "idle",
         activeTurn: null,
+        ...(turn === "streaming" ? { turnInProgress: true } : {}),
         pendingApprovals: [],
         pendingInterviews: [],
         worktreeBinding: {
@@ -394,6 +419,9 @@ export function openStream(
         portForwards: [],
       },
     });
+    if (turn === "streaming") {
+      stream.callbacks.onConnectionStatus("open", null, null, null);
+    }
   });
 }
 
@@ -537,12 +565,14 @@ function mountEvictedTile(
                   )}
                 >
                   <TabHostProvider hostId={tabHostId}>
-                    <ChatTile
-                      node={{ ...CHAT_ARTIFACT, hostId: tabHostId }}
-                      viewTabId="tab-evicted-send"
-                      tileId="pane-evicted-send"
-                      isActive
-                    />
+                    <PaneVisibleHost>
+                      <ChatTile
+                        node={{ ...CHAT_ARTIFACT, hostId: tabHostId }}
+                        viewTabId="tab-evicted-send"
+                        tileId="pane-evicted-send"
+                        isActive
+                      />
+                    </PaneVisibleHost>
                   </TabHostProvider>
                 </ListedEvicted>
               </TestEpicSessionWrapper>
@@ -718,6 +748,7 @@ export function resetEvictedSendFixture(): void {
   resetFocusedComposerControlsForTests();
   // The image's bytes are already on the chat's host, so its hash goes bare.
   setHostHeldImageHashes(CHAT_ARTIFACT.id, null, [HASH]);
+  resetEvictedTilePaneVisible();
   streams.length = 0;
   snapshotMessages.length = 0;
   hydrates.length = 0;

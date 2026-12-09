@@ -95,6 +95,7 @@ import {
   textDeltaEventSchema,
   todoUpdatedEventSchema,
   toolCallCompletedEventSchema,
+  toolCallCompletedEventSchemaPreRemoteShell,
   toolCallCompletedEventSchemaPreSandboxSetupProposal,
   toolCallCompletedEventSchemaPreSandbox,
   toolCallCompletedEventSchemaPreArtifact,
@@ -139,6 +140,7 @@ export {
   openContentBlockSchema,
   openHarnessIdSchema,
   openMessageSchema,
+  openMessageSchemaPreRemoteShell,
   openMessageSchemaPreSandboxSetupProposal,
   openMessageSchemaPreSandbox,
   openMessageSchemaPreFeedbackOrigin,
@@ -390,7 +392,8 @@ function openRuntimeEvents<
   T extends
     | typeof toolCallCompletedEventSchema
     | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal
-    | typeof toolCallCompletedEventSchemaPreSandbox,
+    | typeof toolCallCompletedEventSchemaPreSandbox
+    | typeof toolCallCompletedEventSchemaPreRemoteShell,
 >(toolCallCompleted: T) {
   return z.discriminatedUnion("type", [
     textDeltaEventSchema,
@@ -445,6 +448,10 @@ export const openRuntimeEventSchemaPreSandboxSetupProposal = lazySchema(() =>
 );
 export const openRuntimeEventSchemaPreSandbox = lazySchema(() =>
   openRuntimeEvents(toolCallCompletedEventSchemaPreSandbox),
+);
+/** The open runtime events `chat.subscribe@1.50` ships: the shell stamp names no host. */
+export const openRuntimeEventSchemaPreRemoteShell = lazySchema(() =>
+  openRuntimeEvents(toolCallCompletedEventSchemaPreRemoteShell),
 );
 export const openRuntimeEventSchema = lazySchema(() =>
   openRuntimeEvents(toolCallCompletedEventSchema),

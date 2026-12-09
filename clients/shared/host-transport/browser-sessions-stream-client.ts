@@ -1,10 +1,23 @@
 import {
   browserSessionsServerFrameSchema,
   browserSessionsServerFrameV21Schema,
+  browserSessionsServerFrameV23Schema,
+  browserSessionsServerFrameV24Schema,
   projectBrowserSessionsClientFrameToV22,
+  projectBrowserSessionsClientFrameToV23,
+  projectBrowserSessionsClientFrameToV24,
+  projectBrowserSessionsClientFrameToV25,
+  type BrowserForgetRemotePartitionCookies,
+  type BrowserRemotePartitionCookiesDelta,
+  type BrowserRemotePartitionCookiesSnapshot,
+  type BrowserSessionInfo,
+  type BrowserSessionInfoV24,
   type BrowserSessionsClientFrame,
   type BrowserSessionsOpenRequest,
   type BrowserSessionsServerFrame,
+  type BrowserSessionsServerFrameV24,
+  type BrowserTabInfo,
+  type BrowserTabInfoV24,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserSessionsServerFrameSchemaV10 } from "@traycer/protocol/host/browser/contracts-v1";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
@@ -94,11 +107,7 @@ export class BrowserSessionsStreamClient {
   }
 
   supportsDemandPlacement(): boolean {
-    const version = this.session.getNegotiatedSchemaVersion();
-    return (
-      version !== null &&
-      (version.major > 2 || (version.major === 2 && version.minor >= 2))
-    );
+    return this.supportsV2Minor(2);
   }
 
   /**
@@ -107,10 +116,110 @@ export class BrowserSessionsStreamClient {
    * declaration has to wait for the line that can carry it.
    */
   supportsNativeCapture(): boolean {
+    return this.supportsV2Minor(3);
+  }
+
+  /**
+   * Whether this session negotiated `browser.sessions@2.4`, so a remote
+   * desktop may declare jar-free lifecycle readiness and request per-window
+   * placement. `false` until the handshake settles.
+   */
+  supportsRemoteDesktopPlacement(): boolean {
+    return this.supportsV2Minor(4);
+  }
+
+  /**
+   * Whether this session negotiated `browser.sessions@2.5`, so a client may
+   * send `reopenTabHere` and read `nativePlacement`. `false` until the
+   * handshake settles.
+   */
+  supportsReopenTabHere(): boolean {
+    return this.supportsV2Minor(5);
+  }
+
+  /**
+   * Whether this session negotiated `browser.sessions@2.6`, so a remote
+   * desktop may write back cookies and forgets for its remote partition.
+   * `false` until the handshake settles.
+   */
+  supportsRemotePartitionCookieWriteBack(): boolean {
+    return this.supportsV2Minor(6);
+  }
+
+  sendRemotePartitionCookiesSnapshot(
+    snapshot: BrowserRemotePartitionCookiesSnapshot,
+  ): boolean {
+    if (this.closed || !this.supportsRemotePartitionCookieWriteBack()) {
+      return false;
+    }
+    this.sendClientFrame({
+      kind: "remotePartitionCookiesSnapshot",
+      hasBinaryPayload: false,
+      cookies: snapshot.cookies,
+      capturedAt: snapshot.capturedAt,
+    });
+    return true;
+  }
+
+  sendRemotePartitionCookiesDelta(
+    delta: BrowserRemotePartitionCookiesDelta,
+  ): boolean {
+    if (this.closed || !this.supportsRemotePartitionCookieWriteBack()) {
+      return false;
+    }
+    this.sendClientFrame({
+      kind: "remotePartitionCookiesDelta",
+      hasBinaryPayload: false,
+      domain: delta.domain,
+      cookies: delta.cookies,
+      removedKeys: delta.removedKeys,
+      capturedAt: delta.capturedAt,
+    });
+    return true;
+  }
+
+  sendForgetRemotePartitionCookies(
+    forget: BrowserForgetRemotePartitionCookies,
+  ): boolean {
+    if (this.closed || !this.supportsRemotePartitionCookieWriteBack()) {
+      return false;
+    }
+    this.sendClientFrame({
+      kind: "forgetRemotePartitionCookies",
+      hasBinaryPayload: false,
+      forgottenAt: forget.forgottenAt,
+    });
+    return true;
+  }
+
+  /**
+   * Tells the home a `releaseElectronTab` it sent has settled, after every
+   * write-back the released tab's remote partition owed went out on this
+   * connection. `false` below `@2.6`, which has no such frame.
+   */
+  sendRemotePartitionReleaseFlushed(release: {
+    readonly sessionId: string;
+    readonly tabId: string;
+    readonly registrationId: string;
+  }): boolean {
+    if (this.closed || !this.supportsRemotePartitionCookieWriteBack()) {
+      return false;
+    }
+    this.sendClientFrame({
+      kind: "remotePartitionReleaseFlushed",
+      hasBinaryPayload: false,
+      sessionId: release.sessionId,
+      tabId: release.tabId,
+      registrationId: release.registrationId,
+    });
+    return true;
+  }
+
+  private supportsV2Minor(minMinor: number): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return (
       version !== null &&
-      (version.major > 2 || (version.major === 2 && version.minor >= 3))
+      (version.major > 2 || (version.major === 2 && version.minor >= minMinor))
     );
   }
 
@@ -122,6 +231,48 @@ export class BrowserSessionsStreamClient {
       !this.supportsDemandPlacement()
     )
       return;
+    if (
+      frame.kind === "remoteDesktopLifecycleReady" &&
+      !this.supportsRemoteDesktopPlacement()
+    )
+      return;
+    if (
+      (frame.kind === "remotePartitionCookiesSnapshot" ||
+        frame.kind === "remotePartitionCookiesDelta" ||
+        frame.kind === "forgetRemotePartitionCookies" ||
+        frame.kind === "remotePartitionReleaseFlushed" ||
+        frame.kind === "electronTabGuestClosed") &&
+      !this.supportsRemotePartitionCookieWriteBack()
+    )
+      return;
+    if (
+      frame.kind === "openTabOnWindow" &&
+      !this.supportsRemoteDesktopPlacement()
+    ) {
+      this.callbacks.onServerFrame({
+        kind: "openTabOnWindowResult",
+        hasBinaryPayload: false,
+        requestId: frame.requestId,
+        result: {
+          ok: false,
+          placement: "not_accepted",
+          reason: "Remote desktop placement requires a newer host.",
+        },
+      });
+      return;
+    }
+    if (frame.kind === "reopenTabHere" && !this.supportsReopenTabHere()) {
+      this.callbacks.onServerFrame({
+        kind: "reopenTabHereResult",
+        hasBinaryPayload: false,
+        requestId: frame.requestId,
+        result: {
+          ok: false,
+          reason: "no_runtime",
+        },
+      });
+      return;
+    }
     const version = this.session.getNegotiatedSchemaVersion();
     const viewportSupported =
       version !== null &&
@@ -143,11 +294,15 @@ export class BrowserSessionsStreamClient {
       return;
     }
     if (!this.servingFrozenLine()) {
-      // A 2.3 addition has no reader below 2.3, and the strict schema there
-      // would drop it anyway; everything 2.2 already spoke passes unchanged.
-      const wire = this.servesV23()
+      const wire = this.servesV2Minor(6)
         ? frame
-        : projectBrowserSessionsClientFrameToV22(frame);
+        : this.servesV2Minor(5)
+          ? projectBrowserSessionsClientFrameToV25(frame)
+          : this.servesV2Minor(4)
+            ? projectBrowserSessionsClientFrameToV24(frame)
+            : this.servesV2Minor(3)
+              ? projectBrowserSessionsClientFrameToV23(frame)
+              : projectBrowserSessionsClientFrameToV22(frame);
       if (wire !== null) this.session.sendClientFrame(wire, null);
       return;
     }
@@ -192,15 +347,15 @@ export class BrowserSessionsStreamClient {
   }
 
   /**
-   * Whether this session may carry `browser.sessions@2.3`'s additions. `null`
-   * reads as the live line, for the reason {@link servingFrozenLine} gives.
+   * Whether this session may carry additions from `browser.sessions@2.<minMinor>`.
+   * `null` reads as the live line, for the reason {@link servingFrozenLine} gives.
    */
-  private servesV23(): boolean {
+  private servesV2Minor(minMinor: number): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return (
       version === null ||
       version.major > 2 ||
-      (version.major === 2 && version.minor >= 3)
+      (version.major === 2 && version.minor >= minMinor)
     );
   }
 
@@ -216,19 +371,28 @@ export class BrowserSessionsStreamClient {
       );
       return;
     }
-    // Below 2.3 the frozen server line parses, so a 2.3 frame a host emits by
-    // mistake is dropped here rather than acted on. It still includes the 2.1
-    // viewport frames, which a 2.0 session has always accepted.
-    const parsed = (
-      this.servesV23()
-        ? browserSessionsServerFrameSchema
-        : browserSessionsServerFrameV21Schema
-    ).safeParse(envelope);
+    if (this.servesV2Minor(5)) {
+      const parsed = browserSessionsServerFrameSchema.safeParse(envelope);
+      if (!parsed.success) {
+        this.warnMalformedFrame(envelope, parsed.error.issues);
+        return;
+      }
+      this.callbacks.onServerFrame(parsed.data);
+      return;
+    }
+    const legacySchema = this.servesV2Minor(4)
+      ? browserSessionsServerFrameV24Schema
+      : this.servesV2Minor(3)
+        ? browserSessionsServerFrameV23Schema
+        : browserSessionsServerFrameV21Schema;
+    const parsed = legacySchema.safeParse(envelope);
     if (!parsed.success) {
       this.warnMalformedFrame(envelope, parsed.error.issues);
       return;
     }
-    this.callbacks.onServerFrame(parsed.data);
+    this.callbacks.onServerFrame(
+      liftBrowserSessionsServerFrameFromV24(parsed.data),
+    );
   }
 
   /**
@@ -269,4 +433,40 @@ function openSessionsSubscription(
     "browser.sessions",
     (onWireVersion) => (onWireVersion?.major === 1 ? { epicId } : { scope }),
   );
+}
+
+function liftTabInfoFromV24(tab: BrowserTabInfoV24): BrowserTabInfo {
+  return { ...tab, nativePlacement: null };
+}
+
+function liftSessionInfoFromV24(
+  session: BrowserSessionInfoV24,
+): BrowserSessionInfo {
+  return {
+    ...session,
+    tabs: session.tabs.map(liftTabInfoFromV24),
+    // A host below 2.5 records no opener; read as an agent's, so nothing
+    // offered only on a person's own session appears for it.
+    openedBy: "agent",
+  };
+}
+
+function liftBrowserSessionsServerFrameFromV24(
+  frame: BrowserSessionsServerFrameV24,
+): BrowserSessionsServerFrame {
+  switch (frame.kind) {
+    case "snapshot":
+      return {
+        ...frame,
+        sessions: frame.sessions.map(liftSessionInfoFromV24),
+      };
+    case "sessionCreated":
+    case "sessionUpdated":
+      return {
+        ...frame,
+        session: liftSessionInfoFromV24(frame.session),
+      };
+    default:
+      return frame;
+  }
 }

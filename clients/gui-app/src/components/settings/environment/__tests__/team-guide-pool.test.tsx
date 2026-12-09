@@ -53,6 +53,13 @@ vi.mock("@/lib/host/app-serving-decision", async (importOriginal) => {
   };
 });
 
+// The guide's markdown reaches `open-browser-url`, which reads this snapshot
+// through `@/lib/host/runtime`. Left real beside the runtime mock below, a
+// serving computer's reads never settle; `open-link.test` stubs it the same way.
+vi.mock("@/lib/host/local-host-id-snapshot", () => ({
+  readLocalHostIdSnapshot: () => null,
+}));
+
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   getHostBindingSnapshot: () => teamHostBoundary.binding,

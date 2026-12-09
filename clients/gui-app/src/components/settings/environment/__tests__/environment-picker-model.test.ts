@@ -35,7 +35,6 @@ const awayComputer = (hostId: string, name: string) =>
       label: "Offline",
       detail: null,
       tone: "idle",
-      live: false,
     },
   });
 

@@ -8,25 +8,29 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import {
-  QueryClientContext,
-  useQueryClient,
-  type QueryClient,
-} from "@tanstack/react-query";
+import { QueryClientContext, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouter } from "@tanstack/react-router";
-import {
-  isFoundTaskContext,
-  type GetTaskContextsResponse,
-  type TaskContextResult,
+import type {
+  GetTaskContextsResponse,
+  TaskContextResult,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { LocatedAgentReferenceChip } from "@/components/chat/located-agent-reference-chip";
+import {
+  cachedLookupTitle,
+  classifyTaskReferenceToken,
+  findHeldTaskIdForPrefix,
+  isSettledTaskLoss,
+  pickWindowTaskTitle,
+  resolveTaskReference,
+  taskReferenceLookupCacheIdentity,
+  verdictOf,
+  type TaskReference,
+} from "@/components/chat/task-reference-resolution";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useTracyTranscriptOrigin } from "@/components/bots/tracy-transcript-origin-context";
 import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import {
-  findCachedTaskContext,
-  findCachedTaskIdsByPrefix,
   readEpicTitlesFromCloudTaskCaches,
   subscribeToCachedTaskIds,
   subscribeToCloudTaskListCaches,
@@ -40,7 +44,6 @@ import { useRegisteredEpicTitles } from "@/lib/epic-selectors";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
-import { TASK_REFERENCE_LOOKUP_TAG } from "@/lib/query-keys/host-query-keys";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { cn } from "@/lib/utils";
 import {
@@ -55,10 +58,6 @@ import {
   useTaskLossRegister,
   type TaskLoss,
 } from "@/stores/epics/task-loss-register-store";
-
-/** A complete id: the only form a task or an agent is ever looked up by. */
-const COMPLETE_ID =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * An id-shaped token that named no agent of the open task: a chip with the
@@ -78,39 +77,30 @@ export function TaskReferenceChip(props: {
   readonly display: "text" | "code";
 }): ReactNode {
   const { referenceId, display } = props;
-  if (display === "code") return <CodeReference referenceId={referenceId} />;
-  return <TaskTitleSourcesGate referenceId={referenceId} />;
-}
-
-function CodeReference(props: { readonly referenceId: string }): ReactNode {
-  const queryClient = useContext(QueryClientContext);
-  // An agent reference is a task record: on Traycer cloud the window's client
-  // names no host, and the cloud resolves it.
-  const hostClient = useTaskRecordRequester(useOptionalHostClient());
-  const asWritten = referenceIdAsWritten(props.referenceId, "code");
-  if (
-    queryClient === undefined ||
-    hostClient === null ||
-    !COMPLETE_ID.test(props.referenceId)
-  ) {
-    return asWritten;
+  const tokenKind = classifyTaskReferenceToken(referenceId, display);
+  if (tokenKind === "code-prefix") {
+    return referenceIdAsWritten(referenceId, "code");
   }
   return (
-    <LocatedAgentReferenceChip
-      publicId={props.referenceId}
-      hostClient={hostClient}
-      fallback={asWritten}
+    <TaskTitleSourcesGate
+      referenceId={referenceId}
+      display={display}
+      tokenKind={tokenKind}
     />
   );
 }
 
 function TaskTitleSourcesGate(props: {
   readonly referenceId: string;
+  readonly display: "text" | "code";
+  readonly tokenKind: "code-complete" | "prose-complete" | "prose-prefix";
 }): ReactNode {
   const queryClient = useContext(QueryClientContext);
   const hostClient = useOptionalHostClient();
+  // An agent reference is a task record: on Traycer cloud the window's client
+  // names no host, and the cloud resolves it.
   const agentClient = useTaskRecordRequester(hostClient);
-  const asWritten = referenceIdAsWritten(props.referenceId, "text");
+  const asWritten = referenceIdAsWritten(props.referenceId, props.display);
   if (
     queryClient === undefined ||
     hostClient === null ||
@@ -118,28 +108,38 @@ function TaskTitleSourcesGate(props: {
   ) {
     return asWritten;
   }
-  if (COMPLETE_ID.test(props.referenceId)) {
-    return (
-      <ResolvedTaskReferenceChip
-        taskId={props.referenceId}
-        referenceId={props.referenceId}
-        hostClient={hostClient}
-        notATask={
-          <LocatedAgentReferenceChip
-            publicId={props.referenceId}
-            hostClient={agentClient}
-            fallback={asWritten}
-          />
-        }
-      />
-    );
+  switch (props.tokenKind) {
+    case "code-complete":
+      return (
+        <LocatedAgentReferenceChip
+          publicId={props.referenceId}
+          hostClient={agentClient}
+          fallback={asWritten}
+        />
+      );
+    case "prose-complete":
+      return (
+        <ResolvedTaskReferenceChip
+          taskId={props.referenceId}
+          referenceId={props.referenceId}
+          hostClient={hostClient}
+          notATask={
+            <LocatedAgentReferenceChip
+              publicId={props.referenceId}
+              hostClient={agentClient}
+              fallback={asWritten}
+            />
+          }
+        />
+      );
+    case "prose-prefix":
+      return (
+        <PrefixTaskReferenceChip
+          referenceId={props.referenceId}
+          hostClient={hostClient}
+        />
+      );
   }
-  return (
-    <PrefixTaskReferenceChip
-      referenceId={props.referenceId}
-      hostClient={hostClient}
-    />
-  );
 }
 
 function PrefixTaskReferenceChip(props: {
@@ -184,20 +184,9 @@ function useHeldTaskIdForPrefix(prefix: string): string | null {
     },
     [queryClient, userId],
   );
-  return useSyncExternalStore(subscribe, () => {
-    const normalizedPrefix = prefix.toLowerCase();
-    const matches = new Set(
-      userId === null
-        ? []
-        : findCachedTaskIdsByPrefix(queryClient, userId, prefix),
-    );
-    for (const handle of getOpenEpicRegistry().liveHandles()) {
-      if (handle.epicId.toLowerCase().startsWith(normalizedPrefix)) {
-        matches.add(handle.epicId);
-      }
-    }
-    return matches.size === 1 ? (matches.values().next().value ?? null) : null;
-  });
+  return useSyncExternalStore(subscribe, () =>
+    findHeldTaskIdForPrefix(queryClient, userId, prefix),
+  );
 }
 
 function ResolvedTaskReferenceChip(props: {
@@ -272,16 +261,6 @@ function TaskReferenceButton(props: {
 }
 
 /**
- * What the window knows of the id as a task's: a task with its title (`null`
- * for one with none), an answer that it names no task the person can open,
- * or nothing settled yet (no answer, a failed read, an older host).
- */
-type TaskReference =
-  | { readonly kind: "task"; readonly title: string | null }
-  | { readonly kind: "not-a-task" }
-  | { readonly kind: "unsettled" };
-
-/**
  * The id as a task's: see {@link TaskReference}.
  *
  * What the window has learned about losing the task comes first: a deletion
@@ -338,8 +317,8 @@ function useTaskReference(
   const lookupTitle = useSyncExternalStore(subscribeToLookups, () =>
     scope === null ? null : cachedLookupTitle(queryClient, scope, taskId),
   );
-  const windowTitle = nonEmptyTitle(liveTitle) ?? listTitle ?? lookupTitle;
-  const settledLoss = loss !== null && loss.loss !== "recheck";
+  const windowTitle = pickWindowTaskTitle(liveTitle, listTitle, lookupTitle);
+  const settledLoss = isSettledTaskLoss(loss);
   const recheck = loss?.loss === "recheck";
   const params = useMemo(() => ({ taskIds: [taskId] }), [taskId]);
   // Disabled, the query still reads its own cached answer, which is how a
@@ -353,8 +332,7 @@ function useTaskReference(
     client: lookupClient,
     method: "epic.getTaskContexts",
     params,
-    cacheKeyIdentity:
-      userId === null ? undefined : [userId, TASK_REFERENCE_LOOKUP_TAG],
+    cacheKeyIdentity: taskReferenceLookupCacheIdentity(userId),
     preflight: cloudVerdictPreflight("epic.getTaskContexts"),
     captureRequestContext: currentTaskLossSequence,
     mapResponse: ({ response, requestContext }) =>
@@ -381,15 +359,12 @@ function useTaskReference(
       gcTime: Infinity,
     },
   });
-  if (settledLoss) return { kind: "not-a-task" };
-  const verdict = verdictOf(ownLookup.data?.tasks[taskId]);
-  if (verdict === null) {
-    return windowTitle === null
-      ? { kind: "unsettled" }
-      : { kind: "task", title: windowTitle };
-  }
-  if (verdict.kind !== "found") return { kind: "not-a-task" };
-  return { kind: "task", title: nonEmptyTitle(liveTitle) ?? verdict.title };
+  return resolveTaskReference({
+    settledLoss,
+    liveTitle,
+    windowTitle,
+    ownLookupAnswer: ownLookup.data?.tasks[taskId],
+  });
 }
 
 /**
@@ -446,50 +421,4 @@ function answerFor(loss: Exclude<TaskLoss, "recheck">): TaskContextResult {
   return loss === "gone"
     ? { status: "confirmed-absent" }
     : { status: "unknown", reason: "denied" };
-}
-
-type TaskVerdict =
-  | { readonly kind: "found"; readonly title: string | null }
-  | { readonly kind: "gone" }
-  | { readonly kind: "denied" };
-
-/**
- * What one answer settles about the task: found, gone, or out of the person's
- * reach. `null` for an answer that settles nothing (no answer yet, a failed
- * read, an older host), which is read again.
- */
-function verdictOf(answer: TaskContextResult | undefined): TaskVerdict | null {
-  if (answer === undefined) return null;
-  if (isFoundTaskContext(answer)) {
-    const light = answer.task.epic?.light;
-    return {
-      kind: "found",
-      title:
-        light === null || light === undefined
-          ? null
-          : nonEmptyTitle(light.title),
-    };
-  }
-  if (answer.status === "confirmed-absent") return { kind: "gone" };
-  return answer.reason === "denied" ||
-    answer.reason === "not-found-or-not-permitted"
-    ? { kind: "denied" }
-    : null;
-}
-
-function cachedLookupTitle(
-  queryClient: QueryClient,
-  scope: CloudEpicTasksCacheScope,
-  taskId: string,
-): string | null {
-  const light = findCachedTaskContext(queryClient, scope, taskId)?.task.epic
-    ?.light;
-  return light === null || light === undefined
-    ? null
-    : nonEmptyTitle(light.title);
-}
-
-function nonEmptyTitle(title: string | null): string | null {
-  const trimmed = title?.trim() ?? "";
-  return trimmed.length > 0 ? trimmed : null;
 }

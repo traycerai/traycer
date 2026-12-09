@@ -8,7 +8,7 @@ import {
 } from "@traycer/protocol/host/registry";
 import {
   hostNotificationsSubscribeClientFrameSchema,
-  type HostNotificationCloudEntryV28,
+  type HostNotificationCloudEntryV29,
   type HostNotificationsCopyDeltaFrameV19,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
@@ -59,7 +59,7 @@ function entry(
   id: string,
   updatedAt: number,
   readAt: number | null,
-): HostNotificationCloudEntryV28 {
+): HostNotificationCloudEntryV29 {
   return {
     id,
     updatedAt,
@@ -113,7 +113,7 @@ function attentionCursor(
 }
 
 function defaultSummaryFor(
-  entries: ReadonlyArray<HostNotificationCloudEntryV28>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV29>,
 ): HostNotificationsSummaryV110 {
   return {
     unreadCount: entries.filter((item) => item.readAt === null).length,
@@ -126,7 +126,7 @@ function defaultSummaryFor(
 }
 
 function applySimpleSnapshot(input: {
-  readonly entries: ReadonlyArray<HostNotificationCloudEntryV28>;
+  readonly entries: ReadonlyArray<HostNotificationCloudEntryV29>;
   readonly summary: HostNotificationsSummaryV110;
   readonly recentCursor: HostNotificationsChronologicalCursor | null;
   readonly attentionNext: HostNotificationsAttentionCursor | null;
@@ -1971,7 +1971,7 @@ describe("host notifications store", () => {
 
   it("uses channelEmission as the only host-source display path", () => {
     const client = new MockWsStreamClient();
-    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV28>> = [];
+    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV29>> = [];
     const liveEntry = entry("live", 200, null);
 
     const close = openHostNotificationsStream(reconnectEngine, client, null, {
@@ -2016,12 +2016,12 @@ describe("host notifications store", () => {
 
   it("uses the latest feed copy for renderer channel emissions", () => {
     const client = new MockWsStreamClient();
-    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV28>> = [];
+    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV29>> = [];
     const staleEmissionEntry = entry("live", 200, null);
     if (staleEmissionEntry.kind !== "agent.stopped") {
       throw new Error("Expected an agent-stopped notification fixture");
     }
-    const richFeedEntry: HostNotificationCloudEntryV28 = {
+    const richFeedEntry: HostNotificationCloudEntryV29 = {
       ...staleEmissionEntry,
       updatedAt: 201,
       payload: {
@@ -2067,7 +2067,7 @@ describe("host notifications store", () => {
 
   it("ignores non-renderer channelEmission frames for in-app display", () => {
     const client = new MockWsStreamClient();
-    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV28>> = [];
+    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV29>> = [];
     const liveEntry = entry("webhook-live", 240, null);
 
     const close = openHostNotificationsStream(reconnectEngine, client, null, {
@@ -2135,41 +2135,197 @@ describe("host notifications store", () => {
     close();
   });
 
-  it("re-sends unchanged presence on the heartbeat cadence and stops on close", () => {
+  const PERIOD = HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS;
+  function openPresenceStream(
+    client: MockWsStreamClient,
+    onPresenceChanged: (frame: HostNotificationsSubscribeClientFrame) => void,
+  ): () => void {
+    return openHostNotificationsStream(reconnectEngine, client, null, {
+      windowId: "window-1",
+      now: () => 456,
+      displayChannelEmission: () => undefined,
+      onFeedFrame: () => undefined,
+      onPresenceChanged,
+      onStreamOpened: () => undefined,
+      cloudLane: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
+    });
+  }
+
+  it("re-sends unchanged presence on the heartbeat cadence while open, focused and naming an entity, and stops on close", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
     vi.useFakeTimers();
+    useEpicCanvasStore.getState().openEpicTab("epic-x", "Epic");
+    const client = new MockWsStreamClient();
+    const close = openPresenceStream(client, () => undefined);
     try {
-      const client = new MockWsStreamClient();
-
-      const close = openHostNotificationsStream(reconnectEngine, client, null, {
-        windowId: "window-1",
-        now: () => 456,
-        displayChannelEmission: () => undefined,
-        onFeedFrame: () => undefined,
-        onPresenceChanged: () => undefined,
-        onStreamOpened: () => undefined,
-        cloudLane: null,
-        role: { kind: "notificationHost", hostId: "host-a" },
-      });
-
       client.session.emitOpen();
       expect(client.session.clientFrames).toHaveLength(1);
 
-      // Nothing changed locally — the heartbeat must still refresh the
-      // host's TTL'd presence record, bypassing the content dedupe.
-      vi.advanceTimersByTime(HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS);
+      vi.advanceTimersByTime(PERIOD);
       expect(client.session.clientFrames).toHaveLength(2);
       expect(client.session.clientFrames[1]).toMatchObject({
         kind: "presence",
         windowId: "window-1",
       });
 
-      vi.advanceTimersByTime(HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS);
+      vi.advanceTimersByTime(PERIOD);
       expect(client.session.clientFrames).toHaveLength(3);
 
       close();
-      vi.advanceTimersByTime(3 * HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS);
+      vi.advanceTimersByTime(3 * PERIOD);
       expect(client.session.clientFrames).toHaveLength(3);
     } finally {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends no heartbeat frames while the window reads as unfocused", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    vi.useFakeTimers();
+    useEpicCanvasStore.getState().openEpicTab("epic-x", "Epic");
+    const client = new MockWsStreamClient();
+    const close = openPresenceStream(client, () => undefined);
+    try {
+      client.session.emitOpen();
+      expect(client.session.clientFrames).toHaveLength(1);
+
+      vi.advanceTimersByTime(3 * PERIOD);
+
+      expect(client.session.clientFrames).toHaveLength(1);
+    } finally {
+      close();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends no heartbeat frames while focused with no entity", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.useFakeTimers();
+    const client = new MockWsStreamClient();
+    const close = openPresenceStream(client, () => undefined);
+    try {
+      client.session.emitOpen();
+      expect(client.session.clientFrames).toHaveLength(1);
+
+      vi.advanceTimersByTime(3 * PERIOD);
+
+      expect(client.session.clientFrames).toHaveLength(1);
+    } finally {
+      close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("arms the heartbeat when an entity appears while the stream is open and focused", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.useFakeTimers();
+    const client = new MockWsStreamClient();
+    const close = openPresenceStream(client, () => undefined);
+    try {
+      client.session.emitOpen();
+      vi.advanceTimersByTime(2 * PERIOD);
+      expect(client.session.clientFrames).toHaveLength(1);
+
+      useEpicCanvasStore.getState().openEpicTab("epic-x", "Epic");
+      expect(client.session.clientFrames).toHaveLength(2);
+
+      vi.advanceTimersByTime(PERIOD);
+      expect(client.session.clientFrames).toHaveLength(3);
+      vi.advanceTimersByTime(PERIOD);
+      expect(client.session.clientFrames).toHaveLength(4);
+    } finally {
+      close();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops the heartbeat when the stream leaves open and resumes it when the stream opens again", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.useFakeTimers();
+    useEpicCanvasStore.getState().openEpicTab("epic-x", "Epic");
+    const client = new MockWsStreamClient();
+    const close = openPresenceStream(client, () => undefined);
+    try {
+      client.session.emitOpen();
+      vi.advanceTimersByTime(PERIOD);
+      expect(client.session.clientFrames).toHaveLength(2);
+
+      // Cancelled at the status edge itself, not left for its next tick to
+      // find the stream closed.
+      const timersWhileOpen = vi.getTimerCount();
+      client.session.emitStatus("reconnecting");
+      expect(vi.getTimerCount()).toBe(timersWhileOpen - 1);
+      vi.advanceTimersByTime(3 * PERIOD);
+      expect(client.session.clientFrames).toHaveLength(2);
+
+      client.session.emitStatus("open");
+      expect(client.session.clientFrames).toHaveLength(3);
+      vi.advanceTimersByTime(PERIOD);
+      expect(client.session.clientFrames).toHaveLength(4);
+    } finally {
+      close();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops the heartbeat when the window loses focus and re-arms it when the window regains focus", () => {
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.useFakeTimers();
+    useEpicCanvasStore.getState().openEpicTab("epic-x", "Epic");
+    const client = new MockWsStreamClient();
+    const close = openPresenceStream(client, () => undefined);
+    try {
+      client.session.emitOpen();
+      expect(client.session.clientFrames).toHaveLength(1);
+
+      hasFocus.mockReturnValue(false);
+      window.dispatchEvent(new Event("blur"));
+      expect(client.session.clientFrames).toHaveLength(2);
+      vi.advanceTimersByTime(3 * PERIOD);
+      expect(client.session.clientFrames).toHaveLength(2);
+
+      hasFocus.mockReturnValue(true);
+      window.dispatchEvent(new Event("focus"));
+      expect(client.session.clientFrames).toHaveLength(3);
+      vi.advanceTimersByTime(PERIOD);
+      expect(client.session.clientFrames).toHaveLength(4);
+      expect(client.session.clientFrames[3]).toMatchObject({
+        kind: "presence",
+        focused: true,
+      });
+    } finally {
+      close();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      vi.useRealTimers();
+    }
+  });
+
+  it("hands the local consumer the opening presence one period after creation when the stream never opened, sending no frame", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.useFakeTimers();
+    const notified: HostNotificationsSubscribeClientFrame[] = [];
+    const client = new MockWsStreamClient();
+    const close = openPresenceStream(client, (frame) => {
+      notified.push(frame);
+    });
+    try {
+      vi.advanceTimersByTime(PERIOD - 1);
+      expect(notified).toHaveLength(0);
+
+      vi.advanceTimersByTime(1);
+      expect(notified).toHaveLength(1);
+      expect(notified[0]).toMatchObject({ kind: "presence", focused: true });
+
+      vi.advanceTimersByTime(3 * PERIOD);
+      expect(notified).toHaveLength(1);
+      expect(client.session.clientFrames).toHaveLength(0);
+    } finally {
+      close();
       vi.useRealTimers();
     }
   });

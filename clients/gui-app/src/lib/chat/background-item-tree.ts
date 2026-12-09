@@ -194,15 +194,22 @@ export function buildBackgroundTree(
 }
 
 // A wake and a scheduled (cron) job are both waiting on a time, not running.
-function treeHasRunningTask(node: BackgroundTreeNode): boolean {
-  if (
-    node.item !== null &&
-    node.item.kind !== "wakeup" &&
-    node.item.kind !== "cron"
-  ) {
-    return true;
-  }
-  return node.children.some((child) => treeHasRunningTask(child));
+function itemIsRunning(item: BackgroundItem): boolean {
+  return item.kind !== "wakeup" && item.kind !== "cron";
+}
+
+// A chat parked on a provider rate-limit reset is listed as running, and does
+// nothing until the reset, which can be hours away.
+function itemIsWorking(item: BackgroundItem): boolean {
+  return itemIsRunning(item) && item.kind !== "fallback-wait";
+}
+
+function treeHasItem(
+  node: BackgroundTreeNode,
+  matches: (item: BackgroundItem) => boolean,
+): boolean {
+  if (node.item !== null && matches(node.item)) return true;
+  return node.children.some((child) => treeHasItem(child, matches));
 }
 
 function countKindInTree(
@@ -227,6 +234,12 @@ export interface BackgroundSectionCounts {
   readonly portForwardCount: number;
   /** Every group of rows the section lists: the chip's number. */
   readonly total: number;
+  /**
+   * A listed task or shell is doing work now: what animates the panel's header
+   * dot and the compact chip. Narrower than `runningCount > 0` by a rate-limit
+   * wait, which the summary counts as running.
+   */
+  readonly working: boolean;
 }
 
 /**
@@ -242,9 +255,12 @@ export function backgroundSectionCounts(input: {
   readonly portForwardCount: number;
 }): BackgroundSectionCounts {
   const held = new Set(input.heldManagedCommandIds);
+  const runningShellCount = input.runningManagedCommandIds.filter(
+    (id) => !held.has(id),
+  ).length;
   const runningCount =
-    input.tree.filter(treeHasRunningTask).length +
-    input.runningManagedCommandIds.filter((id) => !held.has(id)).length;
+    input.tree.filter((node) => treeHasItem(node, itemIsRunning)).length +
+    runningShellCount;
   const heldCount = input.heldManagedCommandIds.length;
   const waiting = countKindInTree(input.tree, "wakeup");
   const scheduled = countKindInTree(input.tree, "cron");
@@ -256,6 +272,9 @@ export function backgroundSectionCounts(input: {
     portForwardCount: input.portForwardCount,
     total:
       runningCount + heldCount + waiting + scheduled + input.portForwardCount,
+    working:
+      runningShellCount > 0 ||
+      input.tree.some((node) => treeHasItem(node, itemIsWorking)),
   };
 }
 

@@ -1,5 +1,4 @@
 import { ArtifactPathReference } from "@/markdown/components/artifact-path-reference";
-import { rehypeTraycerArtifactReferences } from "@/markdown/plugins/rehype-traycer-artifact-references";
 import { useMemo, type ComponentType, type ReactNode } from "react";
 import { TraycerMarkdown } from "@/markdown";
 import { AgentReferenceChip } from "@/components/chat/agent-reference-chip";
@@ -10,24 +9,13 @@ import {
   TRAYCER_AGENT_TAG,
   TRAYCER_MENTION_TAG,
 } from "@/markdown/plugins/const";
-import { rehypeBotMentions } from "@/markdown/plugins/rehype-bot-mentions";
+import { AGENT_REFERENCE_REHYPE_PLUGINS } from "@/markdown/plugins/product-rehype-plugins";
 import {
   BotChannelMentionChip,
   BotMentionChip,
   TaskMentionChip,
 } from "@/components/bots/bot-mention-chip";
-import {
-  isUuidReferenceCandidate,
-  rehypeTraycerAgentReferences,
-} from "@/markdown/plugins/rehype-traycer-agent-references";
-
-// Mentions first: a token holds an id, which the agent-reference pass would
-// otherwise read as an id to chip.
-const AGENT_REFERENCE_REHYPE_PLUGINS = [
-  rehypeBotMentions,
-  rehypeTraycerArtifactReferences,
-  rehypeTraycerAgentReferences,
-];
+import { isUuidReferenceCandidate } from "@/markdown/plugins/rehype-traycer-agent-references";
 
 const AGENT_REFERENCE_MARKDOWN_COMPONENTS: Record<
   string,

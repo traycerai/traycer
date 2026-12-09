@@ -22,6 +22,7 @@ export function ManagedCommandActionButton(props: {
   readonly ariaLabel: string;
   readonly icon: ReactNode;
   readonly isPending: boolean;
+  readonly disabled: boolean;
   readonly testId: string;
   readonly className: string | undefined;
   readonly pressed: boolean | undefined;
@@ -42,7 +43,7 @@ export function ManagedCommandActionButton(props: {
         aria-label={props.ariaLabel}
         aria-pressed={props.pressed}
         data-testid={props.testId}
-        disabled={props.isPending}
+        disabled={props.isPending || props.disabled}
         // The surrounding row opens the output window; a lifecycle press is a
         // separate act and must not also open it.
         onClick={(event) => {
@@ -78,6 +79,7 @@ export function ManagedCommandStopButton(props: {
   readonly commandId: string;
   readonly ariaLabel: string;
   readonly isPending: boolean;
+  readonly disabled: boolean;
   readonly className: string | undefined;
   readonly onStop: () => void;
 }) {
@@ -87,6 +89,7 @@ export function ManagedCommandStopButton(props: {
       ariaLabel={props.ariaLabel}
       icon={<Square aria-hidden className="size-3.5" />}
       isPending={props.isPending}
+      disabled={props.disabled}
       testId={`managed-command-stop-${props.commandId}`}
       className={props.className}
       pressed={undefined}

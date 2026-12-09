@@ -1,5 +1,8 @@
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
-import { preparePendingBrowserTile } from "@/lib/browser-view/tiles/pending-browser-tab";
+import {
+  openBrowserTabFromSessions,
+  preparePendingBrowserTile,
+} from "@/lib/browser-view/tiles/pending-browser-tab";
 import type { PreparedBrowserTabOpen } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import {
   tilePlacementForCategory,
@@ -54,7 +57,7 @@ export function useAddBrowserAction(
         throw new Error(browserSessionsRefusal(sessions));
       }
       const opened = await (request === null
-        ? sessions.openTab(null, DEFAULT_BROWSER_TILE_URL)
+        ? openBrowserTabFromSessions(sessions, null, DEFAULT_BROWSER_TILE_URL)
         : request.send());
       if (opened === null) return null;
       return {

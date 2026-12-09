@@ -2084,7 +2084,6 @@ export function HostOverviewPanel(props: {
                   label: "Not started",
                   detail: null,
                   tone: "warn",
-                  live: false,
                 },
               }
         }

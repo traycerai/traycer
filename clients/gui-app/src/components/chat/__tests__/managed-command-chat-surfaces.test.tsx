@@ -20,8 +20,8 @@ import type { ReactNode } from "react";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { AutonomousResumeTrigger } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
+  ChatManagedCommand,
   HeldManagedCommandUpdate,
-  ManagedCommand,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
@@ -113,7 +113,11 @@ import {
   type ManagedCommandChatSessionStub,
 } from "@/stores/managed-commands/test-support/managed-command-chat-session";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { findOpenArtifactInTab } from "@/stores/epics/canvas/canvas-selectors";
+import {
+  findOpenArtifactInTab,
+  findOpenTileInTab,
+} from "@/stores/epics/canvas/canvas-selectors";
+import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-schema/managed-command-output-tile";
 import { ManagedCommandBadge } from "@/components/chat/queued-message-surface";
 import { AutonomousResumeSegment } from "@/components/chat/segments/autonomous-resume-segment";
 import { BackgroundItemsPanel } from "@/components/chat/chat-background-items-panel";
@@ -133,7 +137,7 @@ const HARNESS_ITEM: BackgroundItem = {
   individualStopUnavailable: null,
 };
 
-function command(over: Partial<ManagedCommand>): ManagedCommand {
+function command(over: Partial<ChatManagedCommand>): ChatManagedCommand {
   return {
     id: "cmd-1",
     monitoring: true,
@@ -203,7 +207,7 @@ function chatSession(chatId: string): ManagedCommandChatSessionStub {
 
 /** This chat's whole set, the way the host sends it - never a delta. */
 function setCommands(
-  commands: readonly ManagedCommand[],
+  commands: readonly ChatManagedCommand[],
   chatId: string,
 ): void {
   chatSession(chatId).setCommands(commands);
@@ -627,6 +631,7 @@ describe("running commands in the Background panel", () => {
       hostId: "host-1",
       epicId: EPIC_ID,
       commandId: "mine-running",
+      chat: null,
     });
   });
 
@@ -742,9 +747,12 @@ describe("running commands in the Background panel", () => {
     expect(panel.onStopAll).toHaveBeenCalledTimes(1);
     expect(stopAllMutate).toHaveBeenCalledTimes(1);
     expect(stopAllMutate).toHaveBeenCalledWith({
-      hostId: "host-1",
       epicId: EPIC_ID,
-      commandIds: ["m1", "m2"],
+      chatHostId: "host-1",
+      targets: [
+        { hostId: "host-1", commandId: "m1" },
+        { hostId: "host-1", commandId: "m2" },
+      ],
     });
     expect(stopMutate).not.toHaveBeenCalled();
   });
@@ -815,9 +823,105 @@ describe("running commands in the Background panel", () => {
     expect(panel.onStopAll).not.toHaveBeenCalled();
     expect(stopAllMutate).toHaveBeenCalledTimes(1);
     expect(stopAllMutate).toHaveBeenCalledWith({
-      hostId: "host-1",
       epicId: EPIC_ID,
-      commandIds: ["m1"],
+      chatHostId: "host-1",
+      targets: [{ hostId: "host-1", commandId: "m1" }],
+    });
+  });
+
+  it("names the host of a shell on another computer, and of no other", () => {
+    renderPanel([]);
+    act(() => {
+      setCommands(
+        [command({ id: "local" }), command({ id: "remote", hostId: "host-2" })],
+        CHAT_ID,
+      );
+    });
+    expandPanel();
+
+    expect(
+      within(
+        screen.getByTestId("managed-command-background-row-remote"),
+      ).getByTestId("managed-command-host-pill-host-2"),
+    ).toBeTruthy();
+    expect(
+      within(
+        screen.getByTestId("managed-command-background-row-local"),
+      ).queryByTestId(/^managed-command-host-pill-/),
+    ).toBeNull();
+  });
+
+  it("opens and stops a remote shell on the host it runs on", () => {
+    renderPanel([]);
+    act(() => {
+      setCommands([command({ id: "remote", hostId: "host-2" })], CHAT_ID);
+    });
+    expandPanel();
+
+    fireEvent.click(
+      screen.getByTestId("managed-command-background-row-remote"),
+    );
+    expect(
+      findOpenTileInTab(
+        TAB_ID,
+        makeManagedCommandOutputTileRef({
+          commandId: "remote",
+          hostId: "host-2",
+        }),
+      ),
+    ).not.toBeNull();
+
+    fireEvent.click(screen.getByTestId("managed-command-stop-remote"));
+    expect(stopMutate).toHaveBeenCalledWith({
+      hostId: "host-2",
+      epicId: EPIC_ID,
+      commandId: "remote",
+      chat: { hostId: "host-1", chatId: CHAT_ID },
+    });
+  });
+
+  it("shows an owed stop as pending and takes no second one", () => {
+    renderPanel([]);
+    act(() => {
+      setCommands(
+        [command({ id: "remote", hostId: "host-2", stopPending: true })],
+        CHAT_ID,
+      );
+    });
+    expandPanel();
+
+    expect(
+      within(
+        screen.getByTestId("managed-command-background-row-remote"),
+      ).getByTestId("managed-command-stop-pending-pill"),
+    ).toBeTruthy();
+    const stop = screen.getByTestId<HTMLButtonElement>(
+      "managed-command-stop-remote",
+    );
+    expect(stop.disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("background-stop-all"));
+    expect(stopAllMutate).not.toHaveBeenCalled();
+  });
+
+  it("sends Stop all to each shell's own host", () => {
+    renderPanel([]);
+    act(() => {
+      setCommands(
+        [command({ id: "local" }), command({ id: "remote", hostId: "host-2" })],
+        CHAT_ID,
+      );
+    });
+    expandPanel();
+
+    fireEvent.click(screen.getByTestId("background-stop-all"));
+
+    expect(stopAllMutate).toHaveBeenCalledWith({
+      epicId: EPIC_ID,
+      chatHostId: "host-1",
+      targets: [
+        { hostId: "host-1", commandId: "local" },
+        { hostId: "host-2", commandId: "remote" },
+      ],
     });
   });
 
@@ -1016,6 +1120,7 @@ describe("held shells in the Background panel", () => {
       hostId: "host-1",
       epicId: EPIC_ID,
       commandId: "quiet-watcher",
+      chat: null,
     });
   });
 

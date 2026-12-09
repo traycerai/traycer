@@ -875,6 +875,7 @@ describe("useHostQuery auth readiness", () => {
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           };
         },
       },
@@ -1527,6 +1528,7 @@ function createHostQueryFixture(
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         };
       },
     },
@@ -1597,6 +1599,7 @@ function createEndpointGatedHostQueryFixture(): {
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           };
         },
       },
@@ -1766,6 +1769,7 @@ const STATUS_RESPONSE = {
   sessions: null,
   updatesExternallyManaged: null,
   previousExit: null,
+  recordsHub: false,
 } as const;
 
 /**
@@ -2174,6 +2178,7 @@ describe("useHostQueryEntryHash", () => {
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
       },
     });

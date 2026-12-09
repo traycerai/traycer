@@ -617,6 +617,7 @@ export function registerSweepHarness(shell: WindowShell): void {
         sessions: null,
         updatesExternallyManaged: null,
         previousExit: null,
+        recordsHub: false,
       }),
       "host.identity.get": () => ({
         systemName: "Studio",

@@ -58,6 +58,7 @@ export function Harness() {
     resolveSuppressedEndLanding: undefined,
     isReattachSuppressed: undefined,
     isTailOutsideList: undefined,
+    onReaderContact: undefined,
   });
 
   useLayoutEffect(() => {

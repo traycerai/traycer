@@ -34,7 +34,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
     });
   const options = hostOptionsFixture({

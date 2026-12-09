@@ -19,6 +19,7 @@ import {
 import {
   canonicalCookieHost,
   cookieDomainInScope,
+  cookieJarHost,
 } from "@traycer/protocol/host/browser/registrable-domain";
 
 /**
@@ -619,7 +620,9 @@ export async function browserJarCookies(
   domain: string,
   browserSession: BrowserStorageSession,
 ): Promise<readonly ProtocolStorageCookie[]> {
-  return browserStorageCookies(await browserSession.cookies.get({ domain }));
+  return browserStorageCookies(
+    await browserSession.cookies.get({ domain: cookieJarHost(domain) }),
+  );
 }
 
 /**
@@ -765,8 +768,8 @@ export async function listBrowserSiteCookies(
   domain: string,
   cookies: Pick<BrowserSiteCookieRemover, "get">,
 ): Promise<readonly DesktopStorageCookie[]> {
-  const inScope = (await cookies.get({ domain })).filter((cookie) =>
-    cookieDomainInScope(cookie.domain ?? "", domain),
+  const inScope = (await cookies.get({ domain: cookieJarHost(domain) })).filter(
+    (cookie) => cookieDomainInScope(cookie.domain ?? "", domain),
   );
   return inScope
     .map((cookie) => safeStorageCookie(cookie))
@@ -848,12 +851,14 @@ export function toElectronCookieSetDetails(
 function cookieUrl(cookie: DesktopStorageCookie): string {
   const url = new URL("https://traycer.invalid/");
   url.protocol = cookie.secure ? "https:" : "http:";
-  url.hostname = cookie.canonicalDomain;
+  // An IPv6 host goes in with its brackets, or the URL keeps its placeholder.
+  const host = cookieJarHost(cookie.canonicalDomain);
+  url.hostname = host;
   url.pathname = cookie.path;
   if (url.username !== "" || url.password !== "" || url.port !== "") {
     throw new Error("Browser storageState cookie URL scope is invalid");
   }
-  if (url.hostname !== cookie.canonicalDomain) {
+  if (url.hostname !== host) {
     throw new Error("Browser storageState cookie URL scope is invalid");
   }
   if (url.pathname !== cookie.path) {

@@ -200,6 +200,7 @@ function mount(initial: Props): {
         sessions: null,
         updatesExternallyManaged: null,
         previousExit: null,
+        recordsHub: false,
       };
     },
     "epic.hydrateChat": () =>

@@ -471,6 +471,8 @@ function fakeRemoteSession(): FakeRemoteSession {
     onClosed: () => () => undefined,
     subscribeAvailabilityRecovered: () => () => undefined,
     subscribeReadinessLost: () => () => undefined,
+    isHostAttached: () => true,
+    subscribeHostAttached: () => () => undefined,
     getMethodSupport: () => methodSupport,
     getMethodSchemaVersion: () => methodSchemaVersion,
     subscribeMethodSupport: (listener) => {
@@ -581,6 +583,7 @@ function streamController(ready: boolean): HostReadinessController {
       ready ? { kind: "ready" } : { kind: "unavailable-host" },
     defaultHostPresentation: DEFAULT_PRESENTATION,
     hasBeenDefaultHostReady: false,
+    startPageAwaitingHost: false,
   };
 }
 

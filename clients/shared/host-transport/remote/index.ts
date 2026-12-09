@@ -42,6 +42,7 @@ export {
   type RemoteSessionAcquirePolicy,
   remoteSessionCacheKey,
   retireAllRemoteSessions,
+  retireRemoteSessionsExcept,
   wakeHeldRemoteSessions,
   subscribeRemoteSessionReadiness,
   resetRemoteSessionReadinessListenersForTest,

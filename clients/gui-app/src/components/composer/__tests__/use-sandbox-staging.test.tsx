@@ -1418,6 +1418,7 @@ describe("useSandboxStaging New rows", () => {
       sandboxAwake: true,
       sandboxStoppable: false,
       sandboxResting: false,
+      sandboxWakeRefusalMessage: null,
     };
     const onChooseAnotherHost = vi.fn();
     const chooseAnotherHostLabel = staging().chooseAnotherHostLabel;
@@ -1697,6 +1698,7 @@ describe("useSandboxStaging sandbox rows' lines", () => {
       todayMillicredits,
       todayAwakeMs: null,
       history: [],
+      keptFilesMillicredits: null,
     };
   }
 

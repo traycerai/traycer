@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   registerTileSurfaceGeometryHost,
+  registerTileSurfaceGeometryPassSentinel,
   registerTileSurfaceGeometrySlot,
   remeasureTileSurfaceGeometry,
+  remeasureTileSurfaceGeometrySlot,
+  requestTileSurfaceGeometryPass,
   resetTileSurfaceGeometryCoordinatorForTesting,
   type TileSurfaceRect,
 } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
@@ -46,9 +49,22 @@ Object.defineProperty(globalThis, "ResizeObserver", {
   value: ControllableResizeObserver,
 });
 
-function triggerResizeObserverCallbacks(): void {
+function resizeEntry(target: Element): ResizeObserverEntry {
+  const size: ResizeObserverSize = { inlineSize: 0, blockSize: 0 };
+  return {
+    target,
+    contentRect: fakeRect({ left: 0, top: 0, width: 0, height: 0 }),
+    borderBoxSize: [size],
+    contentBoxSize: [size],
+    devicePixelContentBoxSize: [size],
+  };
+}
+
+/** Delivers one observer batch reporting exactly `targets`, as the browser does. */
+function deliverResize(...targets: ReadonlyArray<Element>): void {
+  const entries = targets.map(resizeEntry);
   for (const instance of controllableInstances) {
-    instance.callback([], instance);
+    instance.callback(entries, instance);
   }
 }
 
@@ -132,7 +148,7 @@ describe("registration and direct-flush application", () => {
     rects.length = 0;
 
     stubRect(slot, { left: 0, top: 0, width: 400, height: 300 });
-    triggerResizeObserverCallbacks();
+    deliverResize(slot);
 
     // Synchronous assertion, no await/advanceTimers/rAF flush of any kind:
     // the new rect must already be applied by the time this line runs.
@@ -171,7 +187,7 @@ describe("host-root movement invalidates every registered slot", () => {
     hostRectRead.mockReturnValue(
       fakeRect({ left: 0, top: 0, width: 400, height: 300 }),
     );
-    triggerResizeObserverCallbacks();
+    deliverResize(host);
 
     expect(rectsA).toEqual([{ left: 100, top: 100, width: 50, height: 50 }]);
     expect(rectsB).toEqual([{ left: 300, top: 300, width: 50, height: 50 }]);
@@ -236,7 +252,7 @@ describe("unregister and re-registration", () => {
     unregister();
 
     stubRect(slot, { left: 0, top: 0, width: 999, height: 999 });
-    triggerResizeObserverCallbacks();
+    deliverResize(slot);
 
     expect(rects).toEqual([]);
   });
@@ -267,7 +283,7 @@ describe("unregister and re-registration", () => {
     unregisterFirst();
 
     stubRect(slot, { left: 0, top: 0, width: 250, height: 250 });
-    triggerResizeObserverCallbacks();
+    deliverResize(slot);
 
     expect(rectsSecond).toEqual([{ left: 0, top: 0, width: 250, height: 250 }]);
   });
@@ -287,7 +303,7 @@ describe("unregister and re-registration", () => {
     const observer = controllableInstances.at(0);
     expect(observer?.observed.has(host)).toBe(false);
     stubRect(slot, { left: 0, top: 0, width: 250, height: 250 });
-    triggerResizeObserverCallbacks();
+    deliverResize(slot);
 
     expect(rects).toEqual([]);
   });
@@ -373,5 +389,206 @@ describe("displaced-element unobserve (design-review F2)", () => {
 
     expect(soleObserver().observed.has(hostTwo)).toBe(true);
     expect(soleObserver().observed.has(hostOne)).toBe(false);
+  });
+});
+
+describe("a sweep reads before it delivers", () => {
+  function sweepFixture() {
+    const events: string[] = [];
+    const host = document.createElement("div");
+    host.getBoundingClientRect = () => {
+      events.push("read:host");
+      return fakeRect({ left: 0, top: 0, width: 800, height: 600 });
+    };
+    registerTileSurfaceGeometryHost(host);
+    for (const key of ["a", "b", "c"]) {
+      const slot = document.createElement("div");
+      slot.getBoundingClientRect = () => {
+        events.push(`read:${key}`);
+        return fakeRect({ left: 0, top: 0, width: 10, height: 10 });
+      };
+      registerTileSurfaceGeometrySlot(key, slot, () => {
+        events.push(`deliver:${key}`);
+      });
+    }
+    events.length = 0;
+    return { events, host };
+  }
+
+  const expectedOrder = [
+    "read:host",
+    "read:a",
+    "read:b",
+    "read:c",
+    "deliver:a",
+    "deliver:b",
+    "deliver:c",
+  ];
+
+  it("a host-root delivery reads the host and every slot before the first delivery", () => {
+    const { events, host } = sweepFixture();
+    deliverResize(host);
+    expect(events).toEqual(expectedOrder);
+  });
+
+  it("an explicit remeasure reads the host and every slot before the first delivery", () => {
+    const { events } = sweepFixture();
+    remeasureTileSurfaceGeometry();
+    expect(events).toEqual(expectedOrder);
+  });
+});
+
+describe("requestTileSurfaceGeometryPass", () => {
+  function passFixture() {
+    const host = document.createElement("div");
+    stubRect(host, { left: 0, top: 0, width: 800, height: 600 });
+    registerTileSurfaceGeometryHost(host);
+    const sentinel = document.createElement("div");
+    registerTileSurfaceGeometryPassSentinel(sentinel);
+    const slots = new Map<string, HTMLElement>();
+    const rects = new Map<string, TileSurfaceRect[]>();
+    for (const [index, key] of ["a", "b", "c"].entries()) {
+      const slot = document.createElement("div");
+      stubRect(slot, { left: index * 20, top: 0, width: 10, height: 10 });
+      const delivered: TileSurfaceRect[] = [];
+      registerTileSurfaceGeometrySlot(key, slot, (rect) =>
+        delivered.push(rect),
+      );
+      delivered.length = 0;
+      slots.set(key, slot);
+      rects.set(key, delivered);
+    }
+    function slotOf(key: string): HTMLElement {
+      const slot = slots.get(key);
+      if (slot === undefined) throw new Error(`no slot ${key}`);
+      return slot;
+    }
+    function rectsOf(key: string): TileSurfaceRect[] {
+      const delivered = rects.get(key);
+      if (delivered === undefined) throw new Error(`no rects ${key}`);
+      return delivered;
+    }
+    return { host, sentinel, slotOf, rectsOf };
+  }
+
+  it("watches the sentinel with the shared observer and reads nothing when asked", () => {
+    const { sentinel, slotOf, rectsOf } = passFixture();
+    const read = vi.spyOn(slotOf("a"), "getBoundingClientRect");
+    requestTileSurfaceGeometryPass("a");
+    expect(controllableInstances.at(0)?.observed.has(sentinel)).toBe(true);
+    expect(read).not.toHaveBeenCalled();
+    expect(rectsOf("a")).toEqual([]);
+  });
+
+  it("resizes the sentinel once for two requests before a delivery, and again after a delivery", () => {
+    const { sentinel } = passFixture();
+    const widths: string[] = [];
+    requestTileSurfaceGeometryPass("a");
+    widths.push(sentinel.style.width);
+    requestTileSurfaceGeometryPass("b");
+    widths.push(sentinel.style.width);
+    expect(widths).toEqual(["1px", "1px"]);
+
+    deliverResize(sentinel);
+    requestTileSurfaceGeometryPass("a");
+    expect(sentinel.style.width).toBe("0px");
+  });
+
+  it("the delivery reads and applies every requested slot and no other", () => {
+    const { sentinel, slotOf, rectsOf } = passFixture();
+    const readC = vi.spyOn(slotOf("c"), "getBoundingClientRect");
+    requestTileSurfaceGeometryPass("a");
+    requestTileSurfaceGeometryPass("b");
+    stubRect(slotOf("a"), { left: 5, top: 0, width: 10, height: 10 });
+    stubRect(slotOf("b"), { left: 25, top: 0, width: 10, height: 10 });
+
+    deliverResize(sentinel);
+
+    expect(rectsOf("a")).toEqual([{ left: 5, top: 0, width: 10, height: 10 }]);
+    expect(rectsOf("b")).toEqual([{ left: 25, top: 0, width: 10, height: 10 }]);
+    expect(rectsOf("c")).toEqual([]);
+    expect(readC).not.toHaveBeenCalled();
+  });
+
+  it("a request is spent by its delivery: a later sentinel delivery reads no slot", () => {
+    const { sentinel, slotOf, rectsOf } = passFixture();
+    requestTileSurfaceGeometryPass("a");
+    deliverResize(sentinel);
+    rectsOf("a").length = 0;
+    const readA = vi.spyOn(slotOf("a"), "getBoundingClientRect");
+
+    deliverResize(sentinel);
+
+    expect(readA).not.toHaveBeenCalled();
+    expect(rectsOf("a")).toEqual([]);
+  });
+});
+
+describe("a delivery reads only what it reports", () => {
+  function threeSlots() {
+    const host = document.createElement("div");
+    stubRect(host, { left: 0, top: 0, width: 800, height: 600 });
+    registerTileSurfaceGeometryHost(host);
+    const slots = ["a", "b", "c"].map((key, index) => {
+      const slot = document.createElement("div");
+      stubRect(slot, { left: index * 20, top: 0, width: 10, height: 10 });
+      const rects: TileSurfaceRect[] = [];
+      registerTileSurfaceGeometrySlot(key, slot, (rect) => rects.push(rect));
+      rects.length = 0;
+      return { slot, rects, read: vi.spyOn(slot, "getBoundingClientRect") };
+    });
+    return { host, slots };
+  }
+
+  it("a delivery reporting one slot reads and applies that slot only", () => {
+    const { slots } = threeSlots();
+    const [first, second, third] = slots;
+    second.read.mockReturnValue(
+      fakeRect({ left: 40, top: 0, width: 30, height: 10 }),
+    );
+
+    deliverResize(second.slot);
+
+    expect(second.rects).toEqual([{ left: 40, top: 0, width: 30, height: 10 }]);
+    expect(first.rects).toEqual([]);
+    expect(third.rects).toEqual([]);
+    expect(second.read).toHaveBeenCalled();
+    expect(first.read).not.toHaveBeenCalled();
+    expect(third.read).not.toHaveBeenCalled();
+  });
+
+  it("a host-root entry re-reads every slot", () => {
+    const { host, slots } = threeSlots();
+    deliverResize(host);
+    for (const { rects, read } of slots) {
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(rects).toHaveLength(1);
+    }
+  });
+});
+
+describe("remeasureTileSurfaceGeometrySlot", () => {
+  it("reads and delivers the named slot only", () => {
+    const host = document.createElement("div");
+    stubRect(host, { left: 0, top: 0, width: 800, height: 600 });
+    registerTileSurfaceGeometryHost(host);
+    const slotA = document.createElement("div");
+    const slotB = document.createElement("div");
+    stubRect(slotA, { left: 0, top: 0, width: 10, height: 10 });
+    stubRect(slotB, { left: 20, top: 0, width: 10, height: 10 });
+    const rectsA: TileSurfaceRect[] = [];
+    const rectsB: TileSurfaceRect[] = [];
+    registerTileSurfaceGeometrySlot("a", slotA, (rect) => rectsA.push(rect));
+    registerTileSurfaceGeometrySlot("b", slotB, (rect) => rectsB.push(rect));
+    rectsA.length = 0;
+    rectsB.length = 0;
+    const readB = vi.spyOn(slotB, "getBoundingClientRect");
+    stubRect(slotA, { left: 7, top: 0, width: 10, height: 10 });
+
+    remeasureTileSurfaceGeometrySlot("a");
+
+    expect(rectsA).toEqual([{ left: 7, top: 0, width: 10, height: 10 }]);
+    expect(rectsB).toEqual([]);
+    expect(readB).not.toHaveBeenCalled();
   });
 });

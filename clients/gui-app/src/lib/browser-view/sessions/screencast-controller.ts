@@ -297,6 +297,15 @@ export interface ScreencastController {
    * is promoted immediately - the mux cannot reorder against it any more.
    */
   readonly noteInputAck: (armEpoch: number, lastSeq: number) => void;
+  /**
+   * Runs `run` once the press this tile is making has reached the host: none
+   * is down, no arm that would carry a held one is in flight, and the host
+   * has acked the last press frame sent. At once when there is none. Whatever
+   * re-lays the page out (taking Fit) waits on this, or the page moves under
+   * the press and the host refuses it as aimed at a layout that is gone. A
+   * lost arm or press releases the wait.
+   */
+  readonly afterPressReachesHost: (run: () => void) => void;
   readonly disarm: () => void;
   readonly clearLocalArm: (notifyHost: boolean) => void;
   /**
@@ -782,6 +791,10 @@ export function createScreencastController(options: {
   let activeTouch: ActiveTouch | null = null;
   let focusPress: FocusPress | null = null;
   let pendingInput: PendingInput[] = [];
+  /** The last press frame sent, under its arm, until an `inputAck` covers it. */
+  let unackedPress: { readonly armEpoch: number; readonly seq: number } | null =
+    null;
+  let pressWaiters: (() => void)[] = [];
   /**
    * The last press the person made never reached the page, so its focus is
    * still on whatever field was chosen before that. Typing goes nowhere until
@@ -940,6 +953,9 @@ export function createScreencastController(options: {
       seq: inputSequence,
     };
     inputSequence += 1;
+    if (isPressFrame(frame)) {
+      unackedPress = { armEpoch: activeArmEpoch, seq: wire.seq };
+    }
     const transport = inputTransport;
     const preferred =
       transport === null || captureMode !== "video" ? null : channel;
@@ -1123,6 +1139,22 @@ export function createScreencastController(options: {
     releaseCapturedPointer();
   };
 
+  // Held input goes out only with an arm, so with none in flight it is not
+  // on its way to the host. A press sent under an arm that has since gone is
+  // never acked, and never reaches the page either.
+  const pressOutstanding = (): boolean =>
+    activeTouch !== null ||
+    pointerDowns.size > 0 ||
+    (activeArmEpoch === null && desiredArmEpoch !== null) ||
+    (unackedPress !== null && unackedPress.armEpoch === activeArmEpoch);
+
+  const settlePressWaiters = (): void => {
+    if (pressWaiters.length === 0 || pressOutstanding()) return;
+    const waiting = pressWaiters;
+    pressWaiters = [];
+    for (const run of waiting) run();
+  };
+
   const resetLocalArmRefs = (): number | null => {
     const armEpoch = activeArmEpoch ?? desiredArmEpoch;
     const composition = openComposition;
@@ -1143,6 +1175,7 @@ export function createScreencastController(options: {
     resetTransientInput();
     if (endsMirroredWord) resetMirroredComposition(composition);
     resetTextFocus();
+    settlePressWaiters();
     return armEpoch;
   };
 
@@ -1391,6 +1424,7 @@ export function createScreencastController(options: {
     activeArmEpoch = armEpoch;
     if (gestureArmed) listeners.onControlEngaged(armEpoch);
     flushPendingInput();
+    settlePressWaiters();
   };
 
   /**
@@ -2156,6 +2190,8 @@ export function createScreencastController(options: {
       return;
     }
     endPresses(null, 0);
+    // A finger dropped here sends the host nothing to ack.
+    settlePressWaiters();
   };
 
   const buildPointerFrame = (request: {
@@ -3083,6 +3119,10 @@ export function createScreencastController(options: {
       streamOpen = false;
     },
     noteArmed,
+    afterPressReachesHost: (run) => {
+      pressWaiters.push(run);
+      settlePressWaiters();
+    },
     notePreArmDenied: () => {
       preArmDenied = true;
     },
@@ -3090,6 +3130,10 @@ export function createScreencastController(options: {
       if (armEpoch !== activeArmEpoch) return;
       if (unconsumedReliableSeq !== null && lastSeq >= unconsumedReliableSeq) {
         unconsumedReliableSeq = null;
+      }
+      if (unackedPress !== null && lastSeq >= unackedPress.seq) {
+        unackedPress = null;
+        settlePressWaiters();
       }
       if (lastMuxInputSeq === null || lastSeq < lastMuxInputSeq) return;
       lastMuxInputSeq = null;
@@ -3314,9 +3358,10 @@ export function createScreencastController(options: {
           activeTouch?.pointerId === event.pointerId
         ) {
           onTouchPointerUp(event);
-          return;
+        } else {
+          onPointerUp(event);
         }
-        onPointerUp(event);
+        settlePressWaiters();
       },
       onPointerCancel: (event) => {
         if (
@@ -3324,9 +3369,10 @@ export function createScreencastController(options: {
           activeTouch?.pointerId === event.pointerId
         ) {
           onTouchPointerCancel(event);
-          return;
+        } else {
+          onPointerCancel(event);
         }
-        onPointerCancel(event);
+        settlePressWaiters();
       },
       onContextMenu: (event) => {
         if (
@@ -3585,6 +3631,13 @@ function rafCoalescer(
  * would mis-handle out of order or missing takes the reliable one. Nav frames
  * ride `sendInput` too and are control - they stay on the mux.
  */
+/** A pointer's press or release, which the host aims at the layout it saw. */
+function isPressFrame(frame: ScreencastInputFrame): boolean {
+  return (
+    frame.kind === "pointer" && (frame.type === "down" || frame.type === "up")
+  );
+}
+
 function inputTransportLabel(
   frame: ScreencastInputFrame,
 ): BrowserInputChannelLabel | null {

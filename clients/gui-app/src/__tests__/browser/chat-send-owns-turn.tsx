@@ -591,6 +591,7 @@ export function Fixture(): ReactElement {
       <div className="flex min-h-0 flex-1 flex-col">
         <ChatSessionMessagesSurface
           snapshotLoaded={state.snapshotLoaded}
+          layoutHandleRef={null}
           thinkingTokensSource={handle.store}
           connectionStatus="open"
           fatalClose={null}
@@ -710,7 +711,6 @@ export function Fixture(): ReactElement {
               workspaceAvailability={{ status: "ready", disabledHint: null }}
               topSpacing="normal"
               topSlot={null}
-              suggestedPrompt={undefined}
               restingSandbox={null}
             />
           </ChatDockCompactStripProvider>

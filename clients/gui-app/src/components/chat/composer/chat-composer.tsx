@@ -22,6 +22,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import {
@@ -49,14 +50,12 @@ import {
   useComposerHashPaste,
 } from "@/hooks/composer/use-composer-paste";
 import { useTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
-import {
-  containsFileAttachments,
-  containsPendingFileAttachment,
-  settleFileNodeInContent,
-} from "@/lib/composer/file-attachments";
+import { settleFileNodeInContent } from "@/lib/composer/file-attachments";
 import type { FileNodeSettle } from "@/lib/composer/file-attachment-upload";
 import {
+  EMPTY_COMPOSER_DRAFT,
   readComposerDraftSnapshot,
+  selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { useDraftsPutFileBlob } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
@@ -122,9 +121,17 @@ import { useChatComposerDraftAuthority } from "@/hooks/drafts/use-chat-composer-
 
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { ChatComposerAttachmentsStrip } from "./chat-composer-attachments-strip";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { QUEUE_EDIT_STEER_OFF_NOTE } from "./queue-edit-draft-pill";
 import { QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
 import { ChatComposerEditorSlot } from "./chat-composer-editor-slot";
+import {
+  ComposerStartupTextContext,
+  ComposerStartupTileContext,
+  type ComposerStartupText,
+} from "./composer-startup-text-context";
+import { takeStartupKeys } from "@/lib/composer/startup-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { ChatComposerToolbarSlot } from "./chat-composer-toolbar-slot";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
 import { createComposerPickerStore } from "./picker/composer-picker-store";
@@ -140,10 +147,6 @@ import {
   type ProfileEligibilityGate,
 } from "./use-profile-eligibility-gate";
 import { ChatComposerBannerPortal } from "./chat-composer-banner-portal";
-import {
-  fillComposerWithSuggestion,
-  promptSuggestionAllowed,
-} from "./prompt-suggestion";
 import { useChatComposerDraft } from "./use-chat-composer-draft";
 import { useComposerReingestOnReplacement } from "./use-composer-reingest-on-replacement";
 import {
@@ -337,13 +340,6 @@ interface ChatComposerProps {
    * `null` renders nothing.
    */
   readonly topSlot: ReactNode | null;
-  /**
-   * The provider's predicted next prompt (`chat.subscribe@1.20`), offered as
-   * the empty composer's placeholder: the accept key (→ unless rebound) or a
-   * rightward swipe fills it. `undefined` offers nothing - which is also every
-   * host below `1.20`.
-   */
-  readonly suggestedPrompt: string | undefined;
   /**
    * The sandbox this chat is bound to, while it rests and the next message
    * wakes it; `null` otherwise. The tab's host is not where that send runs: it
@@ -673,7 +669,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
     topSlot,
     getDraftBlobBridgeSupported,
     getQueuedSteerRestartConfirmationSupported,
-    suggestedPrompt,
     restingSandbox,
   } = props;
   // Where this composer's draft is kept: its chat in its task. One object per
@@ -778,6 +773,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const focused = chatComposerFocused(isActive, paneFocused, tabSelected);
   useEffect(() => {
     if (focused) return;
+    editorRef.current?.dismissActiveSuggestion();
     pickerStore.getState().close();
   }, [focused, pickerStore]);
 
@@ -799,11 +795,13 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const {
     initialContent,
     initialSelection,
-    draftContent,
     draftHasText,
     draftHasImages,
+    draftHasFiles,
+    draftHasPendingFile,
     handleDocumentChange,
     handleSelectionChange,
+    applyPendingDraft,
   } = useChatComposerDraft({
     address: draftAddress,
     hostId: tabHostId,
@@ -812,13 +810,21 @@ function ChatComposerImpl(props: ChatComposerProps) {
     chatTitle,
     epicTitle,
   });
-  const draftHasFiles = useMemo(
-    () => containsFileAttachments(draftContent),
-    [draftContent],
-  );
-  const draftHasPendingFile = useMemo(
-    () => containsPendingFileAttachment(draftContent),
-    [draftContent],
+  // Text typed while the window was starting, when this composer is in the
+  // tile the window restored. It goes into the draft as it is now: one that
+  // arrived while the editor was being built is applied first.
+  const startupTile = use(ComposerStartupTileContext);
+  const signedInUserId = useAuthStore((state) => state.profile?.userId ?? null);
+  const startupText = useMemo<ComposerStartupText>(
+    () => ({
+      take: () => {
+        if (startupTile === null) return null;
+        const text = takeStartupKeys(startupTile, signedInUserId);
+        if (text !== null) applyPendingDraft();
+        return text;
+      },
+    }),
+    [applyPendingDraft, signedInUserId, startupTile],
   );
 
   const { dictationControl, dictationPreparing } = useComposerDictation({
@@ -1208,27 +1214,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
     editorRef.current?.removeImageAttachmentById(id);
   }, []);
 
-  // Accepting the suggestion (the "Accept suggested reply" key, → unless
-  // rebound, or a rightward swipe on touch) FILLS and focuses - it never sends.
-  const fillSuggestedPrompt = useCallback(
-    (suggestion: string): boolean =>
-      fillComposerWithSuggestion(editorRef.current, suggestion),
-    [],
-  );
-  const offeredSuggestion =
-    suggestedPrompt !== undefined &&
-    suggestedPrompt.trim() !== "" &&
-    promptSuggestionAllowed({
-      topBannerKind,
-      sendDisabled: sendBlocked,
-      workspaceBlocked,
-      draftHasText,
-      draftHasImages,
-      draftContent,
-    })
-      ? suggestedPrompt
-      : null;
-
   // Excludes the model-resolution gate: ComposerToolbarRight ANDs the
   // store-derived `modelResolved` onto the send button, and the submit hook
   // re-checks it at dispatch, so this composer never re-renders when the
@@ -1368,9 +1353,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
                   utilityRail={null}
                   expansion={composerExpansion}
                   attachmentsStrip={
-                    <ChatComposerAttachmentsStrip
+                    <ChatComposerDraftAttachmentsStrip
                       draftAddress={draftAddress}
-                      content={draftContent}
                       editingQueueItemId={editingQueueItemId}
                       onCancelQueueEdit={onCancelQueueEdit}
                       queueEditNote={queueEditNote}
@@ -1378,30 +1362,30 @@ function ChatComposerImpl(props: ChatComposerProps) {
                     />
                   }
                   editor={
-                    <ChatComposerEditorSlot
-                      ref={editorRef}
-                      pickerStore={pickerStore}
-                      initialContent={initialContent}
-                      initialSelection={initialSelection}
-                      slashProviderId={harnessId}
-                      hasPastedImageBytes={hasPastedImageBytes}
-                      ingestPastedComposerImages={ingestPastedComposerImages}
-                      isActive={focused}
-                      disabled={false}
-                      onDocumentChange={handleDocumentChangeNotingEdit}
-                      onAuthoredDocumentChange={handleAuthoredDocumentChange}
-                      onUserInput={handleUserInput}
-                      onSelectionChange={handleSelectionChange}
-                      onSubmit={handleSubmitDraft}
-                      steerHintActive={steerHintActive}
-                      suggestedPrompt={offeredSuggestion}
-                      onAcceptSuggestion={fillSuggestedPrompt}
-                      onPaste={onPaste}
-                      onDragOver={onDragOver}
-                      onDrop={onDrop}
-                      onEditorReady={handleEditorReady}
-                      onFocus={handleComposerFocus}
-                    />
+                    <ComposerStartupTextContext value={startupText}>
+                      <ChatComposerEditorSlot
+                        ref={editorRef}
+                        pickerStore={pickerStore}
+                        initialContent={initialContent}
+                        initialSelection={initialSelection}
+                        slashProviderId={harnessId}
+                        hasPastedImageBytes={hasPastedImageBytes}
+                        ingestPastedComposerImages={ingestPastedComposerImages}
+                        isActive={focused}
+                        disabled={false}
+                        onDocumentChange={handleDocumentChangeNotingEdit}
+                        onAuthoredDocumentChange={handleAuthoredDocumentChange}
+                        onUserInput={handleUserInput}
+                        onSelectionChange={handleSelectionChange}
+                        onSubmit={handleSubmitDraft}
+                        steerHintActive={steerHintActive}
+                        onPaste={onPaste}
+                        onDragOver={onDragOver}
+                        onDrop={onDrop}
+                        onEditorReady={handleEditorReady}
+                        onFocus={handleComposerFocus}
+                      />
+                    </ComposerStartupTextContext>
                   }
                   toolbar={
                     <ChatComposerToolbarSlot
@@ -1500,6 +1484,31 @@ function focusedProviderRefreshInputs(
 }
 
 export const ChatComposer = memo(ChatComposerImpl);
+
+/**
+ * The strip over the chat's own draft. It reads the document itself, so a
+ * keystroke re-renders the strip and not the composer around it.
+ */
+function ChatComposerDraftAttachmentsStrip(
+  props: Omit<
+    ComponentProps<typeof ChatComposerAttachmentsStrip>,
+    "content" | "draftAddress"
+  > & { readonly draftAddress: ChatDraftAddress },
+) {
+  const { draftAddress, ...strip } = props;
+  const content = useComposerDraftStore(
+    (state) =>
+      selectComposerDraft(state.drafts, draftAddress)?.content ??
+      EMPTY_COMPOSER_DRAFT.content,
+  );
+  return (
+    <ChatComposerAttachmentsStrip
+      {...strip}
+      draftAddress={draftAddress}
+      content={content}
+    />
+  );
+}
 
 // Narrowed props for `ProviderReauthBanner`, resolved once so neither the
 // `topBannerKind` derivation nor the JSX re-derives the same three-way

@@ -10,12 +10,13 @@ import type {
   HostTunnelHandlers,
   HostTunnelResetReason,
 } from "@traycer/protocol/host-transport/remote/tunnel-client";
-import type { IStreamSession } from "@traycer/protocol/host-transport/stream-session";
-import type { LoopbackGrantCreateResponse } from "@traycer/protocol/host/loopback-tunnel";
 import {
-  HostPageConnection,
-  type HostPageConnectorDeps,
-} from "@traycer-clients/gui-app/src/lib/browser-view/open-on-phone/host-page-connector";
+  FakeTunnelStreamClient,
+  type FakeStreamSession,
+} from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { LOOPBACK_NOT_ADMITTED_CODE } from "@traycer/protocol/host/loopback-tunnel";
+import { LOOPBACK_SESSION_TUNNEL_OPEN_METHOD } from "@traycer/protocol/host/tunnel-stream";
+import { HostPageConnection } from "@traycer-clients/gui-app/src/lib/browser-view/open-on-phone/host-page-connector";
 import { describe, expect, it, vi } from "vitest";
 import {
   createHostPageViewBridge,
@@ -404,24 +405,24 @@ function pendingTunnel(): Promise<HostTunnel> {
   return new Promise<HostTunnel>(() => undefined);
 }
 
-const FORBIDDEN_GRANT: LoopbackGrantCreateResponse = {
-  ok: false,
-  reason: "forbidden",
-};
-
-function openStreamNever(): IStreamSession {
-  throw new Error("the grant must not open a tunnel");
-}
-
-function connectionFor(
-  createGrant: HostPageConnectorDeps["createGrant"],
-): HostPageConnection {
-  return new HostPageConnection({
-    epicId: "epic-1",
-    createGrant,
-    releaseGrant: () => Promise.resolve(undefined),
-    openStream: openStreamNever,
+/** A connection whose first opened stream is `opened`, for the host to refuse. */
+function connectionWithStream(): {
+  readonly connection: HostPageConnection;
+  readonly opened: Deferred<FakeStreamSession>;
+} {
+  const client = new FakeTunnelStreamClient(true);
+  const opened = new Deferred<FakeStreamSession>();
+  const connection = new HostPageConnection({
+    openStream: (request) => {
+      const session = client.subscribe(
+        LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+        request,
+      );
+      opened.resolve(session);
+      return session;
+    },
   });
+  return { connection, opened };
 }
 
 /**
@@ -1102,6 +1103,36 @@ describe("createHostPageViewBridge", () => {
     void opened;
   });
 
+  it("hands native every spelling of an unspecified host the way the gate read it", async () => {
+    const plugin = new FakeHostPagePlugin();
+    const bridge = createHostPageViewBridge(plugin);
+    const seen: HostPageConnectionTarget[] = [];
+    const connect: HostPageConnector = (target) => {
+      seen.push(target);
+      return new Promise<HostTunnel>(() => undefined);
+    };
+
+    const ipv6 = bridge.open("http://[0:0:0:0:0:0:0:0]:5173/app", connect);
+    await untilOpened(plugin, 1);
+    plugin.emitViewOpened("view-1", "http://localhost:5173/app");
+    plugin.emitConnection({
+      connectionId: 1,
+      viewId: "view-1",
+      host: "localhost",
+      port: 5173,
+    });
+    const ipv4 = bridge.open("http://0:8000/", connect);
+    await untilOpened(plugin, 2);
+
+    expect(plugin.opens).toEqual([
+      "http://[::]:5173/app",
+      "http://0.0.0.0:8000/",
+    ]);
+    expect(seen).toEqual([{ host: "[::]", port: 5173 }]);
+    void ipv6;
+    void ipv4;
+  });
+
   it("rewrites the loaded origin of an IPv6 page back to the bracketed page host", async () => {
     const plugin = new FakeHostPagePlugin();
     const bridge = createHostPageViewBridge(plugin);
@@ -1362,11 +1393,10 @@ describe("createHostPageViewBridge", () => {
     void later;
   });
 
-  it("does not count a forbidden grant as a host refusal while another open is waiting", async () => {
+  it("does not count a not-admitted reset as a host refusal after another open replaced the view", async () => {
     const plugin = new FakeHostPagePlugin();
     const bridge = createHostPageViewBridge(plugin);
-    const gate = new Deferred<LoopbackGrantCreateResponse>();
-    const connection = connectionFor(() => gate.promise);
+    const { connection, opened: stream } = connectionWithStream();
     const answers: boolean[] = [];
 
     const first = bridge.open(
@@ -1385,8 +1415,10 @@ describe("createHostPageViewBridge", () => {
       pendingTunnel(),
     );
     await untilOpened(plugin, 2);
-    gate.resolve(FORBIDDEN_GRANT);
-    await gate.promise;
+    (await stream.promise).emitFatalWithCode(
+      LOOPBACK_NOT_ADMITTED_CODE,
+      "not admitted",
+    );
 
     expect(answers).toEqual([false]);
     expect(connection.refusedByHost).toBe(false);
@@ -1396,11 +1428,10 @@ describe("createHostPageViewBridge", () => {
     void second;
   });
 
-  it("does not count a forbidden grant as a host refusal after sign-out closed the view", async () => {
+  it("does not count a not-admitted reset as a host refusal after sign-out closed the view", async () => {
     const plugin = new FakeHostPagePlugin();
     const bridge = createHostPageViewBridge(plugin);
-    const gate = new Deferred<LoopbackGrantCreateResponse>();
-    const connection = connectionFor(() => gate.promise);
+    const { connection, opened: stream } = connectionWithStream();
     const answers: boolean[] = [];
 
     const opened = bridge.open(
@@ -1415,9 +1446,9 @@ describe("createHostPageViewBridge", () => {
       host: "localhost",
       port: 5173,
     });
+    const session = await stream.promise;
     await bridge.close();
-    gate.resolve(FORBIDDEN_GRANT);
-    await gate.promise;
+    session.emitFatalWithCode(LOOPBACK_NOT_ADMITTED_CODE, "not admitted");
 
     expect(answers).toEqual([false]);
     expect(connection.refusedByHost).toBe(false);

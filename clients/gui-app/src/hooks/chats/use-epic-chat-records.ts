@@ -770,3 +770,18 @@ export function invalidateEpicChatRecords(
     queryKey: hostQueryKeys.methodScope(hostId, "epic.listChatRecords"),
   });
 }
+
+/** Invalidate just the record list that belongs to this task store. */
+export function invalidateTaskChatRecords(
+  queryClient: QueryClient,
+  hostId: string,
+  ingestFenceIdentity: OpenEpicState["ingestFenceIdentity"],
+): void {
+  const key = invalidationKey(hostId);
+  invalidationsByHost.set(key, (invalidationsByHost.get(key) ?? 0) + 1);
+  void queryClient.invalidateQueries({
+    predicate: ({ queryKey }) =>
+      hostQueryKeys.matchesMethodOnAnyHost(queryKey, "epic.listChatRecords") &&
+      queryKey.at(-1) === ingestFenceIdentity,
+  });
+}

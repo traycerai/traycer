@@ -4,7 +4,8 @@ import type { Awareness } from "y-protocols/awareness";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { deriveCollabUser } from "@/editor-core/awareness/derive-collab-user";
-import { useHostRecordsHub } from "@/hooks/host/use-host-records-hub";
+import { Button } from "@/components/ui/button";
+import { useHostRecordsHubQuery } from "@/hooks/host/use-host-records-hub";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
@@ -184,7 +185,25 @@ function RecordsCanvasSurface({
 }
 function LiveCanvasSurface(props: CanvasArtifactSurfaceProps) {
   const hostId = useTabHostId();
-  const recordsHub = useHostRecordsHub(hostId);
+  const status = useHostRecordsHubQuery(hostId);
+  const recordsHub = status.data?.recordsHub ?? null;
+  if (recordsHub === null) {
+    if (!status.isError) return null;
+    return (
+      <div className="flex h-full min-h-0 w-full flex-col items-center justify-center gap-3 px-4 text-center">
+        <p className="text-sm text-muted-foreground">
+          Couldn’t reach the host to open this canvas.
+        </p>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => void status.refetch()}
+        >
+          Retry
+        </Button>
+      </div>
+    );
+  }
   return recordsHub ? (
     <RecordsCanvasSurface
       key={`records:${props.artifactId}:${hostId}`}

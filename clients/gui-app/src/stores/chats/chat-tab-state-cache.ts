@@ -20,6 +20,11 @@ export interface SavedChatTabScrollState {
   readonly anchorRowKey?: string | null;
   readonly anchorIndex: number | null;
   readonly offset: number;
+  /** Other rows visible in the same detached view at save time. */
+  readonly readerAnchorFallbacks?: ReadonlyArray<{
+    readonly key: string;
+    readonly offset: number;
+  }>;
 }
 
 const DEFAULT_CHAT_TAB_SCROLL_STATE: SavedChatTabScrollState = {
@@ -31,6 +36,20 @@ const DEFAULT_CHAT_TAB_SCROLL_STATE: SavedChatTabScrollState = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validReaderAnchorFallbacks(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (Array.isArray(value) &&
+      value.every(
+        (row: unknown) =>
+          isRecord(row) &&
+          typeof row.key === "string" &&
+          typeof row.offset === "number" &&
+          Number.isFinite(row.offset),
+      ))
+  );
 }
 
 function isSavedChatTabScrollState(
@@ -47,7 +66,8 @@ function isSavedChatTabScrollState(
     (typeof value.anchorIndex === "number" || value.anchorIndex === null) &&
     (value.anchorIndex === null || Number.isFinite(value.anchorIndex)) &&
     typeof value.offset === "number" &&
-    Number.isFinite(value.offset)
+    Number.isFinite(value.offset) &&
+    validReaderAnchorFallbacks(value.readerAnchorFallbacks)
   );
 }
 
@@ -86,6 +106,15 @@ export function savedChatTabAnchorRowKey(
     }
   }
   return owner;
+}
+
+/** The mode `restoreChatTabState` answers with, whatever rows it is given:
+ *  it re-anchors a saved position but never changes its mode. */
+export function savedChatTabScrollMode(
+  identity: ChatTabPersistenceIdentity,
+): ChatTabScrollMode {
+  return (peekSavedChatTabState(identity) ?? DEFAULT_CHAT_TAB_SCROLL_STATE)
+    .mode;
 }
 
 /**
@@ -319,6 +348,33 @@ function slicePartCuttingAt(
     if (/^\d+$/.test(slice)) return key;
   }
   return null;
+}
+
+/** A replacement only for a missing saved row in a complete window. */
+export function restoreNeighboringChatAnchor(
+  saved: SavedChatTabScrollState | null,
+  restored: SavedChatTabScrollState,
+  rowKeys: ReadonlyArray<string>,
+): SavedChatTabScrollState | null {
+  if (
+    saved?.mode !== "free-scrolling" ||
+    restored.anchorMessageId !== null ||
+    savedAnchorTurnWasSplit(saved, rowKeys)
+  )
+    return null;
+  const ownerKey = savedChatTabAnchorRowKey(saved, rowKeys);
+  if (ownerKey !== null && rowKeys.includes(ownerKey)) return null;
+  const fallback = saved.readerAnchorFallbacks?.find(({ key }) =>
+    rowKeys.includes(key),
+  );
+  if (!fallback) return null;
+  return {
+    ...saved,
+    anchorMessageId: fallback.key,
+    anchorRowKey: null,
+    anchorIndex: rowKeys.indexOf(fallback.key),
+    offset: fallback.offset,
+  };
 }
 
 /**

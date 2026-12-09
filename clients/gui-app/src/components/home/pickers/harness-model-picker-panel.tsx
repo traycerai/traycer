@@ -1,6 +1,10 @@
 import { PopoverContent } from "@/components/ui/popover";
 import { useCoarsePointerOpenAutoFocus } from "@/hooks/ui/use-coarse-pointer-open-autofocus";
-import { focusRegisteredActiveComposer } from "@/lib/composer/composer-focus-registry";
+import { useComposerFocusSurfaceId } from "@/components/home/composer/composer-focus-surface-context";
+import {
+  focusRegisteredActiveComposer,
+  focusRegisteredComposerSurface,
+} from "@/lib/composer/composer-focus-registry";
 import { LEADER_SCOPE_MODEL_PICKER } from "@/lib/keybindings/leader-scope";
 import { HarnessModelPickerSearch } from "@/components/home/pickers/harness-model-picker-search";
 import { HarnessModelPickerList } from "@/components/home/pickers/harness-model-picker-list";
@@ -187,6 +191,7 @@ const PICKER_BODY_HEIGHT =
 
 /** The picker's popover: the body in its Radix surface. */
 export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
+  const composerSurfaceId = useComposerFocusSurfaceId();
   const { contentRef, onOpenAutoFocus: coarseOpenAutoFocus } =
     useCoarsePointerOpenAutoFocus();
   const {
@@ -225,7 +230,11 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
       // trigger instead of pulling an active chat composer to the front.
       onCloseAutoFocus={(event) => {
         if (!closeFocusesComposer) return;
-        if (focusRegisteredActiveComposer()) event.preventDefault();
+        const focused =
+          composerSurfaceId !== null
+            ? focusRegisteredComposerSurface(composerSurfaceId)
+            : focusRegisteredActiveComposer();
+        if (focused) event.preventDefault();
       }}
       ref={contentRef}
       // The search field is the first tabbable descendant, so Radix's own

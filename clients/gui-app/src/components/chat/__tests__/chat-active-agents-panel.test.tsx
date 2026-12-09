@@ -129,6 +129,43 @@ describe("ActiveAgentsPanel", () => {
     ).toBeTruthy();
   });
 
+  describe("header dot", () => {
+    function renderPulse(self: AgentRow, descendants: readonly AgentRow[]) {
+      return render(
+        <ActiveAgentsPanel
+          epicId="epic-1"
+          viewTabId="tab-1"
+          self={self}
+          descendants={descendants}
+          scrollRegionMaxHeightClass="max-h-40"
+          separated={false}
+        />,
+      );
+    }
+
+    it("rings while the root agent is mid-turn", () => {
+      const { container } = renderPulse(row({ id: "self" }), []);
+      expect(container.querySelector(".status-ping")).not.toBeNull();
+    });
+
+    it("rings while only a descendant is mid-turn", () => {
+      const { container } = renderPulse(row({ id: "self", activity: false }), [
+        row({ id: "child-1", activity: "background" }),
+        row({ id: "child-2", activity: "turn" }),
+      ]);
+      expect(container.querySelector(".status-ping")).not.toBeNull();
+    });
+
+    it("holds still while background work alone keeps agents alive", () => {
+      const { container } = renderPulse(
+        row({ id: "self", activity: "background" }),
+        [row({ id: "child", activity: "background" })],
+      );
+      expect(screen.getByLabelText("Agents running")).not.toBeNull();
+      expect(container.querySelector(".status-ping")).toBeNull();
+    });
+  });
+
   it("moves 'Stop all' onto the current agent's row and reveals descendant stops on hover when expanded", () => {
     renderPanel();
     fireEvent.click(screen.getByRole("button", { name: /active agents/i }));

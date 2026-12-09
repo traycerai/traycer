@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { describe, expect, it } from "vitest";
+import ts from "typescript";
+import { describe, expect, it, vi } from "vitest";
 
 import { isRecord } from "@/lib/editor/prosemirror-json";
 
@@ -52,12 +53,13 @@ function loadUpdateOneItemSize(
   }
   const body = source.slice(start, end + 2);
   const factory: unknown = runInNewContext(
-    `(function (getItemSize, setSize) { ${body}\n return updateOneItemSize; })`,
+    `(function (getItemSize, setSize, noteReaderAnchorReplacement) { ${body}\n return updateOneItemSize; })`,
     {},
   );
   if (typeof factory !== "function") throw new Error("no factory");
   const updateOneItemSize: unknown = Reflect.apply(factory, undefined, [
     () => 0,
+    () => undefined,
     () => undefined,
   ]);
   if (typeof updateOneItemSize !== "function") {
@@ -131,39 +133,160 @@ function loadFlushItemSizeUpdates(source: string): {
   };
 }
 
+/** The installed `getReaderAnchor`, for a list with no command, deferred pass
+ *  or first paint holding the view. */
+function loadGetReaderAnchor(source: string): (ctx: object) => unknown {
+  const bodies = ["readerAnchorHasOtherOwner", "getReaderAnchor"]
+    .map((name) => sliceFunction(source, name))
+    .join("\n");
+  const factory: unknown = runInNewContext(
+    `(function (hasActiveInitialScroll, peek$) { ${bodies}\n return getReaderAnchor; })`,
+    {},
+  );
+  if (typeof factory !== "function") throw new Error("no factory");
+  const getReaderAnchor: unknown = Reflect.apply(factory, undefined, [
+    () => false,
+    () => true,
+  ]);
+  if (typeof getReaderAnchor !== "function") {
+    throw new Error("no getReaderAnchor");
+  }
+  return (ctx): unknown => Reflect.apply(getReaderAnchor, undefined, [ctx]);
+}
+
+/** The installed `canReaderAnchorOwnFirstPaint`, with the helpers it
+ *  calls from the same build. */
+function loadCanOwnFirstPaint(
+  source: string,
+): (ctx: object, anchor: object) => unknown {
+  const bodies = [
+    "isReaderAnchorUsable",
+    "canTransferFirstPaint",
+    "readerAnchorCandidateSurvives",
+    "canReaderAnchorOwnFirstPaint",
+  ].map((name) => {
+    const start = source.indexOf(`function ${name}(`);
+    const end = source.indexOf("\n}\n", start);
+    if (start === -1 || end === -1) {
+      throw new Error(`${name} is not in the installed build`);
+    }
+    return source.slice(start, end + 2);
+  });
+  const canOwn: unknown = runInNewContext(
+    `${bodies.join("\n")}\n canReaderAnchorOwnFirstPaint;`,
+    { Set },
+  );
+  if (typeof canOwn !== "function") throw new Error("no function");
+  return (ctx, anchor): unknown =>
+    Reflect.apply(canOwn, undefined, [ctx, anchor]);
+}
+
 /** Runs the installed measurement entry point with its surrounding scheduling
  * and averaging boundaries stubbed; sizesKnown still changes between reports. */
-function loadApplyItemSize(
-  source: string,
-): (ctx: unknown, key: string, height: number) => void {
+function loadApplyItemSize(source: string): {
+  apply: (
+    ctx: unknown,
+    key: string,
+    height: number,
+    measuredCross: number | undefined,
+  ) => void;
+  measure: (ctx: unknown) => void;
+  observe: (params: unknown) => void;
+} {
   const body = sliceFunction(source, "applyItemSize");
+  const coordinator = [
+    "updateItemSizesBatch",
+    "mergeItemSizeUpdateResult",
+    "measureContainersInLayoutEffect",
+    "processContainerLayout",
+    ...(source.includes("function readMeasuredListCross(")
+      ? ["readMeasuredListCross"]
+      : []),
+  ]
+    .map((name) => sliceFunction(source, name))
+    .join("\n");
   const factory: unknown = runInNewContext(`(function (updateOneItemSize) {
     const isItemSizeOscillating = () => false;
     const updateOtherAxisSizeIfNeeded = () => {};
     const roundSize = (size) => size;
+    const setContainerLayoutBaseline = () => {};
+    const updateItemSizes = (ctx, measurement) => updateItemSizesBatch(ctx, [measurement]);
+    const isInMVCPActiveMode = () => true;
+    const cancelWebShrinkMeasurement = () => {};
+    const flushItemSizeUpdates = () => {};
+    const resolveContainerItemMetadata = () => undefined;
+    const peek$ = (ctx, field) => ctx.signals.get(field);
     ${body}
-    return applyItemSize;
+    ${coordinator}
+    return { apply: applyItemSize, measure: measureContainersInLayoutEffect, observe: processContainerLayout };
   })`);
   if (typeof factory !== "function") throw new Error("no factory");
-  const apply: unknown = Reflect.apply(factory, undefined, [
+  const functions: unknown = Reflect.apply(factory, undefined, [
     (
       ctx: { state: { sizesKnown: Map<string, number> } },
       key: string,
       size: { height: number },
     ) => {
       const before = ctx.state.sizesKnown.get(key);
-      ctx.state.sizesKnown.set(key, size.height);
-      return size.height - (before ?? 0);
+      const rounded = Math.round(size.height);
+      ctx.state.sizesKnown.set(key, rounded);
+      return rounded - (before ?? 0);
     },
   ]);
+  if (!isRecord(functions)) throw new Error("no measurement functions");
+  const { apply, measure, observe } = functions;
+  if (
+    typeof apply !== "function" ||
+    typeof measure !== "function" ||
+    typeof observe !== "function"
+  ) {
+    throw new Error("no measurement functions");
+  }
+  return {
+    apply: (ctx, key, height, measuredCross) => {
+      Reflect.apply(apply, undefined, [
+        ctx,
+        key,
+        { height, width: 300 },
+        undefined,
+        measuredCross,
+      ]);
+    },
+    measure: (ctx) => {
+      Reflect.apply(measure, undefined, [ctx]);
+    },
+    observe: (params) => {
+      Reflect.apply(observe, undefined, [params]);
+    },
+  };
+}
+
+/** The installed measurement path from `applyItemSize` down to the record of
+ *  which reader-anchor keys were replaced, with the layout around it stubbed. */
+function loadMeasureForReaderAnchor(
+  source: string,
+): (ctx: object, key: string, height: number) => void {
+  const bodies = [
+    "isReaderAnchorUsable",
+    "noteReaderAnchorReplacement",
+    "updateOneItemSize",
+    "applyItemSize",
+  ].map((name) => sliceFunction(source, name));
+  const apply: unknown = runInNewContext(
+    `const getItemSize = (ctx, key) => ctx.state.sizesKnown.get(key);
+    const setSize = () => {};
+    const requestEdgeAnchorRetake = () => {};
+    const isItemSizeOscillating = () => false;
+    const updateOtherAxisSizeIfNeeded = () => {};
+    const roundSize = (size) => size;
+    const checkAllSizesKnown = () => true;
+    ${bodies.join("\n")}
+    applyItemSize;`,
+    { Set, Map },
+  );
   if (typeof apply !== "function") throw new Error("no applyItemSize");
   return (ctx, key, height) => {
-    Reflect.apply(apply, undefined, [
-      ctx,
-      key,
-      { height, width: 300 },
-      undefined,
-    ]);
+    Reflect.apply(apply, undefined, [ctx, key, { height, width: 300 }]);
   };
 }
 
@@ -235,6 +358,7 @@ function loadRetakeScheduler(
     "getEdgeAnchorRowRect",
     "isEdgeAnchorAtEdge",
     "recordEdgeAnchor",
+    "readMeasuredListCross",
     "clearEdgeAnchorRetake",
     "scheduleEdgeAnchorRetake",
     "requestEdgeAnchorRetake",
@@ -576,7 +700,7 @@ interface LayoutState {
   lastScrollDelta: number;
   scrollLength: number;
   positionsStaleFrom: number | undefined;
-  remeasuredKeys?: Map<string, number>;
+  remeasuredKeys?: Map<string, { extent: number; cross?: number }>;
 }
 
 const LAYOUT_ROWS = 40;
@@ -859,12 +983,303 @@ describe("@legendapp/list web patch", () => {
     "react-native.web.js",
     "react-native.web.mjs",
   ]) {
+    it(`${file} declares the size-only data flag in the pass that reads it`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const calculate = sliceFunction(source, "calculateItemsInView");
+      const name = "size-only-binding.js";
+      const options = {
+        allowJs: true,
+        checkJs: true,
+        noLib: true,
+        noResolve: true,
+      };
+      const host = ts.createCompilerHost(options);
+      const sourceFile = ts.createSourceFile(
+        name,
+        calculate,
+        ts.ScriptTarget.Latest,
+      );
+      host.getSourceFile = (path) => (path === name ? sourceFile : undefined);
+      const program = ts.createProgram([name], options, host);
+      const read =
+        calculate.indexOf("prepareMVCP(ctx, sizeOnlyDataUpdate ?") +
+        "prepareMVCP(ctx, ".length;
+      expect(calculate.slice(read, read + "sizeOnlyDataUpdate".length)).toBe(
+        "sizeOnlyDataUpdate",
+      );
+      const findRead = (node: ts.Node): ts.Identifier | undefined =>
+        ts.isIdentifier(node) && node.getStart(sourceFile) === read
+          ? node
+          : ts.forEachChild(node, findRead);
+      const token = findRead(sourceFile);
+      const binding =
+        token && program.getTypeChecker().getSymbolAtLocation(token);
+      expect(binding?.valueDeclaration?.getSourceFile()).toBe(sourceFile);
+    });
+
+    it(`${file} reports whether a reader anchor took the recheck pass`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const recheck = sliceFunction(source, "recheckReaderAnchor");
+      const calculate = sliceFunction(source, "calculateItemsInView");
+      const ctx = { state: { props: { data: [] }, scrollLength: 0 } };
+      const helpers = {
+        ctx,
+        isReaderAnchorCurrent: () => true,
+        getReaderAnchor: () => ({}),
+        hasReaderAnchorCandidate: () => true,
+        batchedUpdates: (callback: () => void) => callback(),
+        getEffectiveDrawDistance: () => 0,
+        peek$: () => 1,
+      };
+
+      expect(
+        runInNewContext(
+          `${calculate}
+${recheck}
+recheckReaderAnchor(ctx);`,
+          helpers,
+        ),
+      ).toBe(false);
+      expect(
+        runInNewContext(
+          `${recheck}
+recheckReaderAnchor(ctx);`,
+          {
+            ...helpers,
+            calculateItemsInView: () => true,
+          },
+        ),
+      ).toBe(true);
+    });
+
+    it(`${file} keeps exclusions when a capture is re-keyed`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const body = ["readerAnchorCandidateSurvives", "hasReaderAnchorCandidate"]
+        .map((name) => sliceFunction(source, name))
+        .join("\n");
+      const candidates = [{ key: "g1-40", captureKey: "g0-40" }];
+      const state = {
+        indexByKey: new Map([["g1-40", 0]]),
+        readerAnchorReplaced: { generation: 1, keys: new Set(["g0-40"]) },
+      };
+      const run = (generation: number): unknown =>
+        runInNewContext(
+          `${body}\nhasReaderAnchorCandidate({ state }, { generation, candidates });`,
+          { state, generation, candidates },
+        );
+      expect(run(1)).toBe(false);
+      expect(run(2)).toBe(true);
+    });
+
+    it(`${file} leaves an inset adjustment to the ordinary writer without a candidate`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const body = [
+        "readerAnchorCandidateSurvives",
+        "hasReaderAnchorCandidate",
+        "retargetActiveInitialScrollAtEnd",
+        "updateContentInsetEndAdjustment",
+      ]
+        .map((name) => sliceFunction(source, name))
+        .join("\n");
+      const run = (key: string) => {
+        const requestAdjust = vi.fn();
+        const scheduleReaderAnchorRecheck = vi.fn();
+        const anchor = { generation: 1, candidates: [{ key }] };
+        const state = {
+          didFinishInitialScroll: true,
+          indexByKey: new Map([["row", 0]]),
+          scroll: 400,
+        };
+        runInNewContext(
+          `${body}\nupdateContentInsetEndAdjustment({ state }, 0);`,
+          {
+            state,
+            getReaderAnchor: () => anchor,
+            getContentInsetEnd: (_ctx: unknown, previous: number | undefined) =>
+              previous ?? 50,
+            peek$: () => true,
+            updateScroll: () => undefined,
+            schedulePreservedEndAnchorCorrection: () => false,
+            scheduleReaderAnchorRecheck,
+            requestAdjust,
+          },
+        );
+        return { requestAdjust, scheduleReaderAnchorRecheck };
+      };
+      const absent = run("absent");
+      expect(absent.requestAdjust).toHaveBeenCalledWith(expect.anything(), 50);
+      expect(absent.scheduleReaderAnchorRecheck).not.toHaveBeenCalled();
+      const present = run("row");
+      expect(present.requestAdjust).not.toHaveBeenCalled();
+      expect(present.scheduleReaderAnchorRecheck).toHaveBeenCalledOnce();
+    });
+
+    it(`${file} asks the caller's canHold before a reader anchor takes a pass`, () => {
+      const getReaderAnchor = loadGetReaderAnchor(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const anchored = (canHold: (() => boolean) | undefined) => {
+        const anchor = { generation: 2, candidates: [], canHold };
+        const state = {
+          readerAnchorCommitted: anchor,
+          pendingScrollToEnd: undefined as object | undefined,
+          imperativeScrollGeneration: 0,
+          readerAnchorFence: undefined as number | undefined,
+          props: { horizontal: false, keyExtractor: () => "k" },
+          scheduledWork: { has: () => false },
+        };
+        return { anchor, state };
+      };
+
+      const silent = anchored(undefined);
+      expect(getReaderAnchor({ state: silent.state })).toBe(silent.anchor);
+      const refusing = anchored(() => false);
+      expect(getReaderAnchor({ state: refusing.state })).toBeUndefined();
+      const retiring = anchored(() => {
+        retiring.state.readerAnchorFence = 2;
+        return true;
+      });
+      expect(getReaderAnchor({ state: retiring.state })).toBeUndefined();
+      const commanding = anchored(() => {
+        commanding.state.pendingScrollToEnd = {};
+        return true;
+      });
+      expect(getReaderAnchor({ state: commanding.state })).toBeUndefined();
+      const finishedDuringCallback = anchored(() => {
+        finishedDuringCallback.state.imperativeScrollGeneration += 1;
+        return true;
+      });
+      expect(
+        getReaderAnchor({ state: finishedDuringCallback.state }),
+      ).toBeUndefined();
+    });
+
+    it(`${file} does not re-arm the initial target after a command takes a fresh refill`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const bodies = [
+        "isReaderAnchorUsable",
+        "canTransferFirstPaint",
+        "readerAnchorCandidateSurvives",
+        "canReaderAnchorOwnFirstPaint",
+        ...["initialScrollWasSuperseded", "yieldInitialScrollToCommand"].filter(
+          (name) => source.includes(`function ${name}(`),
+        ),
+        "handleInitialScrollDataChange",
+      ]
+        .map((name) => sliceFunction(source, name))
+        .join("\n");
+      const run = (startsCommand: boolean) => {
+        const state = {
+          props: { data: ["row"], keyExtractor: (key: string) => key },
+          scheduledWork: { has: () => false },
+          imperativeScrollGeneration: 0,
+          pendingScrollToEnd: undefined as object | undefined,
+          readerAnchorCommitted: {
+            generation: 1,
+            candidates: [{ key: "row" }],
+            canHold: () => {
+              if (startsCommand) {
+                state.imperativeScrollGeneration += 1;
+                state.pendingScrollToEnd = {};
+              }
+              return false;
+            },
+          },
+        };
+        const setInitialScrollTarget = vi.fn();
+        const setInitialRenderState = vi.fn();
+        runInNewContext(
+          `${bodies}\nhandleInitialScrollDataChange({ state }, {
+            commandAtRender: 0, dataLength: 1, didStartFreshData: true,
+            latestInitialScroll: { index: 0 }, useBootstrapInitialScroll: true
+          });`,
+          {
+            state,
+            initialScrollWatchdog: { clear: () => undefined },
+            clearBootstrapInitialScrollSession: () => undefined,
+            clearPreservedInitialScrollTarget: () => undefined,
+            setInitialRenderState,
+            setInitialScrollTarget,
+            setInitialScrollSession: () => undefined,
+            handleBootstrapInitialScrollDataChange: () => undefined,
+          },
+        );
+        return { state, setInitialScrollTarget, setInitialRenderState };
+      };
+      expect(run(false).setInitialScrollTarget).toHaveBeenCalledOnce();
+      const successor = run(true);
+      expect(successor.setInitialScrollTarget).not.toHaveBeenCalled();
+      expect(successor.setInitialRenderState).toHaveBeenCalledWith(
+        expect.anything(),
+        { didInitialScroll: true },
+      );
+      expect(successor.state.pendingScrollToEnd).toEqual({});
+    });
+
+    it(`${file} gives a first paint only to a reader anchor that can take it`, () => {
+      const canOwn = loadCanOwnFirstPaint(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const owns = (change: {
+        readonly key: string;
+        readonly canHold: boolean;
+        readonly keyExtractor: boolean;
+        readonly scrollingTo: { isInitialScroll: boolean } | undefined;
+        readonly replaced: boolean;
+      }) => {
+        const anchor = {
+          generation: 1,
+          candidates: [{ key: change.key }],
+          canHold: () => change.canHold,
+        };
+        const state = {
+          readerAnchorCommitted: anchor,
+          readerAnchorFence: undefined,
+          props: {
+            data: ["row"],
+            horizontal: false,
+            keyExtractor: change.keyExtractor
+              ? (item: string) => item
+              : undefined,
+          },
+          scheduledWork: { has: () => false },
+          scrollingTo: change.scrollingTo,
+          pendingScrollToEnd: undefined,
+          readerAnchorReplaced: change.replaced
+            ? { generation: 1, keys: new Set([change.key]) }
+            : undefined,
+        };
+        return canOwn({ state }, anchor);
+      };
+      const usable = {
+        key: "row",
+        canHold: true,
+        keyExtractor: true,
+        scrollingTo: undefined,
+        replaced: false,
+      };
+
+      expect(owns(usable)).toBe(true);
+      // The list's own first-paint scroll is what the anchor takes over from.
+      expect(owns({ ...usable, scrollingTo: { isInitialScroll: true } })).toBe(
+        true,
+      );
+      expect(owns({ ...usable, key: "absent" })).toBe(false);
+      // A row replaced under this generation no longer stands for the point.
+      expect(owns({ ...usable, replaced: true })).toBe(false);
+      expect(owns({ ...usable, canHold: false })).toBe(false);
+      expect(owns({ ...usable, keyExtractor: false })).toBe(false);
+      expect(owns({ ...usable, scrollingTo: { isInitialScroll: false } })).toBe(
+        false,
+      );
+    });
+
     it(`${file} keeps the first known size across measurements before layout`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const apply = loadApplyItemSize(source);
+      const { apply } = loadApplyItemSize(source);
       const state = {
         sizesKnown: new Map([["k", 0]]),
-        remeasuredKeys: undefined as Map<string, number> | undefined,
+        remeasuredKeys: undefined as LayoutState["remeasuredKeys"],
         indexByKey: new Map([["k", 0]]),
         containerItemKeys: new Map<string, number>(),
         didContainersLayout: true,
@@ -873,10 +1288,146 @@ describe("@legendapp/list web patch", () => {
         props: { data: [{}], horizontal: false },
       };
       const ctx = { state };
-      apply(ctx, "k", 20);
-      apply(ctx, "k", 40);
-      expect(Array.from(state.remeasuredKeys ?? [])).toEqual([["k", 0]]);
+      apply(ctx, "k", 20, undefined);
+      apply(ctx, "k", 40, undefined);
+      expect(Array.from(state.remeasuredKeys ?? [])).toEqual([
+        ["k", { extent: 0 }],
+      ]);
     });
+
+    it(`${file} keeps the width sampled before an earlier row's size callback`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { measure } = loadApplyItemSize(source);
+      let width = 900;
+      const scroller = {
+        get offsetWidth() {
+          return width;
+        },
+        getBoundingClientRect: () => DOMRect.fromRect({ width }),
+      };
+      const edgeAnchor = {
+        key: "edge",
+        measuredExtent: 240,
+        measuredCross: 900,
+      };
+      const ctx = {
+        state: {
+          edgeAnchor,
+          sizesKnown: new Map([
+            ["earlier", 100],
+            ["edge", 240],
+          ]),
+          indexByKey: new Map([
+            ["earlier", 0],
+            ["edge", 1],
+          ]),
+          containerItemKeys: new Map([
+            ["earlier", 0],
+            ["edge", 1],
+          ]),
+          didContainersLayout: true,
+          startBuffered: 0,
+          endBuffered: 1,
+          refScroller: { current: { getScrollableNode: () => scroller } },
+          props: {
+            data: [{}, {}],
+            horizontal: false,
+            onItemSizeChanged: (info: { itemKey: string }) => {
+              if (info.itemKey === "earlier") width = 600;
+            },
+          },
+        },
+        signals: new Map([
+          ["containerItemKey0", "earlier"],
+          ["containerItemKey1", "edge"],
+        ]),
+        viewRefs: new Map(
+          [0, 1].map((id) => [
+            id,
+            {
+              current: {
+                getBoundingClientRect: () =>
+                  DOMRect.fromRect({
+                    height: width === 900 ? 150 : 250,
+                    width,
+                  }),
+              },
+            },
+          ]),
+        ),
+      };
+      measure(ctx);
+      expect(width).toBe(600);
+      expect(ctx.state.sizesKnown.get("edge")).toBe(150);
+      expect(edgeAnchor.measuredCross).toBe(900);
+    });
+
+    it.each([
+      { verified: true, height: 200.25 },
+      { verified: false, height: 200.25 },
+      { verified: false, height: 240 },
+    ])(
+      `${file} checks observer layout units before retaining width evidence ($verified, height $height)`,
+      ({ verified, height }) => {
+        const source = readFileSync(join(packageDir, file), "utf8");
+        const { apply, observe } = loadApplyItemSize(source);
+        const edgeAnchor = {
+          key: "edge",
+          measuredExtent: 240,
+          measuredCross: 599.75,
+        };
+        const ctx = {
+          state: {
+            edgeAnchor,
+            remeasuredKeys: undefined as LayoutState["remeasuredKeys"],
+            sizesKnown: new Map([["edge", 240]]),
+            indexByKey: new Map([["edge", 0]]),
+            containerItemKeys: new Map([["edge", 0]]),
+            didContainersLayout: true,
+            startBuffered: 0,
+            endBuffered: 0,
+            props: { data: [{}], horizontal: false },
+            refScroller: {
+              current: {
+                getScrollableNode: () => ({
+                  offsetWidth: 600,
+                  ownerDocument: {
+                    defaultView: {
+                      getComputedStyle: () => ({
+                        width: "600.25px",
+                        boxSizing: "border-box",
+                      }),
+                    },
+                  },
+                  getBoundingClientRect: () => DOMRect.fromRect({ width: 480 }),
+                }),
+              },
+            },
+          },
+          signals: new Map([["containerItemKey0", "edge"]]),
+        };
+        observe({
+          containerId: 0,
+          ctx,
+          rectangle: { width: 599.75, height },
+          state: { itemKey: "edge", horizontal: false },
+          ref: {
+            current: {
+              offsetWidth: 600,
+              offsetHeight: verified ? 200 : height + 20,
+              getBoundingClientRect: () =>
+                DOMRect.fromRect({ width: 480, height: 160.2 }),
+            },
+          },
+        });
+        expect(edgeAnchor.measuredCross).toBe(verified ? 600.25 : 599.75);
+        ctx.state.remeasuredKeys = undefined;
+        apply(ctx, "edge", 180, 550);
+        const records = (ctx.state as Pick<LayoutState, "remeasuredKeys">)
+          .remeasuredKeys;
+        expect(records?.get("edge")?.cross).toBe(verified ? 600.25 : undefined);
+      },
+    );
 
     it.each([
       {
@@ -884,6 +1435,36 @@ describe("@legendapp/list web patch", () => {
         detached: true,
         adjustment: 30,
         fractional: false,
+      },
+      {
+        change: "a detached placeholder measured as loaded in the same batch",
+        detached: true,
+        adjustment: 80,
+        fractional: false,
+        typeChanged: true,
+      },
+      {
+        change: "a detached loaded row remeasured at the same width",
+        detached: true,
+        adjustment: 80,
+        fractional: false,
+        sameWidth: true,
+      },
+      {
+        change:
+          "a detached loaded row with a width difference within tolerance",
+        detached: true,
+        adjustment: 80,
+        fractional: false,
+        priorCross: 899.5,
+      },
+      {
+        change:
+          "a detached loaded row with a width difference beyond tolerance",
+        detached: true,
+        adjustment: 30,
+        fractional: false,
+        priorCross: 899.25,
       },
       {
         change: "fractional detached extent",
@@ -899,7 +1480,14 @@ describe("@legendapp/list web patch", () => {
       },
     ])(
       `${file} preserves the expected anchor after $change`,
-      ({ detached, adjustment, fractional }) => {
+      ({
+        detached,
+        adjustment,
+        fractional,
+        typeChanged,
+        sameWidth,
+        priorCross,
+      }) => {
         const source = readFileSync(join(packageDir, file), "utf8");
         const { prepare, adjustments } = loadPrepareEdgePass(source);
         const row = document.createElement("div");
@@ -913,7 +1501,7 @@ describe("@legendapp/list web patch", () => {
         row.getBoundingClientRect = () =>
           DOMRect.fromRect({ y: fractional ? 19.875 : 90, height: 200 });
         scroller.getBoundingClientRect = () =>
-          DOMRect.fromRect({ y: 100, height: 400 });
+          DOMRect.fromRect({ y: 100, height: 400, width: 900 });
         const state = {
           idsInView: ["next"],
           positions: [0, 200],
@@ -927,7 +1515,15 @@ describe("@legendapp/list web patch", () => {
           ]),
           containerItemKeys: new Map([["edge", 1]]),
           refScroller: { current: { getScrollableNode: () => scroller } },
-          remeasuredKeys: fractional ? undefined : new Map([["edge", 100]]),
+          remeasuredKeys: fractional
+            ? undefined
+            : new Map([
+                [
+                  "edge",
+                  { extent: 100, cross: priorCross ?? (sameWidth ? 900 : 600) },
+                ],
+              ]),
+          itemTypeChangedInBatch: new Set(typeChanged ? ["edge"] : []),
           sizesKnown: new Map([["edge", 80]]),
           startBuffered: 0,
           endBuffered: 1,
@@ -937,6 +1533,8 @@ describe("@legendapp/list web patch", () => {
             head: "old",
             rowSize: detached ? 1 : 100,
             offset: 0,
+            cross: 900,
+            measuredCross: fractional ? 600 : 900,
             measuredExtent: 80.375,
           },
           didContainersLayout: true,
@@ -945,8 +1543,9 @@ describe("@legendapp/list web patch", () => {
         };
         const ctx = { state, viewRefs: new Map([[1, { current: row }]]) };
         if (fractional) {
-          loadApplyItemSize(source)(ctx, "edge", 200);
-          loadApplyItemSize(source)(ctx, "edge", 210);
+          const { apply } = loadApplyItemSize(source);
+          apply(ctx, "edge", 200, 900);
+          apply(ctx, "edge", 210, 900);
         }
         const pass = prepare(ctx);
         expect(pass).toBeDefined();
@@ -966,18 +1565,18 @@ describe("@legendapp/list web patch", () => {
       state.sizesKnown.set("r1", 60);
       state.sizesKnown.set("r2", 70);
       state.remeasuredKeys = new Map([
-        ["r0", 95],
-        ["r1", 100],
-        ["r2", 100],
-        ["r39", 100],
+        ["r0", { extent: 95, cross: 900 }],
+        ["r1", { extent: 100, cross: 900 }],
+        ["r2", { extent: 100, cross: 900 }],
+        ["r39", { extent: 100, cross: 900 }],
       ]);
       update(ctx, { scrollVelocity: 1, startIndex: 2 });
       expect(state.positions[2]).toBe(160);
       expect(state.positions[3]).toBe(230);
       expect(state.remeasuredKeys).toEqual(
         new Map([
-          ["r0", 95],
-          ["r39", 100],
+          ["r0", { extent: 95, cross: 900 }],
+          ["r39", { extent: 100, cross: 900 }],
         ]),
       );
     });
@@ -1503,6 +2102,51 @@ describe("@legendapp/list web patch", () => {
         expect([...itemTypeChangedInBatch]).toEqual(["k"]);
       }
     });
+
+    for (const { name, loadedHeights, replaced } of [
+      {
+        name: "keeps a reader-anchor key through a same-height type change that later grows",
+        loadedHeights: [100, 120],
+        replaced: [],
+      },
+      {
+        name: "drops a reader-anchor key whose type changed with its size",
+        loadedHeights: [80],
+        replaced: ["k"],
+      },
+    ]) {
+      it(`${file} ${name}, in one size batch`, () => {
+        const measure = loadMeasureForReaderAnchor(
+          readFileSync(join(packageDir, file), "utf8"),
+        );
+        const { ctx, data } = twoRowList(undefined);
+        Object.assign(ctx.state, {
+          readerAnchorCommitted: { generation: 1, candidates: [{ key: "k" }] },
+          readerAnchorFence: undefined,
+          readerAnchorReplaced: undefined,
+          edgeAnchor: undefined,
+          userScrollAnchorReset: undefined,
+          remeasuredKeys: undefined,
+          minIndexSizeChanged: undefined,
+          didContainersLayout: true,
+          startBuffered: 0,
+          endBuffered: 1,
+        });
+        data[1].type = "placeholder:assistant";
+        measure(ctx, "k", 100);
+        data[1].type = "assistant";
+        for (const height of loadedHeights) measure(ctx, "k", height);
+
+        const record: unknown = Reflect.get(ctx.state, "readerAnchorReplaced");
+        const keys: unknown = isRecord(record) ? record.keys : undefined;
+        // The record's set is from the build's own realm, so no `instanceof`.
+        expect(
+          typeof keys === "object" && keys !== null && Symbol.iterator in keys
+            ? Array.from(keys as Iterable<string>)
+            : [],
+        ).toEqual(replaced);
+      });
+    }
 
     // The type a measurement was taken under is known whether or not the
     // average takes it: a row with a fixed size for its type is never

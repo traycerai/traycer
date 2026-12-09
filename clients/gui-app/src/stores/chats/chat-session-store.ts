@@ -304,8 +304,8 @@ import {
   type InterviewSettlementSource,
 } from "@traycer/protocol/host/agent/gui/interview-settlement";
 import type {
+  ChatManagedCommand,
   HeldManagedCommandUpdate,
-  ManagedCommand,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { ChatPortForward } from "@traycer/protocol/host/port-forward";
 import type {
@@ -449,6 +449,7 @@ export type ChatStreamClientHandle = Pick<
       | "ultracodeProtocolSupported"
       // Optional, and absent reads as `null`, for the same reason.
       | "queuePauseReasonProtocolSupported"
+      | "managedCommandsOpenOnlyProtocolSupported"
       | "queuedWorktreeIntentProtocolSupported"
     >
   >;
@@ -648,12 +649,9 @@ type DeferredWindowedSnapshotAux = Pick<
   // consumer that must speak it EXACTLY ONCE. A stale replay is not a stale
   // card there, it is a false announcement of a result that was superseded.
   | "lastFallbackOutcome"
-  // The two `1.20` live-only keys, under this type's own rule: a
-  // `turnStateChanged` supersedes the suggestion (an absent key clears it, and
-  // nothing re-sends a cleared chip), and a `thinkingTokens` frame or a turn
-  // end supersedes the estimate. Replaying either would put back a chip for a
-  // conversation that moved on, or a number from before the newest one.
-  | "suggestedPrompt"
+  // The `1.20` live-only estimate, under this type's own rule: a
+  // `thinkingTokens` frame or a turn end supersedes it, and replaying it would
+  // put back a number from before the newest one.
   | "thinkingTokensEstimate"
 >;
 
@@ -680,7 +678,6 @@ function deferredWindowedSnapshotAuxOf(
     pendingReturn: snapshot.pendingReturn,
     lastFailedAttempt: snapshot.lastFailedAttempt,
     lastFallbackOutcome: snapshot.lastFallbackOutcome,
-    suggestedPrompt: snapshot.suggestedPrompt,
     thinkingTokensEstimate: snapshot.thinkingTokensEstimate,
   };
 }
@@ -1603,6 +1600,12 @@ export interface ChatSessionState {
    */
   readonly queuePauseReasonProtocolSupported: boolean | null;
   /**
+   * Whether THIS tab's negotiated `chat.subscribe` line sends only open
+   * managed commands (`@1.51`), or `null` while the session cannot say.
+   * Kept across reconnects like {@link queuePauseReasonProtocolSupported}.
+   */
+  readonly managedCommandsOpenOnly: boolean | null;
+  /**
    * The host's own `isTurnInProgress()`: is a turn genuinely active or
    * activating right now? Narrower than `runStatus !== "idle"`, which also
    * reads "running" for a pending queued item or visible background work
@@ -1816,17 +1819,6 @@ export interface ChatSessionState {
    */
   readonly lastFallbackOutcome: LastFallbackOutcome | undefined;
   /**
-   * The provider's predicted next prompt (`chat.subscribe@1.20`), for the
-   * composer's click-to-fill chip - which fills and never sends.
-   *
-   * Carried like {@link lastFallbackOutcome}: on every snapshot and every
-   * `turnStateChanged`, where an ABSENT key CLEARS. The host drops it on any
-   * send, any run opening and teardown, so a renderer that kept its last value
-   * would offer a prompt for a conversation that has moved on. `undefined`
-   * against a host below `1.20`, which never suggests anything.
-   */
-  readonly suggestedPrompt: string | undefined;
-  /**
    * Why the host keeps this chat on its recorded OpenCode line although the
    * saved selection names the other one (`chat.subscribe@1.38`), for the
    * composer's one line. Snapshot-only, where an ABSENT key clears: the host
@@ -1856,7 +1848,7 @@ export interface ChatSessionState {
    * rather than a fallback. The surfaces are presence-based and render "old
    * host" and "none yet" identically.
    */
-  readonly managedCommands: ReadonlyArray<ManagedCommand>;
+  readonly managedCommands: ReadonlyArray<ChatManagedCommand>;
   /**
    * The subset of {@link managedCommands} whose last output a committed Stop
    * fence is holding back. Carried whole by every snapshot and every
@@ -5800,11 +5792,6 @@ export function createChatSessionStoreWithNotificationDependencies(
           pendingReturn: frame.snapshot.pendingReturn,
           lastFailedAttempt: frame.snapshot.lastFailedAttempt,
           lastFallbackOutcome: frame.snapshot.lastFallbackOutcome,
-          // Straight across for the same reason as the four above: absent is
-          // "no suggestion", and it is the value that clears the chip. This is
-          // also the reconnect path - a chip the host still holds comes back
-          // from here.
-          suggestedPrompt: frame.snapshot.suggestedPrompt,
           // Absent unless the caller's `extra` seats it: the full snapshot
           // this fold reads carries no hold, and only a windowed snapshot on
           // `1.38` does. So every other replacement - a legacy snapshot, or a
@@ -7144,6 +7131,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
       return settleActiveTurnCatchUp({
         response,
+        before,
         seated,
         activeTurnId,
         markIsCurrent,
@@ -7161,6 +7149,8 @@ export function createChatSessionStoreWithNotificationDependencies(
      */
     const settleActiveTurnCatchUp = (input: {
       readonly response: OpenChatRangeResponse;
+      /** The window the answer was applied to. */
+      readonly before: TranscriptWindow;
       readonly seated: TranscriptWindow;
       readonly activeTurnId: string | null;
       /** No write was observed between this answer's request and its arrival. */
@@ -7168,8 +7158,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       /** The active turn's own rows among the ones this answer served. */
       readonly turnOrdinals: readonly number[];
     }): TranscriptWindow => {
-      const { response, seated, activeTurnId, markIsCurrent, turnOrdinals } =
-        input;
+      const {
+        response,
+        before,
+        seated,
+        activeTurnId,
+        markIsCurrent,
+        turnOrdinals,
+      } = input;
       // The turn's RECORDS are what a write staled, so records are what this
       // asks about. Scrollback from the same era is current and must not be
       // re-fetched; a sibling row of the turn is stale even though the echo
@@ -7205,7 +7201,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // sent to replace. So the records have to have actually landed.
       const closesTheGap =
         markIsCurrent &&
-        rangeRecordsInstalled(seated, response.messages, activeTurnId);
+        rangeRecordsInstalled(before, seated, response.messages, activeTurnId);
       if (closesTheGap) {
         catchUpBudget = { ...budget, turnId: activeTurnId, unsound: false };
         // And the demotion that never became a request is cancelled with it.
@@ -7668,7 +7664,6 @@ export function createChatSessionStoreWithNotificationDependencies(
           pendingReturn: current.pendingReturn,
           lastFailedAttempt: current.lastFailedAttempt,
           lastFallbackOutcome: current.lastFallbackOutcome,
-          suggestedPrompt: current.suggestedPrompt,
           thinkingTokensEstimate: current.thinkingTokensEstimate,
         },
       };
@@ -10583,9 +10578,6 @@ export function createChatSessionStoreWithNotificationDependencies(
             pendingReturn: frame.pendingReturn,
             lastFailedAttempt: frame.lastFailedAttempt,
             lastFallbackOutcome: frame.lastFallbackOutcome,
-            // Same no-`??` rule: a live `1.20` host sets the key on every
-            // frame, and `undefined` is the clear (a send, a run opening).
-            suggestedPrompt: frame.suggestedPrompt,
             // The turn-end state this frame already carries is the estimate's
             // clear: it survives only while the same turn is still live.
             thinkingTokens: thinkingTokensAfterTurnState(
@@ -10673,9 +10665,6 @@ export function createChatSessionStoreWithNotificationDependencies(
           // replays the outcome it was sent with even after this frame cleared
           // it, and the announcer speaks a result that was withdrawn.
           lastFallbackOutcome: frame.lastFallbackOutcome,
-          // Without this a held snapshot would put back a chip this frame
-          // cleared, and nothing re-sends a cleared chip.
-          suggestedPrompt: frame.suggestedPrompt,
           // Kept only while the held snapshot's turn is still this frame's
           // live turn; a turn end or a new turn drops the held number.
           thinkingTokensEstimate: thinkingTokensAfterTurnState(
@@ -11268,6 +11257,14 @@ export function createChatSessionStoreWithNotificationDependencies(
             }
             return streamClient?.queuePauseReasonProtocolSupported?.() ?? null;
           };
+          const resolveManagedCommandsOpenOnly = () => {
+            if (status !== "open") {
+              return state.managedCommandsOpenOnly;
+            }
+            return (
+              streamClient?.managedCommandsOpenOnlyProtocolSupported?.() ?? null
+            );
+          };
           // One attempt that failed before delivering a snapshot, counted for
           // the tile's bounded loading gate (see `PreSnapshotRetryEvidence`).
           //
@@ -11327,6 +11324,7 @@ export function createChatSessionStoreWithNotificationDependencies(
                 : null,
             queuePauseReasonProtocolSupported:
               resolveQueuePauseReasonProtocolSupported(),
+            managedCommandsOpenOnly: resolveManagedCommandsOpenOnly(),
             fatalClose: resolveFatalClose(),
             poolStreamHandshake: poolHandshake ?? state.poolStreamHandshake,
             poolCopyRefusal: keepsPoolCopyRefusal
@@ -11620,6 +11618,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         ultracodeProtocolSupported: false,
         queuedWorktreeIntentProtocolSupported: null,
         queuePauseReasonProtocolSupported: null,
+        managedCommandsOpenOnly: null,
         fatalClose: null,
         poolCopyRefusal: null,
         poolStreamHandshake: handshake ?? null,
@@ -11654,6 +11653,9 @@ export function createChatSessionStoreWithNotificationDependencies(
           poolCopyRefusal: prior.poolCopyRefusal,
           poolStreamHandshake: prior.poolStreamHandshake,
           snapshotLoaded: prior.snapshotLoaded,
+          // The retained snapshot was read under this answer: without it an
+          // ended shell the open-only stream omits reads as deleted.
+          managedCommandsOpenOnly: prior.managedCommandsOpenOnly,
           poolChatIdentityMismatch: prior.poolChatIdentityMismatch,
           // No attempt began, so no later wait did either.
           preSnapshotReloadStartedAt: prior.preSnapshotReloadStartedAt,
@@ -11744,6 +11746,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       ultracodeProtocolSupported: false,
       queuedWorktreeIntentProtocolSupported: null,
       queuePauseReasonProtocolSupported: null,
+      managedCommandsOpenOnly: null,
       turnInProgress: undefined,
       sendWouldQueue: undefined,
       sendHostFrameRevision: 0,
@@ -11774,7 +11777,6 @@ export function createChatSessionStoreWithNotificationDependencies(
       pendingReturn: undefined,
       lastFailedAttempt: undefined,
       lastFallbackOutcome: undefined,
-      suggestedPrompt: undefined,
       opencodeLineHeld: undefined,
       thinkingTokens: null,
       managedCommands: [],
@@ -13722,6 +13724,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           ultracodeProtocolSupported: false,
           queuedWorktreeIntentProtocolSupported: null,
           queuePauseReasonProtocolSupported: null,
+          managedCommandsOpenOnly: null,
         });
       },
     };
@@ -14811,8 +14814,13 @@ function resumedSendMatches(
     if (ordinal !== undefined && skeleton[ordinal]?.role === "user")
       return true;
   }
-  return state.messages.some(
-    (message) => message.role === "user" && message.messageId === messageId,
+  return (
+    state.messages.some(
+      (message) => message.role === "user" && message.messageId === messageId,
+    ) ||
+    state.queue.items.some(
+      (item) => item.kind === "prompt" && item.messageId === messageId,
+    )
   );
 }
 

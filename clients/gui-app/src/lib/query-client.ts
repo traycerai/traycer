@@ -21,6 +21,7 @@ import { CloudEpicTasksRequestContextTimeoutError } from "@/lib/cloud-epic-tasks
 import { CloudEpicTasksVerdictWithdrawnError } from "@/lib/cloud-epic-tasks-query/verdict-withdrawn-error";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
 import { installBotReadReadability } from "@/lib/bots/bot-read-readability";
+import { installHeldBotThreads } from "@/lib/bots/held-bot-threads";
 import { installConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { worktreeQuerySuccessOrderFor } from "@/lib/worktree/worktree-query-success-order";
@@ -126,6 +127,7 @@ export function createAppQueryClient(): QueryClient {
   installConditionPollEpisodeCoordinator(client);
   registerBotLifetimeClient(client);
   installBotReadReadability(client);
+  installHeldBotThreads(client);
   return client;
 }
 
