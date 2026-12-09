@@ -325,6 +325,8 @@ export interface ChatMessageActionsResult {
      */
     readonly artifactCount: number | null;
     readonly queuedCount: number;
+    /** The message the open edit changes, or `null` while none is open. */
+    readonly editedMessage: ChatMessageModel | null;
   };
 }
 
@@ -1218,6 +1220,7 @@ export function useChatMessageActions(
       onDontRevert: () => performEditSubmit(false, true),
       artifactCount: revertOnEditArtifactCount,
       queuedCount: input.queuedCount,
+      editedMessage: activeInlineEdit?.originalMessage ?? null,
     },
   };
 }

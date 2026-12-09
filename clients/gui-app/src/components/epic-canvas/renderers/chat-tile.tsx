@@ -91,6 +91,7 @@ import {
   ChatOpencodeLineHeldContext,
 } from "@/hooks/harnesses/chat-opencode-line-context";
 import { chatOpencodeLine } from "@/lib/chat/opencode-line";
+import { isOldHistoryRow, oldHistoryCut } from "@/lib/chat/old-history-cut";
 import type { SetupCardWindowIdentity } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import {
@@ -2807,7 +2808,13 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
               <ChatTileRestoreResultToasts handle={view.handle} />
               <RevertOnEditDialog
                 open={view.revertOnEdit.open}
-                shown={revertOnEditShown(courierSkin, oldHistory)}
+                shown={revertOnEditShown({
+                  courierSkin,
+                  oldHistory,
+                  edited: view.revertOnEdit.editedMessage,
+                  messages: view.messages,
+                  window: view.transcriptWindow,
+                })}
                 onOpenChange={view.revertOnEdit.onOpenChange}
                 revertArtifacts={view.revertOnEdit.revertArtifacts}
                 onRevertArtifactsChange={
@@ -5989,15 +5996,29 @@ function useChatTileSessionViewModel(
 }
 
 /**
- * Whether an edit's revert question is shown: editing is the classic view's,
- * and an old chat draws its old part classic, folded or not. The bubble view
- * keeps an edit's pending question unshown and unanswered.
+ * Whether an edit's revert question is shown: where the edited row is drawn
+ * classic, since editing is the classic view's. The bubble view keeps a
+ * bubble's pending question unshown and unanswered; an old chat draws its old
+ * rows classic, folded or not.
  */
-function revertOnEditShown(
-  courierSkin: boolean,
-  oldHistory: ChatOldHistory | null,
-): boolean {
-  return !courierSkin || oldHistory !== null;
+function revertOnEditShown(input: {
+  readonly courierSkin: boolean;
+  readonly oldHistory: ChatOldHistory | null;
+  readonly edited: ChatMessageModel | null;
+  readonly messages: readonly ChatMessageModel[];
+  readonly window: TranscriptWindow | null;
+}): boolean {
+  if (!input.courierSkin) return true;
+  if (input.oldHistory === null) return false;
+  // With no edit open nothing is asked, and a question closing as its edit
+  // ends plays out its exit.
+  if (input.edited === null) return true;
+  const cut = oldHistoryCut({
+    oldHistory: input.oldHistory,
+    messages: input.messages,
+    window: input.window,
+  });
+  return cut !== null && isOldHistoryRow(cut, input.edited);
 }
 
 export interface ChatSessionMessagesSurfaceProps {
