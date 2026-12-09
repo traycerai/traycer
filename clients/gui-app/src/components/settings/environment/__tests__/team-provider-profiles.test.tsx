@@ -955,7 +955,6 @@ describe("TeamProviders profiles", () => {
       accountIdentity: "Shared identity",
       needsLink: false,
       enabled: true,
-      mergedInto: "canonical-shared-work",
     };
     teamProfileRecordHttpBoundary.list = {
       status: 200,
