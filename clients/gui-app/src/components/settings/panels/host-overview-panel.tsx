@@ -2171,12 +2171,14 @@ export function HostOverviewPanel(props: {
               portForwards.count === null ? null : (
                 <HostOverviewPortsCount count={portForwards.count} />
               ),
-            simulators: (
+            // Read only on a usable scope, as the tab bodies are: on a host
+            // that cannot be reached there is no client to read it with.
+            simulators: usable ? (
               <HostOverviewSimulatorsCount
                 client={client}
                 hostId={host.hostId}
               />
-            ),
+            ) : null,
             // Same gate and same query as the Command-line tools hint on
             // the tab, so the dot and the hint come and go together.
             installation: props.hasLocalBridge ? (
