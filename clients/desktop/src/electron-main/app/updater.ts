@@ -904,14 +904,17 @@ async function checkNewestRelease(): Promise<boolean> {
 }
 
 function publishNoNewerRelease(intent: DesktopAppUpdateCheckIntent): void {
+  // A Download waiting on this answer, even behind an automatic check, was the
+  // person's own request, so it is answered with "up to date".
+  const resolvedIntent = downloadIntent ?? intent;
   downloadInProgress = false;
   downloadIntent = null;
   emitSnapshot({
-    status: intent === "manual" ? "up-to-date" : "idle",
+    status: resolvedIntent === "manual" ? "up-to-date" : "idle",
     latestVersion: CURRENT_VERSION,
     errorMessage: null,
     lastCheckedAt: new Date().toISOString(),
-    lastCheckIntent: intent,
+    lastCheckIntent: resolvedIntent,
   });
 }
 
@@ -1710,15 +1713,20 @@ export function startUpdateDownload(): DesktopAppUpdateSnapshot {
     // The offer can be hours old, and staging ships several builds a day. Ask
     // again and fetch the newest build, so the restart does not land on a
     // build that is already behind. A check still running finishes first, so
-    // the two cannot point the updater at different releases.
+    // the two cannot point the updater at different releases. Meanwhile the
+    // availability handlers may withdraw the offer, or a channel change may
+    // reset it. Either ends this download, and the channel change's own check
+    // answers for the new channel.
+    const generation = channelGeneration;
+    const ended = () => !downloadInProgress || generation !== channelGeneration;
     await checkSettled;
-    if (!downloadInProgress) return;
-    if (!(await checkNewestRelease())) {
+    if (ended()) return;
+    const asked = await checkNewestRelease();
+    if (ended()) return;
+    if (!asked) {
       publishNoNewerRelease("manual");
       return;
     }
-    // The availability handlers withdraw the offer when nothing newer is left.
-    if (!downloadInProgress) return;
     const release = selectedDesktopRelease;
     managedOrigins = release?.origins !== undefined;
     originOperation = managedOrigins;

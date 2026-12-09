@@ -47,7 +47,9 @@ interface ClosedToastScope {
   closed: boolean;
 }
 
-function shouldShowToast(
+// Moves the scope to `status`, afresh when the status changed, and says
+// whether that status's toast has been closed.
+function enterToastScope(
   status: AppUpdateStatus,
   scope: ClosedToastScope,
 ): boolean {
@@ -55,7 +57,19 @@ function shouldShowToast(
     scope.status = status;
     scope.closed = false;
   }
-  return !scope.closed;
+  return scope.closed;
+}
+
+// Every status moves the scope before the replay filter runs: a manual check
+// that joins a running check carries that check's older timestamp, and it must
+// still reopen an offer the person closed.
+function isToastHeldBack(
+  snapshot: DesktopAppUpdateSnapshot,
+  scope: ClosedToastScope,
+  mountedAtMs: number,
+): boolean {
+  const closed = enterToastScope(snapshot.status, scope);
+  return closed || isManualReplayFromBeforeMount(snapshot, mountedAtMs);
 }
 
 // Keyed by the status a toast was shown for. Sonner merges a replacement into
@@ -179,45 +193,46 @@ export function AppUpdateToastController(): null {
     if (snapshot.status === "ready" || snapshot.status === "error") {
       settleUpdateDownloadOutcome(snapshot.status, snapshot.errorMessage);
     }
-    const mountedAtMs = mountedAtMsRef.current;
-    if (isManualReplayFromBeforeMount(snapshot, mountedAtMs)) {
+    if (
+      isToastHeldBack(
+        snapshot,
+        closedToastScopeRef.current,
+        mountedAtMsRef.current,
+      )
+    ) {
       return;
     }
 
-    showPreparedAppUpdateToast(
-      snapshot,
-      {
-        onDownload: () => {
-          trackUpdateDownloadStarted("direct_ui");
-          void bridge.downloadUpdate();
-        },
-        // "Restart" installs straight away UNLESS some epic holds work that can
-        // never sync. The old comment here read "the click is the confirmation,
-        // and the host keeps running agents across the app restart" - both
-        // clauses are still true and neither covers this: the click confirms a
-        // RESTART, not the discarding of editor work the user was never told
-        // about, and "agents keep running" is a promise about agents, not about a
-        // retained `Y.Doc` with no transport for the host to keep anything alive
-        // through.
-        onRestart: () => {
-          trackUpdateRestartRequested("direct_ui");
-          void requestAppUpdateInstall(bridge);
-        },
-        onViewInstructions: () => {
-          Analytics.getInstance().track(
-            AnalyticsEvent.UpdateInstallGuidanceOpened,
-            { source: "direct_ui" },
-          );
-          openInstallGuidance();
-        },
-        onReportIssue: reportIssueAvailable
-          ? () => openReportIssueWithContext(APP_UPDATE_REPORT_CONTEXT)
-          : null,
-        onToastClosed: (status) =>
-          closeToastScope(status, closedToastScopeRef.current),
+    showAppUpdateToast(snapshot, {
+      onDownload: () => {
+        trackUpdateDownloadStarted("direct_ui");
+        void bridge.downloadUpdate();
       },
-      closedToastScopeRef.current,
-    );
+      // "Restart" installs straight away UNLESS some epic holds work that can
+      // never sync. The old comment here read "the click is the confirmation,
+      // and the host keeps running agents across the app restart" - both
+      // clauses are still true and neither covers this: the click confirms a
+      // RESTART, not the discarding of editor work the user was never told
+      // about, and "agents keep running" is a promise about agents, not about a
+      // retained `Y.Doc` with no transport for the host to keep anything alive
+      // through.
+      onRestart: () => {
+        trackUpdateRestartRequested("direct_ui");
+        void requestAppUpdateInstall(bridge);
+      },
+      onViewInstructions: () => {
+        Analytics.getInstance().track(
+          AnalyticsEvent.UpdateInstallGuidanceOpened,
+          { source: "direct_ui" },
+        );
+        openInstallGuidance();
+      },
+      onReportIssue: reportIssueAvailable
+        ? () => openReportIssueWithContext(APP_UPDATE_REPORT_CONTEXT)
+        : null,
+      onToastClosed: (status) =>
+        closeToastScope(status, closedToastScopeRef.current),
+    });
   }, [
     bridge,
     snapshot,
@@ -236,17 +251,6 @@ interface AppUpdateToastActions {
   readonly onViewInstructions: () => void;
   readonly onReportIssue: (() => void) | null;
   readonly onToastClosed: (status: AppUpdateStatus) => void;
-}
-
-function showPreparedAppUpdateToast(
-  snapshot: DesktopAppUpdateSnapshot,
-  actions: AppUpdateToastActions,
-  closedToastScope: ClosedToastScope,
-): void {
-  if (!shouldShowToast(snapshot.status, closedToastScope)) {
-    return;
-  }
-  showAppUpdateToast(snapshot, actions);
 }
 
 function showAppUpdateToast(

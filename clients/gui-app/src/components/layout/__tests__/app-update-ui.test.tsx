@@ -1005,6 +1005,29 @@ describe("desktop app update UI", () => {
         expect(toastMock).toHaveBeenCalledTimes(2);
       });
     });
+
+    it("shows the toast again after a manual check that joined an earlier check, whose checking snapshot reads as a replay", async () => {
+      const { bridge, closeToast } = await renderOfferedUpdate();
+      closeToast();
+
+      act(() => {
+        // Main reuses the earlier check's timestamp, which predates this
+        // window's mount, so the checking toast itself stays suppressed.
+        bridge.emit({
+          ...availableSnapshot(2),
+          status: "checking",
+          lastCheckIntent: "manual",
+        });
+      });
+      expect(toastMock.info).not.toHaveBeenCalled();
+      act(() => {
+        bridge.emit({ ...availableSnapshot(3), lastCheckIntent: "manual" });
+      });
+
+      await waitFor(() => {
+        expect(toastMock).toHaveBeenCalledTimes(2);
+      });
+    });
   });
 
   it("clears stale download progress copy when the update becomes ready", async () => {

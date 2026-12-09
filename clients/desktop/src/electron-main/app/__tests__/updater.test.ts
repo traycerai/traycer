@@ -359,6 +359,81 @@ describe("desktop app updater", () => {
     expect(autoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
   });
 
+  it("answers a Download pressed during an automatic check that finds no newer release with up to date", async () => {
+    const { autoUpdater, updater } =
+      await loadUpdaterWithoutPrivateToken(NOT_LINUX_GUIDANCE);
+    const indexControl = gatedRunningBuildIndex();
+    vi.stubGlobal("fetch", indexControl.fetch);
+    await updater.installAutoUpdater(true, makeDeps(true));
+    autoUpdater.emit("update-available", { version: "2.0.0" });
+    expect(updater.getAppUpdateSnapshot().status).toBe("available");
+
+    const automaticCheck = updater.checkForUpdatesNow(false, "automatic");
+    await vi.waitFor(() => {
+      expect(indexControl.fetch).toHaveBeenCalled();
+    });
+    updater.startUpdateDownload();
+    indexControl.release();
+    await automaticCheck;
+    await flushPromises();
+
+    expect(updater.getAppUpdateSnapshot()).toMatchObject({
+      status: "up-to-date",
+      lastCheckIntent: "manual",
+    });
+    expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+  });
+
+  it("drops a download that a channel change reset while it was re-asking the feed", async () => {
+    const persistControl: PersistPrereleaseControl = { calls: [], gate: null };
+    const persistGate: { release: (() => void) | null } = { release: null };
+    persistControl.gate = new Promise<void>((resolve) => {
+      persistGate.release = resolve;
+    });
+    const { autoUpdater, updater } = await loadUpdaterWithControls(
+      NOT_LINUX_GUIDANCE,
+      { kind: "immediate" },
+      persistControl,
+      STABLE_APP_VERSION,
+      "dev",
+      false,
+    );
+    const indexControl = gatedRunningBuildIndex();
+    vi.stubGlobal("fetch", indexControl.fetch);
+    await updater.installAutoUpdater(true, makeDeps(true));
+    autoUpdater.emit("update-available", { version: "2.0.0" });
+    expect(updater.getAppUpdateSnapshot().status).toBe("available");
+
+    const statuses: string[] = [];
+    updater.onAppUpdateChange((snapshot) => statuses.push(snapshot.status));
+    // The toggle has passed its download guard and waits on persistence when
+    // Download is pressed, so both are admitted.
+    const channelChange = updater.setAllowPrereleaseUpdates(true);
+    await vi.waitFor(() => {
+      expect(persistControl.calls).toEqual([true]);
+    });
+    updater.startUpdateDownload();
+    await vi.waitFor(() => {
+      expect(indexControl.fetch).toHaveBeenCalled();
+    });
+    persistGate.release?.();
+    await channelChange;
+    indexControl.release();
+    // The stale download ends silently, so it has nothing to await. The new
+    // channel's own checks (production follows a channel change with one) read
+    // the feed after it did; one check alone can finish before the stale
+    // download's longer remaining chain, so two are awaited.
+    await updater.checkForUpdatesNow(false, "automatic");
+    await updater.checkForUpdatesNow(false, "automatic");
+
+    expect(statuses).not.toContain("up-to-date");
+    expect(updater.getAppUpdateSnapshot()).toMatchObject({
+      status: "idle",
+      allowPrerelease: true,
+    });
+    expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+  });
+
   it("lets a manual click claim an in-flight automatic check result", async () => {
     const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
     const checkControl: { finish: (() => void) | null } = { finish: null };
@@ -5105,6 +5180,45 @@ function expectPublicFeedUrl(autoUpdater: FakeAutoUpdater, url: string): void {
     updateProvider: expect.any(Function),
     origin: { url },
   });
+}
+
+// A stable release index whose head is the running build, which a fetch
+// answers only once the test releases it: the CDN feed then finds nothing newer
+// than the running build, at the moment the test chooses.
+function gatedRunningBuildIndex(): { fetch: Mock; release: () => void } {
+  const gate: { open: (() => void) | null } = { open: null };
+  const opened = new Promise<void>((resolve) => {
+    gate.open = resolve;
+  });
+  const version = STABLE_APP_VERSION;
+  const tag = `desktop-v${version}`;
+  const index = {
+    schemaVersion: 1,
+    channel: "stable",
+    generatedAt: "2026-01-01T00:00:00.000Z",
+    stableHead: version,
+    versions: [
+      {
+        version,
+        tag,
+        channel: "stable",
+        publishedAt: "2026-01-01T00:00:00.000Z",
+        draft: false,
+        assets: [platformChannelFile(), macZipAssetName(tag)].map((name) => ({
+          name,
+          url: `https://releases.traycer.ai/desktop/${version}/${encodeURIComponent(name)}`,
+          size: 1024,
+        })),
+      },
+    ],
+  };
+  return {
+    fetch: vi.fn(async () => {
+      await opened;
+      return new Response(JSON.stringify(index), { status: 200 });
+    }),
+    release: () => gate.open?.(),
+  };
 }
 
 const REPOSITORY_PROBE_PATH = "/repos/traycerai/traycer-internal";
