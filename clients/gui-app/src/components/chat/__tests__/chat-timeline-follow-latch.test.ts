@@ -10340,6 +10340,16 @@ describe("useChatTimelineFollowLatch", () => {
       });
     });
 
+    it("captures the body below a pinned segment header", () => {
+      const { node, result, listRef } = mountDetached([ROW_A], {});
+      const [header, body] = listRef.blockElements;
+      header.setAttribute("data-legend-list-anchor-skip", "");
+
+      settleView(node);
+
+      expect(captureOf(result)?.reading?.element).toBe(body);
+    });
+
     it.each([
       {
         name: "a navigation",

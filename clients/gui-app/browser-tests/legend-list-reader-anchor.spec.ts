@@ -306,7 +306,11 @@ test.describe("a reader anchor held by the list", () => {
     await nextFrames(page, 4);
     const start = await logLength(page);
     await resize(page, [{ contentId: "c45", block: "media", height: 380 }]);
-    await waitForHeld(page, start, () => true);
+    await waitForHeld(
+      page,
+      start,
+      (report) => report.candidate === 0 && report.key === "g0-45",
+    );
     await nextFrames(page, 4);
     // The row's own top is held, so the reader drifts by the growth above it.
     await expectReadingAt(page, "c45", 600);
@@ -742,6 +746,24 @@ test.describe("the hold and the list's other writes", () => {
     await expect
       .poll(async () => (await metrics(page)).scrollTop)
       .toBeGreaterThan(before.scrollTop + before.clientHeight);
+  });
+
+  test("recheck declines when the resolver retires the anchor", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c45", 300);
+    await capture(page, { generation: 1, contentIds: ["c45"], withNode: true });
+    await nextFrames(page, 4);
+
+    const accepted = await page.evaluate(() => {
+      if (!window.__retireOnRead || !window.__recheck)
+        throw new Error("no fixture");
+      window.__retireOnRead();
+      return window.__recheck();
+    });
+
+    expect(accepted).toBe(false);
   });
 
   test("an anchor retired from inside the resolver that reads it is neither written nor reported, and a new generation is held", async ({

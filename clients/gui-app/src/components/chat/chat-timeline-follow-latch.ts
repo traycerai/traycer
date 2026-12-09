@@ -1366,15 +1366,21 @@ interface EdgeMark {
 function edgeChild(
   parent: Element,
   edgeY: number,
+  skipStickySubtrees: boolean,
 ): { readonly element: Element; readonly below: boolean } | null {
   for (
     let child = parent.firstElementChild;
     child !== null;
     child = child.nextElementSibling
   ) {
+    if (
+      skipStickySubtrees &&
+      child.hasAttribute("data-legend-list-anchor-skip")
+    )
+      continue;
     const rect = child.getBoundingClientRect();
     if (rect.height === 0) {
-      const inner = edgeChild(child, edgeY);
+      const inner = edgeChild(child, edgeY, skipStickySubtrees);
       if (inner !== null) return inner;
       continue;
     }
@@ -1403,7 +1409,7 @@ function edgeMarkOf(node: HTMLElement): EdgeMark | null {
   }
   if (element === null) return null;
   for (;;) {
-    const next = edgeChild(element, edgeY);
+    const next = edgeChild(element, edgeY, false);
     if (next === null) break;
     element = next.element;
     if (next.below) break;
@@ -1471,7 +1477,7 @@ function readerAnchorReadingAt(
   let element: Element | null = null;
   let parent: Element = rowElement;
   for (;;) {
-    const next = edgeChild(parent, readingY);
+    const next = edgeChild(parent, readingY, true);
     if (next === null) break;
     element = next.element;
     if (next.below) break;

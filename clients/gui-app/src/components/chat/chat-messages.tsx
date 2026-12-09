@@ -3173,7 +3173,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     return () => {
       active = false;
     };
-  }, [preferredReaderKey, revealRowInSlice, sliceRequest]);
+  }, [
+    fullscreenPinnedRowKeys,
+    preferredReaderKey,
+    revealRowInSlice,
+    sliceRequest,
+  ]);
   const readerAnchor = useMemo(() => {
     if (
       readerGeneration === undefined ||

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { runInNewContext } from "node:vm";
+import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
 import { isRecord } from "@/lib/editor/prosemirror-json";
@@ -985,10 +986,70 @@ describe("@legendapp/list web patch", () => {
     it(`${file} declares the size-only data flag in the pass that reads it`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const calculate = sliceFunction(source, "calculateItemsInView");
-      const declaration = calculate.indexOf("const sizeOnlyDataUpdate = ");
-      const use = calculate.indexOf("prepareMVCP(ctx, sizeOnlyDataUpdate ?");
-      expect(declaration).toBeGreaterThanOrEqual(0);
-      expect(use).toBeGreaterThan(declaration);
+      const name = "size-only-binding.js";
+      const options = {
+        allowJs: true,
+        checkJs: true,
+        noLib: true,
+        noResolve: true,
+      };
+      const host = ts.createCompilerHost(options);
+      const sourceFile = ts.createSourceFile(
+        name,
+        calculate,
+        ts.ScriptTarget.Latest,
+      );
+      host.getSourceFile = (path) => (path === name ? sourceFile : undefined);
+      const program = ts.createProgram([name], options, host);
+      const read =
+        calculate.indexOf("prepareMVCP(ctx, sizeOnlyDataUpdate ?") +
+        "prepareMVCP(ctx, ".length;
+      expect(calculate.slice(read, read + "sizeOnlyDataUpdate".length)).toBe(
+        "sizeOnlyDataUpdate",
+      );
+      const findRead = (node: ts.Node): ts.Identifier | undefined =>
+        ts.isIdentifier(node) && node.getStart(sourceFile) === read
+          ? node
+          : ts.forEachChild(node, findRead);
+      const token = findRead(sourceFile);
+      const binding =
+        token && program.getTypeChecker().getSymbolAtLocation(token);
+      expect(binding?.valueDeclaration?.getSourceFile()).toBe(sourceFile);
+    });
+
+    it(`${file} reports whether a reader anchor took the recheck pass`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const recheck = sliceFunction(source, "recheckReaderAnchor");
+      const calculate = sliceFunction(source, "calculateItemsInView");
+      const ctx = { state: { props: { data: [] }, scrollLength: 0 } };
+      const helpers = {
+        ctx,
+        isReaderAnchorCurrent: () => true,
+        getReaderAnchor: () => ({}),
+        hasReaderAnchorCandidate: () => true,
+        batchedUpdates: (callback: () => void) => callback(),
+        getEffectiveDrawDistance: () => 0,
+        peek$: () => 1,
+      };
+
+      expect(
+        runInNewContext(
+          `${calculate}
+${recheck}
+recheckReaderAnchor(ctx);`,
+          helpers,
+        ),
+      ).toBe(false);
+      expect(
+        runInNewContext(
+          `${recheck}
+recheckReaderAnchor(ctx);`,
+          {
+            ...helpers,
+            calculateItemsInView: () => true,
+          },
+        ),
+      ).toBe(true);
     });
 
     it(`${file} keeps exclusions when a capture is re-keyed`, () => {

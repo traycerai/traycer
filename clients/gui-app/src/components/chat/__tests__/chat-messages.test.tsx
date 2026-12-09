@@ -13013,6 +13013,46 @@ describe("ChatMessages scroll policy", () => {
       expect(currentSliceKeys()).not.toContain("message-0");
     });
 
+    it("reveals the reader’s moved row after a blocking pin is released", async () => {
+      setLegendListScrollContainerScrollHeightOverride(4000);
+      const messages = makeSlicedTranscript(40);
+      const instanceId = "row-slice-pin-reader-anchor";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "message-0",
+        anchorIndex: 0,
+        offset: 0,
+      });
+      const { rerenderMessages } = renderChatMessages({
+        instanceId,
+        messages,
+        heightCap: 4000,
+      });
+      await waitForNavigationSettle();
+      await waitForPillVisible();
+      expect(currentSliceKeys()).toContain("message-2");
+
+      let releasePin: (() => void) | undefined;
+      act(() => {
+        releasePin = holdTranscriptRow("message-2");
+      });
+      onTestFinished(() => releasePin?.());
+
+      rerenderMessages([
+        ...messages.slice(-2),
+        ...messages.slice(2, -2),
+        ...messages.slice(0, 2),
+      ]);
+      expect(currentSliceKeys()).toContain("message-2");
+      expect(currentSliceKeys()).not.toContain("message-0");
+
+      act(() => releasePin?.());
+
+      await waitFor(() => expect(currentSliceKeys()).toContain("message-0"));
+    });
+
     it("does not block slice moves when the pinned row belongs to another tile", () => {
       const messages = makeSlicedTranscript(40);
       const instanceId = "row-slice-pin-other-tile";
