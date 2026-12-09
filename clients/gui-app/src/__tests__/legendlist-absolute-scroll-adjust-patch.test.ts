@@ -999,7 +999,7 @@ interface InitialScrollState {
     cancel: (name: string) => void;
     frame: (callback: () => void, name: string) => void;
   };
-  refScroller: { current: null };
+  refScroller: { current: { getCurrentScrollOffset: () => number } | null };
   didContainersLayout: boolean;
   didFinishInitialScroll: boolean;
   scrollingTo: { isInitialScroll?: boolean; offset: number } | undefined;
@@ -1249,10 +1249,31 @@ describe("@legendapp/list web patch", () => {
       scrollTo(ctx, { offset: 300, animated: false });
 
       expect(state.scrollingTo?.offset).toBe(600);
+      expect(state.scrollPending).toBe(600);
       expect(writes).toEqual([600]);
     });
 
-    it(`${file} delivers the report held at the yield on the next frame, at the settled offset`, () => {
+    it(`${file} delivers the report held at the yield at the offset the scroller holds on the next frame`, () => {
+      const { scrollTo } = loadScrollRuntime(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const { ctx, state, runFrames } = initialScrollInFlight();
+      const delivered: number[] = [];
+      state.props.onScroll = (report) => {
+        delivered.push(report.nativeEvent.contentOffset.y);
+      };
+      state.deferredPublicOnScrollEvent = scrollReport(900);
+      // The scroller clamps the command's write short of its target.
+      state.refScroller.current = { getCurrentScrollOffset: () => 250 };
+
+      scrollTo(ctx, { offset: 300, animated: false });
+      expect(state.scroll).toBe(300);
+      runFrames();
+
+      expect(delivered).toEqual([250]);
+    });
+
+    it(`${file} delivers the report held at the yield on the next frame, at the list's offset when there is no scroller`, () => {
       const { scrollTo } = loadScrollRuntime(
         readFileSync(join(packageDir, file), "utf8"),
       );
@@ -1265,7 +1286,7 @@ describe("@legendapp/list web patch", () => {
 
       scrollTo(ctx, { offset: 300, animated: false });
       expect(delivered).toEqual([]);
-      // The scroller settles short of the command's target before the frame.
+      // The list's offset moves off the command's target before the frame.
       state.scroll = 280;
       runFrames();
 
