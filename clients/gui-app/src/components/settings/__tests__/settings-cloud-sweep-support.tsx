@@ -47,6 +47,7 @@ import {
   STUDIO_ID,
 } from "./settings-cloud-sweep-record";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { M3_SURFACES } from "./settings-cloud-sweep-surfaces";
 import { PhoneTheme } from "./phone-theme";
 import { installPhoneViewport, restorePhoneViewport } from "./phone-viewport";
 import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
@@ -63,6 +64,11 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
 /**
+ * Invariant of the read report: a null- or pool-bound computer-only read
+ * counts only once it has run (fetching or settled), and only outside a
+ * concealed body. A disabled read's render-time call, or one rendered in the
+ * scope gate's hidden body, is not a read and never appears in a report.
+ *
  * The Settings sweep: every page of a group, mounted with the app served by
  * Traycer cloud (the process plan has a pool, and the pool is the effective
  * host) and two computers on the account - Studio, which the app can connect
@@ -168,6 +174,37 @@ function recordStudioManifest(): void {
   recordNegotiatedHostManifest(STUDIO_ID, manifest);
 }
 
+export const TEAM_ENVIRONMENT_ID = "env-team";
+let teamListed = false;
+let teamHosts: "none" | "away" = "none";
+
+/**
+ * Lists a team on the account whose configuration runs on no computer
+ * ("none"), or only on Laptop, which the app cannot connect to ("away").
+ */
+export function listTeamEnvironment(hosts: "none" | "away"): void {
+  teamListed = true;
+  teamHosts = hosts;
+}
+
+const STUDIO_HOST = {
+  ...reachableHost,
+  hostId: STUDIO_ID,
+  hostLabel: "Studio",
+};
+const LAPTOP_HOST = {
+  ...reachableHost,
+  hostId: LAPTOP_ID,
+  hostLabel: "Laptop",
+  reachable: false,
+};
+
+/** What the host inventory answers: the two computers, or what a listed team runs on. */
+function listedHosts(): Array<typeof STUDIO_HOST | typeof LAPTOP_HOST> {
+  if (!teamListed) return [STUDIO_HOST, LAPTOP_HOST];
+  return teamHosts === "none" ? [] : [LAPTOP_HOST];
+}
+
 let harness: TeamPageHarness;
 let activeWindowShell: WindowShell = "phone";
 
@@ -205,10 +242,153 @@ export function readSummary(): string[] {
   return [...new Set(reads.map((r) => `${r.method}@${r.hostId ?? "none"}`))];
 }
 
+/**
+ * The null-bound reads each section is expected to run on the cloud, keyed by
+ * method, target and the innermost component. Both sections draw the
+ * computer-needed state in place of the data they cannot read.
+ */
+const EXPECTED_NULL_BOUND_READS: Readonly<
+  Partial<Record<SettingsSectionId, readonly string[]>>
+> = {
+  "getting-started": [
+    "read providers.list -> none via GettingStartedSettingsPanel",
+  ],
+  layout: ["read providers.list -> none via ReadLayoutUsage"],
+};
+
+const GATE_NOTICE_TEST_IDS = [
+  "host-scope-empty",
+  "host-scope-unreachable",
+  "host-scope-vanished",
+  "host-scope-lists-failed",
+  "host-scope-computer-needed",
+  "host-scope-update-needed",
+];
+
+function buttonNames(element: Element): string {
+  return [...element.querySelectorAll("button")]
+    .map((button) => button.textContent.trim())
+    .join(" | ");
+}
+
+/** An element's words outside its buttons, one run per text-bearing leaf. */
+function wordsOutsideButtons(element: Element): string {
+  return [...element.querySelectorAll("*")]
+    .filter(
+      (child) =>
+        child.children.length === 0 &&
+        child.closest("button") === null &&
+        child.textContent.trim() !== "",
+    )
+    .map((child) => child.textContent.trim())
+    .join(" / ");
+}
+
+function shownOnScreen(element: Element): boolean {
+  return element.closest('[style*="display: none"], [hidden]') === null;
+}
+
+const COMPUTER_ACTIONS = ["Connect a computer", "Start a sandbox"];
+
+function gateNoticeLines(container: HTMLElement): string[] {
+  return GATE_NOTICE_TEST_IDS.flatMap((testId) =>
+    [...container.querySelectorAll(`[data-testid="${testId}"]`)]
+      .filter(shownOnScreen)
+      .map(
+        (element) =>
+          `${testId}: ${wordsOutsideButtons(element)} [${buttonNames(element)}]`,
+      ),
+  );
+}
+
+function needsHostLines(container: HTMLElement): string[] {
+  return [...container.querySelectorAll('p[role="status"]')]
+    .filter(
+      (element) =>
+        shownOnScreen(element) && NEEDS_HOST_LINE.test(element.textContent),
+    )
+    .map(
+      (element) =>
+        `needs-host-line: ${wordsOutsideButtons(element)} [${buttonNames(element)}]`,
+    );
+}
+
+function nearestTestId(element: Element): string {
+  return (
+    element.closest("[data-testid]")?.getAttribute("data-testid") ??
+    "(no testid)"
+  );
+}
+
+function cantReachLines(container: HTMLElement): string[] {
+  return [...container.querySelectorAll("*")]
+    .filter(
+      (leaf) =>
+        leaf.children.length === 0 &&
+        shownOnScreen(leaf) &&
+        CANT_REACH.test(leaf.textContent) &&
+        leaf.closest('[data-testid="host-scope-unreachable"]') === null,
+    )
+    .map(
+      (leaf) =>
+        `cant-reach in ${nearestTestId(leaf)}: ${leaf.textContent.trim()}`,
+    );
+}
+
+function computerActionLines(container: HTMLElement): string[] {
+  return [...container.querySelectorAll("button")]
+    .filter(
+      (button) =>
+        shownOnScreen(button) &&
+        COMPUTER_ACTIONS.includes(button.textContent.trim()),
+    )
+    .map(
+      (button) =>
+        `button "${button.textContent.trim()}" in ${nearestTestId(button)}`,
+    );
+}
+
+/**
+ * The scope notices on screen: the gate's own notices (empty, unreachable,
+ * vanished and the rest), the line a team's content draws when no host runs
+ * it, the Host page's own "can't reach" line, and every "Connect a computer"
+ * or "Start a sandbox" button with the notice around it. One line each: the
+ * surface, its exact words, its buttons.
+ */
+export function visibleSurfaces(container: HTMLElement): string[] {
+  return [
+    ...gateNoticeLines(container),
+    ...needsHostLines(container),
+    ...cantReachLines(container),
+    ...computerActionLines(container),
+  ];
+}
+
+const NEEDS_HOST_LINE =
+  /a host running|can be reached|Couldn't read .* (computers|hosts)/;
+
+/** The surfaces a scenario is expected to show, from the one table M3 edits. */
+export function expectedSurfaces(section: string, scenario: string): string[] {
+  return [...(M3_SURFACES[`${section} / ${scenario}`] ?? [])];
+}
+
+let expectedNullBoundReads: readonly string[] = [];
+
+/** Sets the null-bound reads the section about to render is expected to run. */
+export function expectNullBoundReads(section: SettingsSectionId): void {
+  expectedNullBoundReads = EXPECTED_NULL_BOUND_READS[section] ?? [];
+}
+
 /** One report line per refused method, with the components that asked for it. */
 export function refusalReport(): string[] {
+  const observed = nullBoundReadReport();
   return [
-    ...nullBoundReadReport(),
+    ...observed
+      .filter((line) => !expectedNullBoundReads.includes(line))
+      .map((line) => `unexpected ${line}`),
+    ...expectedNullBoundReads
+      .filter((line) => !observed.includes(line))
+      .map((line) => `missing ${line}`),
     ...[...new Set(refusals.map((r) => `${r.kind} ${r.method} -> ${r.target}`))]
       .sort()
       .map((line) => {
@@ -243,13 +423,13 @@ export function nullBoundReadReport(): string[] {
     if (read.hostId !== null && read.hostId !== POOL_HOST_ID) continue;
     if (!read.ran || read.concealed) continue;
     lines.add(
-      `read ${read.method} -> ${read.hostId === null ? "none" : "pool"}  via ${read.chain.join(" < ")}`,
+      `read ${read.method} -> ${read.hostId === null ? "none" : "pool"} via ${read.chain[0] ?? "(unknown)"}`,
     );
   }
   for (const binding of streamBindings) {
     if (binding.hostId !== null && binding.hostId !== POOL_HOST_ID) continue;
     lines.add(
-      `stream binding -> ${binding.hostId === null ? "none" : "pool"}  via ${binding.chain.join(" < ")}`,
+      `stream binding -> ${binding.hostId === null ? "none" : "pool"} via ${binding.chain[0] ?? "(unknown)"}`,
     );
   }
   return [...lines].sort();
@@ -297,9 +477,26 @@ export function registerSweepHarness(shell: WindowShell): void {
     refusals.length = 0;
     reads.length = 0;
     streamBindings.length = 0;
+    expectedNullBoundReads = [];
+    teamListed = false;
     harness = mountTeamPageOnPoolBuild(poolSource("owner"), {
       "environment.list": () => ({
         environments: [
+          ...(teamListed
+            ? [
+                {
+                  environmentId: TEAM_ENVIRONMENT_ID,
+                  ownerKind: "organization" as const,
+                  ownerId: "team-a",
+                  roomId: "room-team",
+                  label: "Acme",
+                  effectiveRole: "owner" as const,
+                  kind: "team" as const,
+                  hostCount: 0,
+                  providerHandle: "handle-a",
+                },
+              ]
+            : []),
           {
             environmentId: "env-personal",
             ownerKind: "user" as const,
@@ -415,17 +612,7 @@ export function registerSweepHarness(shell: WindowShell): void {
         runs: [],
         nextCursor: null,
       }),
-      "environment.host.list": () => ({
-        hosts: [
-          { ...reachableHost, hostId: STUDIO_ID, hostLabel: "Studio" },
-          {
-            ...reachableHost,
-            hostId: LAPTOP_ID,
-            hostLabel: "Laptop",
-            reachable: false,
-          },
-        ],
-      }),
+      "environment.host.list": () => ({ hosts: listedHosts() }),
     });
     harness.auth.listSandboxes = () =>
       Promise.resolve({ kind: "ok", response: { sandboxes: [] } });
@@ -482,6 +669,7 @@ export function describeSweep(
           continue;
         it(`${section.id} with ${scenario.name} sends no computer-only method to Traycer cloud`, async () => {
           applyScenario(scenario);
+          expectNullBoundReads(section.id);
           const { SettingsPanelForSection } =
             await import("@/components/settings/settings-modal-content");
           const view = render(
@@ -497,6 +685,9 @@ export function describeSweep(
           // an unreachable computer.
           const text = view.container.textContent;
           expect(text).not.toMatch(RAW_REFUSAL);
+          expect(visibleSurfaces(view.container)).toEqual(
+            expectedSurfaces(section.id, scenario.name),
+          );
           if (scenario.kind === "window") {
             expect({ errors: errorLines(text), reads: readSummary() }).toEqual({
               errors: [],
@@ -550,6 +741,9 @@ export function describeWindowSweep(title: string, shell: WindowShell): void {
         expect(refusalReport()).toEqual([]);
         const text = view.container.textContent;
         expect(text).not.toMatch(RAW_REFUSAL);
+        expect(visibleSurfaces(view.container)).toEqual(
+          expectedSurfaces(section.id, "the window"),
+        );
         expect({ errors: errorLines(text), reads: readSummary() }).toEqual({
           errors: [],
           reads: readSummary(),
@@ -578,6 +772,7 @@ export function sweepTree(children: ReactNode): ReactElement {
 export async function renderSection(
   section: SettingsSectionId,
 ): Promise<RenderResult> {
+  expectNullBoundReads(section);
   const { SettingsPanelForSection } =
     await import("@/components/settings/settings-modal-content");
   const view = render(
