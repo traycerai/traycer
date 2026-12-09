@@ -121,17 +121,26 @@ class FakeCookieChangeSource implements BrowserCookieChangeSource {
  * flush's await, which is the interval neither point-in-time check can see.
  */
 class GatedCookieChangeSource extends FakeCookieChangeSource {
-  private pendingRead: (() => void) | null = null;
+  private pendingRead: {
+    readonly release: () => void;
+    readonly fail: () => void;
+  } | null = null;
 
   override get(filter: { readonly domain: string }): Promise<Cookie[]> {
     // Read the jar now, resolve later: what the flush ends up holding is the
     // slice as it was when the read started, exactly as a real in-flight read
     // would be.
     const slice = super.get(filter);
-    return new Promise<Cookie[]>((resolve) => {
-      this.pendingRead = () => {
-        this.pendingRead = null;
-        resolve(slice);
+    return new Promise<Cookie[]>((resolve, reject) => {
+      this.pendingRead = {
+        release: () => {
+          this.pendingRead = null;
+          resolve(slice);
+        },
+        fail: () => {
+          this.pendingRead = null;
+          reject(new Error("cookie store read failed"));
+        },
       };
     });
   }
@@ -141,9 +150,20 @@ class GatedCookieChangeSource extends FakeCookieChangeSource {
   }
 
   releaseRead(): void {
+    this.parkedRead().release();
+  }
+
+  failRead(): void {
+    this.parkedRead().fail();
+  }
+
+  private parkedRead(): {
+    readonly release: () => void;
+    readonly fail: () => void;
+  } {
     const pendingRead = this.pendingRead;
     if (pendingRead === null) throw new Error("no cookie read is parked");
-    pendingRead();
+    return pendingRead;
   }
 }
 
@@ -985,6 +1005,31 @@ describe("BrowserCookieChangeObserver first-minute removals", () => {
       [{ ...removedKey("example.com", "early"), withinRemovalGrace: true }],
       [removedKey("example.com", "late")],
     ]);
+    observer.dispose();
+  });
+});
+
+describe("BrowserCookieChangeObserver site instruction", () => {
+  it("hands the instruction a sign-out whose read was in flight and failed as it began", async () => {
+    const source = new GatedCookieChangeSource();
+    const signedIn = makeCookie({ name: "sid", domain: "clear.test" });
+    source.seed(signedIn);
+    const deltas: BrowserPrimaryProfileDelta[] = [];
+    const observer = makeRemoteObserver(source, deltas);
+
+    source.remove(signedIn);
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+    expect(source.readIsParked()).toBe(true);
+
+    const carried = observer.suppressSite("clear.test", (witnessed) =>
+      Promise.resolve(witnessed),
+    );
+    source.failRead();
+
+    expect(await carried).toEqual([
+      { domain: "clear.test", name: "sid", path: "/" },
+    ]);
+    expect(deltas).toEqual([]);
     observer.dispose();
   });
 });

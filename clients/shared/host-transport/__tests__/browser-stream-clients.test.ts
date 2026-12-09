@@ -63,6 +63,43 @@ const CLOSE_TAB_FRAME: BrowserSessionsClientFrame = {
   tabId: "browser-tab-1",
 };
 
+/** A primary-jar delta with one removal from the desktop's first minute. */
+const PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL: BrowserSessionsClientFrame = {
+  kind: "primaryProfileDelta",
+  hasBinaryPayload: false,
+  domain: "example.com",
+  cookies: [
+    {
+      name: "kept",
+      value: "kept-value",
+      domain: "example.com",
+      path: "/",
+      expires: -1,
+      httpOnly: true,
+      secure: true,
+      sameSite: "Lax",
+      partitionKey: null,
+    },
+  ],
+  removedKeys: [
+    {
+      domain: "example.com",
+      name: "early",
+      path: "/",
+      valueDigest: "digest-of-early",
+      withinRemovalGrace: true,
+    },
+    {
+      domain: "example.com",
+      name: "later",
+      path: "/",
+      valueDigest: "digest-of-later",
+      withinRemovalGrace: false,
+    },
+  ],
+  issuedAt: 1_000,
+};
+
 class StubStreamWebSocket implements StreamWebSocketLike {
   onopen: ((event: WebSocketOpenEvent) => void) | null = null;
   onmessage: ((event: StreamWebSocketMessageEvent) => void) | null = null;
@@ -784,6 +821,30 @@ describe("BrowserSessionsStreamClient against a @1-only host (epic scope)", () =
       CLOSE_TAB_FRAME,
     );
 
+    stream.close();
+  });
+
+  it("sends a primary-jar delta in the @1 shape: keys with no value digest, and none removed in the desktop's first minute", () => {
+    const { factory, sockets } = makeFactory();
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(factory),
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeWithManifest(sockets[0], V1_ONLY_SERVED);
+    const sentBefore = sockets[0].textSent.length;
+
+    stream.sendClientFrame(PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL);
+
+    const sent = sockets[0].textSent.slice(sentBefore).map(parseSent);
+    expect(sent).toHaveLength(1);
+    expect(browserSessionsClientFrameSchemaV10.parse(sent[0])).toEqual({
+      ...PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL,
+      removedKeys: [{ domain: "example.com", name: "later", path: "/" }],
+    });
     stream.close();
   });
 });
@@ -1787,29 +1848,6 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
   });
 
   it("withholds a primary-jar removal from the desktop's first minute from a 2.6 home, and sends it to a 2.7 home", () => {
-    const primaryDelta: BrowserSessionsClientFrame = {
-      kind: "primaryProfileDelta",
-      hasBinaryPayload: false,
-      domain: "example.com",
-      cookies: [],
-      removedKeys: [
-        {
-          domain: "example.com",
-          name: "early",
-          path: "/",
-          valueDigest: "digest-of-early",
-          withinRemovalGrace: true,
-        },
-        {
-          domain: "example.com",
-          name: "later",
-          path: "/",
-          valueDigest: "digest-of-later",
-          withinRemovalGrace: false,
-        },
-      ],
-      issuedAt: 1_000,
-    };
     const sentAtMinor = (minor: number): unknown[] => {
       const { factory, sockets } = makeFactory();
       const stream = new BrowserSessionsStreamClient({
@@ -1822,7 +1860,7 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
       });
       completeHandshakeAtBrowserSessionsMinor(sockets[0], minor);
       const sentBefore = sockets[0].textSent.length;
-      stream.sendClientFrame(primaryDelta);
+      stream.sendClientFrame(PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL);
       const sent = sockets[0].textSent.slice(sentBefore).map(parseSent);
       stream.close();
       return sent;
@@ -1830,10 +1868,10 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
 
     expect(sentAtMinor(6)).toEqual([
       {
-        ...primaryDelta,
+        ...PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL,
         removedKeys: [{ domain: "example.com", name: "later", path: "/" }],
       },
     ]);
-    expect(sentAtMinor(7)).toEqual([primaryDelta]);
+    expect(sentAtMinor(7)).toEqual([PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL]);
   });
 });

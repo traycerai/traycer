@@ -214,6 +214,14 @@ export class BrowserCookieChangeObserver {
   /** Reference-counted one-site suppression (`suppressSite`), by site. */
   private readonly suppressedSites = new Map<string, number>();
   /**
+   * Removals whose slice read failed while their site was muted, kept for
+   * the instruction that muted it ({@link suppressSite}) to carry, by site.
+   */
+  private readonly removalsOwedToSiteInstructions = new Map<
+    string,
+    Map<string, BrowserPrimaryProfileRemovedCookieKey>
+  >();
+  /**
    * Insert events this observer is still expecting from the observed-sign-in
    * applier, counted per key id.
    *
@@ -360,9 +368,10 @@ export class BrowserCookieChangeObserver {
    * send the home a cookie the instruction is about to remove, one frame
    * ahead of the removal. The keys it watched leave are handed to `action`
    * to carry with its own, so a sign-out just before the instruction still
-   * reaches the home. Every other open window is flushed and every read
-   * already in flight awaited, so no other site's evidence is dropped and no
-   * read of this site's jar from before the instruction lands after it.
+   * reaches the home, and so are those of a read of the site that was
+   * already in flight and failed. Every other open window is flushed and
+   * every read in flight awaited, so no other site's evidence is dropped and
+   * no read of this site's jar from before the instruction lands after it.
    */
   async suppressSite<T>(
     domain: string,
@@ -371,17 +380,22 @@ export class BrowserCookieChangeObserver {
     const site = registrableDomain(domain) ?? domain;
     this.suppressedSites.set(site, (this.suppressedSites.get(site) ?? 0) + 1);
     try {
-      const window = this.windows.get(site);
-      const witnessedRemovals = [...(window?.removedKeys.values() ?? [])].map(
-        ({ domain: keyDomain, name, path }) => ({
+      const witnessed = new Map(this.windows.get(site)?.removedKeys ?? []);
+      this.dropWindow(site);
+      await this.flush();
+      for (const [keyId, key] of this.removalsOwedToSiteInstructions.get(
+        site,
+      ) ?? []) {
+        witnessed.set(keyId, key);
+      }
+      this.removalsOwedToSiteInstructions.delete(site);
+      return await action(
+        [...witnessed.values()].map(({ domain: keyDomain, name, path }) => ({
           domain: keyDomain,
           name,
           path,
-        }),
+        })),
       );
-      if (window !== undefined) this.dropWindow(site);
-      await this.flush();
-      return await action(witnessedRemovals);
     } finally {
       const remaining = (this.suppressedSites.get(site) ?? 1) - 1;
       if (remaining > 0) this.suppressedSites.set(site, remaining);
@@ -652,14 +666,25 @@ export class BrowserCookieChangeObserver {
    * every key that has come back, as any read does. Once only: evidence
    * whose read already failed and was retried is dropped as before, so a jar
    * that cannot be read is not polled forever. Nothing is kept across a
-   * suppression or a dispose, which drop a read's slice anyway.
+   * whole-jar suppression or a dispose, which drop a read's slice anyway. A
+   * site's suppression keeps them for its instruction to carry instead.
    */
   private retainAfterFailedRead(
     domain: string,
     failed: CoalescingWindow,
     epoch: number,
   ): void {
-    if (this.suppressionEpoch !== epoch || this.isSuppressed(domain)) return;
+    if (this.suppressionEpoch !== epoch || this.suppressedGlobally > 0) return;
+    if (this.suppressedSites.has(domain)) {
+      // An instruction for this site waits on this read and carries what it
+      // watched leave, whatever the read's earlier failures.
+      const owed =
+        this.removalsOwedToSiteInstructions.get(domain) ??
+        new Map<string, BrowserPrimaryProfileRemovedCookieKey>();
+      for (const [keyId, key] of failed.removedKeys) owed.set(keyId, key);
+      this.removalsOwedToSiteInstructions.set(domain, owed);
+      return;
+    }
     if (failed.failedReads >= FAILED_READ_RETRIES) return;
     const window = this.windows.get(domain) ?? this.openWindow(domain);
     for (const [keyId, key] of failed.removedKeys) {

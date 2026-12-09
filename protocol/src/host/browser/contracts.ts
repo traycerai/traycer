@@ -2471,24 +2471,37 @@ export function projectBrowserSessionsClientFrameToV25(
 }
 
 /**
+ * A primary-jar delta as a peer on 2.6 or older takes it, `@1` included: keys
+ * without the 2.7 value digest, and no removal made within the sender's first
+ * minute, which a sender on those lines held back (`withinRemovalGrace`).
+ */
+export function projectBrowserPrimaryProfileDeltaToV26(
+  frame: Extract<BrowserSessionsClientFrame, { kind: "primaryProfileDelta" }>,
+): Extract<BrowserSessionsClientFrameV26, { kind: "primaryProfileDelta" }> {
+  return {
+    kind: frame.kind,
+    hasBinaryPayload: frame.hasBinaryPayload,
+    domain: frame.domain,
+    cookies: frame.cookies,
+    removedKeys: frame.removedKeys.flatMap(
+      ({ domain, name, path, withinRemovalGrace }) =>
+        withinRemovalGrace ? [] : [{ domain, name, path }],
+    ),
+    issuedAt: frame.issuedAt,
+  };
+}
+
+/**
  * A live client frame as a 2.6 peer may receive it: removed keys without the
  * 2.7 value digest, which that peer's strict arms reject. Its removal is then
- * unconditional, as every removal was before 2.7. A primary-jar removal made
- * within the sender's first minute is dropped, as a sender on that peer's line
- * held it back (`withinRemovalGrace`).
+ * unconditional, as every removal was before 2.7.
  */
 export function projectBrowserSessionsClientFrameToV26(
   frame: BrowserSessionsClientFrame,
 ): BrowserSessionsClientFrameV26 {
   switch (frame.kind) {
     case "primaryProfileDelta":
-      return {
-        ...frame,
-        removedKeys: frame.removedKeys.flatMap(
-          ({ domain, name, path, withinRemovalGrace }) =>
-            withinRemovalGrace ? [] : [{ domain, name, path }],
-        ),
-      };
+      return projectBrowserPrimaryProfileDeltaToV26(frame);
     case "remotePartitionCookiesDelta":
       return {
         ...frame,
