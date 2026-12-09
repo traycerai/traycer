@@ -4324,6 +4324,16 @@ export type ProvidersStartLoginRequestV15 = z.infer<
   typeof providersStartLoginRequestSchemaV15
 >;
 
+/** The first start line that validates a listed target at its route claim. */
+export const PROVIDERS_LISTED_SIGN_IN_START_MINOR = 6;
+
+/** The first `providers.startLogin` minor that accepts `antigravityMethod`. */
+export const PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR = 8;
+export const PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_MIN_VERSION = {
+  major: 1,
+  minor: PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR,
+} as const;
+
 /**
  * `providers.startLogin@1.8` request - adds `antigravityMethod` so an
  * Antigravity CLI sign-in can choose personal Google OAuth, Gemini Enterprise,

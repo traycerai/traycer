@@ -5658,6 +5658,23 @@ export const providersNativeMutateUpgradeV15ToV16 = defineUpgradePath<
 });
 
 /**
+ * Floors attached to account-scoped Antigravity native reads and writes so a
+ * host below them refuses pre-send without falling through to the Terminal
+ * account.
+ */
+export const ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "providers.list",
+    version: { major: 10, minor: 16 },
+  };
+
+export const ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "providers.nativeMutate",
+    version: { major: 1, minor: 6 },
+  };
+
+/**
  * The floor a `promoteToPersonal` call attaches as its
  * `requiredHostMethodVersion`: a host below it refuses the call pre-send
  * with `HostMethodVersionUnsatisfiedError`, whose `requirement` is this
@@ -5669,6 +5686,50 @@ export const PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION: RequiredHostMethodVersio
     method: "providers.nativeMutate",
     version: { major: 1, minor: 3 },
   };
+
+export const PROVIDERS_LIST_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "providers.list",
+    version: { major: 10, minor: 17 },
+  };
+
+export const PROVIDERS_SET_SELECTION_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "providers.setSelection",
+    version: { major: 2, minor: 4 },
+  };
+
+export const PROVIDERS_ADD_CUSTOM_PATH_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "providers.addCustomPath",
+    version: { major: 2, minor: 2 },
+  };
+
+export const PROVIDERS_REMOVE_CUSTOM_PATH_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "providers.removeCustomPath",
+    version: { major: 2, minor: 2 },
+  };
+
+export const PROVIDERS_ENSURE_PACK_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "providers.ensurePack",
+    version: { major: 1, minor: 1 },
+  };
+
+/**
+ * Negotiated host floors required for Antigravity's Settings CLI table to
+ * manage the `agy` CLI (`antigravity-cli` pack, PATH `agy`, custom `agy`
+ * paths) instead of the legacy `agy_acp_server` table.
+ */
+export const ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS: readonly RequiredHostMethodVersion[] =
+  [
+    PROVIDERS_LIST_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION,
+    PROVIDERS_SET_SELECTION_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION,
+    PROVIDERS_ADD_CUSTOM_PATH_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION,
+    PROVIDERS_REMOVE_CUSTOM_PATH_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION,
+    PROVIDERS_ENSURE_PACK_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION,
+  ];
 
 // ── Per-pack version-manager methods + the on-demand discovery refresh ─────
 //
