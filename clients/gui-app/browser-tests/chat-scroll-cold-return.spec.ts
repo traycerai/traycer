@@ -207,7 +207,58 @@ function nearTop(frames: readonly Frame[]): Frame[] {
   return frames.filter((f) => f.top < NEAR_TOP_PX);
 }
 
+/** The paragraph at the line a restore keeps hold of, 49px down the view. */
+function paragraphAtLandingLine(
+  page: Page,
+): Promise<{ readonly text: string; readonly top: number } | null> {
+  return page.evaluate((selector) => {
+    const node = document.querySelector<HTMLElement>(selector);
+    if (node === null) return null;
+    const top = node.getBoundingClientRect().top;
+    for (const paragraph of node.querySelectorAll<HTMLElement>("p, li")) {
+      const rect = paragraph.getBoundingClientRect();
+      if (rect.bottom <= top + 49 || rect.top > top + 149) continue;
+      return { text: paragraph.textContent, top: rect.top - top };
+    }
+    return null;
+  }, SCROLL);
+}
+
 test.describe("a cold return over a saved position the list cannot name yet", () => {
+  test("a narrower pane after the landing keeps the block it landed on", async ({
+    page,
+  }) => {
+    await coldMount(page, PART_ANCHOR, SPLIT_TURN, false);
+    await waitForSkeletonComplete(page);
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__chatScrollProbe.pendingRestore() === null),
+      )
+      .toBe(true);
+    await settle(page, 20);
+    const landed = await paragraphAtLandingLine(page);
+    if (landed === null) throw new Error("no paragraph at the landing line");
+
+    await page.setViewportSize({ width: 600, height: VIEWPORT.height });
+    await nextFrames(page, 30);
+    await settle(page, 20);
+
+    const after = await page.evaluate(
+      ({ selector, text }) => {
+        const node = document.querySelector<HTMLElement>(selector);
+        const found = Array.from(
+          node?.querySelectorAll<HTMLElement>("p, li") ?? [],
+        ).find((paragraph) => paragraph.textContent === text);
+        return node === null || found === undefined
+          ? null
+          : found.getBoundingClientRect().top -
+              node.getBoundingClientRect().top;
+      },
+      { selector: SCROLL, text: landed.text },
+    );
+    expect(Math.abs((after ?? 9999) - landed.top)).toBeLessThanOrEqual(2);
+  });
+
   test("a part of a long turn waits at the tail, then lands exactly", async ({
     page,
   }) => {

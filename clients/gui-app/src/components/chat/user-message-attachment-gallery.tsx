@@ -116,7 +116,7 @@ export function UserMessageAttachmentGallery({
             const thumbs = galleryRef.current?.querySelectorAll<HTMLElement>(
               "[data-user-message-image-thumb]",
             );
-            thumbs?.[viewer.index]?.focus();
+            thumbs?.[viewer.index]?.focus({ preventScroll: true });
           }}
         >
           {/* Keyed so each image opens fitted, never at its neighbour's zoom. */}

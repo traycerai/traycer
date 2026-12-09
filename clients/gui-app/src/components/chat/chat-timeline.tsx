@@ -19,6 +19,7 @@ import {
   use,
   useCallback,
   useLayoutEffect,
+  useInsertionEffect,
   useMemo,
   useRef,
   useState,
@@ -27,6 +28,7 @@ import {
 import {
   LegendList,
   type LegendListRef,
+  type LegendListReaderAnchor,
   type MaintainVisibleContentPositionConfig,
   type OnViewableItemsChangedInfo,
 } from "@legendapp/list/react";
@@ -208,6 +210,10 @@ export interface ChatTimelineProps {
   readonly contentInsetEndAdjustment?: number;
   readonly onFollowIntentChange?: (isFollowing: boolean) => void;
   readonly onReaderGesture?: (gesture: ChatTimelineReaderGesture) => void;
+  /** Reader input `onReaderGesture` does not report (a touch contact, a Tab
+   *  into the transcript, a move nobody announced): drop whatever was about
+   *  to move the view. */
+  readonly onReaderContact?: () => void;
   /** Controller bridge for explicit reader/navigation ownership changes. */
   readonly followLatchRef?: RefObject<ChatTimelineFollowLatch | null>;
   /** Explicit bootstrap/restoration ownership gate for automatic correction. */
@@ -225,6 +231,13 @@ export interface ChatTimelineProps {
    * then: the list's bottom is not the chat's.
    */
   readonly isTailOutsideList?: () => boolean;
+  readonly readerAnchor?: LegendListReaderAnchor | undefined;
+  readonly readerAnchorSourceForProp?:
+    | ChatTimelineFollowLatch["readerAnchor"]
+    | null;
+  readonly onReaderAnchorSource?: (
+    source: ChatTimelineFollowLatch["readerAnchor"] | null,
+  ) => void;
   /**
    * Whether the transcript window is voided and its replacement index has not
    * returned: the rows are skeleton and placeholders at estimated heights, so
@@ -290,11 +303,15 @@ export const ChatTimeline = memo(function ChatTimeline({
   contentInsetEndAdjustment = 0,
   onFollowIntentChange,
   onReaderGesture,
+  onReaderContact,
   followLatchRef,
   isFollowCorrectionSuppressed,
   resolveSuppressedEndLanding,
   isReattachSuppressed,
   isTailOutsideList,
+  readerAnchor,
+  readerAnchorSourceForProp,
+  onReaderAnchorSource,
   isTranscriptWindowInvalidated,
   navigationHighlightedMessageId,
   navigationHighlightedBlockId,
@@ -331,6 +348,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       resolveSuppressedEndLanding,
       isReattachSuppressed: isLatchReattachSuppressed,
       isTailOutsideList,
+      onReaderContact,
     },
   );
 
@@ -341,6 +359,38 @@ export const ChatTimeline = memo(function ChatTimeline({
       followLatchRef.current = null;
     };
   }, [followLatch, followLatchRef]);
+
+  const readerAnchorSource = followLatch.readerAnchor;
+  const noteReaderAnchorSupplied = followLatch.noteReaderAnchorSupplied;
+  useLayoutEffect(() => {
+    if (!onReaderAnchorSource) return;
+    onReaderAnchorSource(readerAnchorSource);
+    return () => onReaderAnchorSource(null);
+  }, [onReaderAnchorSource, readerAnchorSource]);
+
+  const canHoldReaderAnchor = followLatch.canHoldReaderAnchor;
+  const committedReaderAnchor = useMemo(() => {
+    if (
+      readerAnchor === undefined ||
+      readerAnchorSourceForProp !== readerAnchorSource
+    ) {
+      return undefined;
+    }
+    return {
+      ...readerAnchor,
+      canHold: () => canHoldReaderAnchor(readerAnchor.generation),
+    };
+  }, [
+    canHoldReaderAnchor,
+    readerAnchor,
+    readerAnchorSource,
+    readerAnchorSourceForProp,
+  ]);
+  useInsertionEffect(() => {
+    if (committedReaderAnchor !== undefined) {
+      noteReaderAnchorSupplied(committedReaderAnchor.generation);
+    }
+  }, [noteReaderAnchorSupplied, committedReaderAnchor]);
 
   // A row whose MCP App is fullscreen stays mounted wherever the list scrolls:
   // unmounting it would destroy the app's document (`overlay-owner.ts`).
@@ -683,6 +733,7 @@ export const ChatTimeline = memo(function ChatTimeline({
         <LegendList<TranscriptListRow>
           ref={listRef}
           data={rows}
+          readerAnchor={committedReaderAnchor}
           keyExtractor={chatTimelineKeyExtractor}
           getItemType={chatTimelineGetItemType}
           renderItem={renderItem}

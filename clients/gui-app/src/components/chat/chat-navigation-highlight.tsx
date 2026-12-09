@@ -1,4 +1,5 @@
 /* oxlint-disable react/only-export-components -- store, hooks, and the anchor share one module */
+import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import {
   createContext,
   use,
@@ -148,6 +149,7 @@ export function scrollChatBlockIntoView(
     null,
   );
   if (blockRoot === null) return "block-absent";
+  announceChatTimelineReveal(blockRoot);
   blockRoot.scrollIntoView({
     block: "center",
     inline: "nearest",
