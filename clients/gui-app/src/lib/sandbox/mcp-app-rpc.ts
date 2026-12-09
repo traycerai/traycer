@@ -26,8 +26,8 @@ import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
  * While Traycer cloud serves the chat (read at rest, or its computer offline)
  * the app's session is on that computer, which this device cannot reach, so
  * nothing is sent: every call is answered at once with the bridge's own
- * `session-unavailable` refusal, and the row says the app cannot reach its
- * server over the app's last result.
+ * `session-unavailable` refusal, and the row's offline notice names that
+ * computer over the app's last result.
  */
 export interface McpAppRpc {
   readonly callTool: (

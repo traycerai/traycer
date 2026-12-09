@@ -25,7 +25,13 @@ import {
 import type { JsonObject } from "@traycer/protocol/persistence/chat-sync/json";
 import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
 import type { ToolCallMcpAppStamp } from "@traycer/protocol/persistence/epic/content-blocks";
-import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
+import {
+  useChatAttachmentScope,
+  useChatReadAtRest,
+} from "@/components/chat/chat-attachment-scope-context";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useHostReachability } from "@/hooks/agent/use-host-reachability";
+import { quotedHostReference } from "@/lib/host/host-name";
 import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
 import { SandboxFrame } from "@/components/sandbox/sandbox-frame";
@@ -912,6 +918,7 @@ function UnreachableNotice(props: {
   readonly reason: McpAppUnreachableReason;
 }) {
   const copy = UNREACHABLE_COPY[props.reason](props.server);
+  const onComputer = useChatReadAtRest() && props.reason === "offline";
   return (
     <div
       role="status"
@@ -924,9 +931,25 @@ function UnreachableNotice(props: {
       />
       <div className="min-w-0 flex-1">
         <div className="font-medium text-warning-foreground">{copy.title}</div>
-        <div className="text-foreground/90">{copy.detail}</div>
+        <div className="text-foreground/90">
+          {onComputer ? <AppSessionOnComputerDetail /> : copy.detail}
+        </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * The offline detail while Traycer cloud serves the chat: the app's session is
+ * on the chat's computer, so the notice names it, as a file-change row does.
+ */
+function AppSessionOnComputerDetail(): ReactNode {
+  const { hostLabel } = useHostReachability(useTabHostId());
+  return (
+    <>
+      This app's session is on {quotedHostReference(hostLabel, false)}, which is
+      currently unreachable. The app still shows its last result.
+    </>
   );
 }
 
