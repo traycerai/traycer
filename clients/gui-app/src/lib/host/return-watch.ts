@@ -60,7 +60,7 @@ interface ReturnWatchOptions<Registry extends VersionedRpcRegistry> {
  * The held session's own park waits for `host_attached`, and its own backoff
  * redials when the relay closes the park. The watch adds no timer and no
  * poll, and stores nothing: a reloaded window watches again from the
- * selection alone.
+ * selection and the leases.
  *
  * It acquires with the identity and the build the runtime messenger uses, so
  * the consumer that serves from the computer adopts the warm session, and it

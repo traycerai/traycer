@@ -516,7 +516,7 @@ describe("return watch of a computer whose lease died offline while its row read
     window.unmount();
   });
 
-  it("makes no dial to that computer once its row reads offline", async () => {
+  it("makes no dial to that computer while its row reads offline, and brings it back once the row reads online", async () => {
     listed = "offline";
     relay.hostAvailable = false;
     const { refuseX } = otherComputerServes();
@@ -530,6 +530,13 @@ describe("return watch of a computer whose lease died offline while its row read
     expect(remoteLease()).toMatchObject({ status: "dead" });
     expect(relay.attachGrants).toHaveLength(0);
     expect(attachGrantFetches).toBe(0);
+
+    listed = "connectable";
+    await act(async () => {
+      await binding?.directory.refresh();
+    });
+    await vi.waitFor(() => expect(relay.attachGrants).toHaveLength(1));
+    await attachRemote();
     window.unmount();
   });
 
@@ -562,14 +569,10 @@ describe("return watch of a computer whose lease died offline while its row read
     await advance(REMOTE_SESSION_LINGER_MS + 1_000);
     expect(screen.getByTestId("x-status").textContent).toBe("unreachable");
 
-    relay.hostAvailable = true;
-    await vi.waitFor(() => {
-      relay.sendHostAttachment("host_attached");
-    });
+    await attachRemote();
+    await advance(REMOTE_SESSION_LINGER_MS + 1_000);
 
-    await vi.waitFor(() => {
-      expect(screen.getByTestId("x-status").textContent).toBe("reachable");
-    });
+    expect(screen.getByTestId("x-status").textContent).toBe("reachable");
     window.unmount();
   });
 });

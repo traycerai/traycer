@@ -173,10 +173,10 @@ export function useHostReachability(hostId: string): HostReachability {
   // offline row reads: unreachable, `offline`, with its listed kind and label.
   // The row need not follow: a stale host key or a busy host's handshake
   // timeouts can kill the lease while the row stays reachable, and the
-  // verdict then holds for as long as the lease stays dead. Only a live session takes a
-  // lease out of dead, and the return watch holds one for exactly these
-  // computers (`mountReturnWatch`). A ready session outranks the lease here,
-  // as it outranks the directory's own `offline`.
+  // verdict then holds for as long as the lease stays dead. Only a live
+  // session takes a lease out of dead, and the return watch holds one for
+  // each of these the dial gate allows (`mountReturnWatch`). A ready session
+  // outranks the lease here, as it outranks the directory's own `offline`.
   const leaseOffline =
     lease?.status === "dead" && lease.dead.reason === "offline";
   const listedVerdict = useMemo<HostReachability>(() => {
