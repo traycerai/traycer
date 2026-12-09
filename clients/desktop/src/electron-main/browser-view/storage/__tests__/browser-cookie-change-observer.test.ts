@@ -1063,6 +1063,29 @@ describe("BrowserCookieChangeObserver site instruction", () => {
     expect(deltas).toEqual([]);
     observer.dispose();
   });
+
+  it("hands the instruction a sign-out whose read was in flight as it began, and sends none of it naming a value", async () => {
+    const source = new GatedCookieChangeSource();
+    const signedIn = makeCookie({ name: "sid", domain: "clear.test" });
+    source.seed(signedIn);
+    const deltas: BrowserPrimaryProfileDelta[] = [];
+    const observer = makeRemoteObserver(source, deltas);
+
+    source.remove(signedIn);
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+    expect(source.readIsParked()).toBe(true);
+
+    const carried = observer.suppressSite("clear.test", (witnessed) =>
+      Promise.resolve(witnessed),
+    );
+    source.releaseRead();
+
+    expect(await carried).toEqual([
+      { domain: "clear.test", name: "sid", path: "/" },
+    ]);
+    expect(deltas).toEqual([]);
+    observer.dispose();
+  });
 });
 
 describe("BrowserCookieChangeObserver write attribution", () => {

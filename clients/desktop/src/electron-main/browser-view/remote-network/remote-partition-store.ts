@@ -60,6 +60,11 @@ const pendingRemovalSchema = z.strictObject({
   capturedAt: z.number(),
 });
 type PendingRemotePartitionRemoval = z.infer<typeof pendingRemovalSchema>;
+/** A pending removal with the value it names, as the two files hold them. */
+interface PendingRemovalCopy {
+  readonly removal: PendingRemotePartitionRemoval;
+  readonly valueDigest: string | null;
+}
 
 /**
  * The value digest each pending removal names (`browser.sessions@2.7`), kept
@@ -91,9 +96,10 @@ const EMPTY_REMOVAL_DIGESTS: RemovalDigests = { digests: {} };
 const UNANSWERED_REMOVALS_FILE_NAME =
   "browser-remote-partition-unanswered-removals.json";
 /**
- * Unanswered removals kept per home. A newer removal of a key retires an
- * older one's claim on it, and a removal naming no key it still claims goes,
- * so only removals of distinct keys count. Past it the oldest goes first.
+ * Unanswered removals kept per home. A newer removal of a copy of a key (the
+ * same value, or any when it names none) retires an older one's claim on that
+ * copy, and a removal naming no copy it still claims goes, so only removals
+ * of distinct copies count. Past it the oldest goes first.
  */
 const MAX_UNANSWERED_REMOTE_REMOVALS = 1_024;
 const unansweredRemovalSchema = z.strictObject({
@@ -670,7 +676,8 @@ export function recordPendingRemotePartitionRemovals(input: {
     const presentIds = new Set(
       input.presentCookies.map((cookie) => cookieKeyId(cookie)),
     );
-    const merged = new Map<string, PendingRemotePartitionRemoval>();
+    // The pending removals of each key, each with the value it names.
+    const pendingByKey = new Map<string, PendingRemovalCopy[]>();
     let pruned = false;
     for (const item of existing.pendingRemovals) {
       const id = cookieKeyId(item.key);
@@ -682,21 +689,44 @@ export function recordPendingRemotePartitionRemovals(input: {
         pruned = true;
         continue;
       }
-      merged.set(`${item.domain}\u0000${id}`, item);
+      const keyId = `${item.domain}\u0000${id}`;
+      pendingByKey.set(keyId, [
+        ...(pendingByKey.get(keyId) ?? []),
+        {
+          removal: item,
+          valueDigest:
+            removalDigests.get(
+              pendingRemovalDigestId(existing.partition, item),
+            ) ?? null,
+        },
+      ]);
     }
     let added = false;
     const recordedDigests = new Map<string, string | null>();
     for (const { valueDigest, ...key } of input.removedKeys) {
       const id = cookieKeyId(key);
       if (presentIds.has(id)) continue;
-      const mapKey = `${input.domain}\u0000${id}`;
-      const prior = merged.get(mapKey);
-      const capturedAt =
-        prior === undefined
-          ? input.capturedAt
-          : Math.max(prior.capturedAt, input.capturedAt);
+      const keyId = `${input.domain}\u0000${id}`;
+      let capturedAt = input.capturedAt;
+      // A removal ends one copy of its key, or any copy when it names no
+      // value: it replaces only a pending removal whose copy it also ends. A
+      // pending removal of another copy stays, since the home may still hold
+      // that one. Two rows of a key captured at the same time cannot keep
+      // apart the values they name, so the newer replaces the older there.
+      const kept: PendingRemovalCopy[] = [];
+      for (const prior of pendingByKey.get(keyId) ?? []) {
+        if (
+          valueDigest === null ||
+          prior.valueDigest === valueDigest ||
+          prior.removal.capturedAt === input.capturedAt
+        ) {
+          capturedAt = Math.max(capturedAt, prior.removal.capturedAt);
+        } else {
+          kept.push(prior);
+        }
+      }
       const removal = { domain: input.domain, key, capturedAt };
-      merged.set(mapKey, removal);
+      pendingByKey.set(keyId, [...kept, { removal, valueDigest }]);
       recordedDigests.set(
         pendingRemovalDigestId(existing.partition, removal),
         valueDigest,
@@ -707,9 +737,12 @@ export function recordPendingRemotePartitionRemovals(input: {
     if (store === null) {
       throw new Error("remote partition store is not initialised");
     }
-    const sorted = [...merged.values()].sort(
-      (a, b) => a.capturedAt - b.capturedAt || a.domain.localeCompare(b.domain),
-    );
+    const sorted = [...pendingByKey.values()]
+      .flatMap((entries) => entries.map((entry) => entry.removal))
+      .sort(
+        (a, b) =>
+          a.capturedAt - b.capturedAt || a.domain.localeCompare(b.domain),
+      );
     const capped =
       sorted.length > MAX_PENDING_REMOTE_REMOVALS
         ? sorted.slice(sorted.length - MAX_PENDING_REMOTE_REMOVALS)
@@ -865,12 +898,24 @@ export function recordUnansweredRemotePartitionRemoval(input: {
   readonly delta: BrowserRemotePartitionCookiesDelta;
 }): Promise<void> {
   const { userId, hostId, removalId, delta } = input;
-  const renamed = new Set(delta.removedKeys.map((key) => cookieKeyId(key)));
+  // The values this removal names per key; `null` names none, so ends any.
+  const renamed = new Map<string, Set<string | null>>();
+  for (const key of delta.removedKeys) {
+    const id = cookieKeyId(key);
+    const values = renamed.get(id) ?? new Set<string | null>();
+    values.add(key.valueDigest);
+    renamed.set(id, values);
+  }
+  // An older removal keeps its claim on a copy this one does not end.
+  const endsCopyOf = (key: BrowserRemovedCookieKey): boolean => {
+    const values = renamed.get(cookieKeyId(key));
+    return (
+      values !== undefined && (values.has(null) || values.has(key.valueDigest))
+    );
+  };
   const narrowed = unanswered.flatMap((removal) => {
     if (!isOfHome(removal, userId, hostId)) return [removal];
-    const removedKeys = removal.removedKeys.filter(
-      (key) => !renamed.has(cookieKeyId(key)),
-    );
+    const removedKeys = removal.removedKeys.filter((key) => !endsCopyOf(key));
     if (removedKeys.length === removal.removedKeys.length) return [removal];
     return removedKeys.length === 0 ? [] : [{ ...removal, removedKeys }];
   });

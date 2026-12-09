@@ -606,6 +606,54 @@ describe("remote-partition-store", () => {
     expect(afterFlush.pendingForgetAt).toBeNull();
   });
 
+  it("keeps a pending removal of each copy of a key, so a home holding the older copy still gets its removal, and lets one naming no value replace them", async () => {
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: remotePartitionFor("user-a", "host-1"),
+    });
+    const sid = { domain: "example.com", name: "sid", path: "/" };
+    const endsCopy = (value: string | null): BrowserRemovedCookieKey => ({
+      ...sid,
+      valueDigest: value === null ? null : browserCookieValueDigest(value),
+    });
+    const record = (
+      removedKey: BrowserRemovedCookieKey,
+      capturedAt: number,
+    ): Promise<void> =>
+      recordPendingRemotePartitionRemovals({
+        userId: "user-a",
+        hostId: "host-1",
+        domain: "example.com",
+        removedKeys: [removedKey],
+        presentCookies: [],
+        capturedAt,
+      });
+    const pendingRemovedKeys = async (): Promise<unknown> => {
+      const delivered: PendingRemotePartitionWriteBack[] = [];
+      await flushPendingRemotePartitionWriteBack("user-a", "host-1", (p) => {
+        delivered.push(p);
+        return false;
+      });
+      return delivered[0]?.pendingRemovalDeltas.map((delta) => [
+        delta.capturedAt,
+        delta.removedKeys,
+      ]);
+    };
+
+    await record(endsCopy("session-a"), 1_000);
+    await record(endsCopy("session-b"), 2_000);
+    await record(endsCopy("session-b"), 2_500);
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    expect(await pendingRemovedKeys()).toEqual([
+      [1_000, [endsCopy("session-a")]],
+      [2_500, [endsCopy("session-b")]],
+    ]);
+
+    await record(endsCopy(null), 3_000);
+    expect(await pendingRemovedKeys()).toEqual([[3_000, [endsCopy(null)]]]);
+  });
+
   it("writes every row so a desktop older than 2.7 still reads it, and keeps the value each removal names beside the rows, unnamed once that file is gone", async () => {
     const indexPath = browserRemotePartitionsFilePath();
     const pA = remotePartitionFor("user-a", "host-1");
@@ -1025,6 +1073,43 @@ describe("remote-partition-store", () => {
       ]);
       expect(unansweredRemotePartitionRemovals("user-a", "host-2")).toEqual([
         namedRemoval("removal-elsewhere", "gone.test", [GONE_KEY], 1_500),
+      ]);
+    });
+
+    it("keeps an older removal of another copy of a key, and retires it for a newer one of the same copy or of any", async () => {
+      const ofCopy = (value: string | null): BrowserRemovedCookieKey => ({
+        ...GONE_KEY,
+        valueDigest: value === null ? null : browserCookieValueDigest(value),
+      });
+      const record = (
+        removalId: string,
+        removedKey: BrowserRemovedCookieKey,
+        capturedAt: number,
+      ): Promise<void> =>
+        recordUnansweredRemotePartitionRemoval({
+          userId: "user-a",
+          hostId: "host-1",
+          removalId,
+          delta: namedRemoval(removalId, "gone.test", [removedKey], capturedAt),
+        });
+
+      await record("removal-a", ofCopy("session-a"), 1_000);
+      await record("removal-b", ofCopy("session-b"), 2_000);
+      await record("removal-b-again", ofCopy("session-b"), 2_500);
+      await initRemotePartitionStore(browserRemotePartitionsFilePath());
+      expect(unansweredRemotePartitionRemovals("user-a", "host-1")).toEqual([
+        namedRemoval("removal-a", "gone.test", [ofCopy("session-a")], 1_000),
+        namedRemoval(
+          "removal-b-again",
+          "gone.test",
+          [ofCopy("session-b")],
+          2_500,
+        ),
+      ]);
+
+      await record("removal-any", ofCopy(null), 3_000);
+      expect(unansweredRemotePartitionRemovals("user-a", "host-1")).toEqual([
+        namedRemoval("removal-any", "gone.test", [ofCopy(null)], 3_000),
       ]);
     });
 

@@ -1252,7 +1252,32 @@ async function clearSiteCarryingRemovals(
   const before = browserStorageCookies(
     await partitionSession.cookies.get({ domain: cookieJarHost(domain) }),
   ).filter((cookie) => cookieDomainInScope(cookie.domain, domain));
-  await clearBrowserSite(domain, partitionSession, visitedOrigins);
+  // A clear that fails part-way may already have taken cookies. What left the
+  // jar still goes home before the failure is passed on: a retry finds those
+  // cookies gone and would carry nothing.
+  let failure: { readonly error: unknown } | null = null;
+  try {
+    await clearBrowserSite(domain, partitionSession, visitedOrigins);
+  } catch (error) {
+    failure = { error };
+  }
+  await deliverClearedRemovals(
+    domain,
+    partitionSession,
+    before,
+    witnessedRemovals,
+    deliver,
+  );
+  if (failure !== null) throw failure.error;
+}
+
+async function deliverClearedRemovals(
+  domain: string,
+  partitionSession: Session,
+  before: readonly BrowserCookieKey[],
+  witnessedRemovals: readonly BrowserCookieKey[],
+  deliver: (delta: BrowserRemotePartitionCookiesDelta) => Promise<void>,
+): Promise<void> {
   if (before.length === 0 && witnessedRemovals.length === 0) return;
   const after = browserStorageCookies(
     await partitionSession.cookies.get({ domain: cookieJarHost(domain) }),
