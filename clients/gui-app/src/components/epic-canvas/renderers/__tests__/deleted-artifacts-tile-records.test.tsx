@@ -51,6 +51,7 @@ const state = vi.hoisted(() => ({
   listCursors: [] as Array<string | null>,
   /** Cursors the host currently fails to list. */
   failingCursors: new Set<string | null>(),
+  holdPage: null as Promise<void> | null,
   revives: [] as unknown[],
   /** Every method the tile sent the host, in order. */
   methods: [] as string[],
@@ -81,10 +82,14 @@ const hostClient = vi.hoisted(() => {
       state.listCursors.push(cursor);
       if (state.failingCursors.has(cursor))
         return Promise.reject(listFailure());
-      return Promise.resolve({
+      return (
+        cursor === null
+          ? Promise.resolve()
+          : (state.holdPage ?? Promise.resolve())
+      ).then(() => ({
         source: "records",
         ...state.pages.get(cursor),
-      });
+      }));
     }
     if (method === "epic.deletedArtifacts.read") {
       state.previewReads.push(params);
@@ -255,6 +260,7 @@ beforeEach(() => {
   state.pages = new Map();
   state.listCursors = [];
   state.failingCursors = new Set();
+  state.holdPage = null;
   state.revives = [];
   state.methods = [];
   state.previews = new Map();
@@ -322,6 +328,32 @@ const loadMore = (): HTMLElement | null =>
   screen.queryByRole("button", { name: "Load more" });
 
 describe("the Deleted tile on records", () => {
+  it("shows progress while loading a later page", async () => {
+    state.pages.set(null, {
+      entries: [entry("Newest", 1, "spec")],
+      nextCursor: "next",
+    });
+    state.pages.set("next", {
+      entries: [entry("Older", 2, "spec")],
+      nextCursor: "more",
+    });
+    const release = Promise.withResolvers<void>();
+    state.holdPage = release.promise;
+    await renderTile([]);
+    await find("Newest");
+    const button = screen.getByRole("button", { name: "Load more" });
+    expect(button.querySelector('[aria-hidden="true"]')).toBeNull();
+    fireEvent.click(button);
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(true));
+    expect(button.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    release.resolve();
+    await find("Older");
+    expect(
+      screen
+        .getByRole("button", { name: "Load more" })
+        .querySelector('[aria-hidden="true"]'),
+    ).toBeNull();
+  });
   it("keeps the host's newest-first order and fetches the next page only when asked", async () => {
     state.pages.set(null, {
       entries: [entry("Newest", 1, "spec"), entry("Second", 2, "file")],

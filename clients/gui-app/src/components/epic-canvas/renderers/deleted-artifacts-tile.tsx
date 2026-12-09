@@ -665,6 +665,13 @@ function RecordsDeletedArtifactsTile(props: {
                 )
               }
             >
+              {loadingNext ? (
+                <AgentSpinningDots
+                  className={undefined}
+                  testId={undefined}
+                  variant={undefined}
+                />
+              ) : null}
               Load more
             </Button>
           ) : null}
