@@ -251,6 +251,14 @@ export const COLD_START_LOCAL_RESTART_HOLD_CEILING_MS =
 export const FAILOVER_CANDIDATE_STABILITY_MS = 5_000;
 
 /**
+ * Whether a computer that serves only as the person's pick (a sandbox) goes on
+ * serving while a new pick connects, once the person picked away from it. An
+ * open question for the owner; either way it never serves once the new pick is
+ * gone, nor in place of a ready computer that may serve by fallback.
+ */
+const PICKED_AWAY_SANDBOX_SERVES_WHILE_PICK_CONNECTS: boolean = true;
+
+/**
  * How long a FAILED local `ensure` holds the local lease `dead` before the
  * engine may ask again.
  *
@@ -2686,10 +2694,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     now: number,
   ): { readonly hostId: string; readonly pickWaits: boolean } | null {
     if (this.activatedHostId !== effective?.hostId) this.activatedHostId = null;
+    const incumbent =
+      incumbentReadyHostId !== null &&
+      this.mayKeepServing(incumbentReadyHostId, targetHostId, leases)
+        ? incumbentReadyHostId
+        : null;
     if (effective?.status === "ready") {
       if (
-        incumbentReadyHostId === null ||
-        incumbentReadyHostId === effective.hostId ||
+        incumbent === null ||
+        incumbent === effective.hostId ||
         returning ||
         this.activatedHostId === effective.hostId ||
         this.returnCredited(effective.hostId, now)
@@ -2697,16 +2710,40 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         this.activatedHostId = null;
         return { hostId: effective.hostId, pickWaits: false };
       }
-      return { hostId: incumbentReadyHostId, pickWaits: true };
+      return { hostId: incumbent, pickWaits: true };
     }
-    if (incumbentReadyHostId !== null)
-      return { hostId: incumbentReadyHostId, pickWaits: false };
+    if (incumbent !== null) return { hostId: incumbent, pickWaits: false };
     const hostId = this.firstReadyComputer(
       targetHostId,
       leases,
       this.failoverRemoteOrder ?? this.mruEffectiveHostIds,
     );
     return hostId === null ? null : { hostId, pickWaits: false };
+  }
+
+  /**
+   * Whether the ready computer serving now may go on serving while it is not
+   * the target. Any may that is allowed as a fallback. One that serves only as
+   * the pick (a sandbox) may only while a new pick connects, and only while no
+   * ready computer that is allowed as a fallback could serve instead.
+   */
+  private mayKeepServing(
+    hostId: string,
+    targetHostId: string | null,
+    leases: readonly HostLeaseSnapshot[],
+  ): boolean {
+    if (hostId === targetHostId || this.allowsAutomaticFallback(hostId)) {
+      return true;
+    }
+    return (
+      PICKED_AWAY_SANDBOX_SERVES_WHILE_PICK_CONNECTS &&
+      this.leaseFor(targetHostId, leases)?.status === "connecting" &&
+      this.firstReadyComputer(
+        targetHostId,
+        leases,
+        this.failoverRemoteOrder ?? this.mruEffectiveHostIds,
+      ) === null
+    );
   }
 
   private firstReadyComputer(
