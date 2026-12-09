@@ -16,6 +16,12 @@ export interface AddressedEnvironment {
 }
 
 interface PersonalEnvironment extends AddressedEnvironment {
+  /**
+   * The list answered and holds no Personal: the account has never used it
+   * (authn creates it on first use, not when a computer enrols). Not a
+   * failed read: nothing runs Personal.
+   */
+  readonly absent: boolean;
   readonly retry: () => void;
 }
 
@@ -24,8 +30,9 @@ const PENDING: AddressedEnvironment = { environmentId: null, resolved: false };
 
 /**
  * Personal's id, from `environment.list` (`ownerKind: "user"`). A list that
- * has no usable answer, or holds no Personal, names the host's own. A failed
- * refresh retains the last answer unless it explicitly refuses authority.
+ * has no usable answer, or holds no Personal, names the host's own; one that
+ * answered without Personal says so (`absent`). A failed refresh retains the
+ * last answer unless it explicitly refuses authority.
  */
 export function usePersonalEnvironment(enabled: boolean): PersonalEnvironment {
   const environments = useEnvironmentListQuery(enabled);
@@ -35,14 +42,19 @@ export function usePersonalEnvironment(enabled: boolean): PersonalEnvironment {
   }, [refetch]);
   const data = environmentReadData(environments);
   if (!enabled || (environments.isError && data === undefined))
-    return { ...HOST_OWN, retry };
-  if (data === undefined) return { ...PENDING, retry };
+    return { ...HOST_OWN, absent: false, retry };
+  if (data === undefined) return { ...PENDING, absent: false, retry };
   const personal = data.environments.find(
     (environment) => environment.ownerKind === "user",
   );
   return personal === undefined
-    ? { ...HOST_OWN, retry }
-    : { environmentId: personal.environmentId, resolved: true, retry };
+    ? { ...HOST_OWN, absent: true, retry }
+    : {
+        environmentId: personal.environmentId,
+        resolved: true,
+        absent: false,
+        retry,
+      };
 }
 
 /**

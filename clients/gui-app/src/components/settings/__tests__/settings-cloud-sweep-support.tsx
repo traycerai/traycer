@@ -207,8 +207,33 @@ const LAPTOP_HOST = {
   reachable: false,
 };
 
+let hostListAnswer:
+  | (() => Array<typeof STUDIO_HOST | typeof LAPTOP_HOST>)
+  | null = null;
+
+/**
+ * Replaces what the host inventory (`environment.host.list`) answers: the hosts
+ * it names, or a throw for a read that fails. Reset with each case.
+ */
+export function answerHostList(
+  answer: () => Array<typeof STUDIO_HOST | typeof LAPTOP_HOST>,
+): void {
+  hostListAnswer = answer;
+}
+
+let personalEnvironmentListed = true;
+
+/**
+ * Makes the environment list answer without a Personal row: the account has
+ * never used Personal. Reset with each case.
+ */
+export function listNoPersonalEnvironment(): void {
+  personalEnvironmentListed = false;
+}
+
 /** What the host inventory answers: the two computers, or what a listed team runs on. */
 function listedHosts(): Array<typeof STUDIO_HOST | typeof LAPTOP_HOST> {
+  if (hostListAnswer !== null) return hostListAnswer();
   if (!teamListed) return [STUDIO_HOST, LAPTOP_HOST];
   return teamHosts === "none" ? [] : [LAPTOP_HOST];
 }
@@ -508,6 +533,8 @@ export function registerSweepHarness(shell: WindowShell): void {
     resetRecords();
     expectedNullBoundReads = [];
     teamListed = false;
+    hostListAnswer = null;
+    personalEnvironmentListed = true;
     harness = mountTeamPageOnPoolBuild(poolSource("owner"), {
       "environment.list": () => ({
         environments: [
@@ -526,17 +553,21 @@ export function registerSweepHarness(shell: WindowShell): void {
                 },
               ]
             : []),
-          {
-            environmentId: "env-personal",
-            ownerKind: "user" as const,
-            ownerId: "user-me",
-            roomId: "room-personal",
-            label: "Personal",
-            effectiveRole: "owner" as const,
-            kind: "personal" as const,
-            hostCount: 2,
-            providerHandle: null,
-          },
+          ...(personalEnvironmentListed
+            ? [
+                {
+                  environmentId: "env-personal",
+                  ownerKind: "user" as const,
+                  ownerId: "user-me",
+                  roomId: "room-personal",
+                  label: "Personal",
+                  effectiveRole: "owner" as const,
+                  kind: "personal" as const,
+                  hostCount: 2,
+                  providerHandle: null,
+                },
+              ]
+            : []),
         ],
       }),
       "providers.list": () => ({ providers: [], native: null }),
