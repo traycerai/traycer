@@ -44,6 +44,7 @@ class BridgeViewController: CAPBridgeViewController {
         installCanvasPage()
         forwardStatusBarTaps()
         forwardQuoteRequests()
+        forwardMemoryPressure()
     }
 
     /// The web view with "Quote" in its text-selection edit menu
@@ -60,6 +61,20 @@ class BridgeViewController: CAPBridgeViewController {
     private func forwardQuoteRequests() {
         (webView as? QuoteEditMenuWebView)?.onQuoteRequested = { [weak self] in
             self?.bridge?.triggerWindowJSEvent(eventName: "traycerQuoteSelection")
+        }
+    }
+
+    /// Each memory pressure level reaches the page as the
+    /// `traycerMemoryPressure` window event with its `level`, so a canvas on
+    /// screen can step back as pressure rises. The app's document only.
+    private func forwardMemoryPressure() {
+        MemoryPressure.observe { [weak self] level in
+            DispatchQueue.main.async {
+                self?.bridge?.triggerWindowJSEvent(
+                    eventName: "traycerMemoryPressure",
+                    data: "{\"level\":\"\(level.rawValue)\"}"
+                )
+            }
         }
     }
 
