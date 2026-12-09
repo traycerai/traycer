@@ -12,6 +12,23 @@ import type {
   DraftImageSettled,
 } from "@traycer-clients/shared/platform/draft-images";
 import type { ImageAttachmentAttrs } from "@/components/chat/composer/editor/extensions/image-attachment-extension";
+import type {
+  DraftDocument,
+  DraftsListRequestV21,
+  DraftsListResponse,
+  DraftsReadBlobRequest,
+  DraftsReadBlobResponse,
+} from "@traycer/protocol/host";
+import {
+  hostRpcRegistry,
+  type HostRpcRegistry,
+} from "@traycer/protocol/host/index";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
+import { bytesToBase64 } from "@/lib/composer/image-base64";
 import type { DraftImageRootPoll } from "../../../../../desktop/src/electron-main/draft-images/draft-image-store";
 import {
   realDraftImagesMain,
@@ -25,6 +42,28 @@ import {
   NOOP_FILE_DROPS,
   makeHandle,
 } from "@/hooks/composer/__tests__/use-landing-composer-paste-test-helpers";
+
+const HOST_ID = "restore-host";
+
+type ResolveNamedHostClient = (
+  binding: null,
+  hostId: string,
+) => HostClient<HostRpcRegistry> | null;
+
+const mocks = vi.hoisted(() => ({
+  resolveNamedHostClient: vi.fn<ResolveNamedHostClient>(),
+}));
+
+vi.mock("@/lib/host/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
+  return { ...actual, getHostBindingSnapshot: () => null };
+});
+
+vi.mock("@/lib/host/binding-host-client", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/host/binding-host-client")>();
+  return { ...actual, resolveNamedHostClient: mocks.resolveNamedHostClient };
+});
 
 let desktopMain: DesktopStateTestMain;
 let images: RealDraftImagesMain;
@@ -330,5 +369,154 @@ describe("a draft image write holds its hash until its caller ends it", () => {
     const hashes = inserted[0].map((attrs) => attrs.hash);
     expect(hashes).toHaveLength(2);
     expect((await storedHashes()).sort()).toEqual([...hashes].sort());
+  });
+});
+
+describe("a restored draft's images", () => {
+  it("stay in main while a later image's restore is in flight, and the hold ends once the draft is installed", async () => {
+    const { store } = await openWindow();
+    const { prepareSavedDraft } =
+      await import("@/lib/tab-recovery/saved-draft");
+    const { useAuthStore } = await import("@/stores/auth/auth-store");
+    const { useLandingDraftStore } =
+      await import("@/stores/home/landing-draft-store");
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "owner-1", username: "owner-1" },
+    });
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+
+    const first = imageBytes("first restored image");
+    const second = imageBytes("second restored image!");
+    const hashes = [
+      await store.sha256Hex(first),
+      await store.sha256Hex(second),
+    ];
+    const bytesByHash = new Map([
+      [hashes[0], first],
+      [hashes[1], second],
+    ]);
+    const imageNode = (hash: string, bytes: Uint8Array): JsonContent => ({
+      type: "imageAttachment",
+      attrs: {
+        id: `node-${hash}`,
+        fileName: "image.png",
+        hash,
+        mimeType: "image/png",
+        size: bytes.byteLength,
+      },
+    });
+    const document: Extract<DraftDocument, { kind: "landing" }> = {
+      draftId: "restored-draft",
+      kind: "landing",
+      target: { epicId: null, chatId: null, blockId: null },
+      revision: 3,
+      lastTouchedAt: 3,
+      workspace: null,
+      supersedes: null,
+      ownerHostId: HOST_ID,
+      origin: "own",
+      adoption: { state: "adopted", hostId: HOST_ID },
+      publication: {
+        status: "unpublished",
+        lastPublishedAt: null,
+        publishedRevision: null,
+        halted: null,
+      },
+      portable: {
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                imageNode(hashes[0], first),
+                imageNode(hashes[1], second),
+              ],
+            },
+          ],
+        },
+        selection: null,
+        runSettings: null,
+        composerMode: "chat",
+        blobHashes: hashes,
+        closed: true,
+      },
+    };
+    const hostEntry = { ...mockLocalHostEntry, hostId: HOST_ID };
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "restore-request",
+      handlers: {
+        "drafts.readBlob": (
+          params: DraftsReadBlobRequest,
+        ): Promise<DraftsReadBlobResponse> => {
+          const bytes = bytesByHash.get(params.sha256);
+          if (bytes === undefined) return Promise.reject(new Error("no blob"));
+          return Promise.resolve({
+            ok: true,
+            bytesBase64: bytesToBase64(bytes),
+          });
+        },
+      },
+    });
+    messenger.setHandlerAtVersion(
+      "drafts.list",
+      DRAFT_LIST_OPTIONS.callerVersion,
+      (_params: DraftsListRequestV21): Promise<DraftsListResponse> =>
+        Promise.resolve({
+          drafts: [document],
+          tombstones: [],
+          snapshotSeq: 3,
+          scopeId: null,
+        }),
+    );
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: { invalidateHostScope: () => undefined },
+      messenger,
+      findHostById: (hostId) => (hostId === HOST_ID ? hostEntry : null),
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "restore-token",
+      }),
+    );
+    mocks.resolveNamedHostClient.mockReturnValue(
+      spine.createRequester(hostEntry),
+    );
+
+    // The second image's reply stays in transit after main stored it.
+    let arrive: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    const put = images.bridge.put.bind(images.bridge);
+    images.bridge.put = async (hash, bytes, revision) => {
+      const outcome = await put(hash, bytes, revision);
+      if (hash === hashes[1]) await held;
+      return outcome;
+    };
+
+    const restoring = prepareSavedDraft(
+      { kind: "draft", draftId: "restored-draft", hostId: HOST_ID, index: 0 },
+      () => true,
+    );
+    await waitFor(() => {
+      expect(images.answered.puts).toBe(2);
+    });
+
+    await reconcileAndCollect();
+    arrive();
+
+    expect(await restoring).toBe(true);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.some((draft) => draft.id === "restored-draft"),
+    ).toBe(true);
+    expect((await storedHashes()).sort()).toEqual([...hashes].sort());
+    expect(store.writeHeldHashKeys()).toEqual([]);
   });
 });

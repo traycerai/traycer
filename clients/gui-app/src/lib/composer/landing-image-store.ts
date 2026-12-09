@@ -403,11 +403,14 @@ export interface LandingImageWrite {
 
 /**
  * A restore its operation began: it stores bytes a document already names by
- * hash, only within that operation's lifetime.
+ * hash, only within that operation's lifetime, and holds what it stored until
+ * the operation ends, as a write does.
  */
 export interface LandingImageRestore {
   /** Store already-hashed bytes; `false`, writing nothing, on a digest mismatch. */
   putAtHash(hash: string, bytes: ImageBytes): Promise<boolean>;
+  /** As {@link LandingImageWrite.end}: once the document is installed or given up. */
+  end(): void;
 }
 
 /** The lifetime an operation beginning now writes under. */
@@ -440,25 +443,28 @@ export function startImageWriteUnder(revision: number): LandingImageWrite {
 }
 
 /**
- * The hashes each open write holds. Between a put seeding the session and its
- * caller inserting the image, nothing else roots the hash: a reconcile
- * releases a session entry no live root names, and the caller can still be
- * waiting on a sibling put or on its own next step when main polls. A write
- * joins this set at its first put and leaves it at `end`, so a write that
- * never puts costs nothing.
+ * The hashes each open write or restore holds. Between a put seeding the
+ * session and its caller inserting the image, nothing else roots the hash: a
+ * reconcile releases a session entry no live root names, and the caller can
+ * still be waiting on a sibling put or on its own next step when main polls.
+ * An operation joins this set at its first put and leaves it at `end`, so one
+ * that never puts costs nothing.
  */
 const writeHolds = new Set<ReadonlySet<string>>();
 
-function openWrite(lifetime: WriteLifetime): LandingImageWrite {
+/** One operation's holds: `hold` takes a hash until `end`, and nothing after. */
+function openWriteHold(): {
+  readonly hold: (hash: string) => void;
+  readonly end: () => void;
+} {
   const held = new Set<string>();
   let ended = false;
   return {
-    put: (bytes) =>
-      putUnder(lifetime, bytes, (hash) => {
-        if (ended) return;
-        held.add(hash);
-        writeHolds.add(held);
-      }),
+    hold: (hash) => {
+      if (ended) return;
+      held.add(hash);
+      writeHolds.add(held);
+    },
     end: () => {
       ended = true;
       writeHolds.delete(held);
@@ -466,7 +472,12 @@ function openWrite(lifetime: WriteLifetime): LandingImageWrite {
   };
 }
 
-/** Hashes an open write holds (`LandingImageWrite.end`). */
+function openWrite(lifetime: WriteLifetime): LandingImageWrite {
+  const { hold, end } = openWriteHold();
+  return { put: (bytes) => putUnder(lifetime, bytes, hold), end };
+}
+
+/** Hashes an open write or restore holds (`LandingImageWrite.end`). */
 export function writeHeldHashKeys(): string[] {
   const hashes = new Set<string>();
   for (const held of writeHolds) {
@@ -481,12 +492,15 @@ export function writeHeldHashKeys(): string[] {
  */
 export function startImageRestore(): LandingImageRestore {
   const lifetime = beginLifetime(false);
+  const { hold, end } = openWriteHold();
   return {
     putAtHash: async (hash, bytes) => {
       if ((await sha256Hex(bytes)) !== hash) return false;
+      hold(hash);
       await writeImageUnderHash(hash, bytes, lifetime);
       return true;
     },
+    end,
   };
 }
 

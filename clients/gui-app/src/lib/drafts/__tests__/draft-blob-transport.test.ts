@@ -73,14 +73,21 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/composer/landing-image-store")>();
   localReadMocks.real = actual.getImageBytes;
   localReadMocks.getImageBytes.mockImplementation(actual.getImageBytes);
-  const realPut = (hash: string, bytes: ImageBytes): Promise<boolean> =>
-    actual.startImageRestore().putAtHash(hash, bytes);
+  const realPut = (hash: string, bytes: ImageBytes): Promise<boolean> => {
+    const restore = actual.startImageRestore();
+    return restore.putAtHash(hash, bytes).finally(() => {
+      restore.end();
+    });
+  };
   localReadMocks.realPut = realPut;
   localReadMocks.putAtHash.mockImplementation(realPut);
   return {
     ...actual,
     getImageBytes: localReadMocks.getImageBytes,
-    startImageRestore: () => ({ putAtHash: localReadMocks.putAtHash }),
+    startImageRestore: () => ({
+      putAtHash: localReadMocks.putAtHash,
+      end: () => undefined,
+    }),
   };
 });
 
