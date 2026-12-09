@@ -310,6 +310,11 @@ let pendingRecheck: {
 // chain swallows each operation's settlement so one rejection can't wedge every
 // later change.
 let channelChangeQueue: Promise<void> = Promise.resolve();
+// Channel changes admitted and not yet finished. A download refuses to start
+// while any is pending: the change may already be past its own download guard,
+// and it resets the offer when it lands. Together with that guard, a download
+// and a channel change never overlap.
+let pendingChannelChanges = 0;
 // GitHub release discovery walks at most this many 100-item pages. Hitting the
 // cap with a still-full final page is surfaced as a discovery error rather than
 // "no update", so a real release beyond the cap is never mistaken for "up to
@@ -919,6 +924,8 @@ function publishNoNewerRelease(intent: DesktopAppUpdateCheckIntent): void {
   emitSnapshot({
     status: resolvedIntent === "manual" ? "up-to-date" : "idle",
     latestVersion: CURRENT_VERSION,
+    // Cleared with the version: no candidate is left for an epoch to describe.
+    latestCompatibilityEpoch: null,
     errorMessage: null,
     lastCheckedAt: new Date().toISOString(),
     lastCheckIntent: resolvedIntent,
@@ -1059,14 +1066,19 @@ export function setAllowPrereleaseUpdates(
   // generation/feed/snapshot - runs serialized, and the last admitted request
   // wins. Two windows requesting opposite channels can no longer interleave the
   // idempotence check across the async persistence and strand the wrong value.
+  pendingChannelChanges += 1;
   const run = channelChangeQueue.then(() =>
     performChannelChange(allowPrerelease),
   );
   // Keep the chain alive regardless of this operation's outcome so a rejected
   // persist can't wedge every subsequent channel change.
   channelChangeQueue = run.then(
-    () => undefined,
-    () => undefined,
+    () => {
+      pendingChannelChanges -= 1;
+    },
+    () => {
+      pendingChannelChanges -= 1;
+    },
   );
   return run;
 }
@@ -1699,6 +1711,11 @@ export function startUpdateDownload(): DesktopAppUpdateSnapshot {
   if (candidateGeneration !== channelGeneration) {
     return currentSnapshot;
   }
+  // A channel change in flight resets this offer when it lands, and its own
+  // check then offers the new channel's build.
+  if (pendingChannelChanges > 0) {
+    return currentSnapshot;
+  }
   downloadInProgress = true;
   downloadIntent = "manual";
   emitSnapshot({
@@ -1716,20 +1733,16 @@ export function startUpdateDownload(): DesktopAppUpdateSnapshot {
   // into the one `.catch`, so either way the download takes the single
   // reset/error transition in `handleUpdaterError`.
   let managedOrigins = selectedDesktopRelease?.origins !== undefined;
-  // The offer can be hours old, and staging ships several builds a day. The
-  // download asks again and fetches the newest build, so the restart does not
-  // land on a build that is already behind. A check still running finishes
-  // first, so the two cannot point the updater at different releases.
-  // Meanwhile the availability handlers may withdraw the offer, or a channel
-  // change may reset it. Either ends this download, success or failure, and the
-  // channel change's own check answers for the new channel.
-  const generation = channelGeneration;
-  const ended = () => !downloadInProgress || generation !== channelGeneration;
   void (async () => {
+    // The offer can be hours old, and staging ships several builds a day. Ask
+    // again and fetch the newest build, so the restart does not land on a
+    // build that is already behind. A check still running finishes first, so
+    // the two cannot point the updater at different releases. Either answer
+    // can withdraw the offer, which ends this download.
     await checkSettled;
-    if (ended()) return;
+    if (!downloadInProgress) return;
     const asked = await checkNewestRelease();
-    if (ended()) return;
+    if (!downloadInProgress) return;
     if (!asked) {
       publishNoNewerRelease("manual");
       return;
@@ -1765,7 +1778,6 @@ export function startUpdateDownload(): DesktopAppUpdateSnapshot {
     }
   })().catch((err: unknown) => {
     log.warn("[updater] download failed", credentialSafeLogValue(err));
-    if (generation !== channelGeneration) return;
     handleUpdaterError(err, managedOrigins);
   });
   return currentSnapshot;
