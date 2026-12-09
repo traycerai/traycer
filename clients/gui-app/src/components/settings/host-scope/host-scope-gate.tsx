@@ -29,6 +29,7 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { ComputerNeededActions } from "@/components/host/computer-needed-actions";
 import { useServedByCloud } from "@/lib/host/serving-decision";
+import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 
 // A host name inside this notice is the whole label of the action. The button
 // base is one line (`whitespace-nowrap`, `shrink-0`); these overrides let that
@@ -226,13 +227,32 @@ function HostUpdateNeededNotice(props: {
 function EmptyHostNotice(props: { readonly scope: HostScope }): ReactNode {
   const { scope } = props;
   const servedByCloud = useServedByCloud();
-  if (servedByCloud && !scope.isLoading) {
+  // A team's pages fill only from that team's own computer or sandbox, and
+  // the sandbox started here is a Personal one.
+  const teamPick = useEnvironmentPick().kind === "team";
+  const retry =
+    scope.retryEntryStatus === null ? null : (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={scope.retryEntryStatus}
+      >
+        Try again
+      </Button>
+    );
+  if (servedByCloud && !scope.isLoading && !teamPick) {
     return (
       <HostScopeNotice
         tone="idle"
         title={null}
         detail={null}
-        action={<ComputerNeededActions placement={null} />}
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <ComputerNeededActions placement={null} />
+            {retry}
+          </div>
+        }
         testId="host-scope-empty"
       />
     );
@@ -251,18 +271,7 @@ function EmptyHostNotice(props: { readonly scope: HostScope }): ReactNode {
       tone="idle"
       title={title}
       detail={detail}
-      action={
-        scope.retryEntryStatus === null ? null : (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={scope.retryEntryStatus}
-          >
-            Try again
-          </Button>
-        )
-      }
+      action={retry}
       testId="host-scope-empty"
     />
   );
@@ -336,7 +345,8 @@ export function UnreachableNotice(props: {
           : "No connection is available to this host."
       }
       action={
-        servedByCloud ? (
+        // A sandbox comes back by its own Resume; a second one would be billed.
+        servedByCloud && host.sandbox === null ? (
           <div className="flex flex-col items-start gap-2">
             {recovery}
             <ComputerNeededActions placement={null} />

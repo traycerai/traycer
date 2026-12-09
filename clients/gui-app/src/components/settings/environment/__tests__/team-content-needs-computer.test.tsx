@@ -17,6 +17,7 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
+import { reachableHost } from "./mcp-skills-test-support";
 import { handlers } from "./team-providers-test-support";
 import {
   mountTeamPage,
@@ -130,6 +131,26 @@ describe("a configuration's host-only content on Traycer cloud with no computer"
         ),
       ).toBeTruthy();
     });
+    expect(
+      screen.queryByRole("button", { name: "Start a sandbox" }),
+    ).toBeNull();
+  });
+
+  it("keeps Personal's line when the only listed computer is a stopped sandbox, and offers no second one", async () => {
+    serveFromCloud();
+    const harness = mountTeamPage(personalPoolSource(), {
+      ...handlers(() => []),
+      "environment.host.list": () => ({
+        hosts: [{ ...reachableHost, kind: "sandbox", reachable: false }],
+      }),
+    });
+    render(<TeamVariablesAndShells />, {
+      wrapper: withRunnerHost(harness.Wrapper),
+    });
+
+    expect(
+      await screen.findByText(/No computer running this team can be reached\./),
+    ).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "Start a sandbox" }),
     ).toBeNull();

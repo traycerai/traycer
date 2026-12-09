@@ -37,6 +37,8 @@ import {
   hostScopeFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { isConcealed } from "@/components/settings/host-scope/concealment-test-helpers";
 import {
   Popover,
@@ -359,6 +361,72 @@ describe("<HostScopeGate /> empty and failed states", () => {
     expect(notice.textContent).toContain(
       "It was removed from your account, or signed out. Nothing here can act on it.",
     );
+  });
+
+  it("offers no way back from a vanished pick when the app has no active host", () => {
+    render(
+      <HostScopeGate
+        scope={hostScopeFixture({
+          host: null,
+          status: "vanished",
+          vanishedHostId: "host-gone",
+          hostLabel: "host-gone",
+          activeHostId: null,
+          activeHost: null,
+        })}
+        skeleton={<div data-testid="skeleton" />}
+      >
+        <div data-testid="body" />
+      </HostScopeGate>,
+    );
+
+    expect(screen.getByTestId("host-scope-vanished")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /^Back to/ })).toBeNull();
+  });
+
+  it("offers no sandbox or computer under the notice of an unreachable sandbox host while Traycer cloud serves", () => {
+    mountTestSelectionAuthority({ hosts: [], pool: "ready" });
+    try {
+      render(
+        <HostScopeGate
+          scope={hostScopeFixture({
+            host: hostScopeOptionFixture({
+              hostId: "sandbox-stopped",
+              name: "Personal sandbox",
+              isLocalMachine: false,
+              connectable: false,
+              kind: "sandbox",
+              sandbox: {
+                state: "stopped",
+                frozen: false,
+                summary: null,
+                teamOwned: false,
+                ownerKind: "user",
+              },
+            }),
+            status: "unreachable",
+            activeHostId: null,
+            activeHost: null,
+            isViewingActive: false,
+          })}
+          skeleton={<div data-testid="skeleton" />}
+        >
+          <div data-testid="body" />
+        </HostScopeGate>,
+      );
+
+      expect(
+        screen.getByTestId("host-scope-unreachable").textContent,
+      ).toContain("Can't reach Personal sandbox from here");
+      expect(
+        screen.queryByRole("button", { name: "Start a sandbox" }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Connect a computer" }),
+      ).toBeNull();
+    } finally {
+      useSelectionAuthorityStore.getState().reset();
+    }
   });
 
   it("wraps Forget when the vanished host is one this screen still remembers", () => {

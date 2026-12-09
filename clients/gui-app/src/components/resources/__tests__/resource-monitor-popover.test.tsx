@@ -5208,6 +5208,26 @@ describe("ResourceMonitorPopover · host picker", () => {
     expect(returnToActive).toHaveBeenCalled();
   });
 
+  it("offers no way back to an active host for an unreachable pick when the app has none", () => {
+    hostScopeMock.scope = watchingSecondHostScope({
+      status: "unreachable",
+      activeHostId: null,
+      activeHost: null,
+    });
+    hostScopeMock.hasExplicitPick = true;
+    installStubFactory();
+    renderPopover();
+
+    fireEvent.click(screen.getByRole("button", { name: "Resources" }));
+
+    expect(
+      screen.getByTestId("resource-monitor-host-unavailable"),
+    ).not.toBeNull();
+    expect(
+      screen.queryByTestId("resource-monitor-host-return-to-active"),
+    ).toBeNull();
+  });
+
   it("holds the global stream mount out of the tree while the pick has not resolved its own client", () => {
     // Same scope as the test above - `hasExplicitPick: true`, no
     // `streamBinding`, `status: "unreachable"` - which makes
@@ -5502,6 +5522,26 @@ describe("ResourceMonitorPopover · host picker", () => {
       screen.getByTestId("resource-monitor-host-return-to-active"),
     );
     expect(returnToActive).toHaveBeenCalled();
+  });
+
+  it("offers no way back to an active host for a pick too old to stream when the app has none", () => {
+    hostScopeMock.scope = watchingSecondHostScope({
+      activeHostId: null,
+      activeHost: null,
+    });
+    hostScopeMock.hasExplicitPick = true;
+    hostScopeMock.streamBinding = fakeScopedStreamBinding();
+    globalResourcesUnsupportedMock.unsupported = true;
+    renderPopover();
+
+    fireEvent.click(screen.getByRole("button", { name: "Resources" }));
+
+    expect(
+      screen.getByTestId("resource-monitor-host-incompatible"),
+    ).not.toBeNull();
+    expect(
+      screen.queryByTestId("resource-monitor-host-return-to-active"),
+    ).toBeNull();
   });
 
   it("does not show the incompatible notice for the active host, even when unsupported", () => {

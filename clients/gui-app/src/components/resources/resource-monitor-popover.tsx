@@ -1124,15 +1124,23 @@ function ResourceMonitorHostUnavailableNotice(props: {
           ? "It was removed or signed out, so its processes can't be read."
           : "Process trees are streamed from the host itself, so they're unavailable while it's offline."}
       </p>
-      <button
-        type="button"
-        onClick={scope.returnToActive}
-        className="rounded-md px-1 py-0.5 text-ui-sm text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-        data-testid="resource-monitor-host-return-to-active"
-      >
-        Show the active host
-      </button>
+      <ShowActiveHost scope={scope} />
     </div>
+  );
+}
+
+/** Back to the active host, drawn only while there is one to show. */
+function ShowActiveHost(props: { readonly scope: HostScope }) {
+  if (props.scope.activeHost === null) return null;
+  return (
+    <button
+      type="button"
+      onClick={props.scope.returnToActive}
+      className="rounded-md px-1 py-0.5 text-ui-sm text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      data-testid="resource-monitor-host-return-to-active"
+    >
+      Show the active host
+    </button>
   );
 }
 
@@ -1164,14 +1172,7 @@ function ResourceMonitorHostIncompatibleNotice(props: {
         It&apos;s running an older Traycer host, which doesn&apos;t stream
         resource usage. Update it to see its processes here.
       </p>
-      <button
-        type="button"
-        onClick={scope.returnToActive}
-        className="rounded-md px-1 py-0.5 text-ui-sm text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-        data-testid="resource-monitor-host-return-to-active"
-      >
-        Show the active host
-      </button>
+      <ShowActiveHost scope={scope} />
     </div>
   );
 }

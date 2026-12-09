@@ -43,8 +43,11 @@ const NEED_OPENING: Readonly<Record<TeamHostNeed, string>> = {
  *   opening alone. Picking is no remedy when there is nothing to switch to;
  * - nothing runs it at all: a sandbox of the configuration's.
  *
- * Personal on Traycer cloud with no computer to reach gets "Start a sandbox"
- * and "Connect a computer" in place of the last two lines.
+ * Personal on Traycer cloud, with nothing listed that can be reached and no
+ * sandbox listed, gets "Start a sandbox" and "Connect a computer" in place of
+ * the third and last lines ("can be reached", "a sandbox of the
+ * configuration's"). A listed sandbox comes back by its own Resume, so its
+ * line stays.
  *
  * `Pick one.` is offered on `canSwitchViewingHost` — the same answer the
  * switch itself is drawn on — so the verb is never drawn where the picker
@@ -68,7 +71,13 @@ export function TeamContentNeedsHost(props: {
   // an inventory nobody read.
   if (scope.hosts.isPending) return null;
   const reachable = hosts.some((host) => scope.canSelectHost(host.hostId));
-  if (personal && servedByCloud && !scope.hosts.isError && !reachable)
+  if (
+    personal &&
+    servedByCloud &&
+    !scope.hosts.isError &&
+    !reachable &&
+    !hosts.some((host) => host.kind === "sandbox")
+  )
     return <ComputerNeededActions placement={null} />;
   return (
     <p

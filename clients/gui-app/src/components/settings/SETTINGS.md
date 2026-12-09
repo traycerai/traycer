@@ -1615,11 +1615,15 @@ to the ambient host.
 buttons, "Start a sandbox" and "Connect a computer"
 (`ComputerNeededActions`, `components/host/computer-needed-actions.tsx`):
 
-- the gate's empty notice is the two buttons alone;
+- the gate's empty notice is the two buttons alone, with "Try again" beside
+  them while a status read can be retried. A team pick keeps "No hosts to
+  show": only that team's own computer or sandbox fills its pages;
 - its unreachable notice keeps its line, with the two buttons under it, and
-  so does Host ▸ Overview's own offline notice;
+  so does Host ▸ Overview's own offline notice, for a computer only. A
+  sandbox comes back by its own Resume, and a second one would be billed;
 - a Personal card that needs a computer (`TeamContentNeedsHost`) shows them
-  in place of its line when no Personal computer can be reached;
+  in place of its line when nothing listed can be reached and no sandbox is
+  listed;
 - the tour's "Choose your agents" shows them in place of its status line.
 
 Here "Start a sandbox" has no chevron: it starts a Personal sandbox and makes
@@ -1627,7 +1631,8 @@ it the active computer (owner: "Personal only in Settings"). A team's sandbox
 is started only from a message box, the one surface it can be placed on.
 "Back to {name}" is drawn only while there is an active computer. With none,
 `returnToActive` lands on the first listed computer, which is the card
-already shown.
+already shown. The status bar's, the usage popover's and the resource
+monitor's "Show the active host" follow the same rule.
 
 **Permissions is the one host page with an application-scoped region.** Three
 of its five tabs are per machine - the judge is stored on the host, the

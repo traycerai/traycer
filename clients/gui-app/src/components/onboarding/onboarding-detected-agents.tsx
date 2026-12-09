@@ -1321,13 +1321,6 @@ function ProviderPhoneDescription(props: {
 }
 
 /**
- * The agents act's provider panel. Once past sign-in the host's
- * `providers.list` returns real state, so each row shows the CLI, its
- * one-liner, install + account status, and an enable/disable toggle. When no
- * host is reachable (cold desktop boot) the rows degrade to a quiet
- * "Unavailable" instead of erroring.
- */
-/**
  * The act's status: what was found, or, while Traycer cloud serves and no
  * computer can read the providers, "Start a sandbox" and "Connect a computer".
  */
@@ -1354,6 +1347,13 @@ function ProviderDiscoveryStatus(props: {
   );
 }
 
+/**
+ * The agents act's provider panel. Once past sign-in the host's
+ * `providers.list` returns real state, so each row shows the CLI, its
+ * one-liner, install + account status, and an enable/disable toggle. When no
+ * host is reachable (cold desktop boot) the rows degrade to a quiet
+ * "Unavailable" instead of erroring.
+ */
 export function OnboardingDetectedAgents() {
   // The agents act is on-screen and active while mounted, so keep the query
   // both enabled and subscribed to cache updates.

@@ -117,6 +117,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -149,6 +150,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useSettingsEnvironmentPickStore.setState({ pick: null });
   useSelectionAuthorityStore.getState().reset();
 });
 
@@ -213,6 +215,74 @@ describe("Hosts ▸ Overview while Traycer cloud serves and no computer is reach
       screen.getByRole("button", { name: "Connect a computer" }),
     ).not.toBeNull();
     expect(screen.queryByRole("button", { name: /^Back to/ })).toBeNull();
+  });
+
+  it("a team's Environment pick with no host keeps the plain notice and offers no sandbox", () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: "env-a" },
+    });
+    harness.scope = {
+      host: null,
+      status: "unreachable",
+      accountHasRegisteredHost: true,
+    };
+    renderOverview();
+
+    expect(screen.getByText("No hosts to show")).not.toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Start a sandbox" }),
+    ).toBeNull();
+  });
+
+  it("a stopped Personal sandbox keeps its offline notice and offers no second sandbox", () => {
+    harness.scope = {
+      host: hostScopeOptionFixture({
+        hostId: "stopped-sandbox",
+        name: "Personal sandbox",
+        isLocalMachine: false,
+        connectable: false,
+        kind: "sandbox",
+        sandbox: {
+          state: "stopped",
+          frozen: false,
+          summary: null,
+          teamOwned: false,
+          ownerKind: "user",
+        },
+      }),
+      status: "unreachable",
+      activeHost: null,
+      activeHostId: null,
+      isViewingActive: false,
+    };
+    renderOverview();
+
+    expect(
+      screen.getByTestId("host-overview-offline-notice").textContent,
+    ).toContain("Can't reach Personal sandbox");
+    expect(
+      screen.queryByRole("button", { name: "Start a sandbox" }),
+    ).toBeNull();
+  });
+
+  it("a brand-new account whose entry check failed gets Try again beside the two buttons, and it retries", () => {
+    const retry = vi.fn();
+    harness.scope = {
+      host: null,
+      status: "unreachable",
+      retryEntryStatus: retry,
+    };
+    renderOverview();
+
+    expect(
+      screen.getByRole("button", { name: "Start a sandbox" }),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(retry).toHaveBeenCalledOnce();
   });
 
   it("Start a sandbox creates the Personal sandbox and makes it the app's computer once it is listed and ready", async () => {

@@ -9,14 +9,13 @@ import { Button } from "@/components/ui/button";
 import { HostUpdateDrainGateRow } from "@/components/settings/host-scope/host-registry-updates";
 import { HostOverviewOperationCard } from "@/components/settings/panels/host-overview-operation-card";
 import { ComputerNeededActions } from "@/components/host/computer-needed-actions";
-import { useServedByCloud } from "@/lib/host/serving-decision";
 
 /**
  * The strip between the Overview's header and its tab bar: what is happening
  * to this host right now, on every tab.
  *
  * Top to bottom and only while each applies: the offline notice (with "Start
- * a sandbox" and "Connect a computer" under it while Traycer cloud serves), the update
+ * a sandbox" and "Connect a computer" under it while `computerNeeded`), the update
  * card (the host's own report) and the account's wait on open work. At rest
  * it draws nothing, so a healthy, current host's header sits directly on the
  * tab bar. There is only ever one wait on screen: the panel withholds the
@@ -46,6 +45,11 @@ export interface HostOverviewNoticesProps {
    */
   readonly offlineRetryPending: boolean;
   /**
+   * Traycer cloud serves and this host is a computer, not a sandbox: "Start a
+   * sandbox" and "Connect a computer" go under the offline notice.
+   */
+  readonly computerNeeded: boolean;
+  /**
    * The update operation the host reports, or `null` for none. A QUIET view
    * is `null` too: the card is for an operation, and when there is none the
    * answer card on Updates is the whole story (the landing banner hides on
@@ -63,7 +67,6 @@ export interface HostOverviewNoticesProps {
 export function HostOverviewNotices(
   props: HostOverviewNoticesProps,
 ): ReactNode {
-  const servedByCloud = useServedByCloud();
   if (
     !props.previousAccount &&
     props.offlineNotice === null &&
@@ -116,7 +119,7 @@ export function HostOverviewNotices(
           {retry}
         </div>
       )}
-      {servedByCloud && props.offlineNotice !== null ? (
+      {props.computerNeeded && props.offlineNotice !== null ? (
         <ComputerNeededActions placement={null} />
       ) : null}
       {props.operation === null ? null : (
