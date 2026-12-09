@@ -624,7 +624,7 @@ describe("usePersonalHostScope under the Environment dropdown's pick", () => {
 });
 
 describe("Settings page across a real relay return", () => {
-  it("keeps its dropdown and requester when another fallback precedes the return", async () => {
+  it("follows the serving computer through a fallback, a relay return and a new pick", async () => {
     const a = "host-a";
     const b = "host-b";
     const c = "host-c";
@@ -748,12 +748,12 @@ describe("Settings page across a real relay return", () => {
       expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(c);
       expect(
         screen.getByTestId("environment-picker-trigger").textContent,
-      ).toContain(b);
-      expect(screen.getByTestId("page-requester").textContent).toBe(b);
+      ).toContain(c);
+      expect(screen.getByTestId("page-requester").textContent).toBe(c);
       {
         const count = harness.requests.length;
         fireEvent.click(screen.getByTestId("page-requester"));
-        await waitFor(() => expect(harness.requests.slice(count)).toEqual([b]));
+        await waitFor(() => expect(harness.requests.slice(count)).toEqual([c]));
       }
       await act(async () => {
         await new Promise<void>((resolve) => {
@@ -768,12 +768,12 @@ describe("Settings page across a real relay return", () => {
       expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(a);
       expect(
         screen.getByTestId("environment-picker-trigger").textContent,
-      ).toContain(b);
-      expect(screen.getByTestId("page-requester").textContent).toBe(b);
+      ).toContain(a);
+      expect(screen.getByTestId("page-requester").textContent).toBe(a);
       {
         const count = harness.requests.length;
         fireEvent.click(screen.getByTestId("page-requester"));
-        await waitFor(() => expect(harness.requests.slice(count)).toEqual([b]));
+        await waitFor(() => expect(harness.requests.slice(count)).toEqual([a]));
       }
       await act(async () => {
         await client.activate(c);
@@ -781,12 +781,12 @@ describe("Settings page across a real relay return", () => {
       expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(c);
       expect(
         screen.getByTestId("environment-picker-trigger").textContent,
-      ).toContain(b);
-      expect(screen.getByTestId("page-requester").textContent).toBe(b);
+      ).toContain(c);
+      expect(screen.getByTestId("page-requester").textContent).toBe(c);
       {
         const count = harness.requests.length;
         fireEvent.click(screen.getByTestId("page-requester"));
-        await waitFor(() => expect(harness.requests.slice(count)).toEqual([b]));
+        await waitFor(() => expect(harness.requests.slice(count)).toEqual([c]));
       }
       rendered.unmount();
     } finally {
