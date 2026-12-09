@@ -1,7 +1,13 @@
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { RemoteSessionEvidence } from "@traycer/protocol/host-transport/remote/session";
 import { RESTART_INTENT_EPISODE_MS } from "../../host-selection/selection-authority-engine";
 import type { TransportEvidenceReporter } from "../../host-selection/transport-evidence";
+import type { HostDoorObserver } from "../host-door-state";
 import type { TimerHandle } from "../timer-handle";
+import {
+  liveRemoteSessionHostIds,
+  subscribeRemoteSessionReadiness,
+} from "./active-remote-sessions";
 
 /**
  * The evidence sink for sessions to the server pool. The pool is not a host
@@ -24,6 +30,10 @@ import type { TimerHandle } from "../timer-handle";
  * {@link RESTART_INTENT_EPISODE_MS}, a repeat of the same tombstone never
  * extends it, and the peer's own `expiresAt` is its clock, so it is not read.
  * A session that opens again ends the hold early.
+ *
+ * It also keeps the pool's refusal of THIS APP's version ({@link versionDoor}),
+ * which the authority never hears: the pool is not a host it may choose, so
+ * nothing there can turn the refusal into "update this app".
  */
 export class PoolSessionPresence implements RemoteSessionEvidence<"pool-direct"> {
   private readonly now: () => number;
@@ -34,6 +44,9 @@ export class PoolSessionPresence implements RemoteSessionEvidence<"pool-direct">
   private readonly seenTombstoneIds = new Map<string, Set<string>>();
   private readonly listeners = new Set<() => void>();
   private reporter: TransportEvidenceReporter | null = null;
+  /** Pool host id to the user whose session the pool refused. */
+  private readonly versionRefusals = new Map<string, string>();
+  private stopWatchingSessions: (() => void) | null = null;
 
   constructor(now: () => number) {
     this.now = now;
@@ -53,6 +66,39 @@ export class PoolSessionPresence implements RemoteSessionEvidence<"pool-direct">
   isRestartExpected(hostId: string): boolean {
     const hold = this.holds.get(hostId);
     return hold !== undefined && this.now() < hold.until;
+  }
+
+  /** Whether `hostId`'s pool refused this app's version and has not admitted it since. */
+  refusesAppVersion(hostId: string): boolean {
+    return this.versionRefusals.has(hostId);
+  }
+
+  /**
+   * The door a pool session to `hostId` for `userId` reports its `open`
+   * answers to. A refusal is kept only when the pool names this app as the
+   * side to update; one that names the pool, or any other fatal, keeps
+   * nothing, so it reads as today's unreachable pool.
+   *
+   * Kept until the pool admits this app, or until no current session to the
+   * pool remains for that user: sign-out, an account change and the session's
+   * teardown all retire it. A session rebuilt after the fatal keeps it, so
+   * the card does not flicker while the next dial is answered.
+   */
+  versionDoor(hostId: string, userId: string): HostDoorObserver {
+    return {
+      refused: (details) => {
+        if (!namesThisAppOutdated(details)) {
+          return;
+        }
+        this.versionRefusals.set(hostId, userId);
+        this.watchSessions();
+        this.notify();
+      },
+      admitted: () => {
+        this.forgetVersionRefusal(hostId);
+        return () => {};
+      },
+    };
   }
 
   subscribe(listener: () => void): () => void {
@@ -127,6 +173,30 @@ export class PoolSessionPresence implements RemoteSessionEvidence<"pool-direct">
     this.notify();
   }
 
+  private watchSessions(): void {
+    if (this.stopWatchingSessions !== null) {
+      return;
+    }
+    this.stopWatchingSessions = subscribeRemoteSessionReadiness(() => {
+      for (const [hostId, userId] of [...this.versionRefusals]) {
+        if (!liveRemoteSessionHostIds(userId).includes(hostId)) {
+          this.forgetVersionRefusal(hostId);
+        }
+      }
+    });
+  }
+
+  private forgetVersionRefusal(hostId: string): void {
+    if (!this.versionRefusals.delete(hostId)) {
+      return;
+    }
+    if (this.versionRefusals.size === 0) {
+      this.stopWatchingSessions?.();
+      this.stopWatchingSessions = null;
+    }
+    this.notify();
+  }
+
   private endHold(hostId: string): void {
     if (!this.holds.has(hostId)) {
       return;
@@ -148,6 +218,13 @@ export class PoolSessionPresence implements RemoteSessionEvidence<"pool-direct">
       listener();
     }
   }
+}
+
+function namesThisAppOutdated(details: FatalErrorDetails): boolean {
+  return (
+    details.code === "INCOMPATIBLE" &&
+    details.upgradeGuidance?.clientShouldUpgrade === true
+  );
 }
 
 /** The app's one pool evidence sink. */

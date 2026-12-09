@@ -192,8 +192,9 @@ export function createReadCursorHostFixture(initial: {
 }
 
 /**
- * Removes `AbortSignal.any`, as the iOS 15.5 WebView floor has none: the
- * property is gone, not stubbed. Returns the call that puts it back.
+ * Removes `AbortSignal.any`, as a runtime below the phone's WebView floor
+ * (`clients/mobile/platform-floor.json`) has none: the property is gone, not
+ * stubbed. Returns the call that puts it back.
  */
 export function removeNativeAbortAny(): () => void {
   const original = Object.getOwnPropertyDescriptor(AbortSignal, "any");

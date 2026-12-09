@@ -204,7 +204,9 @@ surface does not wait for a host: a host query returns `computerNeeded`
 (`HostQueryResult`), a task panel's pin carries it, and the surface draws
 `ComputerNeededState` in place. Only a reader of the derivation itself (window
 narration, a door cover, the boot and readiness cards, the account menu's
-checked row) reads the authority's pick, `useDerivedEffectiveHostId()`.
+checked row) reads the authority's pick, `useDerivedEffectiveHostId()`, and
+so does the landing drafts' home host (the draft mirror, under an honoured
+composer pin): a failover alone must not make the pick's drafts foreign.
 Settings ▸ Activate and the account menu's Host section are the only UI
 gestures that change the pick,
 both through the one seam (`useMakeActiveHost`); no other picker writes it, and

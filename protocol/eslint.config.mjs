@@ -5,6 +5,7 @@ import {
   linterOptionsConfig,
 } from "../eslint/flat-base.mjs";
 import { traycerTypeSafetyRestrictions } from "../eslint/traycer-type-safety-rules.mjs";
+import { platformFloorEslint } from "../eslint/platform-floor-compat.mjs";
 
 export default tseslint.config(
   { ignores: [...commonIgnores] },
@@ -25,4 +26,6 @@ export default tseslint.config(
       "no-restricted-syntax": ["error", ...traycerTypeSafetyRestrictions],
     },
   },
+  // Bundled into the app, so held to the platform floor.
+  platformFloorEslint(["src/**/*.ts"]),
 );

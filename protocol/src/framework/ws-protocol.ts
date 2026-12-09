@@ -175,6 +175,15 @@ export const CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1 =
   "profile.refusalCodes/1";
 
 /**
+ * Client-to-host capability: this client reads
+ * {@link FatalErrorDetails.taskUnavailable}. It shows a task the cloud cannot
+ * open by its reason, and backs off repeated memory-full ends. A pool gives a
+ * reason only to an open that lists this name; any other caller gets the
+ * answer it got before pools gave reasons.
+ */
+export const CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1 = "epic.taskUnavailable/1";
+
+/**
  * The socket-level keepalive a session's client sends and the peer answers,
  * as TEXT frames beside the binary mux frames.
  *

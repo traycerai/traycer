@@ -184,6 +184,10 @@ import type {
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import {
+  retiredMobilePreferredHostKeyPrefix,
+  scopedPersistKey,
+} from "@traycer-clients/gui-app/src/lib/persist/keys";
+import {
   disconnectSlackAppViaHttp,
   fetchSlackAppManifestViaHttp,
   mintSlackAppInstallUrlViaHttp,
@@ -738,12 +742,27 @@ export class MobileRunnerHost implements IRunnerHost {
       localHostEnsure: unavailableLocalHostEnsurePort,
       localOutage: inertLocalHostOutageSignal,
       preferredStore: this.selectionPreferredStore,
+      // An account change here is a sign-out and then a sign-in, and each
+      // account's pick is its own (`MobilePreferredHostStore`), so it outlives
+      // the sign-out. Clear local app state deletes it.
+      preferenceRetiredByCredentials: true,
       clock: systemAuthorityClock,
       newIncarnationId: createIncrementingIncarnationIds(),
       log: silentAuthorityLog,
       poolConfigured: this.poolBaseUrl.length > 0,
     });
     this.selectionAuthority = this.selectionAuthorityMount.client;
+    // In a browser, another tab of the app that picks a computer writes the
+    // same key; this tab's engine reads it again. A phone has one web view,
+    // so no such event comes.
+    window.addEventListener("storage", (event) => {
+      const { identityKey } = this.selectionIdentity.current();
+      if (
+        identityKey !== null &&
+        (event.key === null || event.key === preferredHostKey(identityKey))
+      )
+        this.selectionAuthorityMount.engine.reloadPreferredHost();
+    });
     // The identity port follows the token store: the stored credential IS the
     // phone's signed-in identity (there is no separate auth-session process).
     // The generation advances only when the USER changes - `syncSelectionId`
@@ -3507,14 +3526,20 @@ class MobileNoopTrayState implements ITrayState {
 
 /**
  * Identity-bucketed preferred-host persistence for the in-window authority,
- * durable across launches via `localStorage` (the WebView's storage survives
- * app restarts; only an uninstall clears it). Bucketing by identity keeps the
- * "another account inherits nothing" property the desktop store has.
+ * durable across launches and sign-outs via `localStorage`, under the app's
+ * persisted prefix so Clear local app state removes it. Bucketing by identity
+ * keeps the "another account inherits nothing" property the desktop store has.
+ * Every pick an older build stored under its own key is moved here when the
+ * store is built, before the authority first reads it.
  *
  * A failed READ is genuinely "no preference" (first-run answer); a failed
  * WRITE is reported so the engine can treat the preference as unsaved.
  */
 class MobilePreferredHostStore implements PreferredHostStore {
+  constructor() {
+    moveRetiredPreferredHosts();
+  }
+
   load(identityKey: string | null): string | null {
     if (identityKey === null) return null;
     try {
@@ -3543,5 +3568,32 @@ class MobilePreferredHostStore implements PreferredHostStore {
 }
 
 function preferredHostKey(identityKey: string): string {
-  return `traycer.mobile.preferred-host.${identityKey}`;
+  return scopedPersistKey("preferred-host", identityKey);
+}
+
+/**
+ * Moves every account's pick from an older build's key: copied only where the
+ * account has none under the persisted key, and the old key always removed, so
+ * no account's old pick waits outside what Clear sweeps.
+ */
+function moveRetiredPreferredHosts(): void {
+  const prefix = retiredMobilePreferredHostKeyPrefix();
+  try {
+    const storage = window.localStorage;
+    const retiredKeys: string[] = [];
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key !== null && key.startsWith(prefix)) retiredKeys.push(key);
+    }
+    for (const retiredKey of retiredKeys) {
+      const hostId = storage.getItem(retiredKey);
+      const key = preferredHostKey(retiredKey.slice(prefix.length));
+      if (hostId !== null && storage.getItem(key) === null) {
+        storage.setItem(key, hostId);
+      }
+      storage.removeItem(retiredKey);
+    }
+  } catch {
+    // Storage that cannot be read holds nothing to move; the next launch tries.
+  }
 }
