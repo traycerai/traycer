@@ -88,14 +88,6 @@ export interface FakeBridgePair {
    */
   setDelivery(next: FakeBridgeDelivery): void;
   /**
-   * Holds the next matching frame from main to worker without queuing other
-   * frames. Later frames overtake the held one, a reordering production's
-   * single, in-order port never makes, so a test that holds a frame to delay
-   * its answer reaches states production cannot; `holdMainFramesFrom` keeps
-   * the order.
-   */
-  holdNextMainFrame(matches: (message: unknown) => boolean): () => void;
-  /**
    * Holds the next matching frame from main to worker and every main frame
    * after it, in order, as a slow worker would; the answer delivers them.
    */
@@ -118,8 +110,6 @@ export function createFakeBridgePair(
   // `setDelivery`. Read at each delivery rather than captured, so a flip
   // applies to every frame after it and to none before.
   let deliveryMode: FakeBridgeDelivery = delivery;
-  let heldMainMatch: ((message: unknown) => boolean) | null = null;
-  let releaseHeldMainFrame: (() => void) | null = null;
   let fifoMainMatch: ((message: unknown) => boolean) | null = null;
   let fifoMainFrames: Array<() => void> | null = null;
 
@@ -159,11 +149,6 @@ export function createFakeBridgePair(
         if (record === fromMain && fifoMainMatch?.(delivered) === true) {
           fifoMainMatch = null;
           fifoMainFrames = [deliver];
-          return;
-        }
-        if (record === fromMain && heldMainMatch?.(delivered) === true) {
-          heldMainMatch = null;
-          releaseHeldMainFrame = deliver;
           return;
         }
         if (deliveryMode === "sync") {
@@ -241,18 +226,6 @@ export function createFakeBridgePair(
     },
     setDelivery(next): void {
       deliveryMode = next;
-    },
-    holdNextMainFrame(matches): () => void {
-      if (heldMainMatch !== null || releaseHeldMainFrame !== null) {
-        throw new Error("fake bridge pair already has a held main frame");
-      }
-      heldMainMatch = matches;
-      return () => {
-        heldMainMatch = null;
-        const release = releaseHeldMainFrame;
-        releaseHeldMainFrame = null;
-        release?.();
-      };
     },
     holdMainFramesFrom(matches): () => void {
       if (fifoMainMatch !== null || fifoMainFrames !== null) {
