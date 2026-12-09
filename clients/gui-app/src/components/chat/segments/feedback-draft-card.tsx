@@ -8,7 +8,7 @@ import {
   type ChatTileSessionValue,
 } from "@/components/chat/chat-tile-session-context";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { useChatComputerUnreachable } from "@/hooks/chats/use-chat-computer-unreachable";
+import { useChatComputerOutOfReach } from "@/hooks/chats/use-chat-computer-out-of-reach";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
 import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -132,9 +132,11 @@ function LiveFeedbackDraftCard(
     session.address,
     hostId,
   );
+  // A tile bound to Traycer cloud names no computer of the chat's, so only a
+  // computer the tile is bound to can be the one reported unreachable.
   const held = feedbackDraftHold(
     handle?.servingHostId === POOL_HOST_ID,
-    useChatComputerUnreachable(),
+    useChatComputerOutOfReach() && hostId !== POOL_HOST_ID,
   );
   const canAct = useStore(
     handle === null ? noSessionActSlice : handle.store,

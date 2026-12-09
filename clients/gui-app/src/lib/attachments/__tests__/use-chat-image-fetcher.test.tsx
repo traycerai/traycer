@@ -162,7 +162,7 @@ function scopeAt(
     chatId: CHAT_ID,
     hostId,
     servingHostId: hostId,
-    computerUnreachable: false,
+    computerOutOfReach: false,
     hostVersion,
     client: withClient ? stubClient : null,
   };

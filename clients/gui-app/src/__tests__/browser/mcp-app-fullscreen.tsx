@@ -430,7 +430,7 @@ if (container !== null) {
                     chatId: "chat-1",
                     hostId: "host-1",
                     servingHostId: "host-1",
-                    computerUnreachable: false,
+                    computerOutOfReach: false,
                     hostVersion: null,
                     client: null,
                   }}

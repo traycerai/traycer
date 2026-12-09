@@ -10,6 +10,9 @@ export const readAtRestState: {
   peers: { readonly spine: HostClient<HostRpcRegistry> } | null;
 } = { peers: null };
 
+/** The host the tile under test is bound to; `null` is the chat's computer. */
+export const tabHostState: { hostId: string | null } = { hostId: null };
+
 /** The host directory as the reachability reading sees it. */
 export interface DirectoryReading {
   readonly entries: readonly HostDirectoryEntry[] | undefined;

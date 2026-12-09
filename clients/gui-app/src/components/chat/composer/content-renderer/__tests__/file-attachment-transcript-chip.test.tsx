@@ -62,7 +62,7 @@ const SCOPE: ChatAttachmentScopeValue = {
   chatId: "chat-1",
   hostId: HOST_ID,
   servingHostId: HOST_ID,
-  computerUnreachable: false,
+  computerOutOfReach: false,
   hostVersion: null,
   client: null,
 };

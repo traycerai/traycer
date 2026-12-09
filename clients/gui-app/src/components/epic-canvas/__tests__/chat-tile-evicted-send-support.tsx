@@ -38,6 +38,7 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -498,7 +499,10 @@ export interface Mounted {
   readonly queryClient: QueryClient;
 }
 
-function mountEvictedTile(source: ChatSourceFixture): Mounted {
+function mountEvictedTile(
+  source: ChatSourceFixture,
+  tabHostId: string,
+): Mounted {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -532,9 +536,9 @@ function mountEvictedTile(source: ChatSourceFixture): Mounted {
                     source.starterUserId,
                   )}
                 >
-                  <TabHostProvider hostId={HOST_ID}>
+                  <TabHostProvider hostId={tabHostId}>
                     <ChatTile
-                      node={CHAT_ARTIFACT}
+                      node={{ ...CHAT_ARTIFACT, hostId: tabHostId }}
                       viewTabId="tab-evicted-send"
                       tileId="pane-evicted-send"
                       isActive
@@ -551,20 +555,33 @@ function mountEvictedTile(source: ChatSourceFixture): Mounted {
   return { witnessClient, witness, queryClient };
 }
 
-export async function mountOnThePool(
+export function mountOnThePool(
   access: ChatAccessFixture,
   source: ChatSourceFixture,
 ): Promise<Mounted> {
-  const mounted = mountEvictedTile(source);
-  await waitFor(() => {
-    expect(mounted.witnessClient.sessions).toHaveLength(1);
-  });
-  act(() => {
-    mounted.witnessClient.sessions[0]?.emit(
-      { kind: "serving", hasBinaryPayload: false, serving: AT_REST },
-      null,
-    );
-  });
+  return mountOnThePoolBoundTo(HOST_ID, access, source);
+}
+
+/** The tile's bound host is `tabHostId`: its node and its tab both carry it. */
+export async function mountOnThePoolBoundTo(
+  tabHostId: string,
+  access: ChatAccessFixture,
+  source: ChatSourceFixture,
+): Promise<Mounted> {
+  const mounted = mountEvictedTile(source, tabHostId);
+  // A tile bound to Traycer cloud has no computer to watch: it reads the chat
+  // from the cloud without the serving witness.
+  if (tabHostId !== POOL_HOST_ID) {
+    await waitFor(() => {
+      expect(mounted.witnessClient.sessions).toHaveLength(1);
+    });
+    act(() => {
+      mounted.witnessClient.sessions[0]?.emit(
+        { kind: "serving", hasBinaryPayload: false, serving: AT_REST },
+        null,
+      );
+    });
+  }
   await waitFor(() => {
     expect(streams).toHaveLength(1);
   });

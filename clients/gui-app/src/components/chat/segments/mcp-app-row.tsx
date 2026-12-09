@@ -26,7 +26,8 @@ import type { JsonObject } from "@traycer/protocol/persistence/chat-sync/json";
 import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
 import type { ToolCallMcpAppStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
-import { useChatComputerUnreachable } from "@/hooks/chats/use-chat-computer-unreachable";
+import { useChatComputerOutOfReach } from "@/hooks/chats/use-chat-computer-out-of-reach";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { quotedHostReference } from "@/lib/host/host-name";
@@ -916,7 +917,13 @@ function UnreachableNotice(props: {
   readonly reason: McpAppUnreachableReason;
 }) {
   const copy = UNREACHABLE_COPY[props.reason](props.server);
-  const onComputer = useChatComputerUnreachable() && props.reason === "offline";
+  // Named only for a computer known to be unreachable: a tile bound to
+  // Traycer cloud names none, and keeps the offline notice's own words.
+  const scope = useChatAttachmentScope();
+  const onComputer =
+    useChatComputerOutOfReach() &&
+    scope?.hostId !== POOL_HOST_ID &&
+    props.reason === "offline";
   return (
     <div
       role="status"

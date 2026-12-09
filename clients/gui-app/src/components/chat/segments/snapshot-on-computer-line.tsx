@@ -1,15 +1,15 @@
 import type { ReactNode } from "react";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import { useHostReachability } from "@/hooks/agent/use-host-reachability";
+import { useOutOfReachComputerLabel } from "@/hooks/chats/use-chat-computer-out-of-reach";
 import { quotedHostReference } from "@/lib/host/host-name";
 
 /**
- * A transcript diff whose chat's computer is unreachable
- * (`useChatComputerUnreachable`): its snapshot blobs live only on that
+ * A transcript diff whose chat's computer cannot be asked
+ * (`useChatComputerOutOfReach`): its snapshot blobs live only on that
  * computer, so the row asks nothing and says where the change is.
  */
 export function SnapshotOnComputerLine(): ReactNode {
-  const { hostLabel } = useHostReachability(useTabHostId());
+  const hostLabel = useOutOfReachComputerLabel(useTabHostId());
   return (
     <div
       className="text-ui-sm text-muted-foreground"

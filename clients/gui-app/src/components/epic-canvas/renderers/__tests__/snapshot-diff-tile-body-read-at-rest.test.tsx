@@ -117,6 +117,7 @@ vi.mock("@/components/diff/diff-content-primitive", () => ({
 function renderTile(
   node: SnapshotDiffTileRef,
   directory: HostDirectoryReading,
+  tabHostId: string,
 ): void {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -124,7 +125,7 @@ function renderTile(
   render(
     <QueryClientProvider client={queryClient}>
       <HostDirectoryReadingContext value={directory}>
-        <TabHostProvider hostId={HOST_ID}>
+        <TabHostProvider hostId={tabHostId}>
           <TileFindScope
             node={node}
             viewTabId="view-1"
@@ -195,7 +196,7 @@ describe("<SnapshotDiffTileBody /> in a chat whose computer is unreachable", () 
     serveChatFrom(POOL_HOST_ID);
     const node = segmentTile();
 
-    renderTile(node, COMPUTER.unreachable);
+    renderTile(node, COMPUTER.unreachable, HOST_ID);
 
     const banner = screen.getByTestId(`snapshot-diff-on-computer-${node.id}`);
     expect(banner.textContent).toContain(
@@ -208,7 +209,7 @@ describe("<SnapshotDiffTileBody /> in a chat whose computer is unreachable", () 
     serveChatFrom(POOL_HOST_ID);
     const node = cumulativeTile();
 
-    renderTile(node, COMPUTER.unreachable);
+    renderTile(node, COMPUTER.unreachable, HOST_ID);
 
     expect(
       screen.getByTestId(`snapshot-diff-on-computer-${node.id}`),
@@ -229,7 +230,7 @@ describe("<SnapshotDiffTileBody /> in a chat whose computer is not known to be u
       serveChatFrom(POOL_HOST_ID);
       const node = segmentTile();
 
-      renderTile(node, COMPUTER[reachability]);
+      renderTile(node, COMPUTER[reachability], HOST_ID);
 
       expect(
         screen.queryByTestId(`snapshot-diff-on-computer-${node.id}`),
@@ -245,7 +246,7 @@ describe("<SnapshotDiffTileBody /> in a chat whose computer is not known to be u
     serveChatFrom(HOST_ID);
     const node = segmentTile();
 
-    renderTile(node, COMPUTER.reachable);
+    renderTile(node, COMPUTER.reachable, HOST_ID);
 
     expect(
       screen.queryByTestId(`snapshot-diff-on-computer-${node.id}`),
@@ -255,4 +256,26 @@ describe("<SnapshotDiffTileBody /> in a chat whose computer is not known to be u
       enabled: true,
     });
   });
+});
+
+describe("<SnapshotDiffTileBody /> bound to Traycer cloud", () => {
+  it.each([
+    ["segment", segmentTile],
+    ["cumulative", cumulativeTile],
+  ] as const)(
+    "sends no %s read and names the host, whatever the directory says of a computer",
+    (_name, makeTile) => {
+      serveChatFrom(POOL_HOST_ID);
+      const node = makeTile();
+
+      renderTile(node, COMPUTER.reachable, POOL_HOST_ID);
+
+      const banner = screen.getByTestId(`snapshot-diff-on-computer-${node.id}`);
+      expect(banner.textContent).toContain(
+        "This change is on the host, which is currently unreachable.",
+      );
+      expect(enabledValues(state.segmentReads)).toEqual([false]);
+      expect(enabledValues(state.cumulativeReads)).toEqual([false]);
+    },
+  );
 });

@@ -69,7 +69,9 @@ import {
   SnapshotDiffOnComputerBanner,
   SnapshotDiffSourceUnavailableBanner,
 } from "./dead-tile-banner";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
+import { useOutOfReachComputerLabel } from "@/hooks/chats/use-chat-computer-out-of-reach";
 import { BoundedTileLoad } from "./tile-host-load-state";
 
 const SNAPSHOT_DIFF_LOADING_FIND_MESSAGE =
@@ -211,7 +213,10 @@ function SnapshotDiffTileResolved(props: {
 }): ReactNode {
   const { node, handle, viewTabId } = props;
   const tabHostClient = useTabHostClient();
-  const reachability = useHostReachability(useTabHostId());
+  const tabHostId = useTabHostId();
+  const tabHostUnreachable =
+    useHostReachability(tabHostId).status === "unreachable";
+  const computerLabel = useOutOfReachComputerLabel(tabHostId);
   const diffViewerPreferences = useDiffViewerPreferences();
   const source = useStore(
     handle.store,
@@ -339,7 +344,7 @@ function SnapshotDiffTileResolved(props: {
   const reads = snapshotDiffReads({
     tileDocument,
     segmentHashes,
-    computerUnreachable: reachability.status === "unreachable",
+    computerOutOfReach: tabHostId === POOL_HOST_ID || tabHostUnreachable,
   });
 
   const segmentQuery = useSnapshotDiffQuery({
@@ -423,7 +428,7 @@ function SnapshotDiffTileResolved(props: {
           })}
         />
         <SnapshotDiffOnComputerBanner
-          hostLabel={reachability.hostLabel}
+          hostLabel={computerLabel}
           testId={`snapshot-diff-on-computer-${node.id}`}
         />
       </SnapshotDiffTileShell>
@@ -641,18 +646,18 @@ function snapshotTileDocument(args: {
 function snapshotDiffReads(args: {
   readonly tileDocument: { readonly filePath: string } | null;
   readonly segmentHashes: { readonly filePath: string } | null;
-  readonly computerUnreachable: boolean;
+  readonly computerOutOfReach: boolean;
 }): {
   readonly segment: boolean;
   readonly cumulative: boolean;
   readonly onComputer: boolean;
 } {
   const diffable = args.tileDocument === null;
-  const sends = diffable && !args.computerUnreachable;
+  const sends = diffable && !args.computerOutOfReach;
   return {
     segment: sends && args.segmentHashes !== null,
     cumulative: sends && args.segmentHashes === null,
-    onComputer: diffable && args.computerUnreachable,
+    onComputer: diffable && args.computerOutOfReach,
   };
 }
 
