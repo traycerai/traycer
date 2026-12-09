@@ -13,6 +13,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import {
   PROVIDER_DISPLAY_NAMES,
   PROVIDER_PROFILE_ACCENT_COLORS,
+  type AntigravityLoginMethod,
   type ProviderCliState,
   type ProviderLoginRefusal,
   type ProviderProfile,
@@ -67,6 +68,12 @@ import {
   type ProviderProfileLoginFlowCodePaste,
   type ProviderProfileLoginFlowState,
 } from "./use-provider-profile-login-flow";
+import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import { AntigravitySignInMethodStepSection } from "./antigravity-sign-in-method-chooser";
+import {
+  antigravityMethodForStartRequest,
+  supportsAntigravitySignInMethodChooser,
+} from "./antigravity-sign-in-method-model";
 import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
 import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 
@@ -162,17 +169,27 @@ export function AddProviderProfileDialog({
   readonly onProfileCreated: (profileId: string) => void;
 }): ReactNode {
   const openLink = useOpenLink();
+  const activeHostId = client === null ? null : client.getActiveHostId();
   // Every entry point gates on the target host already; this is the floor
   // under all of them, so no sign-in ever starts on a sandbox.
-  const credentialRefusal = useHostCredentialRefusal(
-    client === null ? null : client.getActiveHostId(),
-  );
+  const credentialRefusal = useHostCredentialRefusal(activeHostId);
   const supportsShareSkillsAndPlugins =
     PROVIDER_SHARES_SKILLS_AND_PLUGINS[state.providerId];
   const [shareSkillsAndPlugins, setShareSkillsAndPlugins] = useState(
     supportsShareSkillsAndPlugins,
   );
   const [label, setLabel] = useState("New profile");
+  const [antigravityMethod, setAntigravityMethod] =
+    useState<AntigravityLoginMethod>("oauth-personal");
+  const antigravityChooserSupported = supportsAntigravitySignInMethodChooser({
+    providerId: state.providerId,
+    antigravityCli: state.antigravityCli,
+    loginVersion: readHostMethodSchemaVersion(
+      activeHostId,
+      "providers.startLogin",
+    ),
+    isManagedProfile: true,
+  });
   const [accentColor, setAccentColor] = useState<ProviderProfileAccentColor>(
     () => nextAvailableAccentColor(state.profiles),
   );
@@ -204,6 +221,7 @@ export function AddProviderProfileDialog({
   const flow = useProviderProfileLoginFlow({
     hostBlock,
     supportsLoginOwnership,
+    startLoginHostId: activeHostId,
     mode: "create",
     providerId: state.providerId,
     existingProfileId: null,
@@ -329,6 +347,10 @@ export function AddProviderProfileDialog({
       label: trimmedLabel,
       shareSkillsAndPlugins:
         supportsShareSkillsAndPlugins && shareSkillsAndPlugins,
+      antigravityMethod: antigravityMethodForStartRequest({
+        chooserSupported: antigravityChooserSupported,
+        selectedMethod: antigravityMethod,
+      }),
     });
   };
 
@@ -389,6 +411,13 @@ export function AddProviderProfileDialog({
             block={macosBlock}
             providerId={state.providerId}
             visible={flow.state.kind === "start"}
+          />
+          <AntigravitySignInMethodStepSection
+            supported={antigravityChooserSupported}
+            flowKind={flow.state.kind}
+            value={antigravityMethod}
+            disabled={flow.busy}
+            onChange={setAntigravityMethod}
           />
           <AddProfileAccountSection
             providerId={state.providerId}
@@ -540,28 +569,7 @@ function AddProfileAccountSection({
   readonly onRetryFinalize: () => void;
 }): ReactNode {
   if (flowState.kind === "start") {
-    return (
-      <button
-        type="button"
-        aria-label="Link account"
-        className="group flex w-full items-center gap-3 rounded-lg border border-border/60 bg-foreground/3 p-3 text-left transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-50"
-        disabled={linkDisabled}
-        onClick={onLink}
-      >
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-background text-muted-foreground ring-1 ring-border/60 transition-colors group-hover:text-foreground">
-          <Link2 className="size-4" />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-ui-sm font-medium text-foreground">
-            Link account
-          </span>
-          <span className="block text-ui-xs text-muted-foreground">
-            Sign in to the account this profile should use.
-          </span>
-        </span>
-        <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
-      </button>
-    );
+    return <LinkAccountCard disabled={linkDisabled} onLink={onLink} />;
   }
 
   if (flowState.kind === "starting" || flowState.kind === "waiting") {
@@ -642,6 +650,38 @@ function AddProfileAccountSection({
       <MutedAgentSpinner />
       <span>{finalizing ? "Finishing profile setup" : "Account linked"}</span>
     </div>
+  );
+}
+
+/** The start step's one action: sign in to the account the profile uses. */
+export function LinkAccountCard({
+  disabled,
+  onLink,
+}: {
+  readonly disabled: boolean;
+  readonly onLink: () => void;
+}): ReactNode {
+  return (
+    <button
+      type="button"
+      aria-label="Link account"
+      className="group flex w-full items-center gap-3 rounded-lg border border-border/60 bg-foreground/3 p-3 text-left transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-50"
+      disabled={disabled}
+      onClick={onLink}
+    >
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-background text-muted-foreground ring-1 ring-border/60 transition-colors group-hover:text-foreground">
+        <Link2 className="size-4" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-ui-sm font-medium text-foreground">
+          Link account
+        </span>
+        <span className="block text-ui-xs text-muted-foreground">
+          Sign in to the account this profile should use.
+        </span>
+      </span>
+      <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
+    </button>
   );
 }
 
@@ -784,7 +824,8 @@ function WaitingStepPasteFallback(props: {
   }
   return (
     <div className="border-t border-border/50 pt-3">
-      {props.processingCode ? null : (
+      {props.processingCode ||
+      props.codePaste.providerId === "antigravity" ? null : (
         <div className="mb-2">
           <p className="text-ui-xs font-medium text-foreground">
             Didn&apos;t return automatically?
@@ -853,6 +894,7 @@ export function AddProfileWaitingStep({
   const deviceCode = userCode !== null;
   const { title, guidance } = waitingStepCopy({
     phase: codePaste.phase,
+    manualCode: codePaste.enabled && codePaste.providerId === "antigravity",
     queuePending,
     startingCopy,
     cancelRequested,

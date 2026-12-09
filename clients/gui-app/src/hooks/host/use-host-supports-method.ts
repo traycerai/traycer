@@ -84,6 +84,19 @@ export function useHostMethodSupport(
   });
 }
 
+/**
+ * The non-hook read of {@link useHostMethodSchemaVersion}, for a callback that
+ * captures the version a start answer was decoded at.
+ */
+export function readHostMethodSchemaVersion(
+  hostId: string | null,
+  method: string,
+): SchemaVersion | null {
+  const manifestHostId = manifestHostIdFor(hostId, method);
+  if (manifestHostId === null) return null;
+  return getNegotiatedHostMethodVersion(manifestHostId, method);
+}
+
 /** Canonical schema version advertised in the host's last handshake. */
 export function useHostMethodSchemaVersion(
   hostId: string | null,

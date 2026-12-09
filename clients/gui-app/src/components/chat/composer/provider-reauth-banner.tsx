@@ -753,9 +753,11 @@ function OAuthReauthForm({
   const ensurePack = useProvidersEnsurePack();
 
   const supportsLoginOwnership = useProvidersLoginOwnership();
+  const tabHostId = useTabHostId();
   const flow = useProviderProfileLoginFlow({
     hostBlock,
     supportsLoginOwnership,
+    startLoginHostId: tabHostId,
     mode: "reauth",
     providerId,
     // No profile picker yet - re-auth always targets the ambient login, not
@@ -778,7 +780,11 @@ function OAuthReauthForm({
   });
 
   const onAuthenticate = (): void => {
-    flow.start({ label: null, shareSkillsAndPlugins: false });
+    flow.start({
+      label: null,
+      shareSkillsAndPlugins: false,
+      antigravityMethod: null,
+    });
   };
 
   if (flow.state.kind === "waiting") {
@@ -935,7 +941,7 @@ function OAuthWaitingDetails(props: {
       )}
       {codePaste.enabled && userCode === null ? (
         <div className="border-t border-border/50 pt-2.5">
-          {processingCode ? null : (
+          {processingCode || codePaste.providerId === "antigravity" ? null : (
             <div className="mb-2">
               <p className="text-ui-xs font-medium text-foreground">
                 Didn&apos;t return automatically?
@@ -988,6 +994,7 @@ function OAuthWaitingRow({
   const processingCode = codePaste.phase !== "idle";
   const { title, guidance } = waitingStepCopy({
     phase: codePaste.phase,
+    manualCode: codePaste.enabled && codePaste.providerId === "antigravity",
     queuePending: false,
     startingCopy: null,
     cancelRequested: false,

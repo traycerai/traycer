@@ -126,6 +126,15 @@ describe("startProviderLoginUntilSettled", () => {
     expect(wait).not.toHaveBeenCalled();
   });
 
+  it("uses the final response's paste marker after a starting response", async () => {
+    const pending = answer({ pending: "starting", acceptsCode: false });
+    const attached = answer({ started: true, acceptsCode: true });
+    const result = await startProviderLoginUntilSettled(
+      baseInput({ startLogin: queuedStartLogin([pending, attached]) }),
+    );
+    expect(result.acceptsCode).toBe(true);
+  });
+
   it("keeps asking on 'pack_preparing' after wait(2000)", async () => {
     const startLogin = vi.fn(
       queuedStartLogin([DOWNLOADING_ANSWER, STARTED_ANSWER]),
