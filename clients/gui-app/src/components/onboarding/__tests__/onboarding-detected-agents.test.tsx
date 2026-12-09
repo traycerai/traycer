@@ -406,6 +406,7 @@ describe("OnboardingDetectedAgents", () => {
     const expectedNames = [
       "Codex",
       "Claude Code",
+      "Antigravity",
       "OpenCode",
       "Traycer Inference",
       "OpenRouter",
@@ -418,7 +419,6 @@ describe("OnboardingDetectedAgents", () => {
       "Kilo Code",
       "Kimi",
       "Qwen Code",
-      "Antigravity",
       "Amp",
       "Devin",
       "Pi",

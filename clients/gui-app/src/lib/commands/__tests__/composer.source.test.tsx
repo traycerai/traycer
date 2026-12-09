@@ -826,6 +826,67 @@ describe("composerSource", () => {
     }
   });
 
+  it("orders providers canonically in both subpages, Antigravity ahead of OpenCode, with a signed-out provider last", () => {
+    const original = catalogMock.harnesses;
+    const codex = original[0];
+    const withId = (
+      id: string,
+      label: string,
+      slug: string,
+      authStatus: GuiHarnessOption["authStatus"],
+    ): ComposerCatalogHarnessFixture => ({
+      ...codex,
+      id,
+      label,
+      authStatus,
+      models: [{ ...codex.models[0], harnessId: id, slug, label: slug }],
+    });
+    // Host catalog order is deliberately not canonical.
+    catalogMock.harnesses = [
+      withId("opencode", "OpenCode", "glm", undefined),
+      withId("claude", "Claude Code", "opus", "unauthenticated"),
+      withId("antigravity", "Antigravity", "gemini-pro", undefined),
+    ];
+    try {
+      registerFocusedComposerControls(
+        "landing",
+        stubControls({}),
+        TEST_HOST_CLIENT,
+        null,
+      );
+      const items = captureItems(null, "landing");
+      const providerSubpage = items.find(
+        (i) => i.id === "composer:switch-provider",
+      )?.subpage;
+      const modelSubpage = items.find(
+        (i) => i.id === "composer:switch-model",
+      )?.subpage;
+      if (providerSubpage === null || providerSubpage === undefined) {
+        throw new Error("expected a provider subpage");
+      }
+      if (modelSubpage === null || modelSubpage === undefined) {
+        throw new Error("expected a model subpage");
+      }
+
+      expect(
+        collectSubpageItems(providerSubpage, "landing").map((item) => item.id),
+      ).toEqual([
+        "composer:provider:antigravity",
+        "composer:provider:opencode",
+        "composer:provider:claude",
+      ]);
+      expect(
+        collectSubpageItems(modelSubpage, "landing").map((item) => item.id),
+      ).toEqual([
+        "composer:model:antigravity:gemini-pro",
+        "composer:model:opencode:glm",
+        "composer:model:claude:opus",
+      ]);
+    } finally {
+      catalogMock.harnesses = original;
+    }
+  });
+
   it("excludes a provider with available: false from both subpages regardless of authStatus", () => {
     const original = catalogMock.harnesses;
     catalogMock.harnesses = [

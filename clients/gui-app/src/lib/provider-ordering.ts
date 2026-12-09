@@ -13,6 +13,7 @@ export interface OrderedProvider {
 const PROVIDER_ID_ORDER = [
   "codex",
   "claude-code",
+  "antigravity",
   "opencode",
   "traycer",
   "openrouter",
@@ -25,7 +26,6 @@ const PROVIDER_ID_ORDER = [
   "kilocode",
   "kimi",
   "qwen",
-  "antigravity",
   "amp",
   "devin",
   "pi",
@@ -142,6 +142,10 @@ export function providerCliIdForHarness(
 export function providerDisplayName(providerId: ProviderId): string {
   if (providerId === "traycer") return "Traycer Inference";
   return PROVIDER_DISPLAY_NAMES[providerId];
+}
+
+export function providerOrderRank(providerId: ProviderId): number {
+  return rankInOrder(DEFAULT_PROVIDER_ID_ORDER, providerId);
 }
 
 export function sortGuiHarnessesByProviderOrder<

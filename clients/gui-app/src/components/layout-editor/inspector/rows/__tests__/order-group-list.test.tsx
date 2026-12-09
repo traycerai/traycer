@@ -192,8 +192,9 @@ describe("the usage-providers list is filtered to the watched host's own provide
 describe("reordering the visible providers preserves the omitted ones' own slots", () => {
   it("moves a visible provider past another visible one, leaving hidden slots untouched", () => {
     // claude-code and kilocode are the only ones the watched host reports;
-    // everything else - including openrouter, which sits BETWEEN them in the
-    // catalog's own order - must keep its exact index across the move.
+    // everything else - including antigravity through grok, which sit BETWEEN
+    // them in the catalog's own order - must keep its exact index across the
+    // move.
     usage.providerIds = ["claude-code", "kilocode"];
     render(renderList(arrangement({})));
     expect(rowOrder()).toEqual(["claude-code", "kilocode"]);
@@ -210,27 +211,18 @@ describe("reordering the visible providers preserves the omitted ones' own slots
     expect(stored).toEqual([
       "codex",
       "kilocode",
+      "antigravity",
+      "opencode",
       "openrouter",
+      "huggingface",
+      "cursor",
+      "grok",
       "claude-code",
-      "grok",
-      "huggingface",
-      "opencode",
-      "cursor",
-      "antigravity",
       "kimi",
     ]);
-    // openrouter's INDEX, specifically - not merely "still present" - is
-    // what "preserve omitted slots" actually claims: it sat between the two
-    // moved providers before and still does, at the same index, after.
-    expect(stored[2]).toBe("openrouter");
-    expect(stored.slice(4)).toEqual([
-      "grok",
-      "huggingface",
-      "opencode",
-      "cursor",
-      "antigravity",
-      "kimi",
-    ]);
+    // The hidden providers' INDEXES, not merely "still present", are what
+    // "preserve omitted slots" claims.
+    expect(stored.slice(2, 8)).toEqual(CATALOG_ORDER.slice(2, 8));
 
     // One undoable gesture, same as every other arrangement write.
     useLayoutEditorStore.getState().undo();
