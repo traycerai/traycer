@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- The launcher icon's background, so a notification's icon matches it. -->
-    <color name="notification_accent">#000000</color>
-</resources>
