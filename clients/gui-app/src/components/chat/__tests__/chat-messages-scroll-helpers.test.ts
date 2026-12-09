@@ -20,6 +20,7 @@ import {
   viewportAnchorRowKey,
 } from "@/components/chat/chat-messages-scroll-helpers";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import { contentFingerprint } from "@/lib/text-hash";
 import {
   placeChatReaderAnchor,
   readingViewOffset,
@@ -629,7 +630,7 @@ describe("a saved reading's paragraph", () => {
     key: "row",
     blockId: "paragraphs",
     tagName: "P",
-    head: "Same",
+    headFingerprint: contentFingerprint("Same"),
     occurrence: 1,
     offsetInRow: 20,
     rowWidth: 400,
@@ -700,6 +701,27 @@ describe("a saved reading's paragraph", () => {
     const { list } = laidOut(38, 300);
 
     expect(readingViewOffset(list, "other", -120, reading)).toBe(-120);
+  });
+
+  it("finds the saved paragraph by its text once the block draws another before it", () => {
+    const { list, paragraph } = laidOut(38, 300);
+    const added = document.createElement("p");
+    added.textContent = "Added above";
+    placeAt(added, 38, 300);
+    paragraph.parentElement?.prepend(added);
+
+    expect(readingViewOffset(list, "row", -120, reading)).toBe(-160);
+  });
+
+  it("keeps the view offset when no element in the block has the saved text", () => {
+    const { list } = laidOut(38, 300);
+
+    expect(
+      readingViewOffset(list, "row", -120, {
+        ...reading,
+        headFingerprint: contentFingerprint("Gone"),
+      }),
+    ).toBe(-120);
   });
 
   /** The fields saved at anchor `key`, for a reading captured with "row"

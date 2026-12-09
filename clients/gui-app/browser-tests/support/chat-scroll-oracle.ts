@@ -93,6 +93,9 @@ export interface ChatScrollProbe {
   /** Production's memory-pressure eviction: every span the viewport does not
    *  protect goes back to placeholders. */
   readonly evictCold: () => void;
+  /** The tab unmounts, everything before this ordinal is evicted while it is
+   *  gone, and it mounts again. */
+  readonly remountEvicted: (keepFromOrdinal: number) => void;
   /** The draft grows to this many lines, and the composer dock with it
    *  (130px at one line, 173px at eight). */
   readonly typeDraft: (lines: number) => void;

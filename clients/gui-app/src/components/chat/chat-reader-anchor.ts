@@ -8,8 +8,10 @@ import { chatTimelineRowKeyForBlock } from "@/components/chat/chat-messages-scro
 import {
   matchingReaderAnchorNodes,
   readerAnchorNodeMatches,
+  tailBlockHead,
   type ChatTimelineReaderAnchorCapture,
 } from "@/components/chat/chat-timeline-follow-latch";
+import { contentFingerprint } from "@/lib/text-hash";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type {
   ChatTabScrollMode,
@@ -158,38 +160,33 @@ export function resolveReaderAnchorNode(
   const matches = (node: Element): boolean =>
     readerAnchorNodeMatches(node, head);
   if (element && row.contains(element) && matches(element)) return element;
-  if (
-    blockId === null ||
-    element === null ||
-    reading.occurrence === undefined
-  ) {
-    return null;
-  }
-  return readingNodeInRow(row, {
-    blockId,
-    tagName: element.tagName,
-    head,
-    occurrence: reading.occurrence,
-  });
+  if (blockId === null) return null;
+  const block = row.querySelector(`[data-block-id="${CSS.escape(blockId)}"]`);
+  if (block === null) return null;
+  if (element === null || reading.occurrence === undefined) return null;
+  return (
+    matchingReaderAnchorNodes(block, element, head)[reading.occurrence] ?? null
+  );
 }
 
-/** The element a reading names in its row, by block, tag, head and which of
- *  the block's matching elements it is. */
-function readingNodeInRow(
+/** The elements of a saved reading's block in `row` with its tag and the
+ *  fingerprint of its first characters, in tree order; none when the row does
+ *  not draw the block. */
+function savedReadingCandidates(
   row: Element,
   reading: Pick<
     SavedChatReaderAnchorReading,
-    "blockId" | "tagName" | "head" | "occurrence"
+    "blockId" | "tagName" | "headFingerprint"
   >,
-): Element | null {
+): Element[] {
   const block = row.querySelector(
     `[data-block-id="${CSS.escape(reading.blockId)}"]`,
   );
-  if (block === null) return null;
-  return (
-    matchingReaderAnchorNodes(block, reading.tagName, reading.head).at(
-      reading.occurrence,
-    ) ?? null
+  if (block === null) return [];
+  return [block, ...block.querySelectorAll("*")].filter(
+    (node) =>
+      node.tagName === reading.tagName &&
+      contentFingerprint(tailBlockHead(node)) === reading.headFingerprint,
   );
 }
 
@@ -212,8 +209,8 @@ export function readingViewOffset(
   if (Math.abs(rowBox.width - reading.rowWidth) < SAVED_READING_SAME_WIDTH_PX) {
     return viewOffset;
   }
-  const node = readingNodeInRow(row, reading);
-  if (node === null) return viewOffset;
+  const node = savedReadingCandidates(row, reading).at(reading.occurrence);
+  if (node === undefined) return viewOffset;
   const shift =
     node.getBoundingClientRect().top - rowBox.top - reading.offsetInRow;
   return viewOffset - shift;
@@ -233,8 +230,7 @@ function savedReaderAnchorReading(
     !reading ||
     key === null ||
     reading.element === null ||
-    reading.blockId === null ||
-    reading.occurrence === undefined
+    reading.blockId === null
   ) {
     return null;
   }
@@ -253,12 +249,19 @@ function savedReaderAnchorReading(
   ) {
     return null;
   }
-  return {
-    key,
+  const named = {
     blockId: reading.blockId,
     tagName: reading.element.tagName,
-    head: reading.head,
-    occurrence: reading.occurrence,
+    headFingerprint: contentFingerprint(tailBlockHead(reading.element)),
+  };
+  const occurrence = savedReadingCandidates(row, named).indexOf(
+    reading.element,
+  );
+  if (occurrence === -1) return null;
+  return {
+    key,
+    ...named,
+    occurrence,
     offsetInRow: reading.offsetInRow,
     rowWidth: reading.rowWidth,
   };

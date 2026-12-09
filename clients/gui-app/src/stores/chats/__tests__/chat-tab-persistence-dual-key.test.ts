@@ -23,6 +23,7 @@ import {
   restoreChatTabStateForMount,
   saveChatTabState,
 } from "@/stores/chats/chat-tab-state-cache";
+import { contentFingerprint } from "@/lib/text-hash";
 import {
   chatTabPersistenceChatKey,
   chatTabPersistenceTabKey,
@@ -674,7 +675,7 @@ describe("a saved reader's paragraph", () => {
     key: "turn",
     blockId: "text-later",
     tagName: "P",
-    head: "The paragraph",
+    headFingerprint: contentFingerprint("The paragraph"),
     occurrence: 0,
     offsetInRow: 136,
     rowWidth: 640,

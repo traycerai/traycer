@@ -1472,7 +1472,6 @@ function savedRestoreRequiresPersistenceGate(
 
 interface PendingMeasuredFreeRestore {
   readonly messageId: string;
-  readonly viewOffset: number;
 }
 
 function resolvePendingMeasuredFreeRestore(
@@ -1481,10 +1480,7 @@ function resolvePendingMeasuredFreeRestore(
   if (restored.mode !== "free-scrolling" || restored.anchorMessageId === null) {
     return null;
   }
-  return {
-    messageId: restored.anchorMessageId,
-    viewOffset: restored.offset,
-  };
+  return { messageId: restored.anchorMessageId };
 }
 
 function announcementTextFor(
@@ -4830,6 +4826,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     restorePersistedTimelineLocationRef.current =
       restorePersistedTimelineLocation;
   }, [restorePersistedTimelineLocation]);
+  // A saved position, restored by the row it names: its offset, and the
+  // paragraph the reader was reading in it (`readingViewOffset`).
+  const restoreSavedPosition = useCallback(
+    (
+      messageId: string,
+      saved: SavedChatTabScrollState | null,
+      policy: Omit<PersistedTimelineRestorePolicy, "reading">,
+    ): boolean =>
+      restorePersistedTimelineLocation(messageId, saved?.offset ?? 0, {
+        ...policy,
+        reading: saved?.readerAnchorReading ?? null,
+      }),
+    [restorePersistedTimelineLocation],
+  );
 
   /**
    * Lands a cross-tile / panel scroll request's row. Same semantic-key,
@@ -5052,7 +5062,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // movement and always agree with wherever the geometry currently sits.
     const list = chatTimelineRef.current;
     const issuedIndex = rowIndexByKeyRef.current.get(pending.messageId);
-    const reading = restoredTabState.readerAnchorReading ?? null;
     const issuedTarget: IssuedFreeRestoreTarget = {
       targetScrollTop:
         list === null || issuedIndex === undefined
@@ -5063,8 +5072,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               readingViewOffset(
                 list,
                 pending.messageId,
-                pending.viewOffset,
-                reading,
+                restoredTabState.offset,
+                restoredTabState.readerAnchorReading ?? null,
               ),
               listTopOffsetAdjustmentRef.current,
             ),
@@ -5090,76 +5099,71 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // The React commit that mounts restored reserve geometry owns the final
     // measured landing synchronously; correctness cannot depend on rAF, which
     // is legitimately paused for background/unfocused Electron renderers.
-    const issued = restorePersistedTimelineLocation(
-      pending.messageId,
-      pending.viewOffset,
-      {
-        reading,
-        isAborted: () => {
-          // A scrollbar/manual strict-end landing can be observed by the
-          // restoration settle before the browser publishes its native scroll
-          // event. Reconcile that fresh DOM geometry through the latch (the
-          // sole authority) before deciding whether the restore still owns the
-          // viewport.
-          followLatchRef.current?.observeLiveGeometry();
-          if (timelineScrollModeRef.current === "free-scrolling") return false;
-          // `settleChatTimelineNavigation`'s own abort path (`if
-          // (input.isAborted()) return;`) calls neither `onSettledValid`
-          // nor `onSettledInvalid`, so nothing else would ever release the
-          // persistence gate for this mount if a saved free-scrolling
-          // restore was still converging when the timeline reported
-          // following-end - every later scroll-mirror capture and the
-          // eventual unmount save would silently no-op forever
-          // (`captureLiveChatTabScrollSnapshot`'s own gate check), leaving
-          // a stale free-scrolling cache entry across the next same-pane
-          // remount. But hydration-transaction (chat-messages.test.tsx
-          // "close-before-hydration"/"bare pointerdown... before
-          // hydration") needs the OPPOSITE outcome for a tail-only partial
-          // snapshot, whose clamped restore target IS the current tail -
-          // that landing reports following-end purely because not enough
-          // content has hydrated yet, not because the reader moved
-          // anywhere, and must NOT release the gate (a later remount still
-          // needs the ORIGINAL saved row, not this transient tail).
-          // `isDemonstrablyPastIssuedFreeRestoreTarget` distinguishes the
-          // two against the frozen `issuedTarget` above, not a recomputed
-          // one.
-          const isPastTarget = resolvePendingEndLanding();
-          if (isPastTarget) {
-            // Atomic reader-supersession: resolve the WHOLE pending
-            // hydration transaction as one transition, not just the
-            // persistence gate. A missing raw coordinate also lives in the
-            // module-level pending registry (`pendingHydrationRestoreByTabKey`),
-            // which a same-instance remount's `rawSavedTabState` initializer
-            // prefers over the ordinary cache, and which the hydration-retry
-            // effect below still watches. Leaving either armed after a
-            // proven reader move would let a later arrival of the formerly
-            // missing row yank the reader back off the bottom they
-            // deliberately reached, or let a permanent close before that
-            // arrival re-commit the stale coordinate to durable storage.
-            pendingHydrationRestoreAnchorIdRef.current = null;
-            forgetPendingHydrationRestore(identity);
-            restorePersistencePendingRef.current = false;
-          }
-          resolvePendingRestoreEndLandingRef.current = null;
-          pendingMeasuredFreeRestoreRef.current = null;
-          return true;
-        },
-        onValidated: () => {
-          resolvePendingRestoreEndLandingRef.current = null;
-        },
-        onExhausted: () => {
-          resolvePendingRestoreEndLandingRef.current = null;
-          // A bounded whole-row restore accepts its clamped fallback. A part's
-          // provisional owner position still cannot replace the exact saved
-          // coordinate while its hydration is pending.
-          restorePersistencePendingRef.current =
-            isSavedTurnPart &&
-            pendingHydrationRestoreAnchorIdRef.current !== null;
-          pendingMeasuredFreeRestoreRef.current = null;
-          reconcileInvalidTimelineLanding();
-        },
+    const issued = restoreSavedPosition(pending.messageId, restoredTabState, {
+      isAborted: () => {
+        // A scrollbar/manual strict-end landing can be observed by the
+        // restoration settle before the browser publishes its native scroll
+        // event. Reconcile that fresh DOM geometry through the latch (the
+        // sole authority) before deciding whether the restore still owns the
+        // viewport.
+        followLatchRef.current?.observeLiveGeometry();
+        if (timelineScrollModeRef.current === "free-scrolling") return false;
+        // `settleChatTimelineNavigation`'s own abort path (`if
+        // (input.isAborted()) return;`) calls neither `onSettledValid`
+        // nor `onSettledInvalid`, so nothing else would ever release the
+        // persistence gate for this mount if a saved free-scrolling
+        // restore was still converging when the timeline reported
+        // following-end - every later scroll-mirror capture and the
+        // eventual unmount save would silently no-op forever
+        // (`captureLiveChatTabScrollSnapshot`'s own gate check), leaving
+        // a stale free-scrolling cache entry across the next same-pane
+        // remount. But hydration-transaction (chat-messages.test.tsx
+        // "close-before-hydration"/"bare pointerdown... before
+        // hydration") needs the OPPOSITE outcome for a tail-only partial
+        // snapshot, whose clamped restore target IS the current tail -
+        // that landing reports following-end purely because not enough
+        // content has hydrated yet, not because the reader moved
+        // anywhere, and must NOT release the gate (a later remount still
+        // needs the ORIGINAL saved row, not this transient tail).
+        // `isDemonstrablyPastIssuedFreeRestoreTarget` distinguishes the
+        // two against the frozen `issuedTarget` above, not a recomputed
+        // one.
+        const isPastTarget = resolvePendingEndLanding();
+        if (isPastTarget) {
+          // Atomic reader-supersession: resolve the WHOLE pending
+          // hydration transaction as one transition, not just the
+          // persistence gate. A missing raw coordinate also lives in the
+          // module-level pending registry (`pendingHydrationRestoreByTabKey`),
+          // which a same-instance remount's `rawSavedTabState` initializer
+          // prefers over the ordinary cache, and which the hydration-retry
+          // effect below still watches. Leaving either armed after a
+          // proven reader move would let a later arrival of the formerly
+          // missing row yank the reader back off the bottom they
+          // deliberately reached, or let a permanent close before that
+          // arrival re-commit the stale coordinate to durable storage.
+          pendingHydrationRestoreAnchorIdRef.current = null;
+          forgetPendingHydrationRestore(identity);
+          restorePersistencePendingRef.current = false;
+        }
+        resolvePendingRestoreEndLandingRef.current = null;
+        pendingMeasuredFreeRestoreRef.current = null;
+        return true;
       },
-    );
+      onValidated: () => {
+        resolvePendingRestoreEndLandingRef.current = null;
+      },
+      onExhausted: () => {
+        resolvePendingRestoreEndLandingRef.current = null;
+        // A bounded whole-row restore accepts its clamped fallback. A part's
+        // provisional owner position still cannot replace the exact saved
+        // coordinate while its hydration is pending.
+        restorePersistencePendingRef.current =
+          isSavedTurnPart &&
+          pendingHydrationRestoreAnchorIdRef.current !== null;
+        pendingMeasuredFreeRestoreRef.current = null;
+        reconcileInvalidTimelineLanding();
+      },
+    });
     // The frozen target belongs to this loop. A loop that replaces it (the
     // hydration catch-up, a visibility replay, a navigation) is not judged
     // against it: a strict bottom resolved against this target would cancel
@@ -5184,8 +5188,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     identity,
     isSavedTurnPart,
     reconcileInvalidTimelineLanding,
-    restoredTabState.readerAnchorReading,
-    restorePersistedTimelineLocation,
+    restoredTabState,
+    restoreSavedPosition,
   ]);
 
   // `ChatMessages` stays mounted while its top-level task/epic pane hides
@@ -5979,9 +5983,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       });
       return;
     }
-    const rawOffset = rawSavedTabState?.offset ?? 0;
-    restorePersistedTimelineLocation(anchorId, rawOffset, {
-      reading: null,
+    restoreSavedPosition(anchorId, rawSavedTabState, {
       isAborted: () => false,
       onValidated: () => {
         pendingHydrationRestoreAnchorIdRef.current = null;
@@ -5998,7 +6000,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     noteRestoreIssued,
     onVisibleOrdinalRangeChange,
     rawSavedTabState,
-    restorePersistedTimelineLocation,
+    restoreSavedPosition,
     revealRowInSlice,
   ]);
 

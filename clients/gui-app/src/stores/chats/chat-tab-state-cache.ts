@@ -32,15 +32,16 @@ export interface SavedChatTabScrollState {
 }
 
 /** A block's element in row `key`, named by what another width keeps: its
- *  block, tag, first characters and which of the block's matching elements it
- *  is; its top below the row's top as the reader saw it, and the row's width
- *  then. A row laid out at another width puts it elsewhere in the row, and the
- *  restore places the row so it is read where it was. */
+ *  block, tag, a fingerprint of its first characters (not the text) and which
+ *  of the block's elements with that tag and fingerprint it is; its top below
+ *  the row's top as the reader saw it, and the row's width then. A row laid
+ *  out at another width puts it elsewhere in the row, and the restore places
+ *  the row so it is read where it was. */
 export interface SavedChatReaderAnchorReading {
   readonly key: string;
   readonly blockId: string;
   readonly tagName: string;
-  readonly head: string;
+  readonly headFingerprint: string;
   readonly occurrence: number;
   readonly offsetInRow: number;
   readonly rowWidth: number;
@@ -78,7 +79,7 @@ function validReaderAnchorReading(value: unknown): boolean {
       typeof value.key === "string" &&
       typeof value.blockId === "string" &&
       typeof value.tagName === "string" &&
-      typeof value.head === "string" &&
+      typeof value.headFingerprint === "string" &&
       typeof value.occurrence === "number" &&
       Number.isInteger(value.occurrence) &&
       value.occurrence >= 0 &&

@@ -224,6 +224,23 @@ function paragraphAtLandingLine(
   }, SCROLL);
 }
 
+/** Where the paragraph with this text sits below the top of the viewport;
+ *  `null` when it is not drawn. */
+function paragraphTop(page: Page, text: string): Promise<number | null> {
+  return page.evaluate(
+    ({ selector, wanted }) => {
+      const node = document.querySelector<HTMLElement>(selector);
+      const found = Array.from(
+        node?.querySelectorAll<HTMLElement>("p, li") ?? [],
+      ).find((paragraph) => paragraph.textContent === wanted);
+      return node === null || found === undefined
+        ? null
+        : found.getBoundingClientRect().top - node.getBoundingClientRect().top;
+    },
+    { selector: SCROLL, wanted: text },
+  );
+}
+
 test.describe("a cold return over a saved position the list cannot name yet", () => {
   test("a narrower pane after the landing keeps the block it landed on", async ({
     page,
@@ -243,19 +260,58 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
     await nextFrames(page, 30);
     await settle(page, 20);
 
-    const after = await page.evaluate(
-      ({ selector, text }) => {
-        const node = document.querySelector<HTMLElement>(selector);
-        const found = Array.from(
-          node?.querySelectorAll<HTMLElement>("p, li") ?? [],
-        ).find((paragraph) => paragraph.textContent === text);
-        return node === null || found === undefined
-          ? null
-          : found.getBoundingClientRect().top -
-              node.getBoundingClientRect().top;
-      },
-      { selector: SCROLL, text: landed.text },
-    );
+    const after = await paragraphTop(page, landed.text);
+    expect(Math.abs((after ?? 9999) - landed.top)).toBeLessThanOrEqual(2);
+  });
+
+  test("a part read at another width, cold again at the reopen, keeps the paragraph the reader was reading", async ({
+    page,
+  }) => {
+    await coldMount(page, PART_ANCHOR, SPLIT_TURN, false);
+    await waitForSkeletonComplete(page);
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__chatScrollProbe.pendingRestore() === null),
+      )
+      .toBe(true);
+    await settle(page, 20);
+    const landed = await paragraphAtLandingLine(page);
+    if (landed === null) throw new Error("no paragraph at the landing line");
+
+    // The tab unmounts at the wider pane, so the position it saves is the one
+    // read there, and remounts into a narrower one.
+    const waitingAtReopen = await page.evaluate((selector) => {
+      const probe = window.__chatScrollProbe;
+      const range = probe.hydratedRange();
+      if (range === null) throw new Error("not on the windowed line");
+      const old = document.querySelector(selector);
+      probe.setHydrationLatency(300);
+      return new Promise<boolean>((resolve) => {
+        // Observed in each commit's own task: the narrowing lands before the
+        // remount, and the pending restore is read before the host can answer.
+        const observer = new MutationObserver(() => {
+          const node = document.querySelector(selector);
+          if (node === old) return;
+          if (node === null) {
+            document.body.style.width = "600px";
+            return;
+          }
+          observer.disconnect();
+          resolve(probe.pendingRestore() !== null);
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        probe.remountEvicted(range.rowCount - 2);
+      });
+    }, SCROLL);
+    expect(waitingAtReopen, "the saved part is cold at the reopen").toBe(true);
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__chatScrollProbe.pendingRestore() === null),
+      )
+      .toBe(true);
+    await settle(page, 20);
+    const after = await paragraphTop(page, landed.text);
     expect(Math.abs((after ?? 9999) - landed.top)).toBeLessThanOrEqual(2);
   });
 

@@ -1151,7 +1151,7 @@ interface TailBlock {
 
 const TAIL_BLOCK_HEAD_LENGTH = 64;
 
-function tailBlockHead(node: Element): string {
+export function tailBlockHead(node: Element): string {
   // 4 | 8 is NodeFilter.SHOW_TEXT | NodeFilter.SHOW_CDATA_SECTION, spelled as
   // values so no global is needed, as the list spells it.
   const walker = node.ownerDocument.createTreeWalker(node, 4 | 8);
@@ -1186,11 +1186,12 @@ export function readerAnchorNodeMatches(node: Element, head: string): boolean {
 
 export function matchingReaderAnchorNodes(
   block: Element,
-  tagName: string,
+  element: Element,
   head: string,
 ): Element[] {
   return [block, ...block.querySelectorAll("*")].filter(
-    (node) => node.tagName === tagName && readerAnchorNodeMatches(node, head),
+    (node) =>
+      node.tagName === element.tagName && readerAnchorNodeMatches(node, head),
   );
 }
 
@@ -1558,7 +1559,7 @@ function readerAnchorReadingAt(
   const head = element === null ? "" : tailBlockHead(element);
   const occurrence =
     block !== null && element !== null
-      ? matchingReaderAnchorNodes(block, element.tagName, head).indexOf(element)
+      ? matchingReaderAnchorNodes(block, element, head).indexOf(element)
       : undefined;
   return {
     row,
