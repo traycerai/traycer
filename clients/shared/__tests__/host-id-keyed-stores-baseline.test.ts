@@ -440,6 +440,16 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       "Liveness evidence keyed by session inside the host id; a restart is itself an evidence event, so the per-host lifetime is the design",
     ref: "desktop-v1.5.4:clients/shared/host-selection/selection-authority-engine.ts:802",
   },
+  "shared/host-selection/selection-authority-engine.ts::readySince": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Per host, since when its lease has read ready without a break, for the return clock; dropped when the lease stops reading ready or the identity changes, and not a host answer",
+  },
+  "shared/host-selection/selection-authority-engine.ts::activatedHostId": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The computer the person just activated, a selection rather than a host answer; cleared when it serves, when the effective computer changes or when the identity changes",
+  },
   "shared/host-selection/selection-authority-engine.ts::sessions": {
     class: "HOST-ID-LIFETIME",
     reason:

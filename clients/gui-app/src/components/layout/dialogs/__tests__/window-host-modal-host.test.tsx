@@ -5243,7 +5243,7 @@ describe("<WindowHostModalHost />", () => {
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
     });
 
-    it("keeps the dialog for a host lost after it had been ready", async () => {
+    it("narrates a host lost after it had been ready", async () => {
       applySnapshot({
         attached: true,
         effectiveHostId: null,
@@ -5252,10 +5252,14 @@ describe("<WindowHostModalHost />", () => {
       });
       renderStartPageHost(COLD_START_PRESENTATION, true, GATE_OPEN);
 
-      await waitFor(() => {
-        expect(screen.getByTestId("window-host-modal")).toBeTruthy();
-      });
-      expect(screen.queryByTestId("window-host-startup-card-layer")).toBeNull();
+      // Not the quiet Start-page wait: the no-host verdict is narrated, as
+      // the startup card so the cursor stays in the document.
+      const card = await screen.findByTestId("window-host-startup-card");
+      expect(card.getAttribute("data-cause")).toBe("no-usable-host");
+      expect(buttonsOf(card)).toEqual(
+        expect.arrayContaining(["Retry", "Open settings"]),
+      );
+      expect(screen.queryByTestId("window-host-modal")).toBeNull();
     });
   });
 });
