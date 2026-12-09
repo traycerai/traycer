@@ -337,18 +337,23 @@ describe("a write a newer one overtakes while it stores an image", () => {
       const real = await importOriginal<typeof LandingImageStore>();
       return {
         ...real,
-        startImageWrite: () => {
-          const write = real.startImageWrite();
+        startImageWrites: () => {
+          const writes = real.startImageWrites();
           return {
-            put: (bytes: ImageBytes): Promise<string> => {
-              if (!holds(bytes)) return write.put(bytes);
-              const put = gate.then(() => write.put(bytes));
-              puts.push(put);
-              enter();
-              return put;
-            },
-            end: () => {
-              write.end();
+            open: () => {
+              const write = writes.open();
+              return {
+                put: (bytes: ImageBytes): Promise<string> => {
+                  if (!holds(bytes)) return write.put(bytes);
+                  const put = gate.then(() => write.put(bytes));
+                  puts.push(put);
+                  enter();
+                  return put;
+                },
+                end: () => {
+                  write.end();
+                },
+              };
             },
           };
         },
@@ -670,10 +675,10 @@ describe("a wipe of the image database under a running window", () => {
     expect(await rawGet(IMAGES_DB, "bytes", storedHash())).toBeDefined();
   });
 
-  it("holds the hash its rescheduled write stores again after the overtaken write ended its own", async () => {
+  it("holds the hash a rescheduled write stores again after the overtaken run ended its own write", async () => {
     const IMAGE_STORE = "@/lib/composer/landing-image-store";
     // Each put answers once its gate opens, after the real put has run: the
-    // first for the write the deletion overtakes, the second for the one it
+    // first for the run the deletion overtakes, the second for the run it
     // reschedules.
     const opens: Array<() => void> = [];
     const gates = [0, 1].map(
@@ -695,20 +700,25 @@ describe("a wipe of the image database under a running window", () => {
       const real = await importOriginal<typeof LandingImageStore>();
       return {
         ...real,
-        startImageWrite: () => {
-          const write = real.startImageWrite();
+        startImageWrites: () => {
+          const writes = real.startImageWrites();
           return {
-            put: async (bytes: ImageBytes): Promise<string> => {
-              const at = puts;
-              puts += 1;
-              const hash = await write.put(bytes);
-              if (at === 1) stored();
-              await gates[at];
-              return hash;
-            },
-            end: () => {
-              write.end();
-              overtakenEnded();
+            open: () => {
+              const write = writes.open();
+              return {
+                put: async (bytes: ImageBytes): Promise<string> => {
+                  const at = puts;
+                  puts += 1;
+                  const hash = await write.put(bytes);
+                  if (at === 1) stored();
+                  await gates[at];
+                  return hash;
+                },
+                end: () => {
+                  write.end();
+                  overtakenEnded();
+                },
+              };
             },
           };
         },
@@ -896,17 +906,22 @@ describe("a page hide that left an image out of a draft, and the page stays", ()
       const real = await importOriginal<typeof LandingImageStore>();
       return {
         ...real,
-        startImageWrite: () => {
-          const write = real.startImageWrite();
+        startImageWrites: () => {
+          const writes = real.startImageWrites();
           return {
-            put: (bytes: ImageBytes): Promise<string> => {
-              settledAtEntry.push(settledDigests());
-              return write.put(bytes).finally(() => {
-                ended += 1;
-              });
-            },
-            end: () => {
-              write.end();
+            open: () => {
+              const write = writes.open();
+              return {
+                put: (bytes: ImageBytes): Promise<string> => {
+                  settledAtEntry.push(settledDigests());
+                  return write.put(bytes).finally(() => {
+                    ended += 1;
+                  });
+                },
+                end: () => {
+                  write.end();
+                },
+              };
             },
           };
         },
@@ -1025,5 +1040,87 @@ describe("a page hide that left an image out of a draft, and the page stays", ()
     expect(await rawGet(IMAGES_DB, "bytes", hash)).toBeDefined();
     // One flight: a follow-up that did not join would write them again.
     expect(holds.byteWrites).toBe(1);
+  });
+
+  it("holds the hash a write retried after a failed land puts again, in a write of its own", async () => {
+    // The first put fails and the second answers once its gate opens, after
+    // the real put has run.
+    let puts = 0;
+    let stored = (): void => undefined;
+    const retriedStored = new Promise<void>((resolve) => {
+      stored = resolve;
+    });
+    let open = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    vi.doMock(IMAGE_STORE, async (importOriginal) => {
+      const real = await importOriginal<typeof LandingImageStore>();
+      return {
+        ...real,
+        startImageWrites: () => {
+          const writes = real.startImageWrites();
+          return {
+            open: () => {
+              const write = writes.open();
+              return {
+                put: async (bytes: ImageBytes): Promise<string> => {
+                  puts += 1;
+                  if (puts === 1) throw new Error("the first put fails");
+                  const hash = await write.put(bytes);
+                  stored();
+                  await gate;
+                  return hash;
+                },
+                end: () => {
+                  write.end();
+                },
+              };
+            },
+          };
+        },
+      };
+    });
+    onTestFinished(() => {
+      vi.doUnmock(IMAGE_STORE);
+    });
+    app = await restart();
+    const images = await import("@/lib/composer/landing-image-store");
+    // The first land is refused, so the write waits again.
+    const setItem = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementationOnce(() => {
+        throw new DOMException(
+          "The quota has been exceeded.",
+          "QuotaExceededError",
+        );
+      });
+    onTestFinished(() => {
+      setItem.mockRestore();
+    });
+    typeImage(app, "pic");
+    await vi.advanceTimersByTimeAsync(
+      app.storage.BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS,
+    );
+    await vi.waitFor(() => {
+      expect(setItem).toHaveBeenCalled();
+    });
+    expect(storedDrafts(app)).toBeNull();
+
+    // The hide lands it without the image its put left out, and schedules it again.
+    window.dispatchEvent(new Event("pagehide"));
+    expect(storedDrafts(app)?.[BOT_ID]?.channel?.text).toBe("pic");
+    await vi.advanceTimersByTimeAsync(
+      app.storage.BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS,
+    );
+    await retriedStored;
+
+    const held = images.writeHeldHashKeys();
+    expect(held).toHaveLength(1);
+
+    open();
+    await untilClockless(() => namedHash(app) !== null);
+    expect(held).toEqual([namedHash(app)]);
+    expect(images.writeHeldHashKeys()).toEqual([]);
   });
 });

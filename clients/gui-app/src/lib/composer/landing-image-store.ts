@@ -402,6 +402,15 @@ export interface LandingImageWrite {
 }
 
 /**
+ * An operation that stores its images more than once: each time opens a write
+ * of its own, under the lifetime the operation began with.
+ */
+export interface LandingImageWrites {
+  /** A write under that lifetime, holding what it stores until its own `end`. */
+  open(): LandingImageWrite;
+}
+
+/**
  * A restore its operation began: it stores bytes a document already names by
  * hash, only within that operation's lifetime, and holds what it stored until
  * the operation ends, as a write does.
@@ -428,6 +437,16 @@ function beginLifetime(allowDefault: boolean): WriteLifetime {
  */
 export function startImageWrite(): LandingImageWrite {
   return openWrite(beginLifetime(true));
+}
+
+/**
+ * Begin an operation that may store its images again later, as
+ * `startImageWrite` begins a write: a clear adopted after this refuses every
+ * write it opens.
+ */
+export function startImageWrites(): LandingImageWrites {
+  const lifetime = beginLifetime(true);
+  return { open: () => openWrite(lifetime) };
 }
 
 /**

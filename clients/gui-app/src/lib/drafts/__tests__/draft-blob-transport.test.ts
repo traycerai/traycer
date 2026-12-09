@@ -171,6 +171,16 @@ function pngBytesTagged(tag: number): Uint8Array<ArrayBuffer> {
   return new Uint8Array([...pngBytes(), tag]);
 }
 
+/** `bytes` stored as a finished paste leaves them, its write ended; their hash. */
+async function storedImage(bytes: ImageBytes): Promise<string> {
+  const write = startImageWrite();
+  try {
+    return await write.put(bytes);
+  } finally {
+    write.end();
+  }
+}
+
 /**
  * A client whose `drafts.putBlob` requests never resolve on their own: each
  * call is recorded and parks on a promise this helper controls, so a test can
@@ -348,7 +358,7 @@ afterEach(() => {
 
 describe("draft blob transport", () => {
   it("treats a withheld blob store as an old host, not a failure", async () => {
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await storedImage(pngBytes());
     let calls = 0;
     const request: HostRequester<HostRpcRegistry>["request"] = (
       _method,
@@ -380,7 +390,7 @@ describe("draft blob transport", () => {
   });
 
   it("digest-mismatch skips the hash and does not confirm it", async () => {
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await storedImage(pngBytes());
     const request = ((_method, _params) =>
       Promise.resolve({
         ok: false as const,
@@ -657,7 +667,7 @@ describe("draft blob transport", () => {
     // first writes of the same image always issued two requests. Without
     // `joinOrStartBlobUpload`'s synchronous-with-the-decision registration,
     // this fails with `calls()` at 2.
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await storedImage(pngBytes());
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
     );
@@ -679,7 +689,7 @@ describe("draft blob transport", () => {
     // was recorded only for A - and that `true` is what
     // `rememberLandingBlobsOnHost` turns into permission to evict B's local
     // bytes, from a partition that may not hold them.
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await storedImage(pngBytes());
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
     );
@@ -714,7 +724,7 @@ describe("draft blob transport", () => {
     // test's second `putDraftBlobs` call issues NO request (the memo would
     // already claim the digest confirmed), which is the positive control
     // below.
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await storedImage(pngBytes());
     let releaseFirst: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
       releaseFirst = resolve;
@@ -752,7 +762,7 @@ describe("draft blob transport", () => {
     // is the signal that the build may have changed - so a refusal from the
     // previous connection, landing after that reset, would undo the re-probe
     // with the very answer the re-probe existed to discard.
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await storedImage(pngBytes());
     let releaseFirst: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
       releaseFirst = resolve;
@@ -778,7 +788,7 @@ describe("draft blob transport", () => {
   });
 
   it("a refusal on the CURRENT epoch still marks the host - positive control", async () => {
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await storedImage(pngBytes());
     const request: HostRequester<HostRpcRegistry>["request"] = (
       _method,
       _params,
@@ -796,7 +806,7 @@ describe("draft blob transport", () => {
     // `true` here would still put the digest in `confirmedHostBlobHashes`,
     // where it stops `landingDraftPinsLocalImageBytes` pinning the bytes. The
     // two consumers have to agree, and the memo is the one that can be asked.
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await storedImage(pngBytes());
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
     );
@@ -847,7 +857,7 @@ describe("draft blob transport", () => {
   });
 
   it("a confirmed digest is not re-sent", async () => {
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await storedImage(pngBytes());
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
     );
@@ -870,7 +880,7 @@ describe("draft blob transport", () => {
     // Positive control below: a THIRD call, again under A, DOES skip -
     // proving A's own confirmation (not merely "no memo exists yet") is what
     // made the second call's upload necessary.
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await storedImage(pngBytes());
     const OWNER_B = "user-blobs-b";
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
@@ -899,7 +909,7 @@ describe("draft blob transport", () => {
   });
 
   it("forgetBlobUnsupportedHost clears confirmations too, and the unbridgeable set survives forgetConfirmedDraftBlobs but not forgetBlobUnsupportedHost", async () => {
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await storedImage(pngBytes());
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
     );
@@ -936,7 +946,7 @@ describe("draft blob transport", () => {
     // OPEN AT ONCE (never resolving until we say so) tells them apart.
     const hashes: string[] = [];
     for (let index = 0; index < 7; index += 1) {
-      hashes.push(await startImageWrite().put(pngBytesTagged(index)));
+      hashes.push(await storedImage(pngBytesTagged(index)));
     }
     const { client, releaseOpen, peakConcurrent, totalCalls } =
       deferredTrackingClient();
@@ -980,13 +990,11 @@ describe("draft blob transport", () => {
     // callers are pulling from it.
     const firstBatch: string[] = [];
     for (let index = 0; index < 4; index += 1) {
-      firstBatch.push(await startImageWrite().put(pngBytesTagged(150 + index)));
+      firstBatch.push(await storedImage(pngBytesTagged(150 + index)));
     }
     const secondBatch: string[] = [];
     for (let index = 0; index < 4; index += 1) {
-      secondBatch.push(
-        await startImageWrite().put(pngBytesTagged(160 + index)),
-      );
+      secondBatch.push(await storedImage(pngBytesTagged(160 + index)));
     }
     const { client, releaseOpen, peakConcurrent, totalCalls } =
       deferredTrackingClient();
@@ -1028,11 +1036,11 @@ describe("draft blob transport", () => {
     const HOST_2 = "host-blobs-2";
     const batchA: string[] = [];
     for (let index = 0; index < 4; index += 1) {
-      batchA.push(await startImageWrite().put(pngBytesTagged(170 + index)));
+      batchA.push(await storedImage(pngBytesTagged(170 + index)));
     }
     const batchB: string[] = [];
     for (let index = 0; index < 4; index += 1) {
-      batchB.push(await startImageWrite().put(pngBytesTagged(180 + index)));
+      batchB.push(await storedImage(pngBytesTagged(180 + index)));
     }
     const trackerA = deferredTrackingClient();
     const trackerB = deferredTrackingClient();
@@ -1080,7 +1088,7 @@ describe("draft blob transport", () => {
     // would hang rather than fail cleanly.
     const hashes: string[] = [];
     for (let index = 0; index < 4; index += 1) {
-      hashes.push(await startImageWrite().put(pngBytesTagged(190 + index)));
+      hashes.push(await storedImage(pngBytesTagged(190 + index)));
     }
     let calls = 0;
     const requestWithOptions = ((_method, _params) => {
@@ -1110,7 +1118,7 @@ describe("draft blob transport", () => {
   it("reports progress once up front and once per settled digest, counting only what it sends", async () => {
     // One digest confirmed BEFORE this call, so it is a memo hit the call
     // never sends - and `total` must exclude it.
-    const confirmedHash = await startImageWrite().put(pngBytesTagged(100));
+    const confirmedHash = await storedImage(pngBytesTagged(100));
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
     );
@@ -1118,9 +1126,9 @@ describe("draft blob transport", () => {
     expect(calls()).toBe(1);
     expect(isDraftBlobConfirmed(HOST, confirmedHash, OWNER)).toBe(true);
 
-    const a = await startImageWrite().put(pngBytesTagged(101));
-    const b = await startImageWrite().put(pngBytesTagged(102));
-    const c = await startImageWrite().put(pngBytesTagged(103));
+    const a = await storedImage(pngBytesTagged(101));
+    const b = await storedImage(pngBytesTagged(102));
+    const c = await storedImage(pngBytesTagged(103));
 
     const progress: DraftBlobUploadProgress[] = [];
     const confirmed = await putDraftBlobsWithProgress({
@@ -1138,8 +1146,8 @@ describe("draft blob transport", () => {
   });
 
   it("a duplicated digest is uploaded once and returned once", async () => {
-    const a = await startImageWrite().put(pngBytesTagged(110));
-    const b = await startImageWrite().put(pngBytesTagged(111));
+    const a = await storedImage(pngBytesTagged(110));
+    const b = await storedImage(pngBytesTagged(111));
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
     );
@@ -1159,7 +1167,7 @@ describe("draft blob transport", () => {
     // five.
     const hashes: string[] = [];
     for (let index = 0; index < 6; index += 1) {
-      hashes.push(await startImageWrite().put(pngBytesTagged(120 + index)));
+      hashes.push(await storedImage(pngBytesTagged(120 + index)));
     }
     const { client, totalCalls } = firstCallUnsupportedClient();
 
@@ -1178,10 +1186,10 @@ describe("draft blob transport", () => {
     // now finds w already up. C must give that slot back before joining B's
     // flight: held through the join, one slow body would occupy two slots
     // while issuing one request.
-    const x = await startImageWrite().put(pngBytesTagged(240));
-    const y = await startImageWrite().put(pngBytesTagged(241));
-    const z = await startImageWrite().put(pngBytesTagged(242));
-    const w = await startImageWrite().put(pngBytesTagged(243));
+    const x = await storedImage(pngBytesTagged(240));
+    const y = await storedImage(pngBytesTagged(241));
+    const z = await storedImage(pngBytesTagged(242));
+    const w = await storedImage(pngBytesTagged(243));
     const { client, calls, resolveDigest, releaseAll } = digestGatingClient();
 
     const first = putDraftBlobs(HOST, client, [x, y, z], OWNER);
@@ -1226,9 +1234,9 @@ describe("draft blob transport", () => {
     // cleanup has already forgotten the in-flight entry, so the waiter would
     // then start a second multi-megabyte upload of a digest the memo now
     // holds. Under the fix B issues no request of its own, ever.
-    const x = await startImageWrite().put(pngBytesTagged(230));
-    const y = await startImageWrite().put(pngBytesTagged(231));
-    const z = await startImageWrite().put(pngBytesTagged(232));
+    const x = await storedImage(pngBytesTagged(230));
+    const y = await storedImage(pngBytesTagged(231));
+    const z = await storedImage(pngBytesTagged(232));
     const { client, releaseOpen, peakConcurrent, totalCalls } =
       deferredTrackingClient();
 
@@ -1263,7 +1271,7 @@ describe("draft blob transport", () => {
     // may reach `confirmed` or the progress listener.
     const hashes: string[] = [];
     for (let index = 0; index < 3; index += 1) {
-      hashes.push(await startImageWrite().put(pngBytesTagged(210 + index)));
+      hashes.push(await storedImage(pngBytesTagged(210 + index)));
     }
     let calls = 0;
     let release: () => void = () => undefined;
@@ -1346,9 +1354,9 @@ describe("draft blob transport", () => {
     // at all. The verdict is the HOST's: `putDraftBlobsWithProgress` must
     // still resolve A, because every call registered on that host's verdict
     // wakes, not only the call whose own request was the one refused.
-    const a1 = await startImageWrite().put(pngBytesTagged(240));
-    const a2 = await startImageWrite().put(pngBytesTagged(241));
-    const b1 = await startImageWrite().put(pngBytesTagged(242));
+    const a1 = await storedImage(pngBytesTagged(240));
+    const a2 = await storedImage(pngBytesTagged(241));
+    const b1 = await storedImage(pngBytesTagged(242));
     const gating = digestGatingClient();
 
     const progressA: DraftBlobUploadProgress[] = [];
@@ -1421,7 +1429,7 @@ describe("draft blob transport", () => {
       expect(capture.seen).toHaveLength(1);
       capture.seen.length = 0;
 
-      const hash = await startImageWrite().put(pngBytes());
+      const hash = await storedImage(pngBytes());
       localReadMocks.getImageBytes.mockRejectedValue(
         new Error("IndexedDB unavailable"),
       );
@@ -1497,7 +1505,7 @@ describe("draft blob transport: dispatch shape and positive controls", () => {
   // case asserts "not confirmed" with nothing in the suite proving confirmation
   // is reachable at all - a wiring fault that broke every put would read green.
   it("an ok putBlob confirms the hash, through the KEYED member", async () => {
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await storedImage(pngBytes());
     const { client, calls } = recordingClient(() =>
       Promise.resolve({ ok: true as const }),
     );
@@ -1519,7 +1527,7 @@ describe("draft blob transport: dispatch shape and positive controls", () => {
   // recognise. The memo and the in-flight join cover the CLIENT's repeats; they
   // say nothing about a TRANSPORT replay of one dispatch.
   it("putBlob never falls back to the unbudgeted request member", async () => {
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await storedImage(pngBytes());
     const { client, calls } = recordingClient(() =>
       Promise.resolve({ ok: true as const }),
     );
@@ -1573,7 +1581,7 @@ describe("draft blob transport: dispatch shape and positive controls", () => {
   // upload flight`) and the digest join itself, but never the HOST dimension -
   // and host is the OUTER key of `inFlightBlobUploads`.
   it("negative control: the same hash on DIFFERENT hosts is two bodies", async () => {
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await storedImage(pngBytes());
     const { client, calls } = recordingClient(() =>
       Promise.resolve({ ok: true as const }),
     );

@@ -175,7 +175,12 @@ export async function storeImageBytes(): Promise<string> {
   const { base64ToBytes } = await import("@/lib/composer/image-base64");
   const bytes = base64ToBytes(IMAGE_B64);
   if (bytes === null) throw new Error("the fixture image decodes");
-  return startImageWrite().put(bytes);
+  const write = startImageWrite();
+  try {
+    return await write.put(bytes);
+  } finally {
+    write.end();
+  }
 }
 
 /** A paragraph of `text`, then `extras`. */
