@@ -765,6 +765,7 @@ function prepareMarkdownPlacement({
     const placement = placeAuthoredBodyChanges(original, edited, seed, {
       previous: blocks?.previous,
       later: blocks?.later,
+      served: blocks?.served,
     });
     shadow.transact(() => {
       writeBodyChildren(

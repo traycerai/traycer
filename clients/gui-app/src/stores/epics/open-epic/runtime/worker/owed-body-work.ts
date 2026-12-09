@@ -9,6 +9,7 @@ import type {
   BodyBlockTarget,
   BodyBlockTargets,
   HeldLaterState,
+  ServedBlock,
 } from "@/lib/editor/place-uncovered-body-changes";
 import type { HeldBodyStates } from "./held-body-states";
 import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
@@ -444,11 +445,13 @@ function heldReplay(
   held: HeldPlacement | undefined,
   owner: BindingWork | undefined,
   pending: readonly PlannedPlacement[],
-): Pick<BodyReplayBlocks, "later" | "client"> {
-  if (held === undefined) return { later: undefined, client: undefined };
+): Pick<BodyReplayBlocks, "later" | "served" | "client"> {
+  if (held === undefined)
+    return { later: undefined, served: undefined, client: undefined };
   return {
     later: (block, seed) =>
       held.states.holds(held.index, linkedBlocks(block, owner, pending), seed),
+    served: (seed) => held.states.served(seed),
     client: held.states.client,
   };
 }
@@ -468,6 +471,7 @@ export interface BodyReplayBlocks {
   readonly previous: BodyBlockTargets;
   readonly translated: Map<string, BodyBlockTarget>;
   readonly later: HeldLaterState | undefined;
+  readonly served: ServedBlock | undefined;
   readonly client: number | undefined;
 }
 

@@ -128,6 +128,11 @@ export class HeldBodyStates {
     return false;
   }
 
+  /** Whether the server holds `seed`'s block as the candidate had it before this pass. */
+  served(seed: { readonly child: Y.XmlElement | Y.XmlText }): boolean {
+    return this.head !== null && heldByHead(seed.child, this.head);
+  }
+
   private walk(walked: Walked): void {
     const { blocks } = walked;
     let running: { doc: Y.Doc; endpoint: Uint8Array } | null = null;

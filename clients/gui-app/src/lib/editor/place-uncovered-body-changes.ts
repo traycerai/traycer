@@ -103,9 +103,18 @@ export type HeldLaterState = (
   seed: { readonly key: string; readonly child: Y.XmlElement | Y.XmlText },
 ) => boolean;
 
+/**
+ * Whether the server holds the seed's block as the pass found it. A block the
+ * window shows with words the server lacks does not.
+ */
+export type ServedBlock = (seed: {
+  readonly child: Y.XmlElement | Y.XmlText;
+}) => boolean;
+
 interface Placing {
   readonly previous: BodyBlockTargets | undefined;
   readonly later: HeldLaterState | undefined;
+  readonly served: ServedBlock | undefined;
 }
 
 type Match = readonly [number, number];
@@ -521,18 +530,72 @@ function mergeSlot(
   const merged =
     base && authored && seed && mergeContainer(base, authored, seed, placing);
   if (merged) return [merged];
-  return theirsThenOurs(authored, seed, placing);
+  return theirsThenOurs(base, authored, seed, placing);
 }
 
-/** Both stay, unless the seed already holds the writer's own later words. */
+/** Both stay, unless the server's seed already holds the writer's words. */
 function theirsThenOurs(
+  base: Block | undefined,
   authored: Block | undefined,
   seed: Block | undefined,
-  { later }: Placing,
+  { later, served }: Placing,
 ): Block[] {
-  if (authored && seed && later?.(authored.id, seed))
+  if (
+    authored &&
+    seed &&
+    (later?.(authored.id, seed) ||
+      (served?.(seed) === true && holdsAuthoredText(base, authored, seed)))
+  )
     return coalesce(authored, seed);
   return [...asBlocks(seed), ...asBlocks(authored)];
+}
+
+/**
+ * The writer only added text to the paragraph, in one place, and the seed's
+ * paragraph is the writer's text, with or without text added in one place
+ * after their shared start: a server that took the writer's words, and
+ * perhaps later ones, its writer's or another's, on a document whose history
+ * does not name them. Placing the authored paragraph beside it would show
+ * those words twice. A writer who removed or replaced text is not held by a
+ * seed that still has it. All must hold text only: a hard break or another
+ * inline element is not text, and its change stays the merge's to place.
+ */
+function holdsAuthoredText(
+  base: Block | undefined,
+  authored: Block,
+  seed: Block,
+): boolean {
+  const before = base === undefined ? [] : plainParagraphCharacters(base);
+  const ours = plainParagraphCharacters(authored);
+  const theirs = plainParagraphCharacters(seed);
+  return (
+    before !== undefined &&
+    ours !== undefined &&
+    theirs !== undefined &&
+    ours.length > 0 &&
+    addsInOnePlace(ours, before) &&
+    ours[0] === theirs[0] &&
+    addsInOnePlace(theirs, ours)
+  );
+}
+
+/** `longer` is `shorter`, or `shorter` with text added in one place. */
+function addsInOnePlace(
+  longer: readonly string[],
+  shorter: readonly string[],
+): boolean {
+  return (
+    longer.length >= shorter.length &&
+    sharedEdges(longer, shorter) === shorter.length
+  );
+}
+
+function plainParagraphCharacters(block: Block): string[] | undefined {
+  const value = block.body.values.get(block.child);
+  if (!value || !("type" in value)) return undefined;
+  for (let index = 0; index < value.childCount; index++)
+    if (!value.child(index).isText) return undefined;
+  return paragraphCharacters(block);
 }
 
 function container(block: Block) {
