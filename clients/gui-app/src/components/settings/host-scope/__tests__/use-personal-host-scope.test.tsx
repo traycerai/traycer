@@ -227,6 +227,7 @@ import {
   usePersonalComputerScope,
   usePersonalHostScope,
 } from "@/components/settings/host-scope/use-host-scope";
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { SettingsDefaultHost } from "@/components/settings/settings-default-host";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -333,6 +334,7 @@ function installTwoHosts(): void {
     hostRow(PICKED_HOST_ID, false),
   ];
   harness.activeHostId = WINDOW_HOST_ID;
+  serveComputer(WINDOW_HOST_ID);
   harness.ambientClient = makeClient(WINDOW_HOST_ID);
   harness.overrideClient = makeClient(PICKED_HOST_ID);
 }
@@ -357,6 +359,7 @@ afterEach(() => {
   useSettingsEnvironmentPickStore.setState({
     pick: null,
     defaultPick: PERSONAL_PICK,
+    defaultHostId: null,
   });
   harness.pageDefault = null;
   harness.realSelection = false;
@@ -459,6 +462,7 @@ describe("usePersonalHostScope", () => {
 
       harness.hosts = [hostRow(PICKED_HOST_ID, false)];
       harness.activeHostId = activeHostId;
+      if (activeHostId !== null) serveComputer(activeHostId);
       rerender();
       const during = {
         personal: result.current.personal.hostId,
@@ -484,6 +488,7 @@ describe("usePersonalHostScope", () => {
       hostRow(PICKED_HOST_ID, true),
     ];
     harness.activeHostId = PICKED_HOST_ID;
+    serveComputer(PICKED_HOST_ID);
     harness.ambientClient = makeClient(PICKED_HOST_ID);
     rerender();
 
@@ -556,6 +561,46 @@ describe("usePersonalComputerScope on Traycer cloud", () => {
   });
 });
 
+describe("a scope naming the authority's pick while another computer serves", () => {
+  it("is not following, and its client addresses the pick, never the computer that serves", () => {
+    harness.hosts = [
+      hostRow(WINDOW_HOST_ID, true),
+      hostRow(PICKED_HOST_ID, false),
+    ];
+    harness.activeHostId = WINDOW_HOST_ID;
+    // The pick is still connecting while its ready neighbour serves.
+    mountTestSelectionAuthority({
+      hosts: [WINDOW_HOST_ID, PICKED_HOST_ID].map((hostId) => ({
+        hostId,
+        kind: "remote" as const,
+        teamOwned: false,
+        route: "relay" as const,
+      })),
+      readyComputers: [PICKED_HOST_ID],
+      savedPick: WINDOW_HOST_ID,
+    });
+    expect(useSelectionAuthorityStore.getState()).toMatchObject({
+      effectiveHostId: WINDOW_HOST_ID,
+      servingPeer: { kind: "computer", hostId: PICKED_HOST_ID },
+    });
+    harness.ambientClient = makeClient(PICKED_HOST_ID);
+    harness.overrideClient = makeClient(WINDOW_HOST_ID);
+
+    const { result } = renderHookWithQueryClient(() =>
+      useHostScopeFor({
+        scopedHostId: WINDOW_HOST_ID,
+        setScopedHostId: () => undefined,
+        defaultsToFirstHost: true,
+        offlineReadsAway: false,
+      }),
+    );
+
+    expect(result.current.hostId).toBe(WINDOW_HOST_ID);
+    expect(result.current.status).not.toBe("following");
+    expect(result.current.client?.getActiveHostId()).toBe(WINDOW_HOST_ID);
+  });
+});
+
 describe("usePersonalHostScope under the Environment dropdown's pick", () => {
   const LOCAL_PICK = {
     kind: "local",
@@ -581,9 +626,11 @@ describe("usePersonalHostScope under the Environment dropdown's pick", () => {
 
   it("reads the default Local row when the person has picked nothing", () => {
     installTwoHosts();
+    serveComputer(PICKED_HOST_ID);
     useSettingsEnvironmentPickStore.setState({
       pick: null,
       defaultPick: LOCAL_PICK,
+      defaultHostId: PICKED_HOST_ID,
     });
 
     const { result } = renderHookWithQueryClient(() => usePersonalHostScope());

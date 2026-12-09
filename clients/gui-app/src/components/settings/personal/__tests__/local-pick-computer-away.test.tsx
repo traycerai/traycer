@@ -93,6 +93,7 @@ import {
 } from "@/components/settings/host-scope/use-host-scope";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
 import { AGENT_MEMORIES } from "@/components/settings/panels/agent-memories.definitions";
@@ -312,6 +313,7 @@ async function addSecret(add: HTMLElement): Promise<void> {
 describe("Personal pick, window computer moved to Personal: Secrets lists and saves Personal's secrets", () => {
   it("shows the real page, not the update line, and reads and writes Personal's environment", async () => {
     world.activeHostId = WINDOW_HOST_ID;
+    serveComputer(WINDOW_HOST_ID);
     world.registry = [listItem(WINDOW_HOST_ID, "connectable")];
     world.directory = [mockLocalHostEntry];
     useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
