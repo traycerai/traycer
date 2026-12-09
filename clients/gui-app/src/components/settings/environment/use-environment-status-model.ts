@@ -13,6 +13,7 @@ import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiate
 import { useHostsRunningPersonal } from "@/components/settings/environment/use-hosts-running-configuration";
 import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
+import { useHostLeases } from "@/hooks/host/use-host-lease";
 
 /**
  * The Environment dropdown's model and the `environment.status` of each
@@ -52,6 +53,7 @@ export function useEnvironmentStatusModel(scope: HostScope): {
     useHostsRunningPersonal(true),
     sameRunningMembers,
   );
+  const leases = useHostLeases();
   const picker = useMemo(
     () =>
       environmentPickerModel({
@@ -61,8 +63,9 @@ export function useEnvironmentStatusModel(scope: HostScope): {
         windowHostId,
         running,
         accountHosts: scope.hosts,
+        leases,
       }),
-    [computers, statuses, versions, windowHostId, running, scope.hosts],
+    [computers, statuses, versions, windowHostId, running, scope.hosts, leases],
   );
   return { picker, statuses };
 }

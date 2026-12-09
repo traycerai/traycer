@@ -29,7 +29,7 @@ import { appLogger } from "@/lib/logger";
 import { UNNAMED_HOST_LABEL } from "@/hooks/agent/use-host-reachability";
 import {
   deriveHostScopeStatus,
-  hostListedOffline,
+  hostReadsAway,
   hostRowDemotion,
   isHostScopeUsable,
   type HostScopeStatus,
@@ -610,16 +610,10 @@ export function useHostScopeFor(selection: HostScopeSelection): HostScope {
   return useHostScopeWithOptions(selection, useHostOptions());
 }
 
-/**
- * A remote computer the HOSTS list shows offline reads as away on every
- * surface, unless this app holds a `ready` session lease for it: the registry
- * row can lag a computer this app is connected to. The relay fuse's grace
- * keeps such an entry dialable for hours, but that is the transport's
- * recovery dial, not evidence the computer is there.
- */
+/** {@link hostReadsAway} for the scope's host, reading its lease. */
 function useListedAway(host: HostScopeOption | null): boolean {
   const lease = useHostLease(host === null ? null : host.hostId);
-  return host !== null && hostListedOffline(host) && lease?.status !== "ready";
+  return host !== null && hostReadsAway(host, lease);
 }
 
 function useHostScopeWithOptions(

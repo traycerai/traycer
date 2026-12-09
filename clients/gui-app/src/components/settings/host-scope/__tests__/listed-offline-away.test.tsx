@@ -36,7 +36,13 @@ vi.mock("@/lib/host", async (importOriginal) =>
   ).libHostModule(await importOriginal<typeof import("@/lib/host")>()),
 );
 
-import { cleanup, render, renderHook, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -132,6 +138,29 @@ function holdLeaseOnAway(): void {
     localHostId: WINDOW_HOST_ID,
     savedPick: AWAY_HOST_ID,
     readyComputers: [AWAY_HOST_ID],
+    pool: "disabled",
+  });
+}
+
+function mountAuthorityWithoutLeaseOnAway() {
+  return mountTestSelectionAuthority({
+    hosts: [
+      {
+        hostId: WINDOW_HOST_ID,
+        kind: "local",
+        teamOwned: false,
+        route: "relay",
+      },
+      {
+        hostId: AWAY_HOST_ID,
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
+    ],
+    localHostId: WINDOW_HOST_ID,
+    savedPick: AWAY_HOST_ID,
+    readyComputers: [],
     pool: "disabled",
   });
 }
@@ -233,6 +262,33 @@ describe("Guards: the rule leaves a connected or listed-online computer alone", 
     expect(result.current.host?.health.state).toBe("offline");
     expect(result.current.status).toBe("ready");
     expect(result.current.client).not.toBeNull();
+  });
+
+  it("a computer that reads away turns ready in place when its lease becomes ready, and is sent a frame", async () => {
+    listAway("offline");
+    const away = recordingAway();
+    const authority = mountAuthorityWithoutLeaseOnAway();
+    const harness = mountWindowHost(personalStatusHandler("moved"));
+
+    const { result } = renderHook(() => useHostScopeFor(pickAway()), {
+      wrapper: withHarness(harness),
+    });
+    expect(result.current.status).toBe("unreachable");
+    expect(result.current.client).toBeNull();
+
+    act(() => {
+      authority.connectComputer(AWAY_HOST_ID);
+    });
+
+    expect(result.current.status).toBe("ready");
+    const { client } = result.current;
+    expect(client).not.toBeNull();
+    await act(async () => {
+      await client?.request("environment.status", {});
+    });
+    expect(away.messenger.calls.map((call) => call.method)).toEqual([
+      "environment.status",
+    ]);
   });
 
   it("a computer listed online reads ready and gets a client", () => {

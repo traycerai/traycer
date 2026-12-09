@@ -299,6 +299,7 @@ describe("LocalMovePageOr", () => {
         windowHostId: null,
         running: { state: "loading", hosts: [] },
         accountHosts: [],
+        leases: [],
       });
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false } },
