@@ -3149,6 +3149,7 @@ const ANALYTICS_BLOCKER_PATTERNS: ReadonlyArray<{
 const RPC_ERROR_BLOCKERS: Readonly<Record<string, AnalyticsBlocker>> = {
   DOWNGRADE_UNSUPPORTED: "host_incompatible",
   E_HOST_UNSUPPORTED: "unsupported",
+  E_COMPUTER_NEEDED: "unsupported",
   FORBIDDEN: "authorization",
   INCOMPATIBLE: "host_incompatible",
   PROVIDER_DISABLED: "provider_unavailable",

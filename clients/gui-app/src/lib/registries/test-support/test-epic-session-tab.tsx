@@ -73,6 +73,7 @@ function TestEpicSessionHookEnvironment(): ReactNode {
         void latest.current.authService.revalidateCurrentContext();
       },
       queryClient,
+      attemptSharedSession: null,
     }),
     [queryClient, requesters],
   );

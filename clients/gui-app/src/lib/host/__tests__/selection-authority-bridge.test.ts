@@ -14,9 +14,7 @@ import {
 } from "@traycer-clients/shared/host-selection/buffered-selection-authority-client";
 import {
   acquireRemoteSession,
-  refreshReturnParks,
   retireAllRemoteSessions,
-  subscribeRemoteSessionReadiness,
 } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import { HOST_STANDING_BOUND_MS } from "@traycer/protocol/host-transport/remote/config";
 import {
@@ -725,6 +723,7 @@ describe("mountSelectionAuthorityBridge", () => {
         targetHostId: "H",
         effectiveHostId: null,
         servingPeer: null,
+        previousServingPeer: null,
         noPeerPresentation: null,
         previousEffectiveHostId: null,
         cause: "failover",
@@ -741,6 +740,7 @@ describe("mountSelectionAuthorityBridge", () => {
         targetHostId: "H",
         effectiveHostId: "H",
         servingPeer: { kind: "computer", hostId: "H" },
+        previousServingPeer: { kind: "computer", hostId: "H" },
         noPeerPresentation: null,
         previousEffectiveHostId: "H",
         cause: "recovery",
@@ -807,6 +807,7 @@ describe("mountSelectionAuthorityBridge", () => {
       targetHostId: "H",
       effectiveHostId: "H",
       servingPeer: { kind: "computer", hostId: "H" },
+      previousServingPeer: null,
       noPeerPresentation: null,
       previousEffectiveHostId: null,
       cause: "activate",
@@ -1004,7 +1005,7 @@ describe("mountSelectionAuthorityBridge", () => {
   });
 
   it.each(["unannounced", "managed-stop"])(
-    "retains a cached relay through a %s long outage and returns after stability",
+    "returns after stability to a computer whose session the window held through a %s long outage",
     async (mode) => {
       vi.useFakeTimers({
         toFake: [
@@ -1042,22 +1043,7 @@ describe("mountSelectionAuthorityBridge", () => {
         authEpoch: "lease",
         openAuth: "session-grant-or-sign-in" as const,
       };
-      const updateParks = () => {
-        const snapshot = kernel.snapshot();
-        refreshReturnParks((entry) => {
-          if (entry !== identity) return null;
-          if (snapshot.departedHostIds?.includes(entry.hostId))
-            return "departed";
-          if (
-            snapshot.servingPeer?.kind === "computer" &&
-            snapshot.servingPeer.hostId === entry.hostId
-          )
-            return "serving";
-          return null;
-        });
-      };
-      const parks = kernel.onChange(updateParks);
-      const readiness = subscribeRemoteSessionReadiness(updateParks);
+      // Stands in for the return watch's reference on the departed computer.
       const view = acquireRemoteSession(
         identity,
         { proactiveWakeEligible: true },
@@ -1104,6 +1090,7 @@ describe("mountSelectionAuthorityBridge", () => {
           });
           relay.openAckHostInstanceId = "new-instance";
         } else {
+          relay.hostAvailable = false;
           relay.sendHostAttachment("host_detached");
         }
         authority.clock.advance(90_000);
@@ -1153,21 +1140,23 @@ describe("mountSelectionAuthorityBridge", () => {
         expect(otherStore.getState().servingPeer).toEqual({ kind: "pool" });
         expect(otherKernel.snapshot().departedHostIds ?? []).toEqual([]);
         otherNotice.mockClear();
-        view.close();
         toastSpy.mockClear();
         await vi.advanceTimersByTimeAsync(HOST_STANDING_BOUND_MS + 60_000);
         authority.clock.advance(HOST_STANDING_BOUND_MS + 60_000);
         expect(session.isClosed()).toBe(false);
-        expect(relay.attachGrants).toHaveLength(
-          mode === "managed-stop" ? 2 : 1,
-        );
         relay.hostAvailable = true;
         const returned = new Promise<void>((resolve) => {
           const off = session.subscribeAvailabilityRecovered(() => {
             off();
             resolve();
           });
-          relay.sendHostAttachment("host_attached");
+          // The standing watchdog may have the session mid-redial.
+          void vi.waitFor(
+            () => {
+              relay.sendHostAttachment("host_attached");
+            },
+            { timeout: 5_000 },
+          );
         });
         await returned;
         expect(authority.engine.snapshot().servingPeer).toEqual({
@@ -1188,9 +1177,7 @@ describe("mountSelectionAuthorityBridge", () => {
         expect(otherNotice).not.toHaveBeenCalled();
       } finally {
         closeOther?.();
-        parks.dispose();
-        readiness();
-        refreshReturnParks(() => null);
+        view.close();
         retireAllRemoteSessions();
         session.close();
         bridge.dispose();
@@ -1827,6 +1814,258 @@ describe("mountSelectionAuthorityBridge", () => {
       kernel.dispose();
       authority.dispose();
     }
+  });
+
+  describe("a computer taking service over from the pool", () => {
+    async function mountServingWindow(
+      identityKey: string,
+      hostIds: readonly string[],
+    ): Promise<{
+      readonly authority: TestAuthority;
+      readonly kernel: SelectionEvidenceKernel;
+      readonly selectionEvents: SelectionRevisioned<SelectionChange>[];
+    }> {
+      const authority = buildAuthority({
+        localHostId: null,
+        hosts: hostIds.map((hostId) => ({
+          hostId,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        })),
+        identityKey,
+        poolConfigured: true,
+      });
+      const kernel = await startKernel(authority.client);
+      const bridge = mountBridge({ client: authority.client, kernel });
+      const selectionEvents: SelectionRevisioned<SelectionChange>[] = [];
+      const eventSubscription = authority.client.onSelectionChanged((event) => {
+        selectionEvents.push(event);
+      });
+      onTestFinished(() => {
+        eventSubscription.dispose();
+        bridge.dispose();
+        kernel.dispose();
+        authority.dispose();
+      });
+      return { authority, kernel, selectionEvents };
+    }
+
+    it("narrates one switch when B takes service after the effective computer moved to B while the pool served", async () => {
+      const { authority, kernel } = await mountServingWindow("pool-to-b", [
+        "host-a",
+        "host-b",
+      ]);
+      const toastSpy = vi.spyOn(toast, "info");
+      kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
+      kernel.sessionEstablished("host-a", "a-ready", "remote-relay", null);
+      expect(authority.engine.snapshot()).toMatchObject({
+        effectiveHostId: "host-a",
+        servingPeer: { kind: "computer", hostId: "host-a" },
+      });
+
+      kernel.sessionLost("host-a", "a-ready", "remote-relay");
+      killHost(authority.engine, "host-a");
+      expect(authority.engine.snapshot()).toMatchObject({
+        effectiveHostId: "host-b",
+        servingPeer: { kind: "pool" },
+      });
+      expect(toastSpy).not.toHaveBeenCalled();
+
+      kernel.sessionEstablished("host-b", "b-ready", "remote-relay", null);
+      authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+      expect(authority.engine.snapshot()).toMatchObject({
+        effectiveHostId: "host-b",
+        servingPeer: { kind: "computer", hostId: "host-b" },
+      });
+      expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to host-b");
+    });
+
+    it("narrates nothing when the computer that served before the pool serves again", async () => {
+      const { authority, kernel, selectionEvents } = await mountServingWindow(
+        "pool-to-a-again",
+        ["host-a", "host-b"],
+      );
+      const toastSpy = vi.spyOn(toast, "info");
+      kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
+      kernel.sessionEstablished("host-a", "a-ready", "remote-relay", null);
+      expect(authority.engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "host-a",
+      });
+
+      kernel.sessionLost("host-a", "a-ready", "remote-relay");
+      // Preferring A makes it the effective computer; with no session of its
+      // own, the pool serves, and A has not departed.
+      await authority.client.activate("host-b");
+      authority.clock.advance(5_000);
+      await authority.client.activate("host-a");
+      authority.clock.advance(30_000);
+      expect(authority.engine.snapshot()).toMatchObject({
+        effectiveHostId: "host-a",
+        servingPeer: { kind: "pool" },
+      });
+      selectionEvents.length = 0;
+
+      kernel.sessionEstablished("host-a", "a-again", "remote-relay", null);
+      authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      expect(authority.engine.snapshot()).toMatchObject({
+        effectiveHostId: "host-a",
+        servingPeer: { kind: "computer", hostId: "host-a" },
+      });
+      expect(selectionEvents.map((event) => event.change)).toContainEqual(
+        expect.objectContaining({
+          previousServingPeer: { kind: "pool" },
+          servingPeer: { kind: "computer", hostId: "host-a" },
+        }),
+      );
+      expect(
+        selectionEvents.some((event) => event.change.returnedToDepartedHost),
+      ).toBe(false);
+      expect(toastSpy).not.toHaveBeenCalled();
+    });
+
+    it("narrates nothing when another account's computer takes service after an account switch", async () => {
+      const { authority, kernel } = await mountServingWindow("acct-1", [
+        "host-a",
+      ]);
+      const toastSpy = vi.spyOn(toast, "info");
+      kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
+      kernel.sessionEstablished("host-a", "a-ready", "remote-relay", null);
+      expect(authority.engine.snapshot()).toMatchObject({
+        effectiveHostId: "host-a",
+        servingPeer: { kind: "computer", hostId: "host-a" },
+      });
+
+      authority.identity.set("acct-2");
+      authority.fleet.publish(1, null, [
+        { hostId: "host-c", kind: "remote", teamOwned: false, route: "relay" },
+      ]);
+      await flushMicrotasks();
+      expect(authority.engine.snapshot()).toMatchObject({
+        servingPeer: { kind: "pool" },
+      });
+      expect(
+        authority.engine.snapshot().leases.map((lease) => lease.hostId),
+      ).toEqual(["host-c"]);
+      expect(toastSpy).not.toHaveBeenCalled();
+
+      kernel.sessionEstablished("host-c", "c-ready", "remote-relay", null);
+      authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+      await flushMicrotasks();
+      expect(authority.engine.snapshot()).toMatchObject({
+        effectiveHostId: "host-c",
+        servingPeer: { kind: "computer", hostId: "host-c" },
+      });
+      expect(toastSpy).not.toHaveBeenCalled();
+    });
+
+    it("narrates nothing for ten failed attempts on offline computers while the pool serves", async () => {
+      const { authority, kernel, selectionEvents } = await mountServingWindow(
+        "pool-failed-attempts",
+        Array.from({ length: 11 }, (_, index) => `host-${index}`),
+      );
+      const toastSpy = vi.spyOn(toast, "info");
+      kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
+      kernel.sessionEstablished("host-0", "host-0-ready", "remote-relay", null);
+      expect(authority.engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "host-0",
+      });
+      // A computer has served this window before the pool takes over.
+      kernel.sessionLost("host-0", "host-0-ready", "remote-relay");
+      selectionEvents.length = 0;
+
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const failed = authority.engine.snapshot().effectiveHostId;
+        if (failed === null) throw new Error("expected an effective computer");
+        killHost(authority.engine, failed);
+        expect(authority.engine.snapshot()).toMatchObject({
+          servingPeer: { kind: "pool" },
+        });
+        expect(authority.engine.snapshot().effectiveHostId).not.toBe(failed);
+      }
+
+      const effectiveMoves = selectionEvents.filter(
+        (event) =>
+          event.change.effectiveHostId !== event.change.previousEffectiveHostId,
+      );
+      expect(effectiveMoves).toHaveLength(10);
+      expect(
+        effectiveMoves.every((event) => event.change.cause === "failover"),
+      ).toBe(true);
+      expect(
+        selectionEvents.every(
+          (event) => event.change.servingPeer?.kind === "pool",
+        ),
+      ).toBe(true);
+      expect(toastSpy).not.toHaveBeenCalled();
+    });
+
+    it("narrates nothing for an event from a main process that omits previousServingPeer", async () => {
+      const selectionListeners: Array<
+        (event: SelectionRevisioned<SelectionChange>) => void
+      > = [];
+      const client = {
+        attach: vi.fn().mockResolvedValue({
+          ok: true,
+          incarnationId: "inc-older-main",
+          snapshot: {
+            contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+            revision: 4,
+            preferredHostId: "host-b",
+            targetHostId: "host-b",
+            effectiveHostId: "host-b",
+            servingPeer: { kind: "pool" },
+            noPeerPresentation: null,
+            leases: [],
+          },
+        }),
+        reportEvidence: vi.fn().mockResolvedValue(undefined),
+        activate: vi
+          .fn()
+          .mockResolvedValue({ ok: false, reason: "not-attached" }),
+        onSelectionChanged: vi.fn(
+          (listener: (event: SelectionRevisioned<SelectionChange>) => void) => {
+            selectionListeners.push(listener);
+            return { dispose: () => undefined };
+          },
+        ),
+        onLeasesChanged: vi.fn(() => ({ dispose: () => undefined })),
+        onReattachRequired: vi.fn(() => ({ dispose: () => undefined })),
+      } satisfies SelectionAuthorityClient;
+      const toastSpy = vi.spyOn(toast, "info");
+      const kernel = await startKernel(client);
+      const bridge = mountBridge({ client, kernel });
+      onTestFinished(() => {
+        bridge.dispose();
+        kernel.dispose();
+      });
+
+      const olderMainEvent = {
+        revision: 5,
+        change: {
+          preferredHostId: "host-b",
+          targetHostId: "host-b",
+          effectiveHostId: "host-b",
+          previousEffectiveHostId: "host-b",
+          servingPeer: { kind: "computer", hostId: "host-b" },
+          noPeerPresentation: null,
+          cause: "recovery",
+        },
+      };
+      expect(() => {
+        for (const listener of selectionListeners) {
+          Reflect.apply(listener, undefined, [olderMainEvent]);
+        }
+      }).not.toThrow();
+
+      expect(kernel.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "host-b",
+      });
+      expect(toastSpy).not.toHaveBeenCalled();
+    });
   });
 
   it("(f) dispose unsubscribes and resets the store", async () => {

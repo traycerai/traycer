@@ -5362,6 +5362,81 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     }
   });
 
+  describe("return watch", () => {
+    function poolServingWithDeadRemote() {
+      const clock = createFakeAuthorityClock(0);
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: null,
+          hosts: [fleetHost("remote", "remote")],
+        },
+        initialIdentityKey: "account",
+        clock,
+        poolConfigured: true,
+      });
+      const { engine } = authority;
+      const window = attachReporter(engine, "window");
+      engine.ingestEvidence(
+        "window",
+        window,
+        sessionEvidence("pool", "pool", "established", clock.now()),
+      );
+      for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i += 1) {
+        engine.ingestEvidence(
+          "window",
+          window,
+          hostAbsentRefusal("remote", `absent-${i}`, "park", clock.now()),
+        );
+      }
+      return { authority, clock, engine, window };
+    }
+
+    it("names a computer that never served while the pool serves", () => {
+      const { authority, engine } = poolServingWithDeadRemote();
+      try {
+        expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+        expect(engine.snapshot().returnWatchHostIds).toEqual(["remote"]);
+      } finally {
+        authority.dispose();
+      }
+    });
+
+    it("drops a computer once it serves", () => {
+      const { authority, clock, engine, window } = poolServingWithDeadRemote();
+      try {
+        expect(engine.snapshot().returnWatchHostIds).toEqual(["remote"]);
+        engine.ingestEvidence("window", window, {
+          ...sessionEvidence("remote", "first", "established", clock.now()),
+          hostInstanceId: "first",
+        });
+        clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+        expect(engine.snapshot().servingPeer).toEqual({
+          kind: "computer",
+          hostId: "remote",
+        });
+        expect(engine.snapshot().returnWatchHostIds).toBeUndefined();
+      } finally {
+        authority.dispose();
+      }
+    });
+
+    it("drops a computer once it is incompatible", () => {
+      const { authority, engine, window } = poolServingWithDeadRemote();
+      try {
+        expect(engine.snapshot().returnWatchHostIds).toEqual(["remote"]);
+        engine.ingestEvidence(
+          "window",
+          window,
+          compatIncompatible("remote", null, INCOMPAT_DETAIL),
+        );
+        expect(engine.snapshot().returnWatchHostIds).toBeUndefined();
+      } finally {
+        authority.dispose();
+      }
+    });
+  });
+
   it("keeps a ready implicit local computer when a departed remote has become stable", () => {
     const clock = createFakeAuthorityClock(0);
     const remote = fleetHost("remote", "remote");

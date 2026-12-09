@@ -56,6 +56,7 @@ import type { CommandContext } from "@/lib/commands/types";
 import type { SearchRunTarget } from "@/lib/commands/sources/open/search-target";
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 export interface SearchRunViewProps {
   readonly target: SearchRunTarget;
   readonly ctx: CommandContext;
@@ -110,8 +111,7 @@ function Searching() {
 function isHostUnsupported(error: HostRpcError | null): boolean {
   return (
     error !== null &&
-    (error.code === "E_HOST_UNSUPPORTED" ||
-      error.code === "DOWNGRADE_UNSUPPORTED")
+    (isUnservedMethodCode(error.code) || error.code === "DOWNGRADE_UNSUPPORTED")
   );
 }
 

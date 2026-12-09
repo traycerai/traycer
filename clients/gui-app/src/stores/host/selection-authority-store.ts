@@ -83,18 +83,33 @@ export const useSelectionAuthorityStore =
   }));
 
 /**
- * The app-wide pointer for a caller with no render to hang a hook on.
+ * The computer that serves the app, or `null` while Traycer cloud serves or
+ * nothing does. This, not the derived `effectiveHostId`, is the app-wide
+ * host: the derivation can name a computer that is still connecting while
+ * the cloud or another computer serves. In a build with no pool the authority
+ * serves from the effective computer, so the two agree there.
+ */
+export function servingComputerHostIdOf(
+  state: Pick<SelectionAuthorityStoreState, "servingPeer">,
+): string | null {
+  return state.servingPeer?.kind === "computer"
+    ? state.servingPeer.hostId
+    : null;
+}
+
+/**
+ * The app-wide host for a caller with no render to hang a hook on.
  *
  * Named and single-homed rather than left as an inline `getState()` at each
  * call site, because the non-React reads of this value are exactly the ones
  * that must stay greppable: they are how event-edge code (a router loader, a
  * guard checking whether the pointer moved mid-route) asks the same question
- * `useEffectiveHostId()` asks in render. `null` means ∅ here too - nothing
- * usable - and a caller that needs "is it addressable yet" resolves it
- * through a requester instead.
+ * `useEffectiveHostId()` asks in render. `null` means no computer serves -
+ * Traycer cloud does, or nothing does - and a caller that needs "is it
+ * addressable yet" resolves it through a requester instead.
  */
 export function readEffectiveHostIdSnapshot(): string | null {
-  return useSelectionAuthorityStore.getState().effectiveHostId;
+  return servingComputerHostIdOf(useSelectionAuthorityStore.getState());
 }
 
 /** The serving peer for a caller with no render to hang a hook on. */

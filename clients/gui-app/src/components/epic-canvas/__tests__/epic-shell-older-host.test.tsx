@@ -276,6 +276,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => seams.effectiveHostId,
+  useDerivedEffectiveHostId: () => seams.effectiveHostId,
 }));
 
 vi.mock("@/hooks/host/use-selection-authority-attached", () => ({
@@ -1646,18 +1647,10 @@ describe("a task tab whose computer falls below the minimum host version", () =>
     ]);
   });
   describe.each([
-    {
-      form: "the desktop's modal",
-      mobile: false,
-      cover: "window-host-modal",
-    },
-    {
-      form: "the phone's startup card",
-      mobile: true,
-      cover: "window-host-startup-card",
-    },
+    { form: "the desktop", mobile: false },
+    { form: "the phone", mobile: true },
   ])("when the tab's computer is the window's own, on $form", (testCase) => {
-    it("narrates in the window's cover and draws no task card", async () => {
+    it("narrates in the window's startup card and draws no task card", async () => {
       setMobileApp(testCase.mobile);
       installStreams();
       publishTabRow("2.0.0");
@@ -1666,7 +1659,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
 
       publishTabRow("1.5.4");
 
-      const cover = await screen.findByTestId(testCase.cover);
+      const cover = await screen.findByTestId("window-host-startup-card");
       expect(within(cover).getByText("Host update needed")).toBeTruthy();
       await waitFor(() => {
         expect(screen.queryByTestId("tile-canvas-stub")).toBeNull();

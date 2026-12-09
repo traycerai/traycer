@@ -3294,7 +3294,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     serving.pool = true;
     const client = new FakeStreamClient(true);
     serving.witness = new PoolChatServingWitness();
-    serving.witness.setStreamClient(client);
+    serving.witness.setStreamClient(client, null);
     servingChatSubscribe(poolMinor, POOL_HOST_ID);
     return client;
   }

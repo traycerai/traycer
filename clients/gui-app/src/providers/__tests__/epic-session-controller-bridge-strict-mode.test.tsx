@@ -30,8 +30,10 @@ vi.mock("@/lib/host", () => ({
 // `useMemo` depends on it, and a fresh function every render would recompute
 // `environment` on every commit and mask the identity this test is about.
 const openTransportStub = vi.hoisted(() => vi.fn());
+const attemptSharedSessionStub = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => openTransportStub,
+  useSharedSessionAttempt: () => attemptSharedSessionStub,
 }));
 
 /**

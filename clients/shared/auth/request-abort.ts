@@ -2,13 +2,13 @@
  * Per-request cancellation + timeout, built from primitives every WebView this
  * app runs in already has.
  *
- * `AbortSignal.timeout` (iOS 16) and `AbortSignal.any` (iOS 17.4) would each
- * express this in one line, and on the phone each is a `TypeError` thrown out
- * of the call rather than a feature that degrades: the shell declares
- * `IPHONEOS_DEPLOYMENT_TARGET = 15.5`, so a WKWebView below those versions
- * takes down the sign-in request that used it. An `AbortController` with a
- * `setTimeout` and a forwarded `abort` listener has been available since long
- * before that floor and behaves identically.
+ * `AbortSignal.timeout` and `AbortSignal.any` would each express this in one
+ * line, and both are within the phone's WebView floor
+ * (`clients/mobile/platform-floor.json`). Below it each is a `TypeError`
+ * thrown out of the call rather than a feature that degrades, and it would
+ * take down the sign-in request that used it. An `AbortController` with a
+ * `setTimeout` and a forwarded `abort` listener runs everywhere and behaves
+ * identically.
  *
  * `clear()` is not optional bookkeeping. Without it the pending timer keeps a
  * settled request's controller alive for the rest of the timeout, and the

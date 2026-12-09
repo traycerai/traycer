@@ -575,6 +575,7 @@ function buildPoolSession(
     webSocketFactory: peer.factory,
     requestId: () => `req-${(nextRequestId += 1)}`,
     evidence,
+    door: null,
     clientIdentity: TEST_CLIENT_IDENTITY,
     livenessProbe: null,
   });

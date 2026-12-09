@@ -1,6 +1,6 @@
 import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import {
   deriveWindowNarration,
   doorCoverHostOf,
@@ -9,7 +9,7 @@ import {
   olderHostUpdateVariant,
   type WindowNarrationState,
 } from "@/lib/host/window-narration";
-import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { useDerivedEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import {
   useHostDiscoveryConcluded,
   useHostDiscoveryFailed,
@@ -19,6 +19,7 @@ import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-author
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { poolSessionPresence } from "@traycer-clients/shared/host-transport/remote/pool-session-presence";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useHostClaim } from "@/hooks/host/use-host-claim";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
@@ -54,7 +55,7 @@ export interface WindowNarrationReading {
  */
 export function useWindowNarration(): WindowNarrationReading {
   const attached = useSelectionAuthorityAttached();
-  const effectiveHostId = useEffectiveHostId();
+  const effectiveHostId = useDerivedEffectiveHostId();
   // Scalar selector: no `useShallow` needed, unlike a derived array/object.
   const targetHostId = useSelectionAuthorityStore(
     (state) => state.targetHostId,
@@ -63,6 +64,10 @@ export function useWindowNarration(): WindowNarrationReading {
   const servedByPool = useServingPeerHostId() === POOL_HOST_ID;
   const noPeerPresentation = useSelectionAuthorityStore(
     (state) => state.noPeerPresentation,
+  );
+  const poolRefusesThisApp = useSyncExternalStore(
+    subscribePoolSessionPresence,
+    poolRefusesThisAppNow,
   );
   const updateCandidate = useHostDirectoryEntry(
     effectiveHostId ?? targetHostId,
@@ -154,6 +159,7 @@ export function useWindowNarration(): WindowNarrationReading {
       hostClaim,
       servedByPool,
       noPeerPresentation,
+      poolRefusesThisApp,
     };
     return {
       narration: deriveWindowNarration(input),
@@ -172,8 +178,17 @@ export function useWindowNarration(): WindowNarrationReading {
     previousAccount,
     hostClaim,
     noPeerPresentation,
+    poolRefusesThisApp,
     servedByPool,
     targetHostId,
     updateCandidate,
   ]);
+}
+
+function subscribePoolSessionPresence(onChange: () => void): () => void {
+  return poolSessionPresence.subscribe(onChange);
+}
+
+function poolRefusesThisAppNow(): boolean {
+  return poolSessionPresence.refusesAppVersion(POOL_HOST_ID);
 }

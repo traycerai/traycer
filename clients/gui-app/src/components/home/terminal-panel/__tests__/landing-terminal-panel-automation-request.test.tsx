@@ -72,6 +72,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => COMPOSER_HOST,
+  useDerivedEffectiveHostId: () => COMPOSER_HOST,
 }));
 const composerClient = {
   getActiveHostId: () => COMPOSER_HOST,

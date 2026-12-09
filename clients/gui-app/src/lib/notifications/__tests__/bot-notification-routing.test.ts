@@ -36,7 +36,10 @@ beforeEach(async () => {
   await Promise.resolve();
   await Promise.resolve();
   useTracySurfaceStore.setState(useTracySurfaceStore.getInitialState(), true);
-  useSelectionAuthorityStore.setState({ effectiveHostId: null });
+  useSelectionAuthorityStore.setState({
+    effectiveHostId: null,
+    servingPeer: null,
+  });
   useBotTabLandingStore.setState({ byBotId: {} });
 });
 
@@ -92,7 +95,13 @@ describe("routing a chat payload that names a bot", () => {
   function route(navigate: Mock, effectiveHostId: string | null): boolean {
     if (payload === null) throw new Error("the payload did not parse");
     // The window's host, as the route reads it and as the opener binds to it.
-    useSelectionAuthorityStore.setState({ effectiveHostId });
+    useSelectionAuthorityStore.setState({
+      effectiveHostId,
+      servingPeer:
+        effectiveHostId === null
+          ? null
+          : { kind: "computer", hostId: effectiveHostId },
+    });
     return routeNotificationForHost(navigate, payload, 1_000, {
       originHostId: "host-origin",
       effectiveHostId,

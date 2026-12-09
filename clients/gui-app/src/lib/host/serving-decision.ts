@@ -99,11 +99,14 @@ export function useServingPeerHostId(): string | null {
   );
 }
 
-/** The pool serves while no effective computer is available to query. */
-export function usePoolWithoutComputer(): boolean {
+/**
+ * The app is on Traycer cloud: the pool serves, whatever computer the
+ * selection is still trying. The one predicate for "on the cloud"; a computer
+ * that is picked but connecting does not make it false.
+ */
+export function useServedByCloud(): boolean {
   return useSelectionAuthorityStore(
-    (state) =>
-      state.servingPeer?.kind === "pool" && state.effectiveHostId === null,
+    (state) => state.servingPeer?.kind === "pool",
   );
 }
 

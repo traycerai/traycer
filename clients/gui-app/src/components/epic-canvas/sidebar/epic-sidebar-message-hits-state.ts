@@ -116,6 +116,8 @@ export function messageHitsTreeState(
       return "absent";
     case "loading":
       return "loading";
+    // The section says it in place; the tree's own empty state stands.
+    case "computer-needed":
     case "error":
       return "error";
     case "ready": {

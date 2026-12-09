@@ -12,6 +12,7 @@ const bakedConfig = {
   environment: "dev",
   authnBaseUrl: "http://127.0.0.1:1",
   serverBaseUrl: "http://127.0.0.1:1",
+  iapAudience: "",
   signInUrl: "http://127.0.0.1:1/sign-in",
   relayBaseUrl: "ws://127.0.0.1:1",
   poolBaseUrl: "",

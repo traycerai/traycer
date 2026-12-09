@@ -126,7 +126,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ refreshHostFleet: vi.fn() }),
-  useRunnerHostOrNull: () => ({ sandboxControlUnavailableReason: null }),
+  useRunnerHostOrNull: () => null,
 }));
 vi.mock("@/lib/host/fleet-refresh", () => ({ requestFleetRefresh: vi.fn() }));
 vi.mock("@/lib/auth-error-toast", () => ({ toastFromAuthError: vi.fn() }));
