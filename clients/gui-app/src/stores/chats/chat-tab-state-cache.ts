@@ -267,7 +267,7 @@ function restoreAcrossSteerSplit(
  *  `TranscriptListRow` satisfies it. */
 interface ChatTabRestoreRow {
   readonly key: string;
-  readonly kind: "hydrated" | "placeholder";
+  readonly kind: "hydrated" | "placeholder" | "fold";
   readonly ordinal: number | null;
 }
 

@@ -590,6 +590,7 @@ export function Fixture(): ReactElement {
       </div>
       <div className="flex min-h-0 flex-1 flex-col">
         <ChatSessionMessagesSurface
+          oldHistory={null}
           snapshotLoaded={state.snapshotLoaded}
           messageInput
           layoutHandleRef={null}

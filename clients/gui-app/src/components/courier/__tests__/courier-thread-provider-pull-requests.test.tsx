@@ -230,10 +230,12 @@ function placementFor(
   });
   render(
     <CourierThreadProvider
+      isOldMessage={null}
       rows={transcriptListRows({
         window: null,
         rendered: projected,
         splitLongTurns: true,
+        oldHistory: null,
       })}
       sourceRows={sourceRows}
       epicId="task"

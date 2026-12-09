@@ -359,6 +359,7 @@ describe("transcriptListRows", () => {
     };
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [],
@@ -392,6 +393,7 @@ describe("transcriptListRows", () => {
     const setupRowId = "setup-card:chat-1:3:2";
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [],
@@ -432,6 +434,7 @@ describe("transcriptListRows", () => {
     const secondRowId = "setup-card:chat-1:3:2";
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [],
@@ -464,6 +467,7 @@ describe("transcriptListRows", () => {
     // out of order at the end and once as the placeholder still standing.
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 4,
         spans: [span(2, ["r-2"])],
@@ -488,6 +492,7 @@ describe("transcriptListRows", () => {
     // entry, and must keep landing after every ordinal.
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 2,
         spans: [span(0, ["r-0", "r-1"])],
@@ -528,6 +533,7 @@ describe("transcriptListRows", () => {
     const projectedRowId = assistantRowId(turnId);
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [],
@@ -571,6 +577,7 @@ describe("transcriptListRows", () => {
     };
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 2,
         spans: [],
@@ -595,6 +602,7 @@ describe("transcriptListRows", () => {
       window: null,
       rendered,
       splitLongTurns: true,
+      oldHistory: null,
     });
 
     expect(kinds(rows)).toEqual(["H:a", "H:b"]);
@@ -604,6 +612,7 @@ describe("transcriptListRows", () => {
   it("fills unhydrated ordinals with placeholders so the list is rowCount long", () => {
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 5,
         spans: [span(3, ["r-3", "r-4"])],
@@ -630,6 +639,7 @@ describe("transcriptListRows", () => {
     // once as content at the bottom and once as a placeholder at ordinal 1.
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 3,
         spans: [span(1, ["r-1"])],
@@ -647,6 +657,7 @@ describe("transcriptListRows", () => {
   it("keys a placeholder on its skeleton rowId, or on the ordinal while it is a hole", () => {
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 2,
         spans: [],
@@ -667,6 +678,7 @@ describe("transcriptListRows", () => {
     const skeleton = [skeletonEntry("r-0")];
     const before = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [],
@@ -678,6 +690,7 @@ describe("transcriptListRows", () => {
     });
     const after = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [span(0, ["r-0"])],
@@ -698,6 +711,7 @@ describe("transcriptListRows", () => {
   it("puts rows that own no ordinal after every ordinal", () => {
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 2,
         spans: [span(0, ["r-0"])],
@@ -716,6 +730,7 @@ describe("transcriptListRows", () => {
   it("keeps the ordinal space mounted when the index is void", () => {
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 9,
         spans: [span(0, ["r-0"])],
@@ -745,6 +760,7 @@ describe("transcriptListRows", () => {
   it("does not expose a known nonempty void as an empty chat", () => {
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 5_000,
         spans: [],
@@ -767,6 +783,7 @@ describe("transcriptListRows", () => {
     const syntheticId = "forked-chat-link:event-1";
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [span(0, [syntheticId])],
@@ -805,6 +822,7 @@ describe("transcriptListRows", () => {
     };
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [],
@@ -825,6 +843,7 @@ describe("transcriptListRows", () => {
   it("keeps a genuinely pending null-record row after void placeholders", () => {
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [],
@@ -862,7 +881,12 @@ describe("transcriptListRows", () => {
     });
     const rendered = [model("u-1"), model("a-1"), model("u-2")];
     const drawn = kinds(
-      transcriptListRows({ window: before, rendered, splitLongTurns: true }),
+      transcriptListRows({
+        window: before,
+        rendered,
+        splitLongTurns: true,
+        oldHistory: null,
+      }),
     );
     expect(drawn).toEqual(["H:u-1", "H:a-1", "H:u-2"]);
 
@@ -879,7 +903,12 @@ describe("transcriptListRows", () => {
     // never remounts a row it had already measured.
     expect(
       kinds(
-        transcriptListRows({ window: voided, rendered, splitLongTurns: true }),
+        transcriptListRows({
+          window: voided,
+          rendered,
+          splitLongTurns: true,
+          oldHistory: null,
+        }),
       ),
     ).toEqual(drawn);
   });
@@ -922,6 +951,7 @@ describe("transcriptListRows", () => {
     };
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [],
@@ -990,6 +1020,7 @@ describe("transcriptListRows", () => {
     };
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [retainedSpan],
@@ -1038,6 +1069,7 @@ describe("transcriptListRows", () => {
     };
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [],
@@ -1086,6 +1118,7 @@ describe("transcriptListRows", () => {
     };
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [span(0, [""])],
@@ -1104,6 +1137,7 @@ describe("transcriptListRows", () => {
     const syntheticId = "forked-chat-link:event-unresolved";
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [span(0, [""])],
@@ -1129,9 +1163,11 @@ describe("transcriptListRows", () => {
       window,
       rendered: [],
       splitLongTurns: true,
+      oldHistory: null,
     });
     const streamed = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window,
       rendered: [pendingModel("pending-user")],
     });
@@ -1143,6 +1179,7 @@ describe("transcriptListRows", () => {
   it("drops a span row that claims an ordinal past rowCount", () => {
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 2,
         spans: [span(1, ["r-1", "r-2-past-end"])],
@@ -1169,6 +1206,7 @@ describe("transcriptListRows", () => {
     // until replacement hydration arrives.
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 2,
         spans: [],
@@ -1225,6 +1263,7 @@ describe("transcriptListRows", () => {
     ])("draws it at the tail when the skeleton names it $name", (c) => {
       const rows = transcriptListRows({
         splitLongTurns: true,
+        oldHistory: null,
         window: windowOf({
           ...c.window,
           skeletonComplete: false,
@@ -1241,6 +1280,7 @@ describe("transcriptListRows", () => {
     it("seats it at its own ordinal when the skeleton names a free one, with no placeholder and no tail copy", () => {
       const rows = transcriptListRows({
         splitLongTurns: true,
+        oldHistory: null,
         window: windowOf({
           rowCount: 2,
           spans: [span(0, ["u-1"])],
@@ -1273,6 +1313,7 @@ describe("transcriptListRows", () => {
     it("seats a remapped persisted working row in place when fresh and stale spans still name the provisional id", () => {
       const rows = transcriptListRows({
         splitLongTurns: true,
+        oldHistory: null,
         window: windowOf({
           rowCount: 2,
           spans: [
@@ -1308,6 +1349,7 @@ describe("transcriptListRows", () => {
     it("draws a persisted working row at the tail when the skeleton names it past rowCount", () => {
       const rows = transcriptListRows({
         splitLongTurns: true,
+        oldHistory: null,
         window: windowOf({
           rowCount: 1,
           spans: [span(0, ["u-1"])],
@@ -1328,6 +1370,7 @@ describe("transcriptListRows", () => {
     it("seats a remapped persisted working row in place across an invalidated reindex void", () => {
       const rows = transcriptListRows({
         splitLongTurns: true,
+        oldHistory: null,
         window: windowOf({
           rowCount: 2,
           spans: [],
@@ -1367,6 +1410,7 @@ describe("transcriptListRows", () => {
       };
       const rows = transcriptListRows({
         splitLongTurns: true,
+        oldHistory: null,
         window: windowOf({
           rowCount: 3,
           spans: [
@@ -1403,6 +1447,7 @@ describe("transcriptListRows", () => {
       // slice slot `assistant:launch-turn:part:0` (whose suffix is `:part:0`).
       const rows = transcriptListRows({
         splitLongTurns: true,
+        oldHistory: null,
         window: windowOf({
           rowCount: 2,
           spans: [
@@ -1437,6 +1482,7 @@ describe("transcriptListRows", () => {
     // never had.
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 2,
         spans: [],
@@ -1465,6 +1511,7 @@ describe("transcriptListRows", () => {
     // tail` is that case, and it must keep its placeholder.
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 2,
         spans: [],
@@ -1505,6 +1552,7 @@ describe("transcriptListRows", () => {
     const newer: SpanFixture = { ...span(4, ["dup"]), servedAt: 9 };
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 6,
         spans: [],
@@ -1539,6 +1587,7 @@ describe("transcriptListRows", () => {
     // is published at the live tail - a position it never had.
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [],
@@ -1581,6 +1630,7 @@ describe("transcriptListRows", () => {
 
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [],
@@ -1616,6 +1666,7 @@ describe("transcriptListRows", () => {
     const streaming = steeredAssistant("turn-steered", "q-1");
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [],
@@ -1750,6 +1801,7 @@ describe("transcriptListRows", () => {
     const part1Id = assistantSliceRowId(turnId, 1, true);
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         spans: [],
         rowCount: 4,
@@ -1826,6 +1878,7 @@ describe("transcriptListRows", () => {
 
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 5,
         spans: [],
@@ -1880,6 +1933,7 @@ describe("transcriptListRows", () => {
 
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 3,
         spans: [],
@@ -1994,6 +2048,7 @@ describe("transcriptListRows", () => {
     const part1Id = assistantSliceRowId(turnId, 1, true);
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 3,
         // The served range: the prior user row and, at ordinal 2, the steered
@@ -2111,6 +2166,7 @@ describe("transcriptListRows", () => {
     const assistantId = assistantRowId(turnId);
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 3,
         spans: [],
@@ -2155,6 +2211,7 @@ describe("Codex retry row suppression", () => {
     const part1 = assistantSliceRowId("turn-retry-sparse", 1, true);
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 3,
         spans: [span(0, [part0, steer, part1])],
@@ -2195,6 +2252,7 @@ describe("tier-parameterized backing", () => {
     const pendingRowId = "pending-named-in-skeleton";
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [],
@@ -2236,6 +2294,7 @@ describe("tier-parameterized backing", () => {
     const setupRowId = "setup-card:chat-1:0:2";
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [],
@@ -2264,6 +2323,7 @@ describe("tier-parameterized backing", () => {
     // boundary does not swallow it too.
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 2,
         spans: [],
@@ -2326,6 +2386,7 @@ describe("tier-parameterized backing", () => {
     const steerRowId = queueSteerRowId("queue-seated");
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 1,
         spans: [],
@@ -2447,7 +2508,7 @@ describe("the carried skeleton through a void", () => {
 
   function provenances(rows: readonly TranscriptListRow[]): string[] {
     return rows.map((row) =>
-      row.kind === "hydrated" ? "hydrated" : row.provenance,
+      row.kind === "placeholder" ? row.provenance : row.kind,
     );
   }
 
@@ -2461,6 +2522,7 @@ describe("the carried skeleton through a void", () => {
     const before = opened(ids);
     const beforeRows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: before,
       rendered: [pending],
     });
@@ -2471,6 +2533,7 @@ describe("the carried skeleton through a void", () => {
     expect(voided.invalidated).toBe(true);
     const voidRows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: voided,
       rendered: [pending],
     });
@@ -2490,6 +2553,7 @@ describe("the carried skeleton through a void", () => {
     const partial = chunk(voided, 0, heterogeneous(["r-0", "r-1"]), false);
     const partialRows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: partial,
       rendered: [pending],
     });
@@ -2504,6 +2568,7 @@ describe("the carried skeleton through a void", () => {
     expect(snapshotted.invalidated).toBe(false);
     const snapshotRows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: snapshotted,
       rendered: [pending],
     });
@@ -2529,6 +2594,7 @@ describe("the carried skeleton through a void", () => {
     const hydratedModels = [model("r-0"), model("r-1"), pending];
     const rangeRows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: ranged,
       rendered: hydratedModels,
     });
@@ -2544,6 +2610,7 @@ describe("the carried skeleton through a void", () => {
     );
     const restreamRows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: restreaming,
       rendered: hydratedModels,
     });
@@ -2564,6 +2631,7 @@ describe("the carried skeleton through a void", () => {
     expect(complete.skeletonComplete).toBe(true);
     const completeRows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: complete,
       rendered: hydratedModels,
     });
@@ -2601,6 +2669,7 @@ describe("the carried skeleton through a void", () => {
       window: shifted,
       rendered: [],
       splitLongTurns: true,
+      oldHistory: null,
     });
     expect(keys(shiftedRows)).toEqual([
       "new",
@@ -2624,6 +2693,7 @@ describe("the carried skeleton through a void", () => {
       window: complete,
       rendered: [],
       splitLongTurns: true,
+      oldHistory: null,
     });
     expect(keys(completeRows)).toEqual(["new", "a", "b", "c", "d"]);
     expectUniqueKeys(shiftedRows);
@@ -2638,6 +2708,7 @@ describe("the carried skeleton through a void", () => {
           window: voided,
           rendered: [],
           splitLongTurns: true,
+          oldHistory: null,
         }),
       ),
     ).toEqual(["a", "b"]);
@@ -2649,6 +2720,7 @@ describe("the carried skeleton through a void", () => {
           window: partial,
           rendered: [],
           splitLongTurns: true,
+          oldHistory: null,
         }),
       ),
     ).toEqual(["a", "b"]);
@@ -2661,6 +2733,7 @@ describe("the carried skeleton through a void", () => {
           window: complete,
           rendered: [],
           splitLongTurns: true,
+          oldHistory: null,
         }),
       ),
     ).toEqual(["a", "c"]);
@@ -2675,6 +2748,7 @@ describe("the carried skeleton through a void", () => {
           window: second,
           rendered: [],
           splitLongTurns: true,
+          oldHistory: null,
         }),
       ),
     ).toEqual(["a", "b", "c", unplacedRowKey(3), unplacedRowKey(4)]);
@@ -2690,6 +2764,7 @@ describe("the carried skeleton through a void", () => {
           window: second,
           rendered: [],
           splitLongTurns: true,
+          oldHistory: null,
         }),
       ),
     ).toEqual(["a", unplacedRowKey(1), unplacedRowKey(2)]);
@@ -2702,6 +2777,7 @@ describe("the carried skeleton through a void", () => {
         window: zeroed,
         rendered: [],
         splitLongTurns: true,
+        oldHistory: null,
       }),
     ).toEqual([]);
 
@@ -2712,6 +2788,7 @@ describe("the carried skeleton through a void", () => {
           window: refilled,
           rendered: [],
           splitLongTurns: true,
+          oldHistory: null,
         }),
       ),
     ).toEqual([unplacedRowKey(0), unplacedRowKey(1)]);
@@ -2720,6 +2797,7 @@ describe("the carried skeleton through a void", () => {
   it("keeps a hole in the carry an unplaced key", () => {
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 3,
         spans: [],
@@ -2750,6 +2828,7 @@ describe("the carried skeleton through a void", () => {
 
     const rows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: windowOf({
         rowCount: 3,
         spans: [],
@@ -2808,6 +2887,7 @@ describe("the carried skeleton through a void", () => {
       window: voided,
       rendered,
       splitLongTurns: true,
+      oldHistory: null,
     });
     expect(keys(voidRows)).toEqual([
       "prior-user",
@@ -2820,6 +2900,7 @@ describe("the carried skeleton through a void", () => {
     // The same through the normal merge once the snapshot clears the void.
     const snapshotRows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: snapshot(voided, 2, 3),
       rendered,
     });
@@ -2846,6 +2927,7 @@ describe("the carried skeleton through a void", () => {
     // Before the void, the authoritative tier holds the same two copies.
     const restreamRows = transcriptListRows({
       splitLongTurns: true,
+      oldHistory: null,
       window: restreaming,
       rendered: [],
     });
@@ -2862,6 +2944,7 @@ describe("the carried skeleton through a void", () => {
       window: voided,
       rendered: [],
       splitLongTurns: true,
+      oldHistory: null,
     });
     expectUniqueKeys(rows);
     expect(keys(rows)).toEqual(["x", unplacedRowKey(1), "c", "d"]);
@@ -2876,12 +2959,14 @@ describe("the carried skeleton through a void", () => {
       window: voided,
       rendered: [],
       splitLongTurns: true,
+      oldHistory: null,
     });
     const partial = chunk(voided, 0, heterogeneous(["a"]), false);
     const partialRows = transcriptListRows({
       window: partial,
       rendered: [],
       splitLongTurns: true,
+      oldHistory: null,
     });
 
     expect(partialRows[1]).toBe(voidRows[1]);
@@ -2890,6 +2975,7 @@ describe("the carried skeleton through a void", () => {
     expect(
       transcriptListRows({
         splitLongTurns: true,
+        oldHistory: null,
         window: partial,
         rendered: [pendingModel("pending-user")],
       })[2],
@@ -2900,6 +2986,7 @@ describe("the carried skeleton through a void", () => {
 describe("visibleOrdinalRange", () => {
   const rows = transcriptListRows({
     splitLongTurns: true,
+    oldHistory: null,
     window: windowOf({
       rowCount: 4,
       spans: [span(1, ["r-1"])],
@@ -2960,7 +3047,12 @@ describe("visibleOrdinalRange", () => {
       invalidated: false,
     });
     const expand = (message: ChatMessageModel): readonly TranscriptListRow[] =>
-      transcriptListRows({ window, rendered: [message], splitLongTurns: true });
+      transcriptListRows({
+        window,
+        rendered: [message],
+        splitLongTurns: true,
+        oldHistory: null,
+      });
     const firstRows = expand(firstMessage);
     const firstParts = firstRows.filter(
       (row): row is Extract<TranscriptListRow, { kind: "hydrated" }> =>
@@ -3007,6 +3099,7 @@ describe("visibleOrdinalRange", () => {
       window,
       rendered: [firstMessage],
       splitLongTurns: false,
+      oldHistory: null,
     }).filter(
       (row): row is Extract<TranscriptListRow, { kind: "hydrated" }> =>
         row.kind === "hydrated",

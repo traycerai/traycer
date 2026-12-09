@@ -33,16 +33,19 @@ import {
 } from "@/components/task-bots/new-bot-conversation";
 import {
   CourierJudgingApprovalsContext,
+  CourierOldHistoryContext,
   CourierSkinContext,
   CourierWorkingContext,
   useCourierSkin,
 } from "@/components/courier/courier-skin-context";
 import {
   useCourierChatSkin,
+  useDrawnOldHistory,
   courierHasMessages,
   useMarkCourierChatSeen,
 } from "@/components/courier/use-courier-chat";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import {
@@ -71,6 +74,7 @@ import { queuedPromptHasBegun } from "@/stores/chats/chat-effective-queue";
 import { useFallbackProfileLabels } from "@/components/chat/fallback/fallback-identity";
 import { ChatSandboxDestroyedLine } from "@/components/chat/chat-sandbox-destroyed-line";
 import {
+  use,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -1884,6 +1888,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     composerHighlightGeneration,
   );
   const courierSkin = useCourierChatSkin(view.node.id);
+  const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
   const threadTile = useMemo(
     () => ({ tabId: view.viewTabId, instanceId: view.node.instanceId }),
     [view.node.instanceId, view.viewTabId],
@@ -2652,6 +2657,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                             value={view.lower.access.sandboxesReadOnly}
                           >
                             <ChatSessionMessagesSurface
+                              oldHistory={oldHistory}
                               snapshotLoaded={view.transcriptLoaded}
                               messageInput={view.lower.access.messageInput}
                               thinkingTokensSource={view.handle.store}
@@ -2801,9 +2807,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
               <ChatTileRestoreResultToasts handle={view.handle} />
               <RevertOnEditDialog
                 open={view.revertOnEdit.open}
-                // Editing a message is the Detailed view's: the bubble view
-                // keeps an edit's pending question unshown and unanswered.
-                shown={!courierSkin}
+                shown={revertOnEditShown(courierSkin, oldHistory)}
                 onOpenChange={view.revertOnEdit.onOpenChange}
                 revertArtifacts={view.revertOnEdit.revertArtifacts}
                 onRevertArtifactsChange={
@@ -5984,8 +5988,25 @@ function useChatTileSessionViewModel(
   };
 }
 
+/**
+ * Whether an edit's revert question is shown: editing is the classic view's,
+ * and an old chat draws its old part classic, folded or not. The bubble view
+ * keeps an edit's pending question unshown and unanswered.
+ */
+function revertOnEditShown(
+  courierSkin: boolean,
+  oldHistory: ChatOldHistory | null,
+): boolean {
+  return !courierSkin || oldHistory !== null;
+}
+
 export interface ChatSessionMessagesSurfaceProps {
   readonly snapshotLoaded: boolean;
+  /**
+   * The old conversation the list draws (`CourierOldHistoryContext`), or
+   * `null` when it draws none.
+   */
+  readonly oldHistory: ChatOldHistory | null;
   /** Whether the chat's message box takes a person's message: the tile's answer. */
   readonly messageInput: boolean;
   /** See `ChatMessagesProps.layoutHandleRef`. */
@@ -6090,6 +6111,12 @@ export function ChatSessionMessagesSurface(
   props: ChatSessionMessagesSurfaceProps,
 ): ReactNode {
   const courierSkin = useCourierSkin();
+  // Find works on the classic view only. An old chat with nothing new yet is
+  // drawn classic, so it keeps it; the provider stays either way, so the list
+  // under it is never remounted when the old part folds.
+  const tileFind = use(TileFindContext);
+  const oldUnfoldedFind =
+    props.oldHistory?.state === "unfolded" ? tileFind : null;
   const loadingNewBot = useLoadingNewBotGreeting(props.node.id);
   const workingRow = props.messages.findLast(
     (message) => message.role === "assistant" && message.runState !== null,
@@ -6137,35 +6164,37 @@ export function ChatSessionMessagesSurface(
     );
   }
   const messagesView = (
-    <ChatMessages
-      // The conversation and the full transcript list different rows, so a
-      // switch between them starts a fresh list rather than reconciling one.
-      key={courierSkin ? "courier" : "transcript"}
-      taskTitle={props.taskTitle}
-      taskId={props.node.id}
-      epicId={props.epicId}
-      hostId={props.tabHostId}
-      payerHostId={props.tabHostId}
-      messages={props.messages}
-      transcriptWindow={props.transcriptWindow}
-      onVisibleOrdinalRangeChange={props.onVisibleOrdinalRangeChange}
-      onFindReadOrdinalChange={props.onFindReadOrdinalChange}
-      baselineEpoch={props.baselineEpoch}
-      layoutHandleRef={props.layoutHandleRef}
-      hydrationSequence={props.hydrationSequence}
-      coldRewrittenMessageIds={props.coldRewrittenMessageIds}
-      backgroundItems={props.backgroundItems}
-      scrollRequest={props.scrollRequest}
-      onScrollRequestSettled={props.onScrollRequestSettled}
-      onReaderMoved={null}
-      getMessageActions={props.getMessageActions}
-      nextStepActions={props.nextStepActions}
-      instanceId={props.node.instanceId}
-      visible={props.surfaceVisible}
-      systemOverlayActive={props.systemOverlayActive}
-      composerOverlayHeight={props.composerOverlayHeight}
-      subagentDrillIn={props.subagentDrillIn}
-    />
+    <CourierOldHistoryContext value={props.oldHistory}>
+      <ChatMessages
+        // The conversation and the full transcript list different rows, so a
+        // switch between them starts a fresh list rather than reconciling one.
+        key={courierSkin ? "courier" : "transcript"}
+        taskTitle={props.taskTitle}
+        taskId={props.node.id}
+        epicId={props.epicId}
+        hostId={props.tabHostId}
+        payerHostId={props.tabHostId}
+        messages={props.messages}
+        transcriptWindow={props.transcriptWindow}
+        onVisibleOrdinalRangeChange={props.onVisibleOrdinalRangeChange}
+        onFindReadOrdinalChange={props.onFindReadOrdinalChange}
+        baselineEpoch={props.baselineEpoch}
+        layoutHandleRef={props.layoutHandleRef}
+        hydrationSequence={props.hydrationSequence}
+        coldRewrittenMessageIds={props.coldRewrittenMessageIds}
+        backgroundItems={props.backgroundItems}
+        scrollRequest={props.scrollRequest}
+        onScrollRequestSettled={props.onScrollRequestSettled}
+        onReaderMoved={null}
+        getMessageActions={props.getMessageActions}
+        nextStepActions={props.nextStepActions}
+        instanceId={props.node.instanceId}
+        visible={props.surfaceVisible}
+        systemOverlayActive={props.systemOverlayActive}
+        composerOverlayHeight={props.composerOverlayHeight}
+        subagentDrillIn={props.subagentDrillIn}
+      />
+    </CourierOldHistoryContext>
   );
   return (
     <ChatRestoreProvider value={props.restoreContext}>
@@ -6182,7 +6211,7 @@ export function ChatSessionMessagesSurface(
               {courierSkin ? (
                 // Find searches the full transcript, most of which the
                 // conversation does not draw; it stays in Detailed view.
-                <TileFindContext value={null}>
+                <TileFindContext value={oldUnfoldedFind}>
                   <CourierConversationScope
                     taskId={props.epicId}
                     chatId={props.node.id}

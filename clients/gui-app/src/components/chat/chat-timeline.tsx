@@ -1,4 +1,5 @@
 import { SandboxSetupTranscriptContext } from "@/components/sandbox-setup/sandbox-setup-transcript-context";
+import { OldHistoryFoldRow } from "@/components/courier/old-history-fold-row";
 import { SandboxSetupSwitchRows } from "@/components/sandbox-setup/sandbox-setup-transcript";
 import {
   sameSetupTranscriptLayout,
@@ -42,9 +43,13 @@ import { ChatEmptyState } from "@/components/chat/chat-empty-state";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierPullRequestCard } from "@/components/courier/courier-cards";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
-import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import {
+  CourierSkinContext,
+  useCourierSkin,
+} from "@/components/courier/courier-skin-context";
 import {
   CourierPullRequestCardsContext,
+  CourierThreadContext,
   useCourierThreadMarks,
   type CourierPullRequestCards,
 } from "@/components/courier/courier-thread-context";
@@ -167,7 +172,22 @@ interface ChatTimelineItemSizeOscillationInfo {
   readonly sizes: ReadonlyArray<number>;
 }
 
+/**
+ * An old chat's cut as the list draws it: which rows belong to the
+ * conversation from before bots in tasks, drawn classic, and what the fold's
+ * toggle does.
+ */
+export interface ChatTimelineOldHistory {
+  readonly isOldRow: (row: TranscriptListRow) => boolean;
+  readonly onToggleFold: () => void;
+}
+
 export interface ChatTimelineProps {
+  /**
+   * An old chat's cut, or `null` for every other chat: each old row is drawn
+   * classic whatever the chat's skin, and the fold item opens and closes.
+   */
+  readonly oldHistory: ChatTimelineOldHistory | null;
   /**
    * The rows to draw, hydrated bodies and placeholders together: the slice of
    * the chat's rows the owner keeps within the browser's height cap
@@ -339,6 +359,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   onItemSizeChanged,
   onRowMount,
   onListMetricsChange,
+  oldHistory,
   ...rest
 }: ChatTimelineProps) {
   const rows = useStableChatTimelineRows(listRef, inputRows);
@@ -523,13 +544,15 @@ export const ChatTimeline = memo(function ChatTimeline({
 
   // A mounted row re-runs `renderItem` only when its item or `extraData`
   // changes, so everything it closes over besides the item is `extraData`:
-  // `setupRows` is passed as it. `rowHeightMemory` is a mount-lifetime
+  // `setupRows` and the old-history cut are passed as it. `rowHeightMemory` is a mount-lifetime
   // object. ChatTimelineRow subscribes to its own share of the shared state
   // through ChatTimelineRowCtx (`chat-timeline-row-share.ts`), past
   // LegendList's memo.
-  const renderItem = useCallback(
-    ({ item, index }: { item: TranscriptListRow; index: number }) => {
-      const leading = index === 0 ? <ChatTimelineLeadingHeader /> : null;
+  const renderTranscriptRow = useCallback(
+    (
+      item: Exclude<TranscriptListRow, { readonly kind: "fold" }>,
+      leading: ReactNode,
+    ) => {
       // A placeholder reserves its row's last measured height and paints none
       // of the setup rows. That height holds them only if they were drawn at
       // that measure; otherwise the row grows by their height once when it
@@ -570,6 +593,52 @@ export const ChatTimeline = memo(function ChatTimeline({
       );
     },
     [rowHeightMemory, setupRows],
+  );
+
+  const renderItem = useCallback(
+    ({ item, index }: { item: TranscriptListRow; index: number }) => {
+      const leading = index === 0 ? <ChatTimelineLeadingHeader /> : null;
+      if (item.kind === "fold") {
+        return (
+          <>
+            {leading}
+            {oldHistory === null ? null : (
+              <OldHistoryFoldRow
+                open={item.open}
+                onToggle={oldHistory.onToggleFold}
+              />
+            )}
+          </>
+        );
+      }
+      if (oldHistory?.isOldRow(item) === true) {
+        return (
+          <CourierSkinContext value={false}>
+            <CourierThreadContext value={null}>
+              {renderTranscriptRow(item, leading)}
+            </CourierThreadContext>
+          </CourierSkinContext>
+        );
+      }
+      return renderTranscriptRow(item, leading);
+    },
+    [oldHistory, renderTranscriptRow],
+  );
+  // An old row and a bubble draw the same message differently, so they never
+  // share a measured height.
+  const getItemType = useMemo(
+    () =>
+      oldHistory === null
+        ? chatTimelineGetItemType
+        : (item: TranscriptListRow) =>
+            oldHistory.isOldRow(item)
+              ? `old:${chatTimelineGetItemType(item)}`
+              : chatTimelineGetItemType(item),
+    [oldHistory],
+  );
+  const extraData = useMemo(
+    () => ({ setupRows, oldHistory }),
+    [oldHistory, setupRows],
   );
 
   const handleScroll = useCallback(() => {
@@ -813,9 +882,9 @@ export const ChatTimeline = memo(function ChatTimeline({
           data={rows}
           readerAnchor={committedReaderAnchor}
           keyExtractor={chatTimelineKeyExtractor}
-          getItemType={chatTimelineGetItemType}
+          getItemType={getItemType}
           renderItem={renderItem}
-          extraData={setupRows}
+          extraData={extraData}
           estimatedItemSize={90}
           alwaysRender={alwaysRender}
           // Keep LegendList's proximity threshold explicit for onEndReached and

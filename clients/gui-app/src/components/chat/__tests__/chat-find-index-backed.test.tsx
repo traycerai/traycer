@@ -520,6 +520,7 @@ function renderFind(input: {
           window: transcript.window,
           rendered: transcript.messages,
           splitLongTurns: true,
+          oldHistory: null,
         }),
       );
     }, [transcript]);

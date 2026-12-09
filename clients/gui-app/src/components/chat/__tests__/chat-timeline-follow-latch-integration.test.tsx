@@ -335,9 +335,11 @@ function renderTimeline(
         ? projectCourierTranscript({ messages, judgingApprovalIds: new Set() })
         : messages,
       splitLongTurns: true,
+      oldHistory: null,
     });
     const timeline = (
       <ChatTimeline
+        oldHistory={null}
         rows={rows}
         taskTitle="follow-latch integration"
         backgroundToolBlockIds={new Set()}
@@ -373,6 +375,7 @@ function renderTimeline(
                 >
                   {courierThread ? (
                     <CourierThreadProvider
+                      isOldMessage={null}
                       rows={rows}
                       sourceRows={messages}
                       epicId="task"
@@ -1164,6 +1167,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
           judgingApprovalIds: new Set(),
         }),
         splitLongTurns: true,
+        oldHistory: null,
       }).map((row) => row.kind);
     const standaloneCards = () =>
       document.querySelectorAll(
@@ -2027,6 +2031,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
         window: null,
         rendered: messages,
         splitLongTurns: true,
+        oldHistory: null,
       });
     }
 
@@ -2039,6 +2044,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
       return (
         <div style={{ height: VIEWPORT_HEIGHT_PX, width: VIEWPORT_WIDTH_PX }}>
           <ChatTimeline
+            oldHistory={null}
             rows={rows}
             taskTitle="layout hold"
             backgroundToolBlockIds={new Set()}

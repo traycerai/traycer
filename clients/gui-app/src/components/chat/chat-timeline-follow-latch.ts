@@ -1518,6 +1518,8 @@ function readerAnchorRowIdentity(
       ? null
       : { rowId: item.key, segmentId: null };
   }
+  // The fold stands for rows, not one of them: nothing can be anchored to it.
+  if (item.kind === "fold") return null;
   const rowId = item.model.id;
   if (rowId === LIVE_ASSISTANT_ROW_ID) return null;
   if (item.key === rowId) return { rowId, segmentId: null };

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -102,6 +103,51 @@ export function useCourierNarrowPlaceholder(chatId: string): string | null {
     const title = s.chats.byId[chatId].title;
     return title.length === 0 ? "Message this bot…" : `Message ${title}…`;
   }, null);
+}
+
+function oldHistoryOf(
+  state: OpenEpicState,
+  chatId: string,
+): ChatOldHistory | null {
+  if (!Object.hasOwn(state.chats.byId, chatId)) return null;
+  return state.chats.byId[chatId].oldHistory ?? null;
+}
+
+/**
+ * The old conversation the open task's record says this chat holds, or `null`
+ * when it says none: the cut its view draws.
+ */
+function useChatOldHistory(chatId: string): ChatOldHistory | null {
+  const state = useMaybeEpicStore(
+    (s) => oldHistoryOf(s, chatId)?.state ?? null,
+    null,
+  );
+  const messageId = useMaybeEpicStore((s) => {
+    const oldHistory = oldHistoryOf(s, chatId);
+    return oldHistory?.state === "folded" ? oldHistory.messageId : null;
+  }, null);
+  const at = useMaybeEpicStore((s) => {
+    const oldHistory = oldHistoryOf(s, chatId);
+    return oldHistory?.state === "folded" ? oldHistory.at : null;
+  }, null);
+  return useMemo((): ChatOldHistory | null => {
+    if (state === null) return null;
+    if (state !== "folded") return { version: 1, state };
+    if (messageId === null || at === null) return null;
+    return { version: 1, state, messageId, at };
+  }, [at, messageId, state]);
+}
+
+/**
+ * The old conversation a chat's list draws: only a chat drawn as a
+ * conversation folds one, and one its host says never folds draws none.
+ */
+export function useDrawnOldHistory(
+  chatId: string,
+  courierSkin: boolean,
+): ChatOldHistory | null {
+  const oldHistory = useChatOldHistory(chatId);
+  return courierSkin && oldHistory?.state !== "never" ? oldHistory : null;
 }
 
 /**

@@ -304,6 +304,7 @@ export function Fixture(): ReactElement {
         >
           <>
             <ChatSessionMessagesSurface
+              oldHistory={null}
               snapshotLoaded={state.snapshotLoaded}
               messageInput
               layoutHandleRef={null}
