@@ -36,6 +36,8 @@ vi.mock("@/lib/host", () => ({
     directory: {
       selectById: mocks.selectById,
       refresh: () => Promise.resolve([]),
+      getLocalHostId: () => null,
+      onChange: () => ({ dispose: () => undefined }),
     },
   }),
   useHostClient: () => ({
