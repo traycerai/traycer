@@ -3,7 +3,10 @@ import type {
   BrowserStorageCookie,
   BrowserStorageState,
 } from "@traycer/protocol/host/browser/contracts";
-import type { BrowserViewEnsureTab } from "../../browser-view/browser-view-port";
+import type {
+  BrowserViewEnsureTab,
+  BrowserViewSeed,
+} from "../../browser-view/browser-view-port";
 
 /**
  * The `createElectronTab` storage seed, through the same lock as the observed
@@ -261,6 +264,30 @@ async function seedInto(
     localStorage: { name: string; value: string }[];
   }[],
 ): Promise<BrowserStorageState | null> {
+  return await applySeed(session, {
+    cookies,
+    origins,
+    forgetLedgerAcked: await ackedOnArrival(),
+  });
+}
+
+/**
+ * What the create's connection has acked as the frame arrives now, which the
+ * stream owner carries on its seed.
+ */
+async function ackedOnArrival(): Promise<number> {
+  const ledger =
+    await import("../../browser-view/storage/browser-forget-ledger");
+  return fixture.connectionId === null
+    ? 0
+    : ledger.browserForgetLedgerConnectionAck(fixture.connectionId);
+}
+
+/** A seed that already arrived, landing in `session` now. */
+async function applySeed(
+  session: object,
+  seedStorageState: BrowserViewSeed,
+): Promise<BrowserStorageState | null> {
   const { registerBrowserViewIpc } = await import("../browser-view-ipc");
   registerBrowserViewIpc(makeBridge() as never);
   const apply = managerOptions.seedStorageState;
@@ -273,7 +300,7 @@ async function seedInto(
       requestedUrl: "https://app.example.test/inbox",
       profile: "primary",
       remoteRoute: false,
-      seedStorageState: { cookies, origins },
+      seedStorageState,
       connectionId: fixture.connectionId,
     },
     { session },
@@ -356,7 +383,11 @@ describe("createElectronTab storage seed", () => {
         requestedUrl: "about:blank",
         profile: "primary",
         remoteRoute: false,
-        seedStorageState: { cookies: [seedCookie("sid", {})], origins: [] },
+        seedStorageState: {
+          cookies: [seedCookie("sid", {})],
+          origins: [],
+          forgetLedgerAcked: 0,
+        },
         connectionId: fixture.connectionId,
       },
       { session: { partition: fixture.durablePartition } },
@@ -414,7 +445,7 @@ describe("createElectronTab storage seed", () => {
       { name: "prefs", domain: "sub.example.test" },
     ]);
   });
-  it("refuses the whole seed for a site the user forgot until the sending connection acks", async () => {
+  it("refuses a seed for a site the user forgot until its home acks, then lands a later one for the site signed into again", async () => {
     const { registerBrowserViewIpc } = await import("../browser-view-ipc");
     const ledger =
       await import("../../browser-view/storage/browser-forget-ledger");
@@ -448,6 +479,47 @@ describe("createElectronTab storage seed", () => {
     expect(fixture.retained).toEqual([ORIGIN.origin]);
     expect(await seedRefusalLines()).toEqual([refusalLine("ledger-unacked")]);
   });
+
+  it.each([
+    {
+      forgot: "the site",
+      forget: (
+        ledger: typeof import("../../browser-view/storage/browser-forget-ledger"),
+      ) => ledger.recordForgottenBrowserSite("example.test"),
+    },
+    {
+      forgot: "every site",
+      forget: (
+        ledger: typeof import("../../browser-view/storage/browser-forget-ledger"),
+      ) => ledger.recordForgetAllBrowserLogins(),
+    },
+  ])(
+    "lands nothing from a create sent before its home heard the user forgot $forgot, though the ack lands first",
+    async ({ forget }) => {
+      const ledger =
+        await import("../../browser-view/storage/browser-forget-ledger");
+      const revision = await forget(ledger);
+      const arrived: BrowserViewSeed = {
+        cookies: [seedCookie("sid", {})],
+        origins: [ORIGIN],
+        forgetLedgerAcked: await ackedOnArrival(),
+      };
+      // The home prunes and acks while the tab is still being placed.
+      await ledger.recordForgetLedgerAck({
+        connectionId: "connection-1",
+        hostId: "host-1",
+        revision,
+        sentRevision: revision,
+      });
+
+      expect(
+        await applySeed({ partition: fixture.durablePartition }, arrived),
+      ).toBeNull();
+      expect(fixture.merged).toEqual([]);
+      expect(fixture.retained).toEqual([]);
+      expect(await seedRefusalLines()).toEqual([refusalLine("ledger-unacked")]);
+    },
+  );
 
   it("drops a seed over the shared per-frame cookie bound, whole", async () => {
     const { BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_COOKIES } =

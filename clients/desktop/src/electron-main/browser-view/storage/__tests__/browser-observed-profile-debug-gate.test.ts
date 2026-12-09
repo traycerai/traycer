@@ -53,6 +53,7 @@ describe("observed sign-in debug drop is dev-build-only (ticket 04)", () => {
       {
         source: "observed",
         connectionId: "connection-1",
+        forgetLedgerAcked: 0,
         hostId: "host-1",
         domain: "example.com",
         cookies: [cookie],

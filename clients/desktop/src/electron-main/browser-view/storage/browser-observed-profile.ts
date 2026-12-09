@@ -62,8 +62,8 @@ export type BrowserObservedProfileReason =
    */
   | "owned-by-desktop"
   /**
-   * The user forgot this site, and the connection that sent the observation
-   * has not yet acked the ledger revision that says so. It is the
+   * The user forgot this site, and the connection that sent the write had not
+   * acked the ledger revision that says so when the write arrived. It is the
    * no-resurrection gate, and it replaced the
    * point-in-time `suppressed` check: a clear now bumps the revision before it
    * touches the jar, so every window that check covered is covered by this one
@@ -106,6 +106,12 @@ export interface BrowserObservedProfile {
    */
   readonly source: "observed" | "seed";
   readonly connectionId: string;
+  /**
+   * The forget-ledger revision that connection had acked when this write
+   * arrived. The write is what the home held before it pruned anything above
+   * this, however far the connection's ack has moved by the time it lands.
+   */
+  readonly forgetLedgerAcked: number;
   readonly hostId: string;
   readonly domain: string;
   readonly cookies: readonly BrowserStorageCookie[];
@@ -158,11 +164,11 @@ export interface BrowserObservedProfileTarget {
 export interface BrowserObservedProfileDependencies {
   readonly now: () => number;
   /**
-   * Has the user forgotten this site at a ledger revision the sending
-   * connection has not yet acked pruning? See `browser-forget-ledger.ts`.
+   * Has the user forgotten this site at a ledger revision above `acked`? See
+   * `browser-forget-ledger.ts`.
    */
   readonly isForgottenPendingAck: (input: {
-    readonly connectionId: string;
+    readonly acked: number;
     readonly domain: string;
   }) => boolean;
   /**
@@ -356,8 +362,10 @@ function refill(state: ObservedConnectionState, now: number): number {
  * ordering fact rather than a guess: every local clear bumps the ledger
  * revision before it queues, so a clear of this site can neither begin nor end
  * between the check and the merge it authorises without that merge seeing the
- * bump. It replaced a point-in-time clear-in-progress read, which it strictly
- * subsumes - that read only covered the two suppressed clear paths
+ * bump. The ack it compares against is the one taken as the write arrived, so
+ * an ack that lands while the write waits here opens nothing: the home sent
+ * the write before it pruned. It replaced a point-in-time clear-in-progress
+ * read, which it strictly subsumes - that read only covered the two suppressed clear paths
  * (the host-driven evict and forget-all) and never the tile/settings clear,
  * which runs unsuppressed by design, while every one of the three bumps the
  * revision.
@@ -419,7 +427,7 @@ export async function applyBrowserObservedProfile(
     return await dependencies.serializeOnDomain(scope, async () => {
       if (
         dependencies.isForgottenPendingAck({
-          connectionId: observed.connectionId,
+          acked: observed.forgetLedgerAcked,
           domain: scope,
         })
       ) {

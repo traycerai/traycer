@@ -96,6 +96,7 @@ import {
   BrowserJarSerializer,
 } from "../browser-view/storage/browser-jar-serializer";
 import {
+  browserForgetLedgerConnectionAck,
   browserForgetLedgerDigestForHost,
   browserForgetLedgerPendingClears,
   isBrowserForgetLedgerPendingAck,
@@ -744,13 +745,10 @@ export function registerBrowserViewIpc(
         {
           source: "seed",
           // The STREAM's connection, same provenance an observed frame
-          // carries, because both watermarks the applier reads are keyed by
-          // it: the forget ledger's per-connection ack (a synthetic id has
-          // acked nothing, so one forget would refuse every later seed
-          // forever) and the observed replay budget. Off-connection there is
-          // no ack to find, and the gate refusing is the safe direction.
+          // carries, which the trace and the observed replay budget key on.
           connectionId:
             input.connectionId ?? `seed:${input.hostId}:${input.sessionId}`,
+          forgetLedgerAcked: input.seedStorageState.forgetLedgerAcked,
           hostId: input.hostId,
           domain: scope,
           cookies: input.seedStorageState.cookies,
@@ -765,10 +763,10 @@ export function registerBrowserViewIpc(
       );
       // One verdict for the whole seed. The frame-level refusals are the ones
       // that mean "this write may not land at all" - above all `ledger-unacked`,
-      // where the user forgot this site and the sending connection has not
-      // acked pruning it. Seeding the localStorage of a site whose cookies were
-      // just refused would restore by another door exactly what the forget
-      // removed.
+      // where the user forgot this site and the sending connection had not
+      // acked pruning it when the create arrived. Seeding the localStorage of
+      // a site whose cookies were just refused would restore by another door
+      // exactly what the forget removed.
       if (result.outcome !== "applied") return refuseSeed(result.outcome);
       // The localStorage half has no per-key merge: installing it runs
       // `clear()` and rewrites the whole origin, which is a DESTRUCTIVE write
@@ -1073,6 +1071,7 @@ export function registerBrowserViewIpc(
       unwrapStoreKey,
       attestDesktopIdentity,
       readForgetLedger: browserForgetLedgerDigestForHost,
+      readForgetLedgerAck: browserForgetLedgerConnectionAck,
       recordForgetLedgerAck,
       releaseForgetLedgerConnection: releaseBrowserForgetLedgerConnection,
       onForgetLedgerChanged: onBrowserForgetLedgerChanged,

@@ -145,12 +145,13 @@ class ObservedApplyHarness {
   readonly serializer = new BrowserJarSerializer();
   readonly governor = new BrowserObservedConnectionGovernor(() => Date.now());
   /**
-   * Sites the forget ledger covers at a revision the naming connection has not
-   * acked pruning, keyed `<connectionId> <domain>` - the real gate's two inputs
-   * (`browser-forget-ledger.ts` decides this from the ledger and the acked
-   * revisions; the end-to-end wiring is pinned in that module's own suite).
+   * The revision each site was forgotten at, and what each connection has
+   * acked: the real gate's inputs (`browser-forget-ledger.ts` keeps both; the
+   * end-to-end wiring is pinned in that module's own suite). A write reads its
+   * connection's ack as it arrives, as the stream owner hands it over.
    */
-  readonly forgottenPendingAck = new Set<string>();
+  readonly forgottenAt = new Map<string, number>();
+  readonly ackedByConnection = new Map<string, number>();
   /**
    * The durable headless-origin key set of `browser-forget-ledger.ts`, as ids.
    * The applier reads it to decide who owns a key the jar already holds, and
@@ -196,7 +197,7 @@ class ObservedApplyHarness {
     return {
       now: () => Date.now(),
       isForgottenPendingAck: (gate) =>
-        this.forgottenPendingAck.has(`${gate.connectionId} ${gate.domain}`),
+        (this.forgottenAt.get(gate.domain) ?? 0) > gate.acked,
       isHeadlessOriginKey: (keyId) =>
         !this.ownershipRuleEnabled || this.headlessOriginKeyIds.has(keyId),
       claimHeadlessOriginKeys: (keys) => {
@@ -233,6 +234,7 @@ class ObservedApplyHarness {
     const observed = {
       source: "observed" as const,
       connectionId: input.connectionId,
+      forgetLedgerAcked: this.ackedByConnection.get(input.connectionId) ?? 0,
       hostId: "host-1",
       domain: input.domain,
       cookies: input.cookies,
@@ -274,6 +276,7 @@ class ObservedApplyHarness {
     const observed = {
       source: "seed" as const,
       connectionId: input.connectionId,
+      forgetLedgerAcked: this.ackedByConnection.get(input.connectionId) ?? 0,
       hostId: "host-1",
       domain: input.domain,
       cookies: input.cookies,
@@ -556,7 +559,7 @@ describe("observed sign-in apply", () => {
 
   it("refuses a frame for a site the sending connection has not acked forgetting", async () => {
     const harness = new ObservedApplyHarness();
-    harness.forgottenPendingAck.add("connection-1 example.com");
+    harness.forgottenAt.set("example.com", 1);
 
     const result = await harness.applyFrame([
       observedCookie({ name: "sid", domain: "example.com", expires: -1 }),
@@ -577,7 +580,8 @@ describe("observed sign-in apply", () => {
     // observed anything, which says nothing about what a DIFFERENT host was
     // holding when it captured.
     const harness = new ObservedApplyHarness();
-    harness.forgottenPendingAck.add("connection-2 example.com");
+    harness.forgottenAt.set("example.com", 1);
+    harness.ackedByConnection.set("connection-1", 1);
     const cookies = [
       observedCookie({ name: "sid", domain: "example.com", expires: -1 }),
     ];
@@ -654,37 +658,36 @@ describe("observed sign-in serialization", () => {
     observedCookie({ name: "sid", domain: "example.com", expires: -1 }),
   ];
 
-  it("queues a merge behind a clear of the same site, so the ledger read cannot go stale", async () => {
+  it("queues a merge behind a clear of the same site, and holds it to the ack it arrived with", async () => {
     // The TOCTOU this exists to remove: the applier reads the gate, then
-    // awaits, then writes. Serialising the two means a clear cannot begin AND
-    // FINISH inside that await - the merge simply runs after it, with the read
-    // taken on the far side. Here the host acks the covering revision while
-    // the clear is still holding the site, which is exactly the sequence that
-    // would go stale if the read happened before the queue.
+    // awaits, then writes. Serialising the two means a forget cannot be
+    // recorded AND cleared inside that await - the merge runs after the clear,
+    // and its read sees the forget. Here the frame arrives first, the user
+    // forgets the site while the frame waits, and the home even acks it before
+    // the clear lets go: the frame was still sent before the home pruned.
     const harness = new ObservedApplyHarness();
     let releaseClear = (): void => undefined;
     const clearRunning = new Promise<void>((resolve) => {
       releaseClear = resolve;
     });
-    harness.forgottenPendingAck.add("connection-1 example.com");
-    const clear = harness.serializer.runOnDomain("example.com", async () => {
-      await clearRunning;
-      harness.forgottenPendingAck.delete("connection-1 example.com");
-    });
+    const clear = harness.serializer.runOnDomain(
+      "example.com",
+      () => clearRunning,
+    );
 
     const applied = harness.applyFrame(LIVE_COOKIE);
     await vi.advanceTimersByTimeAsync(0);
     // Still queued: the clear holds the site.
     expect(harness.jar.names()).toEqual([]);
+    harness.forgottenAt.set("example.com", 1);
+    harness.ackedByConnection.set("connection-1", 1);
 
     releaseClear();
     await clear;
     const result = await applied;
 
-    // It ran after the clear finished, so its read saw an acked revision.
-    // Without the queue it would have read the pending one and refused.
-    expect(result.outcome).toBe("applied");
-    expect(harness.jar.names()).toEqual(["sid"]);
+    expect(result.outcome).toBe("ledger-unacked");
+    expect(harness.jar.names()).toEqual([]);
   });
 
   it("lets an unrelated site through while one site is held", async () => {
@@ -1608,7 +1611,7 @@ describe("observed sign-in decision log (ticket 04 instrumentation)", () => {
 
   it("leaves flags null for a ledger-unacked refusal too, even though that check runs inside the domain's queue", async () => {
     const harness = new ObservedApplyHarness();
-    harness.forgottenPendingAck.add("connection-1 example.com");
+    harness.forgottenAt.set("example.com", 1);
 
     const result = await harness.applyFrame([
       observedCookie({ name: "sid", domain: "example.com", expires: -1 }),

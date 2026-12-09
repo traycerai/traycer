@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   BrowserSessionReleaseRequest,
   BrowserViewEnsureTab,
+  BrowserViewSeed,
 } from "../../browser-view/browser-view-port";
 import type { BrowserSessionProfile } from "../../browser-view/browser-session";
 import {
@@ -407,7 +408,8 @@ describe("browser-view-ipc remote partition and primary-jar isolation", () => {
     // The remote partition keeps it for its own site clears.
     expect(state.visitedRemoteUrls).toEqual(["https://app.example.test/home"]);
 
-    const seedPayload: BrowserStorageState = {
+    const seedPayload: BrowserViewSeed = {
+      forgetLedgerAcked: 0,
       cookies: [
         {
           name: "sid",

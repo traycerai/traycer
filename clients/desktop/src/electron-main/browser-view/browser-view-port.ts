@@ -35,7 +35,7 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
    * `rt-1`'s remote partition rather than local `primary`/`isolated`.
    */
   readonly remoteRoute: boolean;
-  readonly seedStorageState: BrowserStorageState | null;
+  readonly seedStorageState: BrowserViewSeed | null;
   /**
    * The live stream incarnation the `createElectronTab` frame arrived on - the
    * SAME provenance `primaryProfileObserved` carries, and for the same reason:
@@ -45,6 +45,17 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
    * gate closed.
    */
   readonly connectionId: string | null;
+}
+
+/**
+ * A home's sign-ins for one tab, and the forget-ledger revision the
+ * connection it came on had acked when the `createElectronTab` frame
+ * arrived. The home built the seed before it pruned anything above that, so
+ * the seed lands nothing for a site forgotten above it, whatever that
+ * connection acks while the tab is being placed.
+ */
+export interface BrowserViewSeed extends BrowserStorageState {
+  readonly forgetLedgerAcked: number;
 }
 
 /**

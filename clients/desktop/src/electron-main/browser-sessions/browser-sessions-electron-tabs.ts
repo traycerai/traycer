@@ -168,6 +168,11 @@ export interface ElectronTabsOptions {
    * exactly as an observed frame is.
    */
   readonly connectionId: () => string | null;
+  /**
+   * The forget-ledger revision the live connection has acked, 0 off it. Read
+   * as a create arrives and carried on its seed: see `BrowserViewSeed`.
+   */
+  readonly forgetLedgerAcked: () => number;
   readonly sendFrame: (frame: BrowserSessionsClientFrame) => void;
   /**
    * The renderer's half of a native tab: identity only, never the seed. It is
@@ -728,7 +733,12 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           profile: frame.profile,
           remoteRoute: options.remoteRoute,
           seedStorageState:
-            frame.profile === "isolated" ? null : frame.seedStorageState,
+            frame.profile === "isolated" || frame.seedStorageState === null
+              ? null
+              : {
+                  ...frame.seedStorageState,
+                  forgetLedgerAcked: options.forgetLedgerAcked(),
+                },
           connectionId: options.connectionId(),
         })
         .then((provisioned) => {

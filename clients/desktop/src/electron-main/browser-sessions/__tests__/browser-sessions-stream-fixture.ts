@@ -31,6 +31,7 @@ import type {
 export interface JarRecorder {
   readonly observed: Array<{
     readonly connectionId: string;
+    readonly forgetLedgerAcked: number;
     readonly hostId: string;
     readonly domain: string;
     readonly cookieNames: readonly string[];
@@ -185,6 +186,7 @@ export function createJarRecorder(): JarRecorder {
       applyObservedProfile: (input) => {
         recorder.observed.push({
           connectionId: input.connectionId,
+          forgetLedgerAcked: input.forgetLedgerAcked,
           hostId: input.hostId,
           domain: input.domain,
           cookieNames: input.cookies.map((cookie) => cookie.name),
@@ -211,6 +213,15 @@ export function createJarRecorder(): JarRecorder {
         });
       },
       readForgetLedger: () => recorder.ledger,
+      // The ledger's per-connection watermark: the highest ack this
+      // connection made, worth no more than what it was sent.
+      readForgetLedgerAck: (connectionId) =>
+        Math.max(
+          0,
+          ...recorder.acks
+            .filter((ack) => ack.connectionId === connectionId)
+            .map((ack) => Math.min(ack.revision, ack.sentRevision)),
+        ),
       recordForgetLedgerAck: (ack) => {
         recorder.acks.push(ack);
         return Promise.resolve();

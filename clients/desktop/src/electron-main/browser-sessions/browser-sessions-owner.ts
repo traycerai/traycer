@@ -171,6 +171,7 @@ export interface BrowserSessionsJarPort {
   ): Promise<BrowserPrimaryProfileCaptureResult | null>;
   applyObservedProfile(input: {
     readonly connectionId: string;
+    readonly forgetLedgerAcked: number;
     readonly hostId: string;
     readonly domain: string;
     readonly cookies: BrowserSessionsObservedCookies;
@@ -189,6 +190,11 @@ export interface BrowserSessionsJarPort {
     readonly nonce: string;
   }): Promise<DesktopIdentityAttestation | null>;
   readForgetLedger(hostId: string): BrowserForgetLedger;
+  /**
+   * The revision this connection has acked pruning through. Read as a frame
+   * that writes to the jar arrives, and carried with that write.
+   */
+  readForgetLedgerAck(connectionId: string): number;
   recordForgetLedgerAck(input: {
     readonly hostId: string;
     readonly connectionId: string;
@@ -1110,6 +1116,10 @@ class BrowserSessionsStream {
           this.remoteDesktopAcceptance.accepted),
       tabs: this.deps.tabs,
       connectionId: () => this.connectionId,
+      forgetLedgerAcked: () =>
+        this.connectionId === null
+          ? 0
+          : this.deps.jar.readForgetLedgerAck(this.connectionId),
       sendFrame: (frame) => {
         this.sendClientFrame(frame);
       },
@@ -2610,6 +2620,7 @@ class BrowserSessionsStream {
     void this.deps.jar
       .applyObservedProfile({
         connectionId,
+        forgetLedgerAcked: this.deps.jar.readForgetLedgerAck(connectionId),
         hostId: this.hostId,
         domain,
         cookies,
