@@ -708,28 +708,32 @@ export function recordPendingRemotePartitionRemovals(input: {
       if (presentIds.has(id)) continue;
       const keyId = `${input.domain}\u0000${id}`;
       let capturedAt = input.capturedAt;
+      let recordedDigest = valueDigest;
       // A removal ends one copy of its key, or any copy when it names no
       // value: it replaces only a pending removal whose copy it also ends. A
       // pending removal of another copy stays, since the home may still hold
       // that one. Two rows of a key captured at the same time cannot keep
-      // apart the values they name, so the newer replaces the older there.
+      // apart the values they name, so they become one row naming no value,
+      // which ends whichever copy the home holds (a rotation and a sign-out
+      // in one window name both).
       const kept: PendingRemovalCopy[] = [];
       for (const prior of pendingByKey.get(keyId) ?? []) {
-        if (
-          valueDigest === null ||
-          prior.valueDigest === valueDigest ||
-          prior.removal.capturedAt === input.capturedAt
-        ) {
+        if (valueDigest === null || prior.valueDigest === valueDigest) {
           capturedAt = Math.max(capturedAt, prior.removal.capturedAt);
+        } else if (prior.removal.capturedAt === input.capturedAt) {
+          recordedDigest = null;
         } else {
           kept.push(prior);
         }
       }
       const removal = { domain: input.domain, key, capturedAt };
-      pendingByKey.set(keyId, [...kept, { removal, valueDigest }]);
+      pendingByKey.set(keyId, [
+        ...kept,
+        { removal, valueDigest: recordedDigest },
+      ]);
       recordedDigests.set(
         pendingRemovalDigestId(existing.partition, removal),
-        valueDigest,
+        recordedDigest,
       );
       added = true;
     }

@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
+import type { BrowserRemovedCookieKey } from "@traycer/protocol/host/browser/contracts";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -223,6 +224,7 @@ import {
 } from "../../storage/browser-saved-logins";
 import {
   browserRemotePartitionsFilePath,
+  flushPendingRemotePartitionWriteBack,
   initRemotePartitionStore,
   recordPendingRemotePartitionForget,
   recordRemotePartition,
@@ -649,6 +651,68 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     expect(offered.map((event) => event.delta.domain)).not.toContain(
       "seed.test",
     );
+  });
+
+  it("queues offline a sign-out after a rotation in one window so that both copies end at the home", async () => {
+    const entries = new Map<string, HostDirectoryEntry>([
+      [
+        "home-1",
+        makeRemoteEntry({
+          hostId: "home-1",
+          label: "Home One",
+          kind: "personal",
+          ownerId: "user-a",
+          ownerKind: "user",
+        }),
+      ],
+    ]);
+    const delivered: RemotePartitionObservedDelta[] = [];
+    const networks = makeNetworks({
+      userId: () => "user-a",
+      entries,
+      delivered,
+      online: () => false,
+      onPortOpen: () => undefined,
+      offered: [],
+    });
+    const answer = await networks.ensure("home-1");
+    if (answer.kind !== "ready") throw new Error("expected ready");
+    const sess = getOrCreateSession(answer.partition);
+    // The home was given "session-a" and never "session-b".
+    const before = {
+      ...makeCookie({ name: "sid", domain: "rotate.test" }),
+      value: "session-a",
+    };
+    const rotated = { ...before, value: "session-b" };
+    sess.seed(before);
+
+    sess.removeLocalWithCause(before, "overwrite");
+    sess.setLocal(rotated);
+    sess.removeLocalWithCause(rotated, "explicit");
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+    await networks.flushPartition(answer.partition);
+    expect(delivered).toEqual([]);
+
+    const sent: BrowserRemovedCookieKey[] = [];
+    await flushPendingRemotePartitionWriteBack(
+      "user-a",
+      "home-1",
+      (pending) => {
+        for (const delta of pending.pendingRemovalDeltas) {
+          sent.push(...delta.removedKeys);
+        }
+        return true;
+      },
+    );
+    // A removal naming no value ends whichever copy the home holds.
+    const ends = (value: string): boolean =>
+      sent.some(
+        (key) =>
+          key.name === "sid" &&
+          (key.valueDigest === null ||
+            key.valueDigest === browserCookieValueDigest(value)),
+      );
+    expect([ends("session-a"), ends("session-b")]).toEqual([true, true]);
   });
 
   it("witnesses a page's sign-out right after saving is turned back on, once the partition's first minute is over", async () => {

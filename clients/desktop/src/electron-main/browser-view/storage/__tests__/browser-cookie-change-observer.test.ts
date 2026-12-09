@@ -989,6 +989,36 @@ describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
     observer.dispose();
   });
 
+  it("names both copies a rotation and then a sign-out ended in one window, so the home's older copy goes too", async () => {
+    const source = new FakeCookieChangeSource();
+    // The home was given "session-a" and never "session-b".
+    const before = {
+      ...makeCookie({ name: "sid", domain: "example.com" }),
+      value: "session-a",
+    };
+    const rotated = { ...before, value: "session-b" };
+    source.seed(before);
+    const deltas: BrowserPrimaryProfileDelta[] = [];
+    const observer = makeObserver(source, deltas);
+
+    source.removeWithCause(before, "overwrite");
+    source.set(rotated);
+    source.remove(rotated);
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+
+    expect(deltas[0]?.removedKeys).toEqual(
+      ["session-a", "session-b"].map((value) => ({
+        domain: "example.com",
+        name: "sid",
+        path: "/",
+        valueDigest: browserCookieValueDigest(value),
+        withinRemovalGrace: false,
+      })),
+    );
+
+    observer.dispose();
+  });
+
   it("counts no suppression for a session cookie the server merely re-set", async () => {
     const source = new FakeCookieChangeSource();
     const cookie = makeSessionCookie({ name: "sid", domain: "example.com" });
