@@ -653,7 +653,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     );
   });
 
-  it("queues offline a sign-out after a rotation in one window so that both copies end at the home", async () => {
+  it("queues offline a sign-out after a rotation in one window naming exactly the two copies it ended, across a restart", async () => {
     const entries = new Map<string, HostDirectoryEntry>([
       [
         "home-1",
@@ -692,6 +692,30 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
     await networks.flushPartition(answer.partition);
     expect(delivered).toEqual([]);
+    // An older desktop reads the index rows strictly: their shape is unchanged.
+    const olderIndex = z.object({
+      entries: z.array(
+        z.object({
+          pendingRemovals: z.array(
+            z.strictObject({
+              domain: z.string(),
+              key: z.strictObject({
+                domain: z.string(),
+                name: z.string(),
+                path: z.string(),
+              }),
+              capturedAt: z.number(),
+            }),
+          ),
+        }),
+      ),
+    });
+    expect(
+      olderIndex.parse(
+        JSON.parse(await readFile(browserRemotePartitionsFilePath(), "utf8")),
+      ).entries[0]?.pendingRemovals,
+    ).toHaveLength(1);
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
 
     const sent: BrowserRemovedCookieKey[] = [];
     await flushPendingRemotePartitionWriteBack(
@@ -704,15 +728,20 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
         return true;
       },
     );
-    // A removal naming no value ends whichever copy the home holds.
-    const ends = (value: string): boolean =>
-      sent.some(
-        (key) =>
-          key.name === "sid" &&
-          (key.valueDigest === null ||
-            key.valueDigest === browserCookieValueDigest(value)),
-      );
-    expect([ends("session-a"), ends("session-b")]).toEqual([true, true]);
+    // Naming each value it ended, and nothing that names no value: a home
+    // still holding "session-a" ends it, and one whose own page has since
+    // written another session keeps that one.
+    expect(
+      sent
+        .filter((key) => key.name === "sid")
+        .map((key) => key.valueDigest)
+        .sort(),
+    ).toEqual(
+      [
+        browserCookieValueDigest("session-a"),
+        browserCookieValueDigest("session-b"),
+      ].sort(),
+    );
   });
 
   it("witnesses a page's sign-out right after saving is turned back on, once the partition's first minute is over", async () => {
