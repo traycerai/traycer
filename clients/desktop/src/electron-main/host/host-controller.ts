@@ -122,6 +122,7 @@ import {
   deriveUpdateReady,
   isStrictlyNewerHostVersion,
   probeHostBusyVerdict,
+  publishedHostProcessIsGone,
   readHostActivationTarget,
   readDesktopHostInstallRecord,
   readDesktopHostStagedRecord,
@@ -1550,26 +1551,41 @@ export class HostController {
   }
 
   async getStatus(): Promise<HostControllerStatus> {
-    const installed = await readDesktopHostInstallRecord(this.layout);
-    const staged = await readDesktopHostStagedRecord(this.layout);
-    const runningRuntimeVersion = await readRunningRuntimeVersion(
-      this.layout,
-      this.reachabilityProbe,
-    );
+    // The reads are independent and awaited together. At launch this status
+    // decides the first host start while main is busy loading the window, so
+    // every separate await there costs a turn behind that work.
+    const installedRead = readDesktopHostInstallRecord(this.layout);
+    const [installed, staged, runningRuntimeVersion, localAttempt, removed] =
+      await Promise.all([
+        installedRead,
+        readDesktopHostStagedRecord(this.layout),
+        // A reachable host answers whatever the last ensure failed on: cleared
+        // when the probe answers, so a failure recorded after it stays.
+        readRunningRuntimeVersion(this.layout, this.reachabilityProbe).then(
+          (version) => {
+            if (version !== null) this.lastEnsureFailure = null;
+            return version;
+          },
+        ),
+        installedRead.then((record) =>
+          this.readLocalAttemptFacts(
+            record === null ? null : attestedInstallGenerationFromDisk(record),
+          ),
+        ),
+        isHostRemovedByUser(),
+      ]);
     const installedVersion = installed?.version ?? null;
     const installedRuntimeVersion = installed?.runtimeVersion ?? null;
     const updateReady = deriveUpdateReady(
       installedVersion,
       staged?.version ?? null,
     );
-    // A reachable host answers whatever the last ensure failed on.
-    if (runningRuntimeVersion !== null) this.lastEnsureFailure = null;
+    const updateDeferral =
+      updateReady && staged !== null
+        ? await this.readUpdateDeferral(staged.stageId)
+        : null;
     return {
-      localAttempt: await this.readLocalAttemptFacts(
-        installed === null
-          ? null
-          : attestedInstallGenerationFromDisk(installed),
-      ),
+      localAttempt,
       download: this.downloadStatus,
       mutation: this.mutationStatus,
       installedVersion,
@@ -1583,13 +1599,10 @@ export class HostController {
         runningRuntimeVersion,
       ),
       reachable: runningRuntimeVersion !== null,
-      removedByUser: await isHostRemovedByUser(),
+      removedByUser: removed,
       checkedAt: new Date().toISOString(),
       lastEnsureFailure: this.lastEnsureFailure,
-      updateDeferral:
-        updateReady && staged !== null
-          ? await this.readUpdateDeferral(staged.stageId)
-          : null,
+      updateDeferral,
     };
   }
 
@@ -2718,6 +2731,8 @@ export class HostController {
     publishStartGrant: boolean,
     /** The host process a force restart was confirmed for, or null. */
     target: RestartTargetHost | null,
+    /** Called once the first cycle's register step has run, before its readiness wait. */
+    afterRegister: (() => void) | null,
   ): Promise<MutationOutcome<{ readonly activated: boolean }>> {
     if (
       !force &&
@@ -2735,6 +2750,7 @@ export class HostController {
       isConvergeReady,
       publishStartGrant,
       target,
+      afterRegister,
     );
     if (first.kind !== "retryable-readiness-timeout") return first;
     // Re-probe before paying for a second DISRUPTIVE cycle.
@@ -2768,6 +2784,7 @@ export class HostController {
       isConvergeReady,
       publishStartGrant,
       target,
+      null,
     );
     if (second.kind !== "retryable-readiness-timeout") return second;
     return this.failedAfterServiceCycle(second.message);
@@ -3092,6 +3109,7 @@ export class HostController {
     isConvergeReady: boolean,
     publishStartGrant: boolean,
     target: RestartTargetHost | null,
+    afterRegister: (() => void) | null,
   ): Promise<MacActivationCycleAttempt> {
     const lockRequestedMs = performance.now();
     const outcome = await withDesktopUpdateContender(
@@ -3128,10 +3146,12 @@ export class HostController {
           force,
           postCommitContinuation,
           outcome,
+          afterRegister,
         );
       }
       return this.desktopContenderRefusal(outcome);
     }
+    afterRegister?.();
     return this.completeMacActivationStep(outcome.result, force, true, target);
   }
 
@@ -3283,6 +3303,7 @@ export class HostController {
       DesktopUpdateContenderOutcome<unknown>,
       { kind: "nonterminal-attempt" }
     >,
+    afterRegister: (() => void) | null,
   ): Promise<MacActivationCycleAttempt> {
     if (
       (await readReachableHostIdentity(this.layout, this.reachabilityProbe)) !==
@@ -3311,12 +3332,14 @@ export class HostController {
             force,
             postCommitContinuation,
             refusal,
+            afterRegister,
           );
         }
       }
       await this.reloadAfterServiceCycleFailure();
       return this.classifyMutationSubprocessError(err, postCommitContinuation);
     }
+    afterRegister?.();
     try {
       await this.completeServiceStart(null, null, record.runtimeVersion, false);
     } catch (err) {
@@ -3333,6 +3356,7 @@ export class HostController {
       DesktopUpdateContenderOutcome<unknown>,
       { kind: "nonterminal-attempt" }
     >,
+    afterRegister: (() => void) | null,
   ): Promise<MacActivationCycleAttempt> {
     const outcome = await withDesktopSupervisorRelaunchContender(
       {
@@ -3358,6 +3382,7 @@ export class HostController {
     if (outcome.kind !== "acquired") {
       return this.desktopContenderRefusal(outcome);
     }
+    afterRegister?.();
     return this.completeMacActivationStep(outcome.result, force, false, null);
   }
 
@@ -4381,24 +4406,21 @@ export class HostController {
     force: boolean,
     keepInstalled: boolean,
   ): Promise<MutationOutcome<ConvergeReadyOk>> {
-    let raw: unknown;
-    const ensureStartedMs = performance.now();
-    try {
-      raw = await this.streamBundled<unknown>([
-        "host",
-        "ensure",
-        ...(force ? ["--force"] : []),
-        ...(keepInstalled ? ["--keep-installed"] : []),
-        "--no-service-register",
-      ]);
-    } catch (err) {
-      return this.classifyEnsureLikeError(err);
+    // START FIRST: an installed host that is down is started on the bytes it
+    // has, and the CLI checks those bytes once it is up and published. The
+    // check (`host ensure`) looks the installed version up in the signed
+    // release feed, a network fetch that would otherwise stand between a cold
+    // launch and its host. When the check installs other bytes - the installed
+    // version was withdrawn - the host is restarted onto them below, as for any
+    // bytes an ensure installs, so a withdrawn version serves until the check
+    // answers. A forced or version-seeking converge, and a host with nothing
+    // installed, keep the check first.
+    if (!force && keepInstalled && (await this.isInstalledHostDown())) {
+      return this.startInstalledHostThenEnsure();
     }
-    const result = parseEnsureResult(raw);
-    log.info("[host-controller] host ensure ran", {
-      action: result.action,
-      ms: Math.round(performance.now() - ensureStartedMs),
-    });
+    const ensure = await this.runPackagedMacBytesEnsure(force, keepInstalled);
+    if (ensure.kind === "refused") return ensure.outcome;
+    const result = ensure.result;
     // Bytes-only ensure never starts the service itself - skip the
     // activation cycle ONLY when nothing changed (`action === "noop"`), the
     // caller didn't force it, AND the host is already reachable, modulo one
@@ -4432,12 +4454,152 @@ export class HostController {
         };
       }
     }
+    return this.activatePackagedMacForConverge(force, null);
+  }
+
+  /**
+   * The start-first order of {@link convergeReadyPackagedMac}: the check is
+   * spawned once the start's register step has run (or the start has ended
+   * without one) and runs alongside the host's boot. Each outcome is the one
+   * the check-first order gives for the same ensure answer:
+   *
+   * - a refused ensure reports its refusal; the host it could not check keeps
+   *   running;
+   * - an ensure that installed other bytes is followed by the activation cycle
+   *   that restarts onto them, whose busy probe leaves a host with work in
+   *   progress running - unless the reachable host already runs them: the
+   *   check replaces a withdrawn version's bytes while that version is still
+   *   being started, so a relaunch can already have brought them up;
+   * - a no-op ensure leaves the start's outcome, and a host that went down
+   *   meanwhile is started again, as the check-first order starts a host it
+   *   finds down.
+   */
+  private async startInstalledHostThenEnsure(): Promise<
+    MutationOutcome<ConvergeReadyOk>
+  > {
+    log.info(
+      "[host-controller] starting the installed host before its bytes check",
+    );
+    const registered = Promise.withResolvers<void>();
+    const start = this.activatePackagedMacForConverge(
+      false,
+      registered.resolve,
+    );
+    await Promise.race([
+      registered.promise,
+      start.then(
+        () => undefined,
+        () => undefined,
+      ),
+    ]);
+    // Awaited before the start, so a start that throws still leaves no check
+    // running once this job has ended.
+    const ensure = await this.runPackagedMacBytesEnsure(false, true);
+    const started = await start;
+    if (ensure.kind === "refused") return ensure.outcome;
+    if (ensure.result.action !== "noop") {
+      // A host already running the bytes the check installed - the start's
+      // own retry or the service's relaunch brought them up - is not
+      // restarted again, whatever the start itself answered.
+      const version = await this.runningInstalledRuntimeVersion();
+      if (version !== null && (await this.publishReachableHostSnapshot())) {
+        return { kind: "ok", value: { running: true, version } };
+      }
+      return this.activatePackagedMacForConverge(false, null);
+    }
+    if (started.kind !== "ok") return started;
+    const version = await readRunningRuntimeVersion(
+      this.layout,
+      this.reachabilityProbe,
+    );
+    return version === null
+      ? this.activatePackagedMacForConverge(false, null)
+      : { kind: "ok", value: { running: true, version } };
+  }
+
+  /** The reachable host's runtime version when it is the installed one, else null. */
+  private async runningInstalledRuntimeVersion(): Promise<string | null> {
+    const [installed, runningRuntimeVersion] = await Promise.all([
+      readDesktopHostInstallRecord(this.layout),
+      readRunningRuntimeVersion(this.layout, this.reachabilityProbe),
+    ]);
+    return runningRuntimeVersion !== null &&
+      runningRuntimeVersion === installed?.runtimeVersion
+      ? runningRuntimeVersion
+      : null;
+  }
+
+  /**
+   * Installed, not answering, no supervisor alive or being admitted, and no
+   * host process that could still answer: a host launchd is still booting (a
+   * login start, a supervisor's relaunch) is not down, and the start's
+   * register would boot it out. A `pid.json` left behind counts only once
+   * its process is proven gone - a killed host's is, while a live host that
+   * is slow to answer, or a record caught mid-write, keeps the check-first
+   * order.
+   */
+  private async isInstalledHostDown(): Promise<boolean> {
+    const [installed, runningRuntimeVersion, supervisor] = await Promise.all([
+      readDesktopHostInstallRecord(this.layout),
+      readRunningRuntimeVersion(this.layout, this.reachabilityProbe),
+      this.supervisorRun.readSupervisorRunProvingAbsence(),
+    ]);
+    if (
+      installed === null ||
+      runningRuntimeVersion !== null ||
+      supervisor === "in-motion" ||
+      supervisor.state === "enforcing"
+    )
+      return false;
+    if (supervisor.state === "not-running") return true;
+    const published = await readRunningHostIdentity(this.layout);
+    return published !== null && (await publishedHostProcessIsGone(published));
+  }
+
+  /** `host ensure --no-service-register`: the CLI installs bytes, starts nothing. */
+  private async runPackagedMacBytesEnsure(
+    force: boolean,
+    keepInstalled: boolean,
+  ): Promise<
+    | { readonly kind: "ran"; readonly result: EnsureResultShape }
+    | {
+        readonly kind: "refused";
+        readonly outcome: MutationOutcome<ConvergeReadyOk>;
+      }
+  > {
+    let raw: unknown;
+    const ensureStartedMs = performance.now();
+    try {
+      raw = await this.streamBundled<unknown>([
+        "host",
+        "ensure",
+        ...(force ? ["--force"] : []),
+        ...(keepInstalled ? ["--keep-installed"] : []),
+        "--no-service-register",
+      ]);
+    } catch (err) {
+      return { kind: "refused", outcome: this.classifyEnsureLikeError(err) };
+    }
+    const result = parseEnsureResult(raw);
+    log.info("[host-controller] host ensure ran", {
+      action: result.action,
+      ms: Math.round(performance.now() - ensureStartedMs),
+    });
+    return { kind: "ran", result };
+  }
+
+  /** The SMAppService register cycle that starts the host, then its version. */
+  private async activatePackagedMacForConverge(
+    force: boolean,
+    afterRegister: (() => void) | null,
+  ): Promise<MutationOutcome<ConvergeReadyOk>> {
     const activation = await this.runLockedMacActivationCycle(
       force,
       "activate",
       true,
       false,
       null,
+      afterRegister,
     );
     if (activation.kind !== "ok") {
       return activation as MutationOutcome<ConvergeReadyOk>;
@@ -5570,6 +5732,7 @@ export class HostController {
       false,
       false,
       null,
+      null,
     );
     if (activation.kind !== "ok") {
       return activation as MutationOutcome<ApplyStagedOk>;
@@ -6110,6 +6273,7 @@ export class HostController {
                   false,
                   false,
                   null,
+                  null,
                 );
               }
               return this.activateInstalledCliOwned(force);
@@ -6287,6 +6451,7 @@ export class HostController {
       "activate",
       false,
       false,
+      null,
       null,
     );
     if (activation.kind !== "ok") {
@@ -7460,6 +7625,7 @@ export class HostController {
       false,
       true,
       target,
+      null,
     );
   }
 
