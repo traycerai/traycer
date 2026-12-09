@@ -189,15 +189,17 @@ interface CoalescingWindow {
   /** When the window opened - the delta's `issuedAt`. */
   readonly issuedAt: number;
   /**
-   * Keys seen removed during the window, deduped by their id, each with the
-   * digest of the value the removal ended (`browser.sessions@2.7`).
+   * Keys seen removed during the window, each with the digest of the value
+   * the removal ended (`browser.sessions@2.7`), one claim per key and value
+   * ({@link removalClaimId}): a key rotated and then signed out in one window
+   * ended two copies, and the home may hold either.
    */
   readonly removedKeys: Map<string, BrowserPrimaryProfileRemovedCookieKey>;
   /**
-   * Removals withheld from `removedKeys`, keyed the same way `removedKeys` is
-   * so a re-set retracts a withheld claim exactly as it retracts a witnessed
-   * one. Counting events instead would report every ordinary overwrite of a
-   * session cookie as a suppression, which is churn, not a suppression.
+   * Removals withheld from `removedKeys`, by cookie key, so a re-set retracts
+   * a withheld claim as it retracts a witnessed one. Counting events instead
+   * would report every ordinary overwrite of a session cookie as a
+   * suppression, which is churn, not a suppression.
    */
   readonly suppressedRemovals: Map<string, SuppressedRemoval>;
   readonly quietTimer: NodeJS.Timeout;
@@ -397,13 +399,12 @@ export class BrowserCookieChangeObserver {
         witnessed.set(keyId, key);
       }
       this.removalsOwedToSiteInstructions.delete(site);
-      return await action(
-        [...witnessed.values()].map(({ domain: keyDomain, name, path }) => ({
-          domain: keyDomain,
-          name,
-          path,
-        })),
-      );
+      const keys = new Map<string, BrowserCookieKey>();
+      for (const { domain: keyDomain, name, path } of witnessed.values()) {
+        const key = { domain: keyDomain, name, path };
+        keys.set(cookieKeyId(key), key);
+      }
+      return await action([...keys.values()]);
     } finally {
       const remaining = (this.suppressedSites.get(site) ?? 1) - 1;
       if (remaining > 0) this.suppressedSites.set(site, remaining);
@@ -460,7 +461,7 @@ export class BrowserCookieChangeObserver {
       if (this.spendApplierWrite(keyId)) {
         const existingWindow = this.windows.get(scope);
         if (existingWindow !== undefined) {
-          existingWindow.removedKeys.delete(keyId);
+          dropClaimsOfKey(existingWindow.removedKeys, keyId);
           existingWindow.suppressedRemovals.delete(keyId);
         }
         // For the shared primary jar (`includeSessionCookieRemovals === false`),
@@ -501,10 +502,13 @@ export class BrowserCookieChangeObserver {
     if (normalized === null) return;
     const keyId = cookieKeyId(normalized);
     if (!removed) {
-      // A removal followed by a re-set (Chromium's `overwrite` cause) is not a
-      // removal: the key is present in the flushed slice, so drop the claim -
-      // whether it was witnessed or withheld.
-      window.removedKeys.delete(keyId);
+      // A removal followed by a re-set of the same value (Chromium's
+      // `overwrite` cause) is not a removal, so its claim goes, witnessed or
+      // withheld. A claim on another value stays: that copy did end, and if
+      // the key is gone again when the window closes, the home may hold it.
+      window.removedKeys.delete(
+        removalClaimId(keyId, browserCookieValueDigest(normalized.value)),
+      );
       window.suppressedRemovals.delete(keyId);
       // Whatever the applier did not announce, this jar's own browsing wrote.
       this.options.onLocalCookieWrite({
@@ -541,11 +545,12 @@ export class BrowserCookieChangeObserver {
     // The event's cookie is the copy the jar dropped, so its value says which
     // sign-in ended: a tab restored with a stale copy, signed out by the site,
     // ends only that copy at the home.
-    window.removedKeys.set(keyId, {
+    const valueDigest = browserCookieValueDigest(normalized.value);
+    window.removedKeys.set(removalClaimId(keyId, valueDigest), {
       domain: normalized.domain,
       name: normalized.name,
       path: normalized.path,
-      valueDigest: browserCookieValueDigest(normalized.value),
+      valueDigest,
       withinRemovalGrace: this.withinRemovalGrace(),
     });
   }
@@ -761,9 +766,24 @@ function removedKeysNotPresent(
   present: readonly BrowserStorageCookie[],
 ): readonly BrowserPrimaryProfileRemovedCookieKey[] {
   const presentIds = new Set(present.map((cookie) => cookieKeyId(cookie)));
-  return [...removed.entries()].flatMap(([id, key]) =>
-    presentIds.has(id) ? [] : [key],
+  return [...removed.values()].filter(
+    (key) => !presentIds.has(cookieKeyId(key)),
   );
+}
+
+/** One removal claim: a cookie key and the value its removal ended. */
+function removalClaimId(keyId: string, valueDigest: string): string {
+  return `${keyId}\u0000${valueDigest}`;
+}
+
+/** Drops every claim on `keyId`, whatever value each ended. */
+function dropClaimsOfKey(
+  removedKeys: Map<string, BrowserPrimaryProfileRemovedCookieKey>,
+  keyId: string,
+): void {
+  for (const [claimId, key] of removedKeys) {
+    if (cookieKeyId(key) === keyId) removedKeys.delete(claimId);
+  }
 }
 
 /**
