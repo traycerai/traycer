@@ -218,8 +218,14 @@ export async function adoptDraftImageHandoff(
   // `LandingImageWrite.put` re-hashes the bytes, so a corrupted or mismatched handoff entry
   // lands under its true hash and simply stays "missing" for the draft - it
   // can never impersonate the expected content.
-  for (const bytes of imported) {
-    await write.put(bytes);
+  try {
+    for (const bytes of imported) {
+      await write.put(bytes);
+    }
+  } finally {
+    // The adopted draft names the hashes it wanted; anything else stored here
+    // (a mismatched entry under its true hash) is left to the sweep.
+    write.end();
   }
   await deleteHandoffDb(draftId);
 }

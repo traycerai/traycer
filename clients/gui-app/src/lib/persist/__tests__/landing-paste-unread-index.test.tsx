@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -148,7 +149,7 @@ async function checkBufferedImageBudget(draftId: string): Promise<void> {
   if (reservation === null) throw new Error("expected the first PNG admission");
   const holder = mintPendingIngestHolderId("composer-hash-ingest");
   try {
-    const hash = await startImageWrite().put(PNG);
+    const hash = await putAndEnd(startImageWrite(), PNG);
     holdPendingIngestImageHash(holder, hash);
     reservation.settleStored(0, hash);
     const remaining = reserveLandingImageBudget(draftId, [

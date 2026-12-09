@@ -43,13 +43,20 @@ const landingImageStoreMocks = vi.hoisted(() => ({
 vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/composer/landing-image-store")>();
-  const actualPut = (bytes: ImageBytes): Promise<string> =>
-    actual.startImageWrite().put(bytes);
+  const actualPut = (bytes: ImageBytes): Promise<string> => {
+    const write = actual.startImageWrite();
+    return write.put(bytes).finally(() => {
+      write.end();
+    });
+  };
   landingImageStoreMocks.actualPut = actualPut;
   landingImageStoreMocks.put.mockImplementation(actualPut);
   return {
     ...actual,
-    startImageWrite: () => ({ put: landingImageStoreMocks.put }),
+    startImageWrite: () => ({
+      put: landingImageStoreMocks.put,
+      end: () => undefined,
+    }),
   };
 });
 

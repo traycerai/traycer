@@ -85,6 +85,7 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
     ...actual,
     startImageWrite: () => ({
       put: vi.fn(() => Promise.resolve("file-attach-image-hash")),
+      end: () => undefined,
     }),
   };
 });

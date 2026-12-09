@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import type {
   BrowserAnnotationRecord,
   CanvasAnnotationRecord,
@@ -3806,7 +3807,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       format === "png"
         ? IMAGE_BYTES
         : new TextEncoder().encode("RIFF\u0004\u0000\u0000\u0000WEBP");
-    const hash = await landingImageStore.startImageWrite().put(bytes);
+    const hash = await putAndEnd(landingImageStore.startImageWrite(), bytes);
     return {
       kind: "browser-annotation",
       annotationId: "capture-1",
@@ -4232,7 +4233,10 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
   });
 
   it("inlines the bytes from this device when the sandbox does not take images by hash, leaving no hash-only node", async () => {
-    const hash = await landingImageStore.startImageWrite().put(IMAGE_BYTES);
+    const hash = await putAndEnd(
+      landingImageStore.startImageWrite(),
+      IMAGE_BYTES,
+    );
     seed({
       ...SEEDED,
       send: { content: withImage(hash) },
@@ -4259,7 +4263,10 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
   });
 
   it("uploads the image to the sandbox before the create, and sends by hash, when it takes them", async () => {
-    const hash = await landingImageStore.startImageWrite().put(IMAGE_BYTES);
+    const hash = await putAndEnd(
+      landingImageStore.startImageWrite(),
+      IMAGE_BYTES,
+    );
     seed({
       ...SEEDED,
       send: { content: withImage(hash) },

@@ -1607,6 +1607,7 @@ async function hashImageAttrsFromFiles(
     // inserted, so those bytes are exactly what the sweep should reclaim.
     reservation?.release();
     releasePendingIngestImageHashes(holderId);
+    write.end();
     scheduleLandingImageReconcile();
     throw rejected.reason;
   }
@@ -1625,6 +1626,7 @@ async function hashImageAttrsFromFiles(
     release: () => {
       reservation?.release();
       releasePendingIngestImageHashes(holderId);
+      write.end();
     },
   };
 }

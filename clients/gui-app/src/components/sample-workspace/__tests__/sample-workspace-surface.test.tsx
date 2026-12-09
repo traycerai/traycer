@@ -229,6 +229,9 @@ describe("SampleWorkspaceBody - content", () => {
     expect(agents.textContent).toContain("2 running");
     const background = screen.getByTestId("background-items-panel");
     expect(background.textContent).toContain("running");
+    const sandboxes = screen.getByTestId("sandboxes-panel");
+    expect(sandboxes.getAttribute("data-state")).toBe("closed");
+    fireEvent.click(within(sandboxes).getByRole("button", { expanded: false }));
     expect(screen.getAllByTestId("sample-sandboxes-row")).toHaveLength(2);
     expect(screen.getByTestId("pinned-todo-panel")).not.toBeNull();
     expect(screen.getByTestId("queued-message-rows")).not.toBeNull();

@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -92,21 +93,21 @@ describe("landing-image-store", () => {
   it("hashes by content: identical bytes write to IndexedDB exactly once", async () => {
     const bytes = bytesOf([1, 2, 3, 4]);
 
-    const first = await startImageWrite().put(bytesOf([1, 2, 3, 4]));
-    const second = await startImageWrite().put(bytesOf([1, 2, 3, 4]));
+    const first = await putAndEnd(startImageWrite(), bytesOf([1, 2, 3, 4]));
+    const second = await putAndEnd(startImageWrite(), bytesOf([1, 2, 3, 4]));
 
     expect(first).toBe(second);
     // SHA-256 hex is 64 chars.
     expect(first).toMatch(/^[0-9a-f]{64}$/);
     expect(byteWriteCount()).toBe(1);
     // Different content → different hash → a second write.
-    await startImageWrite().put(bytesOf([9, 9, 9]));
+    await putAndEnd(startImageWrite(), bytesOf([9, 9, 9]));
     expect(byteWriteCount()).toBe(2);
     expect(bytes).toEqual(bytesOf([1, 2, 3, 4]));
   });
 
   it("round-trips put → get → keys → delete", async () => {
-    const hash = await startImageWrite().put(bytesOf([10, 20, 30]));
+    const hash = await putAndEnd(startImageWrite(), bytesOf([10, 20, 30]));
 
     expect(await getImageBytes(hash)).toEqual(bytesOf([10, 20, 30]));
     expect(await imageHashKeys()).toContain(hash);
@@ -119,7 +120,7 @@ describe("landing-image-store", () => {
   });
 
   it("creates a session object-URL on put and revokes it on release", async () => {
-    const hash = await startImageWrite().put(bytesOf([7, 7, 7]));
+    const hash = await putAndEnd(startImageWrite(), bytesOf([7, 7, 7]));
 
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(createObjectURL.mock.calls[0]?.[0]).toBeInstanceOf(Blob);
@@ -133,8 +134,8 @@ describe("landing-image-store", () => {
   });
 
   it("does not create a second object-URL for a repeat put of the same bytes", async () => {
-    await startImageWrite().put(bytesOf([5, 5]));
-    await startImageWrite().put(bytesOf([5, 5]));
+    await putAndEnd(startImageWrite(), bytesOf([5, 5]));
+    await putAndEnd(startImageWrite(), bytesOf([5, 5]));
 
     expect(createObjectURL).toHaveBeenCalledTimes(1);
   });
@@ -142,7 +143,7 @@ describe("landing-image-store", () => {
   it("reads session bytes synchronously and drops them on release", async () => {
     expect(sessionImageBytes("absent")).toBeNull();
 
-    const hash = await startImageWrite().put(bytesOf([3, 1, 4, 1, 5]));
+    const hash = await putAndEnd(startImageWrite(), bytesOf([3, 1, 4, 1, 5]));
 
     expect(sessionImageBytes(hash)).toEqual(bytesOf([3, 1, 4, 1, 5]));
 
@@ -154,8 +155,8 @@ describe("landing-image-store", () => {
   it("exposes session hashes as GC roots, reflecting puts and releases", async () => {
     expect(sessionHashKeys()).toEqual([]);
 
-    const a = await startImageWrite().put(bytesOf([1, 1]));
-    const b = await startImageWrite().put(bytesOf([2, 2]));
+    const a = await putAndEnd(startImageWrite(), bytesOf([1, 1]));
+    const b = await putAndEnd(startImageWrite(), bytesOf([2, 2]));
 
     expect(sessionHashKeys().sort()).toEqual([a, b].sort());
 
@@ -230,7 +231,7 @@ describe("landing-image-store", () => {
     vi.mocked(idbSet).mockRejectedValueOnce(new Error("idb write failed"));
 
     const bytes = bytesOf([8, 8, 8]);
-    await expect(startImageWrite().put(bytes)).rejects.toThrow(
+    await expect(putAndEnd(startImageWrite(), bytes)).rejects.toThrow(
       "idb write failed",
     );
 
@@ -246,7 +247,7 @@ describe("landing-image-store", () => {
 
   it("an image write leaves a dedupe hit intact when the hash is already cached", async () => {
     const bytes = bytesOf([9, 9, 9]);
-    const hash = await startImageWrite().put(bytes);
+    const hash = await putAndEnd(startImageWrite(), bytes);
     const urlBefore = sessionObjectUrl(hash);
     expect(urlBefore).not.toBeNull();
     expect(hasLandingImageBytes(hash)).toBe(true);
@@ -257,7 +258,7 @@ describe("landing-image-store", () => {
     vi.mocked(idbSet).mockImplementation(() =>
       Promise.reject(new Error("idb write failed")),
     );
-    const again = await startImageWrite().put(bytes);
+    const again = await putAndEnd(startImageWrite(), bytes);
 
     expect(again).toBe(hash);
     // set was not invoked for the dedupe hit.
@@ -290,13 +291,13 @@ describe("landing-image-store", () => {
     );
     vi.mocked(idbSet).mockImplementation(() => gatedSet);
 
-    const first = startImageWrite().put(bytesOf([4, 4, 4, 4]));
+    const first = putAndEnd(startImageWrite(), bytesOf([4, 4, 4, 4]));
     await vi.waitFor(() => {
       expect(idbSet).toHaveBeenCalled();
     });
     expect(vi.mocked(idbSet).mock.calls[0]?.[0]).toBe(failedHash);
 
-    const second = startImageWrite().put(bytesOf([4, 4, 4, 4]));
+    const second = putAndEnd(startImageWrite(), bytesOf([4, 4, 4, 4]));
     // Joiner shares the in-flight write — still a single set call.
     await Promise.resolve();
     await Promise.resolve();
@@ -329,7 +330,7 @@ describe("landing-image-store", () => {
 
   // Prune knownHashes only AFTER del resolves.
   it("deleteImageBytesUnchecked keeps hasLandingImageBytes true when del rejects (bytes still present)", async () => {
-    const hash = await startImageWrite().put(bytesOf([6, 6, 6]));
+    const hash = await putAndEnd(startImageWrite(), bytesOf([6, 6, 6]));
     expect(hasLandingImageBytes(hash)).toBe(true);
     expect(idb.images().has(hash)).toBe(true);
 
