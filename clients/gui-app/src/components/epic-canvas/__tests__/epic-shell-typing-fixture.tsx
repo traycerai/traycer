@@ -49,7 +49,7 @@ import { renderSessionSurface } from "./epic-shell-typing-render";
 import type { TaskUnavailableReason } from "@traycer/protocol/framework/ws-protocol";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 
-function installShellFakeTimers(): void {
+export function installShellFakeTimers(): void {
   // Testing Library detects a Jest clock to advance its polling loop.
   vi.useFakeTimers({
     toFake: [
@@ -197,10 +197,10 @@ async function mountMovingDocument(loss: string) {
   };
 }
 
-async function closeCandidateStatus(
+export async function closeCandidateStatus(
   rig: WaitRig,
   index: number,
-  code: "POOL_TASK_UNAVAILABLE" | "EPIC_NOT_FOUND",
+  code: "POOL_TASK_UNAVAILABLE" | "EPIC_NOT_FOUND" | "EPIC_ACCESS_DENIED",
   taskUnavailable: TaskUnavailableReason | undefined,
 ): Promise<void> {
   const candidate = rig.candidateAt(index);

@@ -142,6 +142,7 @@ import {
   readyRemoteSessionServes,
   subscribeRemoteSessionReadiness,
 } from "@traycer-clients/shared/host-transport/remote";
+import { opensReleasedWay } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -537,6 +538,13 @@ interface ControllerEntry {
    * card was shown for does.
    */
   readonly unservedLifts: Set<() => void>;
+  /**
+   * The host of the session this entry last dropped (`forgetSession`) if it
+   * served the person as owner, else `null`. A park or a registry release
+   * drops the outgoing session, and the next open, which has none, reads
+   * this instead (`refusedOwnComputerTask`). Gone on leave.
+   */
+  ownComputerHold: string | null;
   tabSnapshots: Map<string, EpicSessionTabSnapshot>;
   /** The last snapshot handed out per tab, for by-value stability. */
   readonly lastTabSnapshots: Map<string, EpicSessionTabSnapshot>;
@@ -1359,6 +1367,7 @@ function createEpicSessionController(): EpicSessionController {
       sessionHostClient: null,
       unsubscribeSessionReplacement: null,
       unservedLifts: new Set(),
+      ownComputerHold: null,
       tabSnapshots: new Map(),
       lastTabSnapshots: new Map(),
       suspendedInputKey: null,
@@ -1953,10 +1962,17 @@ function createEpicSessionController(): EpicSessionController {
     publishSnapshots(entry);
   }
 
+  function ownerHostOf(session: MountedSessionState): string | null {
+    const { permissionRole } = session.handle.store.getState();
+    return permissionRole === "owner" ? session.hostId : null;
+  }
+
   /** Clear THIS controller's reference; the registry decides the retirement. */
   function forgetSession(entry: ControllerEntry): void {
     entry.unsubscribeSessionReplacement?.();
     entry.unsubscribeSessionReplacement = null;
+    if (entry.session !== null)
+      entry.ownComputerHold = ownerHostOf(entry.session);
     entry.session = null;
     entry.published = null;
     entry.demandHeld = false;
@@ -2928,6 +2944,26 @@ function createEpicSessionController(): EpicSessionController {
       return state.accessLost || state.epicDeleted !== null;
     }
 
+    /**
+     * The pool refused a task this tab had open as its owner on the person's
+     * own computer. The cloud holds no row for a task that computer has not
+     * synced, and its owner is refused as anyone is, so the refusal waits for
+     * the computer as a task not yet in the cloud does. With no outgoing
+     * session (parked or released), the one the entry last dropped.
+     */
+    function refusedOwnComputerTask(): boolean {
+      if (
+        targetHostId !== POOL_HOST_ID ||
+        nextHandle.store.getState().epicDeleted !== null
+      )
+        return false;
+      const hostId =
+        current === null ? entry.ownComputerHold : ownerHostOf(current);
+      const row = resolveClient(hostId)?.getActiveHost() ?? null;
+      const { userId } = nextHandle;
+      return row !== null && userId !== null && opensReleasedWay(row, userId);
+    }
+
     function replaceLostPoolWinner(): boolean {
       if (poolWinner === undefined) return false;
       const state = poolWinner.store.getState();
@@ -2985,8 +3021,13 @@ function createEpicSessionController(): EpicSessionController {
       // A session that proves the task gone is installed, first open or
       // replacement, so the mounted session carries the verdict and the access
       // coordinator closes the tab. Presenting it "failed" offered a Retry
-      // that meets the same verdict.
-      if (candidateRevoked()) return true;
+      // that meets the same verdict. A refusal of the owner's own computer's
+      // task is held instead (`refusedOwnComputerTask`).
+      if (candidateRevoked()) {
+        if (!refusedOwnComputerTask()) return true;
+        holdUnserved("computer");
+        return false;
+      }
       if (replaceLostPoolWinner()) return false;
       if (targetHostId !== POOL_HOST_ID && !restartingComputer)
         return state.snapshotLoaded;
