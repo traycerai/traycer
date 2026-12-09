@@ -48,6 +48,7 @@ import {
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
+import { hostStatusV111 } from "@traycer/protocol/host/status/contracts";
 import {
   SOCKET_KEEPALIVE_PING,
   SOCKET_KEEPALIVE_PONG,
@@ -528,6 +529,33 @@ export interface PoolTransportForTest {
   >;
 }
 
+/**
+ * What the pool's `host.status` resolver answers: ready, its version, the
+ * floor protocol, idle, and every richer field null. Parsed through the
+ * protocol's own contract, at the version the fake advertises (checked when
+ * an endpoint is built), so the answer cannot drift from what a typed reader
+ * decodes.
+ */
+const POOL_HOST_STATUS_CONTRACT = hostStatusV111;
+const POOL_HOST_STATUS_RESULT = POOL_HOST_STATUS_CONTRACT.responseSchema.parse({
+  ready: true,
+  hostVersion: "0.0.0-pool-test",
+  protocolVersion: { major: 1, minor: 0 },
+  busy: false,
+  busySessionCount: null,
+  updateProgress: null,
+  busyBreakdown: null,
+  updateOperation: null,
+  updateTransaction: null,
+  storeFormats: null,
+  install: null,
+  processMemory: null,
+  crossHostMessaging: null,
+  sessions: null,
+  updatesExternallyManaged: null,
+  previousExit: null,
+});
+
 export class FakePoolEndpoint {
   readonly sockets: PoolEndpointSocket[] = [];
   readonly sendAttempts: PoolEndpointSocket[] = [];
@@ -596,6 +624,14 @@ export class FakePoolEndpoint {
     this.streamVersionOverrides = options.streamVersionOverrides ?? {};
     this.omittedRpcMethodsByBackend = options.omittedRpcMethodsByBackend ?? {};
     this.acknowledgeOpen = options.acknowledgeOpen;
+    const advertised =
+      this.rpcManifests.manifest[POOL_HOST_STATUS_CONTRACT.method];
+    const { major, minor } = POOL_HOST_STATUS_CONTRACT.schemaVersion;
+    if (advertised.major !== major || advertised.minor !== minor) {
+      throw new Error(
+        "the pool's host.status answer must be written for the version the fake advertises",
+      );
+    }
   }
 
   /** The next physical dial: what the factory hands the transport, and what a stubbed native `WebSocket` adapts. */
@@ -695,7 +731,7 @@ export class FakePoolEndpoint {
     socket.sendResponse(streamId, {
       requestId: json.requestId,
       method: HOST_STATUS_LIVENESS_PROBE.method,
-      result: {},
+      result: POOL_HOST_STATUS_RESULT,
       error: null,
     });
   }
