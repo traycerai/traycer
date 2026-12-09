@@ -210,6 +210,11 @@ interface CoalescingWindow {
    * {@link BrowserCookieChangeObserver.retainAfterFailedRead}).
    */
   failedReads: number;
+  /**
+   * The jar removed a cookie of the window's site (`onSiteRemoval`), and no
+   * delta has carried it out yet.
+   */
+  siteRemoved: boolean;
 }
 
 /** A failed slice read is retried this many times before its window drops. */
@@ -219,6 +224,8 @@ export class BrowserCookieChangeObserver {
   private readonly options: BrowserCookieChangeObserverOptions;
   private readonly windows = new Map<string, CoalescingWindow>();
   private readonly inFlightFlushes = new Set<Promise<void>>();
+  /** Each window whose slice is being read, with its site. */
+  private readonly flushingWindows = new Map<CoalescingWindow, string>();
   /** Reference-counted whole-jar suppression (`suppressAll`). */
   private suppressedGlobally = 0;
   /** Reference-counted one-site suppression (`suppressSite`), by site. */
@@ -436,6 +443,22 @@ export class BrowserCookieChangeObserver {
     }
   }
 
+  /**
+   * The sites this jar removed a cookie of whose delta has not gone out: its
+   * window is open, or its slice is still being read. A host's write arriving
+   * meanwhile was built from a copy that cannot have heard the removal.
+   */
+  sitesWithUnsentRemovals(): readonly string[] {
+    const sites = new Set<string>();
+    for (const [site, window] of this.windows) {
+      if (window.siteRemoved) sites.add(site);
+    }
+    for (const [window, site] of this.flushingWindows) {
+      if (window.siteRemoved) sites.add(site);
+    }
+    return [...sites];
+  }
+
   private async flushOpenWindows(): Promise<void> {
     const triggered = [...this.windows.keys()].map((domain) =>
       this.flushWindow(domain),
@@ -497,6 +520,7 @@ export class BrowserCookieChangeObserver {
       !HOUSEKEEPING_REMOVAL_CAUSES.has(cause) &&
       cause !== "overwrite"
     ) {
+      window.siteRemoved = true;
       this.options.onSiteRemoval(scope);
     }
     if (normalized === null) return;
@@ -611,6 +635,7 @@ export class BrowserCookieChangeObserver {
         void this.flushWindow(domain);
       }, BROWSER_COOKIE_DELTA_MAX_WAIT_MS),
       failedReads: 0,
+      siteRemoved: false,
     };
     this.windows.set(domain, window);
     return window;
@@ -639,10 +664,12 @@ export class BrowserCookieChangeObserver {
     if (this.isSuppressed(domain)) return Promise.resolve();
     traceSuppressedRemovals(domain, window.suppressedRemovals);
     const epoch = this.suppressionEpoch;
+    this.flushingWindows.set(window, domain);
     const task = this.runFlushTask(domain, window, epoch);
     this.inFlightFlushes.add(task);
     void task.finally(() => {
       this.inFlightFlushes.delete(task);
+      this.flushingWindows.delete(window);
     });
     return task;
   }
@@ -714,6 +741,7 @@ export class BrowserCookieChangeObserver {
       if (!window.removedKeys.has(keyId)) window.removedKeys.set(keyId, key);
     }
     window.failedReads = Math.max(window.failedReads, failed.failedReads + 1);
+    if (failed.siteRemoved) window.siteRemoved = true;
   }
 
   /** Removals a site's instruction, waiting on a read, carries instead. */

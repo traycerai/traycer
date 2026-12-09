@@ -46,6 +46,7 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
 
 vi.mock("../../browser-view/browser-session", () => ({
   browserPrimaryRemovalGeneration: () => 0,
+  browserPrimaryUnsentRemovalSites: () => [],
   browserPrimarySiteRemovedSince: () => false,
   createBrowserViewWebPreferences: vi.fn(),
   cancelBrowserViewDownload: vi.fn(),

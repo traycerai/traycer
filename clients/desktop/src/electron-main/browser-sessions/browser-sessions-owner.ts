@@ -224,6 +224,11 @@ export interface BrowserSessionsJarPort {
    */
   readRemovalGeneration(): number;
   /**
+   * The sites the durable `primary` jar removed a cookie of whose delta has
+   * not gone out yet. Read as a frame that writes to the jar arrives.
+   */
+  readUnsentRemovalSites(): readonly string[];
+  /**
    * A removal from the durable `primary` jar named to a home, kept until that
    * home answers it, across restarts. Held at once; on disk once this
    * resolves.
@@ -316,6 +321,11 @@ export interface BrowserSessionsRemotePartitionPort {
   pendingForgetAt(userId: string, hostId: string): number | null;
   /** The count of one-site removals from any home's partition. */
   removalGeneration(): number;
+  /**
+   * The sites of this home's partition with a removal not yet sent the home:
+   * in its observer's open window, or queued for a connection to carry.
+   */
+  unsentRemovalSites(userId: string, hostId: string): readonly string[];
   /** Held at once; on disk once this resolves. */
   recordUnansweredRemoval(input: {
     readonly userId: string;
@@ -541,6 +551,10 @@ export class BrowserSessionsRegistry {
           candidate.noteUnansweredRemoval(removal);
         }
       },
+      (userId, hostId) =>
+        [...this.streams.values()].flatMap((candidate) =>
+          candidate.bufferedRemovalSites(userId, hostId),
+        ),
       () => {
         // A stream that will never reach a socket stops holding a place under
         // the cap: it is dropped from the map by the same edge that reported
@@ -926,6 +940,11 @@ class BrowserSessionsStream {
   private readonly nextForgetLedgerAckOrder: () => number;
   /** Tells every stream to the same home, this one too. */
   private readonly onRemovalSent: (removal: SentRemotePartitionRemoval) => void;
+  /** What every stream to the same home holds back in its attach, this one's too. */
+  private readonly bufferedRemovalSitesOfHome: (
+    userId: string,
+    hostId: string,
+  ) => readonly string[];
   private readonly onReleaseRequested: () => void;
   /**
    * The removals from this home's partition the home has not answered on
@@ -1144,6 +1163,10 @@ class BrowserSessionsStream {
     readCachedDeviceLabel: () => string | null | Promise<string | null>,
     nextForgetLedgerAckOrder: () => number,
     onRemovalSent: (removal: SentRemotePartitionRemoval) => void,
+    bufferedRemovalSitesOfHome: (
+      userId: string,
+      hostId: string,
+    ) => readonly string[],
     onReleaseRequested: () => void,
   ) {
     this.windowId = windowId;
@@ -1154,6 +1177,7 @@ class BrowserSessionsStream {
     this.readCachedDeviceLabel = readCachedDeviceLabel;
     this.nextForgetLedgerAckOrder = nextForgetLedgerAckOrder;
     this.onRemovalSent = onRemovalSent;
+    this.bufferedRemovalSitesOfHome = bufferedRemovalSitesOfHome;
     this.onReleaseRequested = onReleaseRequested;
   }
 
@@ -1480,6 +1504,19 @@ class BrowserSessionsStream {
     );
   }
 
+  /**
+   * The sites of the removals this connection's attach holds back from
+   * `(userId, hostId)`'s partition: they reach the home once the attach's
+   * snapshot has gone.
+   */
+  bufferedRemovalSites(userId: string, hostId: string): readonly string[] {
+    const run = this.remotePartitionAttach;
+    if (run === null || !this.isLiveConnectionTo(userId, hostId)) return [];
+    return run.queue
+      .filter((delta) => delta.removedKeys.length > 0)
+      .map((delta) => removalSiteOf(delta.domain));
+  }
+
   enqueueRemotePartitionAttachDelta(
     delta: BrowserRemotePartitionCookiesDelta,
   ): boolean {
@@ -1597,6 +1634,7 @@ class BrowserSessionsStream {
               ),
             ]
           : null,
+      unsentRemovalSites: this.deps.jar.readUnsentRemovalSites(),
       removalGeneration: this.deps.jar.readRemovalGeneration(),
     };
   }
@@ -1618,6 +1656,14 @@ class BrowserSessionsStream {
       return null;
     }
     const partitions = this.deps.remotePartitions;
+    const unsentRemovalSites = [
+      ...new Set([
+        ...partitions
+          .unsentRemovalSites(userId, this.hostId)
+          .map(removalSiteOf),
+        ...this.bufferedRemovalSitesOfHome(userId, this.hostId),
+      ]),
+    ];
     if (!client.supportsRemovalAnswers()) {
       // A home below 2.7 answers a Remove all on the connection it came on
       // alone, so there the first answer holds for every connection.
@@ -1627,6 +1673,7 @@ class BrowserSessionsStream {
           partitions.pendingForgetAt(userId, this.hostId) !== null,
         forgetEpoch: partitions.forgetEpoch(userId, this.hostId),
         unansweredRemovalSites: null,
+        unsentRemovalSites,
         removalGeneration: partitions.removalGeneration(),
       };
     }
@@ -1641,6 +1688,7 @@ class BrowserSessionsStream {
           ),
         ),
       ],
+      unsentRemovalSites,
       removalGeneration: partitions.removalGeneration(),
     };
   }

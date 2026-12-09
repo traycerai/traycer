@@ -648,6 +648,38 @@ export function acknowledgeRemotePartitionForget(
 }
 
 /**
+ * Each removal handed to {@link recordPendingRemotePartitionRemovals} whose
+ * write has not settled: the queue's writes wait on each other, and
+ * `persisted` holds it only once its own has run.
+ */
+const queuingRemovals = new Set<{
+  readonly userId: string;
+  readonly hostId: string;
+  readonly site: string;
+}>();
+
+/**
+ * The sites of `(userId, hostId)`'s partition with a removal waiting for a
+ * connection to carry it home: queued, or on its way into the queue.
+ */
+export function pendingRemotePartitionRemovalSites(
+  userId: string,
+  hostId: string,
+): readonly string[] {
+  const sites = new Set<string>();
+  for (const queuing of queuingRemovals) {
+    if (queuing.userId === userId && queuing.hostId === hostId) {
+      sites.add(queuing.site);
+    }
+  }
+  const entry = persisted.find(
+    (candidate) => candidate.userId === userId && candidate.hostId === hostId,
+  );
+  for (const removal of entry?.pendingRemovals ?? []) sites.add(removal.domain);
+  return [...sites];
+}
+
+/**
  * Records pending cookie removals for a persisted remote partition while no
  * live write-back stream can carry them, and prunes any pending removal whose
  * key reappeared in `presentCookies`.
@@ -660,7 +692,7 @@ export function recordPendingRemotePartitionRemovals(input: {
   readonly presentCookies: readonly BrowserStorageCookie[];
   readonly capturedAt: number;
 }): Promise<void> {
-  return runSerialized(async () => {
+  const recorded = runSerialized(async () => {
     const index = persisted.findIndex(
       (entry) => entry.userId === input.userId && entry.hostId === input.hostId,
     );
@@ -761,6 +793,16 @@ export function recordPendingRemotePartitionRemovals(input: {
     await store.saveStrict({ entries: next });
     persisted = next;
     await writeRemovalDigests(recordedDigests);
+  });
+  if (input.removedKeys.length === 0) return recorded;
+  const queuing = {
+    userId: input.userId,
+    hostId: input.hostId,
+    site: input.domain,
+  };
+  queuingRemovals.add(queuing);
+  return recorded.finally(() => {
+    queuingRemovals.delete(queuing);
   });
 }
 

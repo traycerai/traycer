@@ -39,6 +39,7 @@ import {
   isPersistedRemotePartition,
   isRemoteIsolatedPartition,
   isRemotePartition,
+  pendingRemotePartitionRemovalSites,
   recordPendingRemotePartitionForget,
   recordPendingRemotePartitionRemovals,
   recordRemotePartition,
@@ -749,6 +750,21 @@ export class RemoteNetworks {
   /** Counts every one-site removal from a remote partition, of any home. */
   removalGeneration(): number {
     return this.siteRemovals.generation();
+  }
+
+  /**
+   * The sites of `(userId, hostId)`'s partition with a removal not yet sent
+   * home: in its observer's open window, or queued for a connection to carry.
+   */
+  unsentRemovalSites(userId: string, hostId: string): readonly string[] {
+    const sites = new Set(pendingRemotePartitionRemovalSites(userId, hostId));
+    for (const record of this.observers.values()) {
+      if (record.userId !== userId || record.hostId !== hostId) continue;
+      for (const site of record.observer.sitesWithUnsentRemovals()) {
+        sites.add(site);
+      }
+    }
+    return [...sites];
   }
 
   /** Whether `site` was removed from this home's partition after `generation`. */

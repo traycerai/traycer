@@ -79,6 +79,11 @@ export interface BrowserViewPrimaryJarGate {
    * `null` from a home below `browser.sessions@2.7`, which answers none.
    */
   readonly unansweredRemovalSites: readonly string[] | null;
+  /**
+   * The sites with a removal the jar had performed but not yet sent the
+   * home, which therefore cannot have heard it: held like an unanswered one.
+   */
+  readonly unsentRemovalSites: readonly string[];
   /** The count of removals the jar had performed, so a later one is seen. */
   readonly removalGeneration: number;
 }
@@ -98,6 +103,11 @@ export interface BrowserViewHomePartitionGate {
    * `null` from a home below `browser.sessions@2.7`, which answers none.
    */
   readonly unansweredRemovalSites: readonly string[] | null;
+  /**
+   * The sites with a removal from the partition not yet sent the home,
+   * which therefore cannot have heard it: held like an unanswered one.
+   */
+  readonly unsentRemovalSites: readonly string[];
   /** The count of one-site removals, so a later one is seen. */
   readonly removalGeneration: number;
 }

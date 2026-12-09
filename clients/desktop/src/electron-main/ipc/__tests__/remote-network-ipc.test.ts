@@ -350,6 +350,7 @@ vi.mock("../../browser-view/browser-session", async () => {
     await import("../../browser-view/storage/browser-saved-logins");
   return {
     browserPrimaryRemovalGeneration: () => 0,
+    browserPrimaryUnsentRemovalSites: () => [],
     browserPrimarySiteRemovedSince: () => false,
     durablePrimaryPartition: () => "persist:traycer-browser",
     setBrowserPrimaryAccount: vi.fn(() => true),
@@ -1270,6 +1271,7 @@ describe("remote-network IPC wiring", () => {
       primaryJarGate: () => ({
         userId: null,
         unansweredRemovalSites: null,
+        unsentRemovalSites: [],
         removalGeneration: 0,
       }),
       homePartitionGate: () => null,

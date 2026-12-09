@@ -52,6 +52,8 @@ export interface JarRecorder {
   captures: number;
   /** What `readRemovalGeneration` answers: the primary jar's removal count. */
   removalGeneration: number;
+  /** The sites the primary jar removed whose delta has not gone out yet. */
+  unsentRemovalSites: readonly string[];
   /** The primary jar's unanswered removals the port keeps, oldest first. */
   readonly primaryRemovals: BrowserPrimaryUnansweredRemoval[];
   ledger: BrowserForgetLedger;
@@ -141,6 +143,7 @@ export function createJarRecorder(): JarRecorder {
     attested: [],
     captures: 0,
     removalGeneration: 0,
+    unsentRemovalSites: [],
     primaryRemovals: [],
     deferCaptures: false,
     failNextCapture: null,
@@ -252,6 +255,7 @@ export function createJarRecorder(): JarRecorder {
             .map((ack) => Math.min(ack.revision, ack.sentRevision)),
         ),
       readRemovalGeneration: () => recorder.removalGeneration,
+      readUnsentRemovalSites: () => recorder.unsentRemovalSites,
       recordUnansweredPrimaryRemoval: (sent) => {
         const held = recorder.primaryRemovals.some(
           (kept) =>
@@ -442,6 +446,8 @@ export interface RegistryHarness {
   localHostId: string | null;
   /** The signed-in user main reads for itself; null while signed out. */
   userId: string | null;
+  /** The sites of a home's partition with a removal not yet sent home. */
+  unsentPartitionRemovalSites: readonly string[];
   /** What every transport answers for `isHostAttached`; false is the resume mask. */
   hostAttached: boolean;
   publishLocalHost: (hostId: string) => void;
@@ -525,6 +531,7 @@ export function createRegistryHarness(): RegistryHarness {
     invalidated,
     localHostId: "host-1",
     userId: "user-1",
+    unsentPartitionRemovalSites: [],
     hostAttached: true,
     resolveHost: () => Promise.resolve(LOCAL_HOST_ENTRY),
     directoryResets: { count: 0 },
@@ -577,6 +584,7 @@ export function createRegistryHarness(): RegistryHarness {
         acknowledgeForget: async () => undefined,
         pendingForgetAt: () => null,
         removalGeneration: () => 0,
+        unsentRemovalSites: () => harness.unsentPartitionRemovalSites,
         recordUnansweredRemoval: async () => undefined,
         unansweredRemovals: () => [],
         retireRemoval: async () => undefined,

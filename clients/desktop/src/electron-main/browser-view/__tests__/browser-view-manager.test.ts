@@ -2721,6 +2721,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         primaryJar: {
           userId: null,
           unansweredRemovalSites: null,
+          unsentRemovalSites: [],
           removalGeneration: 0,
         },
         homePartition: null,
@@ -2811,6 +2812,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         primaryJar: {
           userId: null,
           unansweredRemovalSites: null,
+          unsentRemovalSites: [],
           removalGeneration: 0,
         },
         homePartition: null,
@@ -4237,6 +4239,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         primaryJar: {
           userId: null,
           unansweredRemovalSites: null,
+          unsentRemovalSites: [],
           removalGeneration: 0,
         },
         homePartition: null,
@@ -6804,6 +6807,7 @@ describe("BrowserViewManager renderer guest capability", () => {
         primaryJar: {
           userId: null,
           unansweredRemovalSites: null,
+          unsentRemovalSites: [],
           removalGeneration: 0,
         },
         homePartition: null,
@@ -9738,6 +9742,7 @@ describe("BrowserViewManager orphan release", () => {
         primaryJar: {
           userId: null,
           unansweredRemovalSites: null,
+          unsentRemovalSites: [],
           removalGeneration: 0,
         },
         homePartition: null,
