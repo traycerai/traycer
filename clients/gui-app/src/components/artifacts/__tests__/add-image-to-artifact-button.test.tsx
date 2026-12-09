@@ -13,7 +13,10 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { artifactImageFinishResponseFixtures } from "@traycer/protocol/host/epic/unary-schemas";
+import { observeOwedArtifactImages } from "@/lib/artifacts/owed-artifact-images";
 import * as Y from "yjs";
 import { AddImageToArtifactButton } from "@/components/artifacts/add-image-to-artifact-button";
 
@@ -40,6 +43,15 @@ const prepareRemote = vi.hoisted(() =>
   ),
 );
 const commit = vi.hoisted(() => vi.fn());
+
+/** A picture of its own: the owner joins an image an earlier case owes. */
+const UNIQUE_PREPARATION = (name: string) => ({
+  ok: true as const,
+  operationId: `op-${name}`,
+  attachmentHash: `hash-${name}`,
+  mediaType: "image/png" as const,
+  src: `images/hash-${name}.png`,
+});
 const abort = vi.hoisted(() => vi.fn());
 
 const releaseArtifactBody = vi.hoisted(() => vi.fn());
@@ -50,15 +62,24 @@ const getArtifactFragment = vi.hoisted(() =>
   vi.fn((): Y.XmlFragment | null => null),
 );
 
-vi.mock("@/hooks/artifacts/use-artifact-image-operations", () => ({
-  useArtifactImageOperations: () => ({
-    supported: true,
-    prepareBytes,
-    prepareRemote,
-    commit,
-    abort,
+vi.mock(
+  "@/hooks/artifacts/use-artifact-image-operations",
+  async (original) => ({
+    // The real refusal types: the owner reads them to tell a refusal.
+    ...(await original<
+      typeof import("@/hooks/artifacts/use-artifact-image-operations")
+    >()),
+    useArtifactImageOperations: () => ({
+      supported: true,
+      // The mocked operations ignore the session client they are handed.
+      client: null,
+      prepareBytes,
+      prepareRemote,
+      commit,
+      abort,
+    }),
   }),
-}));
+);
 
 const artifactRecords = vi.hoisted(() => ({
   current: [{ id: "artifact-a", name: "Spec A", type: "spec" }] as Array<{
@@ -203,7 +224,7 @@ describe("AddImageToArtifactButton", () => {
     fireEvent.click(await screen.findByRole("button", { name: /spec a/i }));
 
     await waitFor(() => {
-      expect(commit).toHaveBeenCalledWith("artifact-a", "op-client");
+      expect(commit).toHaveBeenCalledWith(null, "artifact-a", "op-client", 0);
     });
     expect(prepareBytes).toHaveBeenCalledTimes(1);
     expect(imageNodeCount()).toBe(1);
@@ -243,10 +264,17 @@ describe("AddImageToArtifactButton", () => {
     expect(screen.queryByText("Report")).toBeNull();
   });
 
-  it("rolls back the Y node when finish rejects mid-sequence", async () => {
-    commit.mockRejectedValueOnce(
-      new Error("The artifact image could not be committed."),
+  it("rolls back the Y node when finish is refused mid-sequence", async () => {
+    const refusal = HostRpcError.fromWireEnvelope(
+      {
+        code: "FORBIDDEN",
+        message: "The artifact image could not be committed.",
+      },
+      "finish-image-refused",
+      "epic.finishArtifactImage",
     );
+    markTargetAnswer(refusal);
+    commit.mockRejectedValueOnce(refusal);
     renderWithQuery(
       <AddImageToArtifactButton
         source={{ kind: "client", url: "blob:http://localhost/img" }}
@@ -262,7 +290,7 @@ describe("AddImageToArtifactButton", () => {
 
     expect(await screen.findByText(/could not be committed/i)).toBeTruthy();
     expect(imageNodeCount()).toBe(0);
-    expect(commit).toHaveBeenCalledWith("artifact-a", "op-client");
+    expect(commit).toHaveBeenCalledWith(null, "artifact-a", "op-client", 0);
     expect(releaseArtifactBody).toHaveBeenCalledTimes(1);
   });
 
@@ -290,10 +318,16 @@ describe("AddImageToArtifactButton", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("rolls back and surfaces unknown-operation", async () => {
+  it("keeps the Y node and hands the image to the owner on unknown-operation", async () => {
     commit.mockResolvedValueOnce(
       artifactImageFinishResponseFixtures.commit.unknownOperation,
     );
+    prepareBytes.mockResolvedValueOnce(UNIQUE_PREPARATION("unknown-op"));
+    const heard: string[] = [];
+    const stop = observeOwedArtifactImages({
+      owed: (image) => heard.push(`owed:${image.attachmentHash}`),
+      settled: () => undefined,
+    });
     renderWithQuery(
       <AddImageToArtifactButton
         source={{ kind: "client", url: "blob:http://localhost/img" }}
@@ -307,16 +341,23 @@ describe("AddImageToArtifactButton", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: /spec a/i }));
 
-    expect(await screen.findByText(/no longer available/i)).toBeTruthy();
+    await waitFor(() => expect(heard).toEqual(["owed:hash-unknown-op"]));
     expect(commit).toHaveBeenCalledTimes(1);
-    expect(imageNodeCount()).toBe(0);
-    expect(abort).toHaveBeenCalledWith("artifact-a", "op-client");
+    expect(imageNodeCount()).toBe(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    stop();
   });
 
-  it("rolls back after bounded not-yet-converged retries", async () => {
+  it("keeps the Y node and hands the image to the owner after bounded not-yet-converged retries", async () => {
     commit.mockResolvedValue(
       artifactImageFinishResponseFixtures.commit.notYetConverged,
     );
+    prepareBytes.mockResolvedValueOnce(UNIQUE_PREPARATION("unconverged"));
+    const heard: string[] = [];
+    const stop = observeOwedArtifactImages({
+      owed: (image) => heard.push(`owed:${image.attachmentHash}`),
+      settled: () => undefined,
+    });
     renderWithQuery(
       <AddImageToArtifactButton
         source={{ kind: "client", url: "blob:http://localhost/img" }}
@@ -330,16 +371,14 @@ describe("AddImageToArtifactButton", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: /spec a/i }));
 
-    expect(
-      await screen.findByText(
-        /could not be committed/i,
-        {},
-        { timeout: 3_000 },
-      ),
-    ).toBeTruthy();
+    await waitFor(() => expect(heard).toEqual(["owed:hash-unconverged"]), {
+      timeout: 5_000,
+    });
     expect(commit).toHaveBeenCalledTimes(7);
-    expect(imageNodeCount()).toBe(0);
-  });
+    expect(imageNodeCount()).toBe(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    stop();
+  }, 10_000);
 
   it("surfaces remote HTTPS snapshot-on-add failure in the picker and leaves no broken node", async () => {
     prepareRemote.mockRejectedValueOnce(
@@ -363,6 +402,7 @@ describe("AddImageToArtifactButton", () => {
 
     expect(await screen.findByText(/could not be fetched/i)).toBeTruthy();
     expect(prepareRemote).toHaveBeenCalledWith(
+      null,
       "https://cdn.example.com/shot.png",
     );
     expect(imageNodeCount()).toBe(0);
@@ -389,7 +429,7 @@ describe("AddImageToArtifactButton", () => {
 
     expect(await screen.findByText(/not available for editing/i)).toBeTruthy();
     expect(prepareRemote).toHaveBeenCalled();
-    expect(abort).toHaveBeenCalledWith("artifact-a", "op-remote");
+    expect(abort).toHaveBeenCalledWith(null, "artifact-a", "op-remote");
     expect(imageNodeCount()).toBe(0);
     expect(releaseArtifactBody).toHaveBeenCalledTimes(1);
   });

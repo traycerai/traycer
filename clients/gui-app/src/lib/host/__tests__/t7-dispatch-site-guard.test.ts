@@ -460,13 +460,24 @@ const censusRows: ReadonlyArray<{
       {
         name: "Editor image paste abort",
         source: "src/hooks/artifacts/use-artifact-image-paste.ts",
-        evidence:
-          "(operationId: string) => operations.abort(artifactId, operationId),",
+        evidence: "await live.current.operations.abort(",
       },
       {
         name: "Session image abort dispatch",
         source: "src/hooks/artifacts/use-artifact-image-operations.ts",
         evidence: "request: { epicId, artifactId, operationId, commit: false }",
+      },
+    ],
+  },
+  {
+    firstId: 43,
+    route: "task-session-image-finish",
+    sites: [
+      {
+        name: "Owed image commit",
+        source: "src/lib/artifacts/owed-artifact-images.ts",
+        evidence: "operations.commit",
+        relatedEvidence: ["operations.prepareBytes"],
       },
     ],
   },
@@ -606,10 +617,10 @@ const methodCensus: readonly (readonly [
   ],
   [
     "src/hooks/artifacts/use-artifact-image-operations.ts",
-    "Task session image operations",
+    "Task session image operations, in React and for an owed image outside it",
     {
-      "epic.prepareArtifactImage": 3,
-      "epic.finishArtifactImage": 3,
+      "epic.prepareArtifactImage": 6,
+      "epic.finishArtifactImage": 5,
     },
   ],
   [
@@ -984,7 +995,7 @@ describe("T7 task-write dispatch census", () => {
 
   it("generates one source-checkable entry for each audited send marker", () => {
     expect(dispatchSites.map((site) => site.id)).toEqual(
-      Array.from({ length: 42 }, (_, index) => index + 1),
+      Array.from({ length: 43 }, (_, index) => index + 1),
     );
 
     for (const site of dispatchSites) {

@@ -187,6 +187,12 @@ function containsImageTransfer(data: DataTransfer): boolean {
   );
 }
 
+function containsImageFile(data: DataTransfer): boolean {
+  return Array.from(data.items).some(
+    (item) => item.kind === "file" && item.type.startsWith("image/"),
+  );
+}
+
 function artifactPasteHandlers(
   enabled: boolean,
   paste: UseComposerPasteResult | null,
@@ -194,9 +200,17 @@ function artifactPasteHandlers(
   editor: Editor | null,
 ): Partial<ArtifactPasteHandlers> {
   if (!enabled) return {};
+  // A pasted image file waits in the image hook until the server that holds
+  // the task can take it, so it is not stripped while the task moves.
+  const waitsForMove = (data: DataTransfer): boolean =>
+    paste !== null && containsImageFile(data);
   return {
     onPasteCapture: (event) => {
-      if (!canInsert() && containsImageTransfer(event.clipboardData)) {
+      if (
+        !canInsert() &&
+        !waitsForMove(event.clipboardData) &&
+        containsImageTransfer(event.clipboardData)
+      ) {
         event.preventDefault();
         event.stopPropagation();
         const text = event.clipboardData.getData("text/plain");
@@ -220,7 +234,8 @@ function artifactPasteHandlers(
       }
     },
     onPaste: (event) => {
-      if (canInsert()) paste?.onPaste(event);
+      if (canInsert() || waitsForMove(event.clipboardData))
+        paste?.onPaste(event);
     },
     onDrop: (event) => {
       if (canInsert()) paste?.onDrop(event);

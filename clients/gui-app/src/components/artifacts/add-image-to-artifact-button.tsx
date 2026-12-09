@@ -19,6 +19,13 @@ import {
 } from "@/hooks/artifacts/use-artifact-image-operations";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import {
+  artifactImageRefusal,
+  finishOwedArtifactImage,
+  finishOwedArtifactImageAfterReadOnly,
+  isReadOnlyAnswer,
+  type OwedArtifactImage,
+} from "@/lib/artifacts/owed-artifact-images";
+import {
   ArtifactBodyUnavailableError,
   holdArtifactBody,
   type ArtifactBodyHold,
@@ -120,15 +127,22 @@ export function AddImageToArtifactButton(props: {
   const addMutation = useMutation<void, Error, string>({
     mutationKey: epicMutationKeys.addImageToArtifact(),
     mutationFn: async (artifactId) => {
+      // Every step stays on the session that prepared the image:
+      // `writeToMountedBody` refuses once the task has moved.
+      const client = operations.client;
       let operationId: string | null = null;
+      // The bytes read here, which the owner can commit if this commit
+      // cannot; a remote image's bytes are only on the server that fetched
+      // them.
+      const clientBytes: { value: Uint8Array | null } = { value: null };
       try {
         const prepared =
           props.source.kind === "remote"
-            ? await operations.prepareRemote(props.source.url)
-            : await prepareClientImage(
-                props.source.url,
-                operations.prepareBytes,
-              );
+            ? await operations.prepareRemote(client, props.source.url)
+            : await prepareClientImage(props.source.url, (bytes) => {
+                clientBytes.value = bytes;
+                return operations.prepareBytes(client, bytes);
+              });
         operationId = prepared.operationId;
         await writeToMountedBody(handle, artifactId, async (fragment) => {
           const rollback = appendArtifactImage(fragment, {
@@ -138,12 +152,33 @@ export function AddImageToArtifactButton(props: {
             mediaType: prepared.mediaType,
           });
           try {
-            await commitArtifactImageWithRetry(
-              operations.commit,
-              artifactId,
-              prepared.operationId,
+            await commitArtifactImageWithRetry((attempt) =>
+              operations.commit(
+                client,
+                artifactId,
+                prepared.operationId,
+                attempt,
+              ),
             );
           } catch (error) {
+            const bytes = clientBytes.value;
+            // Not a refusal: the node stays, and the owner commits the bytes
+            // on this server or the next, as it does for a pasted image. A
+            // remote image has no bytes here to hand over.
+            if (artifactImageRefusal({ error }) === null && bytes !== null) {
+              const owed: OwedArtifactImage = {
+                epicId,
+                artifactId,
+                userId: handle.userId,
+                bytes,
+                src: prepared.src,
+                attachmentHash: prepared.attachmentHash,
+              };
+              if (isReadOnlyAnswer(error))
+                void finishOwedArtifactImageAfterReadOnly(owed, client);
+              else void finishOwedArtifactImage(owed);
+              return;
+            }
             rollbackAdmittedBodyWrite(rollback);
             throw error;
           }
@@ -151,7 +186,9 @@ export function AddImageToArtifactButton(props: {
         operationId = null;
       } catch (reason) {
         if (operationId !== null) {
-          await operations.abort(artifactId, operationId).catch(() => {});
+          await operations
+            .abort(client, artifactId, operationId)
+            .catch(() => {});
         }
         throw reason instanceof Error ? reason : new Error("Please try again.");
       }

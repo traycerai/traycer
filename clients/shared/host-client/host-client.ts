@@ -230,17 +230,21 @@ export interface HostRequester<Registry extends VersionedRpcRegistry> {
    * queue, the `epic.create` dispatch (keyed on the `epicId` it is creating,
    * which is only stable because hash-only content keeps the params
    * byte-identical across a replay), `drafts.putBlob` (keyed on the blob's
-   * own sha256, so a replayed upload is the same upload) and the writes a
-   * person makes once - the comment writes, `epic.createArtifact` and
+   * own sha256, so a replayed upload is the same upload), the writes a person
+   * makes once - the comment writes, `epic.createArtifact` and
    * `epic.batchDelete` - keyed by `write-retry-keys.ts`: a create, reply or
    * delete on its request while unanswered, an edit or resolve per press, so
-   * a key never covers a different intent. A key is a promise
-   * that a SECOND arrival of these bytes is the same intent; for anything else
-   * it is a way to have a command applied twice under one name.
+   * a key never covers a different intent - and `epic.finishArtifactImage`
+   * (keyed on its operation id, with Commit and Abort apart and each Commit
+   * attempt numbered, so a replay is the same step of the same operation). A
+   * key is a promise that a SECOND arrival of these bytes is the same intent;
+   * for anything else it is a way to have a command applied twice under one
+   * name.
    *
    * The create and the upload reach it through {@link requestWithOptions},
    * because each also needs a second option this entry point hard-codes; the
-   * person's writes reach it through `useHostMutation`'s `idempotencyKey`.
+   * person's writes and the image Finish reach it through `useHostMutation`'s
+   * `idempotencyKey` or `dispatchHostMutation`.
    */
   requestWithIdempotencyKey<Method extends keyof Registry & string>(
     method: Method,
