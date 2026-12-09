@@ -98,6 +98,32 @@ function identityOf(
   ]);
 }
 
+/**
+ * The intent an early start launches with. A new task's draft that carries
+ * none in a folder has its chat bound, at the chat's first open, to one Local
+ * row per folder with the first as primary; the start names those rows, so
+ * the agent it starts is the one that chat's first turn adopts. The create
+ * itself still carries none.
+ */
+function startIntentOf(launch: NewChatLaunch): WorktreeIntent | null {
+  if (
+    launch.worktreeIntent !== null ||
+    launch.target.kind !== "new_task" ||
+    launch.workspaceMode === "folderless" ||
+    launch.workspaceFolders.length === 0
+  ) {
+    return launch.worktreeIntent;
+  }
+  return {
+    entries: launch.workspaceFolders.map((workspacePath, index) => ({
+      kind: "local",
+      workspacePath,
+      repoIdentifier: null,
+      isPrimary: index === 0,
+    })),
+  };
+}
+
 interface PrestartStream {
   readonly identity: string;
   readonly epicId: string;
@@ -288,7 +314,7 @@ class NewChatPrestartSlot {
           : { kind: "task_chat" },
       settings: launch.settings,
       workspaceMode: launch.workspaceMode,
-      worktreeIntent: launch.worktreeIntent,
+      worktreeIntent: startIntentOf(launch),
     });
     let closed = false;
     const stream: PrestartStream = {

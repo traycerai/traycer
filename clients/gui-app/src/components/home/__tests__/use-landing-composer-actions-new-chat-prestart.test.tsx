@@ -4,6 +4,8 @@ import {
   createdEpicIdFromRequests,
   deferred,
   foldedChatIdFromCreateEpicPayload,
+  setGlobalWorkspaceFolders,
+  TEST_HOST_ID,
 } from "./use-landing-composer-actions.fixture";
 import {
   PRESTART_SURFACE,
@@ -24,6 +26,24 @@ import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 
 const DRAFT_ID = "draft-prestart";
+
+/** The draft is in `folders`, none of them a git repository the app knows. */
+function startPrestartedDraftIn(
+  folders: ReadonlyArray<string>,
+  primaryPath: string | null,
+) {
+  setGlobalWorkspaceFolders({
+    folders,
+    folderInfoByPath: Object.fromEntries(
+      folders.map((path) => [
+        path,
+        { path, name: path, repoIdentifier: null, hostId: TEST_HOST_ID },
+      ]),
+    ),
+    primaryPath,
+  });
+  return startPrestartedDraft();
+}
 
 function startPrestartedDraft() {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
@@ -67,6 +87,49 @@ describe("the Start page's early agent through Send", () => {
         permissionMode: "supervised",
       },
     });
+  });
+
+  it("starts a draft in folders with no worktree intent on one Local row per folder, primary first, and its create still carries none", async () => {
+    const { harness, session } = startPrestartedDraftIn(
+      ["/work/notes", "/work/app"],
+      "/work/app",
+    );
+
+    expect(session.params.worktreeIntent).toEqual({
+      entries: [
+        {
+          kind: "local",
+          workspacePath: "/work/app",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+        {
+          kind: "local",
+          workspacePath: "/work/notes",
+          repoIdentifier: null,
+          isPrimary: false,
+        },
+      ],
+    });
+    const dispatched = deferred<void>();
+    landingMocks.request.mockImplementation((method) => {
+      if (method === "epic.create") dispatched.resolve();
+      return new Promise(() => undefined);
+    });
+
+    harness.send(null);
+    await dispatched.promise;
+
+    expect(createCall()).toEqual({
+      epicId: session.params.epicId,
+      chatId: session.params.chatId,
+    });
+    expect(
+      landingMocks.request.mock.calls.find(
+        (call) => call[0] === "epic.create",
+      )?.[1],
+    ).toMatchObject({ chat: { worktreeIntent: null } });
+    harness.queryClient.clear();
   });
 
   describe("a dispatched create", () => {
@@ -178,31 +241,42 @@ describe("the Start page's early agent through Send", () => {
     }
   });
 
-  it("closes the stream when the draft is cleared", () => {
-    const { harness, session, toolbarStore } = startPrestartedDraft();
+  describe.each<[string, ReadonlyArray<string>]>([
+    ["with no folders", []],
+    ["in a folder with no worktree intent", ["/work/app"]],
+  ])("a draft %s", (_name, folders) => {
+    it("closes the stream when the draft is cleared", () => {
+      const { harness, session, toolbarStore } = startPrestartedDraftIn(
+        folders,
+        null,
+      );
 
-    harness.update({
-      draftId: DRAFT_ID,
-      toolbarStore,
-      hasSubmittableContent: false,
-      closed: false,
+      harness.update({
+        draftId: DRAFT_ID,
+        toolbarStore,
+        hasSubmittableContent: false,
+        closed: false,
+      });
+
+      expect(session.closed).toBe(true);
+      expect(prestartHost.pins.held).toBe(0);
     });
 
-    expect(session.closed).toBe(true);
-    expect(prestartHost.pins.held).toBe(0);
-  });
+    it("closes the stream when the draft is closed", () => {
+      const { harness, session, toolbarStore } = startPrestartedDraftIn(
+        folders,
+        null,
+      );
 
-  it("closes the stream when the draft is closed", () => {
-    const { harness, session, toolbarStore } = startPrestartedDraft();
+      harness.update({
+        draftId: DRAFT_ID,
+        toolbarStore,
+        hasSubmittableContent: true,
+        closed: true,
+      });
 
-    harness.update({
-      draftId: DRAFT_ID,
-      toolbarStore,
-      hasSubmittableContent: true,
-      closed: true,
+      expect(session.closed).toBe(true);
     });
-
-    expect(session.closed).toBe(true);
   });
 
   it("closes the stream when a sandbox is staged", () => {
