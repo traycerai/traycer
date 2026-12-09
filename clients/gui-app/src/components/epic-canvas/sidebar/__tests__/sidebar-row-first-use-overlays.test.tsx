@@ -1307,7 +1307,7 @@ describe("sidebar row first-use overlays", () => {
     await user.pointer([{ keys: "[/MouseLeft]", target: row }]);
   });
 
-  it("blocks a registry-agent drag from the pool until its named owner is ready", async () => {
+  it("allows a registry-agent drag from the pool while its team computer is up but not dialled, and blocks it once that computer's lease is dead", async () => {
     const started: string[] = [];
     const handle = createSession();
     opened.push(handle);
@@ -1351,17 +1351,18 @@ describe("sidebar row first-use overlays", () => {
       { keys: "[MouseLeft>]", target: row, coords: { x: 10, y: 10 } },
       { coords: { x: 40, y: 12 } },
     ]);
-    expect(started).not.toContain(dragId);
+    expect(started).toContain(dragId);
     await user.pointer([{ keys: "[/MouseLeft]", target: row }]);
 
+    started.length = 0;
     act(() => {
-      authority.connectComputer("host-agent");
+      authority.goCold("host-agent");
     });
     await user.pointer([
       { keys: "[MouseLeft>]", target: row, coords: { x: 10, y: 10 } },
       { coords: { x: 40, y: 12 } },
     ]);
-    expect(started).toContain(dragId);
+    expect(started).not.toContain(dragId);
     await user.pointer([{ keys: "[/MouseLeft]", target: row }]);
   });
 

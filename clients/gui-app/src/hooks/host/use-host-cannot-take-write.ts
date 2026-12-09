@@ -1,4 +1,5 @@
 import { poolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
+import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import {
   useSelectionAuthorityStore,
   type SelectionAuthorityStoreState,
@@ -23,7 +24,7 @@ function hostCannotTakeWrite(
   hostId: string | null,
 ): boolean {
   if (state.servingPeer?.kind === "pool") {
-    return poolComputerUnavailable(state, hostId);
+    return poolComputerUnavailable(state, hostId, readLocalHostIdSnapshot);
   }
   return (
     state.leases.find((candidate) => candidate.hostId === hostId)?.status ===

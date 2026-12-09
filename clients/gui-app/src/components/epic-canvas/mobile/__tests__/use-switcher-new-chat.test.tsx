@@ -274,7 +274,7 @@ describe("useSwitcherNewChat", () => {
     expect(onOpened).not.toHaveBeenCalled();
   });
 
-  it("keeps the phone New chat button disabled on the pool until the pinned placement is ready, then creates on that computer", async () => {
+  it("keeps the phone New chat button enabled on the pool for a team computer that is up but not dialled, and disables it once that computer's lease is dead", async () => {
     const authority = mountTestSelectionAuthority({
       hosts: [
         {
@@ -288,13 +288,6 @@ describe("useSwitcherNewChat", () => {
     render(<NewChatButtonHarness />);
 
     const button = screen.getByRole("button", { name: "New chat" });
-    expect(button.hasAttribute("disabled")).toBe(true);
-    fireEvent.click(button);
-    expect(spies.mutate).not.toHaveBeenCalled();
-
-    act(() => {
-      authority.connectComputer(HOST_ID);
-    });
     expect(button.hasAttribute("disabled")).toBe(false);
     fireEvent.click(button);
     expect(lastCreate().request).toMatchObject({
@@ -302,6 +295,14 @@ describe("useSwitcherNewChat", () => {
       parentId: null,
     });
     await answer({ chatId: "chat-new" });
+
+    spies.mutate.mockClear();
+    act(() => {
+      authority.goCold(HOST_ID);
+    });
+    expect(button.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(button);
+    expect(spies.mutate).not.toHaveBeenCalled();
   });
 
   it("never files a New Conversation modal request", () => {
