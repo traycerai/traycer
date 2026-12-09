@@ -1,5 +1,13 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { buildProtocolSurface } from "@traycer/protocol/framework/surface-build";
+import {
+  hostRpcRegistry,
+  hostStreamRpcRegistry,
+} from "@traycer/protocol/host/index";
+import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   MAX_ARTIFACT_IMAGE_BYTES,
   prepareArtifactImageRequestSchema,
@@ -10,6 +18,30 @@ const MAX_BASE64_LENGTH = 4 * Math.ceil(MAX_ARTIFACT_IMAGE_BYTES / 3);
 // Built once: tens of MB of characters.
 const AT_LIMIT = "A".repeat(MAX_BASE64_LENGTH - 4) + "AAA=";
 const OVER_LIMIT = AT_LIMIT + "AAAA";
+
+const BASELINE_PATH = join(
+  import.meta.dirname,
+  "../../__tests__/__fixtures__/released-baseline-surface.json",
+);
+
+const BASE64_LEAF_PATH = [
+  "request",
+  "properties",
+  "source",
+  "oneOf",
+  0,
+  "properties",
+  "base64",
+] as const;
+
+function readPath(root: unknown, path: readonly (string | number)[]): unknown {
+  let node = root;
+  for (const key of path) {
+    if (typeof node !== "object" || node === null) return undefined;
+    node = Reflect.get(node, key);
+  }
+  return node;
+}
 
 function parseBytes(base64: string) {
   return prepareArtifactImageRequestSchema.safeParse({
@@ -47,5 +79,25 @@ describe("prepareArtifactImageRequestSchema bytes base64", () => {
   it("rejects a string one group over the size limit", () => {
     expect(OVER_LIMIT).toHaveLength(MAX_BASE64_LENGTH + 4);
     expect(parseBytes(OVER_LIMIT).success).toBe(false);
+  });
+
+  it("keeps the released 1.0 JSON Schema leaf, pattern included", () => {
+    const baseline: unknown = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    const live = buildProtocolSurface({
+      unary: hostRpcRegistry,
+      unaryFloorMethodNames: RELEASED_FLOOR_METHOD_NAMES,
+      stream: hostStreamRpcRegistry,
+    });
+    const liveSchema =
+      live.optionalUnary["epic.prepareArtifactImage"]?.schemas["1.0"];
+    const baselineSchema = readPath(baseline, [
+      "optionalUnary",
+      "epic.prepareArtifactImage",
+      "schemas",
+      "1.0",
+    ]);
+    expect(readPath(liveSchema, BASE64_LEAF_PATH)).toEqual(
+      readPath(baselineSchema, BASE64_LEAF_PATH),
+    );
   });
 });

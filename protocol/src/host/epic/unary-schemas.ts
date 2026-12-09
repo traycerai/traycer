@@ -2717,10 +2717,19 @@ function isPaddedBase64(value: string): boolean {
   return true;
 }
 
+/**
+ * The pattern 1.0 was released with. JSON Schema readers (the released
+ * surface, the compat gate) still see it, as metadata; parsing never runs
+ * it, since it overflows on a large image (see `isPaddedBase64`).
+ */
+const RELEASED_ARTIFACT_IMAGE_BASE64_PATTERN =
+  "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$";
+
 const artifactImageBase64Schema = lazySchema(() =>
   z
     .string()
     .max(MAX_ARTIFACT_IMAGE_BASE64_LENGTH)
+    .meta({ pattern: RELEASED_ARTIFACT_IMAGE_BASE64_PATTERN })
     .refine(isPaddedBase64, { message: "Expected padded base64" }),
 );
 
