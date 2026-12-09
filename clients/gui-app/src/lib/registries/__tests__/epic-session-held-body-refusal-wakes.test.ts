@@ -276,6 +276,7 @@ function registerFirstPrepareRefusal(
   const inputListeners = new Set<() => void>();
   const handoff: BodyEditorHandoff = {
     drain: () => true,
+    composing: () => false,
     onInputSettled: (listener) => {
       inputListeners.add(listener);
       return () => inputListeners.delete(listener);

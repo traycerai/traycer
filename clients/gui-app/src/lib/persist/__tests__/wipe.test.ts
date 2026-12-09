@@ -2,7 +2,15 @@
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { Mock } from "vitest";
 import {
   DesktopStateService,
@@ -472,6 +480,7 @@ describe("clearAllPersistedStores — renderer IndexedDB drop", () => {
         "traycer-gui-app:user-1:transcript-image-meta",
         SKELETON_RESUME_DB_NAME,
         VIEW_REPLICA_DB_NAME,
+        "traycer-gui-app:held-body-journal",
         "traycer-gui-app:tab-recovery",
         "traycer-gui-app:browser-catalog-v1",
         CANVAS_BROWSER_DB_NAME,
@@ -772,6 +781,45 @@ describe("clearAllPersistedStores — renderer IndexedDB drop", () => {
     await clearAllPersistedStores({ hostClear: null });
 
     expect(deleted).toContain(CANVAS_BROWSER_DB_NAME);
+  });
+
+  describe("the held-body journal", () => {
+    const JOURNAL_DB_NAME = "traycer-gui-app:held-body-journal";
+
+    async function journalDatabaseExists(
+      factory: IDBFactory,
+    ): Promise<boolean> {
+      const listed = await factory.databases();
+      return listed.some(({ name }) => name === JOURNAL_DB_NAME);
+    }
+
+    it("Clear local app state removes the journal", async () => {
+      installFreshIndexedDb();
+      await rawPut(JOURNAL_DB_NAME, "cuts", "a-record", { version: 1 });
+      expect(await journalDatabaseExists(indexedDB)).toBe(true);
+
+      await clearAllPersistedStores({ hostClear: null });
+
+      expect(await journalDatabaseExists(indexedDB)).toBe(false);
+    });
+
+    it("Clear local app state removes the journal on an engine that cannot enumerate databases", async () => {
+      installFreshIndexedDb();
+      const real = indexedDB;
+      await rawPut(JOURNAL_DB_NAME, "cuts", "a-record", { version: 1 });
+      onTestFinished(() => {
+        globalThis.indexedDB = real;
+      });
+      Object.defineProperty(globalThis, "indexedDB", {
+        configurable: true,
+        writable: true,
+        value: { deleteDatabase: (name: string) => real.deleteDatabase(name) },
+      });
+
+      await clearAllPersistedStores({ hostClear: null });
+
+      expect(await journalDatabaseExists(real)).toBe(false);
+    });
   });
 
   it("retires queued canvas saves before the canvas database is deleted", async () => {

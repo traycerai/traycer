@@ -13681,6 +13681,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     let heldAtReentry: unknown = "observer did not run";
     const outgoingHandoff: BodyEditorHandoff = {
       drain: () => true,
+      composing: () => false,
       onInputSettled: () => () => undefined,
       ownsBinding: (binding) =>
         binding.doc === currentBinding.doc &&
@@ -14655,7 +14656,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const g2Lane = freshTask.firstLane;
     const heldUpdate = Promise.withResolvers<Uint8Array>();
     const releaseHeldUpdate = holdG2Request
-      ? freshTask.worker.holdNextMainFrame((message) => {
+      ? freshTask.worker.holdMainFramesFrom((message) => {
           if (
             !isMainToWorkerFrame(message) ||
             message.frame !== "call" ||
@@ -14728,14 +14729,19 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     );
     deliverArtifactDoc(resetLane, TARGET_EPOCH, G2_GUID, resetSeed);
     await freshTask.worker.flush();
+    if (releaseHeldUpdate !== null) {
+      // The reset's commit is issued behind the held original on the one
+      // port, so nothing is answered until the release.
+      expect(resetLane.updates).toHaveLength(0);
+      releaseHeldUpdate();
+      await freshTask.worker.flush();
+    }
     await waitFor(() => expect(resetLane.updates).toHaveLength(1));
     expect(registry.peek(EPIC_ID)).toBe(freshTask.handle);
     expect(targetSession.bodyLanes.flatMap((lane) => lane.updates)).toEqual([
       g1Update,
     ]);
     if (releaseHeldUpdate !== null) {
-      releaseHeldUpdate();
-      await freshTask.worker.flush();
       expect(g2Lane.updates).toHaveLength(0);
     }
     const resetUpdate = resetLane.updates.at(0);
@@ -14804,7 +14810,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
   it("retains a pool carry across target GUID replacement and same-GUID reset until the current ACK", async () =>
     verifyPoolCarryTargetGuidReset(false));
 
-  it("replays a held G2 carry commit on same-GUID reset before the current ACK", async () =>
+  it("answers a held G2 carry commit and the same-GUID reset commit behind it in issue order, applies the carry once and ends on the current ACK", async () =>
     verifyPoolCarryTargetGuidReset(true));
 
   it.each(generateCarryEventSchedules())(
@@ -18935,6 +18941,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     };
     const outgoingHandoff: BodyEditorHandoff = {
       drain: () => true,
+      composing: () => false,
       onInputSettled: () => () => undefined,
       ownsBinding: (binding) =>
         binding.doc === currentBinding.doc &&
@@ -20143,7 +20150,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     const outgoingWorker = spy.workers.at(0);
     assertTestFixture(outgoingWorker, "expected the outgoing worker");
     let readSent = false;
-    const releaseRead = outgoingWorker.holdNextMainFrame((message) => {
+    const releaseRead = outgoingWorker.holdMainFramesFrom((message) => {
       if (typeof message !== "object" || message === null) return false;
       const frame: unknown = Reflect.get(message, "frame");
       const call: unknown = Reflect.get(message, "call");
@@ -20786,7 +20793,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     );
     const outgoingWorker = spy.workers.at(1);
     assertTestFixture(outgoingWorker, "expected the outgoing pool worker");
-    const releasePendingRead = outgoingWorker.holdNextMainFrame((message) => {
+    const releasePendingRead = outgoingWorker.holdMainFramesFrom((message) => {
       if (typeof message !== "object" || message === null) return false;
       const frame: unknown = Reflect.get(message, "frame");
       const call: unknown = Reflect.get(message, "call");
