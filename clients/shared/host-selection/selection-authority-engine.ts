@@ -2607,12 +2607,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       effective?.status === "ready" && this.departures.has(effective.hostId);
 
     // A ready fallback can serve while discovery points at another computer.
-    // Its next session loss still gets the serving incumbent's normal hold.
+    // Its next session loss still gets the serving incumbent's normal hold,
+    // when it may go on serving at all (a sandbox picked away from only in
+    // its window, see `mayKeepServing`).
     const heldDuringDiscovery =
       !returning &&
       cause !== "activate" &&
       incumbent?.kind === "computer" &&
       incumbent.hostId !== this.selection.effectiveHostId &&
+      this.mayKeepServing(incumbent.hostId, effective, targetHostId, leases) &&
       (incumbentLease?.status === "restarting-expected" ||
         (incumbentLease?.status === "connecting" &&
           effective?.status !== "ready"));

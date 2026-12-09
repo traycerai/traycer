@@ -9947,6 +9947,108 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
     },
   );
 
+  /** S, the picked sandbox, serves; the person then activates P, still off. */
+  async function sandboxPickedAwayFrom(
+    localHostId: string | null,
+  ): Promise<{ authority: TestAuthority; window: string }> {
+    const clock = createFakeAuthorityClock(0);
+    const hosts = [sandboxHost("S"), fleetHost("P", "remote")];
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId,
+        hosts:
+          localHostId === null
+            ? hosts
+            : [fleetHost(localHostId, "local"), ...hosts],
+      },
+      initialIdentityKey: "account",
+      clock,
+      seedPreferred: "S",
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const window = attachReporter(engine, "window");
+    poolOpen(authority, window);
+    establish(authority, window, "S", "s-1");
+    expect(await engine.activate("window", window, "P")).toEqual({ ok: true });
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "S",
+    });
+    return { authority, window };
+  }
+
+  it("does not hold a picked-away sandbox whose session dropped in place of an own computer that turns ready", async () => {
+    const { authority, window } = await sandboxPickedAwayFrom("L");
+    const { engine, clock } = authority;
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("S", "s-1", "lost", clock.now()),
+    );
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "S",
+    });
+
+    establish(authority, window, "L", "l-1");
+
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "L",
+    });
+    authority.dispose();
+  });
+
+  it("holds a picked-away sandbox whose session dropped only while the window lasts, then the cloud serves", async () => {
+    const { authority, window } = await sandboxPickedAwayFrom(null);
+    const { engine, clock } = authority;
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("S", "s-1", "lost", clock.now()),
+    );
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "S",
+    });
+
+    engine.ingestEvidence(
+      "window",
+      window,
+      hostAbsentRefusal("P", "p-dial-1", "park-1", clock.now()),
+    );
+
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    authority.dispose();
+  });
+
+  it("ends a picked-away sandbox's window at the relay's first host-absent answer for the pick, not its third", async () => {
+    const { authority, window } = await sandboxPickedAwayFrom(null);
+    const { engine, clock } = authority;
+
+    engine.ingestEvidence(
+      "window",
+      window,
+      hostAbsentRefusal("P", "p-dial-1", "park-1", clock.now()),
+    );
+
+    expect(findLease(engine.snapshot().leases, "P")?.status).not.toBe("dead");
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    authority.dispose();
+  });
+
+  it("ends a picked-away sandbox's window when the pick leaves the fleet", async () => {
+    const { authority } = await sandboxPickedAwayFrom(null);
+
+    authority.fleet.publish(0, null, [sandboxHost("S")]);
+
+    expect(authority.engine.snapshot().preferredHostId).toBeNull();
+    expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    authority.dispose();
+  });
+
   it("keeps a sandbox the person picked away from serving while the new pick connects and no other computer is ready, then moves once", async () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
