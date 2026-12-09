@@ -1,3 +1,4 @@
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
 import { useCallback } from "react";
 import { Terminal } from "lucide-react";
@@ -5,6 +6,7 @@ import { SwitcherListRow } from "@/components/epic-canvas/mobile/switcher-list-r
 import { SwitcherTerminalRowActions } from "@/components/epic-canvas/mobile/switcher-terminal-row-actions";
 import { SwitcherNewTerminalRow } from "@/components/epic-canvas/mobile/switcher-create-actions";
 import { useSwitcherActivate } from "@/components/epic-canvas/mobile/use-switcher-activate";
+import { useNewTerminalPickerDisabled } from "@/components/epic-canvas/sidebar/use-new-terminal-picker-disabled";
 import {
   FailedTerminalCreateRow,
   TerminalsEmptyState,
@@ -52,6 +54,9 @@ export function SwitcherTerminalsList(props: SwitcherListProps) {
   const { epicId, tabId, onClose } = props;
   const panel = useEpicTerminalsPanel({ epicId });
   const canMutate = isEditableRole(useEpicPermissionRole());
+  // On Traycer cloud with nothing to launch on, the list is the one line
+  // below; a New terminal row there could only be a dead one.
+  const newTerminalDisabled = useNewTerminalPickerDisabled(tabId).disabled;
   const activate = useSwitcherActivate(tabId, onClose);
 
   const prepareOpenRow = panel.prepareOpenRow;
@@ -71,7 +76,7 @@ export function SwitcherTerminalsList(props: SwitcherListProps) {
       {/* Editor-gated: a viewer's create is server-rejected, so an ungated row
           would only lead to a dead end. Inside the scroll region and above the
           items, so it is the first thing in the list either way. */}
-      {canMutate ? (
+      {canMutate && !(panel.computerNeeded && newTerminalDisabled) ? (
         <SwitcherNewTerminalRow
           epicId={epicId}
           tabId={tabId}
@@ -95,6 +100,13 @@ function SwitcherTerminalsBody(props: {
   readonly onOpen: (row: TerminalSidebarSessionRow) => void;
 }) {
   const { panel } = props;
+  if (panel.computerNeeded) {
+    return (
+      <ComputerNeededState
+        testId={`${TERMINALS_TEST_ID_PREFIX}-computer-needed`}
+      />
+    );
+  }
   if (panel.isLoading) {
     return <TerminalsLoadingState testIdPrefix={TERMINALS_TEST_ID_PREFIX} />;
   }

@@ -126,6 +126,7 @@ vi.mock("@/hooks/host/use-host-cross-host-messaging", () => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => effectiveHostRef.value,
+  useDerivedEffectiveHostId: () => effectiveHostRef.value,
 }));
 vi.mock("@/hooks/host/use-host-lease", async (importOriginal) => {
   const actual =

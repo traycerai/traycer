@@ -63,6 +63,7 @@ const CREATE_KEY_REUSED =
  */
 const NOT_CREATED_CODES: ReadonlySet<string> = new Set([
   "E_HOST_UNSUPPORTED",
+  "E_COMPUTER_NEEDED",
   "FORBIDDEN",
   "E_INVALID_ARGUMENT",
 ]);

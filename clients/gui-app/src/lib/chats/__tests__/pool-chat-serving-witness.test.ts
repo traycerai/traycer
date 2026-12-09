@@ -61,7 +61,7 @@ describe("PoolChatServingWitness reopen after a final close", () => {
   it("opens a fresh stream on reopen once the pool ended the old one with a fatal error, keeping the state heard", () => {
     const client = new StatusDrivableClient(true);
     const witness = new PoolChatServingWitness();
-    witness.setStreamClient(client);
+    witness.setStreamClient(client, null);
 
     witness.retain(CHAT);
     const releaseSecond = witness.retain(CHAT);
@@ -114,7 +114,7 @@ describe("PoolChatServingWitness reopen after a final close", () => {
   it("does nothing on a healthy stream", () => {
     const client = new StatusDrivableClient(true);
     const witness = new PoolChatServingWitness();
-    witness.setStreamClient(client);
+    witness.setStreamClient(client, null);
     witness.retain(CHAT);
 
     witness.reopen(CHAT);
@@ -136,7 +136,7 @@ describe("PoolChatServingWitness reopen after a final close", () => {
   it("does nothing for a chat that is not retained", () => {
     const client = new StatusDrivableClient(true);
     const witness = new PoolChatServingWitness();
-    witness.setStreamClient(client);
+    witness.setStreamClient(client, null);
 
     witness.reopen(CHAT);
 
@@ -156,7 +156,7 @@ describe("PoolChatServingWitness reopen after a final close", () => {
     ({ status, reason }) => {
       const client = new StatusDrivableClient(true);
       const witness = new PoolChatServingWitness();
-      witness.setStreamClient(client);
+      witness.setStreamClient(client, null);
 
       const releaseFirst = witness.retain(CHAT);
       witness.retain(CHAT);
@@ -182,7 +182,7 @@ describe("PoolChatServingWitness endedUnservedFor", () => {
   function setup() {
     const client = new StatusDrivableClient(true);
     const witness = new PoolChatServingWitness();
-    witness.setStreamClient(client);
+    witness.setStreamClient(client, null);
     let notified = 0;
     witness.subscribe(() => {
       notified += 1;
@@ -309,7 +309,7 @@ describe("PoolChatServingWitness endedUnservedFor", () => {
       witness.retain(CHAT);
       client.drivable[0]?.emitStatusWithReason("closed", NOT_VISIBLE);
       expect(witness.endedUnservedFor(CHAT)).toBe(true);
-      if (hadClient) witness.setStreamClient(null);
+      if (hadClient) witness.setStreamClient(null, null);
       const heard = notified();
 
       witness.retain(CHAT);
@@ -324,15 +324,15 @@ describe("PoolChatServingWitness endedUnservedFor", () => {
   it("settles from the new stream's own outcome once a stream client opens one after a retain with none", () => {
     const first = new StatusDrivableClient(true);
     const witness = new PoolChatServingWitness();
-    witness.setStreamClient(first);
+    witness.setStreamClient(first, null);
     witness.retain(CHAT);
     first.drivable[0]?.emitStatusWithReason("closed", NOT_VISIBLE);
-    witness.setStreamClient(null);
+    witness.setStreamClient(null, null);
     witness.retain(CHAT);
     expect(witness.endedUnservedFor(CHAT)).toBe(false);
 
     const second = new StatusDrivableClient(true);
-    witness.setStreamClient(second);
+    witness.setStreamClient(second, null);
 
     expect(second.subscribes).toHaveLength(1);
     expect(witness.endedUnservedFor(CHAT)).toBe(false);
@@ -363,6 +363,61 @@ describe("PoolChatServingWitness endedUnservedFor", () => {
     release();
 
     expect(witness.endedUnservedFor(CHAT)).toBe(false);
+    witness.dispose();
+  });
+});
+
+describe("PoolChatServingWitness across stream clients", () => {
+  const LIVE: ChatServing = {
+    ownerHostId: CHAT.hostId,
+    state: "live",
+    catchingUp: null,
+  };
+  const AT_REST: ChatServing = {
+    ownerHostId: CHAT.hostId,
+    state: "at-rest",
+    catchingUp: null,
+  };
+
+  function hearLiveFor(userId: string) {
+    const clientA = new StatusDrivableClient(true);
+    const witness = new PoolChatServingWitness();
+    witness.setStreamClient(clientA, userId);
+    witness.retain(CHAT);
+    clientA.drivable[0]?.emit(servingFrame(LIVE), null);
+    expect(witness.verdictFor(CHAT)).toBe("live");
+    return witness;
+  }
+
+  it("drops the verdict heard for the previous account when another account's client arrives, tells its listeners, and reads the new client's frame", () => {
+    const witness = hearLiveFor("user-1");
+    let notified = 0;
+    witness.subscribe(() => {
+      notified += 1;
+    });
+    const clientB = new StatusDrivableClient(true);
+
+    witness.setStreamClient(clientB, "user-2");
+
+    expect(witness.verdictFor(CHAT)).toBe("unknown");
+    expect(witness.servingFor(CHAT)).toBeNull();
+    expect(notified).toBe(1);
+    expect(clientB.subscribes).toHaveLength(1);
+    clientB.drivable[0]?.emit(servingFrame(AT_REST), null);
+    expect(witness.verdictFor(CHAT)).toBe("at-rest");
+    witness.dispose();
+  });
+
+  it("keeps the verdict for the same account on a new client until that client answers", () => {
+    const witness = hearLiveFor("user-1");
+    const clientB = new StatusDrivableClient(true);
+
+    witness.setStreamClient(clientB, "user-1");
+
+    expect(clientB.subscribes).toHaveLength(1);
+    expect(witness.verdictFor(CHAT)).toBe("live");
+    clientB.drivable[0]?.emit(servingFrame(AT_REST), null);
+    expect(witness.verdictFor(CHAT)).toBe("at-rest");
     witness.dispose();
   });
 });

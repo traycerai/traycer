@@ -76,7 +76,6 @@ const poolActionHarness = vi.hoisted(() => {
     directoryEntry: null as HostDirectoryEntry | null,
     directoryListeners: new Set<() => void>(),
     auth: {
-      sandboxControlUnavailableReason: () => null,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
       createSandbox:
         vi.fn<

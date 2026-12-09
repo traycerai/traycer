@@ -51,7 +51,6 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/sandboxes/use-sandbox-list-query")
   >()),
-  useSandboxReadsEnabled: () => false,
   useSandboxList: () => ({
     data: { sandboxes: fixtures.rows },
     isError: false,
@@ -64,9 +63,6 @@ vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-refresh-sandbox-costs", () => ({
   useRefreshSandboxCosts: () => undefined,
-}));
-vi.mock("@/hooks/sandboxes/use-sandbox-control-unavailable-reason", () => ({
-  useSandboxControlUnavailableReason: () => null,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-automation-query", () => ({
   useSandboxAutomation: () => ({ data: null }),

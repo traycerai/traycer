@@ -44,6 +44,7 @@ beforeEach(() => {
   useSelectionAuthorityStore.setState({
     attached: true,
     effectiveHostId: "host-home",
+    servingPeer: { kind: "computer", hostId: "host-home" },
   });
 });
 
@@ -52,6 +53,7 @@ afterEach(async () => {
   useSelectionAuthorityStore.setState({
     attached: false,
     effectiveHostId: null,
+    servingPeer: null,
   });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   await main?.close();

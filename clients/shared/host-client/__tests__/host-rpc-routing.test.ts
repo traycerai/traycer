@@ -290,7 +290,7 @@ describe("host RPC routing table", () => {
         ...Object.entries(HOST_UNARY_RPC_ROUTES),
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].filter(([, route]) => route === "account-wide"),
-    ).toHaveLength(48);
+    ).toHaveLength(50);
   });
 
   it("reads the local History contribution from the host that holds it", () => {
@@ -349,7 +349,7 @@ describe("decideHostRpcDispatch", () => {
     } = accountWideManifestFixtures();
     const fixtures = [released151, released154, current];
     expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 23]);
-    expect(accountWideMethods).toHaveLength(48);
+    expect(accountWideMethods).toHaveLength(50);
     expect(
       fixtures.map(
         (fixture) =>
@@ -572,22 +572,26 @@ describe("decideHostRpcDispatch", () => {
                   break;
                 case "target-host":
                 case "sender-host":
-                  expected =
-                    target === null
-                      ? {
-                          kind: "refuse",
-                          code: "RPC_ERROR",
-                          message:
-                            "Cannot call host RPC without an active host",
-                        }
-                      : target === poolEntry
-                        ? {
-                            kind: "refuse",
-                            code: "E_HOST_UNSUPPORTED",
-                            message:
-                              "The server pool does not serve this method",
-                          }
-                        : { kind: "dispatch", entry: target };
+                  if (
+                    target === poolEntry ||
+                    (target === null &&
+                      plan.pool !== null &&
+                      servingCase.peer === poolEntry)
+                  ) {
+                    expected = {
+                      kind: "refuse",
+                      code: "E_COMPUTER_NEEDED",
+                      message: "This needs one of your computers",
+                    };
+                  } else if (target === null) {
+                    expected = {
+                      kind: "refuse",
+                      code: "RPC_ERROR",
+                      message: "Cannot call host RPC without an active host",
+                    };
+                  } else {
+                    expected = { kind: "dispatch", entry: target };
+                  }
                   break;
                 case "selected-host":
                   expected = { kind: "dispatch", entry: localEntry };
@@ -697,6 +701,28 @@ describe("decideHostRpcDispatch", () => {
           NO_SERVING_PEER_DECISION,
         ),
       ).toMatchObject({ kind: "refuse", code: "E_HOST_UNSUPPORTED" });
+    }
+  });
+
+  it("sends host.usage.summary to the computer that requests it, whatever serves the app", () => {
+    expect(hostRpcRouteOf("host.usage.summary")).toBe("addressed-peer");
+    for (const plan of [POOL_PLAN, NO_POOL_HOST_RPC_TIER_PLAN]) {
+      expect(
+        decideHostRpcDispatch(
+          "host.usage.summary",
+          "addressed-peer",
+          personalRemoteEntry,
+          new Set(["host.usage.summary"]),
+          plan,
+          null,
+          {
+            servingPeer: poolEntry,
+            servingPeerMethods: new Set(["host.usage.summary"]),
+            servingPeerEnvironmentId: null,
+          },
+          null,
+        ),
+      ).toEqual({ kind: "dispatch", entry: personalRemoteEntry });
     }
   });
 
@@ -837,7 +863,7 @@ describe("decideHostRpcDispatch", () => {
   );
 
   it.each(["target-host", "sender-host"] as const)(
-    "refuses a %s call on the pool with E_HOST_UNSUPPORTED",
+    "refuses a %s call on the pool with E_COMPUTER_NEEDED",
     (route) => {
       const decision = decideHostRpcDispatch(
         "test.method",
@@ -851,7 +877,7 @@ describe("decideHostRpcDispatch", () => {
       );
       expect(decision.kind).toBe("refuse");
       if (decision.kind === "refuse") {
-        expect(decision.code).toBe("E_HOST_UNSUPPORTED");
+        expect(decision.code).toBe("E_COMPUTER_NEEDED");
       }
       expect(
         decideHostRpcDispatch(

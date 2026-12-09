@@ -3,6 +3,7 @@
  * work on a `WaitRig` from outside, so the rig stays as it is.
  */
 import { expect, onTestFinished } from "vitest";
+import { act } from "@testing-library/react";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
@@ -33,6 +34,19 @@ export function computerHoldsItsOwnHistory(
     .getXmlFragment(artifactBodyFragmentName(artifactId))
     .insert(0, [paragraph]);
   rig.doc(artifactId).computerDoc = doc;
+}
+
+/** The task lanes of one session, the pool's or a computer's. */
+export function setTaskLanes(
+  rig: WaitRig,
+  sessionIndex: number,
+  status: "reconnecting" | "open",
+): void {
+  const session = rig.spy.sessions[sessionIndex];
+  act(() => {
+    session.status?.onConnectionStatus(status, null, null, null);
+    session.state?.onConnectionStatus(status, null, null, null);
+  });
 }
 
 /** The keys typed in a document, as the words they were. */

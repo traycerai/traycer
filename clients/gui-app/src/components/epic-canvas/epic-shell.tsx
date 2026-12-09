@@ -29,6 +29,7 @@ import { EpicResourcesFallbackMount } from "@/providers/resources-stream-mount";
 import {
   EpicSessionPresentationContext,
   type EpicSessionPresentation,
+  type EpicSessionUnserved,
 } from "@/lib/registries/epic-session-registry";
 import { Button } from "@/components/ui/button";
 import {
@@ -40,6 +41,7 @@ import {
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
+import { ClientUpdateAction } from "@/components/host/client-update-required-action";
 import {
   createEditorFocusScope,
   type EditorFocusScope,
@@ -348,6 +350,17 @@ function EpicRepointFailureCard(props: {
     targetHostId === windowHostId ? targetHostId : null,
   );
   if (
+    props.presentation.kind === "failed" &&
+    props.presentation.unserved !== undefined
+  ) {
+    return (
+      <EpicUnservedCard
+        presentation={props.presentation}
+        unserved={props.presentation.unserved}
+      />
+    );
+  }
+  if (
     targetHostId !== null &&
     targetEntry !== null &&
     hostDirectoryEntryNeedsUpdate(targetEntry, MINIMUM_HOST_VERSION)
@@ -437,6 +450,44 @@ function RepointActions(props: {
         >
           Open on original host
         </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * No Retry: Traycer cloud cannot open this task, and the card names what will.
+ * It clears by itself when the cloud can serve it again.
+ */
+function EpicUnservedCard(props: {
+  readonly presentation: EpicSessionPresentation;
+  readonly unserved: EpicSessionUnserved;
+}) {
+  const originalHostId = props.presentation.originalHostId;
+  const updatesApp = props.unserved === "update-app";
+  return (
+    <div
+      data-testid="epic-repoint-failure"
+      className="flex max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
+    >
+      <p className="text-ui-sm font-medium">
+        {updatesApp
+          ? "Update to open this task."
+          : "Opens when its computer is back."}
+      </p>
+      {updatesApp || originalHostId !== null ? (
+        <div className="flex flex-wrap gap-2">
+          {updatesApp ? <ClientUpdateAction /> : null}
+          {originalHostId !== null ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={props.presentation.openOnOriginalHost}
+            >
+              Open on original host
+            </Button>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

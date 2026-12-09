@@ -169,6 +169,8 @@ vi.mock("@/lib/host/serving-decision", async (importOriginal) => {
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () =>
     servingState.cloudOnly ? null : mockLocalHostEntry.hostId,
+  useDerivedEffectiveHostId: () =>
+    servingState.cloudOnly ? null : mockLocalHostEntry.hostId,
 }));
 
 vi.mock("@/hooks/host/use-host-stream-client-for", () => ({

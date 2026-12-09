@@ -28,6 +28,7 @@ import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundar
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useBotSearchStore } from "@/stores/bots/bot-search-store";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 const METHOD = "bot.conversation.search";
 
@@ -150,7 +151,7 @@ export function useBotConversationSearch(): BotConversationSearchResults {
       refetchOnWindowFocus: false,
       // A refused request is refused again, and a host without the index stays so.
       retry: (failureCount, error) =>
-        error.code !== "E_HOST_UNSUPPORTED" &&
+        !isUnservedMethodCode(error.code) &&
         error.code !== "E_INVALID_ARGUMENT" &&
         failureCount < 2,
       staleTime: 30_000,

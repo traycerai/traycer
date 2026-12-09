@@ -38,6 +38,8 @@ const REPO_LINT_CONFIG = [
   /^\.oxlintrc[^/]*$/,
   /^oxlint\.config\.[^/]+$/,
   /^eslint\.config\.[^/]+$/,
+  // `eslint/platform-floor-compat.mjs` reads the floor for every project.
+  /^clients\/mobile\/platform-floor\.json$/,
 ];
 const PROJECT_LINT_CONFIG =
   /^(?:package\.json|tsconfig[^/]*\.json|\.oxlintrc[^/]*|oxlint\.config\.[^/]+|eslint\.config\.[^/]+|\.eslintrc[^/]*)$/;

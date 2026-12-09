@@ -115,6 +115,7 @@ import {
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
+import { useReopenedLandingDraftsStore } from "@/stores/home/reopened-landing-drafts-store";
 import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { toastRepointedStagingReset } from "@/lib/composer/repointed-staging-toast";
@@ -434,14 +435,28 @@ export function LandingComposer(props: LandingComposerProps) {
   const unavailable = usePoolComputerUnavailable(
     placement.target.resolvedHostId,
   );
-  if (unavailable && namedHostId === null) {
+  const reopened = useReopenedLandingDraftsStore(
+    (state) => props.draftId !== null && state.ids.has(props.draftId),
+  );
+  // A draft named for one machine keeps that machine's box at its first
+  // open; reopened from Drafts while the machine is away, either button
+  // releases it to the computer or sandbox the person chooses.
+  if (unavailable && (namedHostId === null || reopened)) {
+    const { draftId } = props;
     return (
       <PoolComposerActions
         epicId={null}
         surfaceKey={composerSurfaceKey}
         watchPlacement={null}
+        releaseNamedHostOnConnect={
+          draftId === null || namedHostId === null
+            ? null
+            : () => {
+                useLandingDraftStore.getState().releaseDraftNamedHost(draftId);
+                return true;
+              }
+        }
         place={(hostId) => {
-          const { draftId } = props;
           if (
             draftId !== null &&
             (landingDraftIsRetired(draftId) ||
@@ -453,6 +468,16 @@ export function LandingComposer(props: LandingComposerProps) {
           }
           placement.pin.setSelection(hostId);
         }}
+        // Released only once the sandbox serves, Personal or a team's: the
+        // named draft's staging surface is keyed by its machine, so
+        // releasing at the start's claim would move the surface under the
+        // start.
+        afterSandboxReady={
+          draftId === null || namedHostId === null
+            ? null
+            : () =>
+                useLandingDraftStore.getState().releaseDraftNamedHost(draftId)
+        }
       />
     );
   }

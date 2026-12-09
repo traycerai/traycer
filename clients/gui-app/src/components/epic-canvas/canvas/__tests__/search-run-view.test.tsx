@@ -299,15 +299,19 @@ describe("SearchRunView - code target", () => {
     expect(screen.getByText(/no longer available/i)).not.toBeNull();
   });
 
-  it("degrades gracefully when the host does not support text search", () => {
-    state.codeResult = {
-      data: undefined,
-      isError: true,
-      error: { code: "E_HOST_UNSUPPORTED", message: "no" },
-    };
-    renderView(CODE_TARGET, "foo");
-    expect(screen.getByText(/isn.t available on this host/i)).not.toBeNull();
-  });
+  it.each(["E_HOST_UNSUPPORTED", "E_COMPUTER_NEEDED"])(
+    "degrades gracefully, not as a failed search, when %s refuses text search",
+    (code) => {
+      state.codeResult = {
+        data: undefined,
+        isError: true,
+        error: { code, message: "no" },
+      };
+      renderView(CODE_TARGET, "foo");
+      expect(screen.getByText(/isn.t available on this host/i)).not.toBeNull();
+      expect(screen.queryByText("Search failed.")).toBeNull();
+    },
+  );
 
   it("drops a late payload whose echoed root no longer matches the target", () => {
     // The response echoes a DIFFERENT root than the current target, so it is a

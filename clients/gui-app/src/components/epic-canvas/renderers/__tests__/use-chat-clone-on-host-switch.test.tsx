@@ -20,6 +20,7 @@ vi.mock("@/lib/host", () => ({
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => cloneTargetState.hostId,
+  useDerivedEffectiveHostId: () => cloneTargetState.hostId,
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({

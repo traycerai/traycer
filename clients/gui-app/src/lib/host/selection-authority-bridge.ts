@@ -1,8 +1,12 @@
-import type {
-  SelectionAuthorityClient,
-  SelectionChange,
-  SelectionRevisioned,
-  SelectionSubscription,
+import {
+  normalizeServingPeer,
+  servingPeerEquals,
+  type SelectionAuthorityClient,
+  type SelectionChange,
+  type SelectionChangeCause,
+  type SelectionRevisioned,
+  type SelectionSubscription,
+  type ServingPeer,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type {
   SelectionEvidenceKernel,
@@ -107,6 +111,7 @@ export function mountSelectionAuthorityBridge(
    */
   let pendingNarration: SelectionRevisioned<SelectionChange> | null = null;
   let narratedRevision = -1;
+  const serviceMemory: ServiceMemory = { lastServingComputerId: null };
 
   /**
    * Narration runs only once the window's own state carries the revision being
@@ -128,7 +133,7 @@ export function mountSelectionAuthorityBridge(
       return;
     }
     pendingNarration = null;
-    narrate(pending.change, options.hostLabels);
+    narrate(pending.change, options.hostLabels, serviceMemory);
   };
 
   const apply = (snapshot: SelectionKernelSnapshot): void => {
@@ -161,6 +166,15 @@ export function mountSelectionAuthorityBridge(
       pendingNarration = event;
       flushNarration(kernel.snapshot().selectionRevision);
     }),
+    // The engine asks for a re-attach after an account switch, having dropped
+    // its own serving history: no computer has served this window for the
+    // incoming account, so none it later serves from the pool is a switch
+    // from another account's computer. The engine's other re-attach, a new
+    // preferred-host lifetime, forgets it too, which can only keep a notice
+    // silent.
+    options.client.onReattachRequired(() => {
+      serviceMemory.lastServingComputerId = null;
+    }),
   ];
 
   // The kernel is already started, so its attach may well have settled before
@@ -180,48 +194,140 @@ export function mountSelectionAuthorityBridge(
   };
 }
 
+/**
+ * The computer that last served this window, carried across events so a
+ * computer taking service over from the pool can be compared with the one
+ * that served before the pool did. An event leaving a computer names it as
+ * `previousServingPeer`, so a window opened while that computer served learns
+ * it from the first move away.
+ */
+interface ServiceMemory {
+  lastServingComputerId: string | null;
+}
+
+/** One event's serving move, both sides read as the kernel reads them. */
+interface ServingMove {
+  readonly previous: ServingPeer | null;
+  readonly next: ServingPeer | null;
+}
+
 function narrate(
   change: SelectionChange,
   hostLabels: SelectionHostLabels,
+  memory: ServiceMemory,
 ): void {
-  if (change.effectiveHostId === change.previousEffectiveHostId) {
+  // A main process older than `previousServingPeer` omits it; read both sides
+  // the way the kernel reads `servingPeer`.
+  const move: ServingMove = {
+    previous: normalizeServingPeer(
+      change.previousServingPeer,
+      change.previousEffectiveHostId,
+    ),
+    next: normalizeServingPeer(change.servingPeer, change.effectiveHostId),
+  };
+  const takeover = computerTakingOverFromPool(move, memory);
+  const effectiveChanged =
+    change.effectiveHostId !== change.previousEffectiveHostId;
+  if (!effectiveChanged && servingPeerEquals(move.previous, move.next)) {
     return;
   }
-  appLogger.debug("[selection-bridge] effective host changed", {
-    cause: change.cause,
-    from: change.previousEffectiveHostId,
-    to: change.effectiveHostId,
-    targetHostId: change.targetHostId,
-  });
-  // G4: a `null`-selection surface re-points and resets its host-dependent
-  // state. Pinned instances ignore this by construction.
-  notifyEffectiveHostChanged(
-    change.previousEffectiveHostId,
-    change.effectiveHostId,
-  );
-  // The authority's own verdict, never re-derived here: `recovery` is
-  // "landed back on the target", `failover` is "left it". Intent
-  // (`HostSelected`) belongs to Settings ▸ Activate and is not fired from a
-  // derivation, which is the conflation this split ends.
-  const effectiveHostId = change.effectiveHostId;
-  // The global modal narrates the absence of an effective host.
-  // While the pool serves, a computer selection can still move following
-  // surfaces without becoming a switch in who serves the app.
-  if (effectiveHostId !== null && change.servingPeer?.kind !== "pool") {
+  if (effectiveChanged) {
+    appLogger.debug("[selection-bridge] effective host changed", {
+      cause: change.cause,
+      from: change.previousEffectiveHostId,
+      to: change.effectiveHostId,
+      targetHostId: change.targetHostId,
+    });
+    // G4: a `null`-selection surface re-points and resets its host-dependent
+    // state. Pinned instances ignore this by construction.
+    notifyEffectiveHostChanged(
+      change.previousEffectiveHostId,
+      change.effectiveHostId,
+    );
+  }
+  const switched =
+    takeover ?? effectiveSwitch(change, move.next, effectiveChanged);
+  if (switched !== null) {
     toastSelectionSwitched({
       ...(change.returnedToDepartedHost
         ? { returnedToDepartedHost: true }
         : {}),
       cause: change.cause,
-      previousEffectiveHostId: change.previousEffectiveHostId,
-      hostLabel: hostLabels.labelFor(effectiveHostId),
+      previousEffectiveHostId: switched.fromHostId,
+      hostLabel: hostLabels.labelFor(switched.toHostId),
     });
   }
-  if (change.cause === "failover") {
+  if (effectiveChanged) trackEffectiveMove(change.cause);
+}
+
+interface ServiceSwitch {
+  readonly fromHostId: string | null;
+  readonly toHostId: string;
+}
+
+/**
+ * A computer takes service over from the pool, and it is not the one that
+ * served before the pool. While the pool served, the effective computer may
+ * already have moved to it in silence; this is the move the person sees.
+ * Records the move in `memory` either way.
+ */
+function computerTakingOverFromPool(
+  move: ServingMove,
+  memory: ServiceMemory,
+): ServiceSwitch | null {
+  const servedBefore = memory.lastServingComputerId;
+  if (move.next?.kind === "computer") {
+    memory.lastServingComputerId = move.next.hostId;
+  } else if (move.previous?.kind === "computer") {
+    memory.lastServingComputerId = move.previous.hostId;
+  }
+  if (
+    move.previous?.kind !== "pool" ||
+    move.next?.kind !== "computer" ||
+    servedBefore === null ||
+    move.next.hostId === servedBefore
+  ) {
+    return null;
+  }
+  return { fromHostId: servedBefore, toHostId: move.next.hostId };
+}
+
+/**
+ * The effective computer moved and a computer serves it. The global modal
+ * narrates the absence of an effective host. While the pool serves, a
+ * computer selection can still move following surfaces without becoming a
+ * switch in who serves the app.
+ */
+function effectiveSwitch(
+  change: SelectionChange,
+  servingPeer: ServingPeer | null,
+  effectiveChanged: boolean,
+): ServiceSwitch | null {
+  if (
+    !effectiveChanged ||
+    change.effectiveHostId === null ||
+    servingPeer?.kind === "pool"
+  ) {
+    return null;
+  }
+  return {
+    fromHostId: change.previousEffectiveHostId,
+    toHostId: change.effectiveHostId,
+  };
+}
+
+/**
+ * The authority's own verdict, never re-derived here: `recovery` is "landed
+ * back on the target", `failover` is "left it". Intent (`HostSelected`)
+ * belongs to Settings ▸ Activate and is not fired from a derivation, which is
+ * the conflation this split ends.
+ */
+function trackEffectiveMove(cause: SelectionChangeCause): void {
+  if (cause === "failover") {
     Analytics.getInstance().track(AnalyticsEvent.HostFailover, null);
     return;
   }
-  if (change.cause === "recovery") {
+  if (cause === "recovery") {
     Analytics.getInstance().track(AnalyticsEvent.HostRecovered, null);
   }
 }

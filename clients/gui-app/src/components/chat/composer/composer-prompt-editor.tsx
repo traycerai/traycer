@@ -42,6 +42,7 @@ import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-acti
 import { usePaneFocusProbe } from "@/components/epic-tabs/pane-visibility-context";
 
 import { buildComposerExtensions } from "./editor/editor-config";
+import { useComposerCompositionReport } from "./composer-composition";
 import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
 import type {
   PastedComposerImage,
@@ -608,6 +609,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     if (editor === null) return;
     onEditorReadyRef.current?.();
   }, [editor]);
+  useComposerCompositionReport(editor);
 
   useEffect(() => {
     if (editor === null) return;

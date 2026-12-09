@@ -52,7 +52,6 @@ type StagedSandboxAuth = StagedSandboxRunDeps["auth"];
 /** The AuthService methods used by staged runs, sandbox mutations and tab-open wake. */
 export interface FakeSandboxAuth extends StagedSandboxAuth {
   /** `null` is a build that can reach the control plane; a string is why not. */
-  readonly sandboxControlUnavailableReason: Mock<() => string | null>;
   readonly getTeamEnvironment: Mock<
     (teamId: string) => Promise<TeamEnvironmentFetchResult>
   >;
@@ -82,7 +81,6 @@ export function createFakeSandboxBinding(): FakeSandboxBinding {
       getSandboxSessionGeneration: () => 0,
       getSandboxCatalogue: () =>
         Promise.resolve({ kind: "ok", catalogue: { providers: [] } }),
-      sandboxControlUnavailableReason: vi.fn<() => string | null>(() => null),
       getTeamEnvironment: vi.fn<
         (teamId: string) => Promise<TeamEnvironmentFetchResult>
       >(() => Promise.resolve({ kind: "not-a-member" })),

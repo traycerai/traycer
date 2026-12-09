@@ -13,6 +13,7 @@ import {
   useMaybeOpenEpicId,
   useRegisteredEpicLiveAgents,
 } from "@/lib/epic-selectors";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /** Same-task titles stay live; historical cross-task cards resolve on their host. */
 export function useA2AMessagePeer(
@@ -113,5 +114,8 @@ function useResolvedMessagePeer(input: {
     },
   });
   const peer = query.data?.peer ?? inherited.data?.peer ?? null;
-  return { peer, unsupported: query.error?.code === "E_HOST_UNSUPPORTED" };
+  return {
+    peer,
+    unsupported: query.error !== null && isUnservedMethodCode(query.error.code),
+  };
 }
