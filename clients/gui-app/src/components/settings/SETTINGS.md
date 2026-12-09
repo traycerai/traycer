@@ -1610,6 +1610,25 @@ for an explicit pick through `useScopedHostBinding` - the same
 `status === "ready"` guard Providers uses, so no hook beneath them can resolve
 to the ambient host.
 
+**No computer on Traycer cloud.** While Traycer cloud serves the app
+(`useServedByCloud`), a page that needs a computer shows the message box's two
+buttons, "Start a sandbox" and "Connect a computer"
+(`ComputerNeededActions`, `components/host/computer-needed-actions.tsx`):
+
+- the gate's empty notice is the two buttons alone;
+- its unreachable notice keeps its line, with the two buttons under it, and
+  so does Host ▸ Overview's own offline notice;
+- a Personal card that needs a computer (`TeamContentNeedsHost`) shows them
+  in place of its line when no Personal computer can be reached;
+- the tour's "Choose your agents" shows them in place of its status line.
+
+Here "Start a sandbox" has no chevron: it starts a Personal sandbox and makes
+it the active computer (owner: "Personal only in Settings"). A team's sandbox
+is started only from a message box, the one surface it can be placed on.
+"Back to {name}" is drawn only while there is an active computer. With none,
+`returnToActive` lands on the first listed computer, which is the card
+already shown.
+
 **Permissions is the one host page with an application-scoped region.** Three
 of its five tabs are per machine - the judge is stored on the host, the
 account's rules are read through it, and the decision log is the host's own -
@@ -6845,6 +6864,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
        session to dial again, and a press is what ends that wait. A press
        joins the read rather than starting a second one. The button stands alone
        in the strip while a restart withholds the notice.
+       While Traycer cloud serves, "Start a sandbox" and "Connect a computer"
+       sit under the notice (`ComputerNeededActions`).
     2. **The update card** (`HostOverviewOperationCard`), the host's own
        report: progress with measured bytes, the restart phases, a wait on
        work, failure, success. Info while it runs, warning while it waits on

@@ -322,9 +322,11 @@ describe("<HostScopeGate /> empty and failed states", () => {
     expect(screen.queryByTestId("host-scope-lists-failed")).toBeNull();
   });
 
-  it("reports a vanished pick ahead of a failed list", () => {
+  it("reports a vanished pick ahead of a failed list", async () => {
     // Precedence: a failing background list must not overwrite the more
     // specific verdict the user needs, which names the host they picked.
+    const { hostScopeOptionFixture } =
+      await import("@/components/settings/host-scope/host-scope-fixture");
     render(
       <HostScopeGate
         scope={hostScopeFixture({
@@ -333,6 +335,12 @@ describe("<HostScopeGate /> empty and failed states", () => {
           vanishedHostId: "host-gone",
           hostLabel: "host-gone",
           listsFailed: true,
+          activeHostId: "host-active",
+          activeHost: hostScopeOptionFixture({
+            hostId: "host-active",
+            name: "This Mac",
+            isActive: true,
+          }),
         })}
         skeleton={<div data-testid="skeleton" />}
       >
@@ -342,9 +350,7 @@ describe("<HostScopeGate /> empty and failed states", () => {
 
     const notice = screen.getByTestId("host-scope-vanished");
     expect(screen.queryByTestId("host-scope-lists-failed")).toBeNull();
-    const back = screen.getByRole("button", {
-      name: "Back to your active host",
-    });
+    const back = screen.getByRole("button", { name: "Back to This Mac" });
     expect(back.getAttribute("data-testid")).toBe(
       "host-scope-return-to-active",
     );

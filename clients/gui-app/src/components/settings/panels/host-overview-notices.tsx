@@ -8,12 +8,15 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { HostUpdateDrainGateRow } from "@/components/settings/host-scope/host-registry-updates";
 import { HostOverviewOperationCard } from "@/components/settings/panels/host-overview-operation-card";
+import { ComputerNeededActions } from "@/components/host/computer-needed-actions";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 
 /**
  * The strip between the Overview's header and its tab bar: what is happening
  * to this host right now, on every tab.
  *
- * Top to bottom and only while each applies: the offline notice, the update
+ * Top to bottom and only while each applies: the offline notice (with "Start
+ * a sandbox" and "Connect a computer" under it while Traycer cloud serves), the update
  * card (the host's own report) and the account's wait on open work. At rest
  * it draws nothing, so a healthy, current host's header sits directly on the
  * tab bar. There is only ever one wait on screen: the panel withholds the
@@ -60,6 +63,7 @@ export interface HostOverviewNoticesProps {
 export function HostOverviewNotices(
   props: HostOverviewNoticesProps,
 ): ReactNode {
+  const servedByCloud = useServedByCloud();
   if (
     !props.previousAccount &&
     props.offlineNotice === null &&
@@ -112,6 +116,9 @@ export function HostOverviewNotices(
           {retry}
         </div>
       )}
+      {servedByCloud && props.offlineNotice !== null ? (
+        <ComputerNeededActions placement={null} />
+      ) : null}
       {props.operation === null ? null : (
         <HostOverviewOperationCard {...props.operation} />
       )}

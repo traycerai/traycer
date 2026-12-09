@@ -27,6 +27,8 @@ import { TeamViewingHostReadContext } from "@/components/settings/host-scope/tea
 import { CONFIGURATION_HOSTS_HIDDEN_NOTICE } from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { ComputerNeededActions } from "@/components/host/computer-needed-actions";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 
 // A host name inside this notice is the whole label of the action. The button
 // base is one line (`whitespace-nowrap`, `shrink-0`); these overrides let that
@@ -104,20 +106,7 @@ export function HostScopeGate(props: {
         tone="warn"
         title={vanishedNoticeTitle(scope.hostLabel)}
         detail="It was removed from your account, or signed out. Nothing here can act on it."
-        action={
-          scope.readOnly ? null : (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={scope.returnToActive}
-              data-testid="host-scope-return-to-active"
-              className={HOST_SCOPE_WRAPPING_ACTION_CLASS}
-            >
-              Back to {scope.activeHost?.name ?? "your active host"}
-            </Button>
-          )
-        }
+        action={<BackToActive scope={scope} />}
         testId="host-scope-vanished"
       />
     );
@@ -236,6 +225,18 @@ function HostUpdateNeededNotice(props: {
 
 function EmptyHostNotice(props: { readonly scope: HostScope }): ReactNode {
   const { scope } = props;
+  const servedByCloud = useServedByCloud();
+  if (servedByCloud && !scope.isLoading) {
+    return (
+      <HostScopeNotice
+        tone="idle"
+        title={null}
+        detail={null}
+        action={<ComputerNeededActions placement={null} />}
+        testId="host-scope-empty"
+      />
+    );
+  }
   let title = "No hosts yet";
   let detail: string | null =
     "Install the Traycer host on a computer and sign in — it appears here on its own.";
@@ -301,6 +302,7 @@ export function UnreachableNotice(props: {
   readonly retry: ReactNode;
 }): ReactNode {
   const { scope, host, retry } = props;
+  const servedByCloud = useServedByCloud();
   // Gated on `!scope.isViewingActive` — and that arm is live now, though
   // it genuinely was dead when this was written. The reasoning then was
   // that `deriveHostScopeStatus` answers "following" before it can ever
@@ -311,18 +313,15 @@ export function UnreachableNotice(props: {
   // "Back to" the host you are already on by clearing an override that is
   // already null. There is nothing to return to, so nothing is offered:
   // the notice above already names the host and says why it is stuck.
-  const back =
-    scope.isViewingActive || scope.readOnly ? null : (
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={scope.returnToActive}
-        data-testid="host-scope-return-to-active"
-        className={HOST_SCOPE_WRAPPING_ACTION_CLASS}
-      >
-        Back to {scope.activeHost?.name ?? "your active host"}
-      </Button>
+  const back = scope.isViewingActive ? null : <BackToActive scope={scope} />;
+  const recovery =
+    retry === null || back === null ? (
+      (retry ?? back)
+    ) : (
+      <div className="flex flex-wrap items-center gap-2">
+        {retry}
+        {back}
+      </div>
     );
   return (
     <HostScopeNotice
@@ -337,17 +336,39 @@ export function UnreachableNotice(props: {
           : "No connection is available to this host."
       }
       action={
-        retry === null || back === null ? (
-          (retry ?? back)
-        ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            {retry}
-            {back}
+        servedByCloud ? (
+          <div className="flex flex-col items-start gap-2">
+            {recovery}
+            <ComputerNeededActions placement={null} />
           </div>
+        ) : (
+          recovery
         )
       }
       testId="host-scope-unreachable"
     />
+  );
+}
+
+/**
+ * "Back to" the app's active computer, drawn only when there is one: with
+ * none, `returnToActive` lands on the first listed computer, which is the
+ * card already shown.
+ */
+function BackToActive(props: { readonly scope: HostScope }): ReactNode {
+  const { scope } = props;
+  if (scope.readOnly || scope.activeHost === null) return null;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      onClick={scope.returnToActive}
+      data-testid="host-scope-return-to-active"
+      className={HOST_SCOPE_WRAPPING_ACTION_CLASS}
+    >
+      Back to {scope.activeHost.name}
+    </Button>
   );
 }
 
@@ -476,7 +497,8 @@ function ScopeUnreachable(props: {
 /** The card a host-scoped page shows in place of its body. */
 export function HostScopeNotice(props: {
   readonly tone: "warn" | "idle";
-  readonly title: string;
+  /** `null` where the action is the whole notice. */
+  readonly title: string | null;
   readonly detail: string | null;
   readonly action: ReactNode;
   readonly testId: string;
@@ -490,14 +512,18 @@ export function HostScopeNotice(props: {
       className="flex w-full min-w-0 flex-col items-start gap-2 rounded-lg border border-border/60 bg-card/40 px-5 py-6"
       data-testid={props.testId}
     >
-      <div
-        className={cn(
-          "font-medium text-ui-sm",
-          props.tone === "warn" ? "text-warning-foreground" : "text-foreground",
-        )}
-      >
-        {props.title}
-      </div>
+      {props.title === null ? null : (
+        <div
+          className={cn(
+            "font-medium text-ui-sm",
+            props.tone === "warn"
+              ? "text-warning-foreground"
+              : "text-foreground",
+          )}
+        >
+          {props.title}
+        </div>
+      )}
       {props.detail === null ? null : (
         <p className="max-w-[68ch] text-ui-sm text-muted-foreground">
           {props.detail}
