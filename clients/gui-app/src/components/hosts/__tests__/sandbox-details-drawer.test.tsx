@@ -424,6 +424,69 @@ describe("<SandboxDetailsDrawerHost />", () => {
     },
   );
 
+  it("shows the start capacity refusal through the sandbox action", () => {
+    const summary = sandboxSummaryFixture({
+      id: "sbx-operation-failure",
+      displayName: "Sandbox action fixture",
+      state: "stopped",
+    });
+    list.data = { sandboxes: [summary] };
+    const failure = {
+      ...refusal(502, "provider_failed"),
+      failureCode: "start:firecracker-node-slot-unavailable",
+    };
+    list.operation = {
+      kind: "failed",
+      verb: "start",
+      error: new SandboxOperationError(failure),
+      code: "provider_failed",
+      reference: "SBX-0508",
+      destroyRequest: undefined,
+    };
+
+    render(<SandboxDetailsDrawerHost />);
+    act(() => {
+      openSandboxDetails(summary.id);
+    });
+
+    const operation = screen.getByTestId("sandbox-details-operation-failure");
+    expect(operation.textContent).toContain(
+      "No room to start this sandbox right now. Try again in a few minutes.",
+    );
+  });
+
+  it("shows the resume capacity refusal through the sandbox action", () => {
+    const summary = sandboxSummaryFixture({
+      id: "sbx-operation-failure",
+      displayName: "Sandbox action fixture",
+      state: "suspended",
+    });
+    list.data = { sandboxes: [summary] };
+    const failure = {
+      ...refusal(502, "provider_failed"),
+      failureCode: "resume:firecracker-node-slot-unavailable",
+    };
+    list.operation = {
+      kind: "failed",
+      verb: "resume",
+      error: new SandboxOperationError(failure),
+      code: "provider_failed",
+      reference: "SBX-0507",
+      destroyRequest: undefined,
+    };
+
+    render(<SandboxDetailsDrawerHost />);
+    act(() => {
+      openSandboxDetails(summary.id);
+    });
+
+    expect(
+      screen.getByTestId("sandbox-details-operation-failure").textContent,
+    ).toContain(
+      "No room to start this sandbox right now. Try again in a few minutes.",
+    );
+  });
+
   it("keeps lifecycle details and setup diagnostics available in the drawer", () => {
     const summary: SandboxSummary = sandboxSummaryFixture({
       id: "sbx-details",
