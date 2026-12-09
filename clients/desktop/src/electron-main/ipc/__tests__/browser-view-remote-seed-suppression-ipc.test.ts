@@ -363,6 +363,7 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
       cookies: jar.cookies,
       emit: (delta) => deltas.push(delta),
       now: () => Date.now(),
+      removalGraceClock: null,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
       includeSessionCookieRemovals: true,
       onLocalCookieWrite: () => undefined,

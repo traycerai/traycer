@@ -747,7 +747,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     ]);
   });
 
-  it("emits unsuppressed removals on clearSiteInTab and clearRemoteSiteForUser (including cold persisted entries and session cookies)", async () => {
+  it("carries a clear's removals home once, naming no value, on clearSiteInTab and clearRemoteSiteForUser (including cold persisted entries and session cookies)", async () => {
     const entries = new Map<string, HostDirectoryEntry>([
       [
         "live-home",
@@ -810,6 +810,8 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     await networks.clearSiteInTab("tab-clear.test", liveSession);
     await networks.flushPartition(live.partition);
 
+    // Once: the partition's observer, muted for the clear, adds no witnessed
+    // copy naming the partition's own value.
     expect(delivered).toHaveLength(1);
     expect(delivered[0]).toMatchObject({
       hostId: "live-home",
@@ -821,7 +823,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
             domain: "tab-clear.test",
             name: "live_sess",
             path: "/",
-            valueDigest: browserCookieValueDigest("live_sess-value"),
+            valueDigest: null,
           },
         ],
       },
@@ -842,7 +844,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
             domain: "clear-me.test",
             name: "cold_sess",
             path: "/",
-            valueDigest: browserCookieValueDigest("cold_sess-value"),
+            valueDigest: null,
           },
         ],
       },
@@ -937,7 +939,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     ).toEqual(["cold_keep", "dev_live"]);
   });
 
-  it("carries a clear's removals to the home straight after the partition's first attach, through its observer", async () => {
+  it("carries a clear's removals to the home straight after the partition's first attach, once and naming no value", async () => {
     const entries = new Map<string, HostDirectoryEntry>([
       [
         "fresh-home",
@@ -983,7 +985,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
         domain: "tab-clear.test",
         name: "tab_sid",
         path: "/",
-        valueDigest: browserCookieValueDigest("tab_sid-value"),
+        valueDigest: null,
       },
     ]);
 
@@ -994,13 +996,79 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
         domain: "settings-clear.test",
         name: "settings_sid",
         path: "/",
-        valueDigest: browserCookieValueDigest("settings_sid-value"),
+        valueDigest: null,
       },
     ]);
     expect(delivered.every((event) => event.hostId === "fresh-home")).toBe(
       true,
     );
     expect(await freshSession.cookies.get({})).toEqual([]);
+  });
+
+  it("never sends home the session a clear removes, still carries a sign-out just before it, and sends another site's change first", async () => {
+    const entries = new Map<string, HostDirectoryEntry>([
+      [
+        "live-home",
+        makeRemoteEntry({
+          hostId: "live-home",
+          label: "Live Home",
+          kind: "personal",
+          ownerId: "user-a",
+          ownerKind: "user",
+        }),
+      ],
+    ]);
+    const delivered: RemotePartitionObservedDelta[] = [];
+    const networks = makeNetworks({
+      userId: () => "user-a",
+      entries,
+      delivered,
+      online: () => true,
+      onPortOpen: () => undefined,
+    });
+    const live = await networks.ensure("live-home");
+    if (live.kind !== "ready") throw new Error("expected ready");
+    const sess = getOrCreateSession(live.partition);
+    const signedOut = makeCookie({ name: "old_sid", domain: "clear-me.test" });
+    sess.seed(signedOut);
+
+    // All inside one coalescing window: a sign-in and a sign-out on the site
+    // about to be cleared, and a sign-in on another site.
+    sess.setLocal(makeCookie({ name: "fresh", domain: "clear-me.test" }));
+    sess.removeLocalWithCause(signedOut, "explicit");
+    sess.setLocal(makeCookie({ name: "elsewhere", domain: "keep-me.test" }));
+    await clearRemoteSiteForUser("user-a", "clear-me.test");
+    await networks.flushAllPartitions();
+
+    expect(
+      delivered.map((event) => ({
+        domain: event.delta.domain,
+        cookies: event.delta.cookies.map((cookie) => cookie.name),
+        removedKeys: event.delta.removedKeys.toSorted((left, right) =>
+          left.name.localeCompare(right.name),
+        ),
+      })),
+    ).toEqual([
+      { domain: "keep-me.test", cookies: ["elsewhere"], removedKeys: [] },
+      {
+        domain: "clear-me.test",
+        cookies: [],
+        removedKeys: [
+          {
+            domain: "clear-me.test",
+            name: "fresh",
+            path: "/",
+            valueDigest: null,
+          },
+          {
+            domain: "clear-me.test",
+            name: "old_sid",
+            path: "/",
+            valueDigest: null,
+          },
+        ],
+      },
+    ]);
   });
 
   it("suppresses per-key removals on forgetRemoteLoginsForUser, sends forget to each personal home (or queues offline), and skips team homes", async () => {

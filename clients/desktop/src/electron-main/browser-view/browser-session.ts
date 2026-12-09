@@ -331,6 +331,7 @@ function observePrimaryProfileCookieChanges(
       browserCookieDeltaListeners.forEach((listener) => listener(delta));
     },
     now: () => Date.now(),
+    removalGraceClock: () => performance.now(),
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
     includeSessionCookieRemovals: false,
     // The handler is synchronous, so the promise cannot be awaited here. It

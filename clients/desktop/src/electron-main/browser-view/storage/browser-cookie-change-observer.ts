@@ -2,7 +2,7 @@ import type { Cookie } from "electron";
 import type {
   BrowserCookieKey,
   BrowserPrimaryProfileDelta,
-  BrowserRemovedCookieKey,
+  BrowserPrimaryProfileRemovedCookieKey,
   BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
@@ -36,7 +36,9 @@ import { browserStorageCookies, cookieKeyId } from "./browser-storage-state";
  * What counts as WITNESSED is narrower than what counts as changed
  * (universal-sign-in decision 7). A removal reaches `removedKeys` only when it
  * has a non-housekeeping cause and - when `includeSessionCookieRemovals` is
- * `false` (the shared `primary` jar) - it is not a session cookie.
+ * `false` (the shared `primary` jar) - it is not a session cookie. The shared
+ * `primary` jar also marks a removal from its first minute
+ * (`withinRemovalGrace`), for homes on a line that expects it held back.
  */
 
 /** The slice of Electron's `Session["cookies"]` this observer needs. */
@@ -74,6 +76,14 @@ export interface BrowserCookieChangeObserverOptions {
   readonly onLocalCookieWrite: (key: BrowserCookieKey) => void;
   /** Wall clock. It stamps `issuedAt`, which the host orders captures by. */
   readonly now: () => number;
+  /**
+   * A monotonic millisecond clock that times
+   * {@link BROWSER_COOKIE_REMOVAL_GRACE_MS} from attach, so a removal inside
+   * it is marked; `null` for a jar whose removals are never marked (a remote
+   * partition, whose homes never held them back). Wall clock cannot time it:
+   * a step backward would keep marking removals indefinitely.
+   */
+  readonly removalGraceClock: (() => number) | null;
   readonly coalesceWindowMs: number;
   /**
    * Whether removals of session cookies (`expires < 0`) are named in
@@ -126,6 +136,20 @@ const HOUSEKEEPING_REMOVAL_CAUSES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * How long after the `primary` jar's observer attaches its removals are
+ * marked `withinRemovalGrace`.
+ *
+ * Homes on `browser.sessions` 2.6 or older were built with this window: the
+ * desktop withheld every removal for this long after attach, a guard for the
+ * 2026-09-01 boot drop (four keys left a jar nobody was browsing 18 s after
+ * attach, cause unrecorded). The sender drops marked removals for such a home,
+ * so it sees exactly what it was built for. A home on 2.7 or later takes them
+ * all: the housekeeping causes alone keep boot-time cleanup out of
+ * `removedKeys`.
+ */
+export const BROWSER_COOKIE_REMOVAL_GRACE_MS = 60_000;
+
+/**
  * How many unanswered applier writes this observer will remember at once.
  *
  * A mark lives from the applier's `cookies.set` to the insert event that set
@@ -160,7 +184,7 @@ interface CoalescingWindow {
    * Keys seen removed during the window, deduped by their id, each with the
    * digest of the value the removal ended (`browser.sessions@2.7`).
    */
-  readonly removedKeys: Map<string, BrowserRemovedCookieKey>;
+  readonly removedKeys: Map<string, BrowserPrimaryProfileRemovedCookieKey>;
   /**
    * Removals withheld from `removedKeys`, keyed the same way `removedKeys` is
    * so a re-set retracts a withheld claim exactly as it retracts a witnessed
@@ -187,6 +211,8 @@ export class BrowserCookieChangeObserver {
   private readonly inFlightFlushes = new Set<Promise<void>>();
   /** Reference-counted whole-jar suppression (`suppressAll`). */
   private suppressedGlobally = 0;
+  /** Reference-counted one-site suppression (`suppressSite`), by site. */
+  private readonly suppressedSites = new Map<string, number>();
   /**
    * Insert events this observer is still expecting from the observed-sign-in
    * applier, counted per key id.
@@ -220,6 +246,11 @@ export class BrowserCookieChangeObserver {
    * per-scope counter would have to be kept for scopes no window is open on.
    */
   private suppressionEpoch = 0;
+  /**
+   * {@link BrowserCookieChangeObserverOptions.removalGraceClock}'s reading
+   * when this observer started listening, or `null` before {@link attach}.
+   */
+  private attachedAt: number | null = null;
   private listener:
     | ((
         event: unknown,
@@ -248,6 +279,7 @@ export class BrowserCookieChangeObserver {
       this.recordChange(cookie, cause, removed);
     };
     this.listener = listener;
+    this.attachedAt = this.options.removalGraceClock?.() ?? null;
     this.options.cookies.on("changed", listener);
   }
 
@@ -319,6 +351,45 @@ export class BrowserCookieChangeObserver {
   }
 
   /**
+   * One site's suppression, for an instruction that carries its own removals
+   * (a remote partition's site clear): changes to `domain`'s registrable
+   * domain are not observed for the duration of `action`, so they are not
+   * reported a second time as witnessed sign-outs.
+   *
+   * The site's open window is dropped rather than flushed: flushed, it would
+   * send the home a cookie the instruction is about to remove, one frame
+   * ahead of the removal. The keys it watched leave are handed to `action`
+   * to carry with its own, so a sign-out just before the instruction still
+   * reaches the home. Every other open window is flushed and every read
+   * already in flight awaited, so no other site's evidence is dropped and no
+   * read of this site's jar from before the instruction lands after it.
+   */
+  async suppressSite<T>(
+    domain: string,
+    action: (witnessedRemovals: readonly BrowserCookieKey[]) => Promise<T>,
+  ): Promise<T> {
+    const site = registrableDomain(domain) ?? domain;
+    this.suppressedSites.set(site, (this.suppressedSites.get(site) ?? 0) + 1);
+    try {
+      const window = this.windows.get(site);
+      const witnessedRemovals = [...(window?.removedKeys.values() ?? [])].map(
+        ({ domain: keyDomain, name, path }) => ({
+          domain: keyDomain,
+          name,
+          path,
+        }),
+      );
+      if (window !== undefined) this.dropWindow(site);
+      await this.flush();
+      return await action(witnessedRemovals);
+    } finally {
+      const remaining = (this.suppressedSites.get(site) ?? 1) - 1;
+      if (remaining > 0) this.suppressedSites.set(site, remaining);
+      else this.suppressedSites.delete(site);
+    }
+  }
+
+  /**
    * Detaches for good. The epoch moves here too: dropping the open windows
    * cannot reach a flush that is already awaiting its slice, and that slice
    * landing after disposal would emit a delta from an observer the caller has
@@ -360,7 +431,7 @@ export class BrowserCookieChangeObserver {
 
   private recordChange(cookie: Cookie, cause: string, removed: boolean): void {
     const scope = registrableDomain(cookie.domain ?? "");
-    if (scope === null || this.isSuppressed()) return;
+    if (scope === null || this.isSuppressed(scope)) return;
     const normalized = normalizedCookieOf(cookie);
     if (!removed && normalized !== null) {
       const keyId = cookieKeyId(normalized);
@@ -446,7 +517,19 @@ export class BrowserCookieChangeObserver {
       name: normalized.name,
       path: normalized.path,
       valueDigest: browserCookieValueDigest(normalized.value),
+      withinRemovalGrace: this.withinRemovalGrace(),
     });
+  }
+
+  /**
+   * Whether a removal the jar performed now falls inside
+   * {@link BROWSER_COOKIE_REMOVAL_GRACE_MS} of attach. Decided at event time,
+   * like every other answer about a removal.
+   */
+  private withinRemovalGrace(): boolean {
+    const clock = this.options.removalGraceClock;
+    if (clock === null || this.attachedAt === null) return false;
+    return clock() - this.attachedAt < BROWSER_COOKIE_REMOVAL_GRACE_MS;
   }
 
   /** One outstanding applier mark for this key, if there is one to spend. */
@@ -485,7 +568,7 @@ export class BrowserCookieChangeObserver {
   private openWindow(domain: string): CoalescingWindow {
     const window: CoalescingWindow = {
       issuedAt: this.options.now(),
-      removedKeys: new Map<string, BrowserRemovedCookieKey>(),
+      removedKeys: new Map<string, BrowserPrimaryProfileRemovedCookieKey>(),
       suppressedRemovals: new Map<string, SuppressedRemoval>(),
       quietTimer: setTimeout(() => {
         void this.flushWindow(domain);
@@ -499,8 +582,8 @@ export class BrowserCookieChangeObserver {
     return window;
   }
 
-  private isSuppressed(): boolean {
-    return this.suppressedGlobally > 0;
+  private isSuppressed(domain: string): boolean {
+    return this.suppressedGlobally > 0 || this.suppressedSites.has(domain);
   }
 
   private dropAllWindows(): void {
@@ -519,7 +602,7 @@ export class BrowserCookieChangeObserver {
     const window = this.windows.get(domain);
     if (window === undefined) return Promise.resolve();
     this.dropWindow(domain);
-    if (this.isSuppressed()) return Promise.resolve();
+    if (this.isSuppressed(domain)) return Promise.resolve();
     traceSuppressedRemovals(domain, window.suppressedRemovals);
     const epoch = this.suppressionEpoch;
     const task = this.runFlushTask(domain, window, epoch);
@@ -576,7 +659,7 @@ export class BrowserCookieChangeObserver {
     failed: CoalescingWindow,
     epoch: number,
   ): void {
-    if (this.suppressionEpoch !== epoch || this.isSuppressed()) return;
+    if (this.suppressionEpoch !== epoch || this.isSuppressed(domain)) return;
     if (failed.failedReads >= FAILED_READ_RETRIES) return;
     const window = this.windows.get(domain) ?? this.openWindow(domain);
     for (const [keyId, key] of failed.removedKeys) {
@@ -591,7 +674,7 @@ export class BrowserCookieChangeObserver {
    */
   private async readSlice(
     domain: string,
-    removedKeys: ReadonlyMap<string, BrowserRemovedCookieKey>,
+    removedKeys: ReadonlyMap<string, BrowserPrimaryProfileRemovedCookieKey>,
     issuedAt: number,
   ): Promise<BrowserPrimaryProfileDelta> {
     // `get({ domain })` already answers with the domain and its subdomains;
@@ -619,9 +702,9 @@ export class BrowserCookieChangeObserver {
  * artifact.
  */
 function removedKeysNotPresent(
-  removed: ReadonlyMap<string, BrowserRemovedCookieKey>,
+  removed: ReadonlyMap<string, BrowserPrimaryProfileRemovedCookieKey>,
   present: readonly BrowserStorageCookie[],
-): readonly BrowserRemovedCookieKey[] {
+): readonly BrowserPrimaryProfileRemovedCookieKey[] {
   const presentIds = new Set(present.map((cookie) => cookieKeyId(cookie)));
   return [...removed.entries()].flatMap(([id, key]) =>
     presentIds.has(id) ? [] : [key],

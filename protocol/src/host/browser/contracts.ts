@@ -392,6 +392,28 @@ export type BrowserRemovedCookieKey = z.infer<
   typeof browserRemovedCookieKeySchema
 >;
 
+/**
+ * A key the sender watched leave its shared `primary` jar
+ * (`browser.sessions@2.7`).
+ *
+ * `withinRemovalGrace` marks a removal made in the first minute after the
+ * sender's observer attached. A home on 2.7 or later reads nothing into it. A
+ * home on 2.6 or older was built expecting removals from that minute to be
+ * held back, so a sender drops marked removals when it projects a frame for
+ * such a home (`projectBrowserSessionsClientFrameToV26`).
+ */
+export const browserPrimaryProfileRemovedCookieKeySchema = lazySchema(() =>
+  z
+    .object({
+      ...browserRemovedCookieKeySchema.shape,
+      withinRemovalGrace: z.boolean().default(false),
+    })
+    .strict(),
+);
+export type BrowserPrimaryProfileRemovedCookieKey = z.infer<
+  typeof browserPrimaryProfileRemovedCookieKeySchema
+>;
+
 /** Frozen 2.0-2.6 `primaryProfileDelta` shape (keys without a value digest). */
 export const browserPrimaryProfileDeltaV26Schema = lazySchema(() =>
   z
@@ -429,7 +451,7 @@ export const browserPrimaryProfileDeltaSchema = lazySchema(() =>
   z
     .object({
       ...browserPrimaryProfileDeltaV26Schema.shape,
-      removedKeys: z.array(browserRemovedCookieKeySchema),
+      removedKeys: z.array(browserPrimaryProfileRemovedCookieKeySchema),
     })
     .strict(),
 );
@@ -2451,13 +2473,22 @@ export function projectBrowserSessionsClientFrameToV25(
 /**
  * A live client frame as a 2.6 peer may receive it: removed keys without the
  * 2.7 value digest, which that peer's strict arms reject. Its removal is then
- * unconditional, as every removal was before 2.7.
+ * unconditional, as every removal was before 2.7. A primary-jar removal made
+ * within the sender's first minute is dropped, as a sender on that peer's line
+ * held it back (`withinRemovalGrace`).
  */
 export function projectBrowserSessionsClientFrameToV26(
   frame: BrowserSessionsClientFrame,
 ): BrowserSessionsClientFrameV26 {
   switch (frame.kind) {
     case "primaryProfileDelta":
+      return {
+        ...frame,
+        removedKeys: frame.removedKeys.flatMap(
+          ({ domain, name, path, withinRemovalGrace }) =>
+            withinRemovalGrace ? [] : [{ domain, name, path }],
+        ),
+      };
     case "remotePartitionCookiesDelta":
       return {
         ...frame,

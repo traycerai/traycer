@@ -432,6 +432,7 @@ describe("clearBrowserSite delta behaviour", () => {
       cookies: session.cookies,
       emit: (delta) => deltas.push(delta),
       now: () => 1_000,
+      removalGraceClock: null,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
       includeSessionCookieRemovals: false,
       onLocalCookieWrite: () => undefined,
@@ -481,6 +482,7 @@ describe("clearBrowserSite delta behaviour", () => {
           name: cookie.name,
           path: cookie.path,
           valueDigest: browserCookieValueDigest(cookie.value),
+          withinRemovalGrace: false,
         }))
         .sort(byName);
       // Pin the positive count first: comparing two empty arrays would pass

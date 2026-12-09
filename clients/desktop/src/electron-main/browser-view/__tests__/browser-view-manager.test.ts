@@ -9950,6 +9950,7 @@ describe("BrowserViewManager last-tab cookie observer flush (RT-5B)", () => {
       emit: (delta) => deltas.push(delta),
       onLocalCookieWrite: () => undefined,
       now: () => Date.now(),
+      removalGraceClock: null,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
       includeSessionCookieRemovals: true,
     });

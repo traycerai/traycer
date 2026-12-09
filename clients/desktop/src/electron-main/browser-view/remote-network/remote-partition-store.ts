@@ -4,7 +4,7 @@ import { readdir, readFile, rename } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import {
-  browserRemovedCookieKeySchema,
+  browserCookieKeySchema,
   type BrowserRemotePartitionCookiesDelta,
   type BrowserRemovedCookieKey,
   type BrowserStorageCookie,
@@ -50,14 +50,32 @@ export const MAX_PENDING_REMOTE_REMOVALS = 16_384;
 /** Removed keys per replayed delta frame, so no single frame grows with the queue. */
 export const PENDING_REMOVAL_DELTA_BATCH = 500;
 
+// The released row shape: a desktop older than `browser.sessions@2.7` reads
+// these rows strictly, so the value digest a removal names is kept apart (see
+// REMOVAL_DIGESTS_FILE_NAME).
 const pendingRemovalSchema = z.strictObject({
   domain: z.string().min(1),
-  // With the value digest its removal carries; a row an older desktop wrote
-  // reads as having none, and its removal stays unconditional.
-  key: browserRemovedCookieKeySchema,
+  key: browserCookieKeySchema,
   capturedAt: z.number(),
 });
 type PendingRemotePartitionRemoval = z.infer<typeof pendingRemovalSchema>;
+
+/**
+ * The value digest each pending removal names (`browser.sessions@2.7`), kept
+ * beside the index rather than in its rows. A desktop older than 2.7 reads
+ * the index strictly: a row with a field it does not know is unreadable, and
+ * an unreadable row costs that home's sign-ins on this Mac. It never reads
+ * this file. A row with no digest here names no value, as every removal did
+ * before 2.7, so a lost or stale file only makes a removal unconditional.
+ * Keyed by {@link pendingRemovalDigestId}.
+ */
+const REMOVAL_DIGESTS_FILE_NAME =
+  "browser-remote-partition-removal-digests.json";
+const removalDigestsSchema = z.strictObject({
+  digests: z.record(z.string(), z.string()),
+});
+type RemovalDigests = z.infer<typeof removalDigestsSchema>;
+const EMPTY_REMOVAL_DIGESTS: RemovalDigests = { digests: {} };
 
 const indexEntrySchema = z.strictObject({
   userId: z.string().min(1),
@@ -97,6 +115,9 @@ const EMPTY_INDEX: RemotePartitionIndex = { entries: [] };
 
 let store: StrictJsonFileStore<RemotePartitionIndex> | null = null;
 let persisted: readonly RemotePartitionEntry[] = [];
+let digestStore: StrictJsonFileStore<RemovalDigests> | null = null;
+/** Every pending row's digest, as {@link REMOVAL_DIGESTS_FILE_NAME} holds it. */
+let removalDigests: ReadonlyMap<string, string> = new Map();
 /** In-memory partitions opened this run: nothing on disk, so no index row. */
 const inMemory = new Map<string, RemotePartitionEntry>();
 /**
@@ -142,6 +163,13 @@ export async function initRemotePartitionStore(
     EMPTY_INDEX,
     (value) => indexSchema.safeParse(value).data ?? EMPTY_INDEX,
   );
+  digestStore = createJsonFileStore<RemovalDigests>(
+    join(dirname(filePath), REMOVAL_DIGESTS_FILE_NAME),
+    EMPTY_REMOVAL_DIGESTS,
+    (value) =>
+      removalDigestsSchema.safeParse(value).data ?? EMPTY_REMOVAL_DIGESTS,
+  );
+  removalDigests = new Map(Object.entries((await digestStore.load()).digests));
   const read = await readIndexRows(filePath);
   persisted = read.entries;
   if (read.damaged && (await setDamagedIndexAside(filePath))) {
@@ -327,6 +355,53 @@ function runSerialized<T>(action: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/** One pending row as both files name it: partition, domain, key and time. */
+function pendingRemovalDigestId(
+  partition: string,
+  removal: PendingRemotePartitionRemoval,
+): string {
+  return [
+    partition,
+    removal.domain,
+    cookieKeyId(removal.key),
+    String(removal.capturedAt),
+  ].join("\u0000");
+}
+
+/**
+ * Writes the digests of the rows the index now holds, with `recorded` for rows
+ * just recorded (`null` for one that names no value), and drops every other.
+ * After the index, and best-effort: a digest that fails to reach disk leaves
+ * its removal naming no value after a restart, never a removal lost.
+ */
+async function writeRemovalDigests(
+  recorded: ReadonlyMap<string, string | null>,
+): Promise<void> {
+  const live = new Set(
+    persisted.flatMap((entry) =>
+      entry.pendingRemovals.map((removal) =>
+        pendingRemovalDigestId(entry.partition, removal),
+      ),
+    ),
+  );
+  const next = new Map(removalDigests);
+  for (const [id, digest] of recorded) {
+    if (digest === null) next.delete(id);
+    else next.set(id, digest);
+  }
+  removalDigests = new Map([...next].filter(([id]) => live.has(id)));
+  if (digestStore === null) return;
+  try {
+    await digestStore.saveStrict({
+      digests: Object.fromEntries(removalDigests),
+    });
+  } catch (error) {
+    log.warn("[remote-network] pending removal digests not written", {
+      error: describeLogError(error),
+    });
+  }
+}
+
 function emptyEntry(entry: RemotePartitionRecordInput): RemotePartitionEntry {
   return {
     userId: entry.userId,
@@ -424,6 +499,7 @@ export function recordPendingRemotePartitionForget(
     );
     await store.saveStrict({ entries: next });
     persisted = next;
+    await writeRemovalDigests(new Map());
   });
 }
 
@@ -509,7 +585,8 @@ export function recordPendingRemotePartitionRemovals(input: {
       merged.set(`${item.domain}\u0000${id}`, item);
     }
     let added = false;
-    for (const key of input.removedKeys) {
+    const recordedDigests = new Map<string, string | null>();
+    for (const { valueDigest, ...key } of input.removedKeys) {
       const id = cookieKeyId(key);
       if (presentIds.has(id)) continue;
       const mapKey = `${input.domain}\u0000${id}`;
@@ -518,11 +595,12 @@ export function recordPendingRemotePartitionRemovals(input: {
         prior === undefined
           ? input.capturedAt
           : Math.max(prior.capturedAt, input.capturedAt);
-      merged.set(mapKey, {
-        domain: input.domain,
-        key,
-        capturedAt,
-      });
+      const removal = { domain: input.domain, key, capturedAt };
+      merged.set(mapKey, removal);
+      recordedDigests.set(
+        pendingRemovalDigestId(existing.partition, removal),
+        valueDigest,
+      );
       added = true;
     }
     if (!pruned && !added) return;
@@ -545,10 +623,12 @@ export function recordPendingRemotePartitionRemovals(input: {
     );
     await store.saveStrict({ entries: next });
     persisted = next;
+    await writeRemovalDigests(recordedDigests);
   });
 }
 
 function groupPendingRemovalsByDomain(
+  partition: string,
   removals: readonly PendingRemotePartitionRemoval[],
 ): readonly BrowserRemotePartitionCookiesDelta[] {
   const buckets = new Map<
@@ -561,15 +641,20 @@ function groupPendingRemovalsByDomain(
   >();
   for (const item of removals) {
     const key = `${item.domain}\u0000${item.capturedAt}`;
+    const removedKey: BrowserRemovedCookieKey = {
+      ...item.key,
+      valueDigest:
+        removalDigests.get(pendingRemovalDigestId(partition, item)) ?? null,
+    };
     const existing = buckets.get(key);
     if (existing === undefined) {
       buckets.set(key, {
         domain: item.domain,
         capturedAt: item.capturedAt,
-        removedKeys: [item.key],
+        removedKeys: [removedKey],
       });
     } else {
-      existing.removedKeys.push(item.key);
+      existing.removedKeys.push(removedKey);
     }
   }
   return [...buckets.values()]
@@ -617,6 +702,7 @@ export function flushPendingRemotePartitionWriteBack(
     const existing = persisted[index];
     if (existing === undefined) return true;
     const pendingRemovalDeltas = groupPendingRemovalsByDomain(
+      existing.partition,
       existing.pendingRemovals,
     );
     if (
@@ -644,6 +730,7 @@ export function flushPendingRemotePartitionWriteBack(
     );
     await store.saveStrict({ entries: next });
     persisted = next;
+    await writeRemovalDigests(new Map());
     return true;
   });
 }
@@ -718,6 +805,7 @@ async function removeNow(
     }
     await store.saveStrict({ entries: next });
     persisted = next;
+    await writeRemovalDigests(new Map());
   }
   if (
     sweep !== null &&

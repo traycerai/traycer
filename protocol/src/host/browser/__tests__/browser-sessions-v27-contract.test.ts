@@ -41,7 +41,7 @@ const primaryDelta = {
   hasBinaryPayload: false,
   domain: "example.com",
   cookies: [sampleCookie],
-  removedKeys: [removedWithDigest],
+  removedKeys: [{ ...removedWithDigest, withinRemovalGrace: false }],
   issuedAt: 1_000,
 } as const;
 
@@ -89,19 +89,21 @@ describe("browser.sessions@2.7 contract", () => {
   });
 
   it("carries a removed key's value digest on both deltas, and reads a 2.6 sender's key as having none", () => {
-    for (const frame of [primaryDelta, remotePartitionDelta]) {
+    const bareKey = { domain: "example.com", name: "sid", path: "/" };
+    for (const [frame, bareRead] of [
+      [
+        primaryDelta,
+        { ...bareKey, valueDigest: null, withinRemovalGrace: false },
+      ],
+      [remotePartitionDelta, { ...bareKey, valueDigest: null }],
+    ] as const) {
       expect(browserSessionsClientFrameSchema.parse(frame)).toEqual(frame);
       expect(
         browserSessionsClientFrameSchema.parse({
           ...frame,
-          removedKeys: [{ domain: "example.com", name: "sid", path: "/" }],
+          removedKeys: [bareKey],
         }),
-      ).toEqual({
-        ...frame,
-        removedKeys: [
-          { domain: "example.com", name: "sid", path: "/", valueDigest: null },
-        ],
-      });
+      ).toEqual({ ...frame, removedKeys: [bareRead] });
       expect(
         browserSessionsClientFrameSchema.safeParse({
           ...frame,
@@ -134,6 +136,39 @@ describe("browser.sessions@2.7 contract", () => {
         removedKeys: [{ domain: "example.com", name: "sid", path: "/" }],
       },
     );
+  });
+
+  it("drops a primary-jar removal from the sender's first minute for a 2.6 or older peer, and sends it at 2.7", () => {
+    const firstMinute = {
+      domain: "example.com",
+      name: "early",
+      path: "/",
+      valueDigest: null,
+      withinRemovalGrace: true,
+    };
+    const frame = browserSessionsClientFrameSchema.parse({
+      ...primaryDelta,
+      removedKeys: [...primaryDelta.removedKeys, firstMinute],
+    });
+    if (frame.kind !== "primaryProfileDelta") {
+      throw new Error("expected a primaryProfileDelta");
+    }
+    expect(frame.removedKeys).toEqual([
+      ...primaryDelta.removedKeys,
+      firstMinute,
+    ]);
+
+    const bareKeys = [{ domain: "example.com", name: "sid", path: "/" }];
+    expect(
+      browserSessionsClientFrameV26Schema.parse(
+        projectBrowserSessionsClientFrameToV26(frame),
+      ),
+    ).toEqual({ ...primaryDelta, removedKeys: bareKeys });
+    expect(
+      browserSessionsClientFrameV25Schema.parse(
+        projectBrowserSessionsClientFrameToV25(frame),
+      ),
+    ).toEqual({ ...primaryDelta, removedKeys: bareKeys });
   });
 
   it("digests a value as the first 16 bytes of its SHA-256, base64url", () => {

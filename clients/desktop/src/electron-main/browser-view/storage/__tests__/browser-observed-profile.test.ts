@@ -1295,6 +1295,7 @@ describe("observed sign-in echo", () => {
       cookies: harness.jar,
       emit: (delta) => deltas.push(delta),
       now: () => Date.now(),
+      removalGraceClock: null,
       // This test is about additions, which no removal guard touches, so one
       // faked clock answers for both.
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,

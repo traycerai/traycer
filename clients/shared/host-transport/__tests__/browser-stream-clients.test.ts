@@ -1785,4 +1785,55 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     ]);
     stream27.close();
   });
+
+  it("withholds a primary-jar removal from the desktop's first minute from a 2.6 home, and sends it to a 2.7 home", () => {
+    const primaryDelta: BrowserSessionsClientFrame = {
+      kind: "primaryProfileDelta",
+      hasBinaryPayload: false,
+      domain: "example.com",
+      cookies: [],
+      removedKeys: [
+        {
+          domain: "example.com",
+          name: "early",
+          path: "/",
+          valueDigest: "digest-of-early",
+          withinRemovalGrace: true,
+        },
+        {
+          domain: "example.com",
+          name: "later",
+          path: "/",
+          valueDigest: "digest-of-later",
+          withinRemovalGrace: false,
+        },
+      ],
+      issuedAt: 1_000,
+    };
+    const sentAtMinor = (minor: number): unknown[] => {
+      const { factory, sockets } = makeFactory();
+      const stream = new BrowserSessionsStreamClient({
+        wsStreamClient: makeClient(factory),
+        scope: { kind: "epic", epicId: "epic-1" },
+        callbacks: {
+          onServerFrame: () => undefined,
+          onConnectionStatus: () => undefined,
+        },
+      });
+      completeHandshakeAtBrowserSessionsMinor(sockets[0], minor);
+      const sentBefore = sockets[0].textSent.length;
+      stream.sendClientFrame(primaryDelta);
+      const sent = sockets[0].textSent.slice(sentBefore).map(parseSent);
+      stream.close();
+      return sent;
+    };
+
+    expect(sentAtMinor(6)).toEqual([
+      {
+        ...primaryDelta,
+        removedKeys: [{ domain: "example.com", name: "later", path: "/" }],
+      },
+    ]);
+    expect(sentAtMinor(7)).toEqual([primaryDelta]);
+  });
 });

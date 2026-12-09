@@ -3,12 +3,13 @@ import type { Cookie } from "electron";
 import type {
   BrowserCookieKey,
   BrowserPrimaryProfileDelta,
-  BrowserRemovedCookieKey,
+  BrowserPrimaryProfileRemovedCookieKey,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
 import {
   BROWSER_COOKIE_DELTA_MAX_WAIT_MS,
   BROWSER_COOKIE_DELTA_WINDOW_MS,
+  BROWSER_COOKIE_REMOVAL_GRACE_MS,
   BrowserCookieChangeObserver,
   type BrowserCookieChangeSource,
 } from "../browser-cookie-change-observer";
@@ -171,19 +172,26 @@ const localWrites: BrowserCookieKey[] = [];
 
 /**
  * A removed key as the observer names it: with the digest of the value the
- * jar dropped, which for a fixture cookie is `<name>-value`.
+ * jar dropped, which for a fixture cookie is `<name>-value`, and unmarked.
  */
-function removedKey(domain: string, name: string): BrowserRemovedCookieKey {
+function removedKey(
+  domain: string,
+  name: string,
+): BrowserPrimaryProfileRemovedCookieKey {
   return {
     domain,
     name,
     path: "/",
     valueDigest: browserCookieValueDigest(`${name}-value`),
+    withinRemovalGrace: false,
   };
 }
 
-/** An attached observer configured as the shared `primary` jar's is. */
-function makeObserver(
+/** The `primary` jar's monotonic clock, apart from the faked wall clock. */
+let removalGraceClockMs = 0;
+
+/** An observer configured as the shared `primary` jar's is, attached now. */
+function attachPrimaryObserver(
   source: BrowserCookieChangeSource,
   deltas: BrowserPrimaryProfileDelta[],
 ): BrowserCookieChangeObserver {
@@ -191,11 +199,25 @@ function makeObserver(
     cookies: source,
     emit: (delta) => deltas.push(delta),
     now: () => Date.now(),
+    removalGraceClock: () => removalGraceClockMs,
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
     includeSessionCookieRemovals: false,
     onLocalCookieWrite: (key) => localWrites.push(key),
   });
   observer.attach();
+  return observer;
+}
+
+/**
+ * The same observer past its first minute, so its removals are unmarked; the
+ * first minute has its own tests.
+ */
+function makeObserver(
+  source: BrowserCookieChangeSource,
+  deltas: BrowserPrimaryProfileDelta[],
+): BrowserCookieChangeObserver {
+  const observer = attachPrimaryObserver(source, deltas);
+  removalGraceClockMs += BROWSER_COOKIE_REMOVAL_GRACE_MS;
   return observer;
 }
 
@@ -205,6 +227,7 @@ beforeEach(() => {
   // is an absence.
   vi.clearAllMocks();
   localWrites.length = 0;
+  removalGraceClockMs = 0;
 });
 
 afterEach(() => {
@@ -673,6 +696,7 @@ describe("BrowserCookieChangeObserver removedKeys (ticket 14)", () => {
         name: expectedCapturedCookie.name,
         path: expectedCapturedCookie.path,
         valueDigest: browserCookieValueDigest(expectedCapturedCookie.value),
+        withinRemovalGrace: false,
       },
     ]);
     expect(Object.keys(delta.removedKeys[0] ?? {}).sort()).toEqual([
@@ -680,6 +704,7 @@ describe("BrowserCookieChangeObserver removedKeys (ticket 14)", () => {
       "name",
       "path",
       "valueDigest",
+      "withinRemovalGrace",
     ]);
 
     observer.dispose();
@@ -906,6 +931,7 @@ describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
         name: "sid",
         path: "/",
         valueDigest: browserCookieValueDigest("session-v1"),
+        withinRemovalGrace: false,
       },
     ]);
 
@@ -933,6 +959,32 @@ describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
     expect(log.debug).not.toHaveBeenCalled();
     expect(log.info).not.toHaveBeenCalled();
 
+    observer.dispose();
+  });
+});
+
+describe("BrowserCookieChangeObserver first-minute removals", () => {
+  it("marks a primary-jar removal made within a minute of attach, as of when it happened, and none after", async () => {
+    const source = new FakeCookieChangeSource();
+    const early = makeCookie({ name: "early", domain: "example.com" });
+    const late = makeCookie({ name: "late", domain: "example.com" });
+    source.seed(early);
+    source.seed(late);
+    const deltas: BrowserPrimaryProfileDelta[] = [];
+    const observer = attachPrimaryObserver(source, deltas);
+
+    removalGraceClockMs = BROWSER_COOKIE_REMOVAL_GRACE_MS - 1;
+    source.remove(early);
+    // Its window closes after the minute is up: the mark is the removal's own.
+    removalGraceClockMs = BROWSER_COOKIE_REMOVAL_GRACE_MS;
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+    source.remove(late);
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+
+    expect(deltas.map((delta) => delta.removedKeys)).toEqual([
+      [{ ...removedKey("example.com", "early"), withinRemovalGrace: true }],
+      [removedKey("example.com", "late")],
+    ]);
     observer.dispose();
   });
 });
@@ -1083,6 +1135,7 @@ function makeRemoteObserver(
     cookies: source,
     emit: (delta) => deltas.push(delta),
     now: () => Date.now(),
+    removalGraceClock: null,
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
     includeSessionCookieRemovals: true,
     onLocalCookieWrite: (key) => localWrites.push(key),

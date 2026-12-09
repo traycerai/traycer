@@ -746,6 +746,10 @@ describe("browser.sessions@2.0 primary-profile cookie delta (ticket 06)", () => 
     expect(parsed.data).toEqual({
       ...clientFrame,
       cookies: [{ ...COOKIE, partitionKey: null }],
+      // A key from a sender before 2.7 names no value and no first minute.
+      removedKeys: [
+        { ...COOKIE_KEY, valueDigest: null, withinRemovalGrace: false },
+      ],
     });
   });
 

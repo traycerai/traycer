@@ -55,6 +55,7 @@ async function load() {
     cookies,
     emit: (delta) => deltas.push(delta),
     now: () => Date.now(),
+    removalGraceClock: null,
     coalesceWindowMs: 50,
     includeSessionCookieRemovals: true,
     onLocalCookieWrite: () => undefined,
