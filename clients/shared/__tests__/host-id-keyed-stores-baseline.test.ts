@@ -57,6 +57,10 @@ type BaselineEntry =
        * through the session cache (`liveRemoteSessionHostIds`) and the fence
        * that keeps an earlier connection's answer out (the session
        * generation). Never for a store that survives its session.
+       *
+       * A closed list, not a reason anyone can write: only the keys in
+       * {@link SESSION_LIFETIME_KEYS} may carry it, and adding a key needs the
+       * head's ruling.
        */
       readonly class: "SESSION-LIFETIME";
       readonly reason: string;
@@ -74,6 +78,32 @@ const RULING_TEXT: Readonly<Record<"G1" | "G3" | "G4", string>> = {
 };
 
 const HOST_ID_LIFETIME_REF = /^(?:desktop|cli)-v1\.5\.4:[^:]+:\d+(?:-\d+)?$/;
+
+/** The only stores ruled to carry `SESSION-LIFETIME`; a key is added by the head's ruling. */
+const SESSION_LIFETIME_KEYS: ReadonlySet<string> = new Set([
+  "shared/host-transport/remote/pool-session-presence.ts::versionRefusals",
+]);
+
+/**
+ * The `SESSION-LIFETIME` entries of `baseline` that break the class: a key
+ * not on {@link SESSION_LIFETIME_KEYS}, whatever its reason says, or a listed
+ * key whose reason does not name its clearing path and its fence.
+ */
+function sessionLifetimeViolations(
+  baseline: Readonly<Record<string, BaselineEntry>>,
+): string[] {
+  return Object.entries(baseline)
+    .filter(
+      ([key, entry]) =>
+        entry.class === "SESSION-LIFETIME" &&
+        !(
+          SESSION_LIFETIME_KEYS.has(key) &&
+          entry.reason.includes("liveRemoteSessionHostIds") &&
+          entry.reason.includes("session generation")
+        ),
+    )
+    .map(([key]) => key);
+}
 
 /** The stores round V keys by owner: none may be listed, or a string key would pass. */
 const OWNER_KEYED: readonly string[] = [
@@ -293,7 +323,7 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "gui-app/src/lib/host/return-watch.ts::held": {
     class: "NOT-AN-ANSWER",
     reason:
-      "The remote sessions this window's return watch holds, one per computer the selection names, each with the owner identity and auth epoch it was built for: an entry is closed and dropped when its computer leaves the selection's return-watch list or the directory's dialable rows, when that identity or epoch changes, and on dispose. The one fact it acts on, a held session's terminal fatal, is read from the session and is replaced when the directory moves",
+      "The remote sessions this window's return watch holds, one per computer the selection names, each with the owner identity and auth epoch it was built for: an entry is closed and dropped when its computer leaves the selection's return-watch list or the directory's dialable rows, when that identity or epoch changes, and on dispose. A session the app closed itself, with no fatal, is dropped at the next reconcile and rebuilt at once. The one fact it acts on, a held session's terminal fatal, is read from the session and is replaced when the directory moves",
   },
   "gui-app/src/lib/host/return-watch.ts::wanted": {
     class: "NOT-AN-ANSWER",
@@ -685,18 +715,26 @@ describe("host-id-keyed stores of host and mint answers", () => {
     expect(bad).toEqual([]);
   });
 
-  it("gives every session-lifetime entry its clearing path through the session cache and its fence", () => {
-    const bad = Object.entries(BASELINE)
-      .filter(
-        ([, entry]) =>
-          entry.class === "SESSION-LIFETIME" &&
-          !(
-            entry.reason.includes("liveRemoteSessionHostIds") &&
-            entry.reason.includes("session generation")
-          ),
-      )
-      .map(([key]) => key);
-    expect(bad).toEqual([]);
+  it("gives session-lifetime only to the ruled keys, each naming its clearing path through the session cache and its fence", () => {
+    expect(sessionLifetimeViolations(BASELINE)).toEqual([]);
+  });
+
+  it("fails a session-lifetime entry that is not on the ruled list, even with the right words, and a listed one without them", () => {
+    const rightWords =
+      "Cleared through `liveRemoteSessionHostIds(userId)`; fenced by the session generation";
+    expect(
+      sessionLifetimeViolations({
+        "shared/probe.ts::unlisted": {
+          class: "SESSION-LIFETIME",
+          reason: rightWords,
+        },
+        "shared/host-transport/remote/pool-session-presence.ts::versionRefusals":
+          { class: "SESSION-LIFETIME", reason: "Kept per pool host id" },
+      }),
+    ).toEqual([
+      "shared/probe.ts::unlisted",
+      "shared/host-transport/remote/pool-session-presence.ts::versionRefusals",
+    ]);
   });
 
   it("holds the three rulings to the owner's sentence they record", () => {
