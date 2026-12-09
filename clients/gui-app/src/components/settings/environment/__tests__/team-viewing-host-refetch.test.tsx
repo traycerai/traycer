@@ -5,11 +5,14 @@ import type { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostRpcRegistry } from "@/lib/host";
 import {
   HostRpcError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { TeamProviderLiveFacts } from "@/components/settings/environment/team-provider-live-facts";
+import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
@@ -105,7 +108,9 @@ const viewingHost: EnvironmentHostRecordV12 = {
  * asked a second time, when it names it offline. `secondAnswer` settles when
  * the second ask is answered; `answers` counts every answer so far.
  */
-function mountPage(providersList: () => never) {
+function mountPage(
+  providersList: () => ResponseOfMethod<HostRpcRegistry, "providers.list">,
+) {
   let answers = 0;
   let release: () => void = () => undefined;
   const secondAnswer = new Promise<void>((resolve) => {
@@ -135,9 +140,16 @@ function mountPage(providersList: () => never) {
   return { harness, secondAnswer, answers: () => answers };
 }
 
-/** Nothing is fetching, so no host-list ask is in flight or about to start. */
+/** No host-list ask is in flight, and the list was answered once. */
 function expectNoRefetch(queryClient: QueryClient, answers: number): void {
-  expect(queryClient.isFetching()).toBe(0);
+  expect(
+    queryClient.isFetching({
+      queryKey: hostQueryKeys.methodScope(
+        ENVIRONMENT_CLOUD_QUERY_SCOPE,
+        "environment.host.list",
+      ),
+    }),
+  ).toBe(0);
   expect(answers).toBe(1);
 }
 
@@ -171,7 +183,7 @@ describe("TeamViewingHostBinding, a failed read from the viewing host", () => {
     const page = mountPage(() => {
       answered();
       const state = providerState("claude-code", { mcp: false, skills: false });
-      return { providers: [state], native: null } as never;
+      return { providers: [state], native: null };
     });
     await viewingRead;
     await page.harness.queryClient.refetchQueries({
