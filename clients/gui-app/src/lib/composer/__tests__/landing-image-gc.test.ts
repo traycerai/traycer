@@ -332,8 +332,9 @@ describe("landing-image-gc", () => {
     m.gc.markLandingDraftsReady();
     await flush();
 
-    // Bytes pasted (IDB + session) but the node has NOT been inserted yet, so the
-    // hash is in neither the persisted drafts nor the live editor.
+    // Bytes stored (IDB + session) by a write its caller ended without inserting
+    // the node: the hash is in neither the persisted drafts nor the live editor,
+    // and no write holds it, so the session alone stands between it and a sweep.
     const imageWrite = m.store.startImageWrite();
     const pasted = await imageWrite.put(bytesOf([20, 21, 22]));
     imageWrite.end();

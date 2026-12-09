@@ -1713,7 +1713,11 @@ onLandingImagesDeleted(() => {
   writer.inFlight = null;
   writer.inFlightHashByInline = new Map();
   writer.generation += 1;
-  if (inFlight !== null && writer.pending === null) schedule(inFlight);
+  // With a write of its own: the overtaken run ends its write when it settles,
+  // and must not end the holds of this one. Only an IndexedDB deletion calls
+  // this, and a write there carries no clear lifetime, so nothing else moves.
+  if (inFlight !== null && writer.pending === null)
+    schedule({ ...inFlight, images: startImageWrite() });
 });
 
 // A window that goes away mid-pause still keeps what its boxes held.

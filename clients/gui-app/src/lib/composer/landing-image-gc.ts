@@ -141,12 +141,13 @@ export function landingDraftsReady(): boolean {
 
 /**
  * Reclaim image bytes/session entries no longer referenced. No-op until ready
- * [C1]. IDB orphans exclude both the live roots and the current session keys —
- * the session is a delete-root that protects a just-pasted, not-yet-inserted
- * hash [C2]. Session entries that have left the live roots are released, so a
- * close/submit promptly frees the object-URL; their (now session-free) bytes are
- * reclaimed by the next sweep (or the cold-start sweep, where the session is
- * empty and every unreferenced byte is collected in one pass).
+ * [C1]. IDB orphans exclude the live roots, the current session keys and what
+ * an open write holds — the session is a delete-root that protects a
+ * just-pasted, not-yet-inserted hash [C2]. Session entries that have left the
+ * live roots and that no open write holds are released, so a close/submit
+ * promptly frees the object-URL; their (now session-free) bytes are reclaimed by
+ * the next sweep (or the cold-start sweep, where the session is empty and every
+ * unreferenced byte is collected in one pass).
  */
 export async function reconcile(): Promise<void> {
   if (!draftsReady) return;

@@ -670,6 +670,85 @@ describe("a wipe of the image database under a running window", () => {
     expect(await rawGet(IMAGES_DB, "bytes", storedHash())).toBeDefined();
   });
 
+  it("holds the hash its rescheduled write stores again after the overtaken write ended its own", async () => {
+    const IMAGE_STORE = "@/lib/composer/landing-image-store";
+    // Each put answers once its gate opens, after the real put has run: the
+    // first for the write the deletion overtakes, the second for the one it
+    // reschedules.
+    const opens: Array<() => void> = [];
+    const gates = [0, 1].map(
+      () =>
+        new Promise<void>((resolve) => {
+          opens.push(resolve);
+        }),
+    );
+    let puts = 0;
+    let stored = (): void => undefined;
+    const rescheduledStored = new Promise<void>((resolve) => {
+      stored = resolve;
+    });
+    let overtakenEnded = (): void => undefined;
+    const ended = new Promise<void>((resolve) => {
+      overtakenEnded = resolve;
+    });
+    vi.doMock(IMAGE_STORE, async (importOriginal) => {
+      const real = await importOriginal<typeof LandingImageStore>();
+      return {
+        ...real,
+        startImageWrite: () => {
+          const write = real.startImageWrite();
+          return {
+            put: async (bytes: ImageBytes): Promise<string> => {
+              const at = puts;
+              puts += 1;
+              const hash = await write.put(bytes);
+              if (at === 1) stored();
+              await gates[at];
+              return hash;
+            },
+            end: () => {
+              write.end();
+              overtakenEnded();
+            },
+          };
+        },
+      };
+    });
+    onTestFinished(() => {
+      vi.doUnmock(IMAGE_STORE);
+    });
+    app = await restart();
+    const images = await import("@/lib/composer/landing-image-store");
+    app.drafts.getState().typeThreadBox(BOT_ID, "channel", {
+      text: "pic",
+      content: boxDoc("pic", [INLINE_IMAGE]),
+      held: [],
+    });
+    await vi.advanceTimersByTimeAsync(
+      app.storage.BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS,
+    );
+    expect(await deleteDatabaseOutcome(IMAGES_DB)).toBe("deleted");
+
+    // The overtaken write settles and ends its write first.
+    opens[0]();
+    await ended;
+    await vi.advanceTimersByTimeAsync(
+      app.storage.BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS,
+    );
+    await rescheduledStored;
+
+    const held = images.writeHeldHashKeys();
+    expect(held).toHaveLength(1);
+
+    opens[1]();
+    await waitForStore(
+      app,
+      (document) => document?.[BOT_ID]?.channel?.text === "pic",
+    );
+    expect(held).toEqual([storedHash()]);
+    expect(images.writeHeldHashKeys()).toEqual([]);
+  });
+
   it("stores a draft's image again, and keeps it on reload, when the image database was deleted while the stored draft's image was being read back", async () => {
     const hash = await storeImageBytes();
     storeDraftsAsLeft({

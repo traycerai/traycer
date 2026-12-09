@@ -317,7 +317,7 @@ describe("a draft image write holds its hash until its caller ends it", () => {
   });
 
   it("keeps an image whose put finished while its sibling's was still in flight until both are inserted", async () => {
-    await openWindow();
+    const { store } = await openWindow();
     const { useLandingComposerPaste } =
       await import("@/hooks/composer/use-landing-composer-paste");
     const inserted: ImageAttachmentAttrs[][] = [];
@@ -369,6 +369,8 @@ describe("a draft image write holds its hash until its caller ends it", () => {
     const hashes = inserted[0].map((attrs) => attrs.hash);
     expect(hashes).toHaveLength(2);
     expect((await storedHashes()).sort()).toEqual([...hashes].sort());
+    // Inserted, so the paste has ended its write.
+    expect(store.writeHeldHashKeys()).toEqual([]);
   });
 });
 

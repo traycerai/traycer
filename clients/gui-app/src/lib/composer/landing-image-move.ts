@@ -223,7 +223,8 @@ export async function adoptDraftImageHandoff(
       await write.put(bytes);
     }
   } finally {
-    // The adopted draft names these hashes.
+    // The adopted draft names the hashes it wanted; anything else stored here
+    // (a mismatched entry under its true hash) is left to the sweep.
     write.end();
   }
   await deleteHandoffDb(draftId);
