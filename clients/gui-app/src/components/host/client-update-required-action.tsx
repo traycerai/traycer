@@ -180,6 +180,36 @@ export function ClientUpdateRequiredAction(props: {
     );
   }
 
+  return renderUpdateFallback(snapshot, bridge);
+}
+
+/**
+ * The same remedy where no epoch floor is known - Traycer cloud serves this
+ * task's lanes only to a newer app, and says nothing about which build. Any
+ * newer build the updater holds is offered; there is no recovery plan to
+ * resolve, so nothing staged is discarded on a guess.
+ */
+export function ClientUpdateAction(): ReactNode {
+  const { bridge, snapshot } = useDesktopAppUpdates();
+  const openInstallGuidance = useDesktopDialogStore(
+    (state) => state.openInstallGuidance,
+  );
+  useUpdateCheckOnBlockingMount(bridge);
+  const cachedUpdateAction = renderCachedUpdateAction({
+    bridge,
+    snapshot,
+    cachedUpdateSufficient: true,
+    openInstallGuidance,
+  });
+  if (cachedUpdateAction !== null) return cachedUpdateAction;
+  return renderUpdateFallback(snapshot, bridge);
+}
+
+/** Where every update action lands once the updater holds nothing to install. */
+function renderUpdateFallback(
+  snapshot: DesktopAppUpdateSnapshot,
+  bridge: DesktopAppUpdatesBridge | null,
+): ReactNode {
   // THE MOBILE SHELL. Every desktop arm above needs the updater bridge (or a
   // recovery plan, which is bridge-gated), so a Capacitor build always falls
   // through to here - and the releases page below is a desktop remedy a phone
@@ -199,6 +229,11 @@ export function ClientUpdateRequiredAction(props: {
       </p>
     );
   }
+
+  // A BROWSER TAB: no updater bridge and not the installed app. The page is
+  // the build, so loading it again is the update; a download page would offer
+  // a desktop install to someone who asked for neither.
+  if (bridge === null) return <BrowserReloadButton />;
 
   if (snapshot.status === "checking") {
     return (
@@ -318,6 +353,26 @@ function renderCachedUpdateAction(input: {
     }
   }
   return null;
+}
+
+function BrowserReloadButton(): ReactNode {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="default"
+      data-testid="client-update-required-reload"
+      onClick={() => {
+        // The page's own reload, not the window's reload request: that asks
+        // about unsaved edits in a dialog drawn beneath the window's host
+        // card, where this button also sits. The browser's unload guard
+        // (`protectUnsyncedBrowserUnload`) asks instead, above everything.
+        window.location.reload();
+      }}
+    >
+      <span>Reload</span>
+    </Button>
+  );
 }
 
 function ReleasesPageButton(): ReactNode {

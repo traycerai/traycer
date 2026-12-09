@@ -1209,7 +1209,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
     serving.pool = true;
     const client = new FakeStreamClient(true);
     serving.witness = new PoolChatServingWitness();
-    serving.witness.setStreamClient(client);
+    serving.witness.setStreamClient(client, null);
     // What a chat.subscribe on each peer negotiates, from its stream handshake.
     for (const [hostId, minor] of [
       [HOST_ID, minors.owner],
@@ -1381,7 +1381,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
     it("stays asking, with no notice, with no stream client to open one on, until one is given; then settles from that stream's outcome", async () => {
       const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
       const release = earlierHolderEndedUnserved(client);
-      serving.witness?.setStreamClient(null);
+      serving.witness?.setStreamClient(null, null);
       answerWith(agentAnswer({ taskId: TASK_ID }));
 
       mount(route);
@@ -1399,7 +1399,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
 
       const next = new FakeStreamClient(true);
       act(() => {
-        serving.witness?.setStreamClient(next);
+        serving.witness?.setStreamClient(next, null);
       });
       await waitFor(() => {
         expect(next.sessions).toHaveLength(1);

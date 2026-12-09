@@ -24,6 +24,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 const CONTINUE_METHOD = "chat.continueHere";
 
@@ -188,7 +189,7 @@ export function useChatContinueHere(args: {
     options: {
       mutationKey: chatContinueMutationKeys.continueHere(epicId, chatId),
       onError: (error) => {
-        if (error.code === "E_HOST_UNSUPPORTED") {
+        if (isUnservedMethodCode(error.code)) {
           fallback();
           return;
         }

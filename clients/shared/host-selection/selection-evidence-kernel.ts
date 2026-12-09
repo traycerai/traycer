@@ -79,6 +79,7 @@ import { type TransportEvidenceReporter } from "./transport-evidence";
  */
 export interface SelectionKernelSnapshot {
   readonly departedHostIds?: readonly string[];
+  readonly returnWatchHostIds?: readonly string[];
   readonly fleetMembership?: SelectionFleetMembership;
   readonly attached: boolean;
   readonly preferredHostId: string | null;
@@ -733,6 +734,9 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
       ...(change.departedHostIds === undefined
         ? {}
         : { departedHostIds: change.departedHostIds }),
+      ...(change.returnWatchHostIds === undefined
+        ? {}
+        : { returnWatchHostIds: change.returnWatchHostIds }),
       ...(change.fleetMembership === undefined
         ? {}
         : { fleetMembership: change.fleetMembership }),
@@ -774,12 +778,16 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     const departedHostIds = selectionIsFresher
       ? snapshot.departedHostIds
       : this.current.departedHostIds;
+    const returnWatchHostIds = selectionIsFresher
+      ? snapshot.returnWatchHostIds
+      : this.current.returnWatchHostIds;
     const fleetMembership = selectionIsFresher
       ? snapshot.fleetMembership
       : this.current.fleetMembership;
     this.publish({
       attached: true,
       ...(departedHostIds === undefined ? {} : { departedHostIds }),
+      ...(returnWatchHostIds === undefined ? {} : { returnWatchHostIds }),
       ...(fleetMembership === undefined ? {} : { fleetMembership }),
       preferredHostId: selectionIsFresher
         ? snapshot.preferredHostId

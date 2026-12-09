@@ -9,13 +9,20 @@ import {
   type SandboxCatalogue,
   type SandboxListResponse,
 } from "@traycer/protocol/host/sandbox-control";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { ConnectComputerAction } from "@/components/host/connect-computer-action";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { useMakeActiveHost } from "@/components/settings/host-scope/use-host-scope";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
@@ -28,17 +35,21 @@ import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balance
 import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environment-query";
 import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { useEpicAttachEnvironment } from "@/hooks/epic/use-epic-attach-environment-mutation";
+import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { sandboxStateAllowsPoolActions } from "@/lib/sandboxes/chat-sandbox-state";
 import {
   stageConfigurationCopy,
+  stageConfigurationKey,
   stageProviderFor,
   type StageConfiguration,
   type StageShape,
 } from "@/lib/sandboxes/sandbox-stage-model";
 import {
   COULDNT_VERIFY_BALANCE,
+  SANDBOXES_CANT_BE_CREATED,
   SANDBOXES_UNAVAILABLE,
+  SANDBOX_SIZES_NOT_LOADED,
   sandboxCreditShortLine,
   sandboxShapeLabel,
   shapeNotOfferedLine,
@@ -53,9 +64,8 @@ import {
 import { toastWakeFailed } from "@/lib/sandboxes/sandbox-wake";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HandoffOwnerWatch } from "@/stores/composer/staged-sandbox-store";
-import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
-import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import {
+  catalogueStateOf,
   newRowFacts,
   newRowPresentation,
   type NewRowFacts,
@@ -67,8 +77,22 @@ interface PoolComposerActionsProps {
   readonly place: (hostId: string) => void;
   readonly watchPlacement: HandoffOwnerWatch | null;
   readonly originatingChatHostId?: string;
-  /** Release a caller-named placement only when this gesture can act. */
+  /**
+   * Releases a caller-named placement as a sandbox start claims this surface,
+   * only when that start can act.
+   */
   readonly releaseNamedHost?: () => boolean;
+  /**
+   * Runs as "Connect a computer" opens Add a computer; `false` leaves it
+   * closed. A caller-named placement released here lets the computer that
+   * connects take the surface.
+   */
+  readonly releaseNamedHostOnConnect: (() => boolean) | null;
+  /**
+   * Runs once a sandbox started here serves: the app's for a Personal start,
+   * or placed here for a team's.
+   */
+  readonly afterSandboxReady: (() => void) | null;
 }
 
 type PoolSandboxAuth = HostRuntimeBinding<HostRpcRegistry>["auth"];
@@ -85,6 +109,12 @@ function chatCreateAllowed(
     .getQueryData<SandboxListResponse>(sandboxQueryKeys.list(auth, userId))
     ?.sandboxes.find((row) => row.hostId === hostId);
   return sandboxStateAllowsPoolActions(sandbox?.state);
+}
+
+interface PressGuard {
+  readonly operation: EnvironmentCloud;
+  /** The press's sign-in and account preferences are both still the live ones. */
+  readonly current: () => boolean;
 }
 
 interface SandboxFlight {
@@ -152,31 +182,13 @@ export function PoolComposerActions(
   props: PoolComposerActionsProps,
 ): ReactNode {
   const binding = useHostBinding();
-  const { openSettings } = useSystemTabModalActions();
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {binding !== null &&
-      binding.auth.sandboxControlUnavailableReason() === null ? (
-        <StartSandbox {...props} binding={binding} />
-      ) : null}
-      <Button
-        type="button"
-        variant="outline"
-        onClick={() => {
-          if (props.releaseNamedHost?.() === false) return;
-          const knownHostIds = binding?.directory.knownHostIds() ?? [];
-          useAddHostDialogStore.getState().openDialog(knownHostIds);
-          openSettings({
-            section: null,
-            resetToGeneral: false,
-            tab: null,
-            draft: null,
-            hostId: null,
-          });
-        }}
-      >
-        Connect a computer
-      </Button>
+      {binding !== null ? <StartSandbox {...props} binding={binding} /> : null}
+      <ConnectComputerAction
+        beforeOpen={props.releaseNamedHostOnConnect}
+        size="default"
+      />
     </div>
   );
 }
@@ -199,7 +211,9 @@ function StartSandbox(
   const queryClient = useQueryClient();
   const user = useAuthUser().data ?? null;
   const teamBalanceMc = useTeamBundleBalances();
-  const catalogue = useSandboxCatalogue(true).data ?? null;
+  const catalogueQuery = useSandboxCatalogue(true);
+  const catalogue = catalogueQuery.data ?? null;
+  const catalogueState = catalogueStateOf(catalogueQuery);
   const defaults = useSandboxDefaultsLookup(true);
   const attach = useEpicAttachEnvironment(null, "pool-sandbox");
   const { makeActiveWithWakeNotice } = useMakeActiveHost([]);
@@ -210,7 +224,6 @@ function StartSandbox(
   );
   const rows = newRowFacts({ user, teamBalanceMc, catalogue, defaults });
   const personal = rows[0];
-  if (catalogue === null || personal.shape === null) return null;
 
   const teamEnvironmentForCreate = async (
     teamId: string,
@@ -234,14 +247,26 @@ function StartSandbox(
     return undefined;
   };
 
-  const start = async (row: NewRowFacts): Promise<void> => {
+  // Taken when the press lands, before anything is awaited: the start belongs
+  // to the sign-in and the preferences of the click, not of whatever answers.
+  const pressGuard = (): PressGuard => {
+    const operation = auth.environmentCloud();
+    const lifetime = captureAccountWriteLifetime();
+    return {
+      operation,
+      current: () =>
+        operation.onOriginSignIn() && accountWriteLifetimeCurrent(lifetime),
+    };
+  };
+
+  const start = async (
+    row: NewRowFacts,
+    offer: SandboxCatalogue,
+    guard: PressGuard,
+  ): Promise<void> => {
     const { configuration, shape } = row;
     if (shape === null) return;
-    const operation = auth.environmentCloud();
-    // The pick it saves belongs to the preferences of the click.
-    const lifetime = captureAccountWriteLifetime();
-    const current = (): boolean =>
-      operation.onOriginSignIn() && accountWriteLifetimeCurrent(lifetime);
+    const { operation, current } = guard;
     const release = claimSandboxFlight(
       auth,
       surfaceKey,
@@ -292,15 +317,14 @@ function StartSandbox(
               activate: makeActiveWithWakeNotice,
               openTransport,
               place: placement.place,
+              served: props.afterSandboxReady,
             })
           : null;
       refreshSandboxCreateLists(queryClient, directory, result);
       if (result.kind === "ok") {
         await finishing;
       } else {
-        toast.error(
-          createFailureLine(result, { configuration, shape }, catalogue),
-        );
+        toast.error(createFailureLine(result, { configuration, shape }, offer));
       }
     } catch {
       if (current()) toastWakeFailed();
@@ -310,16 +334,63 @@ function StartSandbox(
     }
   };
 
+  // After a failed read, the press reads the catalogue again and starts on
+  // what it answers; presses while that read runs join it.
+  const startAfterRead = async (row: NewRowFacts): Promise<void> => {
+    const guard = pressGuard();
+    if (catalogue !== null) return start(row, catalogue, guard);
+    const read = await catalogueQuery.refetch({ cancelRefetch: false });
+    if (!guard.current()) return;
+    if (read.data === undefined) {
+      toastFromAuthError(read.error, SANDBOX_SIZES_NOT_LOADED);
+      return;
+    }
+    const key = stageConfigurationKey(row.configuration);
+    const fresh = newRowFacts({
+      user,
+      teamBalanceMc,
+      catalogue: read.data,
+      defaults,
+    }).find(
+      (candidate) => stageConfigurationKey(candidate.configuration) === key,
+    );
+    if (fresh !== undefined) await start(fresh, read.data, guard);
+  };
+
+  const rereading = catalogueState === "error" && catalogueQuery.isFetching;
+  const startButton = (
+    <Button
+      type="button"
+      className="rounded-r-none"
+      disabled={pending || catalogueState === "loading" || personal.uncreatable}
+      aria-busy={rereading}
+      onClick={() => void startAfterRead(personal)}
+    >
+      {catalogueState === "loading" || rereading ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      Start a sandbox
+    </Button>
+  );
+
   return (
     <div className="inline-flex">
-      <Button
-        type="button"
-        className="rounded-r-none"
-        disabled={pending}
-        onClick={() => void start(personal)}
-      >
-        Start a sandbox
-      </Button>
+      {personal.uncreatable ? (
+        // A disabled button takes no pointer events: the tooltip sits on an
+        // enabled wrapper around it.
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="inline-flex">{startButton}</span>
+          </TooltipTrigger>
+          <TooltipContent>{SANDBOXES_CANT_BE_CREATED}</TooltipContent>
+        </Tooltip>
+      ) : (
+        startButton
+      )}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -337,12 +408,12 @@ function StartSandbox(
           className="w-max min-w-0 max-w-[var(--radix-dropdown-menu-content-available-width)]"
         >
           {rows.map((row) => {
-            const presentation = newRowPresentation(row, null);
+            const presentation = newRowPresentation(row, catalogueState);
             return (
               <DropdownMenuItem
                 key={presentation.configurationKey}
                 disabled={presentation.disabled}
-                onSelect={() => void start(row)}
+                onSelect={() => void startAfterRead(row)}
               >
                 <Plus aria-hidden />
                 <span className="flex min-w-0 flex-col whitespace-normal">

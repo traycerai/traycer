@@ -31,6 +31,13 @@ interface TraycerMobileBakedConfig {
   readonly authnBaseUrl: string;
   /** traycer-server, which serves the sandbox control plane. */
   readonly serverBaseUrl: string;
+  /**
+   * The audience of the IAP proxy token every traycer-server call carries, or
+   * `""` for a build not behind IAP. Set only for a staging release build,
+   * which also packages the key beside the page (`src/iap-key.ts`); the key
+   * itself is never baked here, because this config is inlined into a script.
+   */
+  readonly iapAudience: string;
   readonly signInUrl: string;
   /** The relay's WS attach endpoint, baked the way the desktop bakes its own. */
   readonly relayBaseUrl: string;
