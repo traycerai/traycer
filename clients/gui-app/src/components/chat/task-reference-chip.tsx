@@ -38,6 +38,7 @@ import { openEpicInBackground } from "@/lib/commands/actions/open-epic-in-backgr
 import { onMiddleClick } from "@/lib/dom/on-middle-click";
 import { useRegisteredEpicTitles } from "@/lib/epic-selectors";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
+import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { TASK_REFERENCE_LOOKUP_TAG } from "@/lib/query-keys/host-query-keys";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -83,7 +84,9 @@ export function TaskReferenceChip(props: {
 
 function CodeReference(props: { readonly referenceId: string }): ReactNode {
   const queryClient = useContext(QueryClientContext);
-  const hostClient = useOptionalHostClient();
+  // An agent reference is a task record: on Traycer cloud the window's client
+  // names no host, and the cloud resolves it.
+  const hostClient = useTaskRecordRequester(useOptionalHostClient());
   const asWritten = referenceIdAsWritten(props.referenceId, "code");
   if (
     queryClient === undefined ||
@@ -106,8 +109,13 @@ function TaskTitleSourcesGate(props: {
 }): ReactNode {
   const queryClient = useContext(QueryClientContext);
   const hostClient = useOptionalHostClient();
+  const agentClient = useTaskRecordRequester(hostClient);
   const asWritten = referenceIdAsWritten(props.referenceId, "text");
-  if (queryClient === undefined || hostClient === null) {
+  if (
+    queryClient === undefined ||
+    hostClient === null ||
+    agentClient === null
+  ) {
     return asWritten;
   }
   if (COMPLETE_ID.test(props.referenceId)) {
@@ -119,7 +127,7 @@ function TaskTitleSourcesGate(props: {
         notATask={
           <LocatedAgentReferenceChip
             publicId={props.referenceId}
-            hostClient={hostClient}
+            hostClient={agentClient}
             fallback={asWritten}
           />
         }
@@ -295,7 +303,10 @@ function useTaskReference(
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const hostId = hostClient.getActiveHostId();
+  // The window's client names no host on Traycer cloud, which holds the task
+  // record itself.
+  const lookupClient = useTaskRecordRequester(hostClient);
+  const hostId = lookupClient.getActiveHostId();
   const loss = useTaskLossRegister((state) =>
     taskLossFor(state, userId, hostId, taskId),
   );
@@ -339,7 +350,7 @@ function useTaskReference(
     GetTaskContextsResponse,
     number
   >({
-    client: hostClient,
+    client: lookupClient,
     method: "epic.getTaskContexts",
     params,
     cacheKeyIdentity:

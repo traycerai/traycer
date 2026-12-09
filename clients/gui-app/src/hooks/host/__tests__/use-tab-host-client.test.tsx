@@ -17,7 +17,7 @@ import {
 } from "@traycer/protocol/host/index";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { useArtifactVersionHistoryAvailable } from "@/hooks/epic/use-artifact-version-history-available";
+import { useArtifactVersionHistoryAvailability } from "@/hooks/epic/use-artifact-version-history-available";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 
 // Same harness as `use-host-client-for-host-id.test.ts`: the runtime's default
@@ -325,7 +325,7 @@ describe("useTabHostClient", () => {
     });
     const { result } = renderHook(
       () => {
-        const available = useArtifactVersionHistoryAvailable();
+        const availability = useArtifactVersionHistoryAvailability();
         const query = useHostQuery({
           client: useTabHostClient(),
           method: "epic.artifactVersions.list",
@@ -336,9 +336,12 @@ describe("useTabHostClient", () => {
             limit: 200,
           },
           cacheKeyIdentity: undefined,
-          options: { enabled: available, staleTime: Infinity },
+          options: {
+            enabled: availability === "available",
+            staleTime: Infinity,
+          },
         });
-        return { available, query };
+        return { availability, query };
       },
       {
         wrapper: ({ children }: { readonly children: ReactNode }) => (
@@ -354,7 +357,7 @@ describe("useTabHostClient", () => {
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
       APP_SERVING_HOST.hostId,
     );
-    expect(result.current.available).toBe(false);
+    expect(result.current.availability).toBe("hidden");
     expect(messenger.calls).toEqual([]);
 
     act(() => {
@@ -370,7 +373,7 @@ describe("useTabHostClient", () => {
       });
     });
 
-    expect(result.current.available).toBe(true);
+    expect(result.current.availability).toBe("available");
     expect(
       messenger.calls.map((call) => [
         call.method,

@@ -1,3 +1,4 @@
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useCallback, type ReactNode } from "react";
 import { AlertCircle } from "lucide-react";
 import { v4 as uuidv4 } from "uuid";
@@ -125,6 +126,13 @@ export function PrDetailBody(props: {
     timeoutMs: PR_DETAIL_REFRESH_TIMEOUT_MS,
   });
 
+  if (subscription.computerNeeded) {
+    return (
+      <div className="flex h-full min-h-0 flex-1 items-center justify-center">
+        <ComputerNeededState testId="pr-detail-computer-needed" />
+      </div>
+    );
+  }
   if (!subscription.methodSupported) {
     return <PrDetailHostUpdateRequired />;
   }

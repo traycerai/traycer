@@ -46,6 +46,15 @@ export interface SelectionAuthorityStoreState {
   readonly servingPeer: ServingPeer | null;
   readonly noPeerPresentation: NoPeerPresentation | null;
   readonly leases: readonly HostLeaseSnapshot[];
+  /**
+   * The computers the authority holds a connection to so that one coming
+   * back is heard (`SelectionChange.returnWatchHostIds`). Only for these does
+   * a lease short of `ready` mean the computer cannot be reached: a phone or
+   * browser lease is `ready` only while a session is live, and nothing holds
+   * one to a host left out here (a sandbox, another member's team computer,
+   * this machine's own host).
+   */
+  readonly returnWatchHostIds: readonly string[];
   readonly applyKernelSnapshot: (snapshot: SelectionKernelSnapshot) => void;
   /** Back to detached. The bridge calls this on unmount; tests reuse it. */
   readonly reset: () => void;
@@ -60,6 +69,7 @@ const DETACHED = {
   servingPeer: null,
   noPeerPresentation: null,
   leases: [] as readonly HostLeaseSnapshot[],
+  returnWatchHostIds: [] as readonly string[],
 };
 
 export const useSelectionAuthorityStore =
@@ -75,6 +85,7 @@ export const useSelectionAuthorityStore =
         servingPeer: snapshot.servingPeer,
         noPeerPresentation: snapshot.noPeerPresentation,
         leases: snapshot.leases,
+        returnWatchHostIds: snapshot.returnWatchHostIds ?? [],
       });
     },
     reset: () => {

@@ -26,6 +26,7 @@ import { useHostStreamClientFor } from "@/hooks/host/use-host-stream-client-for"
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import { useStreamMethodSupportFor } from "@/lib/host/stream-runtime-context";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import {
   readSearchPathsResponseForSource,
@@ -332,6 +333,8 @@ interface ArtifactLeavesArgs {
   readonly ctx: CommandContext;
   readonly defaultHostId: string;
   readonly view: WorkspaceSearchPathsView | null;
+  /** Opens Add a computer, while the search needs one; else `null`. */
+  readonly connectComputer: (() => void) | null;
   readonly isError: boolean;
   readonly pathIndex: ReadonlyMap<string, ArtifactPathEntry>;
   readonly isSearching: boolean;
@@ -339,6 +342,16 @@ interface ArtifactLeavesArgs {
 
 function artifactLeaves(args: ArtifactLeavesArgs): ReadonlyArray<CommandItem> {
   const { ctx, defaultHostId, view, isError, pathIndex, isSearching } = args;
+  if (args.connectComputer !== null) {
+    return [
+      openerActionLeaf({
+        id: "open:files:artifacts:connect-a-computer",
+        label: "Connect a computer",
+        keywords: [],
+        run: args.connectComputer,
+      }),
+    ];
+  }
   if (isError) {
     return [
       openerNotice(
@@ -431,6 +444,8 @@ function useArtifactsStepItems(
     EPIC_ARTIFACTS_SOURCE,
   );
   const isError = search.isError;
+  const openConnectComputer = useOpenConnectComputer();
+  const connectComputer = search.computerNeeded ? openConnectComputer : null;
   const pathIndex = useMemo(
     () =>
       projection === null
@@ -444,11 +459,20 @@ function useArtifactsStepItems(
         ctx,
         defaultHostId,
         view,
+        connectComputer,
         isError,
         pathIndex,
         isSearching,
       }),
-    [ctx, defaultHostId, view, isError, pathIndex, isSearching],
+    [
+      ctx,
+      defaultHostId,
+      view,
+      connectComputer,
+      isError,
+      pathIndex,
+      isSearching,
+    ],
   );
 }
 

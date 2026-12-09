@@ -21,6 +21,23 @@ export interface ArtifactVersionPage<Listed extends ListedArtifactVersion> {
   readonly currentVersionNumber: number | null;
 }
 
+/**
+ * Whether a version history control works on the tile's host:
+ * - `"available"`: the host negotiated the methods it reads;
+ * - `"disabled"`: Traycer cloud holds the task, and version history lives on a
+ *   computer, so the control is shown but not pressable;
+ * - `"hidden"`: a computer serves that predates the methods.
+ */
+export type ArtifactVersionsAvailability = "available" | "disabled" | "hidden";
+
+export function artifactVersionsAvailability(input: {
+  readonly supported: boolean;
+  readonly computerNeeded: boolean;
+}): ArtifactVersionsAvailability {
+  if (input.computerNeeded) return "disabled";
+  return input.supported ? "available" : "hidden";
+}
+
 /** The live version's number, when this list can confirm its identity. */
 export function useLiveCurrentVersionNumber<
   Listed extends ListedArtifactVersion,
@@ -59,7 +76,7 @@ export interface ArtifactVersionState<
   readonly currentVersionNumber: number | null;
   readonly selectionAvailable: boolean;
   readonly selectVersion: (version: Selection | null) => void;
-  readonly supported: boolean;
+  readonly availability: ArtifactVersionsAvailability;
   readonly history: UseQueryResult<Page, HostRpcError>;
   readonly showOlder: () => void;
   readonly showNewest: () => void;

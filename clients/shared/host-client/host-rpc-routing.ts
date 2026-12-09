@@ -68,6 +68,12 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   follow the peer selected for their stream. `host.usage.summary` too: the
  *   account's usage, which Settings asks of whoever serves the app, while a
  *   chat's usage and a session with no cloud verdict ask one computer's.
+ *   And the task records the cloud holds, which a computer relays and the
+ *   pool answers itself: a task's browser tabs (`browser.catalog.read`), its
+ *   titles and contexts (`epic.getTaskContexts`), its host list
+ *   (`epic.listTaskHosts`), its simulator catalog (`simulator.catalog.read`),
+ *   its agent graph feed (`host.communicationGraph.subscribe`) and the agent
+ *   a reference names (`agent.resolveReference`).
  * - `target-host-live-pool-at-rest` - a chat's transcript: its host serves
  *   it while it is live, the pool at rest (a team sandbox that is not awake,
  *   or a machine that dropped the chat's records). Which one is the caller's
@@ -110,6 +116,16 @@ export type ClientHostUnaryRpcMethod = Exclude<
   keyof typeof PROFILE_SYNC_LINK_RPC_METHODS
 >;
 export type HostStreamRpcMethod = keyof HostStreamRpcRegistry & string;
+
+/**
+ * The routes {@link decideHostRpcDispatch} never sends to the pool: a
+ * computer's own work (`target-host`, `sender-host`) is refused when the pool
+ * is the target, and `selected-host` goes only to a host that serves input
+ * devices. A method the pool's handshake lists under one of these, it cannot
+ * serve.
+ */
+export const ROUTES_THE_POOL_NEVER_SERVES: ReadonlySet<HostRpcRoute> =
+  new Set<HostRpcRoute>(["target-host", "sender-host", "selected-host"]);
 
 /** The client route of `method`, unary or stream; `null` when none is declared. */
 export function hostRpcRouteOf(method: string): HostRpcRoute | null {
@@ -619,9 +635,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "agent.listHarnessModels": "target-host",
   "agent.listProviderProfiles": "target-host",
   "agent.resolveMessagePeer": "target-host",
-  // The computer the asking surface is on answers which agent a reference
-  // names, never the pool: only a host can answer as its own tools do.
-  "agent.resolveReference": "target-host",
+  "agent.resolveReference": "addressed-peer",
   "agent.roles.claim": "target-host",
   "agent.roles.list": "target-host",
   "agent.roles.relinquish": "target-host",
@@ -667,7 +681,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "bot.updateReplyMode": "target-host",
   "bot.updateRunSettings": "target-host",
   "bot.updateTitle": "target-host",
-  "browser.catalog.read": "target-host",
+  "browser.catalog.read": "addressed-peer",
   "browser.repl.releaseRealm": "target-host",
   "browser.repl.requestApproval": "target-host",
   "browser.repl.runCell": "target-host",
@@ -865,7 +879,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.getChatRunSettings": "target-host",
   "epic.getChatRunSettingsBatch": "target-host",
   "epic.getChatTitle": "account-wide",
-  "epic.getTaskContexts": "target-host",
+  "epic.getTaskContexts": "addressed-peer",
   "epic.getWorkspaceContext": "target-host",
   "epic.grantAccess": "addressed-peer",
   // On the chat's own host: the pool holds the copy, never the records.
@@ -878,7 +892,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.listCommentThreads": "addressed-peer",
   "epic.listFileArtifactVersions": "target-host",
   "epic.listHtmlArtifactVersions": "target-host",
-  "epic.listTaskHosts": "target-host",
+  "epic.listTaskHosts": "addressed-peer",
   // History: the server pool's pages. What only a host knows - its
   // local-homed rows, preserved orphans and tombstones - comes from that
   // host's own `epic.localHistory.read`, and the app composes the two.
@@ -1067,7 +1081,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "sandboxSetup.recordTaskStarted": "target-host",
   "sessionImport.status": "target-host",
   "simulator.action": "target-host",
-  "simulator.catalog.read": "target-host",
+  "simulator.catalog.read": "addressed-peer",
   "simulator.close": "target-host",
   "simulator.detail": "target-host",
   "simulator.instances": "target-host",
@@ -1162,7 +1176,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "git.subscribeStatus": "target-host",
   "host.browserPreparation.subscribe": "target-host",
   "host.chatRecords.subscribe": "target-host",
-  "host.communicationGraph.subscribe": "target-host",
+  "host.communicationGraph.subscribe": "addressed-peer",
   "host.hostInventory.subscribe": "target-host",
   "host.notifications.cloudFeed.subscribe": "account-wide",
   "host.notifications.feed.subscribe": "target-host",

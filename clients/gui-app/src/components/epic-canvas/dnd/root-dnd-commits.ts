@@ -83,7 +83,7 @@ import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { canReparentProjected } from "@/lib/reparent-projection-rules";
 import {
   agentReparentRoute,
-  readPoolAgentReparentBlocked,
+  readAgentReparentBlocked,
   reparentOwnerHostId,
 } from "@/components/epic-canvas/dnd/sidebar-agent-reparent-route";
 import { appLogger } from "@/lib/logger";
@@ -772,7 +772,7 @@ export async function commitSidebarReparentDrop(
   // row that moves and then snaps back.
   if (agentRoute === "unavailable") return;
   if (agentRoute === "registry-rpc") {
-    if (readPoolAgentReparentBlocked(agentRoute, ownerHostId)) return;
+    if (readAgentReparentBlocked(agentRoute, ownerHostId)) return;
     // The agent family's parent pointer lives on the HOST's chat registry
     // row, not on the doc: a doc write would land on an entry that no longer
     // exists or, for a pre-migration entry, lose to the row in the union.
@@ -835,7 +835,7 @@ export async function commitSidebarReparentDrop(
       }
     };
     // The owner's lease can change while the worker prepares the overlay.
-    if (readPoolAgentReparentBlocked(agentRoute, ownerHostId)) {
+    if (readAgentReparentBlocked(agentRoute, ownerHostId)) {
       void retire("failed");
       return;
     }

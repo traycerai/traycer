@@ -261,9 +261,12 @@ vi.mock("@/hooks/comments/use-lane-comment-threads", () => ({
   useEpicLaneCommentThreads: () => null,
   useEpicLaneCommentThreadsDroppedAt: () => null,
 }));
-vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => null,
-}));
+vi.mock("@/hooks/host/use-tab-host-client", async () => {
+  const { use } = await import("react");
+  const { EpicSessionHostClientContext: sessionClient } =
+    await import("@/lib/registries/epic-session-registry");
+  return { useTabHostClient: () => use(sessionClient) };
+});
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => "host-1",
 }));

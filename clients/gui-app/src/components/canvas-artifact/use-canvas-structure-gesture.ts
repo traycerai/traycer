@@ -200,6 +200,7 @@ export function useCanvasStructureGesture(props: {
       event.button !== 0 ||
       props.disabled ||
       action.pending ||
+      action.computerNeeded ||
       saving.current ||
       props.layout === null ||
       props.node === null ||

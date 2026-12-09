@@ -190,6 +190,11 @@ import { useCloudRecoveryRing } from "@/hooks/host/use-cloud-recovery-ring";
 import { isTransientCloudFailure } from "@/lib/host/transient-cloud-failure";
 import { cn } from "@/lib/utils";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import {
+  isListedHostOffline,
+  quotedHostReference,
+  useHostReachability,
+} from "@/hooks/agent/use-host-reachability";
 
 type BotTabView = TracyChannelView;
 
@@ -237,7 +242,7 @@ function BotTabSurfaceBody(props: {
   const level2 = useInstalledAppTileForm(1)?.level2 ?? null;
   const onTheWay = (
     <ChannelOpening botId={null} title={undefined} level2={level2}>
-      <BotTabConnecting />
+      <BotTabConnecting hostId={hostId} />
     </ChannelOpening>
   );
   if (support === null) return onTheWay;
@@ -648,7 +653,7 @@ function TracyUnselected(props: {
       />
     ) : (
       <ChannelOpening botId={null} title={undefined} level2={props.level2}>
-        <BotTabConnecting />
+        <BotTabConnecting hostId={props.hostId} />
       </ChannelOpening>
     );
   }
@@ -792,7 +797,9 @@ function TracyChannelPane(props: {
       {content}
     </ChannelOpening>
   );
-  if (route.kind === "connecting") return opening(<BotTabConnecting />);
+  if (route.kind === "connecting") {
+    return opening(<BotTabConnecting hostId={hostId} />);
+  }
   if (route.kind === "setup") {
     return (
       <TeamSetupChannel
@@ -1039,7 +1046,7 @@ function BotTabBody(props: {
     );
   }
   if (snapshot === null || openState.kind === "opening") {
-    return opening(<BotTabConnecting />);
+    return opening(<BotTabConnecting hostId={hostId} />);
   }
 
   return (
@@ -2161,7 +2168,42 @@ function ChannelOpening(props: {
 }
 
 /** The tab while anything about its host is unknown. */
-function BotTabConnecting(): ReactNode {
+/**
+ * The surface's computer, by the name the person knows it by, when the
+ * account lists it and it is offline; else `null`. A channel on it cannot be
+ * loaded until it is back, so the surface says that in place of its
+ * connecting dots and of a failed read, with no Retry that would only redial
+ * it. The channel loads by itself when the computer returns.
+ */
+function useOfflineSurfaceHostLabel(hostId: string): string | null {
+  const reachability = useHostReachability(hostId);
+  return isListedHostOffline(reachability) ? reachability.hostLabel : null;
+}
+
+function BotHostOfflineNotice(props: {
+  readonly hostLabel: string;
+  readonly className: string;
+}): ReactNode {
+  return (
+    <p
+      data-testid="bot-tab-host-offline"
+      className={cn("text-ui-sm text-muted-foreground", props.className)}
+    >
+      {quotedHostReference(props.hostLabel, true)} is unreachable, so this
+      channel can&apos;t be loaded until that host is back.
+    </p>
+  );
+}
+
+function BotTabConnecting(props: { readonly hostId: string }): ReactNode {
+  const offlineHostLabel = useOfflineSurfaceHostLabel(props.hostId);
+  if (offlineHostLabel !== null) {
+    return (
+      <div className="flex size-full items-center justify-center p-6 text-center">
+        <BotHostOfflineNotice hostLabel={offlineHostLabel} className="" />
+      </div>
+    );
+  }
   return (
     <div
       className="flex size-full items-center justify-center text-muted-foreground"
@@ -2282,7 +2324,10 @@ function OpenReconnecting(props: {
   );
 }
 
-/** An error, with Retry unless `onRetry` is `null`: nothing to ask again. */
+/**
+ * An error, with Retry unless `onRetry` is `null`: nothing to ask again. On a
+ * computer the account lists offline, the offline line instead, and no Retry.
+ */
 function ErrorNotice(props: {
   readonly text: string;
   readonly onRetry: (() => void) | null;
@@ -2291,6 +2336,15 @@ function ErrorNotice(props: {
   readonly className: string;
 }): ReactNode {
   const { onRetry, hostId } = props;
+  const offlineHostLabel = useOfflineSurfaceHostLabel(hostId);
+  if (offlineHostLabel !== null) {
+    return (
+      <BotHostOfflineNotice
+        hostLabel={offlineHostLabel}
+        className={props.className}
+      />
+    );
+  }
   return (
     <div
       role="alert"
