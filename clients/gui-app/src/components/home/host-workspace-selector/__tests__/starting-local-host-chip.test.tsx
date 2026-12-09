@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import {
+  defaultScheduler,
   notifyManager,
   QueryClient,
   QueryClientProvider,
@@ -8,7 +9,10 @@ import {
 import { useSyncExternalStore, type ReactNode } from "react";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import type { HostFleetEntry } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import type {
+  HostFleetEntry,
+  LocalHostOutageSignal,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   mountTestSelectionAuthority,
   type SelectionAuthorityFixture,
@@ -21,6 +25,10 @@ import type {
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ActiveHostWorkspaceControls } from "@/components/home/host-workspace-selector/host-workspace-selector";
+import {
+  HostReadinessControllerContext,
+  useHostReadinessController,
+} from "@/components/layout/host-readiness-controller-context";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -36,7 +44,8 @@ import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-s
  * Driven through the real control with the real `useHostOptions`, selection
  * authority store, composer pin store and host-scope model. Only the external
  * boundaries are faked: the account registry answer, the host directory, the
- * runner host (local snapshot, installed record, controller-status lane).
+ * runner host (local snapshot, installed record, controller-status lane) and
+ * the window's "start page is waiting for its host" latch.
  */
 
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
@@ -281,6 +290,14 @@ const SETTING_UP_STATUS: HostControllerStatus = {
     startedAt: "2026-05-15T00:00:00Z",
   },
 };
+const STOPPING_STATUS: HostControllerStatus = {
+  ...IDLE_STATUS,
+  mutation: {
+    kind: "stopHost",
+    progress: null,
+    startedAt: "2026-05-15T00:00:00Z",
+  },
+};
 const INSTALLED_RECORD: HostInstalledRecord = {
   version: "1.4.2",
   installedAt: "2026-05-15T00:00:00Z",
@@ -402,6 +419,12 @@ interface MountedAuthority {
   readonly failEnsure: () => Promise<void>;
 }
 
+/** The host controller's lane is busy with this machine's host. */
+const EXPECTED_OUTAGE: LocalHostOutageSignal = {
+  inExpectedOutage: () => true,
+  onChanged: () => ({ dispose: () => undefined }),
+};
+
 /**
  * The real selection engine, published into the real authority store before
  * the chip mounts. Its ensure of this machine's host is held in flight, which
@@ -430,6 +453,25 @@ function mountAuthority(
     localHostEnsure: { ensureReady: () => held },
   });
   return { authority, failEnsure };
+}
+
+/**
+ * The engine under an expected outage from before it learns of any host: it
+ * asks for no ensure of its own, and this machine's lease reads
+ * `restarting-expected`.
+ */
+function mountAuthorityUnderOutage(
+  hosts: readonly HostFleetEntry[],
+  readyComputers: readonly string[],
+): void {
+  const authority = mountTestSelectionAuthority({
+    hosts: [],
+    discovery: "pending",
+    localHostOutage: EXPECTED_OUTAGE,
+  });
+  authority.publishFleet(hosts, LOCAL_ID);
+  for (const hostId of readyComputers) authority.connectComputer(hostId);
+  expect(leaseStatus(LOCAL_ID)).toBe("restarting-expected");
 }
 
 type EnsureOutcome =
@@ -461,48 +503,75 @@ function leaseReaches(hostId: string, status: string): Promise<void> {
   });
 }
 
+/** Fails the held ensure, which is the engine giving up on this machine. */
+async function giveUp(
+  authority: SelectionAuthorityFixture,
+  failEnsure: () => Promise<void>,
+): Promise<void> {
+  expect(leaseStatus(LOCAL_ID)).toBe("connecting");
+  await failEnsure();
+  // The fixture publishes the engine's snapshots only when asked.
+  const dead = leaseReaches(LOCAL_ID, "dead");
+  act(() => {
+    authority.advance(0);
+  });
+  await dead;
+}
+
 function pinComposerTo(hostId: string): void {
   act(() => {
     useSurfaceHostSelectionStore.getState().setSelection(COMPOSER_KEY, hostId);
   });
 }
 
-function Harness(props: {
-  readonly queryClient: QueryClient;
+function WindowHostLatches(props: {
+  readonly startPageAwaitingHost: boolean;
   readonly children: ReactNode;
 }): ReactNode {
+  const base = useHostReadinessController();
   return (
-    <QueryClientProvider client={props.queryClient}>
-      <TooltipProvider>{props.children}</TooltipProvider>
-    </QueryClientProvider>
+    <HostReadinessControllerContext.Provider
+      value={{
+        ...base,
+        startPageAwaitingHost: props.startPageAwaitingHost,
+        hasBeenDefaultHostReady: !props.startPageAwaitingHost,
+      }}
+    >
+      {props.children}
+    </HostReadinessControllerContext.Provider>
   );
 }
 
 const ACTIVE_SCOPE = { kind: "active" } as const;
+const FIXED_SCOPE = {
+  kind: "fixed",
+  hostId: LOCAL_ID,
+  hostClient: null,
+} as const;
 
+/** The landing composer's controls, in a window that is or is not waiting for its host. */
 function renderChip(
   rig: Rig,
-  hostScope:
-    | { readonly kind: "active" }
-    | {
-        readonly kind: "fixed";
-        readonly hostId: string;
-        readonly hostClient: null;
-      },
+  hostScope: typeof ACTIVE_SCOPE | typeof FIXED_SCOPE,
+  startPageAwaitingHost: boolean,
 ): void {
   render(
-    <Harness queryClient={rig.queryClient}>
-      <ActiveHostWorkspaceControls
-        sandboxStaging={null}
-        disabled={false}
-        stagingKey={{ surface: "landing", hostId: null, draftId: null }}
-        workspaceSeed={null}
-        seedIntent={null}
-        seedIntentOverride={null}
-        layout="inline"
-        hostScope={hostScope}
-      />
-    </Harness>,
+    <QueryClientProvider client={rig.queryClient}>
+      <TooltipProvider>
+        <WindowHostLatches startPageAwaitingHost={startPageAwaitingHost}>
+          <ActiveHostWorkspaceControls
+            sandboxStaging={null}
+            disabled={false}
+            stagingKey={{ surface: "landing", hostId: null, draftId: null }}
+            workspaceSeed={null}
+            seedIntent={null}
+            seedIntentOverride={null}
+            layout="inline"
+            hostScope={hostScope}
+          />
+        </WindowHostLatches>
+      </TooltipProvider>
+    </QueryClientProvider>,
   );
 }
 
@@ -532,10 +601,13 @@ function startLocalHost(rig: Rig): void {
   });
 }
 
-function listLocalRow(): void {
+/** The account registry and the directory both list this machine. */
+function listLocalRow(
+  connectivity: HostListItem["status"]["connectivity"],
+): void {
   act(() => {
     publishWorld({
-      registry: [registryItem(LOCAL_ID, LOCAL_NAME, "offline")],
+      registry: [registryItem(LOCAL_ID, LOCAL_NAME, connectivity)],
       localListed: true,
     });
   });
@@ -562,123 +634,243 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  notifyManager.setScheduler((notify) => {
-    setTimeout(notify, 0);
-  });
+  notifyManager.setScheduler(defaultScheduler);
   cleanup();
   runnerHostBox.current = null;
 });
 
-type Arrival = "registry-first" | "installed-first";
+/**
+ * How a composer comes to show this machine: following it as the effective
+ * host, pinned to it while another computer is effective, or fixed to it.
+ */
+type Composer = "following" | "pinned" | "fixed";
+
+function mountStartingComposer(rig: Rig, composer: Composer): MountedAuthority {
+  const pinned = composer === "pinned";
+  const mounted = mountAuthority(
+    pinned ? [LOCAL_FLEET_ENTRY, OTHER_FLEET_ENTRY] : [LOCAL_FLEET_ENTRY],
+    pinned ? [OTHER_ID] : [],
+  );
+  expect(leaseStatus(LOCAL_ID)).toBe("connecting");
+  if (pinned) void mounted.authority.activate(OTHER_ID);
+  expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
+    pinned ? OTHER_ID : LOCAL_ID,
+  );
+  if (pinned) pinComposerTo(LOCAL_ID);
+  renderChip(rig, composer === "fixed" ? FIXED_SCOPE : ACTIVE_SCOPE, false);
+  return mounted;
+}
+
+/** The host answers, its lane frees and the engine connects to it. */
+function finishStarting(rig: Rig, authority: SelectionAuthorityFixture): void {
+  startLocalHost(rig);
+  rig.arriveStatus(IDLE_STATUS);
+  act(() => {
+    authority.connectComputer(LOCAL_ID);
+  });
+  expect(leaseStatus(LOCAL_ID)).toBe("ready");
+}
 
 describe("composer host chip while this machine's host starts", () => {
-  describe.each<Arrival>(["registry-first", "installed-first"])(
-    "following, lease connecting (%s)",
-    (arrival) => {
-      it("reads connecting through every arrival until the host is ready", () => {
+  describe.each<Composer>(["following", "pinned", "fixed"])(
+    "%s composer, lease connecting",
+    (composer) => {
+      it("reads connecting, setting up, then the name when the registry answers before the installed record", () => {
         const rig = buildRig();
-        const { authority } = mountAuthority([LOCAL_FLEET_ENTRY], []);
-        expect(leaseStatus(LOCAL_ID)).toBe("connecting");
-        renderChip(rig, ACTIVE_SCOPE);
+        const { authority } = mountStartingComposer(rig, composer);
         expect(chipText()).toBe("Connecting…");
 
-        if (arrival === "registry-first") {
-          listLocalRow();
-          expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
-          rig.arriveInstalledRecord();
-        } else {
-          rig.arriveInstalledRecord();
-          listLocalRow();
-        }
+        listLocalRow("offline");
+        expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
+
+        rig.arriveInstalledRecord();
         expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
 
         rig.arriveStatus(SETTING_UP_STATUS);
         expect(chipText()).toBe(`${LOCAL_NAME} setting up`);
 
-        startLocalHost(rig);
-        rig.arriveStatus(IDLE_STATUS);
-        act(() => {
-          authority.connectComputer(LOCAL_ID);
-        });
-        expect(leaseStatus(LOCAL_ID)).toBe("ready");
+        finishStarting(rig, authority);
+        expect(chipText()).toBe(LOCAL_NAME);
+      });
+
+      it("reads connecting, setting up, then the name when the installed record answers before the registry", () => {
+        const rig = buildRig();
+        const { authority } = mountStartingComposer(rig, composer);
+        expect(chipText()).toBe("Connecting…");
+
+        rig.arriveInstalledRecord();
+        expect(chipText()).toBe("Connecting…");
+
+        listLocalRow("offline");
+        expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
+
+        rig.arriveStatus(SETTING_UP_STATUS);
+        expect(chipText()).toBe(`${LOCAL_NAME} setting up`);
+
+        finishStarting(rig, authority);
+        expect(chipText()).toBe(LOCAL_NAME);
+      });
+
+      it("reads connecting until the row is listed when the lane reports setting up first", () => {
+        const rig = buildRig();
+        const { authority } = mountStartingComposer(rig, composer);
+        expect(chipText()).toBe("Connecting…");
+
+        rig.arriveStatus(SETTING_UP_STATUS);
+        expect(chipText()).toBe("Connecting…");
+
+        listLocalRow("offline");
+        expect(chipText()).toBe(`${LOCAL_NAME} setting up`);
+
+        rig.arriveInstalledRecord();
+        expect(chipText()).toBe(`${LOCAL_NAME} setting up`);
+
+        finishStarting(rig, authority);
         expect(chipText()).toBe(LOCAL_NAME);
       });
     },
   );
 
-  it("reads connecting for a composer pinned to this machine before its row is listed", () => {
-    const rig = buildRig();
-    const { authority } = mountAuthority(
-      [LOCAL_FLEET_ENTRY, OTHER_FLEET_ENTRY],
-      [OTHER_ID],
-    );
-    expect(leaseStatus(LOCAL_ID)).toBe("connecting");
-    pinComposerTo(LOCAL_ID);
-    renderChip(rig, ACTIVE_SCOPE);
-    expect(chipText()).toBe("Connecting…");
+  describe("lease restarting-expected, the controller lane busy before the engine asks", () => {
+    function mountUnderOutage(): void {
+      mountAuthorityUnderOutage(
+        [LOCAL_FLEET_ENTRY, OTHER_FLEET_ENTRY],
+        [OTHER_ID],
+      );
+    }
 
-    listLocalRow();
-    rig.arriveInstalledRecord();
-    expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
-
-    startLocalHost(rig);
-    act(() => {
-      authority.connectComputer(LOCAL_ID);
+    it("reads connecting for a pinned composer whose row is not listed", () => {
+      const rig = buildRig();
+      mountUnderOutage();
+      pinComposerTo(LOCAL_ID);
+      renderChip(rig, ACTIVE_SCOPE, false);
+      expect(chipText()).toBe("Connecting…");
     });
-    expect(leaseStatus(LOCAL_ID)).toBe("ready");
-    expect(chipText()).toBe(LOCAL_NAME);
+
+    it.each<Composer>(["pinned", "fixed"])(
+      "reads connecting until a %s composer hears the lane is setting up",
+      (composer) => {
+        const rig = buildRig();
+        mountUnderOutage();
+        if (composer === "pinned") pinComposerTo(LOCAL_ID);
+        renderChip(
+          rig,
+          composer === "fixed" ? FIXED_SCOPE : ACTIVE_SCOPE,
+          false,
+        );
+        listLocalRow("offline");
+        rig.arriveInstalledRecord();
+        expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
+
+        rig.arriveStatus(SETTING_UP_STATUS);
+        expect(chipText()).toBe(`${LOCAL_NAME} setting up`);
+      },
+    );
+
+    it("reads stopped when the lane is taking the host down", () => {
+      const rig = buildRig();
+      mountUnderOutage();
+      renderChip(rig, FIXED_SCOPE, false);
+      listLocalRow("offline");
+      rig.arriveStatus(STOPPING_STATUS);
+      rig.arriveInstalledRecord();
+      expect(chipText()).toBe(`${LOCAL_NAME} stopped`);
+    });
   });
 
-  it("reads connecting while the authority has not attached", () => {
+  describe("following composer with no effective host", () => {
+    function expectNoEffectiveHost(): void {
+      expect(useSelectionAuthorityStore.getState().effectiveHostId).toBeNull();
+    }
+
+    it("shows this machine starting before the authority attaches", () => {
+      const rig = buildRig();
+      expect(useSelectionAuthorityStore.getState().attached).toBe(false);
+      expectNoEffectiveHost();
+      renderChip(rig, ACTIVE_SCOPE, true);
+      expect(chipText()).toBe("Connecting…");
+
+      listLocalRow("offline");
+      expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
+    });
+
+    it("shows this machine starting while the attached authority holds for it", () => {
+      const rig = buildRig();
+      mountAuthorityUnderOutage([LOCAL_FLEET_ENTRY], []);
+      expect(useSelectionAuthorityStore.getState().attached).toBe(true);
+      expectNoEffectiveHost();
+      renderChip(rig, ACTIVE_SCOPE, true);
+      expect(chipText()).toBe("Connecting…");
+
+      listLocalRow("offline");
+      expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
+    });
+
+    it("asks for a host when the window is not waiting for one", () => {
+      const rig = buildRig();
+      expectNoEffectiveHost();
+      renderChip(rig, ACTIVE_SCOPE, false);
+      listLocalRow("offline");
+      expect(chipText()).toBe("Select a host");
+    });
+
+    it("asks for a host once the engine has given up on this machine", async () => {
+      const rig = buildRig();
+      const { authority, failEnsure } = mountAuthority([LOCAL_FLEET_ENTRY], []);
+      await giveUp(authority, failEnsure);
+      expectNoEffectiveHost();
+      renderChip(rig, ACTIVE_SCOPE, true);
+      listLocalRow("offline");
+      expect(chipText()).toBe("Select a host");
+    });
+  });
+
+  describe("readings taken before the host answers", () => {
+    it.each<HostListItem["status"]["connectivity"]>(["connectable", "unknown"])(
+      "reads connecting, not the bare name, when the registry says %s",
+      (connectivity) => {
+        const rig = buildRig();
+        mountStartingComposer(rig, "following");
+        listLocalRow(connectivity);
+        expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
+      },
+    );
+
+    it("reads connecting, not the bare name, when the directory lists the row before the registry answers", () => {
+      const rig = buildRig();
+      mountStartingComposer(rig, "following");
+      act(() => {
+        publishWorld({ localListed: true });
+      });
+      expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
+    });
+  });
+
+  it("reads connecting for a pinned composer before the authority attaches", () => {
     const rig = buildRig();
     expect(useSelectionAuthorityStore.getState().attached).toBe(false);
     expect(leaseStatus(LOCAL_ID)).toBeUndefined();
     pinComposerTo(LOCAL_ID);
-    renderChip(rig, ACTIVE_SCOPE);
+    renderChip(rig, ACTIVE_SCOPE, false);
     expect(chipText()).toBe("Connecting…");
 
-    listLocalRow();
+    listLocalRow("offline");
     expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
 
     rig.arriveInstalledRecord();
     expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
   });
 
-  describe("fixed to this machine", () => {
-    const FIXED_SCOPE = {
-      kind: "fixed",
-      hostId: LOCAL_ID,
-      hostClient: null,
-    } as const;
+  it("keeps offline then stopped once the engine has given up on this machine", async () => {
+    const rig = buildRig();
+    const { authority, failEnsure } = mountAuthority([LOCAL_FLEET_ENTRY], []);
+    await giveUp(authority, failEnsure);
+    renderChip(rig, FIXED_SCOPE, false);
+    listLocalRow("offline");
+    expect(chipText()).toBe(`${LOCAL_NAME} offline`);
 
-    it("reads connecting while the lease connects, whatever the installed record says", () => {
-      const rig = buildRig();
-      mountAuthority([LOCAL_FLEET_ENTRY], []);
-      expect(leaseStatus(LOCAL_ID)).toBe("connecting");
-      renderChip(rig, FIXED_SCOPE);
-      listLocalRow();
-      rig.arriveInstalledRecord();
-      expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
-    });
-
-    it("keeps offline then stopped once the engine has given up on it", async () => {
-      const rig = buildRig();
-      const { authority, failEnsure } = mountAuthority([LOCAL_FLEET_ENTRY], []);
-      expect(leaseStatus(LOCAL_ID)).toBe("connecting");
-      await failEnsure();
-      // The fixture publishes the engine's snapshots only when asked.
-      const dead = leaseReaches(LOCAL_ID, "dead");
-      act(() => {
-        authority.advance(0);
-      });
-      await dead;
-      renderChip(rig, FIXED_SCOPE);
-      listLocalRow();
-      expect(chipText()).toBe(`${LOCAL_NAME} offline`);
-
-      rig.arriveInstalledRecord();
-      expect(chipText()).toBe(`${LOCAL_NAME} stopped`);
-    });
+    rig.arriveInstalledRecord();
+    expect(chipText()).toBe(`${LOCAL_NAME} stopped`);
   });
 
   it("keeps another computer offline while its lease connects", () => {
@@ -696,7 +888,7 @@ describe("composer host chip while this machine's host starts", () => {
       });
     });
     pinComposerTo(OTHER_ID);
-    renderChip(rig, ACTIVE_SCOPE);
+    renderChip(rig, ACTIVE_SCOPE, false);
     expect(chipText()).toBe(`${OTHER_NAME} offline`);
   });
 
@@ -710,7 +902,7 @@ describe("composer host chip while this machine's host starts", () => {
         registry: [registryItem(LOCAL_ID, LOCAL_NAME, "connectable")],
       });
     });
-    renderChip(rig, ACTIVE_SCOPE);
+    renderChip(rig, ACTIVE_SCOPE, false);
     expect(chipText()).toBe(LOCAL_NAME);
   });
 });

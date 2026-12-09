@@ -5,6 +5,7 @@ import {
   type ActivateResult,
   type HostFleetEntry,
   type LocalHostEnsurePort,
+  type LocalHostOutageSignal,
   type LiveSessionAnnouncement,
   type SelectionAuthoritySnapshot,
   type SelectionEvidenceReport,
@@ -31,6 +32,8 @@ interface SelectionAuthorityFixtureOptions {
   readonly discovery?: "answered" | "pending";
   /** Replaces the default port, whose ensure fails at once. */
   readonly localHostEnsure?: LocalHostEnsurePort;
+  /** Replaces the default signal, which reports no expected outage. */
+  readonly localHostOutage?: LocalHostOutageSignal;
 }
 
 export interface SelectionAuthorityFixture {
@@ -127,6 +130,9 @@ export function mountTestSelectionAuthority(
     ...(options.localHostEnsure === undefined
       ? {}
       : { localHostEnsure: options.localHostEnsure }),
+    ...(options.localHostOutage === undefined
+      ? {}
+      : { localHostOutage: options.localHostOutage }),
   });
   const { engine, fleet } = authority;
   if (options.discovery !== "pending") {

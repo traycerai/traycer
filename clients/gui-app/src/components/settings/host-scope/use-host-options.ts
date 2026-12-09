@@ -127,7 +127,7 @@ function skipInstalledRecord(): Promise<HostInstalledRecord | null> {
  * fails to compile here naming its missing arm, rather than silently
  * defaulting to one reading or the other.
  */
-function mutationBringsHostUp(kind: MutationKind): boolean {
+export function mutationBringsHostUp(kind: MutationKind): boolean {
   switch (kind) {
     case "ensure":
     case "apply":
