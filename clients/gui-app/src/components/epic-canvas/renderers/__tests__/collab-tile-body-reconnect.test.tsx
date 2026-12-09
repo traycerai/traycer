@@ -651,6 +651,13 @@ function createBodyRig(
     if (callbacks === undefined) {
       throw new Error(`no body lane was opened for ${artifactId}`);
     }
+    // A closed lane drops every frame it is sent: a host's frame cannot reach it.
+    if (
+      (bodyAdapterCloseCounts.get(artifactId) ?? 0) >=
+      (bodyAdapterOpenCounts.get(artifactId) ?? 0)
+    ) {
+      throw new Error(`the body lane for ${artifactId} is closed`);
+    }
     return callbacks;
   }
 
@@ -3992,9 +3999,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     };
   }
 
-  /** The worker's answer to the next body materialize is held until the returned call. */
+  /** The worker's answer to the next body materialize, and every frame after it, is held until the returned call. */
   function holdReinstall(rig: BodyRig): () => void {
-    return rig.handle.holdNextMainFrame(
+    return rig.handle.holdMainFramesFrom(
       (message) =>
         isMainToWorkerFrame(message) &&
         message.frame === "call" &&
@@ -4026,6 +4033,15 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(screen.getByTestId("editor-content").textContent).toContain(
       "kept word",
     );
+
+    // The host serves the body writable again: the room and the editor follow.
+    await rig.seedDoc(NODE_A.id, "guid-window", false);
+    expect(
+      rig.handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+        NODE_A.id
+      ] ?? false,
+    ).toBe(false);
+    expect(latestBodyEditor()?.isEditable).toBe(true);
   });
 
   it("a tile mounted while a restore window is open takes no typing until the window ends", async () => {

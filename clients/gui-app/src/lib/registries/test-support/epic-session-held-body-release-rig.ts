@@ -463,6 +463,8 @@ export interface ReleaseRigOptions {
   readonly editorDrain?: () => boolean;
   /** Called with each mounted editor hand-off the rig registers. */
   readonly onEditorHandoff?: (editor: RecordingBodyEditorHandoff) => void;
+  /** The computer's body is not served until this settles: its first install waits. */
+  readonly seedGate?: Promise<void>;
 }
 
 /** Reset what the registry, workers and stores keep between tests. */
@@ -837,6 +839,7 @@ export async function openReleaseRig(
   const confirmedSourceUpdates: Uint8Array[] = [];
   let returnedComputerSeedUpdate: Uint8Array | null = null;
   let successorAcks = 0;
+  await options.seedGate;
   await act(async () => {
     sendDoc(source.lane, source.guid, sourceDoc, {
       position: options.sourcePosition,
@@ -1037,7 +1040,7 @@ export async function openReleaseRig(
       await seedSecondPool({ lane, worker, epoch, guid }, paragraphs, position);
     },
     holdSourceCapture: (observed) =>
-      source.worker.holdNextMainFrame((message) => {
+      source.worker.holdMainFramesFrom((message) => {
         const match = z
           .object({
             frame: z.literal("call"),

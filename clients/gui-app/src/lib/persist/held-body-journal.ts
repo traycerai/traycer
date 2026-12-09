@@ -168,9 +168,16 @@ export interface HeldBodyJournal {
   /**
    * This instance let the task go without the person discarding it (a window
    * transfer, a draft swap, an identity change): its records of the task stay,
-   * and any instance may take them. Instances with the task open are told.
+   * those it placed and those a take gave back, and any instance may take them.
+   * Instances with the task open are told.
    */
   handOff(accountSubject: string, epicId: string): void;
+  /**
+   * Hands off only the task's records a take here gave back unplaced. Their
+   * words were never shown here; the records whose words were stay this
+   * instance's.
+   */
+  handOffGivenBack(accountSubject: string, epicId: string): void;
   /**
    * Called when a task's records may have become takeable: another instance
    * handed them off, or a writer whose records a take here skipped let its
@@ -189,7 +196,10 @@ export interface HeldBodyJournal {
     edits: readonly TakenHeldEdit[],
     cuts: readonly (RendererBodyCutRef | null)[],
   ): void;
-  /** Nothing restored the taken records; a later open may take them again. */
+  /**
+   * Nothing placed the taken records; they stay this instance's, and a later
+   * take here, or another window after a hand-off, may take them again.
+   */
   abandon(restore: HeldBodyRestore): void;
   /**
    * The cuts in memory were dropped without being covered (sign-out, an
@@ -500,6 +510,12 @@ export function createHeldBodyJournal(): HeldBodyJournal {
   const takenImages = new Set<string>();
   /** Images forgotten since they were kept: a write still queued for one is dropped. */
   const releasedImages = new Set<string>();
+  /**
+   * Records a take here read and gave back unplaced, by `refId`. Their words
+   * were never shown here, so a discard leaves them; a hand-off hands them
+   * off with the rest, so another window can place them.
+   */
+  const givenBack = new Map<string, KnownRecord>();
   /** Writers whose lock a take found held, watched until it is let go. */
   const watchedWriters = new Map<string, Set<string>>();
   let retryTimer: number | null = null;
@@ -791,6 +807,39 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     );
   }
 
+  /** The task's given-back records, which a hand-off of them now carries. */
+  function takeGivenBack(scope: string): RecordRef[] {
+    const refs = [...givenBack.values()].flatMap((record) =>
+      record.epicScope === scope ? [record.ref] : [],
+    );
+    for (const ref of refs) givenBack.delete(refId(ref));
+    return refs;
+  }
+
+  function enqueueHandOff(
+    accountSubject: string,
+    epicId: string,
+    refs: readonly RecordRef[],
+  ): void {
+    if (refs.length === 0) return;
+    const op: HandOffOp = {
+      kind: "hand-off",
+      accountSubject,
+      epicId,
+      refs: new Map(refs.map((ref) => [refId(ref), ref])),
+    };
+    handingOff.add(op);
+    enqueue(op);
+  }
+
+  /** A taken record nothing placed: off the discard list, on the next hand-off. */
+  function giveBack(ref: RecordRef): void {
+    givenBack.set(refId(ref), {
+      ref,
+      epicScope: epicScope(ref.key[0], ref.key[1]),
+    });
+  }
+
   /**
    * Whether a take by writer `own` may take the record at `ref` (`live`: the
    * writer locks held, or null without Web Locks), as far as its writer and a
@@ -814,13 +863,14 @@ export function createHeldBodyJournal(): HeldBodyJournal {
 
   /**
    * A take moved the record at `from` to this writer's `owned`: it is taken
-   * back from a hand-off of this instance's not landed yet, and it is no
-   * longer placed here until its restore is.
+   * back from a hand-off of this instance's not landed yet, and it is neither
+   * placed nor given back here until its restore settles.
    */
   function takeBack(owned: RecordRef, from: RecordRef): void {
     for (const handOff of handingOff) handOff.refs.delete(refId(owned));
     known.delete(refId({ ...owned, key: unownedKey(owned.key) }));
     known.delete(refId(from));
+    givenBack.delete(refId(owned));
   }
 
   /**
@@ -987,23 +1037,28 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       const scope = epicScope(accountSubject, epicId);
       forgetEpic(scope, false);
       ensureWriter();
-      const own = recordsOf(scope).filter(
+      const placed = recordsOf(scope).filter(
         (ref) => ref.key[3] !== UNOWNED_WRITER,
       );
-      if (own.length === 0) return;
-      for (const ref of own) {
+      for (const ref of placed) {
         known.delete(refId(ref));
         const handed: RecordRef = { ...ref, key: unownedKey(ref.key) };
         known.set(refId(handed), { ref: handed, epicScope: scope });
       }
-      const op: HandOffOp = {
-        kind: "hand-off",
+      enqueueHandOff(accountSubject, epicId, [
+        ...placed,
+        ...takeGivenBack(scope),
+      ]);
+    },
+
+    handOffGivenBack(accountSubject, epicId) {
+      if (closed || indexedDBFactory() === undefined) return;
+      ensureWriter();
+      enqueueHandOff(
         accountSubject,
         epicId,
-        refs: new Map(own.map((ref) => [refId(ref), ref])),
-      };
-      handingOff.add(op);
-      enqueue(op);
+        takeGivenBack(epicScope(accountSubject, epicId)),
+      );
     },
 
     observeHandOffs(listener) {
@@ -1121,13 +1176,17 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         const cut = cuts[index] ?? null;
         // Its words are placed and held under the restored cut's own record.
         if (cut !== null && entries.has(cut)) moved.push(cutRef(edit.key));
+        else giveBack(cutRef(edit.key));
       }
       enqueueDelete(moved);
     },
 
     abandon(restore) {
       for (const body of restore.bodies)
-        for (const edit of body.edits) takenIds.delete(keyId(edit.key));
+        for (const edit of body.edits) {
+          takenIds.delete(keyId(edit.key));
+          giveBack(cutRef(edit.key));
+        }
     },
 
     forgetHeld() {
