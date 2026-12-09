@@ -124,7 +124,6 @@ describe("ProviderProfileScopedSection usage sign-in line", () => {
               hostId={HOST_ID}
               isSelectedHostLocal
               canAddProfile
-              credentialRefusal={null}
               onOpenCliSettings={() => undefined}
               startInReauth={false}
               failedAttempt={null}

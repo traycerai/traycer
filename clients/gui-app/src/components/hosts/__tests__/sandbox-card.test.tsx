@@ -332,6 +332,7 @@ const COST: SandboxCost = {
   todayMillicredits: 0,
   todayAwakeMs: null,
   history: [],
+  keptFilesMillicredits: null,
 };
 
 /** A cost whose ledger posted `millicredits` in the last millisecond. */
@@ -472,6 +473,36 @@ describe("per state", () => {
       /^Your credits ran out · Will be removed on /,
     );
     expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
+  });
+
+  it.each([
+    [
+      "start:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Try again in a few minutes.",
+    ],
+    [
+      "start:provider-timeout",
+      "The last start didn't finish (SBX-0508). Start tries again.",
+    ],
+  ])("shows the stopped row's explanation for %s", (failureCode, expected) => {
+    renderCard(sandboxOf("stopped", false, { failureCode }));
+
+    expect(screen.getByTestId("sandbox-card-state-line").textContent).toBe(
+      expected,
+    );
+  });
+
+  it("keeps the suspended card's usual status without a last-attempt line", () => {
+    renderCard(
+      sandboxOf("suspended", false, {
+        failureCode: "resume:firecracker-node-slot-unavailable",
+      }),
+    );
+
+    expect(
+      screen.getByTestId("sandbox-card-operational-line").textContent,
+    ).toBe("Resumes on your next action.");
+    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
   });
 
   it("does not show a frozen notice for a destroyed row whose summary kept the frozen flag", () => {
@@ -1228,6 +1259,52 @@ describe("verbs", () => {
   function suspend(): void {
     fireEvent.click(screen.getByTestId("sandbox-card-suspend"));
   }
+
+  it("shows the typed start refusal in the card's operation failure", async () => {
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue({
+      ...refusal(502, "provider_failed"),
+      failureCode: "start:firecracker-node-slot-unavailable",
+    });
+    renderCard(sandboxOf("stopped", false, {}));
+
+    fireEvent.click(screen.getByTestId("sandbox-card-start"));
+
+    expect(
+      await screen.findByText(
+        /No room to start this sandbox right now\. Try again in a few minutes\./,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows the typed resume refusal in the card's operation failure", async () => {
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue({
+      ...refusal(502, "provider_failed"),
+      failureCode: "resume:firecracker-node-slot-unavailable",
+    });
+    renderCard(sandboxOf("suspended", false, {}));
+
+    fireEvent.click(screen.getByTestId("sandbox-card-resume"));
+
+    expect(
+      await screen.findByText(
+        /No room to start this sandbox right now\. Try again in a few minutes\./,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("keeps the generic operation wording for another provider failure code", async () => {
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue({
+      ...refusal(502, "provider_failed"),
+      failureCode: "start:provider-timeout",
+    });
+    renderCard(sandboxOf("stopped", false, {}));
+
+    fireEvent.click(screen.getByTestId("sandbox-card-start"));
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      `Couldn't start ${NAME}. Couldn't complete the sandbox action.`,
+    );
+  });
 
   it("toasts success naming the sandbox when the verb lands at rest (200)", async () => {
     renderCard(sandboxOf("awake", false, {}));
@@ -2326,6 +2403,100 @@ describe("Overview Costs and Secrets tabs", () => {
     expect(screen.getByTestId("sandbox-card-balance").textContent).toBe(
       "Loading…",
     );
+  });
+
+  /** `sandboxFrozen`: the card's sandbox, apart from the cached cost row. */
+  function renderLedger(cost: SandboxCost, sandboxFrozen: boolean): void {
+    mocks.costs = {
+      sandboxes: [cost],
+      awakeBurnMillicreditsPerHour: 0,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+    renderCosts(sandboxOf("suspended", sandboxFrozen, {}));
+  }
+
+  function ledgerLabels(): string[] {
+    const ledger = screen.getByTestId("sandbox-card-balance").closest("dl");
+    if (ledger === null) throw new Error("expected the ledger");
+    return Array.from(
+      ledger.querySelectorAll("dt"),
+      (term) => term.textContent,
+    );
+  }
+
+  const LEDGER_LABELS = [
+    "Today",
+    "Charged",
+    "Compute",
+    "Storage",
+    "Pending",
+    "Balance",
+  ];
+
+  it.each([
+    [1_221, "$1.23"],
+    [12_341, "$12.35"],
+  ])(
+    "lists a frozen sandbox's kept files (%i mc) after Storage, rounded up to %s",
+    (keptFilesMillicredits, shown) => {
+      renderLedger({ ...COST, frozen: true, keptFilesMillicredits }, true);
+
+      expect(ledgerLabels()).toEqual([
+        "Today",
+        "Charged",
+        "Compute",
+        "Storage",
+        "Kept files",
+        "Pending",
+        "Balance",
+      ]);
+      expect(screen.getByTestId("sandbox-card-kept-files").textContent).toBe(
+        shown,
+      );
+    },
+  );
+
+  it.each([
+    ["a frozen sandbox with no amount", true, true, null],
+    ["a frozen sandbox with a zero amount", true, true, 0],
+    ["a sandbox that is not frozen", false, false, 1_221],
+    [
+      "a thawed sandbox whose cached cost row still says frozen",
+      false,
+      true,
+      1_221,
+    ],
+  ])(
+    "adds no kept-files row for %s",
+    (_label, sandboxFrozen, costFrozen, keptFilesMillicredits) => {
+      renderLedger(
+        { ...COST, frozen: costFrozen, keptFilesMillicredits },
+        sandboxFrozen,
+      );
+
+      expect(ledgerLabels()).toEqual(LEDGER_LABELS);
+    },
+  );
+
+  it("reads the kept files on the Storage row once a top-up has taken them", () => {
+    renderLedger(
+      {
+        ...COST,
+        frozen: false,
+        charged: {
+          ...COST.charged,
+          storageMillicredits: COST.charged.storageMillicredits + 1_221,
+        },
+      },
+      false,
+    );
+
+    expect(ledgerLabels()).toEqual(LEDGER_LABELS);
+    expect(
+      screen.getByText("Storage", { selector: "dt" }).nextElementSibling
+        ?.textContent,
+    ).toBe("$2.22");
   });
 
   it("guard: keeps a personal Automations row free with no storage rate", () => {

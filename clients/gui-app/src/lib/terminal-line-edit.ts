@@ -1,13 +1,14 @@
 /**
  * Translate Mac Cmd/Option line-edit chords into the escape sequences shells
  * expect: Cmd+←/→ jump to line start/end, Option+←/→ jump by word, Cmd+⌫ kills
- * to line start, and Cmd+Enter sends a TUI newline. Returns the bytes to inject,
- * or null when the chord isn't a line-edit translation.
+ * to line start, Cmd+Fn+⌫ kills to line end, and Cmd+Enter sends a TUI
+ * newline. Returns the bytes to inject, or null when the chord isn't a
+ * line-edit translation.
  *
- * Only stable named keys (ArrowLeft/Right, Backspace, Enter) are matched via
- * `event.key`. Printable keys vary by keyboard layout (`event.key === "p"` on
- * QWERTY is `"r"` on Dvorak), so a printable-key translation would need
- * `event.code` instead - none are needed here.
+ * Only stable named keys (ArrowLeft/Right, Backspace, Delete, Enter) are
+ * matched via `event.key`. Printable keys vary by keyboard layout
+ * (`event.key === "p"` on QWERTY is `"r"` on Dvorak), so a printable-key
+ * translation would need `event.code` instead - none are needed here.
  *
  * This is the terminal's own encoding layer, not a second app-hotkey system:
  * the capture-phase `KeybindingProvider` already claims any chord bound to an
@@ -24,6 +25,7 @@ export function translateLineEditChord(
     if (event.key === "ArrowLeft") return "\x01"; // Ctrl-A: line start
     if (event.key === "ArrowRight") return "\x05"; // Ctrl-E: line end
     if (event.key === "Backspace") return "\x15\x1b[D"; // kill to line start
+    if (event.key === "Delete") return "\x0b"; // Ctrl-K: kill to line end
     // Chat TUIs parse ESC+CR as Shift+Enter / newline in kitty mode.
     if (event.key === "Enter") return "\x1b\r";
   }

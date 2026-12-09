@@ -9,7 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactElement, ReactNode } from "react";
+import { useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   BackgroundItem,
@@ -121,8 +121,23 @@ let agentStopControlsMock: AgentStopControls = {
   descendants: [],
 };
 
+const agentStopControlsListeners = new Set<() => void>();
+
+function subscribeAgentStopControls(listener: () => void): () => void {
+  agentStopControlsListeners.add(listener);
+  return () => {
+    agentStopControlsListeners.delete(listener);
+  };
+}
+
+// Subscribed to as the real hook's store is, so a change re-renders the
+// surfaces with no new props.
 vi.mock("@/hooks/agent/use-agent-stop-controls", () => ({
-  useAgentStopControls: () => agentStopControlsMock,
+  useAgentStopControls: () =>
+    useSyncExternalStore(
+      subscribeAgentStopControls,
+      () => agentStopControlsMock,
+    ),
 }));
 
 // The queue panel renders its rows through `@dnd-kit`'s sortable context.
@@ -264,6 +279,9 @@ let managedCommandSession: ManagedCommandChatSessionStub;
 
 function setAgentStopControls(controls: AgentStopControls): void {
   agentStopControlsMock = controls;
+  act(() => {
+    for (const listener of [...agentStopControlsListeners]) listener();
+  });
 }
 
 function agentRow(
@@ -313,6 +331,19 @@ function backgroundWakeupItem(taskId: string, title: string): BackgroundItem {
     blockId: `${taskId}-block`,
     parentTaskId: null,
     scheduledFor: new Date(2026, 0, 2, 9, 30).getTime(),
+  };
+}
+
+function backgroundFallbackWaitItem(taskId: string): BackgroundItem {
+  return {
+    taskId,
+    kind: "fallback-wait",
+    title: "Waiting for the rate limit",
+    blockId: `${taskId}-block`,
+    parentTaskId: null,
+    scheduledFor: new Date(2026, 0, 2, 9, 30).getTime(),
+    providerId: "claude-code",
+    profileLabel: null,
   };
 }
 
@@ -427,6 +458,7 @@ function surfacesProps(patch: {
     runtime: { snapshotLoaded: true },
     access: {
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct: true,
       readOnlyNotice: null,
@@ -507,7 +539,6 @@ function surfacesProps(patch: {
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,
       onContinueOnTeamHosts: () => undefined,
-      suggestedPrompt: undefined,
     },
     todo: null,
     restoreContext: patch.restoreContext,
@@ -753,7 +784,7 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
       backgroundItems: [],
     });
 
-    const { rerender } = renderSurfaces(props);
+    renderSurfaces(props);
 
     const chip = screen.getByTestId("chat-dock-chip-activeAgents");
     // The icon stays `Bot` throughout - only the live treatment comes and
@@ -768,7 +799,6 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
       self: agentRow("chat-1", "This chat", "background"),
       descendants: [agentRow("child-1", "Child one", "background")],
     });
-    rerender(tile(props));
 
     expect(chipWorking("activeAgents")).toBe(false);
     expect(chip.querySelector("svg.lucide-bot")).not.toBeNull();
@@ -875,6 +905,41 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     ).not.toBeNull();
     expect(chip.querySelector("svg.lucide-layers")).toBeNull();
   });
+
+  // A chat parked on a provider rate-limit reset is counted as running but does
+  // nothing until the reset, so neither the chip nor the header draws activity.
+  it.each([
+    {
+      name: "parked on a rate-limit wait",
+      item: backgroundFallbackWaitItem("wait-1"),
+      working: false,
+    },
+    {
+      name: "running a command",
+      item: backgroundCommandItem("task-1", "bun test"),
+      working: true,
+    },
+  ])(
+    "draws the background chip and header as active only while work runs ($name)",
+    ({ item, working }) => {
+      const props = surfacesProps({
+        restoreContext: EMPTY_RESTORE,
+        queueItems: [],
+        backgroundItems: [item],
+      });
+
+      useLayoutStore.getState().setRegionValues("background", { size: "chip" });
+      renderSurfaces(props);
+      expect(chipText("background")).toBe("1");
+      expect(chipWorking("background")).toBe(working);
+      cleanup();
+
+      useLayoutStore.getState().setRegionValues("background", { size: "full" });
+      const { container } = renderSurfaces(props);
+      expect(screen.getByLabelText("Background activity")).not.toBeNull();
+      expect(container.querySelector(".status-ping") !== null).toBe(working);
+    },
+  );
 
   // The report that started this: a Traycer shell following a PR drew `⏸ 1` -
   // a pause glyph over a live process. The count was right all along (the host
@@ -1643,6 +1708,11 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
         backgroundItems: [],
       }),
     );
+    fireEvent.click(
+      within(await screen.findByTestId("sandboxes-panel")).getByRole("button", {
+        expanded: false,
+      }),
+    );
 
     expect(
       (await screen.findByTestId("sandbox-status-row-details")).textContent,
@@ -1681,7 +1751,7 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
         backgroundItems: [],
       }),
     );
-    await screen.findByTestId("chat-sandboxes-row");
+    await screen.findByTestId("sandboxes-panel");
     expect(composerSpacing()).toBe("connected");
 
     act(() => {
@@ -1691,7 +1761,7 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
     });
 
     await waitFor(() =>
-      expect(screen.queryByTestId("chat-sandboxes-row")).toBeNull(),
+      expect(screen.queryByTestId("sandboxes-panel")).toBeNull(),
     );
     expect(composerSpacing()).toBe("normal");
   });

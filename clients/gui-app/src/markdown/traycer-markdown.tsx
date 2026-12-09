@@ -35,10 +35,6 @@ import {
   extendAssistantImageSanitizeSchema,
   extendTraycerSanitizeSchema,
 } from "./plugins/rehype-sanitize-schema";
-import { getTraycerStreamingHighlighter } from "./traycer-streaming-highlighter";
-
-const TRAYCER_STREAMING_HIGHLIGHTER = getTraycerStreamingHighlighter();
-
 // Product custom tags (mermaid + traycer references) are not on react-markdown's
 // `Components` keyof surface; cast after building the map so StreamingMarkdown
 // still receives a single stable components object.
@@ -131,7 +127,6 @@ export function TraycerMarkdown({
     >
       <StreamingMarkdown
         isStreaming={isStreaming}
-        highlighter={TRAYCER_STREAMING_HIGHLIGHTER}
         sanitizeSchema={
           imageRendering === "assistant"
             ? extendAssistantImageSanitizeSchema

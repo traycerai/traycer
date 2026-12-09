@@ -18,6 +18,7 @@ import {
   destroySandboxViaHttp,
   ensureSandboxAwake,
   fetchSandboxCatalogueViaHttp,
+  fetchSandboxCostViaHttp,
   fetchSandboxCostsViaHttp,
   fetchSandboxViaHttp,
   fetchTraycerModelsViaHttp,
@@ -1015,6 +1016,46 @@ describe("fetchSandboxCostsViaHttp", () => {
     if (result.kind === "ok") {
       expect(result.costs.awakeBurnMillicreditsPerHour).toBe(120);
     }
+  });
+
+  it("keeps a row's kept-files amount, and reads an absent or unreadable one as null without losing the list", async () => {
+    const row = COSTS.sandboxes[0];
+    stubFetch(async () =>
+      jsonResponse(200, {
+        ...COSTS,
+        sandboxes: [
+          { ...row, sandboxId: "sbx_kept", keptFilesMillicredits: 1_221 },
+          { ...row, sandboxId: "sbx_older" },
+          { ...row, sandboxId: "sbx_text", keptFilesMillicredits: "1221" },
+          { ...row, sandboxId: "sbx_negative", keptFilesMillicredits: -1 },
+        ],
+      }),
+    );
+    const result = await fetchSandboxCostsViaHttp(BASE, BEARER, null);
+    if (result.kind !== "ok") throw new Error("expected ok");
+    expect(
+      result.costs.sandboxes.map((cost) => [
+        cost.sandboxId,
+        cost.keptFilesMillicredits,
+      ]),
+    ).toEqual([
+      ["sbx_kept", 1_221],
+      ["sbx_older", null],
+      ["sbx_text", null],
+      ["sbx_negative", null],
+    ]);
+  });
+
+  it("keeps the kept-files amount on one sandbox's own cost", async () => {
+    stubFetch(async () =>
+      jsonResponse(200, {
+        ...COSTS.sandboxes[0],
+        keptFilesMillicredits: 1_221,
+      }),
+    );
+    const result = await fetchSandboxCostViaHttp(BASE, BEARER, null, "sbx_1");
+    if (result.kind !== "ok") throw new Error("expected ok");
+    expect(result.cost.keptFilesMillicredits).toBe(1_221);
   });
 
   it("answers a parse failure as a network error, never a zero burn", async () => {

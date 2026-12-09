@@ -76,10 +76,11 @@ export function buildTerminalQuoteBlocks(
  * draft and never sends: the user reviews and submits.
  *
  * `replaceDraft` bumps the store, and a mounted composer's `syncContent` ->
- * `applyContent` -> `focus("end")` follows, leaving the caret after the space
- * that trails the chip - so the user types their message straight after the
- * citation. A composer that is not mounted yet picks the same draft up as its
- * initial content when it opens.
+ * `applyContent` moves its caret after the space that trails the chip -
+ * focusing directly only when that composer is already active in a focused
+ * pane, and otherwise leaving focus for the caller's tile activation so an
+ * inactive split partner never steals focus. A composer that is not mounted
+ * yet picks the same draft up as its initial content when it opens.
  */
 export function appendTerminalQuoteToDraft(
   address: ChatDraftAddress,

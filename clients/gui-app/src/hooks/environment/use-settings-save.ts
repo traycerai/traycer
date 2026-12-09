@@ -578,7 +578,7 @@ function computerLeft(method: string): HostRpcError {
   return new HostRpcError({
     code: "host-left-environment",
     message:
-      "This computer is no longer in this environment. Nothing was saved.",
+      "These settings no longer apply to this computer. Nothing was saved.",
     requestId: "",
     method,
     fatalDetails: null,

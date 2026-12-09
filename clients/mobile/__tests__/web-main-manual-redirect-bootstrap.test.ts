@@ -39,12 +39,21 @@ vi.mock("@capacitor/core", () => ({
 }));
 vi.mock("@capacitor/keyboard", () => ({ Keyboard: {} }));
 vi.mock("@capacitor/push-notifications", () => ({ PushNotifications: {} }));
-vi.mock("@sentry/browser", () => ({
-  init: sentrySdk.init,
-  addIntegration: sentrySdk.addIntegration,
-  makeFetchTransport: sentrySdk.makeFetchTransport,
-  webWorkerIntegration: sentrySdk.webWorkerIntegration,
-}));
+vi.mock("@sentry/browser", async (importOriginal) => {
+  // The native entry forwards these two scopes to the crash-context plugin,
+  // which wraps their methods, so they are real scopes.
+  const { Scope } = await importOriginal<typeof import("@sentry/browser")>();
+  const isolationScope = new Scope();
+  const globalScope = new Scope();
+  return {
+    init: sentrySdk.init,
+    addIntegration: sentrySdk.addIntegration,
+    makeFetchTransport: sentrySdk.makeFetchTransport,
+    webWorkerIntegration: sentrySdk.webWorkerIntegration,
+    getIsolationScope: () => isolationScope,
+    getGlobalScope: () => globalScope,
+  };
+});
 vi.mock("capacitor-native-settings", () => ({
   AndroidSettings: {
     AppNotification: "notifications",
@@ -65,6 +74,7 @@ async function mockGuiAppWithRealWindowLineage(): Promise<{
     TraycerApp: () => null,
     hostRpcRegistry: {},
     initializeWindowLineage: lineage.initializeWindowLineage,
+    setCanvasPageOpener: vi.fn(),
     setMobileApp: vi.fn(),
     setMobileAppPlatform: vi.fn(),
     setNativeCompositionEnd: vi.fn(),
@@ -79,6 +89,7 @@ vi.mock("@traycer-clients/gui-app", () => ({
   MOBILE_RETENTION_PROFILE: {},
   TraycerApp: () => null,
   hostRpcRegistry: {},
+  setCanvasPageOpener: vi.fn(),
   setMobileApp: vi.fn(),
   setMobileAppPlatform: vi.fn(),
   setNativeCompositionEnd: vi.fn(),
@@ -208,10 +219,12 @@ describe("mobile entry fetch installation", () => {
 
       const firstLineage = await mockGuiAppWithRealWindowLineage();
       await import("../src/web/main");
-      // The SDK's own network transport is what the closed projection wraps.
+      // The SDK's own network transport is what the closed projection wraps,
+      // and on iOS the page counts app runs: the native SDK there cannot.
       expect(shellSentry.sentryInitOptions).toHaveBeenCalledWith(
         expect.anything(),
         sentrySdk.makeFetchTransport,
+        true,
       );
       expect(sentrySdk.webWorkerIntegration).toHaveBeenCalledWith({
         worker: [],

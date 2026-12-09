@@ -180,7 +180,6 @@ function props(
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,
       onContinueOnTeamHosts: () => undefined,
-      suggestedPrompt: undefined,
     },
     todo: null,
     restoreContext: RESTORE_CONTEXT,
@@ -212,6 +211,7 @@ function interviewState(
 
 const FRESH_ACCESS = {
   isViewer: false,
+  sandboxesReadOnly: false,
   isCopy: false,
   canAct: false,
   readOnlyNotice: null,
@@ -272,6 +272,7 @@ describe("the composer of a chat on a resting sandbox", () => {
       const interactionProps = props(
         {
           isViewer,
+          sandboxesReadOnly: isViewer,
           isCopy: true,
           canAct: false,
           readOnlyNotice: null,
@@ -310,6 +311,7 @@ describe("the composer of a chat on a resting sandbox", () => {
         {...props(
           {
             isViewer: true,
+            sandboxesReadOnly: true,
             isCopy: false,
             canAct: false,
             readOnlyNotice: null,
@@ -385,7 +387,13 @@ describe("the composer slot of a destroyed sandbox's chat", () => {
         >
           <ChatLowerInteractionSurfaces
             {...props(
-              { isViewer, isCopy: false, canAct: false, readOnlyNotice: line },
+              {
+                isViewer,
+                sandboxesReadOnly: isViewer,
+                isCopy: false,
+                canAct: false,
+                readOnlyNotice: line,
+              },
               null,
             )}
           />

@@ -1,12 +1,10 @@
 /**
- * The landing submit's team-owner and team-sandbox refusals, decided before any
- * frame.
+ * The landing submit's team-owner checks, decided before any frame.
  *
  * A team owner is refused, with no `epic.create` request and no navigation,
  * when the resolved host is below `epic.create@1.3` or the session holds no
  * cloud authorization; a signed-in create on a `@1.3` host carries
- * `owner: { kind: "team", teamId }`, and Personal carries `owner: null`. A
- * harness a team sandbox does not offer is refused on the chat submit.
+ * `owner: { kind: "team", teamId }`, and Personal carries `owner: null`.
  *
  * The negotiated `epic.create` version is recorded in the shared
  * negotiated-manifest registry, which both the placement admission and the
@@ -176,6 +174,7 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
   getImageBytes: imageStoreMocks.getImageBytes,
   imageHashKeys: imageStoreMocks.imageHashKeys,
   sessionHashKeys: imageStoreMocks.sessionHashKeys,
+  writeHeldHashKeys: (): string[] => [],
   deleteImageBytesUnchecked: imageStoreMocks.deleteImageBytesUnchecked,
   releaseSession: imageStoreMocks.releaseSession,
   ensureMeasuredImageSizes: imageStoreMocks.ensureMeasuredImageSizes,
@@ -195,7 +194,6 @@ const ACME_OWNER = { teamId: "t1", slug: "acme" } as const;
 
 const HOST_TOO_OLD = "This host can't create team tasks yet. Update the host.";
 const SIGN_IN_FOR_ACME = "Sign in to create a task for acme.";
-const NOT_ON_TEAM_SANDBOXES = "Not available on team sandboxes.";
 const STAGED_TEAM_ENVIRONMENT = landingTeamEnvironment("t2");
 const LOCAL_OWNERSHIP_ERA: AuthEra = {
   identity: "user-landing",
@@ -513,7 +511,10 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
 
     await waitFor(() => expect(ownership.reads).toHaveLength(1));
     expect(result.current.owner).toBeNull();
-    const pendingUi = result.current.actions.isPending;
+    const pendingUi = {
+      isPending: result.current.actions.isPending,
+      ownerReadPending: result.current.actions.ownerReadPending,
+    };
     vi.useFakeTimers();
     let refusal: { readonly message: string } | null = null;
     act(() => {
@@ -522,7 +523,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: result.current.owner,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -542,7 +542,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
       kind: "team",
       teamId: "t1",
     });
-    expect(pendingUi).toBe(true);
+    expect(pendingUi).toEqual({ isPending: false, ownerReadPending: true });
     expect(ownership.reads).toEqual([
       { hostId: TEST_HOST_ID, era: LOCAL_OWNERSHIP_ERA },
     ]);
@@ -565,7 +565,10 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     });
 
     await waitFor(() => expect(ownership.reads).toHaveLength(1));
-    const pendingUi = result.current.actions.isPending;
+    const pendingUi = {
+      isPending: result.current.actions.isPending,
+      ownerReadPending: result.current.actions.ownerReadPending,
+    };
     vi.useFakeTimers();
     act(() => {
       result.current.actions.submit({
@@ -573,7 +576,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: result.current.owner,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -586,7 +588,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     vi.useRealTimers();
     await waitFor(() => expect(hasEpicCreateRequest()).toBe(true));
 
-    expect(pendingUi).toBe(true);
+    expect(pendingUi).toEqual({ isPending: false, ownerReadPending: true });
     expect(createdBeforeOwnershipResolved).toBe(false);
     expect(ownerFromCreatePayload(epicCreatePayload())).toBeNull();
     queryClient.clear();
@@ -636,7 +638,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: result.current.owner,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -723,7 +724,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: result.current.owner,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -804,7 +804,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: result.current.owner,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -845,7 +844,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: result.current.owner,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -898,7 +896,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: result.current.owner,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -947,7 +944,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: result.current.owner,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1272,7 +1268,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: ACME_OWNER,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1311,7 +1306,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: ACME_OWNER,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1343,7 +1337,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: ACME_OWNER,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1373,7 +1366,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1383,33 +1375,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
       expect(hasEpicCreateRequest()).toBe(true);
     });
     expect(ownerFromCreatePayload(epicCreatePayload())).toBeNull();
-    queryClient.clear();
-  });
-
-  it("refuses a chat submit whose harness a team sandbox does not offer, and sends nothing", async () => {
-    const queryClient = newQueryClient();
-    const { result } = renderHook(
-      () => useLandingComposerActions(useTestPlacementTarget()),
-      { wrapper: queryClientWrapper(queryClient) },
-    );
-
-    let refusal: { readonly message: string } | null = null;
-    act(() => {
-      refusal = result.current.submit({
-        draftId: null,
-        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
-        slashCatalog: null,
-        owner: null,
-        teamSandboxHarnessBlocked: true,
-        settled: null,
-        toolbar: defaultToolbar(),
-      });
-    });
-
-    expect(refusal).toEqual({ message: NOT_ON_TEAM_SANDBOXES });
-    await flushPending();
-    expect(hasEpicCreateRequest()).toBe(false);
-    expect(landingMocks.navigate).not.toHaveBeenCalled();
     queryClient.clear();
   });
 });

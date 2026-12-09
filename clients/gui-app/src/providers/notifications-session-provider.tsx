@@ -27,6 +27,7 @@ import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import {
   openNotificationsStream,
   useNotificationsStore,
+  type NotificationsStreamClientFactory,
 } from "@/stores/notifications/notifications-store";
 import {
   markAgentActivityReconnecting,
@@ -109,7 +110,7 @@ import {
 } from "@/lib/notifications";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import type {
-  HostNotificationCloudEntryV28,
+  HostNotificationCloudEntryV29,
   HostNotificationsEntityRef,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -607,7 +608,7 @@ function NotificationsSessionBody(
   const recordCompletions = useCallback(
     (
       inputs: ReadonlyArray<{
-        readonly entry: HostNotificationCloudEntryV28;
+        readonly entry: HostNotificationCloudEntryV29;
         readonly originHostId: string;
         readonly semanticId: string;
       }>,
@@ -1120,8 +1121,20 @@ function NotificationsSessionBody(
     clearNotificationIndicatorCaches(queryClient);
   }, [queryClient, resetCloudRelaySession]);
 
+  // A lost binding, a replacement stream client, or a serving-host switch for
+  // the same account starts a new relay session: a new ownership epoch,
+  // non-authoritative until its own snapshot lands. The rows and account
+  // overlays stay until that snapshot replaces or settles them, so a reconnect
+  // or host move neither blanks the list nor lets a lagging peer resurrect a
+  // confirmed mutation.
+  const retainCloudRelayRows = useCallback((): void => {
+    useCloudNotificationsStore.getState().retainRowsForNewSession();
+    resetCloudEntityReadDriver();
+  }, []);
+
   // A host switch only invalidates host-owned truth. Collaboration/system
-  // rows are not scoped to a host and must survive the swap untouched.
+  // rows and the account-scoped cloud copy survive the swap untouched; a
+  // cloud-to-local capability downgrade still resets the cloud lane below.
   const resetHostReplica = useCallback(
     (departedHostId: string): void => {
       activeEntityRef.current = null;
@@ -1133,10 +1146,10 @@ function NotificationsSessionBody(
       // their state merely because this store was cleared, so running agents
       // vanished - or a dead host's agents lingered - until the next frame.
       useAgentActivityStore.getState().resetHost(departedHostId);
-      resetCloudRelaySession();
+      retainCloudRelayRows();
       clearNotificationIndicatorCaches(queryClient);
     },
-    [queryClient, resetCloudRelaySession],
+    [queryClient, retainCloudRelayRows],
   );
 
   // The host replica alone, for a change of PROJECTION rather than of host.
@@ -1149,16 +1162,6 @@ function NotificationsSessionBody(
     useHostNotificationsStore.getState().reset();
     clearNotificationIndicatorCaches(queryClient);
   }, [queryClient]);
-
-  // A lost binding or a replacement stream client for the same account starts
-  // a new relay session: a new ownership epoch, non-authoritative until its
-  // own snapshot lands. The rows on screen stay until that snapshot replaces
-  // them, so a reconnect neither blanks the list nor rebuilds it piece by
-  // piece.
-  const retainCloudRelayRows = useCallback((): void => {
-    useCloudNotificationsStore.getState().retainRowsForNewSession();
-    resetCloudEntityReadDriver();
-  }, []);
 
   /**
    * Reconcile the open lanes with the CLOUD VERDICT.
@@ -1379,7 +1382,7 @@ function NotificationsSessionBody(
               servingHostId: cloudFeedPeerHostId,
               page: {
                 rows,
-                summary: accepted.summary,
+                summary: accepted.rawSnapshot?.summary ?? accepted.summary,
                 cloudFeedVersion: cloudClient.getMethodSchemaVersion(
                   "host.notifications.cloudFeed.subscribe",
                 ),
@@ -1453,6 +1456,76 @@ function NotificationsSessionBody(
     ],
   );
 
+  // Hosts that move collaboration notifications onto the cloud feed stop
+  // advertising `notifications.subscribe`. Skip opening the legacy room stream
+  // when the serving host declares it unsupported, and dispose it if that
+  // capability settles after the initial open.
+  const legacyNotificationsRoomSupport = useStreamMethodSupportFor(
+    servingStreamClient,
+    "notifications.subscribe",
+  );
+  const opensLegacyNotificationsRoom =
+    getNotificationsStreamFactoryOverride() !== null ||
+    legacyNotificationsRoomSupport !== "unsupported";
+
+  useEffect(() => {
+    if (opensLegacyNotificationsRoom || disposerRef.current === null) return;
+    disposerRef.current();
+    disposerRef.current = null;
+    useNotificationsStore.getState().reset();
+  }, [opensLegacyNotificationsRoom]);
+
+  const openLegacyNotificationsRoom = useCallback(
+    (settledFeedMode: NotificationFeedMode, cloudAuthorized: boolean): void => {
+      if (!opensLegacyNotificationsRoom || disposerRef.current !== null) return;
+      if (!cloudAuthorized || servingHostId === null) return;
+      const hostConnection = hostConnectionRef.current;
+      if (hostConnection === null) return;
+      const override = getNotificationsStreamFactoryOverride();
+      if (override === null && servingStreamClient === null) return;
+      const openedAccountId =
+        useAuthStore.getState().contextMetadata?.userId ?? null;
+      const shouldOpen =
+        (settledFeedMode === "cloud" &&
+          openedAccountId !== null &&
+          cloudFeedStreamClient !== null) ||
+        settledFeedMode === "local";
+      if (!shouldOpen) return;
+      const onAuthError = signInRecoveryForStream(
+        servingHostId,
+        onStreamAuthError,
+      );
+      const createNotificationsStream: NotificationsStreamClientFactory = (
+        callbacks: NotificationsStreamCallbacks,
+      ) => {
+        if (override !== null) {
+          return override(callbacks);
+        }
+        if (servingStreamClient === null) {
+          throw new Error(
+            "NotificationsSessionProvider: serving host stream client missing at open time.",
+          );
+        }
+        return new NotificationsStreamClient({
+          wsStreamClient: servingStreamClient,
+          callbacks,
+        });
+      };
+      disposerRef.current = openNotificationsStream(
+        hostConnection.reconnect,
+        createNotificationsStream,
+        onAuthError,
+      );
+    },
+    [
+      opensLegacyNotificationsRoom,
+      servingHostId,
+      servingStreamClient,
+      cloudFeedStreamClient,
+      onStreamAuthError,
+    ],
+  );
+
   const openForCurrentUser = useCallback(
     (settledFeedMode: NotificationFeedMode, cloudAuthorized: boolean): void => {
       const openedAccountId =
@@ -1488,23 +1561,6 @@ function NotificationsSessionBody(
       hostConnectionRef.current = hostConnection;
       const reconnect = hostConnection.reconnect;
       openedStreamClientRef.current = servingStreamClient;
-      const createNotificationsStream = (
-        callbacks: NotificationsStreamCallbacks,
-      ) => {
-        const override = getNotificationsStreamFactoryOverride();
-        if (override !== null) {
-          return override(callbacks);
-        }
-        if (servingStreamClient === null) {
-          throw new Error(
-            "NotificationsSessionProvider: serving host stream client missing at open time.",
-          );
-        }
-        return new NotificationsStreamClient({
-          wsStreamClient: servingStreamClient,
-          callbacks,
-        });
-      };
       // Host-selected activity planes (#906) replaced the notifications-room
       // awareness reader that used to carry agent-activity presence, and moved
       // it out of the cloud-only branch.
@@ -1539,15 +1595,10 @@ function NotificationsSessionBody(
         openedAccountId !== null &&
         cloudFeedStreamClient !== null
       ) {
-        // The cloud feed owns host/agent rows only. Collaboration events are
-        // still written to the per-user Notifications room, so cloud mode must
-        // keep that replica live alongside the relay or sharing notifications
-        // disappear after the mode-transition reset below.
-        disposerRef.current = openNotificationsStream(
-          reconnect,
-          createNotificationsStream,
-          onAuthError,
-        );
+        // Legacy hosts still deliver collaboration events on the per-user
+        // Notifications room, so keep that replica live alongside the cloud
+        // feed whenever the serving host still advertises `notifications.subscribe`.
+        openLegacyNotificationsRoom(settledFeedMode, cloudAuthorized);
         openCloudFeedLane(
           reconnect,
           cloudFeedStreamClient,
@@ -1581,11 +1632,7 @@ function NotificationsSessionBody(
       // account's server-side collaboration data, not this machine's - which is
       // why `tearDownCloudLanes` closes this exact ref on a verdict loss.
       if (settledFeedMode === "local" && cloudAuthorized) {
-        disposerRef.current = openNotificationsStream(
-          reconnect,
-          createNotificationsStream,
-          onAuthError,
-        );
+        openLegacyNotificationsRoom(settledFeedMode, cloudAuthorized);
       }
       if (
         hostDisposerRef.current === null &&
@@ -1625,6 +1672,7 @@ function NotificationsSessionBody(
     },
     [
       servingStreamClient,
+      openLegacyNotificationsRoom,
       cloudFeedStreamClient,
       cloudFeedPeerHostId,
       openCloudOnly,
@@ -1857,6 +1905,7 @@ function NotificationsSessionBody(
     // no-op on every pass but the one where the admission arrives, and on a
     // verdict holder (whose lane is already open) it does nothing at all.
     openActivityLane(isSignedIn);
+    openLegacyNotificationsRoom(settledFeedMode, isSignedIn);
   }, [
     servingHostId,
     status,
@@ -1880,6 +1929,7 @@ function NotificationsSessionBody(
     // admission arriving could run a closure captured before it did - the
     // effect existing for a late signal while holding an early reading of it.
     openActivityLane,
+    openLegacyNotificationsRoom,
   ]);
 
   useEffect(() => {

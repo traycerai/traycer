@@ -16,6 +16,12 @@ import type { TileOpenGesture } from "@/lib/canvas/tile-open/intent";
 export interface EpicRouteFocus {
   readonly focusedAt: number | undefined;
   readonly focusArtifactId: string | undefined;
+  /**
+   * An agent named by its public id, which the task asks about on arrival and
+   * opens by the address it is told. Never the address itself: the owner key
+   * must not reach a URL.
+   */
+  readonly focusAgentPublicId: string | undefined;
   readonly focusThreadId: string | undefined;
   readonly migrationSource: "phase" | undefined;
 }
@@ -131,6 +137,7 @@ export type TabActivationIntent =
 const DEFAULT_EPIC_FOCUS: EpicRouteFocus = {
   focusedAt: undefined,
   focusArtifactId: undefined,
+  focusAgentPublicId: undefined,
   focusThreadId: undefined,
   migrationSource: undefined,
 };

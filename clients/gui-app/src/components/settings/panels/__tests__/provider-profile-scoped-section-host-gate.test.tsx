@@ -149,7 +149,6 @@ function renderSection(
       hostId="host-1"
       isSelectedHostLocal
       canAddProfile
-      credentialRefusal={null}
       onOpenCliSettings={() => undefined}
       startInReauth={false}
       failedAttempt={null}
@@ -335,53 +334,6 @@ describe("<ProviderProfileScopedSection /> host gate", () => {
     expect(screen.queryByRole("button", { name: "CLI & Args" })).toBeNull();
   });
 
-  it("holds Sign in and Add a profile with the credential refusal as the reason, and offers no CLI & Args link, when the host takes no credentials", () => {
-    const REFUSAL = "Sandboxes don't take sign-ins";
-    const profile = managedProfile();
-    renderSection(
-      {
-        canAddProfile: false,
-        credentialRefusal: REFUSAL,
-        // A missing CLI would otherwise be the reason, with a link to fix it:
-        // on a sandbox no CLI setup helps, so the refusal must win.
-        state: opencodeState({
-          enabled: true,
-          loginCapability: OAUTH_CAP,
-          candidates: [],
-          profiles: [
-            {
-              ...profile,
-              auth: {
-                status: "unauthenticated",
-                badgeText: null,
-                label: null,
-                detail: null,
-              },
-            },
-          ],
-        }),
-      },
-      null,
-    );
-
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "Add a profile" })
-        .disabled,
-    ).toBe(true);
-    expect(screen.queryByRole("button", { name: "CLI & Args" })).toBeNull();
-    expect(
-      screen.queryByText("The OpenCode CLI is not installed on this host.", {
-        exact: false,
-      }),
-    ).toBeNull();
-    const signIn = screen.getByRole("button", {
-      name: "Sign in",
-    });
-    expect(signIn).toHaveProperty("disabled", true);
-    expect(tooltipTextNear(signIn)).toBe(REFUSAL);
-    expect(screen.getByText(REFUSAL)).toBeDefined();
-  });
-
   it("names the terminal login after its host, badges Signed in, and offers Manage profile with no sign-in verb", () => {
     renderSection(
       {
@@ -446,47 +398,5 @@ describe("<ProviderProfileScopedSection /> host gate", () => {
     expect(screen.queryByText(/Couldn't check/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.queryByRole("menu")).toBeNull();
-  });
-
-  it("omits the host name when unknown, and holds Sign in with the credential refusal", () => {
-    const unauthenticated = {
-      status: "unauthenticated" as const,
-      badgeText: null,
-      label: null,
-      detail: null,
-    };
-    renderSection(
-      {
-        canAddProfile: false,
-        credentialRefusal: "Sandboxes don't take sign-ins",
-        state: opencodeState({
-          auth: unauthenticated,
-          profiles: [{ ...ambientProfile(), auth: unauthenticated }],
-        }),
-      },
-      null,
-    );
-
-    expect(
-      screen.getByRole("button", {
-        name: "OpenCode profile: OpenCode's own login",
-      }),
-    ).toBeDefined();
-    const signedOut = screen.getByText("Signed out");
-    expect(signedOut.getAttribute("data-slot")).toBe("badge");
-    expect(signedOut.getAttribute("data-variant")).toBe("outline");
-    expect(signedOut.getAttribute("data-size")).toBe("xs");
-    const verb = screen.getByRole("button", { name: "Sign in" });
-    expect(verb.getAttribute("data-size")).toBe("xs");
-    expect(verb.getAttribute("data-variant")).toBe("secondary");
-    expect(verb).toHaveProperty("disabled", true);
-    expect(tooltipTextNear(verb)).toBe("Sandboxes don't take sign-ins");
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "Add a profile" })
-        .disabled,
-    ).toBe(true);
-    expect(
-      screen.queryByRole("button", { name: "Sign in to use everywhere" }),
-    ).toBeNull();
   });
 });

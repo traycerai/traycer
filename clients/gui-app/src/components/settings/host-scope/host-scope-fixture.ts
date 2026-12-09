@@ -67,7 +67,6 @@ export function hostScopeOptionFixture(
       label: "Online",
       detail: null,
       tone: "live",
-      live: true,
     },
     updateState: "current",
     entry: null,
@@ -229,6 +228,7 @@ export function hostOptionsFixture(
     listsFailed: false,
     retryLists: () => undefined,
     nowMs: 0,
+    localHost: { running: false, settingUp: false, takingDown: false },
     ...overrides,
   };
 }

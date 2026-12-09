@@ -144,7 +144,7 @@ type PlanContentBlock = Extract<OpenContentBlock, { type: "plan" }>;
  * known, in-progress and persisted assistant rows use `assistant:<turnId>` so
  * the message list updates completion in place instead of replacing the row.
  */
-const LIVE_ASSISTANT_ROW_ID = "assistant:live";
+export const LIVE_ASSISTANT_ROW_ID = "assistant:live";
 
 function isRenderablePlanBlock(block: PlanContentBlock): boolean {
   // Render a plan only once it carries content. A status-only block (e.g. an

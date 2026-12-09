@@ -254,7 +254,23 @@ const censusRows: ReadonlyArray<{
       {
         name: "Rich-document selection thread creation",
         source: "src/components/epic-canvas/renderers/collab-tile-body.tsx",
-        evidence: "<FloatingDraftPopover\n                epicId={epicId}",
+        evidence: "<FloatingDraftPopover\n          {...draft}",
+        relatedEvidence: [
+          "hostClient: sessionHostClient,\n            artifactId: node.id,\n            tileId,",
+          "canUseServer: canUseComments",
+          "canSubmit: mayUseComments",
+        ],
+        relatedSourceEvidence: [
+          {
+            source: "src/components/comments/floating-draft-popover.tsx",
+            evidence: "!permitsSubmit(canUseServer, canSubmit)",
+          },
+          {
+            source: "src/components/comments/floating-draft-popover.tsx",
+            evidence:
+              ".mutateAsync({\n          epicId,\n          artifactType,\n          artifactId,\n          content,",
+          },
+        ],
       },
       {
         name: "Canvas anchored thread creation",

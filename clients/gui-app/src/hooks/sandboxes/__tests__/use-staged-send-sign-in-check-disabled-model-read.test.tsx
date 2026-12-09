@@ -15,7 +15,6 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({
-    data: { providers: [], offeredAgents: ["traycer"] },
     isFetching: false,
     isError: false,
     refetch: vi.fn(),

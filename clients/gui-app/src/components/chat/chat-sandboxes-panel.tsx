@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { Box, ChevronDown } from "lucide-react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
@@ -9,20 +9,20 @@ import {
 import { useChatDockSectionAttached } from "@/components/chat/chat-dock-compact-context";
 import { ChatDockAttachedPanelBody } from "@/components/chat/chat-dock-attached-panel";
 import { CHAT_DOCK_PANEL_LIST } from "@/components/chat/chat-dock-panel-row";
+import { SandboxStateDot } from "@/components/sandboxes/sandbox-status-row";
 import {
-  chatAgentSandboxCounts,
-  type ChatAgentSandboxCounts,
+  chatAgentSandboxStateCounts,
+  type ChatAgentSandboxStateCount,
 } from "@/lib/sandboxes/chat-agent-sandboxes";
+import type { SandboxStatusTone } from "@/lib/sandboxes/sandbox-status-row";
 import { cn } from "@/lib/utils";
 
 /**
  * The dock's Sandboxes member: the sandboxes this chat's agent created, one
  * row each.
  *
- * A full row opens with its rows showing, unlike its siblings. Their headers
- * already say what matters (`2 running`); a sandbox's row is where its state,
- * how long it has been awake and its Stop are, and an awake sandbox the person
- * cannot see is the thing this member exists to prevent.
+ * A full row opens collapsed, like its siblings: the header's counts
+ * (`● 2 awake`) say what matters, and the rows are one click away.
  *
  * `row` draws one sandbox. It is the caller's because a row acts on a real
  * sandbox in a chat and on nothing in the layout editor's sample workspace,
@@ -38,7 +38,7 @@ export function ChatSandboxesPanel(props: {
 }): ReactNode {
   // Attached above the composer because its pill is the open one (L-142).
   const attached = useChatDockSectionAttached("sandboxes");
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
 
   // The list's inset and gap are the dock's shared ones, so this panel's
   // content starts on the same left edge as its siblings'. The rows are not
@@ -73,7 +73,7 @@ export function ChatSandboxesPanel(props: {
       <div className="flex items-stretch">
         <ChatSandboxesHeader
           open={open}
-          counts={chatAgentSandboxCounts(props.sandboxes)}
+          states={chatAgentSandboxStateCounts(props.sandboxes)}
         />
       </div>
       <CollapsibleContent>
@@ -99,19 +99,24 @@ export function ChatSandboxesPanel(props: {
  */
 export const CHAT_SANDBOXES_ROW_CLASS = "rounded-md px-2 py-1.5";
 
+const STATE_TONE: Record<SandboxStatusTone, string> = {
+  success: "text-success-foreground",
+  info: "text-info-foreground",
+  warning: "text-warning-foreground",
+  destructive: "text-destructive",
+  muted: "text-muted-foreground",
+};
+
 /**
- * The full row's header: the member's glyph and name, how many sandboxes, and
- * how many of them are awake.
- *
- * The awake count is the one part in the success tone, behind the same steady
- * dot the pill draws, so the row and the pill it folds into say "one is up" in
- * the same mark.
+ * The full row's header: the member's glyph and name, and how many sandboxes
+ * are in each state, `● 2 awake · ○ 1 suspended`. Each count has its state's
+ * colour and dot as the rows' pills draw them, so the header and the rows
+ * under it say a state in the same mark.
  */
 export function ChatSandboxesHeader(props: {
   readonly open: boolean;
-  readonly counts: ChatAgentSandboxCounts;
+  readonly states: ReadonlyArray<ChatAgentSandboxStateCount>;
 }): ReactNode {
-  const { counts } = props;
   return (
     <CollapsibleTrigger
       className="group/sandboxes flex min-w-0 flex-1 items-center text-left"
@@ -132,23 +137,31 @@ export function ChatSandboxesHeader(props: {
         ·
       </span>
       <span
-        data-testid="sandboxes-header-count"
-        className="shrink-0 font-mono text-code-xs tabular-nums text-foreground"
+        data-testid="sandboxes-header-states"
+        className="flex min-w-0 items-center gap-1.5 overflow-hidden"
       >
-        {counts.total}
+        {props.states.map((state, index) => (
+          <Fragment key={state.pill.word}>
+            {index === 0 ? null : (
+              <span aria-hidden className="shrink-0 text-muted-foreground/40">
+                ·
+              </span>
+            )}
+            <span
+              data-testid="sandboxes-header-state"
+              className={cn(
+                "flex min-w-0 items-center gap-1.5 text-ui-xs",
+                STATE_TONE[state.pill.tone],
+              )}
+            >
+              <SandboxStateDot dot={state.pill.dot} />
+              <span className="truncate tabular-nums">
+                {`${state.count} ${state.pill.word.toLowerCase()}`}
+              </span>
+            </span>
+          </Fragment>
+        ))}
       </span>
-      {counts.awake === 0 ? null : (
-        <span
-          data-testid="sandboxes-header-awake"
-          className="flex min-w-0 items-center gap-1.5 text-ui-xs text-success-foreground"
-        >
-          <span
-            aria-hidden
-            className="size-1.5 shrink-0 rounded-full bg-success"
-          />
-          <span className="truncate">{counts.awake} awake</span>
-        </span>
-      )}
     </CollapsibleTrigger>
   );
 }

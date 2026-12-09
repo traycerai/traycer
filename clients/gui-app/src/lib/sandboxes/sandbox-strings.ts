@@ -14,6 +14,11 @@ import type {
   SandboxPriceOffer,
 } from "@traycer/protocol/host/sandbox-control";
 import { SANDBOX_OUT_OF_CREDITS } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { GuiHarnessId } from "@traycer/protocol/host/index";
+import {
+  guiHarnessIdToProviderId,
+  providerDisplayName,
+} from "@/lib/provider-ordering";
 import {
   formatCredits,
   formatCreditsRequired,
@@ -63,6 +68,22 @@ export function formatSandboxCost(mc: number): string {
 /** `$1.20`, rounded up: an amount the person is told to add. */
 function formatSandboxDollarsRequired(mc: number): string {
   return `$${formatCreditsRequired(mc)}`;
+}
+
+/**
+ * `$12.34`: a charge still to be taken, rounded up to the cent at every size,
+ * so the figure shown is never below what is taken.
+ */
+export function formatSandboxChargeRoundedUp(mc: number): string {
+  return `$${(Math.ceil(mc / MC_PER_CENT) / 100).toFixed(2)}`;
+}
+
+/** The Costs row with a frozen sandbox's storage, taken at the next top-up. */
+export const SANDBOX_KEPT_FILES_LABEL = "Kept files";
+
+/** `Kept files $1.23.`: the frozen tile's line between its cause and removal date. */
+export function sandboxKeptFilesLine(mc: number): string {
+  return `${SANDBOX_KEPT_FILES_LABEL} ${formatSandboxChargeRoundedUp(mc)}.`;
 }
 
 /** `Linux` / `Windows`. */
@@ -617,17 +638,7 @@ export function shapeNotOfferedLine(region: string, shape: string): string {
 
 export const SANDBOXES_UNAVAILABLE = "Sandboxes are unavailable right now.";
 
-/** Held while the catalogue says which agents sandboxes run. */
-export const CHECKING_SANDBOX_AGENTS =
-  "Checking which agents run on sandboxes.";
-
-/** The catalogue could not be read, so Send is held until Retry reads it. */
-export const COULDNT_CHECK_SANDBOX_AGENTS =
-  "Couldn't check which agents run on sandboxes.";
-
-export function agentNotOfferedOnSandboxesLine(agent: string): string {
-  return `${agent} doesn't run on sandboxes. Choose a Traycer model to run agents here.`;
-}
+export const CHECKING_SANDBOX_MODELS = "Loading models…";
 
 /** A Traycer model this sandbox's catalog does not list. */
 export function modelNotOnSandboxLine(model: string): string {
@@ -639,12 +650,20 @@ export function modelNotOnSandboxLine(model: string): string {
  * sandbox passes its name; a composer on that sandbox passes `null`.
  */
 export function traycerOffOnSandboxLine(name: string | null): string {
-  return `Traycer Inference is off on ${name ?? "this sandbox"}, so agents can't run on it.`;
+  return `Traycer Inference is off on ${name ?? "this sandbox"}.`;
 }
 
-/** The sandbox is up, and no agent the send asked for can run on it. */
-export function agentsCantRunOnSandboxLine(name: string | null): string {
-  return `Agents can't run on ${name ?? "this sandbox"}.`;
+export function sandboxAgentUnavailableLine(
+  harnessId: GuiHarnessId | null,
+  name: string | null,
+): string {
+  const provider =
+    harnessId === null ? null : guiHarnessIdToProviderId(harnessId);
+  const agent =
+    provider === null
+      ? (harnessId ?? "The selected agent")
+      : providerDisplayName(provider);
+  return `${agent} can't run on ${name ?? "this sandbox"}.`;
 }
 
 /**

@@ -18,6 +18,7 @@ import type {
   ProviderMcpServer,
   ProviderMcpServerTransportWrite,
   ProviderMcpTransport,
+  ProviderNativeAccountSelector,
   ProviderNativeScope,
 } from "@traycer/protocol/host/provider-native-schemas";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -42,11 +43,6 @@ import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { useProvidersMcpMutate } from "@/hooks/providers/use-providers-mcp-mutate-mutation";
 import { nativeErrorMessage } from "@/lib/providers/native-error-copy";
 import { cn } from "@/lib/utils";
-import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
-import {
-  mcpTransportCredentialReason,
-  type McpCredentialReason,
-} from "@/components/providers/credential-bearing-values";
 
 type TransportKind = "remote" | "local";
 type RemoteTransportType = "http" | "sse";
@@ -243,6 +239,7 @@ export function ProviderMcpAddDialog(props: {
     readonly providerId: ProviderId;
     readonly scope: ProviderNativeScope;
     readonly workspaceRoot: string | null;
+    readonly account?: ProviderNativeAccountSelector | null;
   };
   readonly onAdded:
     | ((args: { name: string; requiresAuth: boolean }) => void)
@@ -301,11 +298,6 @@ export function ProviderMcpAddDialog(props: {
     submittedTransport.read,
     submittedTransport.clear,
   );
-  // A server whose definition carries a secret (an auth header's value, a
-  // stdio env value) is never written to a sandbox. One with none (a bare
-  // command, an OAuth or env-name server) still is: that is configuration,
-  // and its OAuth login is refused on its own.
-  const credentialRefusal = useHostCredentialRefusal(null);
   const form = useForm({
     defaultValues,
     onSubmit: ({ value }) => {
@@ -466,16 +458,6 @@ export function ProviderMcpAddDialog(props: {
   function submitValues(values: McpFormValues): void {
     const submission = submissionFromValues(values);
     if (submission.error !== undefined) return;
-    const credentialReason =
-      credentialRefusal === null
-        ? null
-        : mcpTransportCredentialReason(submission.transport);
-    if (credentialRefusal !== null && credentialReason !== null) {
-      setFormError(
-        mcpCredentialRefusalLine(credentialRefusal, credentialReason),
-      );
-      return;
-    }
     setFormError(null);
     const requiresAuth =
       submission.transport.type !== "stdio" &&
@@ -1090,21 +1072,6 @@ function isHttpUrl(value: string): boolean {
     return parsed.protocol === "http:" || parsed.protocol === "https:";
   } catch {
     return false;
-  }
-}
-
-/** The form error for a server a host that takes no credentials refuses. */
-function mcpCredentialRefusalLine(
-  refusal: string,
-  reason: McpCredentialReason,
-): string {
-  switch (reason) {
-    case "credential-env-name":
-      return `${refusal}: a variable whose name looks like a credential is not stored here.`;
-    case "secret-auth":
-      return `${refusal}: sign-in by header or variable is not stored here.`;
-    case "url-sign-in":
-      return `${refusal}: remove the sign-in from its URLs to add this server here.`;
   }
 }
 

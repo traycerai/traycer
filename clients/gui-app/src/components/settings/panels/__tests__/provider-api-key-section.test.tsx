@@ -23,8 +23,6 @@ const mocks = vi.hoisted(() => ({
   clearApiKeyMutate: vi.fn(),
   setExpectedEnvironmentIds: new Array<string | null>(),
   clearExpectedEnvironmentIds: new Array<string | null>(),
-  /** What `useHostCredentialRefusal` answers; `null` is a host that takes keys. */
-  credentialRefusal: null as string | null,
 }));
 const openLink = mocks.openLink;
 
@@ -79,10 +77,6 @@ vi.mock("@/hooks/providers/use-providers-clear-api-key-mutation", () => ({
   },
 }));
 
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => mocks.credentialRefusal,
-}));
-
 vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => openLink,
 }));
@@ -90,7 +84,6 @@ vi.mock("@/lib/links/open-link", () => ({
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
-  mocks.credentialRefusal = null;
   mocks.expectedApiKey = null;
   mocks.setExpectedEnvironmentIds.length = 0;
   mocks.clearExpectedEnvironmentIds.length = 0;
@@ -153,83 +146,22 @@ describe("ProviderApiKeySection dashboard link", () => {
   });
 });
 
-describe("ProviderApiKeySection on a host that takes no credentials", () => {
-  const REFUSAL = "Sandboxes don't take sign-ins";
-
-  function storedKeyState(): ProviderCliState {
-    const state = apiKeyState("cursor");
-    return {
-      ...state,
-      apiKey: { supported: true, configured: true, source: "stored" },
-    };
-  }
-
-  it("disables the field and Save, shows the refusal, and never sends a typed key, by click or by Enter", () => {
-    mocks.credentialRefusal = REFUSAL;
+describe("ProviderApiKeySection empty-field prompt", () => {
+  it.each([
+    ["antigravity", "Paste your Gemini API key"],
+    ["cursor", "Paste your Cursor API key"],
+  ] as const)("asks %s for %s", (providerId, placeholder) => {
     render(
       <UnscopedProviderApiKeySection
-        state={apiKeyState("cursor")}
-        draft="sk-secret"
-        onDraftChange={() => undefined}
-      />,
-    );
-
-    const input = screen.getByLabelText("API key");
-    const save = screen.getByRole("button", { name: "Save" });
-    expect(input.hasAttribute("disabled")).toBe(true);
-    expect(save.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByTestId("credential-refusal").textContent).toBe(REFUSAL);
-
-    fireEvent.click(save);
-    fireEvent.keyDown(input, { key: "Enter" });
-
-    expect(mocks.setApiKeyMutate).not.toHaveBeenCalled();
-  });
-
-  it("keeps Clear enabled for a stored key: removing one sends nothing secret", () => {
-    mocks.credentialRefusal = REFUSAL;
-    render(
-      <UnscopedProviderApiKeySection
-        state={storedKeyState()}
+        state={apiKeyState(providerId)}
         draft=""
         onDraftChange={() => undefined}
       />,
     );
 
-    const clear = screen.getByRole("button", { name: "Clear" });
-    expect(clear.hasAttribute("disabled")).toBe(false);
-
-    fireEvent.click(clear);
-
-    expect(mocks.clearApiKeyMutate).toHaveBeenCalledWith({
-      providerId: "cursor",
-    });
-  });
-
-  it("control: on a host that takes keys the same draft is saved by click and by Enter, with no refusal shown", () => {
-    render(
-      <UnscopedProviderApiKeySection
-        state={apiKeyState("cursor")}
-        draft="sk-secret"
-        onDraftChange={() => undefined}
-      />,
+    expect(screen.getByLabelText("API key").getAttribute("placeholder")).toBe(
+      placeholder,
     );
-
-    expect(screen.queryByTestId("credential-refusal")).toBeNull();
-    mocks.expectedApiKey = "sk-secret";
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    fireEvent.keyDown(screen.getByLabelText("API key"), { key: "Enter" });
-
-    const calls = parseApiKeyMutationCalls(mocks.setApiKeyMutate.mock.calls);
-    const firstCall = calls?.at(0);
-    const secondCall = calls?.at(1);
-    expect(
-      calls !== null &&
-        calls.length === 2 &&
-        firstCall?.providerId === "cursor" &&
-        firstCall.keyMatches &&
-        secondCall?.keyMatches,
-    ).toBe(true);
   });
 });
 

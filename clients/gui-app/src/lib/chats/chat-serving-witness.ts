@@ -16,7 +16,12 @@ import {
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
-import { useChatContinuingOnItsHost } from "@/lib/chats/chat-continuing-on-host";
+import {
+  isChatContinuingOnItsHost,
+  subscribeChatsContinuingOnItsHost,
+  useChatContinuingOnItsHost,
+} from "@/lib/chats/chat-continuing-on-host";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
@@ -87,16 +92,72 @@ function useChatServingWitnessArm(
       : null;
   const listHostId = useEpicSessionHostId();
   const listedEvicted = useListedEvicted(listedStore, chat.chatId);
+  return chatServingWitnessArmOf({
+    chat,
+    chatHost,
+    listedInEpic: listedStore !== null,
+    listHostId,
+    listedEvicted,
+  });
+}
+
+function chatServingWitnessArmOf(input: {
+  readonly chat: ChatServingKey;
+  readonly chatHost: HostDirectoryEntry | null;
+  /** Whether the open epic is the chat's own, so its list speaks about it. */
+  readonly listedInEpic: boolean;
+  readonly listHostId: string | null;
+  readonly listedEvicted: boolean;
+}): ChatServingWitnessArm | null {
+  const { chat, chatHost, listHostId } = input;
   if (chatHost === null) return null;
   if (isTeamSandboxHostDirectoryEntry(chatHost)) return "team-sandbox";
   if (
-    listedStore === null ||
+    !input.listedInEpic ||
     listHostId === null ||
     !isMachineHostDirectoryEntry(chatHost)
   )
     return null;
   if (chat.hostId !== listHostId) return "cross-host";
-  return listedEvicted ? "evicted" : null;
+  return input.listedEvicted ? "evicted" : null;
+}
+
+/**
+ * A retain a click took on a chat's serving state, parked for the one tile
+ * instance the click placed until that tile has taken its own retain
+ * ({@link useTakeServingHandoff}). Keyed by the instance, so no other reader
+ * of the chat (a focus request, a tile in another group) takes it.
+ */
+const servingHandoffs = new Map<string, () => void>();
+
+/**
+ * Parks `release` for the tile `instanceId`. The returned function releases
+ * it at once instead (the tile left before taking it); it does nothing once
+ * the tile took it.
+ */
+export function parkServingRetainForTile(
+  instanceId: string,
+  release: () => void,
+): () => void {
+  servingHandoffs.set(instanceId, release);
+  return () => {
+    if (servingHandoffs.get(instanceId) !== release) return;
+    servingHandoffs.delete(instanceId);
+    release();
+  };
+}
+
+/**
+ * Takes the retain parked for this tile instance, if any. Called by the tile
+ * after its own serving read, whose retain is then what keeps the state.
+ */
+export function useTakeServingHandoff(instanceId: string): void {
+  useEffect(() => {
+    const release = servingHandoffs.get(instanceId);
+    if (release === undefined) return;
+    servingHandoffs.delete(instanceId);
+    release();
+  }, [instanceId]);
 }
 
 interface ApplicableWitness {
@@ -219,6 +280,137 @@ function useChatServingDecision(chat: ChatServingKey): ChatServingDecision {
     verdict: continuing && isMachineArm(arm) ? "live" : witnessVerdict,
     witnessVerdict,
   };
+}
+
+/** What decides a chat's witness arm, read as it stands when asked. */
+export interface ChatServingFacts {
+  readonly chatHost: HostDirectoryEntry | null;
+  /** The open epic's store when it is the chat's own epic. */
+  readonly listedStore: OpenEpicStoreHandle["store"] | null;
+  /** The host serving the open epic's list. */
+  readonly listHostId: string | null;
+}
+
+export type ChatServingForOpen =
+  | { readonly kind: "served"; readonly hostId: string }
+  /**
+   * The pool ended the chat's stream before it sent a state (a chat it cannot
+   * show yet): no state comes until the chat is published.
+   */
+  | { readonly kind: "unserved" }
+  | { readonly kind: "aborted" };
+
+function servingArmOf(
+  chat: ChatServingKey,
+  facts: ChatServingFacts,
+): ChatServingWitnessArm | null {
+  return chatServingWitnessArmOf({
+    chat,
+    chatHost: facts.chatHost,
+    listedInEpic: facts.listedStore !== null,
+    listHostId: facts.listHostId,
+    listedEvicted:
+      facts.listedStore?.getState().evictedChatIds.has(chat.chatId) ?? false,
+  });
+}
+
+/**
+ * The peer a tile opened now would serve `chat` from, read synchronously from
+ * the witness and the facts as they stand, or null where the tile would
+ * still wait for the server's first state. A caller that has awaited
+ * anything reads this again in the continuation that acts on the peer.
+ */
+export function readChatServingNow(input: {
+  readonly chat: ChatServingKey;
+  readonly witness: RetainingChatServingWitness | null;
+  readonly readFacts: () => ChatServingFacts;
+}): ChatServingForOpen | null {
+  const { chat, witness } = input;
+  const plan = readProcessHostRpcTierPlan();
+  if (witness === null || plan.pool === null) {
+    return { kind: "served", hostId: chat.hostId };
+  }
+  const arm = servingArmOf(chat, input.readFacts());
+  if (arm === null) return { kind: "served", hostId: chat.hostId };
+  const continuing = isChatContinuingOnItsHost(chat) && isMachineArm(arm);
+  if (
+    arm !== "cross-host" &&
+    !continuing &&
+    witness.servingFor(chat) === null
+  ) {
+    return witness.endedUnservedFor(chat) ? { kind: "unserved" } : null;
+  }
+  const raw = witness.verdictFor(chat);
+  const witnessVerdict = arm === "cross-host" && raw === "unknown" ? null : raw;
+  return {
+    kind: "served",
+    hostId: chatServingHostId(chat, continuing ? "live" : witnessVerdict, plan),
+  };
+}
+
+/**
+ * The peer a tile opened now would serve `chat` from, read for a click's open
+ * decision by the same rules as {@link useChatServingHostId}. Where the tile
+ * would wait for the server's first state, so does this: the chat is
+ * retained on the witness until that state arrives, the facts that decide
+ * whether to wait change so that it no longer applies, the pool ends the
+ * stream with no state, or `signal` aborts. The facts are read again on every
+ * change, so a chat whose host stops being the reason to wait (an evicted
+ * chat brought back, a session moved to another host) is answered from the
+ * facts then.
+ */
+export async function readChatServingForOpen(input: {
+  readonly chat: ChatServingKey;
+  readonly witness: RetainingChatServingWitness | null;
+  readonly readFacts: () => ChatServingFacts;
+  /** Calls `listener` whenever any of the facts may have changed. */
+  readonly subscribeFacts: (listener: () => void) => () => void;
+  readonly signal: AbortSignal;
+  /**
+   * The chat stays retained on the witness until this aborts, so a caller
+   * that acts later (after a further wait) reads the serving state as it is
+   * then, not a state the witness stopped keeping.
+   */
+  readonly retainUntil: AbortSignal;
+}): Promise<ChatServingForOpen> {
+  const { chat, witness, signal } = input;
+  if (signal.aborted) return { kind: "aborted" };
+  if (witness === null || readProcessHostRpcTierPlan().pool === null) {
+    return { kind: "served", hostId: chat.hostId };
+  }
+  const settledNow = (): ChatServingForOpen | null =>
+    readChatServingNow({ chat, witness, readFacts: input.readFacts });
+  if (servingArmOf(chat, input.readFacts()) === null) {
+    return { kind: "served", hostId: chat.hostId };
+  }
+  const release = witness.retain(chat);
+  const releaseWhenDone = (): void => {
+    if (input.retainUntil.aborted) release();
+    else input.retainUntil.addEventListener("abort", release, { once: true });
+  };
+  try {
+    return await new Promise<ChatServingForOpen>((resolve) => {
+      const unsubscribes: Array<() => void> = [];
+      const check = (): void => {
+        const answer: ChatServingForOpen | null = signal.aborted
+          ? { kind: "aborted" }
+          : settledNow();
+        if (answer === null) return;
+        for (const unsubscribe of unsubscribes) unsubscribe();
+        signal.removeEventListener("abort", check);
+        resolve(answer);
+      };
+      unsubscribes.push(
+        witness.subscribe(check),
+        subscribeChatsContinuingOnItsHost(check),
+        input.subscribeFacts(check),
+      );
+      signal.addEventListener("abort", check);
+      check();
+    });
+  } finally {
+    releaseWhenDone();
+  }
 }
 
 /**

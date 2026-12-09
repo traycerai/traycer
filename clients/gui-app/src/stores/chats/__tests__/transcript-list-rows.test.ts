@@ -1256,6 +1256,180 @@ describe("transcriptListRows", () => {
     });
   });
 
+  describe("persisted active-turn working row (statusLabel: null, runState: running)", () => {
+    const persistedWorking: ChatMessageModel = {
+      ...modelWithPersistentMessageId("assistant:provider-turn", "m-asst"),
+      content: "",
+      statusLabel: null,
+      runState: "running",
+    };
+
+    const remappedAssistantRecord: Extract<Message, { role: "assistant" }> = {
+      ...steeredAssistant("provider-turn", "unused"),
+      messageId: "m-asst",
+      blocks: [],
+    };
+
+    it("seats a remapped persisted working row in place when fresh and stale spans still name the provisional id", () => {
+      const rows = transcriptListRows({
+        splitLongTurns: true,
+        window: windowOf({
+          rowCount: 2,
+          spans: [
+            {
+              ...span(0, ["u-1", "assistant:launch-turn"]),
+              messages: [remappedAssistantRecord],
+            },
+          ],
+          staleSpans: [
+            {
+              ...span(0, ["u-1", "assistant:launch-turn"]),
+              messages: [remappedAssistantRecord],
+            },
+          ],
+          skeleton: [
+            skeletonEntry("u-1"),
+            skeletonEntry("assistant:launch-turn"),
+          ],
+          skeletonComplete: true,
+          invalidated: false,
+        }),
+        rendered: [model("u-1"), persistedWorking],
+      });
+
+      expect(kinds(rows)).toEqual(["H:u-1", "H:assistant:provider-turn"]);
+      expect(rows[1]).toMatchObject({
+        kind: "hydrated",
+        key: "assistant:provider-turn",
+        ordinal: 1,
+      });
+    });
+
+    it("draws a persisted working row at the tail when the skeleton names it past rowCount", () => {
+      const rows = transcriptListRows({
+        splitLongTurns: true,
+        window: windowOf({
+          rowCount: 1,
+          spans: [span(0, ["u-1"])],
+          skeleton: [
+            skeletonEntry("u-1"),
+            skeletonEntry("assistant:provider-turn"),
+          ],
+          skeletonComplete: false,
+          invalidated: false,
+        }),
+        rendered: [model("u-1"), persistedWorking],
+      });
+
+      expect(kinds(rows)).toEqual(["H:u-1", "H:assistant:provider-turn"]);
+      expect(rows.at(-1)).toMatchObject({ kind: "hydrated", ordinal: null });
+    });
+
+    it("seats a remapped persisted working row in place across an invalidated reindex void", () => {
+      const rows = transcriptListRows({
+        splitLongTurns: true,
+        window: windowOf({
+          rowCount: 2,
+          spans: [],
+          staleSpans: [
+            {
+              ...span(0, ["u-1", "assistant:launch-turn"]),
+              messages: [remappedAssistantRecord],
+            },
+          ],
+          skeleton: [],
+          carriedSkeleton: [
+            skeletonEntry("u-1"),
+            skeletonEntry("assistant:launch-turn"),
+          ],
+          skeletonComplete: false,
+          invalidated: true,
+        }),
+        rendered: [model("u-1"), persistedWorking],
+      });
+
+      expect(kinds(rows)).toEqual(["H:u-1", "H:assistant:provider-turn"]);
+      expect(rows[1]).toMatchObject({
+        kind: "hydrated",
+        key: "assistant:provider-turn",
+        ordinal: 1,
+      });
+    });
+
+    it("does not hijack a genuinely withheld historical assistant row in the same span", () => {
+      // A pinned-todo-only historical turn still has its own assistant record
+      // carrying `old-turn` in the span. Its ordinal stays suppressed and the
+      // active working row seats at its own ordinal instead.
+      const historicalWithheld: Extract<Message, { role: "assistant" }> = {
+        ...steeredAssistant("old-turn", "unused"),
+        messageId: "m-old",
+        blocks: [],
+      };
+      const rows = transcriptListRows({
+        splitLongTurns: true,
+        window: windowOf({
+          rowCount: 3,
+          spans: [
+            {
+              ...span(0, [
+                "u-1",
+                "assistant:old-turn",
+                "assistant:launch-turn",
+              ]),
+              messages: [historicalWithheld, remappedAssistantRecord],
+            },
+          ],
+          skeleton: [
+            skeletonEntry("u-1"),
+            skeletonEntry("assistant:old-turn"),
+            skeletonEntry("assistant:launch-turn"),
+          ],
+          skeletonComplete: true,
+          invalidated: false,
+        }),
+        rendered: [model("u-1"), persistedWorking],
+      });
+
+      expect(kinds(rows)).toEqual(["H:u-1", "H:assistant:provider-turn"]);
+      expect(rows[1]).toMatchObject({
+        kind: "hydrated",
+        key: "assistant:provider-turn",
+        ordinal: 2,
+      });
+    });
+
+    it("does not match a different slice suffix when seating a remapped active row", () => {
+      // A bare active row `assistant:provider-turn` must not seat into a split
+      // slice slot `assistant:launch-turn:part:0` (whose suffix is `:part:0`).
+      const rows = transcriptListRows({
+        splitLongTurns: true,
+        window: windowOf({
+          rowCount: 2,
+          spans: [
+            {
+              ...span(0, ["u-1", "assistant:launch-turn:part:0"]),
+              messages: [remappedAssistantRecord],
+            },
+          ],
+          skeleton: [
+            skeletonEntry("u-1"),
+            skeletonEntry("assistant:launch-turn:part:0"),
+          ],
+          skeletonComplete: true,
+          invalidated: false,
+        }),
+        rendered: [model("u-1"), persistedWorking],
+      });
+
+      expect(kinds(rows)).toEqual(["H:u-1", "H:assistant:provider-turn"]);
+      expect(rows[1]).toMatchObject({
+        kind: "hydrated",
+        key: "assistant:provider-turn",
+        ordinal: null,
+      });
+    });
+  });
+
   it("still withholds a stale-only row that nothing live backs", () => {
     // The other half of the same gate, and the reason it exists: pre-rebase
     // history whose place in the new space is unknown stays behind its

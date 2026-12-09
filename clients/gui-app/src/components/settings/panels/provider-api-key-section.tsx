@@ -5,14 +5,13 @@ import {
   PROVIDER_DISPLAY_NAMES,
   type ProviderCliState,
 } from "@traycer/protocol/host/provider-schemas";
+import { providerApiKeyPlaceholder } from "@/lib/providers/provider-api-key-placeholder";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useProvidersSetApiKey } from "@/hooks/providers/use-providers-set-api-key-mutation";
 import { takeProviderApiKeyInput } from "@/hooks/providers/provider-api-key-input";
 import { useProvidersClearApiKey } from "@/hooks/providers/use-providers-clear-api-key-mutation";
-import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
-import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 import { useOpenLink } from "@/lib/links/open-link";
 import { envNamePlaceholder } from "./provider-env-name-placeholder";
 import {
@@ -145,9 +144,6 @@ export function ProviderApiKeySection({
   );
   const clearApiKey = useProvidersClearApiKey(expectedEnvironmentId);
   const openLink = useOpenLink();
-  // A sandbox never takes a key: the field is disabled and the save is never
-  // sent. Clearing a stored key sends nothing secret, so it stays.
-  const credentialRefusal = useHostCredentialRefusal(null);
   const principal = usePageHostPrincipal();
   const personalSecret = providerKeyIsPersonalSecret(
     state.providerId,
@@ -162,10 +158,7 @@ export function ProviderApiKeySection({
   const keyRefusal = providerApiKeyRefusal(providerId, draft);
   const displayedRefusal = apiKeyRowRefusal(state, draft, keyRefusal);
   const saveDisabled =
-    setApiKey.isPending ||
-    draft.trim().length === 0 ||
-    credentialRefusal !== null ||
-    keyRefusal !== null;
+    setApiKey.isPending || draft.trim().length === 0 || keyRefusal !== null;
   const onSave = (): void => {
     if (saveDisabled) return;
     sentApiKey.current = draft.trim();
@@ -206,11 +199,11 @@ export function ProviderApiKeySection({
           placeholder={
             state.apiKey.source === "stored"
               ? "Replace stored key…"
-              : `Paste your ${PROVIDER_DISPLAY_NAMES[providerId]} API key`
+              : providerApiKeyPlaceholder(providerId)
           }
           value={draft}
           onChange={(e) => onDraftChange(e.target.value)}
-          disabled={setApiKey.isPending || credentialRefusal !== null}
+          disabled={setApiKey.isPending}
           aria-invalid={displayedRefusal !== null}
           aria-describedby={
             displayedRefusal === null ? undefined : `${inputId}-refusal`
@@ -252,7 +245,6 @@ export function ProviderApiKeySection({
       >
         {displayedRefusal}
       </p>
-      <CredentialRefusalNote refusal={credentialRefusal} />
       <ApiKeySourceLines
         providerId={providerId}
         fromShell={state.apiKey.source === "env"}

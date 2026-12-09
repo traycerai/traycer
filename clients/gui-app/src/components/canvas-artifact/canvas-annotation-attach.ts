@@ -154,30 +154,43 @@ export async function attachCanvasAnnotation(input: {
   readonly record: CanvasAnnotationRecord;
   readonly crop: ImageBytes | null;
 }): Promise<CanvasAnnotationRecord> {
-  const record = await prepareCanvasAnnotationCrop(input.record, input.crop);
-  useComposerDraftStore.getState().addBrowserAnnotation(input.address, record);
-  return record;
+  return placeCanvasAnnotationCrop(input.record, input.crop, (record) => {
+    useComposerDraftStore
+      .getState()
+      .addBrowserAnnotation(input.address, record);
+    return record;
+  });
 }
 
 /**
- * Puts the crop into this window's image store and points the record at it.
- * The record is then ready for any composer: an existing chat's sidecar, or
- * the new-conversation modal's.
+ * Puts the crop into this window's image store, points the record at it and
+ * answers what `place` answers for it. `place` puts the record into a
+ * composer, an existing chat's sidecar or the new-conversation modal's, or
+ * gives it up; the crop is held until it returns.
  */
-export async function prepareCanvasAnnotationCrop(
+export async function placeCanvasAnnotationCrop<Placed>(
   record: CanvasAnnotationRecord,
   crop: ImageBytes | null,
-): Promise<CanvasAnnotationRecord> {
-  if (crop === null) return record;
+  place: (record: CanvasAnnotationRecord) => Placed,
+): Promise<Placed> {
+  if (crop === null) return place(record);
   const write = startImageWrite();
-  const prepared = await prepareComposerImageBytesOrRefuse(
-    createComposerImagePreparationSession(),
-    crop,
-    `canvas-selection-${record.annotationId}.png`,
-    "image/png",
-  );
-  if (prepared.kind === "refused")
-    throw new Error("The selected region could not be attached.");
-  const imageHash = await write.put(prepared.image.bytes);
-  return { ...record, imageHash, imageFileName: prepared.image.fileName };
+  try {
+    const prepared = await prepareComposerImageBytesOrRefuse(
+      createComposerImagePreparationSession(),
+      crop,
+      `canvas-selection-${record.annotationId}.png`,
+      "image/png",
+    );
+    if (prepared.kind === "refused")
+      throw new Error("The selected region could not be attached.");
+    const imageHash = await write.put(prepared.image.bytes);
+    return place({
+      ...record,
+      imageHash,
+      imageFileName: prepared.image.fileName,
+    });
+  } finally {
+    write.end();
+  }
 }

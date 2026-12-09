@@ -699,7 +699,7 @@ vi.mock("@/hooks/agent/use-host-reachability", () => ({
 }));
 
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () => null,
+  useLatestConversationWorkspaceSeed: () => ({ seed: null, pending: false }),
 }));
 
 vi.mock("@/hooks/worktree/use-worktree-get-binding-query", () => ({
@@ -1359,6 +1359,7 @@ function fakeEpicStoreState() {
     // this task's chat hosts.
     chatRecordHeads: {},
     chatRecordStarters: {},
+    chatRecordPublicIds: {},
     recordStandIns: EMPTY_RECORD_STAND_INS,
     chats: {
       allIds: chatRecords.map((record) => record.id),

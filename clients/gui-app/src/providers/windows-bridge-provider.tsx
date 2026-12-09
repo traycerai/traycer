@@ -1,3 +1,5 @@
+import { bindStartupKeysToChat } from "@/lib/composer/startup-keys";
+import { restoredChatTile } from "@/lib/composer/focused-chat-tile";
 import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   browserCanvasHydration,
@@ -373,6 +375,9 @@ function installDesktopWindowsBridge(
         hydrationSnapshot.epicTabs.length > 0 ||
           hydrationSnapshot.landingDrafts.length > 0,
       );
+      // The chat tile the restored layout focuses is the one text typed while
+      // the window starts is kept for.
+      bindStartupKeysToChat(restoredChatTile(hydratedTabs.route));
     } catch (error) {
       if (isCancelled()) return;
       // Fall back to not applying a snapshot (empty/absent snapshot
@@ -387,6 +392,7 @@ function installDesktopWindowsBridge(
       );
       tabsCompatible = false;
       configureDesktopTabsAuthority(false);
+      bindStartupKeysToChat(null);
     }
     queueMicrotask(() => {
       if (!lifecycle.cancelled) {

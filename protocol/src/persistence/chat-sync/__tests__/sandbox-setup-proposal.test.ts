@@ -113,7 +113,7 @@ describe("sandbox setup proposal stamp in chat-sync", () => {
       sandboxSetupProposalStamp,
     );
     expect(published).toMatchObject({
-      schemaVersion: { major: 1, minor: 17 },
+      schemaVersion: { major: 1, minor: 18 },
       messages: [
         {
           blocks: [{ sandboxSetupProposal: sandboxSetupProposalStamp }],

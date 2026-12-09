@@ -108,6 +108,7 @@ import {
   PersonalPageContext,
 } from "@/components/settings/personal/personal-page-context";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import { formatRelativeTimestamp } from "@/lib/relative-time";
 import {
   EmbeddedProviderRateLimitForProvider,
   ProviderRateLimitForProvider,
@@ -278,6 +279,55 @@ describe("ProviderRateLimitForProvider", () => {
     expect(screen.getByText(/as reported by Studio/)).toBeTruthy();
     expect(screen.queryByText(/Use another host/)).toBeNull();
     expect(screen.queryByText("Usage limits")).toBeNull();
+  });
+
+  it("dates the card by its reading, as the popover does, not by the last provider status check", () => {
+    mocks.data = envelope(CLAUDE_RATE_LIMITS);
+    render(
+      <ProviderRateLimitForProvider
+        providerId="claude-code"
+        profileId="work-profile"
+        usageUpdatedAt={Date.now() - 150_000}
+        fetchEligible
+      />,
+    );
+
+    expect(screen.getByText(/updated 2m ago/)).toBeTruthy();
+  });
+
+  it("dates nothing when the card shows a billing notice rather than a reading", () => {
+    mocks.data = envelope({
+      provider: "claude-code",
+      available: false,
+      reason: "rate_limits_not_available",
+      chatCredential: { kind: "api-key", source: "ANTHROPIC_API_KEY" },
+    });
+    render(
+      <ProviderRateLimitForProvider
+        providerId="claude-code"
+        profileId="work-profile"
+        usageUpdatedAt={Date.now() - 150_000}
+        fetchEligible
+      />,
+    );
+
+    expect(screen.queryByText(/updated/)).toBeNull();
+  });
+
+  it("keeps a day-old reading's date as the popover writes it", () => {
+    mocks.data = envelope(CLAUDE_RATE_LIMITS);
+    const updatedAt = Date.now() - 3 * 24 * 60 * 60 * 1000;
+    render(
+      <ProviderRateLimitForProvider
+        providerId="claude-code"
+        profileId="work-profile"
+        usageUpdatedAt={updatedAt}
+        fetchEligible
+      />,
+    );
+
+    const date = formatRelativeTimestamp(updatedAt, Date.now());
+    expect(screen.getByText(new RegExp(`updated ${date}$`))).toBeTruthy();
   });
 
   it("omits a host clause when the page carries no host name", () => {

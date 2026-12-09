@@ -88,7 +88,7 @@ const ENVIRONMENT_HELD_MESSAGE =
 function hostRefusesEnvironmentSave(message: string): boolean {
   return (
     message === "Change this in the dashboard." ||
-    /^Change this in Settings( ▸ .+)?\.$/u.test(message)
+    /^Change this in Settings( \u25B8 .+)?\.$/u.test(message)
   );
 }
 

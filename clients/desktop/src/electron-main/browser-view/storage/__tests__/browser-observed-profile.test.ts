@@ -1299,6 +1299,7 @@ describe("observed sign-in echo", () => {
       // faked clock answers for both.
       monotonicNow: () => Date.now(),
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+      includeSessionCookieRemovals: false,
       onLocalCookieWrite: () => undefined,
     });
     observer.attach();

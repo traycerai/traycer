@@ -8,7 +8,6 @@ import {
   detailsRecoveryLabel,
   detailsTime,
 } from "@/components/settings/details/details-copy";
-import { unusedSettingLabel } from "@/components/settings/details/details-unused-setting";
 import { ownValue } from "@/lib/own-value";
 
 const STATE_LABELS: Readonly<Record<string, string>> = {
@@ -25,6 +24,7 @@ const STATE_LABELS: Readonly<Record<string, string>> = {
   destroyed: "Destroyed",
   failed: "Not applied",
   not_applied: "Not applied",
+  not_used: "Not used",
   offline: "Waiting for a connection",
   unconfirmed: "Hasn't confirmed",
   revoked: "Access revoked",
@@ -45,7 +45,6 @@ export function DetailsHostRows(props: {
     <ul className="-m-1 flex min-h-0 flex-col divide-y divide-border/60 overflow-y-auto p-1">
       {props.hosts.map((host) => {
         const identity = `${host.hostId}:${host.item ?? ""}:${host.state}:${host.at}`;
-        // Different unused settings can share the same agent label.
         const occurrence = occurrences.get(identity) ?? 0;
         occurrences.set(identity, occurrence + 1);
         return (
@@ -55,19 +54,13 @@ export function DetailsHostRows(props: {
           >
             <div className="min-w-0 flex-1">
               <p className="break-words font-medium">
-                {host.state === "not_used"
-                  ? `${unusedSettingLabel(host.item)} · not used on sandboxes`
-                  : host.name}
-                {host.item === null || host.state === "not_used"
-                  ? null
-                  : ` · ${host.item}`}
+                {host.name}
+                {host.item === null ? null : ` · ${host.item}`}
               </p>
               <p className="text-ui-xs text-muted-foreground">
-                {host.state === "not_used" ? host.name : stateLabel(host.state)}
+                {stateLabel(host.state)}
                 {host.at === null ? null : ` · ${detailsTime(host.at)}`}
-                {host.state === "not_used" || host.reason === null
-                  ? null
-                  : ` · ${host.reason}`}
+                {host.reason === null ? null : ` · ${host.reason}`}
               </p>
               {host.lastReportedAt === null ? null : (
                 <p className="text-ui-xs text-muted-foreground">

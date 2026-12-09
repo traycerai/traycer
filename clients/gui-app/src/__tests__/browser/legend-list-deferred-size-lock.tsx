@@ -34,7 +34,8 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  * list's own, so the list's write for the size change and the reader's scroll
  * reach the list as one scroll report, and `two-reports` scrolls twice and
  * sends a scroll event after each, as two reports ahead of the deferred
- * frame (the browser sends one scroll event per frame). `__structuralPrepend`
+ * frame (the browser sends one scroll event per frame), and `own-write-first`
+ * sends a report with no reader move first, then the reader's. `__structuralPrepend`
  * is a structural commit that appends no row, for a list whose last row must
  * stay last. `__scrollToIndex` is a non-animated `scrollToIndex` on the list,
  * and `__commandInFlight` says whether the list still holds that command.
@@ -49,7 +50,14 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  * list reported;
  * `__afterReports` is the lock and the deferred frame once it has.
  * `?height=` and `?draw=` set the scroller's height and the list's
- * `drawDistance`.
+ * `drawDistance`. The list types each row by its kind (`getItemType`):
+ * `__makePlaceholders` swaps rows to a placeholder, and `__loadRows` swaps
+ * rows from a placeholder to their content, each in one content commit with a
+ * new height. The list counts a row's type when it measures it, so a row is
+ * made a placeholder and measured before it loads. A row given height 0 is
+ * truly 0px tall: no padding, no border. `__hydrate` is one structural commit
+ * that loads a placeholder and inserts rows after it, as a long assistant turn
+ * splits into parts when it loads.
  */
 
 /** What an armed run does once the measure has deferred its pass. */
@@ -63,6 +71,7 @@ type Release =
   | "remove-anchor-row"
   | "after-deferred-frame"
   | "two-reports"
+  | "own-write-first"
   | "structural-first";
 
 interface ArmPlan {
@@ -90,6 +99,9 @@ declare global {
     __structuralPrepend?: () => void;
     /** One content-only commit: the last row's label changes, keys unchanged. */
     __contentCommit?: () => void;
+    /** The element held at the view edge, for observing hydration. */
+    __edgeNode?: () => Element | null;
+    __lastListLabel?: () => string | null;
     /** Sets one row's height on its element, with no React commit. */
     __resizeRow?: (index: number, height: number) => void;
     /** One-shot: runs `plan` when `plan.rowIndex`'s size change is measured. */
@@ -107,6 +119,14 @@ declare global {
     /** `__listView()` just before the reader's scroll of an
      *  `after-deferred-frame` release. */
     __lockAtReader?: ListView | null;
+    /** One content commit: the rows swap to a placeholder, at a new height. */
+    __makePlaceholders?: (changes: readonly RowChange[]) => void;
+    /** One content commit: the rows swap from a placeholder to their content,
+     *  at a new height. */
+    __loadRows?: (changes: readonly RowChange[]) => void;
+    /** One structural commit: the row swaps from a placeholder to its content
+     *  and rows that were never measured are inserted after it. */
+    __hydrate?: (hydration: Hydration) => void;
     /** One-shot: a row resized in the frame callback of an
      *  `after-deferred-frame` release, after the reader's scroll. */
     __lateResize?: LateResize | null;
@@ -141,8 +161,32 @@ interface SizeChange {
   readonly size: number;
 }
 
+/** What a row shows: a placeholder, or the content that replaces it. The list
+ *  types each row by it (`getItemType`). */
+type RowKind = "placeholder" | "row";
+
+interface RowChange {
+  /** The number in the row's id (`row-<index>`), whatever its place in the
+   *  data: a commit that adds a row above shifts every place. */
+  readonly index: number;
+  readonly height: number;
+}
+
+/** A hydration: one placeholder row loads, and rows that were never in the
+ *  data are inserted right after it. */
+interface Hydration {
+  /** The number in the loading row's id (`row-<index>`). */
+  readonly index: number;
+  /** The loaded row's height. */
+  readonly height: number;
+  /** The heights of the inserted rows, in order; their ids are
+   *  `row-<index>#cut<n>`. */
+  readonly parts: readonly number[];
+}
+
 interface Row {
   readonly id: string;
+  readonly kind: RowKind;
   readonly height: number;
   readonly label: string;
 }
@@ -155,6 +199,7 @@ interface Rows {
 
 const INITIAL_ROWS: readonly Row[] = Array.from({ length: 60 }, (_, index) => ({
   id: `row-${String(index)}`,
+  kind: "row",
   height: 100,
   label: `row ${String(index)}`,
 }));
@@ -164,6 +209,11 @@ const searchParams = new URLSearchParams(window.location.search);
  *  `drawDistance` (400 and 500 by default). */
 const SCROLLER_HEIGHT = Number(searchParams.get("height") ?? "400");
 const DRAW_DISTANCE = Number(searchParams.get("draw") ?? "500");
+// A placeholder and its loaded content can have the same height while their
+// elements differ; their text reflows when the view width changes.
+const WRAP_HYDRATION = searchParams.has("wrapHydration");
+const SHRINK_HYDRATION = searchParams.has("shrinkHydration");
+const WRAP_TEXT = "A paragraph for a long reading row. ".repeat(90);
 
 const MVCP_WITH_DATA: MaintainVisibleContentPositionConfig<Row> = {
   data: true,
@@ -266,6 +316,34 @@ function scrollInTwoReports(node: HTMLElement, delta: number): void {
   window.__released = true;
 }
 
+/** A report of where the view stands, as the list's own write left it, and
+ *  then the reader's scroll and its report: two reports ahead of the deferred
+ *  frame, the first of them no move of the reader's. */
+function scrollAfterOwnReport(node: HTMLElement, delta: number): void {
+  node.dispatchEvent(new Event("scroll"));
+  node.scrollTop -= delta;
+  node.dispatchEvent(new Event("scroll"));
+  window.__released = true;
+}
+
+/** The releases that scroll the reader themselves, later than the measure's
+ *  microtask. Whether `armed` is one of them. */
+function runLateRelease(node: HTMLElement, armed: ArmPlan): boolean {
+  switch (armed.release) {
+    case "after-deferred-frame":
+      scrollAfterDeferredFrame(node, armed.readerDelta);
+      return true;
+    case "two-reports":
+      scrollInTwoReports(node, armed.readerDelta);
+      return true;
+    case "own-write-first":
+      scrollAfterOwnReport(node, armed.readerDelta);
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** What every release but the late-scrolling ones ends with: the reader's
  *  scroll, and the release marked done unless a commit still owes it. */
 function finishArmed(node: HTMLElement, armed: ArmPlan): void {
@@ -309,7 +387,7 @@ export function Harness() {
       replaceRows((current) => {
         const id = `row-${String(nextId.current)}`;
         nextId.current += 1;
-        return [...current, { id, height: 100, label: id }];
+        return [...current, { id, kind: "row", height: 100, label: id }];
       });
     };
     const scroller = scrollerNode();
@@ -334,6 +412,7 @@ export function Harness() {
       if (node === null) throw new Error("no scroller");
       const view = readListView();
       window.__armed = view;
+      if (runLateRelease(node, armed)) return;
       switch (armed.release) {
         case "structural-first":
           appendRow();
@@ -371,12 +450,6 @@ export function Harness() {
           );
           break;
         }
-        case "after-deferred-frame":
-          scrollAfterDeferredFrame(node, armed.readerDelta);
-          return;
-        case "two-reports":
-          scrollInTwoReports(node, armed.readerDelta);
-          return;
         case "unmount":
           root?.unmount();
           root = null;
@@ -385,11 +458,52 @@ export function Harness() {
       finishArmed(node, armed);
     };
     window.__structural = appendRow;
+    const setKinds = (kind: RowKind, changes: readonly RowChange[]): void => {
+      flushSync(() => {
+        setRows((current) => ({
+          rows: current.rows.map((row) => {
+            const change = changes.find(
+              (entry) => `row-${String(entry.index)}` === row.id,
+            );
+            return change === undefined
+              ? row
+              : { ...row, kind, height: change.height };
+          }),
+          // The list's configuration stays as the commit before this left
+          // it: a lock the data channel took is not this commit's to drop.
+          structural: current.structural,
+        }));
+      });
+    };
+    window.__makePlaceholders = (changes) => {
+      setKinds("placeholder", changes);
+    };
+    window.__loadRows = (changes) => {
+      setKinds("row", changes);
+    };
+    window.__hydrate = (hydration) => {
+      const loadingId = `row-${String(hydration.index)}`;
+      replaceRows((current) =>
+        current.flatMap((row) =>
+          row.id !== loadingId
+            ? [row]
+            : [
+                { ...row, kind: "row", height: hydration.height },
+                ...hydration.parts.map((height, part): Row => ({
+                  id: `${loadingId}#cut${String(part + 1)}`,
+                  kind: "row",
+                  height,
+                  label: `${loadingId} part ${String(part + 1)}`,
+                })),
+              ],
+        ),
+      );
+    };
     window.__structuralPrepend = () => {
       replaceRows((current) => {
         const id = `row-${String(nextId.current)}`;
         nextId.current += 1;
-        return [{ id, height: 100, label: id }, ...current];
+        return [{ id, kind: "row", height: 100, label: id }, ...current];
       });
     };
     window.__scrollToIndex = (index) => {
@@ -405,6 +519,24 @@ export function Harness() {
       );
     };
     window.__contentCommit = contentCommit;
+    window.__lastListLabel = () => {
+      const node = scrollerNode();
+      const state = node === null ? null : listState(node);
+      const props = state?.props;
+      if (!isRecord(props) || !Array.isArray(props.data)) return null;
+      const last: unknown = props.data.at(-1);
+      return isRecord(last) && typeof last.label === "string"
+        ? last.label
+        : null;
+    };
+    window.__edgeNode = () => {
+      const node = scrollerNode();
+      const state = node === null ? null : listState(node);
+      const anchor = state?.edgeAnchor;
+      return isRecord(anchor) && anchor.node instanceof Element
+        ? anchor.node
+        : null;
+    };
     window.__resizeRow = (index, height) => {
       const row = document.querySelector<HTMLElement>(
         `[data-row="row-${String(index)}"]`,
@@ -438,16 +570,41 @@ export function Harness() {
       renderItem={({ item }) => (
         <div
           data-row={item.id}
+          data-kind={item.kind}
           style={{
-            height: item.height,
+            height:
+              WRAP_HYDRATION && item.id === "row-30" ? "auto" : item.height,
             boxSizing: "border-box",
-            borderBottom: "1px solid #ccc",
-            padding: 8,
+            // A row of no height has no padding and no border either, or it
+            // would still measure 17px.
+            borderBottom: item.height === 0 ? "none" : "1px solid #ccc",
+            padding: item.height === 0 ? 0 : 8,
+            overflow: item.height === 0 ? "hidden" : "visible",
           }}
         >
-          {item.label}
+          {WRAP_HYDRATION && item.id === "row-30" ? (
+            <div key={item.kind} data-wrap-kind={item.kind}>
+              {WRAP_TEXT}
+            </div>
+          ) : null}
+          {SHRINK_HYDRATION && item.id === "row-30" ? (
+            <div
+              key={item.kind}
+              data-shrink-kind={item.kind}
+              style={{ height: "100%" }}
+            >
+              {item.kind === "placeholder" ? "Loading" : item.label}
+            </div>
+          ) : null}
+          {!((WRAP_HYDRATION || SHRINK_HYDRATION) && item.id === "row-30") &&
+            (item.kind === "placeholder" ? (
+              <span data-placeholder="" />
+            ) : (
+              item.label
+            ))}
         </div>
       )}
+      getItemType={(item) => item.kind}
       estimatedItemSize={100}
       drawDistance={DRAW_DISTANCE}
       maintainVisibleContentPosition={

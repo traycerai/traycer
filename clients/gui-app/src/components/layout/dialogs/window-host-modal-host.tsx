@@ -10,6 +10,7 @@ import {
 import {
   gateBlocksApp,
   gateCardReadiness,
+  gateLatch,
   presentsLocalHostLifecycle,
   useHostReadinessController,
   type DefaultHostReadinessPresentation,
@@ -168,7 +169,11 @@ function NarratingWindowHostModal(props: {
   const { hostTokens } = useRunnerHost();
   const presentation = controller.defaultHostPresentation;
   const localLifecycle = presentsLocalHostLifecycle(presentation);
-  const settled = hasSettledFailure(narration, presentation);
+  const settled = hasSettledFailure(
+    narration,
+    presentation,
+    controller.startPageAwaitingHost,
+  );
   const retry = resolveRetry({
     variant: narration.variant,
     hostTokens,
@@ -206,7 +211,7 @@ function NarratingWindowHostModal(props: {
   // this point the narrator has already decided it is speaking.
   const predicateInput = {
     readiness: controller.readinessFor("default-host", null),
-    hasBeenReady: controller.hasBeenDefaultHostReady,
+    ...gateLatch(controller),
     // Must track `HostReadyGate`'s own input exactly (SHELL admission, not
     // `signed-in` and not the status-only `admitsLocalPlane`): these two read
     // ONE shared predicate precisely so they can never disagree about whether
@@ -224,10 +229,12 @@ function NarratingWindowHostModal(props: {
   // the two can never disagree about whether an app exists behind this
   // surface. The authority's no-peer wait also uses the startup card over a
   // mounted app, without a pointer trap.
-  const showStartupCard = usesStartupCard(
-    gateBlocksApp(predicateInput),
+  const showStartupCard = showsStartupCard({
+    gateBlocks: gateBlocksApp(predicateInput),
+    startPageAwaitingHost: controller.startPageAwaitingHost,
     narration,
-  );
+    settled,
+  });
   // `gateCardReadiness` rather than the boolean wrapper: the log's whole value
   // is naming WHICH card won, and re-deriving that from the readiness here
   // would be the second copy this suppression exists to avoid.
@@ -316,7 +323,8 @@ function NarratingWindowHostModal(props: {
     return <WindowHostStartupCard {...narrationProps} />;
   }
   if (narration.cause === "cold-start") {
-    // Post-latch cold start: the app is mounted and interactive, and its own
+    // Post-latch cold start, including a healthy start under a Start page that
+    // opened before the host: the app is mounted and interactive, and its own
     // surfaces (tiles' bounded loading, the chip) tell the connecting story.
     // A dialog here was a modal FLASH at the tail of every warm launch -
     // gate open, first session still a beat away - blocking an app that was
@@ -352,6 +360,62 @@ function NarratingWindowHostModal(props: {
     return <WindowHostStartupCard {...narrationProps} />;
   }
   return <WindowHostModal {...narrationProps} />;
+}
+
+/**
+ * Whether a Start page still waiting for this machine's host
+ * (`HostReadinessController.startPageAwaitingHost`) draws nothing over this
+ * narration.
+ *
+ * Only a healthy wait is quiet: a start still running (`cold-start`), or the
+ * authority still connecting (`keepConnectingCard`, which narrates as one),
+ * in the `offline` variant, with nothing failed and nothing slow. The page is
+ * that wait's progress, and the person is typing into its composer. Anything
+ * else - a slow or failed start, a version a fix is waiting on, a window
+ * nothing can serve - gets the startup card the blocked window would have
+ * shown, never the dialog, which would take focus from the composer.
+ */
+function quietUnderStartPage(
+  startPageAwaitingHost: boolean,
+  narration: Extract<WindowNarrationState, { readonly kind: "narrating" }>,
+  settled: SettledFailure,
+): boolean {
+  return (
+    startPageAwaitingHost &&
+    narration.cause === "cold-start" &&
+    narration.variant.kind === "offline" &&
+    !settled.failed &&
+    !settled.slow
+  );
+}
+
+/**
+ * Whether the narration is drawn as the startup card rather than the dialog.
+ * A Start page waiting for its host draws nothing over a healthy wait and the
+ * card - never the dialog - over anything else.
+ */
+function showsStartupCard(args: {
+  readonly gateBlocks: boolean;
+  readonly startPageAwaitingHost: boolean;
+  readonly narration: Extract<
+    WindowNarrationState,
+    { readonly kind: "narrating" }
+  >;
+  readonly settled: SettledFailure;
+}): boolean {
+  if (
+    quietUnderStartPage(
+      args.startPageAwaitingHost,
+      args.narration,
+      args.settled,
+    )
+  ) {
+    return false;
+  }
+  return usesStartupCard(
+    args.gateBlocks || args.startPageAwaitingHost,
+    args.narration,
+  );
 }
 
 /**
@@ -391,7 +455,10 @@ function drawsNarration(
  * means nothing can serve this window right now, which IS the settled failure -
  * there is no in-progress start to protect there, and withholding recovery on
  * that arm would be the mirror defect. A door response and the authority's
- * no-peer wait do not use the local startup attempt's diagnostics.
+ * no-peer wait do not use the local startup attempt's diagnostics - except
+ * the no-peer wait under a Start page that opened before this machine's host
+ * (`localStartUnderPage`), where that local start is what is being waited on
+ * and its slow or failed attempt is what the card must say.
  */
 interface SettledFailure {
   readonly failed: boolean;
@@ -401,13 +468,17 @@ interface SettledFailure {
 function hasSettledFailure(
   narration: Extract<WindowNarrationState, { readonly kind: "narrating" }>,
   presentation: DefaultHostReadinessPresentation,
+  localStartUnderPage: boolean,
 ): SettledFailure {
   if (
     narration.cause === "no-usable-host" ||
     narration.cause === "local-record-stalled"
   )
     return { failed: true, slow: false };
-  if (narration.cause === "door-state" || narration.keepConnectingCard === true)
+  if (
+    narration.cause === "door-state" ||
+    (narration.keepConnectingCard === true && !localStartUnderPage)
+  )
     return { failed: false, slow: false };
   return {
     // `provisioningError` is read ONLY under this cause. Its own contract warns

@@ -2,8 +2,9 @@ import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-ho
 import { useEffect, useState, type ReactNode } from "react";
 import {
   onPressedSignIn,
-  useAuthSavePress,
   type PressedCloudSave,
+  useAuthSavePress,
+  useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useAuthService } from "@/lib/host";
@@ -63,6 +64,7 @@ export function TeamSyncedProviderProfiles(props: {
   const canEdit = canManageTeamProviderAccounts(source);
   const viewingHostId = useTeamViewingHost().viewingHost?.hostId ?? null;
   const auth = useAuthService();
+  const handOver = useEnvironmentHandOver();
   const press = useAuthSavePress(auth);
   const put = usePressCapturedMutation<
     void,
@@ -95,6 +97,8 @@ export function TeamSyncedProviderProfiles(props: {
             throw new Error("This connection changed. Refresh and try again.");
           if (result.kind === "failed")
             throw new Error("Couldn't update profile availability.");
+          // This page reads the cloud's list; a computer runs from its own copy.
+          await handOver(request.environmentId);
         },
       ),
     onError: (error) => toastSaveFailure(error, error.message),

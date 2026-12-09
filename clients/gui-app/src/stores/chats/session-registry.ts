@@ -227,6 +227,16 @@ export class ChatSessionRegistry {
     return this.sessions.peek(chatSessionKey(epicId, chat, hostId));
   }
 
+  /** The scope the held session for this address was built under, without touching it. */
+  peekScopeKey(
+    epicId: string,
+    chat: ChatSessionAddress,
+    hostId: string,
+  ): string | null {
+    const entry = this.sessions.peekEntry(chatSessionKey(epicId, chat, hostId));
+    return entry === null ? null : entry.scopeKey;
+  }
+
   /** Live session handles, for aggregate reads (e.g. agent-activity). */
   listHandles(): ChatSessionStoreHandle[] {
     return Array.from(this.sessions.list());

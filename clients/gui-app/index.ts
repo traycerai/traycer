@@ -13,6 +13,11 @@ export {
   type RetentionProfile,
 } from "@/stores/replica-memory/retention-profile";
 export { setNativeKeyboardState } from "@/lib/native-keyboard";
+export {
+  setCanvasPageOpener,
+  type CanvasPage,
+  type ScreenArea,
+} from "@/lib/canvas-page";
 export { setNativeCompositionEnd } from "@/lib/native-composition";
 export {
   hostRpcRegistry,

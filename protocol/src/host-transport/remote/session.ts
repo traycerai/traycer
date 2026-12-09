@@ -31,7 +31,7 @@ import {
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   HOST_TUNNEL_OPEN_METHOD,
-  LOOPBACK_TUNNEL_OPEN_METHOD,
+  LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
   streamMethodForbidsChunking,
   streamMethodIsTunnel,
 } from "@traycer/protocol/host/tunnel-stream";
@@ -216,7 +216,7 @@ const BULK_QOS_STREAM_METHODS: ReadonlySet<string> = new Set([
   // Tunnel data must yield to interactive traffic exactly as a bulk transfer
   // does; its own per-stream window (`tunnel-stream.ts`) sits above this.
   HOST_TUNNEL_OPEN_METHOD,
-  LOOPBACK_TUNNEL_OPEN_METHOD,
+  LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
 ]);
 
 function qosForStreamMethod(method: string): QosClassValue {
@@ -281,6 +281,7 @@ function qosForStreamMethod(method: string): QosClassValue {
  *   live:     `hostAttached`, no exchange.
  *   masked:   `masked`. Readiness holds for `RESUME_MASK_MS` from the detach,
  *             so a heal inside it is not an outage to anyone above.
+ *             `isHostAttached()` does not hold: it is true when live alone.
  *   down:     neither. The mask expired and today's down edge ran.
  *   resuming: a {@link ResumeExchange}. Readiness stays what it was.
  */
@@ -967,6 +968,26 @@ export interface IRemoteSession<
    */
   subscribeReadinessLost(listener: () => void): () => void;
   /**
+   * Whether the host is attached at the relay on this ready session right
+   * now: {@link isReady} without the resume mask. Inside the mask `isReady()`
+   * keeps answering true so a heal is not an outage to anyone above, yet
+   * nothing crosses until the host is back, and a stream opened there that
+   * has nothing to keep turns `reconnecting` if the mask ends first. A
+   * consumer about to open something NEW that would rather wait for the host
+   * than lose it at the mask's end reads this one.
+   *
+   * Required, so a wrapper cannot leave it out and silently fall back to
+   * `isReady()`. A session with no resume mask answers as `isReady()` does.
+   */
+  isHostAttached(): boolean;
+  /**
+   * Every edge where {@link isHostAttached} turns true: each ready boundary,
+   * and each completed resume, the one inside the mask included. That last
+   * one is no availability evidence (nothing was lost to anyone above), so
+   * `subscribeAvailabilityRecovered` does not report it; this does.
+   */
+  subscribeHostAttached(listener: () => void): () => void;
+  /**
    * The stream method's compatibility against the manifest from this
    * connection's most recent `openAck`. Until that acknowledgement arrives,
    * the remote session has no capability evidence and answers `"unknown"`.
@@ -1150,6 +1171,11 @@ interface ActiveConnection {
   relinkDials: number;
   /** The claim dial that owns the relink, or `null` between dials. */
   activeClaimDial: number | null;
+  /**
+   * This relink has outlasted `RESUME_HOLD_MS`: a stream that has not opened
+   * stops waiting on it. See {@link RemoteSession.armOpeningBudget}.
+   */
+  openingBudgetSpent: boolean;
   /** Readiness is being held through a detach; see `RESUME_MASK_MS`. */
   masked: boolean;
   /** When the mask ends; read when a cancelled exchange falls back to it. */
@@ -1430,6 +1456,7 @@ export class RemoteSession<
   private readonly closedListeners = new Set<() => void>();
   private readonly availabilityRecoveredListeners = new Set<() => void>();
   private readonly readinessLostListeners = new Set<() => void>();
+  private readonly hostAttachedListeners = new Set<() => void>();
   private readonly methodSupportListeners = new Set<() => void>();
   /**
    * Last readiness this session PUBLISHED, not last readiness it had.
@@ -1553,6 +1580,7 @@ export class RemoteSession<
   private resumedEdges = 0;
   private maskTimer: TimerHandle | null = null;
   private holdTimer: TimerHandle | null = null;
+  private openingBudgetTimer: TimerHandle | null = null;
   private resumeAckTimer: TimerHandle | null = null;
   private reauthTimer: TimerHandle | null = null;
   private standingTimer: TimerHandle | null = null;
@@ -1784,6 +1812,11 @@ export class RemoteSession<
       this.connection !== null &&
       (this.connection.hostAttached || this.connection.masked)
     );
+  }
+
+  /** See {@link IRemoteSession.isHostAttached}. */
+  isHostAttached(): boolean {
+    return this.isReady() && this.connection?.hostAttached === true;
   }
 
   getReadyPoolStreamHandshake(): ReadonlyMap<string, SchemaVersion> | null {
@@ -2713,6 +2746,17 @@ export class RemoteSession<
     };
   }
 
+  /** See {@link IRemoteSession.subscribeHostAttached}. */
+  subscribeHostAttached(listener: () => void): () => void {
+    if (this.phase === "closed") {
+      return () => undefined;
+    }
+    this.hostAttachedListeners.add(listener);
+    return () => {
+      this.hostAttachedListeners.delete(listener);
+    };
+  }
+
   /** Tears the session down permanently: closes the socket, fails everything. */
   close(): void {
     if (this.phase === "closed") {
@@ -2981,11 +3025,13 @@ export class RemoteSession<
     // `handleConnectionLost` funnel, which observes the host's own plane.
     this.reportEvidenceOutcome(this.dialAttemptId(generation), "indeterminate");
     const retryCause = provision.retryCause ?? null;
-    if (this.connection?.relinking === true) {
+    const connection = this.connection;
+    if (connection?.relinking === true) {
       // The session is still held, and the claim that follows either
       // continues its subscriptions or rebuilds, which turns them itself.
+      const continuity = connection.openingBudgetSpent ? null : "held";
       for (const stream of this.subscriptions.values()) {
-        stream.notifyRetrying(retryCause);
+        stream.notifyRetrying(retryCause, continuity);
       }
     } else {
       this.markStreamsReconnecting(retryCause);
@@ -3249,6 +3295,7 @@ export class RemoteSession<
       relinking: false,
       relinkDials: 0,
       activeClaimDial: null,
+      openingBudgetSpent: false,
       masked: false,
       maskDeadlineAt: 0,
       detachedAt: null,
@@ -5483,6 +5530,9 @@ export class RemoteSession<
       // A relink stood the probation down without the session going down.
       this.armStableResetTimer();
     }
+    // From down or inside the mask, the host is back: whatever waited for it
+    // to be attached, rather than for the session to be ready, waits no more.
+    this.emitHostAttached();
   }
 
   /**
@@ -5882,6 +5932,7 @@ export class RemoteSession<
     this.clearStableResetTimer();
     this.cancelResumeExchange(connection);
     this.holdForHostBack(connection);
+    this.armOpeningBudget(connection);
     this.redialAfterLoss(
       generation,
       `${this.dialAttemptId(generation)}-lost`,
@@ -5889,6 +5940,31 @@ export class RemoteSession<
       provenance,
       "admitted-loss",
     );
+  }
+
+  /**
+   * The bound on a relink for a stream that has not opened. A relink arms no
+   * hold, and its claim mints may keep failing (signed out, an authn outage)
+   * with nothing else ending it, so whatever waits on such a stream's first
+   * frame (a tunnel's `accept`, a started cleanup's summary) would wait with
+   * no bound. Past `RESUME_HOLD_MS` those streams hear a plain `reconnecting`
+   * instead (see `LogicalStream.notifyRetrying`). Streams that have opened
+   * keep waiting on the claim: a resume continues them, and a rebuild turns
+   * them itself.
+   */
+  private armOpeningBudget(connection: ActiveConnection): void {
+    this.clearOpeningBudgetTimer();
+    connection.openingBudgetSpent = false;
+    this.openingBudgetTimer = setTimeout(() => {
+      this.openingBudgetTimer = null;
+      if (this.connection !== connection || !connection.relinking) {
+        return;
+      }
+      connection.openingBudgetSpent = true;
+      for (const stream of this.subscriptions.values()) {
+        stream.notifyRetrying(null, null);
+      }
+    }, RESUME_HOLD_MS);
   }
 
   /** Gives a leg up without giving the session up; see the close code. */
@@ -5971,6 +6047,7 @@ export class RemoteSession<
     resumeKey: string | null,
   ): void {
     this.clearPhaseTimer();
+    this.clearOpeningBudgetTimer();
     connection.relinking = false;
     connection.activeClaimDial = null;
     connection.legAttached = true;
@@ -7734,6 +7811,7 @@ export class RemoteSession<
     // contract). Delaying forgiveness must never mean delaying the data
     // coming back.
     this.emitAvailabilityRecovered();
+    this.emitHostAttached();
   }
 
   private clientStreamCanonical(method: string): SchemaVersion {
@@ -7892,6 +7970,7 @@ export class RemoteSession<
     this.closedListeners.clear();
     this.availabilityRecoveredListeners.clear();
     this.readinessLostListeners.clear();
+    this.hostAttachedListeners.clear();
     // Retired AFTER its last notification, not before: both terminal paths
     // (`close`, `goTerminalFatal`) run `teardownConnection` first, and that is
     // where the final `unknown` publish is delivered. A retired session can
@@ -7957,6 +8036,21 @@ export class RemoteSession<
     }
   }
 
+  /** The UP edge of {@link isHostAttached}; see `subscribeHostAttached`. */
+  private emitHostAttached(): void {
+    if (!this.isHostAttached()) {
+      return;
+    }
+    // Guarded per listener, same reason as the recovered emitter.
+    for (const listener of Array.from(this.hostAttachedListeners)) {
+      try {
+        listener();
+      } catch (error) {
+        console.error("[remote-session] host-attached listener threw", error);
+      }
+    }
+  }
+
   private releaseDoorAdmission(): void {
     const release = this.doorAdmission;
     this.doorAdmission = null;
@@ -7994,6 +8088,7 @@ export class RemoteSession<
     this.clearStandingTimer();
     this.clearMaskTimer();
     this.clearHoldTimer();
+    this.clearOpeningBudgetTimer();
     this.clearResumeAckTimer();
     // A drop from ANY other cause - a relay close, a `host_attached` rebuild,
     // a person's Retry - leaves no silence timer to fire against the next
@@ -8132,6 +8227,13 @@ export class RemoteSession<
     }
   }
 
+  private clearOpeningBudgetTimer(): void {
+    if (this.openingBudgetTimer !== null) {
+      clearTimeout(this.openingBudgetTimer);
+      this.openingBudgetTimer = null;
+    }
+  }
+
   private clearHoldTimer(): void {
     if (this.holdTimer !== null) {
       clearTimeout(this.holdTimer);
@@ -8257,6 +8359,7 @@ export class RemoteSession<
     this.clearStandingTimer();
     this.clearMaskTimer();
     this.clearHoldTimer();
+    this.clearOpeningBudgetTimer();
     this.clearResumeAckTimer();
     this.clearStableResetTimer();
     this.clearRestoreStallTimer();

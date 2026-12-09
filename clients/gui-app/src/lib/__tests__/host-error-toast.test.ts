@@ -250,12 +250,12 @@ describe("toastFromHostError", () => {
     toastFromHostError(
       makeError(
         "host-left-environment",
-        "This computer is no longer in this environment. Nothing was saved.",
+        "These settings no longer apply to this computer. Nothing was saved.",
       ),
       "Couldn't remove profile.",
     );
     expect(toast.error).toHaveBeenCalledWith(
-      "This computer is no longer in this environment. Nothing was saved.",
+      "These settings no longer apply to this computer. Nothing was saved.",
     );
   });
 

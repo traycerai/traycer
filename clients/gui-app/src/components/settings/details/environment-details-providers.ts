@@ -24,7 +24,6 @@ import {
 
 import { loadSecretDetails } from "@/components/settings/details/secret-details-status";
 import { sandboxDetailsProvider } from "@/lib/sandboxes/sandbox-details-provider";
-import { unusedSettingLabel } from "@/components/settings/details/details-unused-setting";
 
 type HistoryResponse = ResponseOfMethod<HostRpcRegistry, "environment.history">;
 type HistorySubject = RequestOfMethod<
@@ -53,7 +52,7 @@ function hostStatus(
   return {
     hostId: host.hostId,
     name: host.hostName,
-    item: host.state === "not_used" ? unusedSettingLabel(host.reason) : null,
+    item: null,
     state: host.state,
     reason: null,
     at: host.at,
@@ -72,8 +71,6 @@ function hostStatus(
  */
 export function detailsNowSummary(hosts: readonly DetailsHostStatus[]): string {
   const usedHosts = hosts.filter((host) => host.state !== "not_used");
-  if (usedHosts.length === 0 && hosts.length > 0)
-    return "No settings to apply on sandboxes";
   const failed = usedHosts.find(
     (host) => host.state === "not_applied" || host.state === "failed",
   );

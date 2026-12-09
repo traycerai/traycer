@@ -4,6 +4,7 @@
  * drafts. The tree, the host client and the per-case lifecycle are in
  * `bot-tab-surface-identity-harness.tsx`.
  */
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import {
   botListChangedMock,
   botListQueryMock,
@@ -683,7 +684,8 @@ describe("<BotTabSurface /> the account's stored drafts and the bot tab", () => 
     const channelHash = await storeImageBytes();
     const { startImageWrite } =
       await import("@/lib/composer/landing-image-store");
-    const threadHash = await startImageWrite().put(
+    const threadHash = await putAndEnd(
+      startImageWrite(),
       new Uint8Array([9, 8, 7, 6]),
     );
     // The channel's image read is held until the thread box has opened.

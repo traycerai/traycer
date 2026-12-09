@@ -1,4 +1,5 @@
 import { homeMocks, type ComposerCommit } from "./home-page-test-mocks";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -133,6 +134,7 @@ describe("<HomePage />", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     useSelectionAuthorityStore.setState({
       attached: false,
       effectiveHostId: null,
@@ -775,6 +777,127 @@ describe("<HomePage />", () => {
       view.rerender(tree());
 
       expect(document.activeElement).toBe(terminal);
+      queryClient.clear();
+    });
+
+    // A dialog that opens from app state, with no trigger to give focus back
+    // to, over the real landing surface.
+    interface LandingScene {
+      readonly home: boolean;
+      readonly terminalHost: boolean;
+      readonly dialogOpen: boolean;
+    }
+
+    function renderLandingScene(initial: LandingScene) {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const tree = (scene: LandingScene) => (
+        <PrimaryFocusCoordinatorProvider>
+          <QueryClientProvider client={queryClient}>
+            <PaneActivationFocusIntentContext.Provider
+              value={noPaneFocusIntent}
+            >
+              {scene.home ? <HomePage /> : null}
+            </PaneActivationFocusIntentContext.Provider>
+            {scene.terminalHost ? <LandingTerminalHost /> : null}
+            <Dialog open={scene.dialogOpen}>
+              <DialogContent>
+                <DialogTitle>Trigger-less dialog</DialogTitle>
+              </DialogContent>
+            </Dialog>
+          </QueryClientProvider>
+        </PrimaryFocusCoordinatorProvider>
+      );
+      const view = render(tree(initial));
+      return {
+        queryClient,
+        show: (scene: LandingScene) => view.rerender(tree(scene)),
+      };
+    }
+
+    async function closeDialogOver(
+      show: (scene: LandingScene) => void,
+      scene: LandingScene,
+    ): Promise<void> {
+      vi.useFakeTimers();
+      show({ ...scene, dialogOpen: false });
+      await act(async () => {
+        await vi.runAllTimersAsync();
+      });
+      vi.useRealTimers();
+    }
+
+    it("focuses the composer of a Start Page that mounted under a trigger-less dialog once it closes", async () => {
+      const { queryClient, show } = renderLandingScene({
+        home: false,
+        terminalHost: false,
+        dialogOpen: true,
+      });
+      await screen.findByRole("dialog", { name: "Trigger-less dialog" });
+      const scene = { home: true, terminalHost: false, dialogOpen: true };
+      show(scene);
+      const submit = await screen.findByTestId("landing-submit");
+
+      await closeDialogOver(show, scene);
+
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(submit);
+      queryClient.clear();
+    });
+
+    it("focuses a maximized terminal, not the composer it covers, when a trigger-less dialog opened over nothing closes", async () => {
+      seedFocusedLandingTerminal(true);
+      const scene = { home: true, terminalHost: true, dialogOpen: false };
+      const { queryClient, show } = renderLandingScene(scene);
+      const terminal = await screen.findByTestId("landing-terminal-panel-slot");
+      await screen.findByTestId("landing-submit");
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      show({ ...scene, dialogOpen: true });
+      await screen.findByRole("dialog", { name: "Trigger-less dialog" });
+
+      await closeDialogOver(show, { ...scene, dialogOpen: true });
+
+      expect(document.activeElement).toBe(terminal);
+      queryClient.clear();
+    });
+
+    it("keeps a terminal's parked focus request across a dialog, so the terminal takes focus when it arrives", async () => {
+      seedFocusedLandingTerminal(true);
+      const scene = { home: true, terminalHost: false, dialogOpen: false };
+      const { queryClient, show } = renderLandingScene(scene);
+      const submit = await screen.findByTestId("landing-submit");
+      expect(document.activeElement).toBe(submit);
+      show({ ...scene, dialogOpen: true });
+      await screen.findByRole("dialog", { name: "Trigger-less dialog" });
+
+      await closeDialogOver(show, { ...scene, dialogOpen: true });
+      show({ ...scene, terminalHost: true });
+
+      expect(document.activeElement).toBe(
+        await screen.findByTestId("landing-terminal-panel-slot"),
+      );
+      queryClient.clear();
+    });
+
+    it("places no focus on the mobile app when a Start Page that mounted under a trigger-less dialog sees it close", async () => {
+      setMobileApp(true);
+      const { queryClient, show } = renderLandingScene({
+        home: false,
+        terminalHost: false,
+        dialogOpen: true,
+      });
+      await screen.findByRole("dialog", { name: "Trigger-less dialog" });
+      const scene = { home: true, terminalHost: false, dialogOpen: true };
+      show(scene);
+      await screen.findByTestId("landing-submit");
+
+      await closeDialogOver(show, scene);
+
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(document.body);
       queryClient.clear();
     });
 

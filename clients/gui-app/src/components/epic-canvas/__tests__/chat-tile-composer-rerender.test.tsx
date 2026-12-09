@@ -150,6 +150,7 @@ const RUNTIME: ChatLowerRuntimeState = {
 const ACCESS: ChatLowerAccessState = {
   isCopy: false,
   isViewer: false,
+  sandboxesReadOnly: false,
   canAct: true,
   readOnlyNotice: null,
 };
@@ -243,7 +244,6 @@ const COMPOSER: ChatLowerComposerState = {
   workspaceAvailability: WORKSPACE_COMPOSER_READY,
   onClone: () => undefined,
   onContinueOnTeamHosts: () => undefined,
-  suggestedPrompt: undefined,
 };
 
 // ── Per-token (dock-only) inputs: fresh identity each token, like the real app ─

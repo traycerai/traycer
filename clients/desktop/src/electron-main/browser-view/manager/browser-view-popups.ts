@@ -300,12 +300,17 @@ export class BrowserViewPopups {
     );
   }
 
-  dispose(): void {
+  /** Closes every popup window a guest opened. */
+  closeAll(): void {
     for (const window of Array.from(this.openWindows)) {
       this.openWindows.delete(window);
       if (!window.isDestroyed()) window.close();
     }
     this.openerSurfaceByWebContentsId.clear();
+  }
+
+  dispose(): void {
+    this.closeAll();
   }
 }
 

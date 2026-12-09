@@ -125,9 +125,6 @@ vi.mock(
     }),
   }),
 );
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => null,
-}));
 const addressableHostMock = vi.hoisted((): { id: string } => ({
   id: "host-a",
 }));
@@ -3595,7 +3592,7 @@ describe("on a computer running Personal", () => {
     }
 
     const LEFT =
-      "This computer is no longer in this environment. Nothing was saved.";
+      "These settings no longer apply to this computer. Nothing was saved.";
     const NOT_READ_YET =
       "This computer hasn't read your configuration yet. Try again in a moment.";
 
@@ -3790,7 +3787,7 @@ describe("on a computer running Personal", () => {
       expect(failure).toBeInstanceOf(HostRpcError);
       expect(failure).toHaveProperty(
         "message",
-        "This computer is no longer in this environment. Nothing was saved.",
+        "These settings no longer apply to this computer. Nothing was saved.",
       );
       expect(itemWrites(harness)).toHaveLength(1);
       expect(harness.state.rowsByKind).toBe(rowsBefore);

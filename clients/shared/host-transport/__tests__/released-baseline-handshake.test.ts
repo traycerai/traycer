@@ -683,6 +683,7 @@ describe.skipIf(baselines.length === 0)(
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           };
 
           // SELF-CHECKING FIXTURE. Without this, the next released minor a

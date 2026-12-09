@@ -107,6 +107,7 @@ import type {
   TraycerShellConfig,
   TraycerShellConfigSetInput,
   TraycerShellProbeResult,
+  VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
 import type {
   HostGetInstallationInfoResponse,
@@ -1576,6 +1577,11 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   setVoiceSessionIndicator(indicator: VoiceSessionIndicator): Promise<void> {
     return this.bridge.setVoiceSessionIndicator(indicator);
+  }
+
+  reportVisibleScreen(screen: VisibleScreen): void {
+    // The desktop's reports are unchanged: it names no screen.
+    void screen;
   }
 
   getTraycerModels(bearerToken: string): Promise<TraycerModelsFetchResult> {

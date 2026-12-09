@@ -12,10 +12,18 @@ import {
   mount,
   waitForCreateChats,
   createChatCalls,
+  installImmediateExclusiveLocks,
 } from "./pending-sandbox-send-fixture";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import {
+  DesktopStateTestAuthSession,
+  DesktopStateTestMain,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import { ManualSendsClock } from "@/lib/persist/__tests__/undelivered-sends-test-main";
+import { openDesktopPreferences } from "@/lib/persist/preference-storage";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
 import {
@@ -26,10 +34,16 @@ import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   newChatDraftTakeSource,
+  readNewConversationAnnotations,
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
-import { handPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
+import {
+  handPendingSandboxSend,
+  returnPendingSandboxSend,
+} from "@/lib/sandboxes/pending-sandbox-send";
+import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
+import { bindNewChatDraftHost } from "@/lib/drafts/draft-mirror-coordinator";
 import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-handoff-driver";
 import {
   MESSAGE_CONTENT,
@@ -163,4 +177,124 @@ it("keeps the modal take through sandbox creation and owes deletion after the fa
   expect(
     await readFile(join(ledger.directory, "landing-sends.json"), "utf8"),
   ).not.toContain(first.clientActionId);
+});
+
+it("finishes a captured new chat's held return once desktop main knows the draft account", async () => {
+  onTestFinished(installImmediateExclusiveLocks());
+  // One main process: the window's drafts and its sends are on its disk.
+  const main = await DesktopStateTestMain.create();
+  await openDesktopPreferences(main.openWindow("renderer"));
+  const ledger = await LandingSendsTestMain.attach(
+    main.service,
+    main.directory,
+    new ManualSendsClock(),
+  );
+  onTestFinished(async () => {
+    await ledger.remove();
+    await main.close();
+  });
+  installDesktopLandingSends(ledger.openWindow("renderer").landingSends);
+  const userId = "user-1";
+  const task = "epic-1";
+  const surface = "new-agent-test";
+  const capture: BrowserAnnotationRecord = {
+    kind: "browser-annotation",
+    annotationId: "held-return-capture",
+    source: {
+      kind: "canvas",
+      artifactId: "board-1",
+      artifactTitle: "Board",
+      boardPath: "board.html",
+      canvasPage: null,
+    },
+    capturedAt: 1,
+    comment: "Check this element",
+    counts: { elements: 0, regions: 1, strokes: 0 },
+    elements: [],
+    imageFileName: "crop.png",
+    imageHash: "a".repeat(64),
+    droppedElementCount: 0,
+  };
+  bindNewChatDraftHost(task, TASK_PIN_HOST);
+  useNewConversationModalStore.getState().setContent(task, MESSAGE_CONTENT);
+  const patch =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[task];
+  if (patch === undefined || patch.draftId === null)
+    throw new Error("expected the modal draft");
+  const source = newChatDraftTakeSource(task, patch);
+  if (source === undefined) throw new Error("expected desktop draft custody");
+  useStagedSandboxStore.getState().stage(surface, SEEDED.target);
+  const sendId = handPendingSandboxSend({
+    fromSurfaceKey: surface,
+    epicId: task,
+    request: {
+      kind: "chat",
+      parentId: null,
+      placement: null,
+      browserAnnotations: [capture],
+    },
+    content: MESSAGE_CONTENT,
+    text: "fix the login bug",
+    settings: PICKED_SETTINGS,
+    epicConfirmed: true,
+    now: Date.now(),
+    draftDeliveries: [
+      {
+        draftId: patch.draftId,
+        source,
+        target: { hostId: TASK_PIN_HOST, accountId: userId },
+      },
+    ],
+  });
+  if (sendId === null) throw new Error("expected a durable handoff");
+  // The modal empties itself once the pending send holds its message.
+  useNewConversationModalStore.getState().clearDraft(task);
+  await main.flush();
+  // Its sandbox is up and the send is waiting on the host's agents.
+  const stages = useStagedSandboxStore.getState();
+  const staged = pendingSendSurfaceKey(sendId);
+  stages.begin(staged, false, Date.now(), false);
+  stages.report(staged, {
+    ownerId: null,
+    phase: "handoff",
+    step: "delivering",
+    stepAt: Date.now(),
+    createdSandboxId: SANDBOX_ID,
+    createdHostId: SANDBOX_HOST,
+  });
+  // Main has not yet learned the account these drafts belong to.
+  const session = new DesktopStateTestAuthSession();
+  ledger.store.bindDraftAccountSession(session);
+  mount();
+  const owner = holdPendingSandboxSendOwnership(sendId);
+  onTestFinished(owner.release);
+  expect(await owner.ready).toBe(true);
+
+  await act(async () => {
+    returnPendingSandboxSend(sendId);
+    await ledger.service.flush();
+  });
+  expect(
+    usePendingSandboxSendStore.getState().sends[sendId]?.returnRequested,
+  ).toBeDefined();
+  expect(readNewConversationAnnotations(task)).toEqual([]);
+
+  const saving = vi.spyOn(main.service, "awaitDurable");
+  // Nothing but main's own notice follows: no retry, no second return.
+  act(() => {
+    session.set({
+      status: "signed-in",
+      token: "test-token",
+      profile: { userId, userName: "U", email: "u@example.com" },
+      credentialVersion: 0,
+    });
+  });
+  // The restored draft is being saved, on main's manual clock.
+  await waitFor(() => expect(saving).toHaveBeenCalled());
+  await act(() => main.flush());
+
+  await waitFor(() =>
+    expect(usePendingSandboxSendStore.getState().sends[sendId]).toBeUndefined(),
+  );
+  expect(readNewConversationAnnotations(task)).toEqual([capture]);
 });

@@ -156,6 +156,12 @@ export interface ImageWitnessStore {
    * carries.
    */
   readonly stampSeatedCopy: (copy: OpenMessage) => void;
+  /**
+   * A held copy a seat keeps in place of a content-equal serve takes the
+   * evidence that serve would have taken: its own is dropped here, and the
+   * seat's {@link stampSeatedCopy} then captures it afresh.
+   */
+  readonly reseatHeldCopy: (copy: OpenMessage) => void;
   /** The copy's capture moment; 0 for an object this store never saw seat. */
   readonly capturedAt: (copy: OpenMessage) => number;
   /**
@@ -320,6 +326,9 @@ export function createImageWitnessStore(): ImageWitnessStore {
         if (match !== null) stamps.set(entry.canonicalSource, match);
       }
       heldEvidence.set(copy, { stamps, capturedAt: seq });
+    },
+    reseatHeldCopy: (copy) => {
+      heldEvidence.delete(copy);
     },
     capturedAt: (copy) => evidenceFor(copy)?.capturedAt ?? 0,
     resetServedRecord: (messageId) => {

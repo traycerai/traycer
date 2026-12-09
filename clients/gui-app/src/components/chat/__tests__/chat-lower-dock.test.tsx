@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   BackgroundItem,
+  ChatActiveTurn,
   ChatQueuedItem,
   ChatQueuedPromptItem,
   ChatRunSettings,
@@ -152,6 +153,27 @@ describe("<ChatLowerDock />", () => {
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
   });
+
+  // The chat's resolved turn decides the ring; the self agent's `turn`
+  // presence tier outlives the turn while detached work runs.
+  it.each([
+    { activeTurnStatus: "running" as const, rings: true },
+    { activeTurnStatus: null, rings: false },
+  ])(
+    "rings the todo's in-progress dot only while the chat's turn runs, whatever the agent's presence (turn: $activeTurnStatus)",
+    ({ activeTurnStatus, rings }) => {
+      renderDock({
+        ...emptyDock(),
+        todo: todoSnapshot([todoItem("Current task")]),
+        selfAgent: agentRow("parent", "Parent agent", true),
+        activeTurnStatus,
+      });
+
+      const todo = screen.getByTestId("pinned-todo-panel");
+      expect(screen.getByLabelText("Todo in progress")).not.toBeNull();
+      expect(todo.querySelector(".status-ping") !== null).toBe(rings);
+    },
+  );
 
   it("keeps the first visible section flush to the rounded top frame", () => {
     renderDock({
@@ -560,25 +582,31 @@ describe("<ChatLowerDock />", () => {
         .map((item) => item.textContent);
     }
 
-    it("opens a full row with its counts and one row per sandbox, in the given order", () => {
+    function headerStates(): ReadonlyArray<string | null> {
+      return within(screen.getByTestId("sandboxes-header-states"))
+        .getAllByTestId("sandboxes-header-state")
+        .map((state) => state.textContent);
+    }
+
+    it("draws a full row collapsed with one count per state, awake first, and expands to one row per sandbox in the given order", () => {
       renderDock({ ...emptyDock(), sandboxes: [winBuild, apiTests] });
 
-      expect(screen.getByTestId("sandboxes-header-count").textContent).toBe(
-        "2",
+      expect(headerStates()).toEqual(["1 awake", "1 suspended"]);
+      expect(screen.queryByTestId("sandboxes-list")).toBeNull();
+
+      fireEvent.click(
+        within(screen.getByTestId("sandboxes-panel")).getByRole("button", {
+          expanded: false,
+        }),
       );
-      expect(screen.getByTestId("sandboxes-header-awake").textContent).toBe(
-        "1 awake",
-      );
+
       expect(rowNames()).toEqual(["win-build", "api-tests"]);
     });
 
-    it("says nothing about awake sandboxes in the header when none is", () => {
+    it("counts only the states its sandboxes are in", () => {
       renderDock({ ...emptyDock(), sandboxes: [winBuild] });
 
-      expect(screen.getByTestId("sandboxes-header-count").textContent).toBe(
-        "1",
-      );
-      expect(screen.queryByTestId("sandboxes-header-awake")).toBeNull();
+      expect(headerStates()).toEqual(["1 suspended"]);
     });
 
     it("draws no Sandboxes panel for a chat with none", () => {
@@ -603,7 +631,7 @@ describe("<ChatLowerDock />", () => {
       ).toBe(true);
       expect(rowNames()).toEqual(["api-tests", "win-build"]);
       expect(screen.queryByTestId("sandboxes-panel")).toBeNull();
-      expect(screen.queryByTestId("sandboxes-header-count")).toBeNull();
+      expect(screen.queryByTestId("sandboxes-header-states")).toBeNull();
     });
 
     it("marks only the pill whose model says awake", () => {
@@ -680,6 +708,8 @@ interface DockInput {
   readonly folded: ReadonlySet<ChatDockSection> | undefined;
   /** The pill whose panel is attached above the composer, if any (L-142). */
   readonly openSection?: ChatDockSection;
+  /** The chat's resolved turn; a running one when omitted. */
+  readonly activeTurnStatus?: ChatActiveTurn["status"] | null;
   readonly onBackgroundItemClick: (item: BackgroundItem) => void;
   readonly onBackgroundItemStop: (taskId: string) => string | null;
   readonly onBackgroundItemsStopAll: () => string | null;
@@ -799,7 +829,11 @@ function renderDock(input: DockInput) {
             backgroundStopPendingTaskIds={new Set()}
             backgroundStopAllPending={false}
             backgroundSessionStopPending={false}
-            activeTurnStatus="running"
+            activeTurnStatus={
+              input.activeTurnStatus === undefined
+                ? "running"
+                : input.activeTurnStatus
+            }
             canAct
             readOnly={false}
             editingQueueItemId={null}

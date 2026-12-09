@@ -39,13 +39,6 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
-const sandboxCredentialRefusal = vi.hoisted(() => ({
-  current: null as string | null,
-}));
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => sandboxCredentialRefusal.current,
-}));
-
 import {
   act,
   cleanup,
@@ -110,7 +103,6 @@ afterEach(() => {
   resetNegotiatedManifests();
   scopeOverrides.current = {};
   hostBindingMock.current = null;
-  sandboxCredentialRefusal.current = null;
 });
 
 // A non-login program: its family default is no flags, so switching to it must
@@ -1328,7 +1320,6 @@ describe("<ShellSettingsPanel /> host environment variables", () => {
   });
 
   it("saves a credential-shaped variable from a sandbox's Variables and shells settings", async () => {
-    sandboxCredentialRefusal.current = "Sandboxes don't take sign-ins";
     const cli = envCli();
     const set = envSetSpy(cli);
     renderShellPanelOverRpc({

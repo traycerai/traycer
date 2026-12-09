@@ -2530,6 +2530,7 @@ describe("<SandboxesSettingsPanel />", () => {
             todayMillicredits: rowTodayMc,
             todayAwakeMs: null,
             history: [],
+            keptFilesMillicredits: null,
           },
         ],
         awakeBurnMillicreditsPerHour: 120,

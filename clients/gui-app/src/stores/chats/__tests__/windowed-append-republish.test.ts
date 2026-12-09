@@ -1,8 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
+import { renderHook } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import type {
+  AssistantMessage,
+  Message,
+} from "@traycer/protocol/persistence/epic/schemas";
+import { assistantRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import {
+  useRenderedMessages,
+  type RenderedMessagesDisplayContext,
+} from "@/stores/chats/rendered-messages";
 import {
   createChatSessionStore,
   STREAM_COMPLETION_TIMEOUT_MS,
@@ -76,7 +85,10 @@ function acceptedUserMessage(
   };
 }
 
-function assistantMessage(messageId: string, timestamp: number): Message {
+function assistantMessage(
+  messageId: string,
+  timestamp: number,
+): AssistantMessage {
   return {
     role: "assistant",
     messageId,
@@ -464,15 +476,8 @@ describe("the runtime-disposal card on an already-hydrated windowed row", () => 
   const INTERVIEW_BLOCK_ID = "toolu-windowed:interview";
 
   function disposedInterviewRow(): Message {
-    // Narrow before spreading: `assistantMessage` is declared as the `Message`
-    // union, and spreading it resolves the literal against the USER variant,
-    // which has no `blocks`.
-    const base = assistantMessage("a-1", 3);
-    if (base.role !== "assistant") {
-      throw new Error("expected an assistant row");
-    }
     return {
-      ...base,
+      ...assistantMessage("a-1", 3),
       blocks: [
         {
           type: "interview",
@@ -625,6 +630,98 @@ describe("the runtime-disposal card on an already-hydrated windowed row", () => 
       expect(interview).toMatchObject({
         status: "completed",
         outcome: "answered",
+      });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+});
+
+const DISPLAY_CONTEXT: RenderedMessagesDisplayContext = {
+  resolveUserSenderLabel: () => "You",
+  resolveUserSenderAvatarUrl: () => null,
+  resolveAgentSenderDisplay: () => ({
+    senderLabel: "Claude",
+    providerLabel: "Claude Code",
+    modelLabel: null,
+  }),
+  resolveAgentReasoningLabel: () => null,
+  resolveAgentServiceTierLabel: () => null,
+  contentBlocksPreview: () => "",
+};
+
+describe("a windowed snapshot that re-serves an unchanged tail", () => {
+  it("keeps each rendered row model's identity", () => {
+    const harness = createHarness();
+    try {
+      const cb = harness.callbacks();
+      const assistant: Message = {
+        ...assistantMessage("a-1", 3),
+        blocks: [
+          {
+            type: "text",
+            blockId: "text-1",
+            status: "completed",
+            timestamp: 3,
+            text: "answer",
+            providerNotice: null,
+          },
+        ],
+      };
+      const reserve = (): void => {
+        cb.onWindowedSnapshot(
+          republishSnapshot({
+            epoch: 0,
+            rowCount: 2,
+            indexRevision: null,
+            tailMessages: structuredClone([userMessage("m-1", 2), assistant]),
+            tailRowIds: ["m-1", assistantRowId("turn-1")],
+          }),
+        );
+      };
+      reserve();
+      const windowBefore = harness.handle.store.getState().transcriptWindow;
+      const servedAtBefore = windowBefore.records.messages.get("a-1")?.servedAt;
+      expect(servedAtBefore).toBeDefined();
+
+      const { result, rerender } = renderHook(
+        ({ state }) =>
+          useRenderedMessages(
+            {
+              messages: state.messages,
+              events: state.events,
+              rowContext: state.transcriptRowContext,
+              setupCardWindows: state.transcriptDerived?.setupCardWindows ?? [],
+              pendingUserMessages: state.pendingUserMessages,
+              withdrawnMessageId: null,
+              liveAssistantMessage: state.liveAssistantMessage,
+              activeTurn: state.activeTurn,
+              pendingApprovals: state.pendingApprovals,
+              runStatus: state.runStatus,
+              epicId: EPIC_ID,
+              ownerId: CHAT_ID,
+              ownerKind: "chat",
+              viewTabId: "tab-1",
+            },
+            DISPLAY_CONTEXT,
+          ),
+        { initialProps: { state: harness.handle.store.getState() } },
+      );
+      // The trailing synthesized live row is rebuilt every render; the two
+      // served records are what a re-serve must not disturb.
+      const before = result.current.slice(0, 2);
+      expect(before.map((row) => row.role)).toEqual(["user", "assistant"]);
+
+      reserve();
+      const windowAfter = harness.handle.store.getState().transcriptWindow;
+      expect(windowAfter).not.toBe(windowBefore);
+      expect(windowAfter.records.messages.get("a-1")?.servedAt).toBeGreaterThan(
+        servedAtBefore ?? Number.POSITIVE_INFINITY,
+      );
+      rerender({ state: harness.handle.store.getState() });
+
+      before.forEach((row, index) => {
+        expect(result.current[index]).toBe(row);
       });
     } finally {
       harness.handle.dispose();

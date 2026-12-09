@@ -323,7 +323,7 @@ export const OCCUPIED_NEW_CHAT_CONTENT: JsonContent = {
   ],
 };
 
-export const NO_AGENT_SENTENCE = "Agents can't run on api-refactor.";
+export const NO_AGENT_SENTENCE = "Codex can't run on api-refactor.";
 
 interface FakeClient {
   readonly hostId: string;
@@ -1162,7 +1162,7 @@ export const CODEX_SETUP_FAILED: HostAnswers = {
   ],
 };
 
-export const CODEX_NOT_OFFERED: HostAnswers = {
+export const CODEX_MISSING_FROM_HOST: HostAnswers = {
   harnesses: [harnessRow("claude", { available: true })],
   providers: [providerRow("claude-code", { status: "installed" })],
 };

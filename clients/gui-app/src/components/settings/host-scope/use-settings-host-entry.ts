@@ -27,6 +27,7 @@ import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useRemoteSessionPollReadiness } from "@/hooks/agent/use-host-reachability";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -188,10 +189,15 @@ function statusQueryKey(hostId: string) {
  * A named computer's status read that the connection lost is read again,
  * once per return of that computer's connection: its "Can't reach" was about
  * a connection that is back. A return is the computer's lease turning ready,
- * or its entry becoming dialable again; a failure that settles after the
- * return (a read the drop left hanging) counts against that return too. A
- * second failure on the same connection, and any refusal, stay for Try
- * again, or until the authority that refused changes.
+ * its remote session turning ready, or its entry becoming dialable again; a
+ * failure that settles after the return (a read the drop left hanging) counts
+ * against that return too. A second failure on the same connection, and any
+ * refusal, stay for Try again, or until the authority that refused changes.
+ *
+ * The session is its own signal because a resumable session masks a relay
+ * `host_detached`: the lease stays `ready` while reads fail with "Remote host
+ * is detached from the relay", and the host re-attaching changes only the
+ * session's readiness.
  */
 function useRereadLostStatusOnReturn(
   hostId: string | null,
@@ -199,10 +205,18 @@ function useRereadLostStatusOnReturn(
 ): void {
   const connectable = target?.connectable === true;
   const ready = useHostLease(hostId)?.status === "ready";
+  const sessionReady = useRemoteSessionPollReadiness(hostId ?? "");
   const queryClient = useQueryClient();
   // Which connection of which computer this hook last saw, and whether its
   // lost read was already read again on it.
-  const seen = useRef({ hostId, connectable, ready, epoch: 0, reread: -1 });
+  const seen = useRef({
+    hostId,
+    connectable,
+    ready,
+    sessionReady,
+    epoch: 0,
+    reread: -1,
+  });
   const lostStatusError = useSyncExternalStore(
     useQueryEntrySubscribe(statusQueryKeyOf(hostId)),
     () => {
@@ -219,14 +233,16 @@ function useRereadLostStatusOnReturn(
     const previous = seen.current;
     const returned =
       previous.hostId === hostId &&
-      ((connectable && !previous.connectable) || (ready && !previous.ready));
+      ((connectable && !previous.connectable) ||
+        (ready && !previous.ready) ||
+        (sessionReady && !previous.sessionReady));
     const epoch =
       previous.hostId !== hostId ? 0 : previous.epoch + (returned ? 1 : 0);
     const reread =
       previous.hostId === hostId && epoch === previous.epoch
         ? previous.reread
         : -1;
-    seen.current = { hostId, connectable, ready, epoch, reread };
+    seen.current = { hostId, connectable, ready, sessionReady, epoch, reread };
     if (hostId === null || !connectable || epoch === 0) return;
     if (lostStatusError === 0 || reread === epoch) return;
     seen.current = { ...seen.current, reread: epoch };
@@ -234,7 +250,7 @@ function useRereadLostStatusOnReturn(
       { queryKey: statusQueryKey(hostId) },
       { cancelRefetch: false },
     );
-  }, [connectable, ready, hostId, lostStatusError, queryClient]);
+  }, [connectable, ready, sessionReady, hostId, lostStatusError, queryClient]);
 }
 
 /** Only a completed handshake can release the legacy host from a status wait. */

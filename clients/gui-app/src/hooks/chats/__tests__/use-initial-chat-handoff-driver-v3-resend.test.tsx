@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -408,7 +409,7 @@ describe("initial-chat-handoff driver: a handoff finishes only as the account th
  */
 describe("initial-chat-handoff driver: hash-first resend", () => {
   it("ships the resend HASH-ONLY when the bridge is supported and the digest is host-held", async () => {
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await putAndEnd(startImageWrite(), pngBytes());
     const confirmed = await putDraftBlobs(
       HOST_ID,
       ACKING_BLOB_CLIENT,
@@ -438,7 +439,7 @@ describe("initial-chat-handoff driver: hash-first resend", () => {
     // The positive control for the case above, differing in ONE input. Without
     // it, "hash-only when supported" could be satisfied by a driver that never
     // inlines anything.
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await putAndEnd(startImageWrite(), pngBytes());
     const confirmed = await putDraftBlobs(
       HOST_ID,
       ACKING_BLOB_CLIENT,
@@ -468,7 +469,7 @@ describe("initial-chat-handoff driver: hash-first resend", () => {
     // case: the handoff records the fully hash-only document, so it also names
     // images the CREATE inlined - digests the host was never given. Shipping one
     // of those bare because the stream could have carried it is a dangling hash.
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await putAndEnd(startImageWrite(), pngBytes());
     registerWaitingChatHandoff(byHashImageDoc(hash));
 
     const handle = buildHandle(true);

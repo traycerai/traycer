@@ -1786,6 +1786,11 @@ export class HostController {
           startedAt: new Date().toISOString(),
         };
         this.publishMutationStatus();
+        const jobStartedMs = performance.now();
+        log.info("[host-controller] job started", {
+          kind,
+          msSinceStart: Math.round(jobStartedMs),
+        });
         try {
           return await fn();
         } catch (err) {
@@ -1797,6 +1802,10 @@ export class HostController {
             errorCode,
           };
         } finally {
+          log.info("[host-controller] job ended", {
+            kind,
+            ms: Math.round(performance.now() - jobStartedMs),
+          });
           this.mutationEpoch += 1;
           this.mutationStatus = null;
           this.publishMutationStatus();
@@ -3084,6 +3093,7 @@ export class HostController {
     publishStartGrant: boolean,
     target: RestartTargetHost | null,
   ): Promise<MacActivationCycleAttempt> {
+    const lockRequestedMs = performance.now();
     const outcome = await withDesktopUpdateContender(
       {
         hostHomeDir: this.layout.rootDir,
@@ -3093,14 +3103,24 @@ export class HostController {
         pollIntervalMs: this.desktopLockPollIntervalMs,
         admission: "desktop-activation-maintenance",
       },
-      async (capability): Promise<LockedMacActivationStep> =>
-        this.runMacActivationStepWithCapability(
+      async (capability): Promise<LockedMacActivationStep> => {
+        const stepStartedMs = performance.now();
+        log.info("[host-controller] activation lock held", {
+          waitMs: Math.round(stepStartedMs - lockRequestedMs),
+        });
+        const step = await this.runMacActivationStepWithCapability(
           capability,
           force,
           postCommitContinuation,
           publishStartGrant,
           target,
-        ),
+        );
+        log.info("[host-controller] activation register step done", {
+          phase: step.phase,
+          ms: Math.round(performance.now() - stepStartedMs),
+        });
+        return step;
+      },
     );
     if (outcome.kind !== "acquired") {
       if (isConvergeReady && outcome.kind === "nonterminal-attempt") {
@@ -3164,12 +3184,17 @@ export class HostController {
     // wait for readiness (it may already be approved from a prior cycle)
     // but the activation-failure semantics classify a timeout as the
     // approval message rather than a generic readiness failure.
+    const readyWaitStartedMs = performance.now();
     const readiness = await waitForHostReady(
       HOST_READY_TIMEOUT_MS,
       this.layout.pidMetadataFile,
       HOST_READY_POLL_MS,
       prePid,
     );
+    log.info("[host-controller] host ready wait ended", {
+      ready: readiness.ready,
+      ms: Math.round(performance.now() - readyWaitStartedMs),
+    });
     if (!readiness.ready) {
       // Fixup C6: re-read the login-item status HERE rather than trusting
       // the pre-wait `registerResult` - macOS can flip the agent to
@@ -4357,6 +4382,7 @@ export class HostController {
     keepInstalled: boolean,
   ): Promise<MutationOutcome<ConvergeReadyOk>> {
     let raw: unknown;
+    const ensureStartedMs = performance.now();
     try {
       raw = await this.streamBundled<unknown>([
         "host",
@@ -4369,6 +4395,10 @@ export class HostController {
       return this.classifyEnsureLikeError(err);
     }
     const result = parseEnsureResult(raw);
+    log.info("[host-controller] host ensure ran", {
+      action: result.action,
+      ms: Math.round(performance.now() - ensureStartedMs),
+    });
     // Bytes-only ensure never starts the service itself - skip the
     // activation cycle ONLY when nothing changed (`action === "noop"`), the
     // caller didn't force it, AND the host is already reachable, modulo one

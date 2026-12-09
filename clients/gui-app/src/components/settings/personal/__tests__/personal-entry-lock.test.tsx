@@ -117,9 +117,6 @@ vi.mock("@/hooks/providers/use-providers-mcp-discover-mutation", () => ({
 vi.mock("@/hooks/providers/use-providers-mcp-auth-mutation", () => ({
   useProvidersMcpAuth: () => ({ mutate: () => undefined, isPending: false }),
 }));
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => null,
-}));
 vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => () => undefined,
 }));

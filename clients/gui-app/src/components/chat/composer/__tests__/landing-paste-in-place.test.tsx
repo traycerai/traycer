@@ -6,6 +6,7 @@
  * and failed ingest (remove node + toast + reconcile). Fake only idb-keyval;
  * image write / rewrite-by-id run for real.
  */
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
@@ -452,7 +453,7 @@ function makeLandingIngest(
       const id = uuidv4();
       const job = (async () => {
         try {
-          const hash = await startImageWrite().put(bytes);
+          const hash = await putAndEnd(startImageWrite(), bytes);
           if (editor.isDestroyed) {
             mocks.scheduleLandingImageReconcile();
             return;

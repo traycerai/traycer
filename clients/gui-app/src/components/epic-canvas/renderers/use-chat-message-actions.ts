@@ -229,6 +229,7 @@ export interface ChatMessageActionsInput {
   readonly slashCatalog: SlashCommandCatalog | null;
   readonly mentionRoots: ReadonlyArray<string>;
   readonly fallbackToGlobalMentionRoots: boolean;
+  readonly isActive: boolean;
   readonly currentEpicId: string;
   readonly node: ChatSurfaceNode;
   readonly chatTitle: string | null;
@@ -423,6 +424,7 @@ export function useChatMessageActions(
     slashCatalog,
     mentionRoots,
     fallbackToGlobalMentionRoots,
+    isActive,
     currentEpicId,
     node,
     chatTitle,
@@ -1098,6 +1100,7 @@ export function useChatMessageActions(
         confirmingDelete: confirmingDeleteMessageId === persistentMessageId,
         editing: chatMessageEditingForInlineEdit({
           editing,
+          isActive,
           canModifyMessages,
           editSettings,
           mentionRoots,
@@ -1143,6 +1146,7 @@ export function useChatMessageActions(
       editSettings,
       fallbackToGlobalMentionRoots,
       forkAtAssistantMessage,
+      isActive,
       interviewDeliveryRetryProtocolSupported,
       mentionRoots,
       messageDelivery,

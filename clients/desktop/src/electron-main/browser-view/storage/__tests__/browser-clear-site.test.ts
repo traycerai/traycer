@@ -158,6 +158,36 @@ describe("clearBrowserSite", () => {
     expect(session.flushes).toBe(1);
   });
 
+  it("clears an IPv6-literal site, whose cookies the jar files under the bracketed host", async () => {
+    // `[::1]` is how Chromium spells the host of `http://[::1]:3000/`, and a
+    // real tab on a home's loopback is exactly such a site. The site itself
+    // reaches the clear in canonical form, without the brackets.
+    const session = new FakeClearSiteSession([
+      ...SITE_JAR,
+      makeCookie({ name: "dev-sid", domain: "[::1]" }),
+      makeCookie({ name: "other-loopback", domain: "[::2]" }),
+    ]);
+
+    await clearBrowserSite("::1", session, () => [
+      "http://[::1]:3000",
+      "http://[::2]:3000",
+    ]);
+
+    expect(session.names()).toEqual([
+      "lookalike",
+      "other-loopback",
+      "other-site",
+      "prefs",
+      "sid",
+    ]);
+    expect(session.removeCalls).toEqual([
+      { url: "https://[::1]/", name: "dev-sid" },
+    ]);
+    expect(session.clearedStorage).toEqual([
+      { origin: "http://[::1]:3000", storages: ["localstorage"] },
+    ]);
+  });
+
   it("flushes the jar, so a quit right after the clear cannot resurrect it", async () => {
     const session = new FakeClearSiteSession(SITE_JAR);
 
@@ -413,6 +443,7 @@ describe("clearBrowserSite delta behaviour", () => {
       now: () => now,
       monotonicNow: () => now,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+      includeSessionCookieRemovals: false,
       onLocalCookieWrite: () => undefined,
     });
     observer.attach();

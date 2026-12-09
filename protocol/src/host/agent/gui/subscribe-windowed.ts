@@ -10,6 +10,7 @@ import {
   openChatEventSchema,
   openChatEventSchemaPreProviderSelection,
   openMessageSchema,
+  openMessageSchemaPreRemoteShell,
   openMessageSchemaPreSandboxSetupProposal,
   openMessageSchemaPreSandbox,
   openMessageSchemaPreFeedbackOrigin,
@@ -727,6 +728,20 @@ export const chatTranscriptDerivedSchemaPreSetupPlacement = lazySchema(() =>
  * rows the instant the snapshot lands, without a round trip. `fromOrdinal`
  * places it, so the client can seat the tail against a skeleton it has not
  * finished receiving yet.
+ *
+ * It is always a suffix `[fromOrdinal, rowCount)`, but not always the newest
+ * rows up to the byte budget. To a subscriber whose index the host knows is
+ * current at the snapshot's epoch and its `indexRevision`, the host may send
+ * only the suffix from the lowest row, among those a full tail would carry,
+ * that was appended or updated since that revision. It starts lower where an
+ * unchanged row must be served again: a row of a turn the client held active
+ * and has since been told was replaced, because the client keeps its own copy
+ * of the active turn's records over a serve, and an incomplete row, which a
+ * client counts as hydrated only inside a tail. A row below `fromOrdinal`
+ * that changed is announced by the `indexChanged` frames that follow, as a row
+ * outside a full tail always is. With nothing changed the tail is empty with
+ * `fromOrdinal` equal to `rowCount`. A re-base (`indexRevision: null`) always
+ * carries the full tail.
  */
 export const chatTranscriptWindowSchemaPreMessageDelivery = lazySchema(() =>
   z.object({
@@ -897,9 +912,15 @@ export const openChatTranscriptWindowSchemaPreSandbox = lazySchema(() =>
     messages: z.array(openMessageSchemaPreSandbox),
   }),
 );
-/** The live tail carries the host-written sandbox card from `chat.subscribe@1.50`. */
+/** The tail `chat.subscribe@1.50` ships: the sandbox card, and a shell stamp that names no host. */
+export const openChatTranscriptWindowSchemaPreRemoteShell = lazySchema(() =>
+  openChatTranscriptWindowSchemaPreSandbox.extend({
+    messages: z.array(openMessageSchemaPreRemoteShell),
+  }),
+);
+/** The live tail: `chat.subscribe@1.51` adds host, last status and deleted to shell cards. */
 export const openChatTranscriptWindowSchema = lazySchema(() =>
-  openChatTranscriptWindowSchemaPreSandboxSetupProposal.extend({
+  openChatTranscriptWindowSchemaPreRemoteShell.extend({
     messages: z.array(openMessageSchema),
   }),
 );
@@ -1349,9 +1370,15 @@ export const openChatRangeResponseSchemaPreSandbox = lazySchema(() =>
     messages: z.array(openMessageSchemaPreSandbox),
   }),
 );
-/** The live range carries the host-written sandbox card from `chat.subscribe@1.50`. */
+/** The range response `chat.subscribe@1.50` ships: the sandbox card, and a shell stamp that names no host. */
+export const openChatRangeResponseSchemaPreRemoteShell = lazySchema(() =>
+  openChatRangeResponseSchemaPreSandbox.extend({
+    messages: z.array(openMessageSchemaPreRemoteShell),
+  }),
+);
+/** The live range response: `chat.subscribe@1.51` adds host, last status and deleted to shell cards. */
 export const openChatRangeResponseSchema = lazySchema(() =>
-  openChatRangeResponseSchemaPreSandboxSetupProposal.extend({
+  openChatRangeResponseSchemaPreRemoteShell.extend({
     messages: z.array(openMessageSchema),
   }),
 );

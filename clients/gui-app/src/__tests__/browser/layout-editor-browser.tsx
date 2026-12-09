@@ -435,6 +435,7 @@ const dockMetricMessengerFactory: MessengerFactory<HostRpcRegistry> = ({
         sessions: null,
         updatesExternallyManaged: null,
         previousExit: null,
+        recordsHub: false,
       }),
       "host.notifications.indicatorState": () => ({
         epics: {},
@@ -541,6 +542,7 @@ function DockRowMetrics(): ReactNode {
               <OneRowPanel section="todo" name={null}>
                 <PinnedTodoPanel
                   todo={ONE_TODO}
+                  turnRunning
                   scrollRegionMaxHeightClass={SPECIMEN_SCROLL_REGION_CLASS}
                   separated={false}
                 />

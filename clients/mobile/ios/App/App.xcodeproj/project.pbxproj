@@ -16,6 +16,7 @@
 		50A5E7C32E7100010016851F /* SandboxBridgeGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7C22E7100010016851F /* SandboxBridgeGuard.swift */; };
 		50A5E7C52E7100010016851F /* ArtifactSchemeHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7C42E7100010016851F /* ArtifactSchemeHandler.swift */; };
 		50A5E7C72E7100010016851F /* QuoteEditMenuWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7C62E7100010016851F /* QuoteEditMenuWebView.swift */; };
+		50A5E7E12E7100010016851F /* CanvasPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7E02E7100010016851F /* CanvasPage.swift */; };
 		50A5E7C92E7100010016851F /* VoiceAudioPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7C82E7100010016851F /* VoiceAudioPlugin.swift */; };
 		50A5E7CB2E7100010016851F /* DeviceDictationPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7CA2E7100010016851F /* DeviceDictationPlugin.swift */; };
 		50A5E7CD2E7100010016851F /* AppBadgePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7CC2E7100010016851F /* AppBadgePlugin.swift */; };
@@ -30,6 +31,7 @@
 		5E7C0A012F80000100C0FFEE /* CrashReporting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0A022F80000100C0FFEE /* CrashReporting.swift */; };
 		5E7C0A032F80000100C0FFEE /* Sentry in Frameworks */ = {isa = PBXBuildFile; productRef = 5E7C0A042F80000100C0FFEE /* Sentry */; };
 		5E7C0A062F80000100C0FFEE /* EmailMask.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0A072F80000100C0FFEE /* EmailMask.swift */; };
+		5E7C0A082F80000100C0FFEE /* CrashContextPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0A092F80000100C0FFEE /* CrashContextPlugin.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -42,6 +44,7 @@
 		50A5E7C22E7100010016851F /* SandboxBridgeGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SandboxBridgeGuard.swift; sourceTree = "<group>"; };
 		50A5E7C42E7100010016851F /* ArtifactSchemeHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtifactSchemeHandler.swift; sourceTree = "<group>"; };
 		50A5E7C62E7100010016851F /* QuoteEditMenuWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuoteEditMenuWebView.swift; sourceTree = "<group>"; };
+		50A5E7E02E7100010016851F /* CanvasPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasPage.swift; sourceTree = "<group>"; };
 		50A5E7C82E7100010016851F /* VoiceAudioPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceAudioPlugin.swift; sourceTree = "<group>"; };
 		50A5E7CA2E7100010016851F /* DeviceDictationPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceDictationPlugin.swift; sourceTree = "<group>"; };
 		50A5E7CC2E7100010016851F /* AppBadgePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppBadgePlugin.swift; sourceTree = "<group>"; };
@@ -59,6 +62,7 @@
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
 		5E7C0A022F80000100C0FFEE /* CrashReporting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashReporting.swift; sourceTree = "<group>"; };
 		5E7C0A072F80000100C0FFEE /* EmailMask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmailMask.swift; sourceTree = "<group>"; };
+		5E7C0A092F80000100C0FFEE /* CrashContextPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashContextPlugin.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -98,12 +102,14 @@
 				50AE0E552E4400000016851F /* App.entitlements */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				5E7C0A022F80000100C0FFEE /* CrashReporting.swift */,
+				5E7C0A092F80000100C0FFEE /* CrashContextPlugin.swift */,
 				5E7C0A072F80000100C0FFEE /* EmailMask.swift */,
 				50A5E7BE2E7100010016851F /* AuthSessionPlugin.swift */,
 				50A5E7BF2E7100010016851F /* BridgeViewController.swift */,
 				50A5E7C22E7100010016851F /* SandboxBridgeGuard.swift */,
 				50A5E7C42E7100010016851F /* ArtifactSchemeHandler.swift */,
 				50A5E7C62E7100010016851F /* QuoteEditMenuWebView.swift */,
+				50A5E7E02E7100010016851F /* CanvasPage.swift */,
 				50A5E7C82E7100010016851F /* VoiceAudioPlugin.swift */,
 				50A5E7CA2E7100010016851F /* DeviceDictationPlugin.swift */,
 				50A5E7CC2E7100010016851F /* AppBadgePlugin.swift */,
@@ -207,12 +213,14 @@
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				5E7C0A012F80000100C0FFEE /* CrashReporting.swift in Sources */,
+				5E7C0A082F80000100C0FFEE /* CrashContextPlugin.swift in Sources */,
 				5E7C0A062F80000100C0FFEE /* EmailMask.swift in Sources */,
 				50A5E7C02E7100010016851F /* AuthSessionPlugin.swift in Sources */,
 				50A5E7C12E7100010016851F /* BridgeViewController.swift in Sources */,
 				50A5E7C32E7100010016851F /* SandboxBridgeGuard.swift in Sources */,
 				50A5E7C52E7100010016851F /* ArtifactSchemeHandler.swift in Sources */,
 				50A5E7C72E7100010016851F /* QuoteEditMenuWebView.swift in Sources */,
+				50A5E7E12E7100010016851F /* CanvasPage.swift in Sources */,
 				50A5E7C92E7100010016851F /* VoiceAudioPlugin.swift in Sources */,
 				50A5E7CB2E7100010016851F /* DeviceDictationPlugin.swift in Sources */,
 				50A5E7CD2E7100010016851F /* AppBadgePlugin.swift in Sources */,

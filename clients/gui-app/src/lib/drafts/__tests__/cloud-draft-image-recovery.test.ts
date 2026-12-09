@@ -59,13 +59,23 @@ const landingImageStoreMocks = vi.hoisted(() => ({
 vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/composer/landing-image-store")>();
-  const actualPutAtHash = (hash: string, bytes: ImageBytes): Promise<boolean> =>
-    actual.startImageRestore().putAtHash(hash, bytes);
+  const actualPutAtHash = (
+    hash: string,
+    bytes: ImageBytes,
+  ): Promise<boolean> => {
+    const restore = actual.startImageRestore();
+    return restore.putAtHash(hash, bytes).finally(() => {
+      restore.end();
+    });
+  };
   landingImageStoreMocks.actualPutAtHash = actualPutAtHash;
   landingImageStoreMocks.putAtHash.mockImplementation(actualPutAtHash);
   return {
     ...actual,
-    startImageRestore: () => ({ putAtHash: landingImageStoreMocks.putAtHash }),
+    startImageRestore: () => ({
+      putAtHash: landingImageStoreMocks.putAtHash,
+      end: () => undefined,
+    }),
   };
 });
 

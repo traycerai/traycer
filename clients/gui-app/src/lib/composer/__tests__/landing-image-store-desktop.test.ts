@@ -4,6 +4,7 @@
  * main outlives a renderer and Chromium's storage; IndexedDB is a real
  * fake-indexeddb factory, replaced to stand for Chromium losing it.
  */
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   installFreshIndexedDb,
@@ -68,7 +69,7 @@ describe("desktop draft images", () => {
       .mockResolvedValue({ kind: "buffered" });
     const store = await import("@/lib/composer/landing-image-store");
     const bytes = imageBytes("buffered paste");
-    const hash = await store.startImageWrite().put(bytes);
+    const hash = await putAndEnd(store.startImageWrite(), bytes);
     expect(put).toHaveBeenCalledWith(hash, bytes, 0);
     expect(await store.getImageBytes(hash)).toEqual(bytes);
     expect(store.hasLandingImageBytes(hash)).toBe(true);
@@ -84,7 +85,7 @@ describe("desktop draft images", () => {
 
   it("a pasted image survives Chromium losing its storage", async () => {
     const bytes = imageBytes("pasted");
-    const hash = await (await freshStore()).startImageWrite().put(bytes);
+    const hash = await putAndEnd((await freshStore()).startImageWrite(), bytes);
 
     installFreshIndexedDb();
     localStorage.clear();
@@ -240,7 +241,7 @@ describe("desktop draft images", () => {
 
   it("never deletes bytes from the renderer", async () => {
     const store = await freshStore();
-    const hash = await store.startImageWrite().put(imageBytes("pasted"));
+    const hash = await putAndEnd(store.startImageWrite(), imageBytes("pasted"));
     store.releaseSession(hash);
 
     expect(await store.reclaimImageBytes(hash, () => false)).toBe("kept");

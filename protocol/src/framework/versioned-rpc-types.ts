@@ -282,9 +282,8 @@ export const RPC_ERROR_CODES = [
   // before the request could be sent.
   "SANDBOX_CREDIT_SHORT",
   "SANDBOX_WAKE_FAILED",
-  // A sandbox host refuses to receive or store a user credential (profile
-  // sync, settings API keys, provider login, browser sign-ins): nothing
-  // secret lives on a sandbox outside the secrets track's broker.
+  // Current hosts raise this only when a team-delivered setting requires a
+  // host bound to the same team.
   "SANDBOX_HOST_REFUSES_CREDENTIALS",
   // The sandbox host's guest configuration (`configureGuest`) has not
   // completed: a harness spawn waited its 30 seconds for it and refused, with

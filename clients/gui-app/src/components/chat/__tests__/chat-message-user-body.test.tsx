@@ -79,6 +79,13 @@ import { resetLandingImageBudgetReservationsForTesting } from "@/lib/composer/la
 import { formatFullTimestamp, formatMessageTime } from "@/lib/relative-time";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { PaneFocusProbeContext } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  focusRegisteredActiveComposer,
+  registerComposerFocus,
+} from "@/lib/composer/composer-focus-registry";
+import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
+import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
 
 // The inline edit composer now runs `reingestPendingImages` on mount and
 // a real file paste through `LandingImageWrite.put` - both write to the window's image
@@ -116,7 +123,9 @@ const attachmentMocks = vi.hoisted(() => {
   };
 });
 const composerPickerMocks = vi.hoisted(() => ({
-  useComposerPickerItems: vi.fn(),
+  useComposerPickerItems: vi.fn(
+    (_input: { readonly pickerStore: ComposerPickerStore }) => undefined,
+  ),
 }));
 const reportableErrorToastMock = vi.hoisted(() => vi.fn());
 const fileDropMocks = vi.hoisted(() => ({
@@ -1083,7 +1092,14 @@ describe("<UserMessageBody /> agent messages", () => {
       // The fixture lays out no scroll range, so the target clamps to it. The
       // reveal writes the offset, so it announces `cause: "offset"`.
       expect(moves).toEqual([
-        { from: 300, fromEnd: 0, to: 436, intended: 0, cause: "offset" },
+        {
+          from: 300,
+          fromEnd: 0,
+          to: 436,
+          intended: 0,
+          cause: "offset",
+          source: "app",
+        },
       ]);
       expect(scrollTo).not.toHaveBeenCalledWith(
         expect.objectContaining({ top: 620 - 500 + 16 }),
@@ -2155,6 +2171,7 @@ function editingUserActions(content: JsonContent): ChatMessageUserActions {
     enabled: true,
     confirmingDelete: false,
     editing: {
+      isActive: true,
       initialContent: content,
       currentContent: content,
       pending: false,
@@ -2808,5 +2825,140 @@ describe("<UserMessageBody /> inline edit, a file dropped from the desktop", () 
       expect(editor.textContent).toContain(REPORT_PATH);
     });
     expect(reportableErrorToastMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("<UserMessageBody /> inline edit focus activity", () => {
+  afterEach(() => {
+    cleanup();
+    resetPrimaryFocusCoordinatorForTests();
+  });
+
+  it("does not steal registered-active focus from a split partner when its tile is inactive inside a focused surface", async () => {
+    const actions = editingUserActions(INLINE_EDIT_INITIAL_CONTENT);
+    const baseEditing = actions.editing;
+    if (baseEditing === null) throw new Error("expected editing actions");
+
+    render(
+      <PaneFocusProbeContext.Provider value={() => true}>
+        <TooltipProvider>
+          <UserMessageBody
+            actions={{
+              ...actions,
+              editing: { ...baseEditing, isActive: false },
+            }}
+            message={{
+              ...plainUserMessage("Edit this message"),
+              structuredContent: INLINE_EDIT_INITIAL_CONTENT,
+            }}
+          />
+        </TooltipProvider>
+      </PaneFocusProbeContext.Provider>,
+    );
+
+    const inlineEditor = await screen.findByRole("textbox", {
+      name: "Edit message",
+    });
+
+    const activePaneComposer = document.createElement("textarea");
+    document.body.append(activePaneComposer);
+    const activePaneFocus = vi.fn();
+    const unregisterPartner = registerComposerFocus(
+      "active-split-pane-composer",
+      {
+        focus: (isCurrent) => {
+          activePaneFocus();
+          if (isCurrent()) activePaneComposer.focus();
+        },
+        containsActiveElement: (activeElement) =>
+          activeElement === activePaneComposer,
+        isEligible: () => activePaneComposer.isConnected,
+      },
+      true,
+      () => true,
+    );
+
+    try {
+      expect(focusRegisteredActiveComposer()).toBe(true);
+      expect(activePaneFocus).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(activePaneComposer);
+      expect(document.activeElement).not.toBe(inlineEditor);
+      expect(
+        composerPickerMocks.useComposerPickerItems,
+      ).toHaveBeenLastCalledWith(expect.objectContaining({ isActive: false }));
+    } finally {
+      unregisterPartner();
+      activePaneComposer.remove();
+    }
+  });
+
+  it("dismisses an active mention suggestion session when the inline editor loses tile activity", async () => {
+    const user = userEvent.setup();
+    const actions = editingUserActions(INLINE_EDIT_INITIAL_CONTENT);
+    const baseEditing = actions.editing;
+    if (baseEditing === null) throw new Error("expected editing actions");
+
+    const treeFor = (isActive: boolean) => (
+      <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
+        <TabHostProvider hostId={TAB_HOST_ID}>
+          <PaneFocusProbeContext.Provider value={() => true}>
+            <TooltipProvider>
+              <UserMessageBody
+                actions={{
+                  ...actions,
+                  editing: { ...baseEditing, isActive },
+                }}
+                message={{
+                  ...plainUserMessage("Edit this message"),
+                  structuredContent: INLINE_EDIT_INITIAL_CONTENT,
+                }}
+              />
+            </TooltipProvider>
+          </PaneFocusProbeContext.Provider>
+        </TabHostProvider>
+      </ChatExpansionTestProviders>
+    );
+
+    const view = rtlRender(treeFor(true));
+    const inlineEditor = await screen.findByRole("textbox", {
+      name: "Edit message",
+    });
+
+    const pickerCall =
+      composerPickerMocks.useComposerPickerItems.mock.calls.at(-1);
+    if (pickerCall === undefined) throw new Error("expected picker items call");
+    const pickerStore = pickerCall[0].pickerStore;
+
+    await user.click(inlineEditor);
+    await user.type(inlineEditor, " @read");
+
+    await waitFor(() => {
+      expect(pickerStore.getState().open).toBe(true);
+      expect(pickerStore.getState().query).toBe("read");
+    });
+    expect(inlineEditor.querySelector("[data-decoration-id]")).not.toBeNull();
+
+    view.rerender(treeFor(false));
+
+    await waitFor(() => {
+      expect(pickerStore.getState().open).toBe(false);
+    });
+    expect(inlineEditor.querySelector("[data-decoration-id]")).toBeNull();
+
+    view.rerender(treeFor(true));
+    await user.click(inlineEditor);
+    await user.type(inlineEditor, "me");
+
+    // The previous @read session exited cleanly, so continuing that word must
+    // not drive onUpdate against the closed picker store, and a new @ trigger
+    // opens a fresh mention session.
+    expect(pickerStore.getState().open).toBe(false);
+    expect(pickerStore.getState().query).not.toBe("readme");
+
+    await user.type(inlineEditor, " @next");
+    await waitFor(() => {
+      expect(pickerStore.getState().open).toBe(true);
+      expect(pickerStore.getState().query).toBe("next");
+    });
   });
 });

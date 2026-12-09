@@ -191,7 +191,7 @@ export function statusBarSegmentTooltip(
       : `${providerName} · ${formatUnavailableReason(segment.reason)} · showing the last reading`;
   }
   if (segment.state === "unavailable" && segment.chatCredential !== null) {
-    return `${providerName} · ${chatCredentialNoticeText(segment.chatCredential)}`;
+    return `${providerName} · ${chatCredentialNoticeText(segment.providerId, segment.chatCredential)}`;
   }
   if (segment.state === "unavailable" && segment.reason !== null) {
     if (

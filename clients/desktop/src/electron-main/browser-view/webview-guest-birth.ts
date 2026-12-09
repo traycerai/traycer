@@ -15,6 +15,7 @@ import {
   gateBrowserViewGuestRequests,
   registerBrowserViewWebContents,
 } from "./browser-session";
+import { remotePartitionProxyReady } from "./remote-network/remote-networks";
 
 /**
  * How long a minted grant may wait for did-attach and for `onAttached` to
@@ -252,8 +253,15 @@ function handleDidAttach(host: WebContents, guest: WebContents): void {
   }
   birth.handedOff = true;
   registerBrowserViewWebContents(guest);
+  // A remote partition's proxy is in place before its gate can open: the
+  // gate holds every non-blank request until `finishReady`, and a remote
+  // partition with no network in this run is never released at all.
+  const proxyReady = remotePartitionProxyReady(birth.partition);
   try {
-    birth.onAttached(guest).then(
+    (proxyReady === null
+      ? birth.onAttached(guest)
+      : proxyReady.then(() => birth.onAttached(guest))
+    ).then(
       () => {
         finishReady(birth);
       },

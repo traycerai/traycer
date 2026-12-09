@@ -340,7 +340,7 @@ describe("the delete's progress toast", () => {
         expect(mocks.toastMessage).toHaveBeenCalledTimes(1);
       });
       const [message, options] = progressCalls().at(0) ?? [];
-      expect(message).toBe("Deleting epic…");
+      expect(message).toBe("Deleting task…");
       expect(typeof options?.id).toBe("string");
       expect(options?.id).not.toBe("");
       expect(options?.duration).toBe(Infinity);
@@ -371,7 +371,7 @@ describe("the delete's progress toast", () => {
         expect(mocks.toastMessage).toHaveBeenCalledTimes(1);
       });
       expect(progressCalls().at(0)?.[0]).toBe(
-        'Deleting epic "Customer onboarding"…',
+        'Deleting task "Customer onboarding"…',
       );
     });
 
@@ -383,7 +383,7 @@ describe("the delete's progress toast", () => {
       await waitFor(() => {
         expect(mocks.toastMessage).toHaveBeenCalledTimes(1);
       });
-      expect(progressCalls().at(0)?.[0]).toBe("Deleting 3 epics…");
+      expect(progressCalls().at(0)?.[0]).toBe("Deleting 3 tasks…");
     });
 
     it("gives each dispatch its own toast, because two batches can be in flight at once", async () => {
@@ -438,7 +438,7 @@ describe("the delete's progress toast", () => {
       });
       expect(mocks.toastDismiss).toHaveBeenCalledTimes(1);
       expect(mocks.toastDismiss).toHaveBeenCalledWith(id);
-      expect(mocks.toastSuccess).toHaveBeenCalledWith("Epic was deleted");
+      expect(mocks.toastSuccess).toHaveBeenCalledWith("Task was deleted");
       // Dismiss-then-emit, in that order: an update by id would hand the
       // outcome the progress toast's infinite lifetime and spinner.
       expect(orderOf(mocks.toastDismiss)).toBeLessThan(
@@ -509,7 +509,7 @@ describe("the delete's progress toast", () => {
       await answer(0, deleted("epic-a"));
 
       await waitFor(() => {
-        expect(mocks.toastSuccess).toHaveBeenCalledWith("Epic was deleted");
+        expect(mocks.toastSuccess).toHaveBeenCalledWith("Task was deleted");
       });
       expect(mocks.toastDismiss).toHaveBeenCalledWith(id);
       expect(mocks.runWorktreeCleanup).not.toHaveBeenCalled();
@@ -766,7 +766,7 @@ describe("the delete's progress toast", () => {
       expect(mocks.toastDismiss).toHaveBeenCalledTimes(1);
       expect(mocks.toastDismiss).toHaveBeenCalledWith(id);
       expect(mocks.toastSuccess).toHaveBeenCalledWith(
-        "Epic was deleted · 1 worktree removed",
+        "Task was deleted · 1 worktree removed",
       );
       expect(orderOf(mocks.toastDismiss)).toBeLessThan(
         orderOf(mocks.toastSuccess),
@@ -809,7 +809,7 @@ describe("the delete's progress toast", () => {
 
       await waitFor(() => {
         expect(mocks.toastSuccess).toHaveBeenCalledWith(
-          "Epic was deleted · 1 worktree removed",
+          "Task was deleted · 1 worktree removed",
         );
       });
       expect(mocks.toastDismiss).toHaveBeenCalledWith(id);
@@ -856,7 +856,7 @@ describe("the delete's progress toast", () => {
       });
       expect(mocks.toastDismiss).toHaveBeenCalledWith(id);
       // The Task deletion happened, so the plain epic outcome is what says so.
-      expect(mocks.toastSuccess).toHaveBeenCalledWith("Epic was deleted");
+      expect(mocks.toastSuccess).toHaveBeenCalledWith("Task was deleted");
       expect(orderOf(mocks.toastDismiss)).toBeLessThan(
         orderOf(mocks.toastSuccess),
       );

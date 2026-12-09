@@ -923,7 +923,7 @@ describe("mixed-plane notification indicators", () => {
     });
   });
 
-  it("keeps a degraded mark-read's icon agreeing with its retained row, then reconverges on the next snapshot", async () => {
+  it("keeps an unavailable mark-read's icon agreeing with its retained row without degrading the read stream, then reconverges on the next snapshot", async () => {
     const harness = createHarness(EMPTY_HOST_RESPONSE);
     harness.cloudMarkRead.mode = "unavailable";
     applyCloudSnapshot(
@@ -955,13 +955,19 @@ describe("mixed-plane notification indicators", () => {
     screen.getByRole("button", { name: "Mark read" }).click();
 
     await waitFor(() => {
-      expect(useCloudNotificationsStore.getState().connectionState).toBe(
-        "unavailable",
-      );
+      expect(harness.cloudMarkRead.calls).toEqual(["entry-b"]);
+      expect(
+        useCloudNotificationsStore.getState().mutationOverlay.entryReads[
+          "entry-b"
+        ],
+      ).toBeUndefined();
     });
-    // Degraded, but never incoherent: the icon says exactly what the row the
-    // user is looking at says. The dangerous direction - a lit icon over a row
-    // that reads as read - is unrepresentable when both read one store.
+    // Write failure drops the pending overlay without degrading the read
+    // stream, while the painted row and icon stay coherent until the next
+    // authoritative snapshot lands.
+    expect(useCloudNotificationsStore.getState().connectionState).toBe(
+      "connected",
+    );
     expect(indicatorText("row-read")).toBe("read");
     expect(indicatorText("chat")).toBe("none");
 

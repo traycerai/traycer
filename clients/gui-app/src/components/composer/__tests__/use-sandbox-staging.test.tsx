@@ -1415,10 +1415,10 @@ describe("useSandboxStaging New rows", () => {
       regionLabel: "US East",
       shapeLabel: "2 vCPU · 4 GB",
       smallerShapeAffordable: false,
-      offeredAgents: null,
       sandboxAwake: true,
       sandboxStoppable: false,
       sandboxResting: false,
+      sandboxWakeRefusalMessage: null,
     };
     const onChooseAnotherHost = vi.fn();
     const chooseAnotherHostLabel = staging().chooseAnotherHostLabel;
@@ -1698,6 +1698,7 @@ describe("useSandboxStaging sandbox rows' lines", () => {
       todayMillicredits,
       todayAwakeMs: null,
       history: [],
+      keptFilesMillicredits: null,
     };
   }
 
@@ -2078,12 +2079,14 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
   function agentSandbox(
     hostId: string,
     createdByTaskId: string,
+    state: "awake" | "suspended" | "stopped",
   ): HostScopeOption {
     return sandboxHost(
       hostId,
       {
-        state: "awake",
+        state,
         summary: sandboxSummaryFixture({
+          state,
           id: `sbx-${hostId}`,
           hostId,
           burst: true,
@@ -2116,7 +2119,7 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
   }
 
   it("lists the agent sandbox created for the task, with who created it and when it goes", () => {
-    const mine = agentSandbox("box-agent26", "epic-1");
+    const mine = agentSandbox("box-agent26", "epic-1", "awake");
     render(<InTask hosts={[LAPTOP, mine]} />);
 
     expect(staging().composer.inThisTask?.map((host) => host.hostId)).toEqual([
@@ -2127,8 +2130,20 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
     ]);
   });
 
+  it.each(["suspended", "stopped"] as const)(
+    "says nothing about idle destruction of a %s agent sandbox",
+    (state) => {
+      const resting = agentSandbox("box-resting", "epic-1", state);
+      render(<InTask hosts={[LAPTOP, resting]} />);
+
+      expect(staging().composer.subLinesFor("box-resting")).toEqual([
+        "Agent sandbox · created by Create Sandbox e2e-sbx-agent26",
+      ]);
+    },
+  );
+
   it("leaves out an agent sandbox created for another task", () => {
-    const theirs = agentSandbox("box-other", "epic-other");
+    const theirs = agentSandbox("box-other", "epic-other", "awake");
     render(<InTask hosts={[LAPTOP, theirs]} />);
 
     expect(staging().composer.inThisTask).toEqual([]);

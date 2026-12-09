@@ -15,6 +15,7 @@ import {
   fetchProviderRateLimits,
   type ProviderRateLimitFetchScope,
 } from "@/lib/rate-limits/provider-rate-limit-fetch";
+import { refetchProvidersListAfterRefresh } from "@/lib/rate-limits/refetch-providers-list-after-refresh";
 
 interface ConsumeResetCreditContext {
   readonly hostId: string | null;
@@ -86,15 +87,19 @@ export function useConsumeRateLimitResetCreditMutation(): UseMutationResult<
         await queryClient.cancelQueries(rateLimitQueryFilters);
         await queryClient.invalidateQueries(rateLimitQueryFilters);
         if (context.fetchScope?.hostId !== context.hostId) return;
-        void fetchProviderRateLimits(
-          context.fetchScope,
-          {
-            providerId: "codex",
-            accountContext: DEFAULT_ACCOUNT_CONTEXT,
-            profileId: variables.profileId,
-          },
-          { force: true },
-        );
+        // Once that read lands, the list carries its capture time, which is
+        // what the profile card's Updated label shows.
+        void refetchProvidersListAfterRefresh(context.fetchScope, [
+          fetchProviderRateLimits(
+            context.fetchScope,
+            {
+              providerId: "codex",
+              accountContext: DEFAULT_ACCOUNT_CONTEXT,
+              profileId: variables.profileId,
+            },
+            { force: true },
+          ),
+        ]);
       },
       onError: (error) =>
         toastFromHostError(error, "Couldn't use the Codex manual reset."),

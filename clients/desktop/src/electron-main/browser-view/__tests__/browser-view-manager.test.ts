@@ -20,6 +20,7 @@ import {
   type BrowserDownloadItem,
 } from "../browser-download";
 import { BrowserViewManager } from "../browser-view-manager";
+import { observeNativeTabClosed } from "../native-tab-close-observer";
 import type { BrowserViewNativeDialogEvent } from "../manager/browser-view-native-capture";
 import { BrowserSessionsRegistry } from "../../browser-sessions/browser-sessions-owner";
 import { createRegistryHarness } from "../../browser-sessions/__tests__/browser-sessions-stream-fixture";
@@ -50,11 +51,13 @@ import type {
   BrowserViewGuestHeldKey,
   BrowserViewGuestInputHeld,
   BrowserViewPagePromptChange,
+  BrowserViewPasskeyPickerChange,
   BrowserViewNativeTabCapability,
   BrowserViewOpenTileRequest,
   BrowserViewNativeTabStatusChange,
   BrowserViewTileKey,
 } from "@traycer-clients/shared/platform/browser-view";
+import { BROWSER_VIEW_CERTIFICATE_ERROR_REASON } from "@traycer-clients/shared/platform/browser-view";
 import type { PipCaptureIpcPayload } from "../../../ipc-contracts/pip-capture-types";
 import type {
   BrowserAnnotationAttachedIpcEvent,
@@ -62,10 +65,12 @@ import type {
   BrowserAnnotationTheme,
 } from "../../../ipc-contracts/browser-annotation-types";
 import { ANNOTATION_BINDING_NAME } from "../annotation/browser-annotation-overlay-script";
-import type {
-  BrowserSessionCertificateErrorChange,
-  BrowserSessionDownloadChange,
-  BrowserSessionProfileRequest,
+import {
+  partitionForProfile,
+  type BrowserSessionCertificateErrorChange,
+  type BrowserSessionDownloadChange,
+  type BrowserSessionPasskeyRequest,
+  type BrowserSessionProfileRequest,
 } from "../browser-session";
 import {
   FROM_DEBUGGER,
@@ -96,6 +101,17 @@ const confirmAndLaunchExternalSchemeMock = vi.hoisted(() =>
  * Electron otherwise hides behind a `fromPartition` that happily returns the
  * partition being cleared.
  */
+const remoteSessions = vi.hoisted(() => new Set<object>());
+vi.mock("../remote-network/remote-networks", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../remote-network/remote-networks")>();
+  return {
+    ...actual,
+    isRemotePartitionSession: (candidate: object): boolean =>
+      remoteSessions.has(candidate) ||
+      actual.isRemotePartitionSession(candidate),
+  };
+});
 const partitionReleaseGates = vi.hoisted(
   () => new Map<string, Promise<void>>(),
 );
@@ -923,6 +939,8 @@ interface Harness {
   declineRehides(): void;
   waitForDrawHoldRequest(): Promise<void>;
   readonly manager: BrowserViewManager;
+  /** Each crashed guest the manager asked its home to place again. */
+  readonly replacedGuests: BrowserViewNativeTabCapability[];
   until(predicate: () => boolean): Promise<void>;
   readonly windows: Map<string, FakeWindow>;
   readonly guests: FakeWebContents[];
@@ -959,6 +977,9 @@ interface Harness {
   readonly createdPopupWindows: CreatedPopupWindow[];
   emitDownload(change: BrowserSessionDownloadChange): void;
   emitCertificateError(change: BrowserSessionCertificateErrorChange): void;
+  readonly passkeyPickers: BrowserViewPasskeyPickerChange[];
+  /** Whether a listener took the request, as the session policy asks. */
+  emitPasskeyRequest(request: BrowserSessionPasskeyRequest): boolean;
   emitWindowChange(): void;
   /** Shows or hides a host window and fires the shown-change listeners. */
   setWindowShown(windowId: string, shown: boolean): void;
@@ -982,6 +1003,11 @@ type HarnessOptions = {
   readonly remoteDebuggingOn?: boolean;
   /** This desktop's local host id; tabs default to owner "host-1" (co-located). */
   readonly localHostId?: string | null;
+  readonly resolvePartition?: (
+    input: BrowserViewEnsureTab,
+  ) => string | Promise<string>;
+  readonly onPartitionLastTabClosed?: (partition: string) => Promise<void>;
+  readonly isCurrentPrimaryPartition?: (partition: string) => boolean;
 };
 
 /**
@@ -1078,6 +1104,10 @@ function createHarnessWithOptions(
   const certificateListeners = new Set<
     (change: BrowserSessionCertificateErrorChange) => void
   >();
+  const passkeyListeners = new Set<
+    (request: BrowserSessionPasskeyRequest) => boolean
+  >();
+  const passkeyPickers: BrowserViewPasskeyPickerChange[] = [];
   let nextWebContentsId = 1;
   const guestByRegistrationId = new Map<string, FakeWebContents>();
   let pendingAttachHold: Promise<void> | null = null;
@@ -1152,6 +1182,7 @@ function createHarnessWithOptions(
       guest.close();
     }
   };
+  const replacedGuests: BrowserViewNativeTabCapability[] = [];
   const options: BrowserViewManagerOptions = {
     attachRendererGuest,
     releaseRendererGuest,
@@ -1229,6 +1260,12 @@ function createHarnessWithOptions(
         certificateListeners.delete(listener);
       };
     },
+    onPasskeyRequest: (listener) => {
+      passkeyListeners.add(listener);
+      return () => {
+        passkeyListeners.delete(listener);
+      };
+    },
     send: (windowId, channel, payload) => {
       switch (channel) {
         case RunnerHostEvent.browserViewNativeTabStatusChange:
@@ -1286,6 +1323,11 @@ function createHarnessWithOptions(
             ...asPayload<BrowserViewPagePromptChange>(payload),
           });
           return true;
+        case RunnerHostEvent.browserViewPasskeyPickerChange:
+          passkeyPickers.push(
+            asPayload<BrowserViewPasskeyPickerChange>(payload),
+          );
+          return true;
         case RunnerHostEvent.browserViewGuestInputHeld:
           guestInputHeld.push({
             windowId,
@@ -1336,6 +1378,10 @@ function createHarnessWithOptions(
           throw new Error(`unexpected browser-view channel: ${channel}`);
       }
     },
+    resolvePartition: (input) =>
+      harnessOptions?.resolvePartition !== undefined
+        ? harnessOptions.resolvePartition(input)
+        : partitionForProfile(input.profile, input.sessionId),
     // The real one validates and narrows; this harness is about the manager,
     // so it echoes what it was handed - the narrowing has its own suite.
     seedStorageState: async (input, webContents) => {
@@ -1351,14 +1397,25 @@ function createHarnessWithOptions(
       primaryProfileObservedUrls.push(url);
     },
     releaseSessionStorage: (request) => {
-      releasedIsolatedSessions.push(request);
+      releasedIsolatedSessions.push({
+        profile: request.profile,
+        sessionId: request.sessionId,
+      });
       changed();
     },
+    onPartitionLastTabClosed:
+      harnessOptions?.onPartitionLastTabClosed ?? (async () => undefined),
+    isCurrentPrimaryPartition:
+      harnessOptions?.isCurrentPrimaryPartition ?? (() => true),
     hostPlatform: harnessOptions?.hostPlatform ?? "darwin",
+    onCrashedGuestReplaced: (capability) => {
+      replacedGuests.push(capability);
+    },
   };
   manager = new BrowserViewManager(options);
   createdManagers.push(manager);
   return {
+    replacedGuests,
     manager,
     until,
     windows,
@@ -1388,6 +1445,9 @@ function createHarnessWithOptions(
     releasedIsolatedSessions,
     registeredPopupWebContents,
     createdPopupWindows,
+    passkeyPickers,
+    emitPasskeyRequest: (request) =>
+      [...passkeyListeners].some((listener) => listener(request)),
     emitDownload: (change) => {
       for (const listener of downloadListeners) listener(change);
     },
@@ -1488,6 +1548,7 @@ async function attachNativeTab(
     tabId: key.pageSessionId,
     requestedUrl,
     profile: "primary",
+    remoteRoute: false,
     seedStorageState: null,
     connectionId: null,
   });
@@ -1519,6 +1580,37 @@ function drawHoldSteps(view: FakeWebContents): string[] {
       step === "Input.dispatchMouseEvent",
   );
 }
+
+describe("BrowserViewManager passkey requests", () => {
+  it("takes a request only for a guest a tile is showing", async () => {
+    const harness = createHarness();
+    const { bindingId, capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const choose = vi.fn<(credentialId: string | undefined) => void>();
+    const request = {
+      webContentsId: view.id,
+      relyingPartyId: "example.com",
+      accounts: [{ credentialId: "cred-a", name: null, displayName: null }],
+      choose,
+    };
+
+    expect(harness.emitPasskeyRequest(request)).toBe(true);
+    expect(harness.passkeyPickers).toMatchObject([
+      { kind: "opened", registrationId: capability.registrationId },
+    ]);
+
+    harness.passkeyPickers.length = 0;
+    harness.manager.detachSurface("window-1", { ...capability, bindingId });
+
+    expect(harness.emitPasskeyRequest(request)).toBe(false);
+    expect(harness.passkeyPickers).toEqual([]);
+    expect(choose).not.toHaveBeenCalled();
+  });
+});
 
 describe("BrowserViewManager primary profile observation", () => {
   it("observes each committed main-frame URL, and nothing a mere load emits", async () => {
@@ -1557,6 +1649,7 @@ describe("BrowserViewManager isolated sessions", () => {
       tabId,
       requestedUrl: `https://example.com/${tabId}`,
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -1601,6 +1694,7 @@ describe("BrowserViewManager isolated sessions", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/shared",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -1683,6 +1777,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: BASE_TILE_KEY.pageSessionId,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -2605,6 +2700,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/target",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: {
         cookies: [],
         origins: [
@@ -2686,6 +2782,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -2733,6 +2830,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -2794,6 +2892,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3158,6 +3257,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3203,6 +3303,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -3232,6 +3333,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/target",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3260,6 +3362,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3283,6 +3386,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -3335,6 +3439,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3388,6 +3493,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         requestedUrl: "https://example.com/",
         profile: "primary",
+        remoteRoute: false,
         seedStorageState: null,
         connectionId: null,
       });
@@ -3423,6 +3529,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3459,6 +3566,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         requestedUrl: "https://example.com/",
         profile: "primary",
+        remoteRoute: false,
         seedStorageState: null,
         connectionId: null,
       });
@@ -3611,6 +3719,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3652,6 +3761,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3683,6 +3793,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3816,6 +3927,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3910,6 +4022,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3994,6 +4107,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -4046,6 +4160,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: {
         cookies: [],
         origins: [
@@ -4099,6 +4214,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -4164,6 +4280,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -4192,6 +4309,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -4230,6 +4348,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4286,6 +4405,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary" as const,
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     };
@@ -4433,6 +4553,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary" as const,
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     };
@@ -4483,6 +4604,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-closing",
       requestedUrl: "https://example.com/closing",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4492,6 +4614,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-remaining",
       requestedUrl: "https://example.com/remaining",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4505,6 +4628,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-shared-window-1",
       requestedUrl: "https://example.com/shared-1",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4514,6 +4638,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-shared-window-2",
       requestedUrl: "https://example.com/shared-2",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4539,12 +4664,12 @@ describe("BrowserViewManager native tab lifecycle", () => {
   });
 
   it("recreates only accepted primary guests when the saved-logins jar changes", async () => {
-    // The re-placement mechanism is the teardown itself: the host suspends the
-    // session to dormant and re-materializes the same durable tab on whichever
-    // jar the pref now names. An isolated guest's jar is throwaway and never
-    // reaches the persistent partition, and an unaccepted guest has no durable
-    // route to be revived through - tearing either down would only destroy a
-    // session nothing brings back.
+    // The teardown answers the guests it destroyed, which the caller reports
+    // to their homes (`electronTabGuestClosed`) so each places its tab again
+    // on whichever jar the pref now names. An isolated guest's jar is
+    // throwaway and never reaches the persistent partition, and an unaccepted
+    // guest has no durable route to be revived through - tearing either down
+    // would only destroy a session nothing brings back.
     const harness = createHarness();
     const accepted = await harness.manager.ensureTab("window-1", {
       hostId: "host-1",
@@ -4552,6 +4677,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "primary-tab",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4562,6 +4688,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "isolated-tab",
       requestedUrl: "https://example.com/private",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4572,6 +4699,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "provisional-tab",
       requestedUrl: "https://example.com/provisional",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4579,8 +4707,94 @@ describe("BrowserViewManager native tab lifecycle", () => {
     const migrated =
       await harness.manager.recreateNativeTabsOnCurrentPartition();
 
-    expect(migrated).toHaveLength(1);
+    expect(migrated).toEqual([accepted]);
     expect(harness.guests.map((view) => view.closeCalls)).toEqual([1, 0, 0]);
+    harness.manager.dispose();
+  });
+
+  it("closes a primary guest born on a jar saving no longer names when its home accepts it, instead of starting it there", async () => {
+    // Saving was turned on or off after the guest was born and before its
+    // home accepted it, so the toggle's recreate left it alone. Started, it
+    // would browse on the other jar - signed in with saving off. Closed and
+    // answered `replaced`, its home places it again on the current one.
+    let current = true;
+    const harness = createHarnessWithOptions({
+      isCurrentPrimaryPartition: () => current,
+    });
+    const ensure = (
+      tabId: string,
+      profile: "primary" | "isolated",
+    ): Promise<BrowserViewNativeTabCapability> =>
+      harness.manager.ensureTab("window-1", {
+        hostId: "host-1",
+        sessionId: `session-${profile}`,
+        tabId,
+        requestedUrl: `https://example.com/${tabId}`,
+        profile,
+        remoteRoute: false,
+        seedStorageState: null,
+        connectionId: null,
+      });
+    const stale = await ensure("stale-tab", "primary");
+    const isolated = await ensure("isolated-tab", "isolated");
+    current = false;
+
+    expect(await harness.manager.acceptTab(stale)).toBe("replaced");
+    expect(await harness.manager.acceptTab(isolated)).toBe("activated");
+    current = true;
+    const fresh = await ensure("fresh-tab", "primary");
+    expect(await harness.manager.acceptTab(fresh)).toBe("activated");
+
+    const [staleGuest, isolatedGuest, freshGuest] = harness.guests;
+    if (
+      staleGuest === undefined ||
+      isolatedGuest === undefined ||
+      freshGuest === undefined
+    ) {
+      throw new Error("expected three native guests");
+    }
+    await vi.waitFor(() => expect(freshGuest.loadUrls).toHaveLength(2));
+    expect(harness.guests.map((view) => view.closeCalls)).toEqual([1, 0, 0]);
+    expect(staleGuest.loadUrls).toEqual(["about:blank"]);
+    expect(freshGuest.loadUrls).toEqual([
+      "about:blank",
+      "https://example.com/fresh-tab",
+    ]);
+    harness.manager.dispose();
+  });
+
+  it("answers the guests closeGuestsInSession closed, and none another close already owns", async () => {
+    const harness = createHarness();
+    const ensure = (tabId: string) =>
+      harness.manager.ensureTab("window-1", {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId,
+        requestedUrl: `https://example.com/${tabId}`,
+        profile: "primary",
+        remoteRoute: false,
+        seedStorageState: null,
+        connectionId: null,
+      });
+    const removed = await ensure("removed-tab");
+    await harness.manager.acceptTab(removed);
+    const releasing = await ensure("releasing-tab");
+    await harness.manager.acceptTab(releasing);
+    const [removedGuest, releasingGuest] = harness.guests;
+    if (removedGuest === undefined || releasingGuest === undefined) {
+      throw new Error("expected two guests");
+    }
+
+    expect(
+      await harness.manager.closeGuestsInSession(removedGuest.session),
+    ).toEqual([removed]);
+    // A guest the host is already releasing is that release's to answer for.
+    const release = harness.manager.releaseTab(releasing);
+    expect(
+      await harness.manager.closeGuestsInSession(releasingGuest.session),
+    ).toEqual([]);
+    await release;
+    expect(harness.guests.map((view) => view.closeCalls)).toEqual([1, 1]);
     harness.manager.dispose();
   });
 
@@ -4592,6 +4806,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "accepted-tab",
       requestedUrl: "https://example.com/accepted",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4602,6 +4817,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "provisional-tab",
       requestedUrl: "https://example.com/provisional",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4621,6 +4837,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "provisional-tab",
       requestedUrl: "https://example.com/provisional",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4630,6 +4847,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "accepted-tab",
       requestedUrl: "https://example.com/accepted",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4640,6 +4858,262 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ?.webContents.emit("render-process-gone", {}, { reason: "crashed" });
 
     expect(harness.guests.map((view) => view.closeCalls)).toEqual([1, 0]);
+  });
+
+  describe("a tab whose page crashed", () => {
+    const PAGE = "https://example.com/page";
+
+    /** A tile's tab, accepted and shown, whose page then crashes. */
+    async function crashedTab(
+      harness: Harness,
+    ): Promise<BrowserViewNativeTabCapability> {
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        PAGE,
+      );
+      view.emit("render-process-gone", {}, { reason: "crashed" });
+      return capability;
+    }
+
+    function placeAgain(
+      harness: Harness,
+      crashed: BrowserViewNativeTabCapability,
+    ): Promise<BrowserViewNativeTabCapability> {
+      return harness.manager.ensureTab("window-1", {
+        hostId: crashed.hostId,
+        sessionId: crashed.sessionId,
+        tabId: crashed.tabId,
+        requestedUrl: PAGE,
+        profile: "primary",
+        remoteRoute: false,
+        seedStorageState: null,
+        connectionId: null,
+      });
+    }
+
+    it("stays dead: the crash alone does not tell its home", async () => {
+      const harness = createHarness();
+      await crashedTab(harness);
+
+      expect(harness.replacedGuests).toEqual([]);
+    });
+
+    it("is placed again by its home when Reload reaches it, once", async () => {
+      const harness = createHarness();
+      const crashed = await crashedTab(harness);
+
+      await expect(
+        harness.manager.controlElectronTab("window-1", {
+          ...crashed,
+          action: { kind: "reload" },
+          origin: "tileChrome",
+        }),
+      ).resolves.toBe(true);
+      expect(harness.replacedGuests).toEqual([crashed]);
+
+      // A second Reload before the new guest has nothing more to bring back.
+      await expect(
+        harness.manager.controlElectronTab("window-1", {
+          ...crashed,
+          action: { kind: "reload" },
+          origin: "tileChrome",
+        }),
+      ).resolves.toBe(false);
+      expect(harness.replacedGuests).toEqual([crashed]);
+    });
+
+    it("opens a submitted address in the guest its home places again", async () => {
+      const harness = createHarness();
+      const crashed = await crashedTab(harness);
+
+      await expect(
+        harness.manager.controlElectronTab("window-1", {
+          ...crashed,
+          action: { kind: "navigate", url: "https://typed.example/" },
+          origin: "tileChrome",
+        }),
+      ).resolves.toBe(true);
+      expect(harness.replacedGuests).toEqual([crashed]);
+
+      const placed = await placeAgain(harness, crashed);
+      await harness.manager.acceptTab(placed);
+      const guest = harness.guests.at(-1);
+      if (guest === undefined) throw new Error("expected the new guest");
+      // Born at about:blank, the new guest then opens the address, not the page.
+      await harness.until(() =>
+        guest.loadUrls.includes("https://typed.example/"),
+      );
+      expect(guest.loadUrls).not.toContain(PAGE);
+    });
+
+    it("refuses an address the tab may not open, and stays revivable", async () => {
+      const harness = createHarness();
+      const crashed = await crashedTab(harness);
+
+      await expect(
+        harness.manager.controlElectronTab("window-1", {
+          ...crashed,
+          action: { kind: "navigate", url: "javascript:alert(1)" },
+          origin: "tileChrome",
+        }),
+      ).rejects.toThrow();
+      expect(harness.replacedGuests).toEqual([]);
+
+      await expect(
+        harness.manager.controlElectronTab("window-1", {
+          ...crashed,
+          action: { kind: "reload" },
+          origin: "tileChrome",
+        }),
+      ).resolves.toBe(true);
+      expect(harness.replacedGuests).toEqual([crashed]);
+    });
+
+    it("is placed again when a tile shows it again, as on reopening its task", async () => {
+      const harness = createHarness();
+      const crashed = await crashedTab(harness);
+
+      expect(
+        harness.manager.attachSurface("window-1", {
+          ...crashed,
+          bindingId: "binding-reopened",
+          surface: BASE_KEY,
+        }),
+      ).toBe(false);
+      expect(harness.replacedGuests).toEqual([crashed]);
+    });
+
+    it("is not brought back by the first attach of a tile it crashed before", async () => {
+      const harness = createHarness();
+      const crashed = await harness.manager.ensureTab("window-1", {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: BASE_KEY.pageSessionId,
+        requestedUrl: PAGE,
+        profile: "primary",
+        remoteRoute: false,
+        seedStorageState: null,
+        connectionId: null,
+      });
+      await harness.manager.acceptTab(crashed);
+      const guest = harness.guests.at(-1);
+      if (guest === undefined) throw new Error("expected native guest");
+      guest.emit("render-process-gone", {}, { reason: "crashed" });
+
+      expect(
+        harness.manager.attachSurface("window-1", {
+          ...crashed,
+          bindingId: "binding-first",
+          surface: BASE_KEY,
+        }),
+      ).toBe(false);
+      expect(harness.replacedGuests).toEqual([]);
+
+      // A person's Reload still brings it back.
+      await expect(
+        harness.manager.controlElectronTab("window-1", {
+          ...crashed,
+          action: { kind: "reload" },
+          origin: "tileChrome",
+        }),
+      ).resolves.toBe(true);
+      expect(harness.replacedGuests).toEqual([crashed]);
+    });
+
+    it("forgets a crashed tab its home closes", async () => {
+      const harness = createHarness();
+      const crashed = await crashedTab(harness);
+
+      await expect(harness.manager.releaseTab(crashed)).resolves.toBe(false);
+
+      await expect(
+        harness.manager.controlElectronTab("window-1", {
+          ...crashed,
+          action: { kind: "reload" },
+          origin: "tileChrome",
+        }),
+      ).resolves.toBe(false);
+      expect(harness.replacedGuests).toEqual([]);
+    });
+
+    it("drops an address saved for a crashed tab its home closes", async () => {
+      const harness = createHarness();
+      const crashed = await crashedTab(harness);
+      await harness.manager.controlElectronTab("window-1", {
+        ...crashed,
+        action: { kind: "navigate", url: "https://typed.example/" },
+        origin: "tileChrome",
+      });
+
+      await harness.manager.releaseTab(crashed);
+      const placed = await placeAgain(harness, crashed);
+      await harness.manager.acceptTab(placed);
+      const guest = harness.guests.at(-1);
+      if (guest === undefined) throw new Error("expected the new guest");
+      const opened = (): string[] =>
+        guest.loadUrls.filter((url) => url !== "about:blank");
+      await harness.until(() => opened().length > 0);
+      expect(opened()).toEqual([PAGE]);
+    });
+
+    it("forgets the crash once its home places a new guest", async () => {
+      const harness = createHarness();
+      const crashed = await crashedTab(harness);
+      const placed = await placeAgain(harness, crashed);
+      await harness.manager.acceptTab(placed);
+
+      await expect(
+        harness.manager.controlElectronTab("window-1", {
+          ...crashed,
+          action: { kind: "reload" },
+          origin: "tileChrome",
+        }),
+      ).resolves.toBe(false);
+      expect(harness.replacedGuests).toEqual([]);
+    });
+  });
+
+  it("keeps a typed address's certificate error up when its load then fails", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const load = Promise.withResolvers<void>();
+    view.nextLoadURLDeferred = load;
+    await harness.manager.controlElectronTab("window-1", {
+      ...capability,
+      action: { kind: "navigate", url: "https://self-signed.example/" },
+      origin: "tileChrome",
+    });
+
+    // Electron reports the certificate first, then rejects `loadURL` for it.
+    harness.emitCertificateError({
+      webContentsId: view.id,
+      certificateErrorId: "certificate-1",
+      url: "https://self-signed.example/",
+      hostname: "self-signed.example",
+      error: "net::ERR_CERT_AUTHORITY_INVALID",
+      fingerprint: "fingerprint",
+      subject: "subject",
+      issuer: "issuer",
+    });
+    load.reject(new Error("ERR_CERT_AUTHORITY_INVALID"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const last = harness.nativeTabStatuses.at(-1);
+    expect(last?.status).toBe("dead");
+    expect(last?.reason).toBe(BROWSER_VIEW_CERTIFICATE_ERROR_REASON);
+    expect(
+      harness.manager.canTrustCertificateError("window-1", {
+        ...BASE_TILE_KEY,
+        certificateErrorId: "certificate-1",
+      }),
+    ).toBe(true);
   });
 
   it("starts PiP on an unbound guest without a compositor window", async () => {
@@ -4653,6 +5127,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4909,6 +5384,7 @@ describe("BrowserViewManager host window renderer reset", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -5913,6 +6389,52 @@ describe("BrowserViewManager in-page window.open (Decision #22)", () => {
     expect(safelyOpenExternalMock).not.toHaveBeenCalled();
   });
 
+  describe("when the account main was signed in as leaves", () => {
+    it("closes a guest no stream holds a birth for", async () => {
+      const harness = createHarness();
+      // Accepted and never released: nothing but this call reaches it.
+      const orphan = await harness.manager.ensureTab("window-1", {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: "orphan-tab",
+        requestedUrl: "https://example.com/",
+        profile: "primary",
+        remoteRoute: false,
+        seedStorageState: null,
+        connectionId: null,
+      });
+      await harness.manager.acceptTab(orphan);
+      const guest = harness.guests.at(-1);
+      if (guest === undefined) throw new Error("expected native guest");
+
+      await harness.manager.closeDepartedAccountGuests();
+
+      expect(guest.closeCalls).toBe(1);
+    });
+
+    it("closes a popup window a guest opened", async () => {
+      const harness = createHarness();
+      const { view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        "https://opener.example/",
+      );
+      const handler = view.windowOpenHandler;
+      if (handler === null) throw new Error("expected a window-open handler");
+      const popup = openPopupThroughHandler(harness, handler, view, {
+        url: "https://accounts.example/sign-in",
+        frameName: "sign-in",
+        features: "width=400,height=300",
+        disposition: "new-window",
+      });
+
+      await harness.manager.closeDepartedAccountGuests();
+
+      expect(popup.closeCalls).toBe(1);
+    });
+  });
+
   it("denies a real popup opened without a recent user gesture", async () => {
     const harness = createHarness();
     const { view } = await attachNativeTab(
@@ -6125,6 +6647,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/target",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: {
         cookies: [],
         origins: [
@@ -6192,6 +6715,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6228,6 +6752,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6255,6 +6780,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6283,6 +6809,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary" as const,
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     };
@@ -6335,6 +6862,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6362,6 +6890,7 @@ describe("BrowserViewManager renderer guest capability", () => {
         tabId,
         requestedUrl: `https://example.com/${tabId}`,
         profile: "isolated",
+        remoteRoute: false,
         seedStorageState: null,
         connectionId: null,
       });
@@ -6405,6 +6934,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/private",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -6444,6 +6974,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/private",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -6486,6 +7017,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/private",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -6551,6 +7083,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       tabId: "tab-2",
       requestedUrl: "https://example.com/private/second",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6578,6 +7111,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       sessionId: isolatedSession,
       requestedUrl: "https://example.com/private",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -6628,6 +7162,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/private",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -6675,6 +7210,7 @@ describe("BrowserViewManager renderer guest capability", () => {
         tabId,
         requestedUrl: `https://example.com/private/${tabId}`,
         profile: "isolated",
+        remoteRoute: false,
         seedStorageState: null,
         connectionId: null,
       }) as const;
@@ -6749,6 +7285,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/private",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -6796,6 +7333,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl,
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6837,6 +7375,7 @@ describe("BrowserViewManager renderer guest capability", () => {
         ...nativeKey,
         requestedUrl: "https://example.com/failed",
         profile: "primary",
+        remoteRoute: false,
         seedStorageState: null,
         connectionId: null,
       }),
@@ -6859,6 +7398,7 @@ describe("BrowserViewManager renderer guest capability", () => {
         ...nativeKey,
         requestedUrl: "https://example.com/sync-throw",
         profile: "primary",
+        remoteRoute: false,
         seedStorageState: null,
         connectionId: null,
       }),
@@ -6883,6 +7423,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/isolated",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6920,6 +7461,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6940,6 +7482,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6976,6 +7519,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -7009,6 +7553,7 @@ describe("BrowserViewManager cross-window tab move (re-homed by replacement)", (
     readonly tabId: string;
     readonly requestedUrl: string;
     readonly profile: "primary";
+    readonly remoteRoute: false;
     readonly seedStorageState: null;
     readonly connectionId: null;
   } {
@@ -7016,6 +7561,7 @@ describe("BrowserViewManager cross-window tab move (re-homed by replacement)", (
       ...NATIVE_KEY,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     };
@@ -8913,6 +9459,7 @@ describe("BrowserViewManager orphan release", () => {
     tabId: BASE_TILE_KEY.pageSessionId,
     requestedUrl: "https://example.com/",
     profile: "primary" as const,
+    remoteRoute: false,
     seedStorageState: null,
     connectionId,
   });
@@ -9085,6 +9632,190 @@ describe("BrowserViewManager orphan release", () => {
   });
 });
 
+describe("BrowserViewManager real tabs", () => {
+  afterEach(() => {
+    remoteSessions.clear();
+  });
+
+  it("closes only real tabs in the target window via closeRealTabs and scopes readRealTabClearSiteTarget to real tabs", async () => {
+    const harness = createHarness();
+    const keyRealWin1: BrowserViewTileKey = {
+      viewTabId: "vt-r1",
+      paneId: "pane-r1",
+      tileInstanceId: "tile-r1",
+      pageSessionId: "page-r1",
+    };
+    const keyLocalWin1: BrowserViewTileKey = {
+      viewTabId: "vt-l1",
+      paneId: "pane-l1",
+      tileInstanceId: "tile-l1",
+      pageSessionId: "page-l1",
+    };
+    const keyRealWin2: BrowserViewTileKey = {
+      viewTabId: "vt-r2",
+      paneId: "pane-r2",
+      tileInstanceId: "tile-r2",
+      pageSessionId: "page-r2",
+    };
+
+    const realWin1 = await attachNativeTab(
+      harness,
+      "window-1",
+      keyRealWin1,
+      "https://app.example/a",
+    );
+    const localWin1 = await attachNativeTab(
+      harness,
+      "window-1",
+      keyLocalWin1,
+      "https://app.example/b",
+    );
+    const realWin2 = await attachNativeTab(
+      harness,
+      "window-2",
+      keyRealWin2,
+      "https://app.example/c",
+    );
+    remoteSessions.add(realWin1.view.session);
+    remoteSessions.add(realWin2.view.session);
+
+    expect(
+      harness.manager.readClearSiteTarget("window-1", keyRealWin1),
+    ).toBeNull();
+    expect(
+      harness.manager.readRealTabClearSiteTarget("window-1", keyRealWin1),
+    ).toEqual({
+      domain: "app.example",
+      guestSession: realWin1.view.session,
+    });
+    expect(
+      harness.manager.readRealTabClearSiteTarget("window-1", keyLocalWin1),
+    ).toBeNull();
+
+    // It answers the tab it closed, which the caller reports as closed here.
+    expect(
+      await harness.manager.closeRealTabs("window-1", [
+        realWin1.capability,
+        localWin1.capability,
+        realWin2.capability,
+      ]),
+    ).toEqual([realWin1.capability]);
+
+    expect(realWin1.view.closeCalls).toBe(1);
+    expect(localWin1.view.closeCalls).toBe(0);
+    expect(realWin2.view.closeCalls).toBe(0);
+  });
+});
+
+describe("BrowserViewManager remote partition resolution before navigation", () => {
+  it("awaits remote resolvePartition (proxy in place) before attaching the guest or navigating", async () => {
+    const partitionDeferred = Promise.withResolvers<string>();
+    const harness = createHarnessWithOptions({
+      resolvePartition: () => partitionDeferred.promise,
+    });
+
+    const ensuring = harness.manager.ensureTab("window-1", {
+      hostId: "remote-host-1",
+      sessionId: "sess-1",
+      tabId: "tab-1",
+      requestedUrl: "http://localhost:5173/app",
+      profile: "primary",
+      remoteRoute: true,
+      seedStorageState: null,
+      connectionId: null,
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(harness.attachMints).toEqual([]);
+    expect(harness.guests).toEqual([]);
+
+    partitionDeferred.resolve("persist:traycer-remote-abc123");
+    const capability = await ensuring;
+
+    expect(harness.attachMints).toHaveLength(1);
+    expect(harness.attachMints[0]?.partition).toBe(
+      "persist:traycer-remote-abc123",
+    );
+    await harness.manager.acceptTab(capability);
+    const guest = harness.guests[0];
+    if (guest === undefined) throw new Error("expected guest");
+    await vi.waitFor(() =>
+      expect(guest.loadUrls).toEqual([
+        "about:blank",
+        "http://localhost:5173/app",
+      ]),
+    );
+    expect(capability).toMatchObject({
+      hostId: "remote-host-1",
+      sessionId: "sess-1",
+      tabId: "tab-1",
+    });
+  });
+
+  it("never attaches a guest or navigates when remote resolvePartition fails", async () => {
+    const harness = createHarnessWithOptions({
+      resolvePartition: () =>
+        Promise.reject(new Error("The remote browser network is not ready.")),
+    });
+
+    await expect(
+      harness.manager.ensureTab("window-1", {
+        hostId: "remote-host-1",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        requestedUrl: "http://localhost:5173/app",
+        profile: "primary",
+        remoteRoute: true,
+        seedStorageState: null,
+        connectionId: null,
+      }),
+    ).rejects.toThrow("The remote browser network is not ready.");
+
+    expect(harness.attachMints).toEqual([]);
+    expect(harness.guests).toEqual([]);
+  });
+
+  it("never returns a real-tab clear-site target for an isolated session on a remote partition", async () => {
+    const harness = createHarnessWithOptions({
+      resolvePartition: () => "traycer-remote-mem-isolated-deadbeef",
+    });
+    const key: BrowserViewTileKey = {
+      viewTabId: "vt-iso",
+      paneId: "pane-iso",
+      tileInstanceId: "tile-iso",
+      pageSessionId: "tab-iso",
+    };
+
+    const capability = await harness.manager.ensureTab("window-1", {
+      hostId: "remote-host-1",
+      sessionId: "sess-iso",
+      tabId: key.pageSessionId,
+      requestedUrl: "https://app.example/private",
+      profile: "isolated",
+      remoteRoute: true,
+      seedStorageState: null,
+      connectionId: null,
+    });
+    await harness.manager.acceptTab(capability);
+    const guest = harness.guests[0];
+    if (guest === undefined) throw new Error("expected guest");
+    remoteSessions.add(guest.session);
+    expect(
+      harness.manager.attachSurface("window-1", {
+        ...capability,
+        bindingId: "binding-iso",
+        surface: key,
+      }),
+    ).toBe(true);
+    guest.emit("did-navigate", {}, "https://app.example/private", 200, "OK");
+
+    expect(
+      harness.manager.readRealTabClearSiteTarget("window-1", key),
+    ).toBeNull();
+  });
+});
+
 describe("BrowserViewManager reload", () => {
   const FORM_URL = "https://example.com/result";
 
@@ -9192,5 +9923,174 @@ describe("BrowserViewManager reload", () => {
     expect(view.lifecycle.filter((step) => step.startsWith("reload"))).toEqual(
       [],
     );
+  });
+});
+
+describe("BrowserViewManager last-tab cookie observer flush (RT-5B)", () => {
+  it("awaits onPartitionLastTabClosed only when the last non-replaced guest for a partition closes, flushing a sign-in inside the coalescing window", async () => {
+    const { BrowserCookieChangeObserver, BROWSER_COOKIE_DELTA_WINDOW_MS } =
+      await import("../storage/browser-cookie-change-observer");
+    const { matchesDomainFilter } =
+      await import("../storage/__tests__/cookie-jar-fixture");
+    const { makeSessionCookie } =
+      await import("../storage/__tests__/cookie-jar-fixture");
+
+    const jarCookies: import("electron").Cookie[] = [];
+    const cookieListenerRef: {
+      current:
+        | ((
+            event: unknown,
+            cookie: import("electron").Cookie,
+            cause: string,
+            removed: boolean,
+          ) => void)
+        | null;
+    } = { current: null };
+    const deltas: import("@traycer/protocol/host/browser/contracts").BrowserPrimaryProfileDelta[] =
+      [];
+    const observer = new BrowserCookieChangeObserver({
+      cookies: {
+        get: async (filter) =>
+          jarCookies.filter((cookie) =>
+            matchesDomainFilter(cookie.domain ?? "", filter.domain),
+          ),
+        on: (_event, listener) => {
+          cookieListenerRef.current = listener;
+        },
+        off: (_event, listener) => {
+          if (cookieListenerRef.current === listener) {
+            cookieListenerRef.current = null;
+          }
+        },
+      },
+      emit: (delta) => deltas.push(delta),
+      onLocalCookieWrite: () => undefined,
+      now: () => Date.now(),
+      monotonicNow: () => performance.now(),
+      coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+      includeSessionCookieRemovals: true,
+    });
+    observer.attach();
+
+    const remotePartition = "persist:traycer-remote-last-tab";
+    const flushCalls: string[] = [];
+    const flushStarted = Promise.withResolvers<void>();
+    const releaseFlush = Promise.withResolvers<void>();
+
+    const harness = createHarnessWithOptions({
+      resolvePartition: () => remotePartition,
+      onPartitionLastTabClosed: async (partition) => {
+        flushCalls.push(partition);
+        if (partition === remotePartition) {
+          flushStarted.resolve();
+          await releaseFlush.promise;
+          await observer.flush();
+        }
+      },
+    });
+
+    const first = await harness.manager.ensureTab("window-1", {
+      hostId: "remote-host-1",
+      sessionId: "sess-1",
+      tabId: "tab-1",
+      requestedUrl: "https://login.example.test/",
+      profile: "primary",
+      remoteRoute: true,
+      seedStorageState: null,
+      connectionId: null,
+    });
+    const second = await harness.manager.ensureTab("window-1", {
+      hostId: "remote-host-1",
+      sessionId: "sess-2",
+      tabId: "tab-2",
+      requestedUrl: "https://login.example.test/settings",
+      profile: "primary",
+      remoteRoute: true,
+      seedStorageState: null,
+      connectionId: null,
+    });
+    await harness.manager.acceptTab(first);
+    await harness.manager.acceptTab(second);
+
+    // Sign-in happens inside the 2s coalescing window; no delta has flushed yet.
+    const signInCookie = makeSessionCookie({
+      name: "session_tok",
+      domain: "login.example.test",
+    });
+    jarCookies.push(signInCookie);
+    cookieListenerRef.current?.({}, signInCookie, "explicit", false);
+    expect(deltas).toEqual([]);
+
+    // Closing the first tab leaves tab-2 open on the same partition: must NOT flush.
+    await harness.manager.releaseTab(first);
+    expect(flushCalls).toEqual([]);
+    expect(deltas).toEqual([]);
+
+    // Closing the last tab triggers onPartitionLastTabClosed BEFORE notifyNativeTabClosedObserver fires.
+    const nativeClosedCapabilities: BrowserViewNativeTabCapability[] = [];
+    const stopNativeClose = observeNativeTabClosed(harness.manager, (cap) => {
+      nativeClosedCapabilities.push(cap);
+    });
+    let releaseSettled = false;
+    const releasingLast = harness.manager.releaseTab(second).then((res) => {
+      releaseSettled = true;
+      return res;
+    });
+    await flushStarted.promise;
+    expect(flushCalls).toEqual([remotePartition]);
+    expect(releaseSettled).toBe(false);
+    expect(nativeClosedCapabilities).toEqual([]);
+
+    releaseFlush.resolve();
+    expect(await releasingLast).toBe(true);
+    expect(releaseSettled).toBe(true);
+    expect(nativeClosedCapabilities).toEqual([second]);
+    stopNativeClose();
+    expect(deltas).toHaveLength(1);
+    const flushedDelta = deltas[0];
+    if (flushedDelta === undefined) throw new Error("expected flushed delta");
+    expect(flushedDelta.domain).toBe("example.test");
+    expect(flushedDelta.cookies.map((c) => c.name)).toEqual(["session_tok"]);
+
+    observer.dispose();
+  });
+
+  it("does not treat a tab replacement transfer as last-tab close for onPartitionLastTabClosed", async () => {
+    const remotePartition = "persist:traycer-remote-transfer";
+    const flushCalls: string[] = [];
+    const harness = createHarnessWithOptions({
+      resolvePartition: () => remotePartition,
+      onPartitionLastTabClosed: async (partition) => {
+        flushCalls.push(partition);
+      },
+    });
+
+    const first = await harness.manager.ensureTab("window-1", {
+      hostId: "remote-host-1",
+      sessionId: "sess-1",
+      tabId: "tab-move",
+      requestedUrl: "https://move.example.test/",
+      profile: "primary",
+      remoteRoute: true,
+      seedStorageState: null,
+      connectionId: null,
+    });
+    await harness.manager.acceptTab(first);
+
+    const moved = await harness.manager.ensureTab("window-2", {
+      hostId: "remote-host-1",
+      sessionId: "sess-1",
+      tabId: "tab-move",
+      requestedUrl: "https://move.example.test/",
+      profile: "primary",
+      remoteRoute: true,
+      seedStorageState: null,
+      connectionId: null,
+    });
+    await harness.manager.acceptTab(moved);
+    expect(flushCalls).toEqual([]);
+
+    await harness.manager.releaseTab(moved);
+    expect(flushCalls).toEqual([remotePartition]);
   });
 });

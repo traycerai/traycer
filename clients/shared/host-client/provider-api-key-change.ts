@@ -182,6 +182,7 @@ const providerKeyProviderIdSchema = z.enum([
   "amp",
   "kiro",
   "droid",
+  "antigravity",
 ]);
 export type ProviderKeyProviderId = z.infer<typeof providerKeyProviderIdSchema>;
 

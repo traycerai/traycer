@@ -985,7 +985,7 @@ export const sandboxCatalogueProviderSchema: z.ZodType<SandboxCatalogueProvider>
 /** `GET /api/sandboxes/catalogue`. */
 export interface SandboxCatalogue {
   readonly providers: readonly SandboxCatalogueProvider[];
-  /** Agent ids offered by sandbox hosts; absent from older servers. */
+  /** Legacy agent list accepted from older servers. The destination host reports availability. */
   readonly offeredAgents?: readonly string[];
 }
 
@@ -1172,6 +1172,10 @@ export const SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED = "shape_not_offered";
 export const SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT = "insufficient_credit";
 export const SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE = "provider_unavailable";
 export const SANDBOX_REFUSAL_CODE_PROVIDER_FAILED = "provider_failed";
+export const SANDBOX_START_SLOT_UNAVAILABLE =
+  "start:firecracker-node-slot-unavailable";
+export const SANDBOX_RESUME_SLOT_UNAVAILABLE =
+  "resume:firecracker-node-slot-unavailable";
 export const SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT =
   "sandbox_transition_conflict";
 export const SANDBOX_REFUSAL_CODE_BUSY = "sandbox_busy";
@@ -1283,6 +1287,12 @@ export interface SandboxCost {
    * `/:id/cost` carries it) and from a server before the field.
    */
   readonly history: readonly SandboxHistoryEntry[];
+  /**
+   * While the row is frozen: the storage of its frozen days, taken once at
+   * the payer's next top-up if the top-up covers it. `null` when there is
+   * nothing to take, and from a server before the field.
+   */
+  readonly keptFilesMillicredits: number | null;
 }
 
 /** One History line: an operation and the span it governed. */
@@ -1330,6 +1340,13 @@ export const sandboxCostSchema: z.ZodType<SandboxCost> = lazySchema(() =>
     // One unreadable entry (a state newer than this build) must not fail
     // the cost, and with it the page's figures.
     history: z.array(sandboxHistoryEntrySchema).default([]).catch([]),
+    // An unreadable amount shows nothing rather than failing the cost.
+    keptFilesMillicredits: z
+      .number()
+      .nonnegative()
+      .nullable()
+      .default(null)
+      .catch(null),
   }),
 );
 

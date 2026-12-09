@@ -58,6 +58,10 @@ export type EpicSessionPresentationState =
       readonly kind: "failed";
       readonly targetHostId: string | null;
       readonly originalHostId: string | null;
+      /** A live candidate is still being established behind this presentation. */
+      readonly successorPending?: boolean;
+      /** Both pool attempts are still live and either can finish. */
+      readonly retryAtCapacity?: boolean;
     };
 
 export type EpicSessionPresentation = EpicSessionPresentationState & {

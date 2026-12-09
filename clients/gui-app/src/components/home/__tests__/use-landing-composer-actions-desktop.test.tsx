@@ -12,6 +12,13 @@ import {
   editorHandleForPrompt,
   createdEpicIdFromRequests,
 } from "./use-landing-composer-actions.fixture";
+import {
+  acknowledgePrestart,
+  installPrestartHost,
+  openPrestartedStream,
+  prestartHost,
+  removePrestartHost,
+} from "./landing-prestart-harness";
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -42,7 +49,7 @@ import { worktreeStagingKeyString } from "@/stores/worktree/worktree-intent-stag
 import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   HostTransportFailureError,
   RetryableTransportError,
@@ -64,6 +71,7 @@ import {
   landingSendDeadlineSignal,
   startHeldLandingSends,
 } from "@/lib/epics/held-landing-sends";
+import { closeAllNewChatPrestarts } from "@/lib/epics/new-chat-prestart";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 
 describe("useLandingComposerActions", () => {
@@ -119,7 +127,6 @@ describe("useLandingComposerActions", () => {
           editor: editorHandleForPrompt(SUBMITTED_PROMPT),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -464,6 +471,88 @@ describe("useLandingComposerActions", () => {
       expect(desktop.stamps()).toEqual({});
       expect(desktop.draftIds("w1")).toEqual(["draft-unsaved"]);
       queryClient.clear();
+    });
+
+    describe("the early agent of a Send that sends nothing", () => {
+      beforeEach(() => {
+        installPrestartHost();
+      });
+
+      afterEach(() => {
+        closeAllNewChatPrestarts();
+        removePrestartHost();
+      });
+
+      it("is closed when another window's Send of the draft is stamped first", async () => {
+        const desktop = await openDesktopWindow();
+        openDraftTab("draft-sibling");
+        await waitFor(() => {
+          expect(desktop.draftIds("w1")).toEqual(["draft-sibling"]);
+        });
+        const { harness, session } = openPrestartedStream("draft-sibling");
+        acknowledgePrestart(session);
+        desktop.hold("w1");
+        const sibling = desktop.openWindow("w2");
+        const row = desktop.windows
+          .get("w1")
+          .landingDrafts.find(({ id }) => id === "draft-sibling");
+        if (row === undefined) throw new Error("not in main");
+        await sibling.updateWindowState({
+          landingDraftEdits: [{ kind: "create", draft: row, clearRevision: 0 }],
+        });
+        expect(
+          sibling.landingSends.call({
+            kind: "stamp",
+            draftId: "draft-sibling",
+            stamp: {
+              epicId: "epic-sibling",
+              hostId: TEST_HOST_ID,
+              accountId: "user-landing",
+              sentAt: Date.now(),
+              fingerprint: landingDraftContentFingerprint(row.content),
+            },
+          }).kind,
+        ).toBe("stamped");
+
+        harness.send(null);
+
+        await waitFor(() => {
+          expect(session.closed).toBe(true);
+        });
+        expect(createCalls()).toEqual([]);
+        expect(prestartHost.pins.held).toBe(0);
+        harness.queryClient.clear();
+      });
+
+      it("is closed when the message cannot be saved for the Send", async () => {
+        const desktop = await openDesktopWindow();
+        openDraftTab("draft-unsaved");
+        const { harness, session } = openPrestartedStream("draft-unsaved");
+        acknowledgePrestart(session);
+        installDesktopUndeliveredSends({
+          call: () => ({ kind: "unavailable", reason: "file unreadable" }),
+          onChange: () => ({ dispose: () => undefined }),
+        });
+
+        try {
+          harness.send(null);
+
+          await waitFor(() => {
+            expect(session.closed).toBe(true);
+          });
+          expect(createCalls()).toEqual([]);
+          expect(desktop.stamps()).toEqual({});
+          expect(toast.error).toHaveBeenCalledWith(
+            "Couldn't create epic.",
+            expect.objectContaining({
+              description: "Your message couldn't be saved. Try again.",
+            }),
+          );
+        } finally {
+          resetUndeliveredSendsForTests();
+          harness.queryClient.clear();
+        }
+      });
     });
 
     it("releases every fresh-ID hint when the preliminary handoff read fails repeatedly", async () => {

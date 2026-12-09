@@ -20,6 +20,7 @@ import type { ActionId } from "@/lib/keybindings/actions";
 import type { ChordString } from "@/lib/keybindings/chord";
 import { ACTION_META, type TerminalPolicy } from "@/lib/keybindings/actions";
 import { isMac } from "@/lib/keybindings/platform";
+import { installDeleteToLineEnd } from "@/lib/keybindings/delete-to-line-end";
 import {
   routerAdapterFor,
   type KeybindingRouterSource,
@@ -46,6 +47,7 @@ import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
 import { focusBrowserAddressForShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
+import { openDialogSurfaces } from "@/components/ui/dialog-surfaces";
 
 interface KeybindingProviderProps {
   readonly router: KeybindingRouterSource;
@@ -566,6 +568,10 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
     // Capture-phase to match keydown/keyup: app history nav should win before a
     // descendant (editor, xterm) can swallow mouse buttons 3/4.
     window.addEventListener("auxclick", handleMouseNav, { capture: true });
+    // Cmd+Fn+Delete is a Mac text-editing key.
+    const uninstallDeleteToLineEnd = isMac()
+      ? installDeleteToLineEnd(window)
+      : () => {};
     const unsubscribeHistory = router.history.subscribe(handleRouteChange);
     return () => {
       clearHintTimer();
@@ -577,6 +583,7 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
       window.removeEventListener("keyup", handleKeyUp, { capture: true });
       window.removeEventListener("blur", handleBlur);
       window.removeEventListener("auxclick", handleMouseNav, { capture: true });
+      uninstallDeleteToLineEnd();
     };
   }, [router]);
 
@@ -757,18 +764,13 @@ function handleDigitKeyDown(
   return true;
 }
 
+/**
+ * Asks the dialog surfaces the overlay primitives registered
+ * (`components/ui/dialog-surfaces.ts`), never the document: this runs on
+ * every keydown, typing included.
+ */
 function isAnyDialogOpen(): boolean {
-  if (typeof document === "undefined") return false;
-  const dialogs = document.querySelectorAll(
-    // A NATIVE modal `<dialog>` is the second kind, and it carries no `role`
-    // for this to match - the element's own semantics are the dialog
-    // (`components/artifacts/artifact-expansion.tsx`). It is asked for by the
-    // same `data-state` the selector beside it uses, which is what excludes a
-    // surface that stays open while collapsed so it can lay out in place; and
-    // `:modal`, the browser's own answer, is not in jsdom, where the barrier's
-    // regression has to run.
-    '[role="dialog"][data-state="open"], dialog[data-state="open"]',
-  );
+  const dialogs = openDialogSurfaces();
   // A dialog that hosts a leader scope (the system-tab modal, the model picker
   // popover, …) opts out of the block via `data-leader-scope`: it's the
   // intended target of the leader shortcuts, so treat it as transparent to

@@ -21,6 +21,7 @@ import {
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   CHAT_SUBSCRIBE_QUEUED_WORKTREE_INTENT_MINOR,
+  CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR,
   CHAT_SUBSCRIBE_STEER_RESTART_CONFIRM_MINOR,
   normalizeV16BrowserPayloadsInFrame,
   normalizeV16InterviewFieldsInFrame,
@@ -302,9 +303,9 @@ function carriesSkeletonResume(version: SchemaVersion | null): boolean {
  * Opens the chat stream. An open whose expectation no 1.49 peer has accepted
  * yet pins the minor that carries it: a peer below would drop it unread, so
  * the open is refused before the subscribe is sent, and the session closes
- * with the pinned-version fatal error. Once accepted, an open is not pinned:
- * each subscribe states the expectation at the line it negotiated, so a peer
- * below 1.49 (the server pool for a chat at rest) is sent the open without it.
+ * with the pinned-version fatal error. A new session for an already accepted
+ * open can negotiate below 1.49 and send its subscribe without the expectation.
+ * Acceptance does not change the version floor of the current session.
  */
 function openChatSubscribeSession(
   client: IStreamClient<HostStreamRpcRegistry>,
@@ -606,6 +607,20 @@ export class ChatStreamClient {
   queuePauseReasonProtocolSupported(): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return version !== null && version.major === 1 && version.minor >= 18;
+  }
+
+  /**
+   * Whether THIS session's negotiated line sends only open managed commands
+   * (`chat.subscribe@1.51`), omitting ended shells except at most one latest
+   * failed shell for the Background pill pulse.
+   */
+  managedCommandsOpenOnlyProtocolSupported(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 1 &&
+      version.minor >= CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR
+    );
   }
 
   /**

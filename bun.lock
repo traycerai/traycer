@@ -376,6 +376,8 @@
     "@tiptap/markdown@3.30.1": "patches/@tiptap%2Fmarkdown@3.30.1.patch",
     "@tanstack/router-core@1.171.15": "patches/@tanstack%2Frouter-core@1.171.15.patch",
     "@tanstack/react-router@1.170.18": "patches/@tanstack%2Freact-router@1.170.18.patch",
+    "@xyflow/react@12.12.0": "patches/@xyflow%2Freact@12.12.0.patch",
+    "@xyflow/system@0.0.83": "patches/@xyflow%2Fsystem@0.0.83.patch",
   },
   "overrides": {
     "@codemirror/language": "^6.13.1",

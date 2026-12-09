@@ -13,11 +13,13 @@ import { SANDBOX_SCROLL_GESTURE_EVENT } from "@/lib/sandbox/bridge-host";
 import {
   CHAT_TIMELINE_FOLLOW_CORRECTION_MAX_ATTEMPTS,
   CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
+  announceChatTimelineReveal,
   isChatTimelineAtStrictBottom,
   isChatTimelineGeometryMeasurable,
   moveChatTimelineScroller,
   useChatTimelineFollowLatch,
   type ChatTimelineFollowLatch,
+  type ChatTimelineReaderAnchorCapture,
 } from "@/components/chat/chat-timeline-follow-latch";
 
 describe("isChatTimelineGeometryMeasurable", () => {
@@ -192,6 +194,7 @@ function fireTouch(
   Object.defineProperty(event, "touches", {
     configurable: true,
     value: {
+      length: type === "touchend" ? 0 : 1,
       item: (index: number) =>
         index === 0 && type !== "touchend" ? { clientY } : null,
     },
@@ -213,6 +216,8 @@ const DEFAULT_FOLLOW_LATCH_OPTIONS = {
   isCorrectionSuppressed: undefined,
   resolveSuppressedEndLanding: undefined,
   isReattachSuppressed: undefined,
+  isTailOutsideList: undefined,
+  onReaderContact: undefined,
 };
 
 interface FakeListRef {
@@ -234,6 +239,7 @@ interface FakeListRef {
    *  never measured has no size at all. */
   readonly setRowSize: (key: string, size: number) => void;
   readonly cancelPendingScroll: Mock<() => boolean>;
+  readonly retireReaderAnchor: Mock<(generation: number) => boolean>;
   readonly scrollToEnd: Mock<() => Promise<void>>;
   readonly scrollToOffset: Mock<
     (params: {
@@ -305,6 +311,7 @@ function makeFakeListRef(node: HTMLDivElement): FakeListRef {
   let renderedEnd: number | null = null;
   let contentLength = 0;
   const cancelPendingScroll = vi.fn((): boolean => false);
+  const retireReaderAnchor = vi.fn((_generation: number): boolean => false);
   const scrollToEnd = vi.fn((): Promise<void> => Promise.resolve());
   const scrollToOffset = vi.fn((): Promise<void> => Promise.resolve());
   const current: LegendListRef = {
@@ -324,6 +331,8 @@ function makeFakeListRef(node: HTMLDivElement): FakeListRef {
         rowSizes,
       }),
     reportContentInset: notImplemented,
+    recheckReaderAnchor: notImplemented,
+    retireReaderAnchor,
     scrollIndexIntoView: notImplemented,
     scrollItemIntoView: notImplemented,
     scrollToEnd,
@@ -352,6 +361,7 @@ function makeFakeListRef(node: HTMLDivElement): FakeListRef {
       renderedEnd = index;
     },
     cancelPendingScroll,
+    retireReaderAnchor,
     scrollToEnd,
     scrollToOffset,
   };
@@ -519,6 +529,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -688,6 +700,8 @@ describe("useChatTimelineFollowLatch", () => {
         ...DEFAULT_FOLLOW_LATCH_OPTIONS,
         onFollowIntentChange,
         isReattachSuppressed: () => holds.reattach,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
         isCorrectionSuppressed: () => holds.correction,
       }),
     );
@@ -1565,6 +1579,8 @@ describe("useChatTimelineFollowLatch", () => {
           ...DEFAULT_FOLLOW_LATCH_OPTIONS,
           onFollowIntentChange,
           isReattachSuppressed: () => holds.reattach,
+          isTailOutsideList: undefined,
+          onReaderContact: undefined,
         }),
       );
       fireNativeScroll(node);
@@ -1818,6 +1834,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -1868,6 +1886,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -1914,6 +1934,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -1999,6 +2021,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -2092,6 +2116,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -2980,6 +3006,8 @@ describe("useChatTimelineFollowLatch", () => {
             ...DEFAULT_FOLLOW_LATCH_OPTIONS,
             onFollowIntentChange,
             isReattachSuppressed: () => reattachSuppressed,
+            isTailOutsideList: undefined,
+            onReaderContact: undefined,
           }),
         );
         node.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
@@ -3240,6 +3268,8 @@ describe("useChatTimelineFollowLatch", () => {
           onFollowIntentChange,
           onReaderGesture,
           isReattachSuppressed: () => restoreHolds,
+          isTailOutsideList: undefined,
+          onReaderContact: undefined,
         }),
       );
 
@@ -4332,6 +4362,8 @@ describe("useChatTimelineFollowLatch", () => {
           ...DEFAULT_FOLLOW_LATCH_OPTIONS,
           onFollowIntentChange,
           isReattachSuppressed: () => true,
+          isTailOutsideList: undefined,
+          onReaderContact: undefined,
         }),
       );
       fireTouch(node, "touchstart", 300);
@@ -4698,6 +4730,8 @@ describe("useChatTimelineFollowLatch", () => {
           ...DEFAULT_FOLLOW_LATCH_OPTIONS,
           onFollowIntentChange,
           isReattachSuppressed: () => restoreHolds,
+          isTailOutsideList: undefined,
+          onReaderContact: undefined,
         }),
       );
       fireNativeScroll(node);
@@ -5110,6 +5144,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -5145,6 +5181,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -5255,6 +5293,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -5283,6 +5323,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -5312,6 +5354,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -5353,6 +5397,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -5392,6 +5438,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -5424,6 +5472,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -5559,6 +5609,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -5595,6 +5647,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -5638,6 +5692,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -5690,6 +5746,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -5732,6 +5790,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -6475,6 +6535,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -6519,6 +6581,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -6558,6 +6622,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -6595,6 +6661,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -6638,6 +6706,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -6695,6 +6765,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -6745,6 +6817,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -6801,6 +6875,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -6841,6 +6917,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -6877,6 +6955,8 @@ describe("useChatTimelineFollowLatch", () => {
           ...DEFAULT_FOLLOW_LATCH_OPTIONS,
           onFollowIntentChange,
           isReattachSuppressed: () => suppressed,
+          isTailOutsideList: undefined,
+          onReaderContact: undefined,
         }),
       );
       return {
@@ -7197,6 +7277,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -7226,6 +7308,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -7259,6 +7343,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -7291,6 +7377,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -7318,6 +7406,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -7340,6 +7430,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: () => true,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -7702,6 +7794,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -7750,6 +7844,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
     fireNativeScroll(node); // confirm following at the strict bottom
@@ -7782,6 +7878,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
     fireNativeScroll(node); // confirm following at the strict bottom
@@ -7813,6 +7911,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -7841,6 +7941,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
     fireNativeScroll(node); // confirm at the strict bottom
@@ -8342,6 +8444,8 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: undefined,
           resolveSuppressedEndLanding: undefined,
           isReattachSuppressed: () => true,
+          isTailOutsideList: undefined,
+          onReaderContact: undefined,
         }),
       );
 
@@ -8366,6 +8470,8 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: undefined,
           resolveSuppressedEndLanding: undefined,
           isReattachSuppressed: undefined,
+          isTailOutsideList: undefined,
+          onReaderContact: undefined,
         }),
       );
 
@@ -8391,6 +8497,8 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: undefined,
           resolveSuppressedEndLanding: undefined,
           isReattachSuppressed: undefined,
+          isTailOutsideList: undefined,
+          onReaderContact: undefined,
         }),
       );
 
@@ -8428,6 +8536,8 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: undefined,
           resolveSuppressedEndLanding: undefined,
           isReattachSuppressed: undefined,
+          isTailOutsideList: undefined,
+          onReaderContact: undefined,
         }),
       );
 
@@ -8460,6 +8570,8 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: undefined,
           resolveSuppressedEndLanding: undefined,
           isReattachSuppressed: undefined,
+          isTailOutsideList: undefined,
+          onReaderContact: undefined,
         }),
       );
 
@@ -8486,6 +8598,8 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: undefined,
           resolveSuppressedEndLanding: undefined,
           isReattachSuppressed: undefined,
+          isTailOutsideList: undefined,
+          onReaderContact: undefined,
         }),
       );
 
@@ -8510,6 +8624,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -8543,6 +8659,8 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
+        onReaderContact: undefined,
       }),
     );
 
@@ -8578,6 +8696,8 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: undefined,
           resolveSuppressedEndLanding: undefined,
           isReattachSuppressed: () => suppressed,
+          isTailOutsideList: undefined,
+          onReaderContact: undefined,
         }),
       );
       return {
@@ -8960,6 +9080,8 @@ describe("useChatTimelineFollowLatch", () => {
           ...DEFAULT_FOLLOW_LATCH_OPTIONS,
           onFollowIntentChange,
           isReattachSuppressed: () => restoreHolds,
+          isTailOutsideList: undefined,
+          onReaderContact: undefined,
         }),
       );
       restoreHolds = false;
@@ -10021,6 +10143,987 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
       expect(node.scrollTop).toBe(1400);
       expect(listRef.scrollToEnd).toHaveBeenCalledTimes(4);
+    });
+  });
+
+  describe("a detached reader's anchor", () => {
+    const VIEWPORT_TOP = 100;
+    const VIEWPORT_HEIGHT = 600;
+
+    interface RectSpec {
+      readonly top: number;
+      readonly height: number;
+    }
+
+    function stubRect(element: Element, { top, height }: RectSpec): void {
+      vi.spyOn(element, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, top, 300, height),
+      );
+    }
+
+    interface AnchorRowSpec {
+      readonly item: unknown;
+      /** Down from the viewport's top. */
+      readonly screenTop: number;
+      readonly height: number;
+      /** Blocks inside the row, tops down from the viewport's top. */
+      readonly blocks: ReadonlyArray<{
+        readonly screenTop: number;
+        readonly height: number;
+        readonly text: string;
+      }>;
+    }
+
+    function hydratedItem(key: string, id: string): unknown {
+      return { kind: "hydrated", key, model: { id } };
+    }
+
+    function placeholderItem(key: string): unknown {
+      return { kind: "placeholder", key };
+    }
+
+    /** A list whose rows are laid out in a real DOM with stubbed rects: the
+     *  state the latch reads for a reader's anchor. */
+    function mountAnchorList(
+      node: HTMLDivElement,
+      rows: ReadonlyArray<AnchorRowSpec>,
+    ): FakeListRef & { readonly blockElements: ReadonlyArray<HTMLElement> } {
+      stubRect(node, { top: VIEWPORT_TOP, height: VIEWPORT_HEIGHT });
+      const blockElements: HTMLElement[] = [];
+      const elements = rows.map((row) => {
+        const element = document.createElement("div");
+        node.appendChild(element);
+        stubRect(element, {
+          top: VIEWPORT_TOP + row.screenTop,
+          height: row.height,
+        });
+        for (const block of row.blocks) {
+          const child = document.createElement("p");
+          child.textContent = block.text;
+          element.appendChild(child);
+          stubRect(child, {
+            top: VIEWPORT_TOP + block.screenTop,
+            height: block.height,
+          });
+          blockElements.push(child);
+        }
+        return element;
+      });
+      const fake = makeFakeListRef(node);
+      const base = fake.current;
+      return {
+        ...fake,
+        blockElements,
+        current: {
+          ...base,
+          getState: () => ({
+            ...base.getState(),
+            data: rows.map((row) => row.item),
+            startBuffered: 0,
+            endBuffered: rows.length - 1,
+            elementAtIndex: (index: number) => elements[index] ?? null,
+          }),
+        },
+      };
+    }
+
+    const ROW_A: AnchorRowSpec = {
+      item: hydratedItem("a", "a"),
+      screenTop: 0,
+      height: 300,
+      blocks: [
+        { screenTop: 5, height: 25, text: "Alpha heading" },
+        {
+          screenTop: 40,
+          height: 80,
+          text: "Alpha body: the reader is part way down this paragraph",
+        },
+      ],
+    };
+    const ROW_B: AnchorRowSpec = {
+      item: hydratedItem("b", "b"),
+      screenTop: 300,
+      height: 200,
+      blocks: [{ screenTop: 310, height: 60, text: "Beta" }],
+    };
+
+    interface MountOverrides {
+      readonly following: boolean;
+      readonly scrollTop: number;
+      readonly scrollHeight: number;
+      readonly isCorrectionSuppressed: (() => boolean) | undefined;
+      readonly isReattachSuppressed: (() => boolean) | undefined;
+      readonly onReaderContact: (() => void) | undefined;
+      readonly onFollowIntentChange:
+        | ((isFollowing: boolean) => void)
+        | undefined;
+    }
+
+    const NO_OVERRIDES: MountOverrides = {
+      following: false,
+      scrollTop: 500,
+      scrollHeight: 3000,
+      isCorrectionSuppressed: undefined,
+      isReattachSuppressed: undefined,
+      onReaderContact: undefined,
+      onFollowIntentChange: undefined,
+    };
+
+    function mountDetached(
+      rows: ReadonlyArray<AnchorRowSpec>,
+      overrides: Partial<MountOverrides>,
+    ) {
+      const options = { ...NO_OVERRIDES, ...overrides };
+      const node = shim.makeNode({
+        scrollTop: options.scrollTop,
+        scrollHeight: options.scrollHeight,
+        clientHeight: VIEWPORT_HEIGHT,
+      });
+      const listRef = mountAnchorList(node, rows);
+      const hook = renderHook(() =>
+        useChatTimelineFollowLatch(listRef, options.following, true, {
+          ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+          isCorrectionSuppressed: options.isCorrectionSuppressed,
+          isReattachSuppressed: options.isReattachSuppressed,
+          onReaderContact: options.onReaderContact,
+          onFollowIntentChange: options.onFollowIntentChange,
+        }),
+      );
+      return { node, listRef, result: hook.result };
+    }
+
+    /** A detached reader whose anchor was taken and given to the list. */
+    function mountCaptured(overrides: Partial<MountOverrides>) {
+      const mounted = mountDetached([ROW_A, ROW_B], overrides);
+      settleView(mounted.node);
+      mounted.result.current.noteReaderAnchorSupplied(1);
+      return mounted;
+    }
+
+    const READER_AWAY = {
+      direction: "away-from-end",
+      freezeInFlightScroll: true,
+      publishesReaderPosition: true,
+    } as const;
+
+    /** A scroll report, then the frame it is consumed in, then the frame
+     *  that finds no report since. */
+    function settleView(node: HTMLDivElement): void {
+      fireNativeScroll(node);
+      flushAnimationFrame();
+      flushAnimationFrame();
+    }
+
+    function settleReaderTravel(
+      node: HTMLDivElement,
+      source: "scroll" | "touch",
+    ): void {
+      node.dispatchEvent(
+        new CustomEvent("legend-list-scroller-settled", { detail: source }),
+      );
+      flushAnimationFrame();
+      flushAnimationFrame();
+    }
+
+    function captureOf(result: {
+      readonly current: ChatTimelineFollowLatch;
+    }): ChatTimelineReaderAnchorCapture | null {
+      return result.current.readerAnchor.getSnapshot().capture;
+    }
+
+    it("captures the row and the block at the top edge, and every row on screen top down", () => {
+      const { node, result, listRef } = mountDetached([ROW_A, ROW_B], {});
+
+      settleView(node);
+
+      const capture = captureOf(result);
+      expect(capture).toEqual({
+        generation: 1,
+        reading: {
+          row: { rowId: "a", segmentId: null, screenTop: 0 },
+          element: listRef.blockElements[0],
+          blockId: null,
+          head: "Alpha heading",
+          offsetInRow: 5,
+          screenOffset: 5,
+        },
+        rows: [
+          { rowId: "a", segmentId: null, screenTop: 0 },
+          { rowId: "b", segmentId: null, screenTop: 300 },
+        ],
+      });
+    });
+
+    it("captures the body below a pinned segment header", () => {
+      const { node, result, listRef } = mountDetached([ROW_A], {});
+      const [header, body] = listRef.blockElements;
+      header.setAttribute("data-legend-list-anchor-skip", "");
+
+      settleView(node);
+
+      expect(captureOf(result)?.reading?.element).toBe(body);
+    });
+
+    it.each([
+      {
+        name: "a navigation",
+        land: (latch: ChatTimelineFollowLatch): void => {
+          latch.beginOwnedFreeNavigation();
+          latch.completeOwnedFreeNavigation();
+        },
+      },
+      {
+        name: "a restore",
+        land: (latch: ChatTimelineFollowLatch): void => {
+          latch.noteRestoreIssued();
+          latch.noteRestoreLanded();
+        },
+      },
+    ])(
+      "reads where $name landed the block, and the top edge again once the reader scrolls",
+      ({ land }) => {
+        const { node, result } = mountDetached([ROW_A, ROW_B], {});
+
+        land(result.current);
+
+        expect(captureOf(result)?.reading?.screenOffset).toBe(40);
+        result.current.noteReaderAnchorSupplied(
+          captureOf(result)?.generation ?? 0,
+        );
+        result.current.noteReaderGesture(READER_AWAY);
+        node.scrollTop -= 40;
+        fireNativeScroll(node);
+        settleReaderTravel(node, "scroll");
+        expect(captureOf(result)?.reading?.screenOffset).toBe(5);
+      },
+    );
+
+    it("takes the top-edge anchor after an unreported detached touch pan", () => {
+      const { node, result } = mountDetached([ROW_A, ROW_B], {});
+      result.current.beginOwnedFreeNavigation();
+      result.current.completeOwnedFreeNavigation();
+      const capture = captureOf(result);
+      expect(capture?.reading?.screenOffset).toBe(40);
+      result.current.noteReaderAnchorSupplied(capture?.generation ?? 0);
+
+      fireTouch(node, "touchstart", 300);
+      node.scrollTop += 20;
+      fireTouch(node, "touchend", 280);
+      settleReaderTravel(node, "touch");
+      expect(captureOf(result)?.reading?.screenOffset).toBe(5);
+    });
+
+    it("names each row by what a re-index keeps and skips the rows nothing names", () => {
+      const rowAt = (item: unknown, screenTop: number): AnchorRowSpec => ({
+        item,
+        screenTop,
+        height: 100,
+        blocks: [],
+      });
+      const { node, result } = mountDetached(
+        [
+          rowAt(hydratedItem("a", "a"), 0),
+          rowAt(hydratedItem("a#s2", "a"), 100),
+          rowAt(placeholderItem("p1"), 200),
+          rowAt(placeholderItem("unplaced-row:7"), 300),
+          rowAt(hydratedItem("assistant:live", "assistant:live"), 400),
+          rowAt(hydratedItem("z", "z"), 500),
+        ],
+        {},
+      );
+
+      settleView(node);
+
+      expect(captureOf(result)?.rows).toEqual([
+        { rowId: "a", segmentId: null, screenTop: 0 },
+        { rowId: "a", segmentId: "s2", screenTop: 100 },
+        { rowId: "p1", segmentId: null, screenTop: 200 },
+        { rowId: "z", segmentId: null, screenTop: 500 },
+      ]);
+    });
+
+    it("takes the anchor after one whole frame with no scroll report", () => {
+      const { node, result } = mountDetached([ROW_A], {});
+      const listener = vi.fn();
+      result.current.readerAnchor.subscribe(listener);
+
+      fireNativeScroll(node);
+      flushAnimationFrame();
+      fireNativeScroll(node);
+      flushAnimationFrame();
+      expect(captureOf(result)).toBeNull();
+
+      flushAnimationFrame();
+      expect(captureOf(result)?.generation).toBe(1);
+      expect(listener).toHaveBeenCalledTimes(1);
+    });
+
+    it("takes the anchor at once when the scroller itself ends a scroll, not a nested one", () => {
+      const { node, result, listRef } = mountDetached([ROW_A], {});
+      const nested = listRef.blockElements[0];
+
+      nested.dispatchEvent(new Event("scrollend"));
+      expect(captureOf(result)).toBeNull();
+
+      node.dispatchEvent(new Event("scrollend"));
+      expect(captureOf(result)?.generation).toBe(1);
+    });
+    it("resumes capture when a motionless touch lifts and the list settles", () => {
+      const { node, result } = mountDetached([ROW_A], {});
+
+      fireTouch(node, "touchstart", 300);
+      settleView(node);
+      expect(captureOf(result)).toBeNull();
+
+      fireTouch(node, "touchend", 300);
+      settleView(node);
+      expect(captureOf(result)).toBeNull();
+      settleReaderTravel(node, "touch");
+      expect(captureOf(result)?.generation).toBe(1);
+    });
+
+    it("takes no anchor while a scrollbar press is held, and takes one once it is released", () => {
+      const { node, result } = mountDetached([ROW_A], {});
+
+      result.current.noteReaderGesture({
+        direction: "indeterminate",
+        freezeInFlightScroll: false,
+        publishesReaderPosition: true,
+      });
+      settleView(node);
+      expect(captureOf(result)).toBeNull();
+
+      window.dispatchEvent(new Event("pointerup"));
+      flushAnimationFrame();
+      flushAnimationFrame();
+      expect(captureOf(result)).not.toBeNull();
+    });
+
+    it("takes no anchor while an owned navigation runs, and takes one once it is cancelled", () => {
+      const { node, result } = mountDetached([ROW_A], {});
+
+      result.current.beginOwnedFreeNavigation();
+      settleView(node);
+      expect(captureOf(result)).toBeNull();
+
+      result.current.cancelOwnedFreeNavigation();
+      flushAnimationFrame();
+      flushAnimationFrame();
+      expect(captureOf(result)).not.toBeNull();
+    });
+
+    it("takes no anchor while corrections are suppressed, and takes one when the next read finds them lifted", () => {
+      let suppressed = true;
+      const { node, result } = mountDetached([ROW_A], {
+        isCorrectionSuppressed: () => suppressed,
+      });
+
+      settleView(node);
+      expect(captureOf(result)).toBeNull();
+
+      suppressed = false;
+      result.current.observeLiveGeometry();
+      flushAnimationFrame();
+      flushAnimationFrame();
+      expect(captureOf(result)).not.toBeNull();
+    });
+
+    describe("retires the anchor the list was given", () => {
+      it("when a wheel is reported late, and captures only after its own movement settles", () => {
+        const { node, result, listRef } = mountCaptured({});
+
+        result.current.noteReaderGesture(READER_AWAY);
+
+        expect(listRef.retireReaderAnchor).toHaveBeenCalledTimes(1);
+        expect(listRef.retireReaderAnchor).toHaveBeenCalledWith(1);
+        node.dispatchEvent(new Event("scrollend"));
+        settleReaderTravel(node, "scroll");
+        expect(captureOf(result)).toBeNull();
+
+        node.scrollTop -= 40;
+        settleView(node);
+        expect(captureOf(result)).toBeNull();
+        settleReaderTravel(node, "scroll");
+        expect(captureOf(result)?.generation).toBe(2);
+        expect(node.scrollTop).toBe(460);
+      });
+
+      it("credits cumulative wheel travel across one-pixel scroll reports", () => {
+        const { node, result } = mountCaptured({});
+        result.current.noteReaderGesture(READER_AWAY);
+
+        for (const top of [499, 498, 497]) {
+          node.scrollTop = top;
+          fireNativeScroll(node);
+        }
+        expect(captureOf(result)).toBeNull();
+        settleReaderTravel(node, "scroll");
+
+        expect(captureOf(result)?.generation).toBe(2);
+        expect(node.scrollTop).toBe(497);
+      });
+
+      it.each([459, 461])(
+        "captures after the final one-pixel wheel in a burst settles at %i",
+        (finalTop) => {
+          const { node, result } = mountCaptured({});
+          node.dispatchEvent(
+            new WheelEvent("wheel", { deltaY: -40, bubbles: true }),
+          );
+          node.scrollTop = 460;
+          fireNativeScroll(node);
+
+          node.dispatchEvent(
+            new WheelEvent("wheel", { deltaY: -1, bubbles: true }),
+          );
+          settleReaderTravel(node, "scroll");
+          expect(captureOf(result)).toBeNull();
+
+          node.scrollTop = finalTop;
+          fireNativeScroll(node);
+          expect(captureOf(result)).toBeNull();
+          settleReaderTravel(node, "scroll");
+
+          expect(captureOf(result)?.generation).toBe(2);
+          expect(node.scrollTop).toBe(finalTop);
+        },
+      );
+
+      it.each(["wheel", "keyboard"] as const)(
+        "credits a one-pixel %s departure from the bottom with the same scroll range",
+        (input) => {
+          const { node, result } = mountCaptured({
+            scrollHeight: 1100,
+            isReattachSuppressed: () => true,
+          });
+          expect(captureOf(result)?.generation).toBe(1);
+          if (input === "wheel") {
+            node.dispatchEvent(
+              new WheelEvent("wheel", { deltaY: -1, bubbles: true }),
+            );
+          } else {
+            result.current.noteReaderGesture(READER_AWAY);
+          }
+
+          node.scrollTop = 499;
+          fireNativeScroll(node);
+          expect(captureOf(result)).toBeNull();
+          settleReaderTravel(node, "scroll");
+
+          expect(captureOf(result)?.generation).toBe(2);
+          expect(node.scrollTop).toBe(499);
+        },
+      );
+
+      it("credits travel above the new maximum when the range shrinks during a wheel", () => {
+        const { node, result } = mountCaptured({
+          isReattachSuppressed: () => true,
+        });
+        result.current.noteReaderGesture(READER_AWAY);
+        shim.setGeometry(node, { scrollTop: 497, scrollHeight: 1098 });
+        fireNativeScroll(node);
+        settleReaderTravel(node, "scroll");
+
+        expect(captureOf(result)?.generation).toBe(2);
+        expect(node.scrollTop).toBe(497);
+      });
+
+      it("does not credit a browser clamp when content grows back below the reader", () => {
+        const { node, result } = mountCaptured({
+          isReattachSuppressed: () => true,
+        });
+        result.current.noteReaderGesture(READER_AWAY);
+        shim.setGeometry(node, { scrollTop: 497, scrollHeight: 1097 });
+        fireNativeScroll(node);
+        shim.setGeometry(node, { scrollHeight: 3000 });
+        fireNativeScroll(node);
+        settleReaderTravel(node, "scroll");
+
+        expect(captureOf(result)).toBeNull();
+      });
+
+      it("accounts for a clamp seen by maintenance before the scroll range regrows", () => {
+        const { node, result } = mountCaptured({
+          isReattachSuppressed: () => true,
+        });
+        result.current.noteReaderGesture(READER_AWAY);
+        shim.setGeometry(node, { scrollTop: 497, scrollHeight: 1097 });
+        result.current.followEndIfPermitted();
+
+        shim.setGeometry(node, { scrollHeight: 3000 });
+        fireNativeScroll(node);
+        settleReaderTravel(node, "scroll");
+        expect(captureOf(result)).toBeNull();
+
+        node.scrollTop = 496;
+        fireNativeScroll(node);
+        settleReaderTravel(node, "scroll");
+        expect(captureOf(result)?.generation).toBe(2);
+      });
+
+      it.each(["maintenance read", "native report"] as const)(
+        "does not credit a viewport-growth clamp hidden by content growth at the %s",
+        (observation) => {
+          const { node, result } = mountCaptured({
+            scrollTop: 2300,
+            scrollHeight: 2900,
+            isReattachSuppressed: () => true,
+          });
+          expect(captureOf(result)?.generation).toBe(1);
+          result.current.noteReaderGesture(READER_AWAY);
+          // The viewport grew first and clamped the old range to 2200.
+          // Content grew before this observation, so its new end is 2400.
+          shim.setGeometry(node, {
+            scrollTop: 2200,
+            scrollHeight: 3100,
+            clientHeight: 700,
+          });
+          if (observation === "maintenance read") {
+            result.current.followEndIfPermitted();
+          }
+          fireNativeScroll(node);
+          settleReaderTravel(node, "scroll");
+          expect(captureOf(result)).toBeNull();
+
+          node.scrollTop = 2199;
+          fireNativeScroll(node);
+          settleReaderTravel(node, "scroll");
+          expect(captureOf(result)?.generation).toBe(2);
+        },
+      );
+
+      it("accounts for a smaller range announced just before an offset write", () => {
+        const { node, result } = mountCaptured({});
+        result.current.noteReaderGesture(READER_AWAY);
+        node.scrollTop = 507;
+        node.dispatchEvent(
+          new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, {
+            detail: {
+              from: 497,
+              fromEnd: 497,
+              to: 507,
+              intended: 507,
+              cause: "offset",
+            },
+          }),
+        );
+
+        fireNativeScroll(node);
+        settleReaderTravel(node, "scroll");
+        expect(captureOf(result)).toBeNull();
+      });
+
+      it("credits a passive wheel that moved the live view before the input handler ran", () => {
+        const { node, result } = mountCaptured({});
+        node.scrollTop = 460;
+        node.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: -40, bubbles: true }),
+        );
+        expect(captureOf(result)).toBeNull();
+
+        fireNativeScroll(node);
+        settleReaderTravel(node, "scroll");
+
+        expect(captureOf(result)?.generation).toBe(2);
+      });
+
+      it("does not credit an announced write or an earlier wheel's movement to the current input", () => {
+        const { node, result } = mountCaptured({});
+        result.current.noteReaderGesture(READER_AWAY);
+        node.scrollTop -= 40;
+        fireNativeScroll(node);
+        result.current.noteReaderGesture(READER_AWAY);
+
+        node.dispatchEvent(
+          new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, {
+            detail: {
+              from: 460,
+              fromEnd: 2400,
+              to: 420,
+              intended: 420,
+              cause: "offset",
+            },
+          }),
+        );
+        node.scrollTop = 420;
+        fireNativeScroll(node);
+        settleReaderTravel(node, "scroll");
+        expect(captureOf(result)).toBeNull();
+
+        result.current.beginOwnedFreeNavigation();
+        result.current.completeOwnedFreeNavigation();
+        expect(captureOf(result)?.generation).toBe(2);
+      });
+
+      it("resumes capture after a wheel up at the head that cannot move the viewport", () => {
+        const { node, result } = mountCaptured({ scrollTop: 0 });
+
+        node.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: -40, bubbles: true }),
+        );
+        flushAnimationFrame();
+        flushAnimationFrame();
+
+        expect(node.scrollTop).toBe(0);
+        expect(captureOf(result)?.generation).toBe(2);
+      });
+
+      it("not for a click on the content, which publishes no reading position", () => {
+        const { result, listRef } = mountCaptured({});
+        const before = captureOf(result);
+
+        result.current.noteReaderGesture({
+          direction: "indeterminate",
+          freezeInFlightScroll: false,
+          publishesReaderPosition: false,
+        });
+
+        expect(listRef.retireReaderAnchor).not.toHaveBeenCalled();
+        expect(captureOf(result)).toBe(before);
+      });
+
+      it("only after the list was given that generation", () => {
+        const notGiven = mountDetached([ROW_A], {});
+        settleView(notGiven.node);
+        notGiven.result.current.noteReaderGesture(READER_AWAY);
+        expect(notGiven.listRef.retireReaderAnchor).not.toHaveBeenCalled();
+
+        const staleGiven = mountDetached([ROW_A], {});
+        settleView(staleGiven.node);
+        staleGiven.result.current.noteReaderAnchorSupplied(5);
+        staleGiven.result.current.noteReaderGesture(READER_AWAY);
+        expect(staleGiven.listRef.retireReaderAnchor).not.toHaveBeenCalled();
+      });
+
+      it("when a finger lands, and tells the host about the contact", () => {
+        const onReaderContact = vi.fn();
+        const { node, listRef } = mountCaptured({ onReaderContact });
+
+        fireTouch(node, "touchstart", 300);
+
+        expect(listRef.retireReaderAnchor).toHaveBeenCalledWith(1);
+        expect(onReaderContact).toHaveBeenCalledTimes(1);
+      });
+
+      it("when the app reveals an element inside the transcript", () => {
+        const { listRef } = mountCaptured({});
+
+        announceChatTimelineReveal(listRef.blockElements[0]);
+
+        expect(listRef.retireReaderAnchor).toHaveBeenCalledWith(1);
+      });
+
+      it("when the app writes the view, and not for the list's own announced write", () => {
+        const { node, listRef } = mountCaptured({});
+
+        shim.setGeometry(node, { scrollTop: 540 });
+        node.dispatchEvent(
+          new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, {
+            detail: {
+              from: 500,
+              fromEnd: 2400,
+              to: 540,
+              intended: 540,
+              cause: "offset",
+            },
+          }),
+        );
+        fireNativeScroll(node);
+        expect(listRef.retireReaderAnchor).not.toHaveBeenCalled();
+
+        moveChatTimelineScroller(node, 600, () => {
+          shim.setGeometry(node, { scrollTop: 600 });
+        });
+        expect(listRef.retireReaderAnchor).toHaveBeenCalledWith(1);
+      });
+
+      it("when an owned navigation begins, and when a restore is issued", () => {
+        const navigation = mountCaptured({});
+        navigation.result.current.beginOwnedFreeNavigation();
+        expect(navigation.listRef.retireReaderAnchor).toHaveBeenCalledWith(1);
+
+        const restore = mountCaptured({});
+        restore.result.current.noteRestoreIssued();
+        expect(restore.listRef.retireReaderAnchor).toHaveBeenCalledWith(1);
+      });
+
+      describe("on a Tab that moves focus into the transcript", () => {
+        afterEach(() => {
+          vi.useRealTimers();
+        });
+
+        function pressTab(): void {
+          window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+        }
+
+        function focusInside(element: HTMLElement): void {
+          element.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+        }
+
+        it("in the same task, and tells the host about the contact", () => {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          const onReaderContact = vi.fn();
+          const { listRef } = mountCaptured({ onReaderContact });
+
+          pressTab();
+          focusInside(listRef.blockElements[0]);
+
+          expect(listRef.retireReaderAnchor).toHaveBeenCalledWith(1);
+          expect(onReaderContact).toHaveBeenCalledTimes(1);
+        });
+
+        it("not for focus that arrives with no Tab", () => {
+          const { listRef } = mountCaptured({});
+
+          focusInside(listRef.blockElements[0]);
+
+          expect(listRef.retireReaderAnchor).not.toHaveBeenCalled();
+        });
+
+        it("not once the Tab's task has ended", () => {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          const { listRef } = mountCaptured({});
+
+          pressTab();
+          vi.advanceTimersByTime(0);
+          focusInside(listRef.blockElements[0]);
+
+          expect(listRef.retireReaderAnchor).not.toHaveBeenCalled();
+        });
+      });
+
+      describe("when the view is found away from where the ledger expects it", () => {
+        it.each([
+          ["above", 420],
+          ["below", 580],
+        ])(
+          "%s it, and tells the host about the contact",
+          (_label, scrollTop) => {
+            const onReaderContact = vi.fn();
+            const { node, listRef } = mountCaptured({ onReaderContact });
+
+            shim.setGeometry(node, { scrollTop });
+            fireNativeScroll(node);
+
+            expect(listRef.retireReaderAnchor).toHaveBeenCalledWith(1);
+            expect(onReaderContact).toHaveBeenCalledTimes(1);
+          },
+        );
+
+        it("but not onto an end that came down to the view", () => {
+          const onReaderContact = vi.fn();
+          const { node, listRef, result } = mountDetached([ROW_A, ROW_B], {
+            scrollTop: 2350,
+            isReattachSuppressed: () => true,
+            onReaderContact,
+          });
+          settleView(node);
+          result.current.noteReaderAnchorSupplied(1);
+
+          shim.setGeometry(node, { scrollHeight: 2900, scrollTop: 2300 });
+          fireNativeScroll(node);
+
+          expect(listRef.retireReaderAnchor).not.toHaveBeenCalled();
+          expect(onReaderContact).not.toHaveBeenCalled();
+        });
+      });
+    });
+
+    describe("grants and concealment", () => {
+      it("a grant retires the anchor, publishes a following reader with none, and gives none while it follows", () => {
+        const { node, result, listRef } = mountCaptured({});
+
+        result.current.setFollowIntent(true);
+
+        expect(listRef.retireReaderAnchor).toHaveBeenCalledWith(1);
+        expect(result.current.readerAnchor.getSnapshot()).toEqual({
+          detached: false,
+          capture: null,
+        });
+        settleView(node);
+        expect(captureOf(result)).toBeNull();
+      });
+
+      it("takes where a following reader is stopped, at once", () => {
+        const { result } = mountDetached([ROW_A], { following: true });
+        expect(captureOf(result)).toBeNull();
+
+        result.current.setFollowIntent(false);
+
+        expect(captureOf(result)?.generation).toBe(1);
+      });
+
+      it("a concealed detached reader's reports retire nothing and grant no follow, where a shown one's do", () => {
+        function driveReports(concealed: boolean) {
+          const onReaderContact = vi.fn();
+          const onFollowIntentChange = vi.fn();
+          const { node, result, listRef } = mountDetached([ROW_A], {
+            onReaderContact,
+            onFollowIntentChange,
+          });
+          settleView(node);
+          result.current.noteReaderAnchorSupplied(1);
+          result.current.setConcealed(concealed);
+
+          shim.setGeometry(node, { scrollTop: 420 });
+          fireNativeScroll(node);
+          shim.setGeometry(node, { scrollTop: 2400 });
+          fireNativeScroll(node);
+          result.current.followEndIfPermitted();
+          return { listRef, onReaderContact, onFollowIntentChange };
+        }
+
+        const shown = driveReports(false);
+        expect(shown.listRef.retireReaderAnchor).toHaveBeenCalled();
+        expect(shown.onReaderContact).toHaveBeenCalled();
+        expect(shown.onFollowIntentChange).toHaveBeenCalledWith(true);
+
+        const concealed = driveReports(true);
+        expect(concealed.listRef.retireReaderAnchor).not.toHaveBeenCalled();
+        expect(concealed.onReaderContact).not.toHaveBeenCalled();
+        expect(concealed.onFollowIntentChange).not.toHaveBeenCalledWith(true);
+      });
+
+      it("shown again, the next report re-bases the ledger instead of being judged against the offset from before", () => {
+        const { node, result, listRef } = mountCaptured({});
+        result.current.setConcealed(true);
+        shim.setGeometry(node, { scrollTop: 420 });
+        fireNativeScroll(node);
+
+        result.current.setConcealed(false);
+        fireNativeScroll(node);
+
+        expect(listRef.retireReaderAnchor).not.toHaveBeenCalled();
+      });
+
+      it("takes no anchor while concealed, and takes one when the tile is shown", () => {
+        const { node, result } = mountDetached([ROW_A], {});
+        result.current.setConcealed(true);
+
+        settleView(node);
+        expect(captureOf(result)).toBeNull();
+
+        result.current.setConcealed(false);
+        flushAnimationFrame();
+        flushAnimationFrame();
+        expect(captureOf(result)).not.toBeNull();
+      });
+
+      it("a concealed following reader is not affected", () => {
+        const { node, listRef, result } = mountDetached([ROW_A], {
+          following: true,
+          scrollTop: 2400,
+        });
+        result.current.setConcealed(true);
+
+        shim.setGeometry(node, { scrollHeight: 3400 });
+        result.current.followEndIfPermitted();
+
+        expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe("takes the anchor at once where a navigation or a restore lands", () => {
+      it("a free navigation that ended off the end", () => {
+        const { result } = mountDetached([ROW_A], {});
+
+        result.current.beginOwnedFreeNavigation();
+        result.current.completeOwnedFreeNavigation();
+
+        expect(captureOf(result)).not.toBeNull();
+      });
+
+      it("an end navigation that landed short of it", () => {
+        const { result } = mountDetached([ROW_A], {});
+
+        result.current.beginOwnedEndNavigation();
+        result.current.completeOwnedEndNavigation(false);
+
+        expect(captureOf(result)).not.toBeNull();
+      });
+
+      it("a restore, even with corrections still suppressed", () => {
+        const { result } = mountDetached([ROW_A], {
+          isCorrectionSuppressed: () => true,
+        });
+
+        result.current.noteRestoreLanded();
+
+        expect(captureOf(result)).not.toBeNull();
+      });
+    });
+
+    describe("takes no contact from a viewport the reader cannot see", () => {
+      interface MountedReader {
+        readonly node: HTMLDivElement;
+        readonly result: { readonly current: ChatTimelineFollowLatch };
+      }
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      const UNSEEN = [
+        {
+          name: "a concealed tile",
+          hide: (mounted: MountedReader): void => {
+            mounted.result.current.setConcealed(true);
+          },
+        },
+        {
+          name: "a viewport with no height",
+          hide: (mounted: MountedReader): void => {
+            shim.setGeometry(mounted.node, { clientHeight: 0 });
+          },
+        },
+      ];
+
+      it.each(UNSEEN)("a touch on $name", ({ hide }) => {
+        const onReaderContact = vi.fn();
+        const mounted = mountCaptured({ onReaderContact });
+        hide(mounted);
+
+        fireTouch(mounted.node, "touchstart", 300);
+
+        expect(mounted.listRef.retireReaderAnchor).not.toHaveBeenCalled();
+        expect(onReaderContact).not.toHaveBeenCalled();
+      });
+
+      it.each(UNSEEN)("a Tab into $name", ({ hide }) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const onReaderContact = vi.fn();
+        const mounted = mountCaptured({ onReaderContact });
+        hide(mounted);
+
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+        mounted.listRef.blockElements[0].dispatchEvent(
+          new FocusEvent("focusin", { bubbles: true }),
+        );
+
+        expect(mounted.listRef.retireReaderAnchor).not.toHaveBeenCalled();
+        expect(onReaderContact).not.toHaveBeenCalled();
+      });
+    });
+
+    it("takes an anchor after a restore that ended without landing", () => {
+      let suppressed = true;
+      const { result } = mountDetached([ROW_A], {
+        isCorrectionSuppressed: () => suppressed,
+      });
+      result.current.noteRestoreIssued();
+      flushAnimationFrame();
+      flushAnimationFrame();
+      suppressed = false;
+      flushAnimationFrame();
+      flushAnimationFrame();
+      // Nothing re-reads the view on its own once the suppression lifts.
+      expect(captureOf(result)).toBeNull();
+
+      result.current.noteRestoreEnded();
+      flushAnimationFrame();
+      flushAnimationFrame();
+
+      expect(captureOf(result)).not.toBeNull();
     });
   });
 });

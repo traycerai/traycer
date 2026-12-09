@@ -543,9 +543,8 @@ export function opensReleasedWay(
 }
 
 /**
- * This machine's host may have no row yet: the app started with no cloud, or
- * authn has none for this person. Only a row known to be a team's, a
- * sandbox's or another person's is refused the sign-in.
+ * The legacy account-bearer fallback can use an unregistered local host.
+ * It refuses sandbox rows, team rows, and rows owned by another person.
  */
 export function opensReleasedWayOnThisMachine(
   row: ReleasedSignOnRow | null,

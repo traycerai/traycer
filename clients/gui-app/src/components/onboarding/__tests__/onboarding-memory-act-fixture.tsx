@@ -263,6 +263,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) => {
         sessions: null,
         updatesExternallyManaged: null,
         previousExit: null,
+        recordsHub: false,
       }),
       "providers.list": async () => {
         if (world.providersGate !== null) await world.providersGate.promise;

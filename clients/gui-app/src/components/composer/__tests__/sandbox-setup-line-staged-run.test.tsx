@@ -77,10 +77,10 @@ const FACTS: SandboxSetupLineFacts = {
   regionLabel: "US East",
   shapeLabel: "2 vCPU · 4 GB",
   smallerShapeAffordable: false,
-  offeredAgents: null,
   sandboxAwake: null,
   sandboxStoppable: false,
   sandboxResting: false,
+  sandboxWakeRefusalMessage: null,
 };
 
 function RenderedSetupLine(props: { readonly surfaceKey: string }) {

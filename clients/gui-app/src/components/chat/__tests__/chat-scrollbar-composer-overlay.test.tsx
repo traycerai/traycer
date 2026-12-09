@@ -570,6 +570,7 @@ function viewerSurfacesProps(): ChatLowerInteractionSurfacesProps {
   const access: ChatLowerAccessState = {
     isCopy: false,
     isViewer: true,
+    sandboxesReadOnly: true,
     canAct: false,
     readOnlyNotice: null,
   };
@@ -645,7 +646,6 @@ function viewerSurfacesProps(): ChatLowerInteractionSurfacesProps {
     workspaceAvailability: WORKSPACE_COMPOSER_READY,
     onContinueOnTeamHosts: () => undefined,
     onClone: () => undefined,
-    suggestedPrompt: undefined,
   };
 
   return {

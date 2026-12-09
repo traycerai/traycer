@@ -1,6 +1,7 @@
 import type { QueryKey } from "@tanstack/react-query";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type {
+  ProviderNativeAccountSelector,
   ProviderNativeScope,
   ProviderPluginIconTheme,
 } from "@traycer/protocol/host/provider-native-schemas";
@@ -17,7 +18,17 @@ export type NativeListScopeParams = {
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
+  readonly account?: ProviderNativeAccountSelector | null;
 };
+
+function withOptionalAccount<T extends object>(
+  base: T,
+  account: ProviderNativeAccountSelector | null | undefined,
+): T & { readonly account?: ProviderNativeAccountSelector } {
+  return account === null || account === undefined
+    ? base
+    : { ...base, account };
+}
 
 /** Classic catalog list params (`native: null`). Shared by list/refresh/await. */
 export const CLASSIC_PROVIDERS_LIST_PARAMS: ProvidersListWireParams = {
@@ -28,12 +39,15 @@ export function nativeMcpListParams(
   args: NativeListScopeParams,
 ): ProvidersListWireParams {
   return {
-    native: {
-      kind: "mcp",
-      providerId: args.providerId,
-      scope: args.scope,
-      workspaceRoot: args.workspaceRoot,
-    },
+    native: withOptionalAccount(
+      {
+        kind: "mcp" as const,
+        providerId: args.providerId,
+        scope: args.scope,
+        workspaceRoot: args.workspaceRoot,
+      },
+      args.account,
+    ),
   };
 }
 
@@ -41,12 +55,15 @@ export function nativePluginsListParams(
   args: NativeListScopeParams,
 ): ProvidersListWireParams {
   return {
-    native: {
-      kind: "plugins",
-      providerId: args.providerId,
-      scope: args.scope,
-      workspaceRoot: args.workspaceRoot,
-    },
+    native: withOptionalAccount(
+      {
+        kind: "plugins" as const,
+        providerId: args.providerId,
+        scope: args.scope,
+        workspaceRoot: args.workspaceRoot,
+      },
+      args.account,
+    ),
   };
 }
 
@@ -54,12 +71,15 @@ export function nativeSkillsListParams(
   args: NativeListScopeParams,
 ): ProvidersListWireParams {
   return {
-    native: {
-      kind: "skills",
-      providerId: args.providerId,
-      scope: args.scope,
-      workspaceRoot: args.workspaceRoot,
-    },
+    native: withOptionalAccount(
+      {
+        kind: "skills" as const,
+        providerId: args.providerId,
+        scope: args.scope,
+        workspaceRoot: args.workspaceRoot,
+      },
+      args.account,
+    ),
   };
 }
 
@@ -70,14 +90,17 @@ export function nativePluginIconParams(
   },
 ): ProvidersListWireParams {
   return {
-    native: {
-      kind: "pluginIcon",
-      providerId: args.providerId,
-      scope: args.scope,
-      workspaceRoot: args.workspaceRoot,
-      pluginId: args.pluginId,
-      theme: args.theme,
-    },
+    native: withOptionalAccount(
+      {
+        kind: "pluginIcon" as const,
+        providerId: args.providerId,
+        scope: args.scope,
+        workspaceRoot: args.workspaceRoot,
+        pluginId: args.pluginId,
+        theme: args.theme,
+      },
+      args.account,
+    ),
   };
 }
 
@@ -88,14 +111,17 @@ export function nativeMcpDiscoverParams(
   },
 ): ProvidersListWireParams {
   return {
-    native: {
-      kind: "mcpDiscover",
-      providerId: args.providerId,
-      scope: args.scope,
-      workspaceRoot: args.workspaceRoot,
-      serverName: args.serverName,
-      forceRefresh: args.forceRefresh,
-    },
+    native: withOptionalAccount(
+      {
+        kind: "mcpDiscover" as const,
+        providerId: args.providerId,
+        scope: args.scope,
+        workspaceRoot: args.workspaceRoot,
+        serverName: args.serverName,
+        forceRefresh: args.forceRefresh,
+      },
+      args.account,
+    ),
   };
 }
 

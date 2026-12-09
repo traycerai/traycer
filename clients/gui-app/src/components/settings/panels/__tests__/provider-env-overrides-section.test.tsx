@@ -48,13 +48,6 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
-const sandboxCredentialRefusal = vi.hoisted(() => ({
-  current: null as string | null,
-}));
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => sandboxCredentialRefusal.current,
-}));
-
 // The header spinner has no accessible name; a marker lets the cases read it.
 vi.mock("@/components/ui/agent-spinning-dots", async (importOriginal) => ({
   ...(await importOriginal<
@@ -182,7 +175,6 @@ afterEach(() => {
   resetNegotiatedManifests();
   scopeOverrides.current = {};
   hostBindingMock.current = null;
-  sandboxCredentialRefusal.current = null;
   fakeAuthn?.restore();
   fakeAuthn = null;
   vi.clearAllMocks();
@@ -308,7 +300,7 @@ describe("ProviderEnvOverridesSection on a sandbox host", () => {
     );
   }
 
-  it("keeps the editor live and saves a credential-shaped variable", async () => {
+  it("keeps the sandbox editor enabled and saves a credential-shaped variable", async () => {
     scopeOverrides.current = {
       host: hostScopeOptionFixture({
         hostId: "host-sandbox",
@@ -325,10 +317,8 @@ describe("ProviderEnvOverridesSection on a sandbox host", () => {
       hostId: "host-sandbox",
       status: "ready",
     };
-    sandboxCredentialRefusal.current = "Sandboxes don't take sign-ins";
     renderWithOverride();
 
-    expect(screen.queryByTestId("credential-refusal")).toBeNull();
     expect(
       screen
         .getByRole("button", { name: "Add a variable" })

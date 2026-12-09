@@ -230,6 +230,10 @@ import {
 } from "../browser-view/storage/browser-forget-ledger";
 import { installProductionProxyAuthHandler } from "../app/proxy-auth";
 import {
+  browserRemotePartitionsFilePath,
+  initRemotePartitionStore,
+} from "../browser-view/remote-network/remote-partition-store";
+import {
   installDesktopHostKeyPins,
   setHostKeyPinMismatchEmitter,
 } from "../host/host-key-pins";
@@ -614,10 +618,14 @@ async function timed(
   } catch (err) {
     log.warn("[startup] step failed", { phase, step, err });
   } finally {
-    log.debug("[startup] step", {
+    // INFO: a packaged build's log is the only record of where its start
+    // went. One line per on-ready and deferred step, names and times only.
+    const end = performance.now();
+    log.info("[startup] step", {
       phase,
       step,
-      ms: Math.round(performance.now() - start),
+      ms: Math.round(end - start),
+      msSinceStart: Math.round(end),
     });
   }
 }
@@ -680,6 +688,11 @@ async function runOnReady(state: BootState): Promise<void> {
     // One file read: whether this machine saves browser logins. On by default.
     timed("on-ready", "browser-saved-logins", () =>
       initBrowserSavedLogins(browserSavedLoginsFilePath()),
+    ),
+    // The index of real tabs' remote partitions, which a sign-out removes even
+    // when they were not opened in this run.
+    timed("on-ready", "browser-remote-partitions", () =>
+      initRemotePartitionStore(browserRemotePartitionsFilePath()),
     ),
     // The second: which logins the user has forgotten, and how far each host
     // has confirmed it pruned them (universal-sign-in ticket 04). It has to be
@@ -1566,9 +1579,12 @@ function runDeferredBackground(state: BootState, services: AppServices): void {
         }
       },
       // The leave edge (suspend, screen lock): a live voice session ends so
-      // its microphone never outlives the person at the machine.
+      // its microphone never outlives the person at the machine, and pending
+      // remote partition cookie windows flush best-effort before sleep freezes
+      // the process.
       () => {
         state.bridge?.fanOut(RunnerHostEvent.systemSuspended, undefined);
+        void state.bridge?.flushBrowserStateForSleep();
       },
     ),
   );

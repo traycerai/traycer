@@ -13,7 +13,7 @@ import {
   hostNotificationsSubscribeClientFrameSchemaV15,
   hostNotificationsSubscribeClientFrameSchemaV19,
   hostNotificationsSubscribeServerFrameSchemaV110,
-  type HostNotificationCloudEntryV28,
+  type HostNotificationCloudEntryV29,
   type HostNotificationsCloudLanePresenceV19,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
@@ -51,8 +51,9 @@ export const HOST_NOTIFICATIONS_INITIAL_RECENT_LIMIT = 50;
  * The host expires presence records after a short TTL (15s at the time of
  * writing) so a dead window can't suppress deliveries forever. A change-driven
  * presence send alone therefore goes stale whenever the user simply stays on
- * one tab — exactly the case suppression exists for — so the stream re-sends
- * the current presence on this cadence, comfortably inside that TTL.
+ * one tab — exactly the case suppression exists for — so while the stream is
+ * open and the window is focused on an entity, the stream re-sends the current
+ * presence on this cadence, comfortably inside that TTL.
  */
 export const HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS = 5_000;
 
@@ -68,7 +69,7 @@ export const HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS = 5_000;
  * negotiated version drops back, and every older minor's frames are strict
  * subsets of this union and still parse.
  */
-export type HostNotificationFeedEntry = HostNotificationCloudEntryV28;
+export type HostNotificationFeedEntry = HostNotificationCloudEntryV29;
 
 export type HostNotificationsFeedFrame = Extract<
   HostNotificationsSubscribeServerFrameV110,
@@ -926,6 +927,29 @@ export function openHostNotificationsStream(
       : (reason) => isReopenableHostStreamClose(reason) && !isNotServed(reason),
   );
 
+  // The heartbeat refreshes the host's TTL'd presence record even when
+  // nothing changed locally; it never re-notifies the local consumer. The
+  // host acts only on a fresh FOCUSED record naming an entity - a lapsed
+  // record, an unfocused one and one with no entity match no notification -
+  // and only a stream that is open can carry the frame, so it runs only while
+  // all of those hold. `emitPresence`, which the stream opening, every
+  // presence change and every tick reach, arms and disarms it, and every edge
+  // that leaves the stream not open disarms it.
+  let stopPresenceHeartbeat: (() => void) | null = null;
+  const armPresenceHeartbeat = (): void => {
+    if (origin !== null || disposed || stopPresenceHeartbeat !== null) return;
+    const handle = globalThis.setInterval(() => {
+      emitPresence({ forceSend: true, forceNotify: false });
+    }, HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS);
+    stopPresenceHeartbeat = () => {
+      globalThis.clearInterval(handle);
+    };
+  };
+  const disarmPresenceHeartbeat = (): void => {
+    stopPresenceHeartbeat?.();
+    stopPresenceHeartbeat = null;
+  };
+
   // Presence has two consumers with deliberately independent gates:
   //  - `onPresenceChanged` (local): drives entity read-consumption over the
   //    unary RPC channel, so focusing a tab clears its indicators even while
@@ -945,6 +969,17 @@ export function openHostNotificationsStream(
     if (!parsed.success) return;
     if (parsed.data.kind !== "presence") return;
     const presence = parsed.data;
+    const session = currentSession;
+    if (
+      session !== null &&
+      streamOpen &&
+      presence.focused &&
+      presence.entity !== null
+    ) {
+      armPresenceHeartbeat();
+    } else {
+      disarmPresenceHeartbeat();
+    }
     const presenceKey = JSON.stringify({
       focused: presence.focused,
       entity: presence.entity,
@@ -953,7 +988,6 @@ export function openHostNotificationsStream(
       lastNotifiedPresenceKey = presenceKey;
       options.onPresenceChanged(presence);
     }
-    const session = currentSession;
     if (session === null || !streamOpen) return;
     if (!input.forceSend && presenceKey === lastSentPresenceKey) return;
     lastSentPresenceKey = presenceKey;
@@ -968,12 +1002,13 @@ export function openHostNotificationsStream(
           emitPresence({ forceSend: false, forceNotify: false });
         })
       : null;
-  // The heartbeat refreshes the host's TTL'd presence record even when
-  // nothing changed locally; it never re-notifies the local consumer.
-  const presenceHeartbeat =
+  // One heartbeat period after this stream is created, the local consumer is
+  // handed the presence it opened with, when nothing changed and the stream
+  // has not opened by then.
+  const presenceHandOff =
     origin === null
-      ? globalThis.setInterval(() => {
-          emitPresence({ forceSend: true, forceNotify: false });
+      ? globalThis.setTimeout(() => {
+          emitPresence({ forceSend: false, forceNotify: false });
         }, HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS)
       : null;
 
@@ -1319,6 +1354,7 @@ export function openHostNotificationsStream(
         emitCloudLanePresence(true);
       } else {
         streamOpen = false;
+        disarmPresenceHeartbeat();
       }
       if (status === "closed") {
         // As another origin's slice does: a closed stream's delta no longer
@@ -1374,9 +1410,8 @@ export function openHostNotificationsStream(
 
   return () => {
     disposed = true;
-    if (presenceHeartbeat !== null) {
-      globalThis.clearInterval(presenceHeartbeat);
-    }
+    if (presenceHandOff !== null) globalThis.clearTimeout(presenceHandOff);
+    disarmPresenceHeartbeat();
     reopenScheduler.dispose();
     unsubscribePresence?.();
     unsubscribeCloudLane?.();

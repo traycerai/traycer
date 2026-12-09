@@ -17,11 +17,10 @@ import {
   render as renderComponent,
   screen,
   waitFor,
-  within,
   type RenderResult,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -40,6 +39,11 @@ import type { LandingStagedSandboxTaskArgs } from "@/components/home/hooks/use-l
 import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
+import {
+  HostReadinessControllerContext,
+  useHostReadinessController,
+} from "@/components/layout/host-readiness-controller-context";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { LandingComposer } from "../landing-composer";
 import { useSandboxStaging } from "@/components/composer/use-sandbox-staging";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
@@ -1205,7 +1209,79 @@ function onlyPendingStage() {
   return stages[0][1];
 }
 
+function WindowHostLatches(props: {
+  readonly startPageAwaitingHost: boolean;
+  readonly hasBeenDefaultHostReady: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const base = useHostReadinessController();
+  return (
+    <HostReadinessControllerContext.Provider
+      value={{
+        ...base,
+        startPageAwaitingHost: props.startPageAwaitingHost,
+        hasBeenDefaultHostReady: props.hasBeenDefaultHostReady,
+      }}
+    >
+      {props.children}
+    </HostReadinessControllerContext.Provider>
+  );
+}
+
 describe("LandingComposer direct submit gate", () => {
+  describe("a Start page opened before the host was ever ready", () => {
+    function renderWithLatches(hasBeenDefaultHostReady: boolean): void {
+      testState.useRealSendControl = true;
+      render(
+        <WindowHostLatches
+          startPageAwaitingHost={!hasBeenDefaultHostReady}
+          hasBeenDefaultHostReady={hasBeenDefaultHostReady}
+        >
+          {landingComposerForDraft(null)}
+        </WindowHostLatches>,
+      );
+      const installEditor = testState.installEditor;
+      if (installEditor === null) throw new Error("expected ComposerBody seam");
+      installEditor();
+      const snapshot = testState.snapshot;
+      if (snapshot === null) throw new Error("expected snapshot seam");
+      act(() => {
+        snapshot();
+      });
+    }
+
+    it("holds Send with the starting hint and sends nothing on Send or Enter", () => {
+      renderWithLatches(false);
+
+      const send = screen.getByRole("button", { name: "Send" });
+      expect(send.getAttribute("aria-disabled")).toBe("true");
+      expect(screen.getByTestId("send-hint").textContent).toBe(
+        HOST_PROGRESS_IDLE_HEADING,
+      );
+
+      fireEvent.click(send);
+      const enterSubmit = testState.bodySubmit;
+      if (enterSubmit === null) throw new Error("expected ComposerBody seam");
+      act(() => {
+        enterSubmit();
+      });
+
+      expect(testState.submit).not.toHaveBeenCalled();
+      expect(testState.clearEditor).not.toHaveBeenCalled();
+    });
+
+    it("releases Send once the host has been ready", () => {
+      renderWithLatches(true);
+
+      expect(
+        screen
+          .getByRole("button", { name: "Send" })
+          .getAttribute("aria-disabled"),
+      ).toBeNull();
+      expect(screen.getByTestId("send-hint").textContent).toBe("");
+    });
+  });
+
   it("keeps the real Send on a named landing draft and refuses its offline owner", async () => {
     testState.namedDraftHostId = "named-computer";
     testState.placementHostId = "named-computer";
@@ -1248,7 +1324,6 @@ describe("LandingComposer direct submit gate", () => {
   });
 
   it("keeps the staged draft when owner resolution is superseded", async () => {
-    testState.catalogue = { providers: [], offeredAgents: ["codex"] };
     testState.displayedHarness = "codex";
     testState.modelSlug = "gpt-6.1-sol";
     const ownerResolution = Promise.withResolvers<LandingOwnerTeam | null>();
@@ -1272,7 +1347,6 @@ describe("LandingComposer direct submit gate", () => {
   });
 
   it("resolves a staged owner before balance refresh and keeps that owner for Start", async () => {
-    testState.catalogue = { providers: [], offeredAgents: ["codex"] };
     testState.displayedHarness = "codex";
     testState.modelSlug = "gpt-6.1-sol";
     const ownerResolution = Promise.withResolvers<LandingOwnerTeam | null>();
@@ -1324,7 +1398,6 @@ describe("LandingComposer direct submit gate", () => {
   it.each(["draft", "agent"] as const)(
     "keeps a changed %s after a held auth refresh, until another Send",
     async (change) => {
-      testState.catalogue = { providers: [], offeredAgents: ["codex"] };
       testState.displayedHarness = "codex";
       testState.modelSlug = "gpt-6.1-sol";
       const refreshed =
@@ -1379,15 +1452,9 @@ describe("LandingComposer direct submit gate", () => {
       await userEvent.click(
         screen.getByRole("button", { name: "Submit landing" }),
       );
-      if (change === "draft") {
-        await waitFor(() => expect(testState.startTask).toHaveBeenCalledOnce());
-        expect(onlyPendingSend().text).toBe("draft B");
-      } else {
-        expect((await screen.findByRole("alert")).textContent).toContain(
-          "Claude Code doesn't run on sandboxes",
-        );
-        expect(testState.startTask).not.toHaveBeenCalled();
-      }
+      await waitFor(() => expect(testState.startTask).toHaveBeenCalledOnce());
+      if (change === "draft") expect(onlyPendingSend().text).toBe("draft B");
+      else expect(onlyPendingSend().settings.harnessId).toBe("claude");
     },
   );
 
@@ -1993,238 +2060,7 @@ describe("LandingComposer direct submit gate", () => {
       expect(testState.submit).toHaveBeenCalledTimes(1);
     });
 
-    it.each([
-      {
-        harnessId: "claude",
-        agent: "Claude Code",
-        model: "claude-sonnet-5-5",
-        providerId: "claude-code",
-      },
-      {
-        harnessId: "codex",
-        agent: "Codex",
-        model: "gpt-6.1-sol",
-        providerId: "codex",
-      },
-    ] as const)(
-      "refuses $agent at Send on a team stage, keeping its chip and draft and creating no task",
-      async ({ harnessId, agent, model, providerId }) => {
-        testState.pickHarness = harnessId;
-        testState.pickModel = model;
-        testState.displayedHarness = harnessId;
-        testState.modelSlug = model;
-        testState.catalogue = { providers: [], offeredAgents: ["traycer"] };
-        testState.providers = [
-          {
-            ...claudeCodeProvider(null),
-            providerId,
-            auth: { status: "unauthenticated" },
-          },
-        ];
-        const target: StagedSandboxTarget = {
-          ...NEW_STAGE,
-          configuration: {
-            kind: "team",
-            teamId: "pool-e2e-fixture",
-            teamName: "pool-e2e-fixture",
-          },
-        };
-        useStagedSandboxStore.getState().stage("landing:window-test", target);
-        const staged = readStagedSandbox("landing:window-test");
-
-        const { rerender } = await sendFromComposer();
-        rerender();
-
-        const notice = within(screen.getByRole("alert"));
-        expect(
-          notice.getByText(
-            `${agent} doesn't run on sandboxes. Choose a Traycer model to run agents here.`,
-          ),
-        ).toBeDefined();
-        for (const action of [
-          "Choose a model",
-          "Open terminal instead",
-          "Use Workstation",
-        ]) {
-          expect(notice.getByRole("button", { name: action })).toHaveProperty(
-            "disabled",
-            false,
-          );
-        }
-        expect(screen.getByTestId("settings-host-switcher").textContent).toBe(
-          "New pool-e2e-fixture sandbox · 2 vCPU · 4 GB",
-        );
-        expect(readStagedSandbox("landing:window-test")).toEqual(staged);
-        expect(
-          useLandingDraftStore.getState().setDraftContent,
-        ).toHaveBeenLastCalledWith("draft-for-test", DIRTY_CONTENT, {
-          from: 1,
-          to: 1,
-        });
-        expect(testState.clearEditor).not.toHaveBeenCalled();
-        expect(
-          screen.getByRole("button", { name: "Submit landing" }),
-        ).toHaveProperty("disabled", false);
-        expect(testState.startTask).not.toHaveBeenCalled();
-        expect(testState.submit).not.toHaveBeenCalled();
-        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-        expect(screen.queryByTestId("reauth-banner")).toBeNull();
-        expect(
-          screen.queryByText(/Sign in to .* to run (?:it|agents).*Personal/),
-        ).toBeNull();
-      },
-    );
-
-    it.each([
-      ["new", NEW_STAGE],
-      ["existing", EXISTING_RESUME],
-    ] as const)(
-      "refuses an unoffered agent before create or wake and keeps the %s stage and draft",
-      async (_kind, target) => {
-        testState.pickHarness = "claude";
-        testState.catalogue = { providers: [], offeredAgents: ["traycer"] };
-        useStagedSandboxStore.getState().stage("landing:window-test", target);
-
-        await sendFromComposer();
-
-        expect(screen.getByRole("alert").textContent).toContain(
-          "Claude Code doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-        );
-        expect(testState.startTask).not.toHaveBeenCalled();
-        expect(testState.submit).not.toHaveBeenCalled();
-        expect(
-          Object.keys(usePendingSandboxSendStore.getState().sends),
-        ).toEqual([]);
-        expect(readStagedSandbox("landing:window-test")).toMatchObject({
-          target,
-          phase: "staged",
-          clientRequestId: null,
-        });
-        expect(
-          screen.getByRole("button", { name: "Submit landing" }),
-        ).toBeDefined();
-        expect(
-          screen.getByRole("button", { name: "Open terminal instead" }),
-        ).toBeDefined();
-
-        fireEvent.click(screen.getByTestId("composer-host-notice-action"));
-        expect(testState.openModelPicker).toHaveBeenCalledExactlyOnceWith(
-          "traycer",
-          null,
-          ["traycer"],
-        );
-        fireEvent.click(
-          screen.getByRole("button", { name: "Use Workstation" }),
-        );
-        expect(readStagedSandbox("landing:window-test")).toBeNull();
-      },
-    );
-
-    it("follows the pick after a refusal at Send: another unoffered agent switches the line, an offered one clears it", async () => {
-      testState.pickHarness = "codex";
-      testState.displayedHarness = "codex";
-      testState.modelSlug = "gpt-6.1-sol";
-      testState.catalogue = { providers: [], offeredAgents: ["traycer"] };
-      useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
-      const { rerender } = await sendFromComposer();
-      expect(screen.getByRole("alert").textContent).toContain(
-        "Codex doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-      );
-
-      testState.pickHarness = "claude";
-      testState.displayedHarness = "claude";
-      testState.modelSlug = "claude-sonnet";
-      act(() => testState.toolbarStore?.setState({}));
-      rerender();
-
-      expect(screen.getByRole("alert").textContent).toContain(
-        "Claude Code doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-      );
-
-      testState.pickHarness = "traycer";
-      testState.displayedHarness = "traycer";
-      testState.modelSlug = "traycer-default";
-      act(() => testState.toolbarStore?.setState({}));
-      rerender();
-
-      expect(screen.queryByRole("alert")).toBeNull();
-      expect(testState.startTask).not.toHaveBeenCalled();
-    });
-
-    it("keeps the send pending while the catalogue loads and waits for another Send after it settles", async () => {
-      testState.catalogue = undefined;
-      testState.catalogueFetching = true;
-      useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
-
-      const { rerender } = await sendFromComposer();
-
-      expect(screen.getByRole("status").textContent).toContain(
-        "Checking which agents run on sandboxes.",
-      );
-      expect(
-        screen.getByRole("button", { name: "Submit landing" }),
-      ).toHaveProperty("disabled", true);
-      expect(testState.startTask).not.toHaveBeenCalled();
-      expect(testState.submit).not.toHaveBeenCalled();
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-      expect(readStagedSandbox("landing:window-test")).toMatchObject({
-        target: NEW_STAGE,
-        phase: "staged",
-        clientRequestId: null,
-      });
-      expect(
-        screen.getByRole("button", { name: "Submit landing" }),
-      ).toBeDefined();
-
-      testState.catalogue = { providers: [] };
-      testState.catalogueFetching = false;
-      expect(testState.startTask).not.toHaveBeenCalled();
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-      rerender();
-      expect(
-        screen.getByRole("button", { name: "Submit landing" }),
-      ).toHaveProperty("disabled", false);
-
-      await userEvent.click(
-        screen.getByRole("button", { name: "Submit landing" }),
-      );
-
-      expect(testState.startTask).toHaveBeenCalledOnce();
-      expect(
-        Object.values(usePendingSandboxSendStore.getState().sends),
-      ).toHaveLength(1);
-    });
-
-    it.each([
-      ["new", NEW_STAGE],
-      ["existing", EXISTING_RESUME],
-    ] as const)(
-      "refuses the %s stage when the catalogue couldn't be read: nothing is created or woken, the draft stays, and Retry reads it again",
-      async (_kind, target) => {
-        testState.catalogue = undefined;
-        testState.catalogueFetching = false;
-        useStagedSandboxStore.getState().stage("landing:window-test", target);
-
-        await sendFromComposer();
-
-        expect(screen.getByRole("alert").textContent).toContain(
-          "Couldn't check which agents run on sandboxes.",
-        );
-        expect(testState.startTask).not.toHaveBeenCalled();
-        expect(testState.submit).not.toHaveBeenCalled();
-        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-        expect(readStagedSandbox("landing:window-test")).toMatchObject({
-          target,
-          phase: "staged",
-          clientRequestId: null,
-        });
-
-        fireEvent.click(screen.getByTestId("composer-host-notice-action"));
-        expect(testState.refetchCatalogue).toHaveBeenCalledOnce();
-      },
-    );
-
-    it("lets a legacy server without offeredAgents create the sandbox and defer readiness to its host", async () => {
+    it("hands the picked agent to the sandbox without checking a provider list in the cloud", async () => {
       useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
 
       await sendFromComposer();

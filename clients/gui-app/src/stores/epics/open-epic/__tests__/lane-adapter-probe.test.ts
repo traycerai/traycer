@@ -22,7 +22,10 @@
  * alone: that function was already correct, and the bug lived in what the
  * runtime DID with an undecided answer.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import * as Y from "yjs";
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import { encodeDocStateVectorBase64 } from "../runtime/dirty-watermark";
 import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
 import type {
   EpicStateStreamClientFactory,
@@ -42,7 +45,10 @@ import type { EpicMigrationStatus } from "@traycer/protocol/host/epic/status-sub
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import type { ArtifactStreamClientFactory } from "@traycer-clients/shared/epic-lanes";
 import type { ArtifactStreamCallbacks } from "@traycer-clients/shared/host-transport/artifact-stream-client";
-import { artifactSubscribeServerFrameSchemaV10 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  artifactSubscribeServerFrameSchemaV10,
+  artifactSubscribeServerFrameSchemaV15,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   createEpicReplicaRuntime,
   type EpicLaneSelectionSources,
@@ -112,6 +118,7 @@ const FOREVER_UNKNOWN_SUPPORT: {
 });
 
 interface CountingArtifactFactory {
+  callbacks(artifactId: string): ArtifactStreamCallbacks;
   readonly factory: ArtifactStreamClientFactory;
   openCount(): number;
   /**
@@ -167,6 +174,7 @@ function createCountingArtifactFactory(): CountingArtifactFactory {
     factory,
     openCount: () => opens,
     closeCount: () => closes,
+    callbacks: requireLive,
     deliverStaleAuthorityEpoch(artifactId): void {
       const callbacks = requireLive(artifactId);
       const parsed = artifactSubscribeServerFrameSchemaV10.parse({
@@ -463,7 +471,7 @@ function buildSupportSource(mode: SupportMode): SupportController | null {
  * `createBatchingDelivery` and `DOC_IS_THE_ONLY_RECORD_SOURCE` supply the
  * environment, delivery and doc arm.
  */
-function buildRuntimeRig(mode: SupportMode): RuntimeRig {
+function buildRuntimeRig(mode: SupportMode, userId: string | null): RuntimeRig {
   nextEpicSequence += 1;
   const legacy = createCountingLegacyFactory();
   const status = createCountingStatusFactory();
@@ -485,7 +493,7 @@ function buildRuntimeRig(mode: SupportMode): RuntimeRig {
     streamClientFactory: legacy.factory,
     delivery: createBatchingDelivery(() => {}),
     accounting: createRecordingAccountingPort(),
-    getCurrentUserId: () => null,
+    getCurrentUserId: () => userId,
     getDocArm: () => DOC_IS_THE_ONLY_RECORD_SOURCE,
     onAuthError: null,
     commandIdFactory: { next: () => "command-id" },
@@ -526,7 +534,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
   });
 
   it("(a) the relay case: forever-unknown support installs the lanes off the PROBE'S OWN OUTCOME, adopting its stream", () => {
-    const rig = buildRuntimeRig("forever-unknown");
+    const rig = buildRuntimeRig("forever-unknown", null);
     runtimes.push(rig.runtime);
 
     rig.runtime.start();
@@ -561,7 +569,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
   });
 
   it("(b) forever-unknown then a typed method-incompatible close installs legacy and closes the probe", () => {
-    const rig = buildRuntimeRig("forever-unknown");
+    const rig = buildRuntimeRig("forever-unknown", null);
     runtimes.push(rig.runtime);
 
     rig.runtime.start();
@@ -599,7 +607,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
    * registry is rewritten on every re-handshake and the worker re-emits on it.
    */
   it("(b2) a relay host upgraded in place re-probes on the reconnect edge and moves the legacy tab onto the lanes", () => {
-    const rig = buildRuntimeRig("forever-unknown-notifiable");
+    const rig = buildRuntimeRig("forever-unknown-notifiable", null);
     runtimes.push(rig.runtime);
     const support = requireSupport(rig);
 
@@ -647,7 +655,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
    * This is the pin that distinguishes "re-probes once" from "re-probes".
    */
   it("(b3) a refused re-probe retires its own stream, so the NEXT reconnect probes again", () => {
-    const rig = buildRuntimeRig("forever-unknown-notifiable");
+    const rig = buildRuntimeRig("forever-unknown-notifiable", null);
     runtimes.push(rig.runtime);
     const support = requireSupport(rig);
 
@@ -683,7 +691,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
    * "legacy is installed" alone, which is a different and wrong rule.
    */
   it("(b4) a host whose support RESOLVED to unsupported does not re-probe on a support change", () => {
-    const rig = buildRuntimeRig("controllable");
+    const rig = buildRuntimeRig("controllable", null);
     runtimes.push(rig.runtime);
     const support = requireSupport(rig);
 
@@ -704,7 +712,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
   });
 
   it("(e) one epoch change reported TWICE rebuilds the replica exactly once", () => {
-    const rig = buildRuntimeRig("forever-unknown");
+    const rig = buildRuntimeRig("forever-unknown", null);
     runtimes.push(rig.runtime);
 
     rig.runtime.start();
@@ -735,7 +743,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
 
   describe("(c) the already-resolved paths are unchanged", () => {
     it("support already SUPPORTED at start() attaches the lanes directly - legacy never opens", () => {
-      const rig = buildRuntimeRig("controllable");
+      const rig = buildRuntimeRig("controllable", null);
       runtimes.push(rig.runtime);
       markAllLaneMethodsSupported(requireSupport(rig));
 
@@ -746,7 +754,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     });
 
     it("support already UNSUPPORTED at start() installs legacy directly - no status client is ever constructed", () => {
-      const rig = buildRuntimeRig("controllable");
+      const rig = buildRuntimeRig("controllable", null);
       runtimes.push(rig.runtime);
       requireSupport(rig).set("epic.state.subscribe", "unsupported");
 
@@ -761,7 +769,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
 
   describe("(d) teardown with a probe outstanding does not leak", () => {
     it("dispose() closes the probe's status client", () => {
-      const rig = buildRuntimeRig("forever-unknown");
+      const rig = buildRuntimeRig("forever-unknown", null);
       runtimes.push(rig.runtime);
 
       rig.runtime.start();
@@ -774,7 +782,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     });
 
     it("detachTransport() closes the probe's status client", () => {
-      const rig = buildRuntimeRig("forever-unknown");
+      const rig = buildRuntimeRig("forever-unknown", null);
       runtimes.push(rig.runtime);
 
       rig.runtime.start();
@@ -788,7 +796,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
   });
 
   it("(f) status success -> state INCOMPATIBLE -> legacy, while support stays unknown throughout", () => {
-    const rig = buildRuntimeRig("forever-unknown");
+    const rig = buildRuntimeRig("forever-unknown", null);
     runtimes.push(rig.runtime);
 
     rig.runtime.start();
@@ -811,7 +819,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
   });
 
   it("(g) status + state success -> first body INCOMPATIBLE -> legacy, exactly ONE replacement with N>1 tiles", () => {
-    const rig = buildRuntimeRig("forever-unknown");
+    const rig = buildRuntimeRig("forever-unknown", null);
     runtimes.push(rig.runtime);
 
     rig.runtime.start();
@@ -843,7 +851,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
   });
 
   it("(h) the typed manifest answer agrees with the close answer: artifact.subscribe unsupported installs legacy, not lanes", () => {
-    const rig = buildRuntimeRig("controllable");
+    const rig = buildRuntimeRig("controllable", null);
     runtimes.push(rig.runtime);
     const support = requireSupport(rig);
     markAllLaneMethodsSupported(support);
@@ -876,7 +884,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     // `createSupportController`'s own default, which is the same undecided
     // verdict the frozen rig starts on - so the probe half below runs exactly
     // like (a)/(b) until the manifest is deliberately resolved.
-    const rig = buildRuntimeRig("controllable");
+    const rig = buildRuntimeRig("controllable", null);
     runtimes.push(rig.runtime);
     const support = requireSupport(rig);
 
@@ -922,7 +930,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
   });
 
   it("(j) acquireArtifactBodyLease's lease closure is idempotent on the demand half, not just the tier half", () => {
-    const rig = buildRuntimeRig("forever-unknown");
+    const rig = buildRuntimeRig("forever-unknown", null);
     runtimes.push(rig.runtime);
 
     rig.runtime.start();
@@ -1303,4 +1311,84 @@ describe("resume-too-old replacement scope (FIX C)", () => {
     // new epoch, so this command never reaches the host.
     expect(rig.sentCommandCount()).toBe(2);
   });
+});
+
+it("retains a closed editor's unacknowledged worker archive when lanes become unsupported", () => {
+  const rig = buildRuntimeRig("controllable", "local-editor");
+  onTestFinished(() => rig.runtime.dispose());
+  const support = requireSupport(rig);
+  markAllLaneMethodsSupported(support);
+  rig.runtime.start();
+  rig.status.deliverSnapshot();
+  const artifactId = "archive-review-artifact";
+  const guid = "archive-review-guid";
+  const release = rig.runtime.acquireArtifactBodyLease(artifactId);
+
+  const authority = new Y.Doc();
+  onTestFinished(() => authority.destroy());
+  const fragment = authority.getXmlFragment(
+    artifactBodyFragmentName(artifactId),
+  );
+  const paragraph = new Y.XmlElement("paragraph");
+  const text = new Y.XmlText("saved");
+  paragraph.insert(0, [text]);
+  fragment.insert(0, [paragraph]);
+
+  const seed = artifactSubscribeServerFrameSchemaV15.parse({
+    kind: "doc",
+    hasBinaryPayload: true,
+    authorityEpoch: "epoch-1",
+    artifactId,
+    docGuid: guid,
+    stateVectorBase64: encodeDocStateVectorBase64(authority),
+  });
+  if (seed.kind !== "doc") throw new Error("Expected a body seed");
+  const serve = () => {
+    const callbacks = rig.artifacts.callbacks(artifactId);
+    callbacks.onConnectionStatus("open", null, null, null);
+    callbacks.onDoc(seed, Y.encodeStateAsUpdate(authority));
+  };
+  serve();
+  const prior = rig.runtime.getArtifactFragment(artifactId)?.get(0);
+  const priorText = prior instanceof Y.XmlElement ? prior.get(0) : null;
+  if (!(priorText instanceof Y.XmlText))
+    throw new Error("Expected a mounted paragraph");
+  priorText.insert(0, "unsaved ");
+
+  const moved = artifactSubscribeServerFrameSchemaV15.parse({
+    kind: "unavailable",
+    hasBinaryPayload: false,
+    authorityEpoch: "epoch-1",
+    artifactId,
+    code: "bodyMoved",
+    reason: "new replica attachment",
+    terminal: true,
+  });
+  if (moved.kind !== "unavailable") throw new Error("Expected a moved body");
+  rig.artifacts.callbacks(artifactId).onUnavailable(moved);
+  expect(rig.artifacts.openCount()).toBe(2);
+  serve();
+  expect(rig.runtime.getArtifactFragment(artifactId)?.toJSON()).toBe(
+    "<paragraph>saved</paragraph>",
+  );
+  release();
+
+  const readArchive = () =>
+    rig.runtime.readArtifactBodyReplaySource(artifactId, guid, guid);
+  const source = readArchive();
+  if (source === null)
+    throw new Error("Expected unacknowledged worker bytes in the archive");
+  const authored = new Y.Doc();
+  onTestFinished(() => authored.destroy());
+  Y.applyUpdate(authored, source.localUpdate);
+  expect(
+    authored.getXmlFragment(artifactBodyFragmentName(artifactId)).toJSON(),
+  ).toBe("<paragraph>unsaved saved</paragraph>");
+
+  support.set("artifact.subscribe", "unsupported");
+  support.notify();
+  expect({
+    reopenedLegacy: rig.legacy.openCount(),
+    archivedUpdate: readArchive()?.localUpdate,
+  }).toEqual({ reopenedLegacy: 0, archivedUpdate: source.localUpdate });
 });

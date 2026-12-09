@@ -81,7 +81,12 @@ export interface CommentThreadsStore {
     patch: Partial<
       Pick<
         DraftRange,
-        "bodyDoc" | "bodyEditor" | "bodyRelativeRange" | "composer"
+        | "bodyDoc"
+        | "bodyEditor"
+        | "bodyRelativeRange"
+        | "composer"
+        | "from"
+        | "to"
       >
     >,
   ) => void;

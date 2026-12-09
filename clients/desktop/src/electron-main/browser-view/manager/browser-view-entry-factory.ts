@@ -79,6 +79,8 @@ interface BrowserViewEntryFactoryOptions {
   readonly agentFocus: BrowserViewAgentFocus;
   readonly emitFocus: (entry: BrowserViewEntry) => void;
   readonly closeEntry: (entry: BrowserViewEntry) => void;
+  /** Remembers a guest whose page crashed, for a later Reload to bring back. */
+  readonly noteCrashedGuest: (entry: BrowserViewEntry) => void;
   /** The person pressed or typed in the guest. */
   readonly observeDesktopInput: (
     entry: BrowserViewEntry,
@@ -130,6 +132,7 @@ export class BrowserViewEntryFactory {
   private readonly agentFocus: BrowserViewAgentFocus;
   private readonly emitFocus: (entry: BrowserViewEntry) => void;
   private readonly closeEntry: (entry: BrowserViewEntry) => void;
+  private readonly noteCrashedGuest: (entry: BrowserViewEntry) => void;
   private readonly observeDesktopInput: (
     entry: BrowserViewEntry,
     trigger: BrowserViewTakeoverTrigger,
@@ -159,6 +162,7 @@ export class BrowserViewEntryFactory {
     this.agentFocus = options.agentFocus;
     this.emitFocus = options.emitFocus;
     this.closeEntry = options.closeEntry;
+    this.noteCrashedGuest = options.noteCrashedGuest;
     this.observeDesktopInput = options.observeDesktopInput;
     this.observeGuestScroll = options.observeGuestScroll;
     this.observeNavigation = options.observeNavigation;
@@ -170,6 +174,7 @@ export class BrowserViewEntryFactory {
     requestedUrl: string,
     identity: BrowserViewNativeIdentity,
     profile: BrowserSessionProfile,
+    partition: string,
     webContents: BrowserViewWebContents,
   ): BrowserViewEntry {
     const entry: BrowserViewEntry = {
@@ -178,6 +183,7 @@ export class BrowserViewEntryFactory {
       guestKey: nativeGuestKey(identity.key),
       identity,
       profile,
+      partition,
       webContents,
       listeners: {
         "before-input-event": (event: Event, input: Input): void => {
@@ -487,9 +493,11 @@ export class BrowserViewEntryFactory {
     this.annotations.end(entry, "crash");
     // A crashed guest is reported as a plain `dead` tab status and its
     // renderer guest is released. There is nothing to capture from a gone
-    // renderer and nothing to hand off - the host re-materializes the durable
-    // tab later.
+    // renderer and nothing to hand off. Its home is not told now - a page
+    // that keeps crashing would be placed again and again - but the crash is
+    // remembered, so Reload or an address brings the tab back, as in Chrome.
     this.setStatus(entry, "dead", detail);
+    this.noteCrashedGuest(entry);
     this.closeEntry(entry);
   }
 

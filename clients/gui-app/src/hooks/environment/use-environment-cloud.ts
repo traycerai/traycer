@@ -16,6 +16,7 @@ import type {
   EnvironmentCloud,
   EnvironmentCloudSource,
 } from "@traycer-clients/shared/environment/environment-cloud";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   HostRpcError,
   RequestOfMethod,
@@ -172,18 +173,34 @@ export function useEnvironmentHandOver(): EnvironmentHandOver {
           ? null
           : resolveNamedHostClient(binding, activeHostId);
       await Promise.all(
-        [scoped, active].map(async (client) => {
-          if (client === null) return;
-          try {
-            await client.request("environment.readNow", { environmentId });
-          } catch {
-            // The write stands; the host's bell brings it.
-          }
-        }),
+        [scoped, active]
+          .filter((client) => client !== null)
+          .map((client) => handOverToHost(client, environmentId)),
       );
     },
     [binding, activeHostId],
   );
+}
+
+/**
+ * Hands a write the app made at authn in `environmentId` to one host, for a
+ * write that belongs to that host's own list. True once a read the host began
+ * after the call is applied; false when it could not read then, or is older,
+ * unreachable or out of time, which leaves the write as today.
+ */
+export async function handOverToHost(
+  client: HostClient<HostRpcRegistry>,
+  environmentId: string,
+): Promise<boolean> {
+  try {
+    const answer = await client.request("environment.readNow", {
+      environmentId,
+    });
+    return answer.applied;
+  } catch {
+    // The write stands; the host's bell brings it.
+    return false;
+  }
 }
 
 /** Call it once at the operation's start and send every request of the operation through its answer. */

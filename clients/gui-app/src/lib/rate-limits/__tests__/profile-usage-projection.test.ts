@@ -573,13 +573,13 @@ describe("projectProfileUsage", () => {
     });
   });
 
-  it("carries the chat credential the host named on an unavailable reading", () => {
+  it("carries the chat credential the host named on an unavailable reading, with its provider", () => {
     const unavailable: ProviderRateLimitEnvelope = {
       latest: {
-        provider: "claude-code",
+        provider: "antigravity",
         available: false,
         reason: "rate_limits_not_available",
-        chatCredential: { kind: "cloud-provider", source: "bedrock" },
+        chatCredential: { kind: "api-key", source: "GEMINI_API_KEY" },
       },
       lastGood: null,
       lastGoodAt: null,
@@ -590,7 +590,10 @@ describe("projectProfileUsage", () => {
     expect(project("unknown", NOW, unavailable, false)).toMatchObject({
       kind: "unavailable",
       reason: "rate_limits_not_available",
-      chatCredential: { kind: "cloud-provider", source: "bedrock" },
+      chatCredential: {
+        provider: "antigravity",
+        credential: { kind: "api-key", source: "GEMINI_API_KEY" },
+      },
     });
   });
 

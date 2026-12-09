@@ -128,6 +128,11 @@ export interface EpicSessionHandleSpec {
    * without that being a reason to tear down and reacquire the session.
    */
   readonly readRequesterTarget: () => EpicSessionRequesterTarget;
+  readonly isDisplayedMovePending?: (artifactId: string) => boolean;
+  readonly readHeldDisplayedWriters?: () => readonly {
+    readonly artifactId: string;
+    readonly source: OpenEpicStoreHandle;
+  }[];
   /**
    * The host terminated the epic stream with `UNAUTHORIZED`, so the current
    * context bearer is no longer accepted. The caller re-validates the live
@@ -468,6 +473,12 @@ export function createEpicSessionHandle(
     const created = createOpenEpicStore({
       epicId,
       userId,
+      ...(spec.isDisplayedMovePending === undefined
+        ? {}
+        : { isDisplayedMovePending: spec.isDisplayedMovePending }),
+      ...(spec.readHeldDisplayedWriters === undefined
+        ? {}
+        : { readHeldDisplayedWriters: spec.readHeldDisplayedWriters }),
       // The same value the runtime binding above was built with - see its own
       // comment. Carried onto the handle so the registry's cap-guard can tell
       // whether the activity plane speaks for this session.
@@ -546,7 +557,11 @@ export function createEpicSessionHandle(
       spec.onAuthError();
     });
     const noteSessionHealth = (state: OpenEpicState): void => {
-      if (!state.snapshotLoaded || state.hostTransportStatus !== "open") {
+      if (
+        !state.snapshotLoaded ||
+        state.hostTransportStatus !== "open" ||
+        (hostId === POOL_HOST_ID && state.poolTaskStatus !== "status-ready")
+      ) {
         return;
       }
       // Only a loaded replica on an open transport proves that a previous

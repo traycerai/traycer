@@ -31,7 +31,6 @@ import {
   submitShownProfile,
   selectCodexHarness,
   setComposerPlacementHostless,
-  setSandboxOfferedAgents,
   setCodexProviderQuery,
   typeComposerContent,
   updateProvidersQuery,
@@ -157,7 +156,6 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
   });
 
   it("holds a staged send on an uncached source error until the named account is available", async () => {
-    setSandboxOfferedAgents(["codex"]);
     updateProvidersQuery({
       providers: undefined,
       status: "error",
@@ -196,7 +194,6 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
 
   it("allows a staged send without a source host while its provider list is unread", async () => {
     setComposerPlacementHostless(true);
-    setSandboxOfferedAgents(["codex"]);
     updateProvidersQuery({
       providers: undefined,
       status: "error",

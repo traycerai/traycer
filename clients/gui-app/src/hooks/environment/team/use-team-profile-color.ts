@@ -16,6 +16,7 @@ import { toastSaveFailure } from "@/lib/host-error-toast";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useEnvironmentHandOver } from "@/hooks/environment/use-environment-cloud";
 
 const SAVE_FAILED = "Couldn't save these settings.";
 
@@ -24,12 +25,13 @@ export function useTeamProfileColor(
 ) {
   const auth = useAuthService();
   const press = useAuthSavePress(auth);
+  const handOver = useEnvironmentHandOver();
   const queries = useQueryClient();
   const viewerId = useCloudChatViewerId();
   const write = useMutation({
     mutationKey: environmentMutationKeys.providersSetColor(),
     retry: false,
-    mutationFn: (request: {
+    mutationFn: async (request: {
       readonly environmentId: string;
       readonly providerId: ProviderId;
       readonly profileId: string;
@@ -48,6 +50,8 @@ export function useTeamProfileColor(
             { profileId: request.profileId, color: request.color },
             null,
           );
+          // This page reads the cloud's list; a computer runs from its own copy.
+          if (result.kind === "ok") await handOver(request.environmentId);
           if (
             result.kind === "failed" ||
             (result.kind !== "ok" && pressedSignInEnded(request.pressed))

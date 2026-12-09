@@ -46,7 +46,9 @@ import { EnvironmentPickUpkeep } from "@/components/settings/environment-picker"
 import { LocalMovePageOr } from "@/components/settings/environment/local-move-page";
 import { StorageSettingsPanel } from "@/components/settings/environment/storage-settings-panel";
 import { MembersSettingsPanel } from "@/components/settings/environment/members-settings-panel";
+import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import { useApplyRequestedSandboxesConfiguration } from "@/hooks/sandboxes/use-apply-requested-sandboxes-configuration";
 import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
@@ -160,9 +162,13 @@ export function SettingsPanelForSection(props: {
   // and there is no arrangement of surfaces that gets two of them.
   useSettingsAnchorReveal(section);
   const Panel = SETTINGS_PANELS[section];
+  const pendingSandboxRequest = useSandboxesPageStore(
+    (state) => section === "sandboxes" && state.requestedConfiguration !== null,
+  );
   return (
     <SettingsSectionContext value={section}>
       <EnvironmentPickUpkeep />
+      {pendingSandboxRequest ? <ApplySandboxesPageRequest /> : null}
       {/* Outside the frame: a Local pick's offer page reads no configuration. */}
       <LocalMovePageOr section={section}>
         <PersonalPageFrame section={section}>
@@ -171,4 +177,10 @@ export function SettingsPanelForSection(props: {
       </LocalMovePageOr>
     </SettingsSectionContext>
   );
+}
+
+// Resolve the destination even when the current Local pick has no Sandboxes page.
+function ApplySandboxesPageRequest(): null {
+  useApplyRequestedSandboxesConfiguration();
+  return null;
 }

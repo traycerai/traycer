@@ -12,6 +12,11 @@ import { nextFrames } from "./fixtures";
 /** `window.__chatScrollProbe`, as the fixture writes it. Declared here once
  *  for every spec in this project: import this module, do not redeclare it. */
 export interface ChatScrollProbe {
+  watchSliceIntegrity?: () => () => {
+    readonly frames: number;
+    readonly emptyHydratedRows: readonly string[];
+    readonly followWithZeroRows: readonly string[];
+  };
   readonly grow: () => void;
   readonly startStream: (intervalMs: number) => void;
   /** Grows the last reply by a whole paragraph each tick. */
@@ -24,6 +29,10 @@ export interface ChatScrollProbe {
   readonly appendTallCardTurn: () => void;
   /** Prepends `paragraphs` paragraphs to the first text of a reply; legacy line only. */
   readonly insertAboveInRow: (messageId: string, paragraphs: number) => void;
+  /** Moves the view up by `delta` and commits an appended turn before the
+   *  browser reports that scroll; returns where the view was moved to. Legacy
+   *  line only. */
+  readonly scrollUpThenCommit: (delta: number) => number;
   readonly hide: (kind: "intact" | "collapse") => void;
   readonly show: () => void;
   /** `true`: the same tab instance mounts again (eviction). `false`: the tab

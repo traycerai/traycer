@@ -1,5 +1,7 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { ProfileRecordEnablementResult } from "@traycer-clients/shared/host-client/provider-profile-enablement";
 import {
   HostRpcError,
   type RequestOfMethod,
@@ -18,12 +20,18 @@ import {
 } from "@/lib/host-error-toast";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
 import {
+  hostLabelAtSentenceStart,
+  hostNameFromLabel,
+} from "@/lib/host/host-name";
+import {
+  handOverToHost,
   onPressedSignIn,
   useAuthSavePress,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useProvidersSetProfileEnabledForClient } from "./use-providers-set-profile-enabled-mutation";
 
 type SetEnabledRequest = RequestOfMethod<
@@ -48,8 +56,9 @@ export function useAccountProfileSetEnabledForClient(
   const queryClient = useQueryClient();
   const hostId = useRequesterHostId(client);
   const press = useAuthSavePress(auth);
+  const hostLabel = useHostDirectoryEntry(hostId)?.label ?? null;
   const record = usePressCapturedMutation<
-    void,
+    boolean,
     HostRpcError,
     SetEnabledRequest & { readonly environmentId: string | undefined },
     PressedCloudSave
@@ -72,6 +81,7 @@ export function useAccountProfileSetEnabledForClient(
           );
           const context = pinnedClient?.getRequestContext() ?? null;
           if (
+            pinnedClient === null ||
             context === null ||
             context.abortSignal.aborted ||
             !context.cloudAuthorized
@@ -90,22 +100,24 @@ export function useAccountProfileSetEnabledForClient(
             { profileId: variables.profileId, enabled: variables.enabled },
             context.abortSignal,
           );
-          if (["ok", "forbidden", "conflict"].includes(result.kind)) {
-            await queryClient.invalidateQueries({
-              queryKey: hostQueryKeys.method<HostRpcRegistry, "providers.list">(
-                hostId,
-                "providers.list",
-                { native: null },
-              ),
-              exact: true,
-            });
-          }
-          if (result.kind === "forbidden") throw enablementError("FORBIDDEN");
-          if (result.kind === "conflict")
-            throw enablementError("binding-changed");
-          if (result.kind === "failed") throw enablementError("RPC_ERROR");
+          return settleOnComputer(
+            queryClient,
+            {
+              client: pinnedClient,
+              hostId,
+              environmentId: variables.environmentId,
+            },
+            result,
+          );
         },
       ),
+    onSuccess: (pickedUp) => {
+      if (pickedUp || hostId === null) return;
+      const computer = hostLabelAtSentenceStart(
+        hostNameFromLabel(hostLabel, hostId),
+      );
+      toast.warning(`Saved. ${computer} hasn't picked up the change yet.`);
+    },
     onError: (error) =>
       toastFromHostError(error, "Couldn't update profile availability."),
   });
@@ -119,6 +131,40 @@ export function useAccountProfileSetEnabledForClient(
       else local.mutate(variables);
     },
   };
+}
+
+/**
+ * The computer runs and refuses turns from its own copy of the list, and
+ * nothing else tells it of the write until the cloud's ring reaches it. It
+ * reads the list again before the switch redraws from it, so the switch
+ * settles on the cloud's answer instead of snapping back. Resolves whether the
+ * computer has read the write.
+ */
+async function settleOnComputer(
+  queryClient: QueryClient,
+  computer: {
+    readonly client: HostClient<HostRpcRegistry>;
+    readonly hostId: string;
+    readonly environmentId: string;
+  },
+  result: ProfileRecordEnablementResult,
+): Promise<boolean> {
+  const pickedUp =
+    result.kind === "ok" &&
+    (await handOverToHost(computer.client, computer.environmentId));
+  if (result.kind !== "failed")
+    await queryClient.invalidateQueries({
+      queryKey: hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+        computer.hostId,
+        "providers.list",
+        { native: null },
+      ),
+      exact: true,
+    });
+  if (result.kind === "forbidden") throw enablementError("FORBIDDEN");
+  if (result.kind === "conflict") throw enablementError("binding-changed");
+  if (result.kind === "failed") throw enablementError("RPC_ERROR");
+  return pickedUp;
 }
 
 function enablementError(

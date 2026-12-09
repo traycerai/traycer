@@ -1790,9 +1790,8 @@ export class TabCommandCoordinator {
     } else if (ref.kind === "epic") {
       const state = useEpicCanvasStore.getState();
       const tab = state.tabsById[ref.id];
-      const canvas = state.canvasByTabId[ref.id] ?? EMPTY_CANVAS;
       if (tab !== undefined)
-        recovery = { kind: "epic", tab, canvas, ...location };
+        recovery = { kind: "epic", tab, canvas: EMPTY_CANVAS, ...location };
     }
     markClosingTabs([ref]);
     this.execute({
@@ -1806,6 +1805,13 @@ export class TabCommandCoordinator {
         withoutTabRecovery(() => this.removeSourceRef(ref, reason)),
     });
     if (recovery?.kind === "epic") {
+      // The close can retire unchecked chats before the header leaves the strip.
+      recovery = {
+        ...recovery,
+        canvas:
+          useEpicCanvasStore.getState().canvasByTabId[recovery.tab.tabId] ??
+          EMPTY_CANVAS,
+      };
       closeNewConversationSandboxStage(recovery.tab.epicId, recovery.tab.tabId);
       useStagedSandboxStore
         .getState()

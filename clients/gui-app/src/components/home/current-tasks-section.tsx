@@ -211,7 +211,10 @@ export function CurrentTasksSection(): ReactNode {
                   items={groups.inProgress}
                   {...groupRowProps}
                   notice={
-                    activityCoverage === "fleet"
+                    // Nothing has answered or failed while `pending`: a
+                    // cold start is still asking, which is no failure.
+                    activityCoverage === "fleet" ||
+                    activityCoverage === "pending"
                       ? null
                       : PARTIAL_ACTIVITY_NOTICE
                   }

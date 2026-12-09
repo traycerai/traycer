@@ -1681,8 +1681,7 @@ refusal streak short of `CONFIRMED_DEATH_REFUSAL_STREAK`, so the lease rests at
 `connecting`); "Connecting to it now." would be false for the resting case
 instead, and that one is the common one, since every registered host holds a
 `connecting` lease until something reports. What carries "not verified from
-here" is the label, the idle tone and the absent dot - the reason this state
-exists at all.
+here" is the label and the idle tone - the reason this state exists at all.
 
 The precedence across the two is one chain, and each step outranks the next for
 a stated reason: **local process read** (a direct read of the service on this
@@ -3206,12 +3205,21 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   candidates - the host-bundled binary, the binary auto-detected on PATH
   (shown by its real absolute path), and any custom paths the user added
   (deletable). The radio picks the active binary; "Add custom path" reveals an
-  inline input with a live `--version` probe. For Antigravity that button is
-  HELD (disabled, the reason as its tooltip): its agent runs as the ACP server
-  its managed pack ships with a companion, and the `agy` CLI users reach for is
-  a different program. `providerSupportsCustomCliPath` mirrors the host's id
-  check of the same name, which refuses the write and reads a path saved
-  earlier as absent. The rail + config area fills the
+  inline input with a live `--version` probe (`providers.detectVersion@1.1`
+  names the provider: for Antigravity the host runs the save's own `agy`
+  identity check, and a path the save would refuse previews that refusal,
+  never a "Detected" version; the picker's floors below do not include
+  `providers.detectVersion@1.1`, and a host that answers only `@1.0` returns
+  no refusal, so its preview is the plain probe and the refusal arrives at the
+  save). A refused save toasts the host's reason after
+  "Couldn't add custom CLI path.". For Antigravity, personal hosts
+  satisfying `ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS` (`providers.list@10.17`,
+  `providers.setSelection@2.4`, `providers.addCustomPath@2.2`,
+  `providers.removeCustomPath@2.2`, `providers.ensurePack@1.1`) manage the `agy`
+  CLI (`antigravity-cli` pack, PATH `agy`, and verified custom `agy >= 1.5.23`
+  paths stored under `antigravityCli` without affecting `agy_acp_server`), and
+  retry targets only `antigravity-cli`; on older hosts or team computers that
+  button stays HELD (disabled, the reason as its tooltip). The rail + config area fills the
   settings scroll container's height (via the shell's `fillHeight`, capped by
   `bodyClassName` max-height) so switching providers never resizes it; the
   config pane - not the outer overlay - owns the scroll, and the height follows
@@ -3657,7 +3665,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   - **API-key providers (Cursor).** Cursor authenticates with an API key rather
     than a CLI login, so it renders an `ApiKeySection` (masked input +
     Save/Clear) when `state.apiKey.supported` — **as the body of Account**
-    (`ProviderApiKeySection` inside `CredentialsManagedInAccountOr`). Cursor
+    (`ProviderApiKeySection`). Cursor
     also has a usage tab; that tab does not hold the key. The key used to sit ABOVE the tab
     bar as its own pre-tab region, which put a provider's only real setting
     outside the tabs that were supposed to hold its settings. Nothing renders
@@ -6723,14 +6731,11 @@ set-state-in-effect` forbids the effect form, and an effect would also
   show Not billing.
   Installation omits the other rate during transitions.
 
-  The header offers one primary action and one More menu. A sandbox's existing
-  lifecycle verbs move here from the former sandbox card: Suspend while awake,
-  Resume while suspended, Start while stopped, or Repair setup when settings
-  did not apply. Other verbs, including Destroy, live in More alongside host
-  maintenance. An out-of-credits sandbox keeps only Destroy. Ordinary hosts
-  offer Update now when due or Make active; maintenance remains in More.
-  Update now uses the same installation gates and callback as the Updates body
-  formerly did and appears exactly once. CLI-floor remedies remain in Updates.
+  The header offers Update now when due and Active or Activate where the host
+  can be selected. A sandbox also offers its lifecycle action: Suspend while
+  awake, Resume while suspended, Start while stopped, or Repair setup when
+  settings did not apply. Other lifecycle and maintenance actions are in More.
+  CLI-floor remedies stay on Updates.
 
   Exceptions sit below the state: offline, update required, settings failure,
   out of credits with whose credits ran out and the removal date, withdrawal and update progress.
@@ -7830,10 +7835,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
   - **Danger zone** (`host-scope/host-danger-zone.tsx`) contains only removal:
     Remove Traycer (local CLI bridge, local host only, never gated on
     reachability), or **Remove from account** (an account write, remote +
-    registered only). A sandbox host is never removed here: one short line
-    points to More in the header to destroy it. Its membership follows the
-    sandbox's lifecycle and the account refuses account removal. Without a
-    removal action or sandbox instruction, the group is absent.
+    registered only), or **Destroy** (the sandbox lifecycle action, with its
+    typed-name confirmation). The group is absent when no removal action is
+    available.
     The account removal action is NEVER called "deregister" in copy - this app
     already uses that word for OS-SERVICE deregistration on the same tab,
     and two destructive controls sharing a verb is how someone reaches for the
@@ -8351,6 +8355,15 @@ construction, not by assumption:
 The settings surface is a real local settings shell; every row is wired into
 runtime behavior. The previously-inert Language, Speed, Show in menu bar, and
 Default workspace mode rows were removed.
+
+- **Antigravity per-account native tabs (`antigravity-account-scope-bar.tsx`)**:
+  Local Antigravity `MCP`, `Plugins`, and `Skills` tabs carry an explicit
+  account selector (`{ kind: "terminal" }` vs `{ kind: "managed", profileId }`)
+  synchronized with `ProviderDetail`'s `selectedProfileId`, disclose shared
+  `~/.gemini` writes when the Terminal account is selected, render `Skills`
+  read-only when the selected account uses the legacy server runtime, and gate
+  tab visibility + pre-send dispatch on `providers.list@10.16` and
+  `providers.nativeMutate@1.6`.
 
 ## Maintenance Note
 
