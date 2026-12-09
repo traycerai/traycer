@@ -1,4 +1,6 @@
 import { use, useState, type ReactNode } from "react";
+import { sessionImportSourcesCopy } from "./session-import-sources-copy";
+import { useAntigravityCliPickerSupport } from "@/components/settings/panels/provider-cli-path-support";
 import {
   Dialog,
   DialogContent,
@@ -69,6 +71,7 @@ function SessionImportDialogBody(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const { scope, hasExplicitPick, onClose } = props;
+  const importsAntigravity = useAntigravityCliPickerSupport(scope.hostId);
   // Read INSIDE the providers, so it is the transport the wizard actually
   // uses. `useScopedStreamBinding` fills its binding in an effect, so the
   // scope can say `ready` for host B while this still names host A - the
@@ -110,8 +113,7 @@ function SessionImportDialogBody(props: {
         <DialogHeader>
           <DialogTitle>Import your work</DialogTitle>
           <DialogDescription>
-            Bring work you already started in Claude Code, Codex, or OpenCode
-            into Traycer as tasks.
+            {sessionImportSourcesCopy(importsAntigravity)}
           </DialogDescription>
         </DialogHeader>
         {/* The pinned filters and footer share the dialog's full width. */}
