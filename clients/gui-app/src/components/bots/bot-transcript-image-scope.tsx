@@ -20,7 +20,14 @@ export function BotTranscriptImageScope(props: {
   const client = useTabHostClient();
   const hostVersion = useHostDirectoryEntry(hostId)?.version ?? null;
   const scope = useMemo<ChatAttachmentScopeValue>(
-    () => ({ epicId: botId, chatId, hostId, hostVersion, client }),
+    () => ({
+      epicId: botId,
+      chatId,
+      hostId,
+      servingHostId: hostId,
+      hostVersion,
+      client,
+    }),
     [botId, chatId, client, hostId, hostVersion],
   );
   return (

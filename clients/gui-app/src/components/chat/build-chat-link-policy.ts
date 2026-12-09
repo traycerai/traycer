@@ -98,13 +98,12 @@ export interface ChatLinkPolicyDeps {
    */
   readonly workspaceClient: HostClient<HostRpcRegistry> | null;
   /**
-   * Traycer cloud serves the chat (read at rest, or its computer offline):
-   * the chat's computer, which resolves artifact paths and holds the
-   * workspace, cannot be asked. An artifact link then resolves against the
-   * open task's projection, and a workspace file link opens its file tile,
-   * which says where the file is, without probing.
+   * The chat's computer, which resolves artifact paths and holds the
+   * workspace, is known to be unreachable. An artifact link then resolves
+   * against the open task's projection, and a workspace file link opens its
+   * file tile, which says where the file is, without probing.
    */
-  readonly readAtRest: boolean;
+  readonly computerUnreachable: boolean;
   readonly navigate: UseNavigateResult<string>;
   /**
    * The Tracy transcript the links are drawn in, taken when the policy is
@@ -217,7 +216,7 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
       return true;
     }
 
-    if (deps.readAtRest) {
+    if (deps.computerUnreachable) {
       if (!openWorkspaceFileUnprobed(deps, lifecycle, link)) {
         lifecycle.onAsyncFailure();
       }
@@ -344,7 +343,7 @@ function resolveAndOpenArtifactLink(
   target: ArtifactLinkTarget,
 ): Promise<void> {
   const { artifactEpicId, resolveHostId, clickToken } = target;
-  if (deps.readAtRest) {
+  if (deps.computerUnreachable) {
     const projected =
       artifactEpicId === deps.openEpicId && deps.epicHandle !== null
         ? projectedArtifactForLinkPath(

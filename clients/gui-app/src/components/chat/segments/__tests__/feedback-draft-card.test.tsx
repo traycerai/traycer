@@ -87,6 +87,7 @@ const SCOPE: ChatAttachmentScopeValue = {
   epicId: "epic-1",
   chatId: "chat-1",
   hostId: "host-1",
+  servingHostId: "host-1",
   hostVersion: null,
   client: null,
 };

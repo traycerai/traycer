@@ -69,7 +69,6 @@ import {
   SnapshotDiffOnComputerBanner,
   SnapshotDiffSourceUnavailableBanner,
 } from "./dead-tile-banner";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { BoundedTileLoad } from "./tile-host-load-state";
 
@@ -212,7 +211,7 @@ function SnapshotDiffTileResolved(props: {
 }): ReactNode {
   const { node, handle, viewTabId } = props;
   const tabHostClient = useTabHostClient();
-  const { hostLabel } = useHostReachability(useTabHostId());
+  const reachability = useHostReachability(useTabHostId());
   const diffViewerPreferences = useDiffViewerPreferences();
   const source = useStore(
     handle.store,
@@ -340,7 +339,7 @@ function SnapshotDiffTileResolved(props: {
   const reads = snapshotDiffReads({
     tileDocument,
     segmentHashes,
-    readAtRest: handle.servingHostId === POOL_HOST_ID,
+    computerUnreachable: reachability.status === "unreachable",
   });
 
   const segmentQuery = useSnapshotDiffQuery({
@@ -424,7 +423,7 @@ function SnapshotDiffTileResolved(props: {
           })}
         />
         <SnapshotDiffOnComputerBanner
-          hostLabel={hostLabel}
+          hostLabel={reachability.hostLabel}
           testId={`snapshot-diff-on-computer-${node.id}`}
         />
       </SnapshotDiffTileShell>
@@ -635,26 +634,25 @@ function snapshotTileDocument(args: {
  * its copy line from the path alone. A hash-backed tile reads its segment by
  * hash, and every other kind resolves the accumulated set.
  *
- * The snapshot blobs live only on the chat's computer, so while Traycer cloud
- * serves the chat (`readAtRest`: read at rest, or its computer offline) no
- * read is sent, and a tile that is not a document names that computer
- * (`onComputer`).
+ * The snapshot blobs live only on the chat's computer, so while that computer
+ * is known to be unreachable no read is sent, and a tile that is not a
+ * document names it (`onComputer`).
  */
 function snapshotDiffReads(args: {
   readonly tileDocument: { readonly filePath: string } | null;
   readonly segmentHashes: { readonly filePath: string } | null;
-  readonly readAtRest: boolean;
+  readonly computerUnreachable: boolean;
 }): {
   readonly segment: boolean;
   readonly cumulative: boolean;
   readonly onComputer: boolean;
 } {
   const diffable = args.tileDocument === null;
-  const sends = diffable && !args.readAtRest;
+  const sends = diffable && !args.computerUnreachable;
   return {
     segment: sends && args.segmentHashes !== null,
     cumulative: sends && args.segmentHashes === null,
-    onComputer: diffable && args.readAtRest,
+    onComputer: diffable && args.computerUnreachable,
   };
 }
 

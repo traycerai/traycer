@@ -7,7 +7,8 @@ import type {
   ChatMcpAppUpdateModelContextRequest,
   ChatMcpAppUpdateModelContextResponse,
 } from "@traycer/protocol/host/chat/mcp-app";
-import { useChatReadAtRest } from "@/components/chat/chat-attachment-scope-context";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useChatComputerUnreachable } from "@/hooks/chats/use-chat-computer-unreachable";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useHostBinding } from "@/lib/host";
@@ -23,11 +24,11 @@ import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
  * without the methods answers `E_HOST_UNSUPPORTED` itself, and the row shows
  * the app read-only from its stored result.
  *
- * While Traycer cloud serves the chat (read at rest, or its computer offline)
- * the app's session is on that computer, which this device cannot reach, so
- * nothing is sent: every call is answered at once with the bridge's own
- * `session-unavailable` refusal, and the row's offline notice names that
- * computer over the app's last result.
+ * The app's session is on the chat's computer. While that computer is known to
+ * be unreachable nothing is sent: every call is answered at once with the
+ * bridge's own `session-unavailable` refusal, and the row's offline notice
+ * names that computer over the app's last result. A tab bound to Traycer cloud
+ * is answered the same way, since no app session is ever on the cloud.
  */
 export interface McpAppRpc {
   readonly callTool: (
@@ -49,7 +50,7 @@ const SESSION_UNAVAILABLE = {
   message: null,
 } as const;
 
-const CHAT_READ_AT_REST_RPC: McpAppRpc = {
+const SESSION_OUT_OF_REACH_RPC: McpAppRpc = {
   callTool: () => Promise.resolve(SESSION_UNAVAILABLE),
   readResource: () => Promise.resolve(SESSION_UNAVAILABLE),
   updateModelContext: () => Promise.resolve(SESSION_UNAVAILABLE),
@@ -59,10 +60,11 @@ export function useMcpAppRpc(): McpAppRpc {
   const override = use(McpAppRpcContext);
   const hostId = use(TabHostContext);
   const binding = useHostBinding();
-  const readAtRest = useChatReadAtRest();
+  const sessionOutOfReach =
+    useChatComputerUnreachable() || hostId === POOL_HOST_ID;
   return useMemo<McpAppRpc>(() => {
     if (override !== null) return override;
-    if (readAtRest) return CHAT_READ_AT_REST_RPC;
+    if (sessionOutOfReach) return SESSION_OUT_OF_REACH_RPC;
     const client =
       hostId === null ? null : resolveNamedHostClient(binding, hostId);
     if (client === null) {
@@ -81,5 +83,5 @@ export function useMcpAppRpc(): McpAppRpc {
       updateModelContext: (params) =>
         client.request("chat.mcpApp.updateModelContext", params),
     };
-  }, [override, readAtRest, hostId, binding]);
+  }, [override, sessionOutOfReach, hostId, binding]);
 }

@@ -13,7 +13,7 @@ import {
 import { documentAssetKindOf } from "@/lib/assets/image-extension-allowlist";
 import { buildSnapshotUnifiedPatch } from "@/lib/diff/snapshot-diff-patch";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import { useChatReadAtRest } from "@/components/chat/chat-attachment-scope-context";
+import { useChatComputerUnreachable } from "@/hooks/chats/use-chat-computer-unreachable";
 import { SnapshotOnComputerLine } from "./snapshot-on-computer-line";
 
 /**
@@ -31,7 +31,7 @@ import { SnapshotOnComputerLine } from "./snapshot-on-computer-line";
  * (`OpenFullDiffControl`), not here.
  */
 export function SnapshotHashInlineDiff(props: SnapshotHashInlineDiffProps) {
-  if (useChatReadAtRest()) return <SnapshotOnComputerLine />;
+  if (useChatComputerUnreachable()) return <SnapshotOnComputerLine />;
   return <SnapshotHashInlineDiffContent {...props} />;
 }
 

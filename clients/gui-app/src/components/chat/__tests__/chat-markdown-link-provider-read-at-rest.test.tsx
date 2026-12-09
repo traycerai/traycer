@@ -110,6 +110,7 @@ function scopeOn(hostId: string): ChatAttachmentScopeValue {
     epicId: OPEN_EPIC_ID,
     chatId: "chat-1",
     hostId,
+    servingHostId: hostId,
     hostVersion: null,
     client: null,
   };

@@ -44,7 +44,7 @@ function hostServesLocalOnlyAttachmentRead(
   scope: ChatAttachmentScopeValue,
 ): boolean {
   const version = readNegotiatedMethodVersion(
-    scope.hostId,
+    scope.servingHostId,
     "epic.readChatAttachment",
   );
   if (version === null || version === false) return false;
@@ -154,7 +154,7 @@ function hostBuildKey(scope: ChatAttachmentScopeValue): string | null {
   // `hostVersion` at all. A newline in either aliases distinct pairs, so an
   // `E_HOST_UNSUPPORTED` verdict learned for one build would suppress
   // attachment fetches for a different one for the rest of the session.
-  return JSON.stringify([scope.hostId, scope.hostVersion]);
+  return JSON.stringify([scope.servingHostId, scope.hostVersion]);
 }
 
 /**

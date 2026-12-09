@@ -1778,9 +1778,11 @@ function checkedHostLocatedOrdinal(
  *
  * Its peer is the one serving this session's transcript, so text and
  * attachments come from one peer: the chat's computer while it is live,
- * Traycer cloud while the chat is read at rest or its computer is offline.
- * Its BUILD, not just its id, goes with it: a peer can be upgraded in place
- * under the same id, and the attachment fetcher remembers its "predates
+ * Traycer cloud while the chat is at rest, its computer is offline or its
+ * computer evicted it. Answers stay keyed by the tile's bound host, so a
+ * rendered image keeps its bytes when the serving peer changes. The peer's
+ * BUILD, not just its id, goes with it: a peer can be upgraded in place under
+ * the same id, and the attachment fetcher remembers its "predates
  * `epic.readChatAttachment`" verdict per build so the upgrade re-probes.
  */
 function useChatTileAttachmentScope(input: {
@@ -1791,19 +1793,26 @@ function useChatTileAttachmentScope(input: {
   readonly chatId: string;
 }): ChatAttachmentScopeValue {
   const { tabHostId, tabHostClient, epicId, chatId } = input;
-  const hostId = input.servingHostId ?? tabHostId;
+  const servingHostId = input.servingHostId ?? tabHostId;
   const binding = useHostBinding();
   const client = useMemo(
     () =>
-      hostId === tabHostId
+      servingHostId === tabHostId
         ? tabHostClient
-        : resolveNamedHostClient(binding, hostId),
-    [binding, hostId, tabHostClient, tabHostId],
+        : resolveNamedHostClient(binding, servingHostId),
+    [binding, servingHostId, tabHostClient, tabHostId],
   );
-  const hostVersion = useHostDirectoryEntry(hostId)?.version ?? null;
+  const hostVersion = useHostDirectoryEntry(servingHostId)?.version ?? null;
   return useMemo(
-    () => ({ epicId, chatId, hostId, hostVersion, client }),
-    [chatId, client, epicId, hostId, hostVersion],
+    () => ({
+      epicId,
+      chatId,
+      hostId: tabHostId,
+      servingHostId,
+      hostVersion,
+      client,
+    }),
+    [chatId, client, epicId, hostVersion, servingHostId, tabHostId],
   );
 }
 

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
-import { cleanup, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render as renderBare, screen } from "@testing-library/react";
 import { documentFileDiffCopy } from "@/lib/chat/file-edit-reason-copy";
 import { SnapshotHashInlineDiff } from "@/components/chat/segments/snapshot-hash-inline-diff";
 import { DEFAULT_DIFF_VIEWER_PREFERENCES } from "@/lib/diff/diff-viewer-preferences";
@@ -67,6 +68,13 @@ afterEach(() => {
     diffViewerPreferences: DEFAULT_DIFF_VIEWER_PREFERENCES,
   });
 });
+
+/** The row reads its chat computer's reachability, a query, as in a chat tile. */
+function render(ui: ReactNode): void {
+  renderBare(
+    <QueryClientProvider client={new QueryClient()}>{ui}</QueryClientProvider>,
+  );
+}
 
 describe("<SnapshotHashInlineDiff />", () => {
   it("renders the PDF copy and disables the snapshot query for a PDF file path", () => {

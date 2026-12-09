@@ -25,10 +25,8 @@ import {
 import type { JsonObject } from "@traycer/protocol/persistence/chat-sync/json";
 import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
 import type { ToolCallMcpAppStamp } from "@traycer/protocol/persistence/epic/content-blocks";
-import {
-  useChatAttachmentScope,
-  useChatReadAtRest,
-} from "@/components/chat/chat-attachment-scope-context";
+import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
+import { useChatComputerUnreachable } from "@/hooks/chats/use-chat-computer-unreachable";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { quotedHostReference } from "@/lib/host/host-name";
@@ -157,7 +155,7 @@ export function McpAppRow(props: McpAppRowProps): ReactNode {
       fallback={props.fallback}
       epicId={scope.epicId}
       chatId={scope.chatId}
-      hostId={scope.hostId}
+      hostId={scope.servingHostId}
     />
   );
 }
@@ -918,7 +916,7 @@ function UnreachableNotice(props: {
   readonly reason: McpAppUnreachableReason;
 }) {
   const copy = UNREACHABLE_COPY[props.reason](props.server);
-  const onComputer = useChatReadAtRest() && props.reason === "offline";
+  const onComputer = useChatComputerUnreachable() && props.reason === "offline";
   return (
     <div
       role="status"
@@ -940,8 +938,8 @@ function UnreachableNotice(props: {
 }
 
 /**
- * The offline detail while Traycer cloud serves the chat: the app's session is
- * on the chat's computer, so the notice names it, as a file-change row does.
+ * The offline detail while the chat's computer is known to be unreachable: the
+ * app's session is on it, so the notice names it, as a file-change row does.
  */
 function AppSessionOnComputerDetail(): ReactNode {
   const { hostLabel } = useHostReachability(useTabHostId());

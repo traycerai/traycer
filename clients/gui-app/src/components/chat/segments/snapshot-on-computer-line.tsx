@@ -4,9 +4,9 @@ import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { quotedHostReference } from "@/lib/host/host-name";
 
 /**
- * A transcript diff in a chat Traycer cloud serves (`useChatReadAtRest`): its
- * snapshot blobs live only on the chat's computer, so the row asks nothing and
- * says where the change is.
+ * A transcript diff whose chat's computer is unreachable
+ * (`useChatComputerUnreachable`): its snapshot blobs live only on that
+ * computer, so the row asks nothing and says where the change is.
  */
 export function SnapshotOnComputerLine(): ReactNode {
   const { hostLabel } = useHostReachability(useTabHostId());

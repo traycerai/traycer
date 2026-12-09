@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { buildSnapshotUnifiedPatch } from "@/lib/diff/snapshot-diff-patch";
 import { useSnapshotDiffQuery } from "@/hooks/snapshots/use-snapshot-diff-query";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
-import { useChatReadAtRest } from "@/components/chat/chat-attachment-scope-context";
+import { useChatComputerUnreachable } from "@/hooks/chats/use-chat-computer-unreachable";
 import { SnapshotOnComputerLine } from "./snapshot-on-computer-line";
 import {
   payloadTruncationNotice,
@@ -177,7 +177,7 @@ function FileChangeInlineDiff(props: { segment: FileChangeSegmentModel }) {
 }
 
 function LiveFileChangeInlineDiff(props: { segment: FileChangeSegmentModel }) {
-  if (useChatReadAtRest()) return <SnapshotOnComputerLine />;
+  if (useChatComputerUnreachable()) return <SnapshotOnComputerLine />;
   return <LiveFileChangeSnapshotDiff segment={props.segment} />;
 }
 

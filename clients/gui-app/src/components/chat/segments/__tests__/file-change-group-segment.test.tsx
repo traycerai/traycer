@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -172,45 +173,47 @@ interface RenderGroupInput {
 
 function renderGroup(input: RenderGroupInput) {
   return render(
-    withArtifactEpicSession(
-      input.epicArtifacts,
-      <TooltipProvider delayDuration={0}>
-        <ResolvedThemeContext.Provider
-          value={{ resolvedTheme: "dark", themePreset: "traycer-green" }}
-        >
-          <ChatRestoreProvider
-            value={{
-              accessRole: input.accessRole,
-              activeHostId: input.activeHostId,
-              activeTurnStatus: input.activeTurnStatus,
-              localSnapshotsClearedAt: input.localSnapshotsClearedAt,
-              restore: input.restore,
-              restoreActionPending: input.restoreActionPending,
-              restoreCheckpoint: input.restoreCheckpoint,
-              accumulatedFileChanges: [],
-              undeliveredChangeCount: 0,
-              accumulatedSetComplete: true,
-              revertFileChanges: () => null,
-            }}
+    <QueryClientProvider client={new QueryClient()}>
+      {withArtifactEpicSession(
+        input.epicArtifacts,
+        <TooltipProvider delayDuration={0}>
+          <ResolvedThemeContext.Provider
+            value={{ resolvedTheme: "dark", themePreset: "traycer-green" }}
           >
-            <FileChangeGroupSegment
-              findUnitId={null}
-              files={input.files}
-              artifacts={groupArtifactFolderChanges(
-                input.artifactRows,
-                (row) => ({
-                  artifactId: row.artifactId,
-                  kind: row.artifactKind,
-                  title: row.title,
-                }),
-              )}
-              checkpointManifest={input.manifest}
-              hasLaterOverlappingChanges={input.hasLaterOverlappingChanges}
-            />
-          </ChatRestoreProvider>
-        </ResolvedThemeContext.Provider>
-      </TooltipProvider>,
-    ),
+            <ChatRestoreProvider
+              value={{
+                accessRole: input.accessRole,
+                activeHostId: input.activeHostId,
+                activeTurnStatus: input.activeTurnStatus,
+                localSnapshotsClearedAt: input.localSnapshotsClearedAt,
+                restore: input.restore,
+                restoreActionPending: input.restoreActionPending,
+                restoreCheckpoint: input.restoreCheckpoint,
+                accumulatedFileChanges: [],
+                undeliveredChangeCount: 0,
+                accumulatedSetComplete: true,
+                revertFileChanges: () => null,
+              }}
+            >
+              <FileChangeGroupSegment
+                findUnitId={null}
+                files={input.files}
+                artifacts={groupArtifactFolderChanges(
+                  input.artifactRows,
+                  (row) => ({
+                    artifactId: row.artifactId,
+                    kind: row.artifactKind,
+                    title: row.title,
+                  }),
+                )}
+                checkpointManifest={input.manifest}
+                hasLaterOverlappingChanges={input.hasLaterOverlappingChanges}
+              />
+            </ChatRestoreProvider>
+          </ResolvedThemeContext.Provider>
+        </TooltipProvider>,
+      )}
+    </QueryClientProvider>,
   );
 }
 
