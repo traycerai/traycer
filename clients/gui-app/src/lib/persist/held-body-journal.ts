@@ -95,6 +95,12 @@ interface HeldEntry {
   readonly epicScope: string;
   /** Clear's revision when the cut became owed; a write racing Clear is dropped. */
   readonly clearRevision: number;
+  /**
+   * The journal's generation when the cut became owed. The web backend's Clear
+   * revision stays 0, so this is what drops a write racing another context's
+   * delete of the database.
+   */
+  readonly generation: number;
   readonly run: HeldRun;
   /** The in-memory history this cut was typed on; the next cut of the run links to it. */
   readonly basis: RendererBodyBasis;
@@ -240,6 +246,8 @@ type JournalOp =
       readonly ref: RecordRef;
       readonly record: PendingImageRecord;
       readonly clearRevision: number;
+      /** The journal's generation when the image was kept. */
+      readonly generation: number;
     }
   | { readonly kind: "delete"; readonly refs: readonly RecordRef[] }
   | HandOffOp;
@@ -486,8 +494,11 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     readonly ready: Promise<boolean>;
   } | null = null;
   let database: Promise<IDBDatabase | null> | null = null;
-  /** Another context is deleting or upgrading the database: this page writes no more. */
-  let closed = false;
+  /**
+   * Bumped when another context deletes the database (Clear local app state):
+   * a write of a record kept before it lands nowhere.
+   */
+  let generation = 0;
   let queue: JournalOp[] = [];
   let flushQueued = false;
   let chain: Promise<void> = Promise.resolve();
@@ -578,8 +589,9 @@ export function createHeldBodyJournal(): HeldBodyJournal {
 
   function openDatabase(): Promise<IDBDatabase | null> {
     const factory = indexedDBFactory();
-    if (closed || factory === undefined) return Promise.resolve(null);
-    database ??= new Promise((resolve) => {
+    if (factory === undefined) return Promise.resolve(null);
+    if (database !== null) return database;
+    const opened = new Promise<IDBDatabase | null>((resolve) => {
       const request = factory.open(HELD_BODY_JOURNAL_DB_NAME, DATABASE_VERSION);
       request.onupgradeneeded = () => {
         for (const name of JOURNAL_STORES)
@@ -588,16 +600,17 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       };
       request.onsuccess = () => {
         const db = request.result;
-        // Clear local app state deletes this database; never block it.
+        // Clear local app state, in this window or another, deletes this
+        // database: never block it, and keep words owed after it.
         db.onversionchange = () => {
-          closed = true;
-          database = null;
           db.close();
+          if (database === opened) database = null;
+          forgetCleared();
         };
         // The browser closed the connection (a storage fault): the next
         // write opens it again.
         db.onclose = () => {
-          database = null;
+          if (database === opened) database = null;
         };
         resolve(db);
       };
@@ -605,16 +618,43 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         appLogger.warn("[held-body-journal] database did not open", {
           error: describeLogError(request.error),
         });
-        database = null;
+        if (database === opened) database = null;
         resolve(null);
       };
     });
-    return database;
+    database = opened;
+    return opened;
   }
 
   /**
-   * A transaction on the journal's store, or null when nothing may be written
-   * here any more (Clear deleted the database, or the page has no IndexedDB).
+   * Another context deleted the database: the records it held are gone, so
+   * this instance forgets every one it knew and every write still to make,
+   * and cuts owed before the delete stay in memory only. A cut that becomes
+   * owed after it is kept again, in the database the next write opens.
+   */
+  function forgetCleared(): void {
+    generation += 1;
+    for (const run of runs)
+      for (const entry of run.entries) entry.released = true;
+    runs.clear();
+    openRuns.clear();
+    entries = new WeakMap();
+    heldIds.clear();
+    dirty.clear();
+    queue = [];
+    takenIds.clear();
+    known.clear();
+    givenBack.clear();
+    deleting.clear();
+    handingOff.clear();
+    heldImages.clear();
+    takenImages.clear();
+    releasedImages.clear();
+  }
+
+  /**
+   * A transaction on the journal's store, or null when the page has no
+   * IndexedDB.
    * A database that did not open, or a connection that cannot start one,
    * throws: a write is then made again in the next round.
    */
@@ -623,7 +663,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
   ): Promise<IDBTransaction | null> {
     const db = await openDatabase();
     if (db === null) {
-      if (closed || indexedDBFactory() === undefined) return null;
+      if (indexedDBFactory() === undefined) return null;
       throw new Error("The held-body journal's database did not open");
     }
     try {
@@ -717,13 +757,11 @@ export function createHeldBodyJournal(): HeldBodyJournal {
   }
 
   function enqueue(op: JournalOp): void {
-    if (closed) return;
     queue.push(op);
     scheduleFlush();
   }
 
   function markDirty(entry: HeldEntry): void {
-    if (closed) return;
     dirty.add(entry);
     scheduleFlush();
   }
@@ -755,7 +793,11 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         case "put":
           // A write racing Clear is dropped. A sign-out or an account switch
           // keeps it: the key names the account.
-          if (!op.entry.released && op.entry.clearRevision === clearRevision)
+          if (
+            !op.entry.released &&
+            op.entry.clearRevision === clearRevision &&
+            op.entry.generation === generation
+          )
             transaction
               .objectStore(CUTS_STORE)
               .put(recordOf(op.entry), [...op.entry.key]);
@@ -763,6 +805,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         case "put-image":
           if (
             op.clearRevision === clearRevision &&
+            op.generation === generation &&
             !releasedImages.has(refId(op.ref))
           )
             transaction
@@ -865,15 +908,54 @@ export function createHeldBodyJournal(): HeldBodyJournal {
   }
 
   /**
-   * A take moved the record at `from` to this writer's `owned`: it is taken
-   * back from a hand-off of this instance's not landed yet, and it is neither
-   * placed nor given back here until its restore settles.
+   * A take moves the record at `from` to this writer's `owned`: it leaves a
+   * hand-off of this instance's not landed yet, and it is neither placed nor
+   * given back here until its restore settles. `undo` gets the steps that put
+   * all of that back, for a take whose transaction does not land.
    */
-  function takeBack(owned: RecordRef, from: RecordRef): void {
-    for (const handOff of handingOff) handOff.refs.delete(refId(owned));
-    known.delete(refId({ ...owned, key: unownedKey(owned.key) }));
-    known.delete(refId(from));
-    givenBack.delete(refId(owned));
+  function takeBack(
+    owned: RecordRef,
+    from: RecordRef,
+    undo: (() => void)[],
+  ): void {
+    const ownedId = refId(owned);
+    for (const handOff of handingOff) {
+      const ref = handOff.refs.get(ownedId);
+      if (ref === undefined) continue;
+      handOff.refs.delete(ownedId);
+      undo.push(() => {
+        handOff.refs.set(ownedId, ref);
+      });
+    }
+    for (const id of [
+      refId({ ...owned, key: unownedKey(owned.key) }),
+      refId(from),
+    ]) {
+      const record = known.get(id);
+      if (record === undefined) continue;
+      known.delete(id);
+      undo.push(() => {
+        known.set(id, record);
+      });
+    }
+    const given = givenBack.get(ownedId);
+    if (given === undefined) return;
+    givenBack.delete(ownedId);
+    undo.push(() => {
+      givenBack.set(ownedId, given);
+    });
+  }
+
+  /** Marks `id` taken in `taken`, with the step that unmarks it. */
+  function markTaken(
+    taken: Set<string>,
+    id: string,
+    undo: (() => void)[],
+  ): void {
+    taken.add(id);
+    undo.push(() => {
+      taken.delete(id);
+    });
   }
 
   /**
@@ -954,8 +1036,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
 
   return {
     hold(accountSubject, epicId, cut) {
-      if (closed || indexedDBFactory() === undefined || entries.has(cut))
-        return;
+      if (indexedDBFactory() === undefined || entries.has(cut)) return;
       // An archive carries words a previous server acknowledged: they are
       // durable on that server and come back with it.
       const held = cut.readHeld?.() ?? null;
@@ -987,6 +1068,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         id: keyId(key),
         epicScope: epicScope(accountSubject, epicId),
         clearRevision: currentClearRevision(),
+        generation,
         run,
         basis: held.basis,
         fields: {
@@ -1021,7 +1103,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     },
 
     releaseEpic(accountSubject, epicId) {
-      if (closed || indexedDBFactory() === undefined) return;
+      if (indexedDBFactory() === undefined) return;
       const scope = epicScope(accountSubject, epicId);
       forgetEpic(scope, true);
       const records = recordsOf(scope);
@@ -1036,7 +1118,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     },
 
     handOff(accountSubject, epicId) {
-      if (closed || indexedDBFactory() === undefined) return;
+      if (indexedDBFactory() === undefined) return;
       const scope = epicScope(accountSubject, epicId);
       forgetEpic(scope, false);
       ensureWriter();
@@ -1055,7 +1137,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     },
 
     handOffGivenBack(accountSubject, epicId) {
-      if (closed || indexedDBFactory() === undefined) return;
+      if (indexedDBFactory() === undefined) return;
       ensureWriter();
       enqueueHandOff(
         accountSubject,
@@ -1072,8 +1154,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     },
 
     take(accountSubject, epicId) {
-      if (closed || indexedDBFactory() === undefined)
-        return Promise.resolve(null);
+      if (indexedDBFactory() === undefined) return Promise.resolve(null);
       const own = ensureWriter();
       const scope = epicScope(accountSubject, epicId);
       return serially(async (): Promise<HeldBodyRestore | null> => {
@@ -1125,6 +1206,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         }
         const bodies = new Map<string, RestoredRun<TakenHeldEdit>[]>();
         const writes: Promise<void>[] = [];
+        const undo: (() => void)[] = [];
         for (const records of byRun.values()) {
           const restored = restoreRun(records);
           if (restored === null) continue;
@@ -1143,8 +1225,8 @@ export function createHeldBodyJournal(): HeldBodyJournal {
                 writes.push(requestDone(store.delete([...key])));
                 writes.push(requestDone(store.put(record, [...owned])));
               }
-              takeBack(cutRef(owned), cutRef(key));
-              takenIds.add(keyId(owned));
+              takeBack(cutRef(owned), cutRef(key), undo);
+              markTaken(takenIds, keyId(owned), undo);
               return { ...edit, key: owned };
             },
           );
@@ -1154,8 +1236,14 @@ export function createHeldBodyJournal(): HeldBodyJournal {
             { artifactId, sequence: restored.sequence, edits },
           ]);
         }
-        await Promise.all(writes);
-        await done;
+        try {
+          await Promise.all([...writes, done]);
+        } catch (error: unknown) {
+          // The records stay where they were, and so does what this instance
+          // knew of them.
+          for (const step of undo.reverse()) step();
+          throw error;
+        }
         if (locks !== null)
           for (const writerId of liveWriters)
             watchWriter(locks, writerId, scope);
@@ -1203,7 +1291,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     },
 
     keepImage(accountSubject, epicId, artifactId, image) {
-      if (closed || indexedDBFactory() === undefined) return { forget() {} };
+      if (indexedDBFactory() === undefined) return { forget() {} };
       const own = ensureWriter();
       const ref: RecordRef = {
         store: PENDING_IMAGES_STORE,
@@ -1223,6 +1311,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
           attachmentHash: image.attachmentHash,
         },
         clearRevision: currentClearRevision(),
+        generation,
       });
       return {
         forget() {
@@ -1234,8 +1323,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     },
 
     takeImages(accountSubject, epicId) {
-      if (closed || indexedDBFactory() === undefined)
-        return Promise.resolve([]);
+      if (indexedDBFactory() === undefined) return Promise.resolve([]);
       const own = ensureWriter();
       const scope = epicScope(accountSubject, epicId);
       return serially(async (): Promise<readonly TakenPendingImage[]> => {
@@ -1281,6 +1369,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
           };
         });
         const writes: Promise<void>[] = [];
+        const undo: (() => void)[] = [];
         const taken = free.map(({ ref, image }): TakenPendingImage => {
           const { key } = ref;
           // Rewritten under this writer in the read's own transaction, as a
@@ -1299,9 +1388,9 @@ export function createHeldBodyJournal(): HeldBodyJournal {
               ),
             );
           }
-          takeBack(owned, ref);
+          takeBack(owned, ref, undo);
           const id = refId(owned);
-          takenImages.add(id);
+          markTaken(takenImages, id, undo);
           return {
             artifactId: key[2],
             image,
@@ -1314,8 +1403,13 @@ export function createHeldBodyJournal(): HeldBodyJournal {
             },
           };
         });
-        await Promise.all(writes);
-        await done;
+        try {
+          await Promise.all([...writes, done]);
+        } catch (error: unknown) {
+          // As for a take of words: nothing it changed here survives.
+          for (const step of undo.reverse()) step();
+          throw error;
+        }
         if (locks !== null)
           for (const writerId of liveWriters)
             watchWriter(locks, writerId, scope);

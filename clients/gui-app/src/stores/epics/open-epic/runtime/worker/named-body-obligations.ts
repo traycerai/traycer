@@ -64,6 +64,12 @@ export interface RestoredBodyEdits {
    * when the room ends, or an edit is retired, before that.
    */
   readonly placed: Promise<boolean>;
+  /**
+   * Whether the body was shown when they were restored: it installs again to
+   * stage them, and takes no typing until then. A body not shown yet stages
+   * them in its first install.
+   */
+  readonly shown: boolean;
 }
 
 export interface StagedBodySettlement {
@@ -1427,7 +1433,11 @@ export function createNamedBodyObligations(options: Options) {
     edits: readonly RestoredRendererEdit[],
   ): RestoredBodyEdits {
     if (!active || !attached || !workerAlive)
-      return { cuts: edits.map(() => null), placed: Promise.resolve(false) };
+      return {
+        cuts: edits.map(() => null),
+        placed: Promise.resolve(false),
+        shown: false,
+      };
     const room = roomFor(key);
     const remembered: RendererEdit[] = [];
     const cuts = edits.map((edit) => {
@@ -1443,13 +1453,14 @@ export function createNamedBodyObligations(options: Options) {
       return cut ?? null;
     });
     workChanged();
+    const shown = room.displayed !== null;
     if (remembered.length === 0)
-      return { cuts, placed: Promise.resolve(false) };
+      return { cuts, placed: Promise.resolve(false), shown };
     const { promise, resolve } = Promise.withResolvers<boolean>();
     room.placements.push({ unstaged: new Set(remembered), settle: resolve });
-    if (room.displayed !== null) room.cursor += 1;
+    if (shown) room.cursor += 1;
     drive(room);
-    return { cuts, placed: promise };
+    return { cuts, placed: promise, shown };
   }
 
   async function acquire(

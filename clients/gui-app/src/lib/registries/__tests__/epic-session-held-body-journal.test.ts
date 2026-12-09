@@ -13,7 +13,10 @@ import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import {
+  deleteDatabaseWhenClosed,
+  installFreshIndexedDb,
+} from "@/lib/composer/__tests__/fake-idb";
 import {
   installFakeWebLocks,
   type FakeWebLocks,
@@ -83,7 +86,10 @@ async function startWorldWhileJournalHeld(
   hold: () => () => void,
 ): Promise<{ readonly world: World; readonly release: () => void }> {
   const release = hold();
-  const held = (timeouts ??= captureTimeouts([RESTORE_HOLD_MS], null));
+  const held = (timeouts ??= captureTimeouts(
+    [RESTORE_HOLD_MS],
+    "open-epic/session-registry.ts",
+  ));
   const opening = startWorld(options);
   await waitFor(() => expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0));
   held.fire(RESTORE_HOLD_MS);
@@ -1054,7 +1060,10 @@ describe("review of the device copy", () => {
     const name = nextName();
     const first = await startWorld({ name, userId: FIRST_ACCOUNT });
     await typeAndNeverConfirm(first);
-    const held = (timeouts ??= captureTimeouts([RESTORE_HOLD_MS], null));
+    const held = (timeouts ??= captureTimeouts(
+      [RESTORE_HOLD_MS],
+      "open-epic/session-registry.ts",
+    ));
     const composing = { open: false };
     const handoffs: RecordingBodyEditorHandoff[] = [];
     const second = await startWorld({
@@ -1105,13 +1114,16 @@ describe("review of the device copy", () => {
     await second.rig.drive();
     expect(second.rig.snapshot().shown).toEqual(line());
   }, 20_000);
-  it("a hand-off that arrives while the first open's install is still to come runs under a bound of its own, and its bound gives the handed-off words back with their record kept", async () => {
+  it("a hand-off that arrives while the first open's install is still to come has no bound over placing, and the first install places the kept and the handed-off words once each", async () => {
     const name = nextName();
     const dead = await startWorld({ name, userId: FIRST_ACCOUNT });
     await typeAndNeverConfirm(dead);
     endProcess();
 
-    const held = (timeouts ??= captureTimeouts([RESTORE_HOLD_MS], null));
+    const held = (timeouts ??= captureTimeouts(
+      [RESTORE_HOLD_MS],
+      "open-epic/session-registry.ts",
+    ));
     const kept = (await journalKeys()).map((key) => key[3]);
     const gate = Promise.withResolvers<void>();
     // The first open read its records in time; its first install is still
@@ -1138,23 +1150,21 @@ describe("review of the device copy", () => {
       expect((await journalKeys()).some((key) => key[3] === "")).toBe(false),
     );
 
-    // The take that placed them is under a bound of its own.
-    await waitFor(() =>
-      expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0),
-    );
-    held.fire(RESTORE_HOLD_MS);
+    // The hand-off's read answered, and no bound is left over its placement.
+    await waitFor(() => expect(held.pending(RESTORE_HOLD_MS)).toBe(0));
     gate.resolve();
     const second = await opening;
-    await waitFor(() =>
-      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
-    );
-    // The handed-off words were given back: their record is still on the
-    // device.
+    await waitFor(() => {
+      const shown = second.rig.snapshot().shown ?? [];
+      expect(second.occurrences(shown, WORDS)).toBe(1);
+      expect(second.occurrences(shown, MORE)).toBe(1);
+    });
+    // Both batches' records are still on the device, until the pool confirms.
     expect(await journalKeys()).toHaveLength(recordsBefore + 1);
     await second.rig.poolAnswers(undefined, undefined);
     const end = second.rig.snapshot();
-    expect(second.occurrences(end.shown ?? [], WORDS)).toBe(1);
-    expect(second.occurrences(end.shown ?? [], MORE)).toBe(0);
+    expect(second.occurrences(end.pool, WORDS)).toBe(1);
+    expect(second.occurrences(end.pool, MORE)).toBe(1);
   }, 20_000);
 
   it("a give-back at an involuntary leave of a task whose own words are still unsent hands off only the given-back words, so the window's discard reaches its own", async () => {
@@ -1283,7 +1293,10 @@ describe("review of the device copy", () => {
     await typeAndNeverConfirm(dead);
     endProcess();
 
-    const held = (timeouts ??= captureTimeouts([RESTORE_HOLD_MS], null));
+    const held = (timeouts ??= captureTimeouts(
+      [RESTORE_HOLD_MS],
+      "open-epic/session-registry.ts",
+    ));
     const kept = (await journalKeys()).map((key) => key[3]);
     const gate = Promise.withResolvers<void>();
     const opening = startWorld({
@@ -1307,5 +1320,79 @@ describe("review of the device copy", () => {
     const end = second.rig.snapshot();
     expect(end.pool).toEqual(line(WORDS));
     expect(second.occurrences(end.shown ?? [], WORDS)).toBe(1);
+  }, 20_000);
+});
+
+describe("audit of the device copy", () => {
+  /** Clear local app state in another window deletes the journal's database. */
+  async function clearJournal(): Promise<void> {
+    await deleteDatabaseWhenClosed("traycer-gui-app:held-body-journal");
+  }
+
+  it("a Clear in another window leaves this window keeping its words: they are on the device and placed once by the next open", async () => {
+    const name = nextName();
+    const cleared = await startWorld({ name, userId: FIRST_ACCOUNT });
+    const kept = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await kept.rig.drive();
+    await clearJournal();
+    expect(cleared.rig.snapshot().shown).toEqual(line());
+
+    await typeAndNeverConfirm(kept);
+    endProcess();
+
+    const next = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await waitFor(() => expect(next.rig.snapshot().shown).toEqual(line(WORDS)));
+    await next.rig.poolAnswers(undefined, undefined);
+    const end = next.rig.snapshot();
+    expect(end.pool).toEqual(line(WORDS));
+    expect(next.occurrences(end.shown ?? [], WORDS)).toBe(1);
+  }, 20_000);
+
+  it("a Clear in another window removes a kept cut for good: no record of it comes back, and its words stay in memory unsent", async () => {
+    const name = nextName();
+    const other = await startWorld({ name, userId: FIRST_ACCOUNT });
+    const typing = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(typing);
+    await clearJournal();
+    await typing.rig.drive();
+
+    expect(await journalKeys()).toEqual([]);
+    expect(typing.rig.snapshot().shown).toEqual(line(WORDS));
+    expect(typing.rig.poolDelivery()).toMatchObject({ owed: true });
+    expect(other.rig.snapshot().shown).toEqual(line());
+  }, 20_000);
+
+  it("words handed to a window whose tile is not open go to the session that replaces its server, and the tile shows them once", async () => {
+    const name = nextName();
+    // A has the task open with its tile closed; C's words are handed to it.
+    const closed = await startWorld({ name, userId: FIRST_ACCOUNT });
+    closed.rig.closeTile();
+    // Its first install of the handed-off words never lands.
+    holdInstalls(closed);
+    const sender = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(sender);
+    const senderWriters = new Set((await journalKeys()).map((key) => key[3]));
+    sender.registry.releaseOpenEpicSession(sender.epicId);
+    await waitFor(async () => {
+      const writers = (await journalKeys()).map((key) => key[3]);
+      expect(writers.length).toBeGreaterThan(0);
+      expect(writers.some((writer) => !senderWriters.has(writer))).toBe(true);
+    });
+    await closed.rig.drive();
+
+    // The task moves to another server before the tile opens.
+    await closed.rig.poolLeaves();
+    await closed.rig.computerSeeds({ paragraphs: line(), position: 72 });
+    await closed.rig.openTile();
+    await waitFor(() =>
+      expect(closed.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await closed.rig.answerCurrentServer();
+    await waitFor(() =>
+      expect(closed.rig.computerSaved()).toEqual(line(WORDS)),
+    );
+    const end = closed.rig.snapshot();
+    expect(closed.occurrences(end.computer, WORDS)).toBe(1);
+    expect(closed.occurrences(end.shown ?? [], WORDS)).toBe(1);
   }, 20_000);
 });
