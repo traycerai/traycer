@@ -71,6 +71,7 @@ function openNewTask(environment: IntroDraftEnvironment): string {
       badgeColor: null,
     },
     undefined,
+    null,
   );
   return useLandingDraftStore.getState().createDraft(null);
 }
@@ -145,6 +146,7 @@ function openPersonal(kind: "task" | "factory"): string {
       badgeColor: kind === "factory" ? "green" : null,
     },
     undefined,
+    null,
   );
   return useLandingDraftStore.getState().createDraft(null);
 }

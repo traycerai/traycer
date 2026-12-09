@@ -124,12 +124,14 @@ export function useOpenIntroDrafts(): readonly IntroDraft[] {
 
 /**
  * Open the person's new task or factory: the open draft of that kind when
- * there is one, else a fresh draft marked with `spec`.
+ * there is one, else a fresh draft marked with `spec`, which `onMarked`
+ * hears.
  */
 export function openIntroDraft(
   navigate: UseNavigateResult<string>,
   spec: IntroDraftSpec,
   options: { readonly replace: boolean } | undefined,
+  onMarked: ((draftId: string) => void) | null,
 ): void {
   const existing = openIntroDraftId(spec.kind);
   if (existing !== null) {
@@ -140,7 +142,7 @@ export function openIntroDraft(
     useLandingDraftStore.getState().drafts.map((draft) => draft.id),
   );
   navigateToTabIntent(navigate, newDraftTabIntent(null), options);
-  claimOpenedDraft(before, spec);
+  claimOpenedDraft(before, spec, onMarked);
 }
 
 /** Who owns a computer, or `unknown` while that has not been read. */
@@ -481,7 +483,7 @@ export function markIntroDraft(draftId: string, spec: IntroDraftSpec): void {
 export function markOpenedDraftAsNewTask(
   draftId: string,
   spec: IntroDraftSpec,
-): void {
+): boolean {
   const draft = useLandingDraftStore
     .getState()
     .drafts.find((candidate) => candidate.id === draftId);
@@ -490,9 +492,37 @@ export function markOpenedDraftAsNewTask(
     draft.intro !== undefined ||
     !isLandingDraftEmpty(draft)
   ) {
-    return;
+    return false;
   }
   markIntroDraft(draftId, spec);
+  return true;
+}
+
+/**
+ * Give new task `draftId` the environment of `spec` while it is still empty:
+ * it was marked before the environments were read, and nothing in it depends
+ * on where it was marked. A draft with anything in it, or no longer a new
+ * task, is left as it is.
+ */
+export function remarkEmptyNewTaskDraft(
+  draftId: string,
+  spec: IntroDraftSpec,
+): void {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((candidate) => candidate.id === draftId);
+  const intro = draft?.intro;
+  if (
+    draft === undefined ||
+    intro === undefined ||
+    intro.kind !== "task" ||
+    !isLandingDraftEmpty(draft)
+  ) {
+    return;
+  }
+  const next = { ...intro, environment: spec.environment };
+  if (sameLandingDraftIntro(next, intro)) return;
+  useLandingDraftStore.getState().setDraftIntro(draftId, next);
 }
 
 /**
@@ -503,9 +533,11 @@ export function markOpenedDraftAsNewTask(
 function claimOpenedDraft(
   before: ReadonlySet<string>,
   spec: IntroDraftSpec,
+  onMarked: ((draftId: string) => void) | null,
 ): void {
   const mark = (draftId: string): void => {
     markIntroDraft(draftId, spec);
+    onMarked?.(draftId);
   };
   const opened = openedDraftId(before);
   if (opened !== null) {

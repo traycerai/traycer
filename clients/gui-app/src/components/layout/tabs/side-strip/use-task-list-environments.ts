@@ -28,6 +28,23 @@ const NO_LOCAL_HOSTS: readonly TaskListLocalHost[] = [];
  * still two groups.
  */
 export function useTaskListEnvironments(): readonly TaskListEnvironmentOption[] {
+  return useTaskListEnvironmentsRead().environments;
+}
+
+/** The list's environments, and how far the directory behind them has got. */
+export interface TaskListEnvironmentsRead {
+  readonly environments: readonly TaskListEnvironmentOption[];
+  /** The directory has answered: Personal and the teams are the real ones. */
+  readonly answered: boolean;
+  /**
+   * Nothing more is coming for now: the directory answered, failed, or is
+   * not read at all (signed out, or no host to ask).
+   */
+  readonly settled: boolean;
+}
+
+/** {@link useTaskListEnvironments}, with where its directory read stands. */
+export function useTaskListEnvironmentsRead(): TaskListEnvironmentsRead {
   const query = useEnvironmentListQuery(true);
   const directory = query.data?.environments ?? EMPTY_DIRECTORY;
   const appHostId = useEffectiveHostId();
@@ -42,9 +59,17 @@ export function useTaskListEnvironments(): readonly TaskListEnvironmentOption[] 
     [appHostId, filedHostIds],
   );
   const localHosts = useHostNames(hostIds);
-  return useMemo(
+  const environments = useMemo(
     () => taskListEnvironments(directory, localHosts),
     [directory, localHosts],
+  );
+  const answered = query.data !== undefined;
+  // A query that is not running and has nothing is not going to run: it is
+  // disabled until a sign-in or a host makes it possible.
+  const settled = answered || query.isError || query.fetchStatus === "idle";
+  return useMemo(
+    () => ({ environments, answered, settled }),
+    [environments, answered, settled],
   );
 }
 
