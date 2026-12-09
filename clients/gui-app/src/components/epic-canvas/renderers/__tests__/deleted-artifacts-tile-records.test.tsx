@@ -64,6 +64,7 @@ const state = vi.hoisted(() => ({
   onPreviewRead: () => {},
   /** While set, a preview read is not answered until it settles. */
   holdPreview: null as Promise<void> | null,
+  failPreview: false,
   answerRevive: (_params: unknown): Promise<unknown> =>
     Promise.reject(new Error("no revive answer set")),
 }));
@@ -95,6 +96,7 @@ const hostClient = vi.hoisted(() => {
     if (method === "epic.deletedArtifacts.read") {
       state.previewReads.push(params);
       state.onPreviewRead();
+      if (state.failPreview) return Promise.reject(new Error("preview failed"));
       const read = params as { artifactId: string; deleteId: string };
       return (state.holdPreview ?? Promise.resolve()).then(
         () =>
@@ -269,6 +271,7 @@ beforeEach(() => {
   state.previewReads = [];
   state.onPreviewRead = () => {};
   state.holdPreview = null;
+  state.failPreview = false;
   queryClient = createAppQueryClient();
   // The app's one retry of a failed read, without its wait.
   queryClient.setDefaultOptions({
@@ -330,6 +333,35 @@ const loadMore = (): HTMLElement | null =>
   screen.queryByRole("button", { name: "Load more" });
 
 describe("the Deleted tile on records", () => {
+  it("shows progress while retrying a failed refresh of a preview", async () => {
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    state.previews.set(`${plan.artifactId}:${plan.deleteId}`, {
+      source: "records",
+      kind: "markdown",
+      markdown: "Saved plan",
+    });
+    await renderTile([]);
+    await screen.findByText("Saved plan");
+    state.failPreview = true;
+    await act(() =>
+      queryClient.invalidateQueries({
+        predicate: (query) =>
+          JSON.stringify(query.queryKey).includes("epic.deletedArtifacts.read"),
+      }),
+    );
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    state.failPreview = false;
+    const release = Promise.withResolvers<void>();
+    state.holdPreview = release.promise;
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry.hasAttribute("disabled")).toBe(true));
+    expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    release.resolve();
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull(),
+    );
+  });
   it("shows progress while loading a later page", async () => {
     state.pages.set(null, {
       entries: [entry("Newest", 1, "spec")],

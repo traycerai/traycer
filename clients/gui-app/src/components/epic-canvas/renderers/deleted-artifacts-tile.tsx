@@ -366,6 +366,7 @@ function DeletedArtifactsTileContent(props: {
           namesKinds={support.namesKinds}
           selectedArtifactId={selected?.artifactId ?? null}
           loading={deleted.isLoading}
+          fetching={deleted.isFetching}
           failed={deleted.isError}
           canRestore={canRestore}
           restoringObjectIds={objectRestores.restoring}
@@ -756,6 +757,7 @@ function RecordsDeletedMarkdownPreview(props: {
         {preview.isError ? (
           <PreviewFailed
             copy="Couldn't load this preview."
+            fetching={preview.isFetching}
             onRetry={() => {
               void preview.refetch();
             }}
@@ -871,6 +873,7 @@ function DeletedArtifactVersionPreviewPane(props: {
       entry={props.entry}
       markdown={canReadBlob ? (preview.data?.markdown ?? null) : null}
       loading={canReadBlob ? preview.isLoading : false}
+      fetching={canReadBlob ? preview.isFetching : false}
       failed={canReadBlob ? preview.isError : false}
       unavailable={!canReadBlob}
       onRetry={() => {
@@ -888,6 +891,7 @@ function DeletedArtifactList(props: {
   readonly namesKinds: boolean;
   readonly selectedArtifactId: string | null;
   readonly loading: boolean;
+  readonly fetching: boolean;
   readonly failed: boolean;
   readonly canRestore: boolean;
   readonly restoringObjectIds: ReadonlySet<string>;
@@ -913,8 +917,16 @@ function DeletedArtifactList(props: {
             variant="outline"
             size="sm"
             className="mt-2"
+            disabled={props.fetching}
             onClick={props.onRetry}
           >
+            {props.fetching ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
             Retry
           </Button>
         </div>
@@ -1049,6 +1061,7 @@ function DeletedArtifactPreviewHeader(props: {
 
 function PreviewFailed(props: {
   readonly copy: string;
+  readonly fetching: boolean;
   readonly onRetry: () => void;
 }): ReactNode {
   return (
@@ -1058,8 +1071,16 @@ function PreviewFailed(props: {
         variant="outline"
         size="sm"
         className="mt-2"
+        disabled={props.fetching}
         onClick={props.onRetry}
       >
+        {props.fetching ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
         Retry
       </Button>
     </div>
@@ -1070,6 +1091,7 @@ function DeletedArtifactPreview(props: {
   readonly entry: DeletedArtifactEntry | null;
   readonly markdown: string | null;
   readonly loading: boolean;
+  readonly fetching: boolean;
   readonly failed: boolean;
   readonly unavailable: boolean;
   readonly onRetry: () => void;
@@ -1097,6 +1119,7 @@ function DeletedArtifactPreview(props: {
         {props.failed ? (
           <PreviewFailed
             copy="Couldn't load this artifact's saved body."
+            fetching={props.fetching}
             onRetry={props.onRetry}
           />
         ) : null}
@@ -1214,6 +1237,7 @@ function DeletedObjectContent(props: {
     return (
       <PreviewFailed
         copy="Couldn't load this preview."
+        fetching={read.isFetching}
         onRetry={() => {
           const hostId = client?.getActiveHostId() ?? null;
           if (showHostUpdateNeededForGesture(hostId)) return;
@@ -1315,12 +1339,22 @@ function ReachableDeletedObject(props: {
     // A download that failed may succeed when asked again; the others say
     // the host has no copy it can read.
     return reach.data.reason === "failed" ? (
-      <PreviewFailed copy="Couldn't load this preview." onRetry={retry} />
+      <PreviewFailed
+        copy="Couldn't load this preview."
+        fetching={reach.isFetching}
+        onRetry={retry}
+      />
     ) : (
       <PreviewNote copy={NO_SAVED_COPY_COPY} />
     );
   }
   if (reach.isError)
-    return <PreviewFailed copy="Couldn't load this preview." onRetry={retry} />;
+    return (
+      <PreviewFailed
+        copy="Couldn't load this preview."
+        fetching={reach.isFetching}
+        onRetry={retry}
+      />
+    );
   return <PreviewNote copy="Loading preview…" />;
 }
