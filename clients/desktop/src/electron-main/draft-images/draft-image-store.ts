@@ -216,7 +216,8 @@ class Mutex {
  *
  * Collection: only `collect` deletes, one pass at a time, and only a hash
  * that no persisted row names, no live window roots when polled, and nothing
- * put or read since the pass began. Every operation's decision runs one at a
+ * put or read since the pass began or still being written when it began.
+ * Every operation's decision runs one at a
  * time, behind the clear.
  */
 export class DraftImageStore {
@@ -324,8 +325,9 @@ export class DraftImageStore {
       );
       if (hold !== null) return hold;
     }
-    // At once, for a pass deciding now, and again in this put's turn, for a
-    // pass that claimed while it waited.
+    // At once, for a pass deciding now; in this put's turn, for a pass that
+    // claimed while it waited; and once stored, for a pass that claimed while
+    // it wrote, whose listing may already show the file.
     this.touch(hash);
     return this.serialized(async (fence) => {
       this.touch(hash);
@@ -336,9 +338,10 @@ export class DraftImageStore {
       if (await this.exists(path)) {
         // An earlier put may have renamed and then failed its folder sync.
         await syncDirectory(this.directory);
-        return { kind: "stored" };
+      } else {
+        await this.writeDurably(path, bytes);
       }
-      await this.writeDurably(path, bytes);
+      this.touch(hash);
       return { kind: "stored" };
     });
   }
