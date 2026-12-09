@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.pm.ApplicationInfo;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Process;
@@ -91,9 +92,7 @@ public class HostPageActivity extends ComponentActivity {
             end("failed");
             return;
         }
-        // Android 15 draws every app edge to edge, so the bars are laid the
-        // same way on every version and the page is inset from them below.
-        EdgeToEdge.enable(this);
+        layOutWindow(this);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -180,6 +179,18 @@ public class HostPageActivity extends ComponentActivity {
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(frame);
         webView.loadUrl(intent.getStringExtra(EXTRA_URL));
+    }
+
+    /**
+     * From Android 15 the system draws every app under the bars, and the
+     * window is set up for that. Earlier versions keep the bars and the layout
+     * they always had: the window there fits inside the bars, so the page
+     * frame receives no bar insets.
+     */
+    static void layOutWindow(ComponentActivity activity) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            EdgeToEdge.enable(activity);
+        }
     }
 
     /**

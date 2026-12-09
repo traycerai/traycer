@@ -51,6 +51,15 @@ it("links a bare URL whose host is a bracketed IPv6 address, leaving the sentenc
   );
 });
 
+it("leaves a bracketed host no browser can open as plain text", () => {
+  const text =
+    "Not addresses: http://[:]/, http://[1:2:3]/ and http://[fe80::1%25en0]/";
+  const view = renderMarkdown(text);
+
+  expect(screen.queryAllByRole("link")).toEqual([]);
+  expect(view.container.textContent).toBe(text);
+});
+
 it("keeps a bracketed URL in code as written, and a written link as one working link", () => {
   renderMarkdown(
     "Run `curl http://[::]:5173/`, open <http://[::1]:8000/> or [the docs](http://[2001:db8::1]/docs)",
