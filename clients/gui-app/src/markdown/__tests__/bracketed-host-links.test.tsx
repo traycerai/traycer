@@ -88,7 +88,11 @@ it("leaves the sentence a `)` the URL did not open, and keeps one it did", () =>
   expect(view.container.textContent).toBe(text);
 });
 
-it("trims a long run of trailing `)` in time linear in its length", () => {
+/** Runs the plugin alone over one paragraph, so the time is the trim's. */
+function linkParagraph(text: string): {
+  readonly children: Root["children"];
+  readonly elapsedMs: number;
+} {
   const tree: Root = {
     type: "root",
     children: [
@@ -96,18 +100,17 @@ it("trims a long run of trailing `)` in time linear in its length", () => {
         type: "element",
         tagName: "p",
         properties: {},
-        children: [
-          { type: "text", value: `http://[::1]/${")".repeat(32_000)}` },
-        ],
+        children: [{ type: "text", value: text }],
       },
     ],
   };
-
   const startedAt = performance.now();
   rehypeBracketedHostLinks()(tree);
-  const elapsedMs = performance.now() - startedAt;
+  return { children: tree.children, elapsedMs: performance.now() - startedAt };
+}
 
-  expect(tree.children).toEqual([
+function linkedParagraph(url: string, rest: string): Root["children"] {
+  return [
     {
       type: "element",
       tagName: "p",
@@ -116,12 +119,34 @@ it("trims a long run of trailing `)` in time linear in its length", () => {
         {
           type: "element",
           tagName: "a",
-          properties: { href: "http://[::1]/" },
-          children: [{ type: "text", value: "http://[::1]/" }],
+          properties: { href: url },
+          children: [{ type: "text", value: url }],
         },
-        { type: "text", value: ")".repeat(32_000) },
+        { type: "text", value: rest },
       ],
     },
-  ]);
+  ];
+}
+
+it.each([
+  {
+    tail: "32,000 `)`",
+    url: "http://[::1]/",
+    rest: ")".repeat(32_000),
+  },
+  {
+    tail: "32,000 `.`",
+    url: "http://[::1]/",
+    rest: ".".repeat(32_000),
+  },
+  {
+    tail: "16,000 `.)` after a `)` the URL opened",
+    url: "http://[::1]/a(b)",
+    rest: ".)".repeat(16_000),
+  },
+])("trims a tail of $tail in time linear in its length", ({ url, rest }) => {
+  const { children, elapsedMs } = linkParagraph(`${url}${rest}`);
+
+  expect(children).toEqual(linkedParagraph(url, rest));
   expect(elapsedMs).toBeLessThan(50);
 });
