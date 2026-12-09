@@ -6,7 +6,7 @@ import {
 } from "@/lib/sandboxes/chat-sandbox-state";
 import { PendingSandboxSendForChat } from "@/components/sandboxes/pending-sandbox-sends";
 import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
+import { PublishedFeedbackDraftContext } from "@/components/chat/segments/published-feedback-draft-context";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { use, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
@@ -666,8 +666,11 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
           tabId={props.viewTabId}
           owner={owner}
         >
-          {/* A published copy is read, never acted on. */}
-          <ChatStatusReadOnlyContext value>
+          <PublishedFeedbackDraftContext
+            value={
+              owner.sandbox.composer.kind === "wake" ? "held" : "read-only"
+            }
+          >
             <ChatTileSessionView
               cloudChat={matchingCloudChat ?? undefined}
               ownerHostId={node.ownerHostId}
@@ -692,7 +695,7 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
                 }),
               )}
             />
-          </ChatStatusReadOnlyContext>
+          </PublishedFeedbackDraftContext>
         </PublishedSandboxStateLine>
         <ChatSandboxFooter line={owner.sandbox.line} />
       </div>
@@ -740,8 +743,11 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
           tabId={props.viewTabId}
           owner={owner}
         >
-          {/* A published copy is read, never acted on. */}
-          <ChatStatusReadOnlyContext value>
+          <PublishedFeedbackDraftContext
+            value={
+              owner.sandbox.composer.kind === "wake" ? "held" : "read-only"
+            }
+          >
             <ChatTileSessionView
               cloudChat={matchingCloudChat ?? undefined}
               ownerHostId={node.ownerHostId}
@@ -770,7 +776,7 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
                 }),
               )}
             />
-          </ChatStatusReadOnlyContext>
+          </PublishedFeedbackDraftContext>
         </PublishedSandboxStateLine>
       </PublishedChatSourceProvider>
       <ChatSandboxFooter line={owner.sandbox.line} />

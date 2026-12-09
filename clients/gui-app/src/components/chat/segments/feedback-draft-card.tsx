@@ -1,4 +1,4 @@
-import { useContext, useId, useState, type ReactNode } from "react";
+import { use, useContext, useId, useState, type ReactNode } from "react";
 import { MessageSquareText } from "lucide-react";
 import { create, useStore } from "zustand";
 import type { ToolCallFeedbackDraftStamp } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -7,6 +7,8 @@ import {
   useChatTileSession,
   type ChatTileSessionValue,
 } from "@/components/chat/chat-tile-session-context";
+import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
+import { PublishedFeedbackDraftContext } from "./published-feedback-draft-context";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useChatComputerOutOfReach } from "@/hooks/chats/use-chat-computer-out-of-reach";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
@@ -100,7 +102,28 @@ interface FeedbackDraftCardProps {
 export function FeedbackDraftCard(props: FeedbackDraftCardProps): ReactNode {
   const session = useChatTileSession();
   const readOnly = useContext(ChatStatusReadOnlyContext);
-  if (session === null || readOnly) {
+  const published = use(PublishedFeedbackDraftContext);
+  const scope = useChatAttachmentScope();
+  if (published === "held" && scope !== null) {
+    return (
+      <FeedbackDraftView
+        {...props}
+        live={{
+          blockRef: {
+            epicId: scope.epicId,
+            chatId: scope.chatId,
+            blockId: props.id,
+          },
+          client: null,
+          readOnly: null,
+          held: "published-copy",
+          isPending: false,
+          decide: noDecision,
+        }}
+      />
+    );
+  }
+  if (session === null || readOnly || published === "read-only") {
     return <FeedbackDraftView {...props} live={null} />;
   }
   return (
@@ -218,8 +241,18 @@ function liveReadOnlyReason(
   return null;
 }
 
-/** The controls are shown, disabled, for this reason. See {@link feedbackDraftHold}. */
-export type FeedbackDraftHold = "computer-unreachable" | "served-by-cloud";
+/**
+ * The controls are shown, disabled, for this reason: see
+ * {@link feedbackDraftHold}, and `"published-copy"` for one's own published
+ * copy whose resting sandbox the composer wakes.
+ */
+export type FeedbackDraftHold =
+  | "computer-unreachable"
+  | "served-by-cloud"
+  | "published-copy";
+
+/** A held card's controls are disabled, so nothing decides. */
+function noDecision(): void {}
 
 export interface LiveDraftActions {
   readonly blockRef: FeedbackDraftBlockRef;
@@ -336,7 +369,9 @@ function FeedbackDraftActions(props: {
     draft.suggestDiagnostics,
   );
   const checkboxId = useId();
-  const sessionReadOnly = useContext(ChatStatusReadOnlyContext);
+  const sessionReadOnly =
+    useContext(ChatStatusReadOnlyContext) ||
+    use(PublishedFeedbackDraftContext) === "read-only";
   const readOnly: FeedbackDraftReadOnlyReason | null =
     live === null ? "no-chat" : live.readOnly;
   if (live === null || readOnly !== null) {
