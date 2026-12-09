@@ -623,8 +623,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "agent.listHarnessModels": "target-host",
   "agent.listProviderProfiles": "target-host",
   "agent.resolveMessagePeer": "target-host",
-  // The computer the asking surface is on answers which agent a reference
-  // names, never the pool: only a host can answer as its own tools do.
   "agent.resolveReference": "addressed-peer",
   "agent.roles.claim": "target-host",
   "agent.roles.list": "target-host",
