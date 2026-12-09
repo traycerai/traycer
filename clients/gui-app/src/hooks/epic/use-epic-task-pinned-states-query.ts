@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import {
   POOL_HOST_ID,
   type HostDirectoryEntry,
@@ -737,8 +737,15 @@ export function useRetryUnansweredTaskPinReading(
 ): (epicId: string) => void {
   const queryClient = useQueryClient();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  // The same chunks `useEpicTaskPinnedStates` asks in, for the same ids.
+  // The same chunks `useEpicTaskPinnedStates` asks in, for the same ids. Read
+  // when a menu opens, not closed over: the chunks change whenever the strip's
+  // task list does, and a callback that changed with them would hand every
+  // tab new props.
   const chunks = useMemo(() => taskPinReadingChunks(epicIds), [epicIds]);
+  const chunksRef = useRef(chunks);
+  useLayoutEffect(() => {
+    chunksRef.current = chunks;
+  }, [chunks]);
   return useCallback(
     (epicId: string) => {
       if (userId === null) return;
@@ -752,7 +759,9 @@ export function useRetryUnansweredTaskPinReading(
       const asksForPinReading = (query: Query): boolean =>
         epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) &&
         pinReadingQueryAsksFor(query.queryKey, epicId);
-      const stripChunk = chunks.find((chunk) => chunk.includes(epicId));
+      const stripChunk = chunksRef.current.find((chunk) =>
+        chunk.includes(epicId),
+      );
       const localHomed =
         queryClient
           .getQueryCache()
@@ -784,7 +793,7 @@ export function useRetryUnansweredTaskPinReading(
         { cancelRefetch: false },
       );
     },
-    [chunks, queryClient, userId],
+    [queryClient, userId],
   );
 }
 

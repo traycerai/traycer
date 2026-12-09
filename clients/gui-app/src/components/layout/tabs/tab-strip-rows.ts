@@ -1,3 +1,4 @@
+import { shallow } from "zustand/shallow";
 import type { StripItem } from "@/stores/tabs/layout";
 import {
   drawnTabGroup,
@@ -6,6 +7,7 @@ import {
   type TabGroup,
   type TabGroups,
 } from "@/stores/tabs/tab-groups";
+import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 
@@ -90,5 +92,63 @@ export function taskPinReadOf(
   return {
     taskPinnedState: taskPinnedStates.get(tab.epicId) ?? null,
     isTaskPinPending: pendingSetPinnedEpicIds.has(tab.epicId),
+  };
+}
+
+/** The tabs a strip item draws: its own, or a split's tab members. */
+export function stripItemTabs(item: HeaderStripItem): ReadonlyArray<HeaderTab> {
+  if (item.kind === "tab") return [item.tab];
+  return [item.left, item.right].flatMap((member) =>
+    member.kind === "tab" ? [member.tab] : [],
+  );
+}
+
+/** The props a strip item reads its tabs' pin facts from. */
+export interface StripItemPinProps {
+  readonly taskPinnedStates: ReadonlyMap<string, TaskPinnedState>;
+  readonly pendingSetPinnedEpicIds: ReadonlySet<string>;
+}
+
+function samePinnedState(
+  a: TaskPinnedState | null,
+  b: TaskPinnedState | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return shallow(a, b);
+}
+
+/**
+ * `memo` equality for a strip item that reads its tabs' pins from the strip's
+ * batched pin state: every other prop by identity, the pin facts by value for
+ * `tabsOf(next)` only. The batch is rebuilt, entries included, whenever the
+ * strip's task list changes, so comparing the maps by identity redrew every
+ * tab when one was opened or closed.
+ */
+export function stripItemPinPropsEqual<P extends StripItemPinProps>(
+  tabsOf: (props: P) => ReadonlyArray<HeaderTab>,
+): (prev: P, next: P) => boolean {
+  return (prev, next) => {
+    for (const key of Object.keys(next) as Array<keyof P>) {
+      if (key === "taskPinnedStates" || key === "pendingSetPinnedEpicIds")
+        continue;
+      if (!Object.is(prev[key], next[key])) return false;
+    }
+    if (Object.keys(prev).length !== Object.keys(next).length) return false;
+    return tabsOf(next).every((tab) => {
+      const before = taskPinReadOf(
+        tab,
+        prev.taskPinnedStates,
+        prev.pendingSetPinnedEpicIds,
+      );
+      const after = taskPinReadOf(
+        tab,
+        next.taskPinnedStates,
+        next.pendingSetPinnedEpicIds,
+      );
+      return (
+        before.isTaskPinPending === after.isTaskPinPending &&
+        samePinnedState(before.taskPinnedState, after.taskPinnedState)
+      );
+    });
   };
 }
