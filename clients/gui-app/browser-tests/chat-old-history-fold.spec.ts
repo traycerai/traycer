@@ -22,8 +22,9 @@ declare global {
 
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
 
-async function openFixture(page: Page): Promise<void> {
-  await page.goto(fixture("chat-old-history-fold"));
+/** `after`: how many exchanges the person has had since her first message. */
+async function openFixture(page: Page, after: number): Promise<void> {
+  await page.goto(`${fixture("chat-old-history-fold")}?after=${String(after)}`);
   await page.waitForFunction(() => window.__foldProbe?.ready === true);
   await expect(page.locator(SCROLLER)).toBeVisible();
   await nextFrames(page, 3);
@@ -56,7 +57,7 @@ const fold = (page: Page) => page.getByTestId("old-history-fold");
 test("an old chat with nothing sent since draws its old answers, with no fold", async ({
   page,
 }) => {
-  await openFixture(page);
+  await openFixture(page, 0);
 
   await expect(oldAnswer(page).first()).toBeVisible();
   await expect(fold(page)).toHaveCount(0);
@@ -66,7 +67,7 @@ test("an old chat with nothing sent since draws its old answers, with no fold", 
 test("once its host records the cut, the old conversation folds into one block and the reader stays at the bottom", async ({
   page,
 }) => {
-  await openFixture(page);
+  await openFixture(page, 0);
 
   await setOldHistory(page, "folded");
 
@@ -79,7 +80,7 @@ test("once its host records the cut, the old conversation folds into one block a
 });
 
 test("the fold eases in rather than appearing at once", async ({ page }) => {
-  await openFixture(page);
+  await openFixture(page, 0);
 
   await setOldHistory(page, "folded");
 
@@ -99,7 +100,7 @@ test("the fold eases in rather than appearing at once", async ({ page }) => {
 test("pressing the fold opens the old answers and pressing it again closes them", async ({
   page,
 }) => {
-  await openFixture(page);
+  await openFixture(page, 0);
   await setOldHistory(page, "folded");
   await expect(fold(page)).toHaveCount(1);
   await nextFrames(page, 3);
@@ -124,13 +125,103 @@ test("pressing the fold opens the old answers and pressing it again closes them"
   await expect(fold(page)).toHaveCount(1);
 });
 
+/** The number in the first visible old answer, or in the new replies. */
+async function visibleNumbers(
+  page: Page,
+  pattern: RegExp,
+): Promise<readonly number[]> {
+  const texts = await page.getByText(pattern).evaluateAll((nodes) =>
+    nodes.flatMap((node) => {
+      const box = node.getBoundingClientRect();
+      const scroller = document.querySelector(
+        '[data-testid="chat-messages-scroll"]',
+      );
+      if (scroller === null) return [];
+      const frame = scroller.getBoundingClientRect();
+      return box.bottom > frame.top && box.top < frame.bottom
+        ? [node.textContent]
+        : [];
+    }),
+  );
+  return texts.map((text) => Number(/\d+/u.exec(text)?.[0]));
+}
+
+/** Wheel up from the bottom until `reached` says the reader is where wanted. */
+async function wheelUpUntil(
+  page: Page,
+  reached: () => Promise<boolean>,
+): Promise<void> {
+  const frame = await centreOf(page.locator(SCROLLER));
+  await page.mouse.move(frame.x, frame.y);
+  for (let step = 0; step < 120; step += 1) {
+    if (await reached()) return;
+    await page.mouse.wheel(0, -260);
+    await nextFrames(page, 2);
+  }
+  throw new Error("the wheel never brought the reader there");
+}
+
+const OLD_ANSWER = /^Old answer \d+, written before/u;
+const NEW_REPLY = /^New reply \d+$/u;
+
+test("a reader among the old answers is set down on the fold when it arrives, not among the new replies", async ({
+  page,
+}) => {
+  await openFixture(page, 14);
+  await wheelUpUntil(page, async () =>
+    (await visibleNumbers(page, OLD_ANSWER)).some((n) => n >= 10 && n <= 13),
+  );
+  await nextFrames(page, 6);
+
+  await setOldHistory(page, "folded");
+
+  await expect(fold(page)).toHaveCount(1);
+  await expect(fold(page)).toBeInViewport();
+  await nextFrames(page, 6);
+  const top = await page.evaluate((selector) => {
+    const node = document.querySelector(selector);
+    if (!(node instanceof HTMLElement)) throw new Error("no scroller");
+    return node.scrollTop;
+  }, SCROLLER);
+  expect(top).toBeLessThanOrEqual(2);
+  // Nothing of the new conversation is what they are looking at.
+  expect(await visibleNumbers(page, NEW_REPLY)).not.toContain(14);
+});
+
+test("a reader among the new replies stays on the same replies when the fold arrives", async ({
+  page,
+}) => {
+  await openFixture(page, 14);
+  await wheelUpUntil(page, async () =>
+    (await visibleNumbers(page, NEW_REPLY)).some((n) => n <= 6),
+  );
+  await nextFrames(page, 6);
+  const before = await visibleNumbers(page, NEW_REPLY);
+  const marker = page.getByText(`New reply ${String(before[0])}`, {
+    exact: true,
+  });
+  const markerBefore = await marker.boundingBox();
+  if (markerBefore === null) throw new Error("the reply has no layout box");
+
+  await setOldHistory(page, "folded");
+
+  await expect(oldAnswer(page)).toHaveCount(0);
+  await nextFrames(page, 20);
+  const after = await visibleNumbers(page, NEW_REPLY);
+  expect(after).toEqual(expect.arrayContaining([...before]));
+  const markerAfter = await marker.boundingBox();
+  if (markerAfter === null) throw new Error("the reply has no layout box");
+  expect(Math.abs(markerAfter.y - markerBefore.y)).toBeLessThanOrEqual(40);
+  await expect(fold(page)).toHaveCount(0);
+});
+
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 780 } });
 
   test("the fold fits the screen and the reader stays at the bottom", async ({
     page,
   }) => {
-    await openFixture(page);
+    await openFixture(page, 0);
 
     await setOldHistory(page, "folded");
 

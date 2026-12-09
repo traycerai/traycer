@@ -35,7 +35,7 @@ import "@/index.css";
  *
  * The real `ChatMessages` list, under the bubble view's skin, over a transcript
  * of a bot made before bots in tasks: forty old exchanges, then her first
- * message since and a bubble reply. `window.__foldProbe.setOldHistory` is what
+ * message since and a bubble reply, then, as the page asks (`?after=`), further exchanges after it. `window.__foldProbe.setOldHistory` is what
  * the chat's host records: `unfolded` while nothing has been sent since,
  * `folded` once her message was accepted. The list, its fold and its rows are
  * the product's own; `browser-tests/chat-old-history-fold.spec.ts` drives it.
@@ -58,6 +58,13 @@ const HOST_ID = "old-history-fold-host";
 const VIEW_TAB_ID = "old-history-fold-tab";
 const INSTANCE_ID = "old-history-fold-instance";
 const OLD_EXCHANGES = 40;
+/**
+ * Exchanges after her first message, each a question with a bubble reply:
+ * none by default, `?after=14` for a chat the person has gone on with.
+ */
+const NEW_EXCHANGES = Number(
+  new URLSearchParams(window.location.search).get("after") ?? "0",
+);
 const CUT_AT = 1_000_000;
 /** Her first message since the update: the row the fold stops before. */
 const HER_MESSAGE_ID = `message-${String(OLD_EXCHANGES * 2)}`;
@@ -128,6 +135,24 @@ function transcript(): ChatMessage[] {
     completedAt: CUT_AT + 200,
     segments: [bubbleSend("reply", "The new bubble reply")],
   });
+  for (let exchange = 1; exchange <= NEW_EXCHANGES; exchange += 1) {
+    const index = OLD_EXCHANGES * 2 + exchange * 2;
+    const at = CUT_AT + exchange * 1_000;
+    rows.push({
+      ...makeMessageAt(index, "user", at),
+      content: `New question ${String(exchange)}`,
+    });
+    rows.push({
+      ...makeMessageAt(index + 1, "assistant", at + 100),
+      completedAt: at + 200,
+      segments: [
+        bubbleSend(
+          `reply-${String(exchange)}`,
+          `New reply ${String(exchange)}`,
+        ),
+      ],
+    });
+  }
   return rows;
 }
 
