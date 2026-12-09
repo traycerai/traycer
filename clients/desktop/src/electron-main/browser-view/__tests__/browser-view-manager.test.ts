@@ -1251,6 +1251,7 @@ function createHarnessWithOptions(
         certificateListeners.delete(listener);
       };
     },
+    onPasskeyRequest: () => () => undefined,
     send: (windowId, channel, payload) => {
       switch (channel) {
         case RunnerHostEvent.browserViewNativeTabStatusChange:

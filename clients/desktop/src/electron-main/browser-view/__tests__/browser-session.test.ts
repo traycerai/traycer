@@ -44,6 +44,21 @@ type BrowserDownloadListener = (
   webContents: FakeDownloadWebContents,
 ) => void;
 
+type PasskeyListener = (
+  event: unknown,
+  details: {
+    readonly relyingPartyId: string;
+    readonly accounts: readonly {
+      readonly credentialId: string;
+      readonly name?: string;
+      readonly displayName?: string;
+    }[];
+    readonly frame: object | null;
+  },
+  callback: (credentialId: string | null | undefined) => void,
+) => void;
+
+const KNOWN_FRAME = { known: true };
 const electronState = vi.hoisted(() => {
   const state = {
     browserSession: null as FakePolicySession | null,
@@ -60,6 +75,10 @@ const electronState = vi.hoisted(() => {
 });
 
 vi.mock("electron", () => ({
+  webContents: {
+    fromFrame: (frame: object) =>
+      frame === KNOWN_FRAME ? { id: 42 } : undefined,
+  },
   app: {
     getPath: (key: string): string =>
       key === "downloads"
@@ -198,9 +217,14 @@ class FakePolicySession {
     this.displayMediaRequestHandler = handler;
   }
 
-  on(event: "will-download", listener: BrowserDownloadListener): void {
-    expect(event).toBe("will-download");
-    this.downloadListeners.push(listener);
+  passkeyListener: PasskeyListener | null = null;
+
+  on(event: string, listener: BrowserDownloadListener | PasskeyListener): void {
+    if (event === "will-download") {
+      this.downloadListeners.push(listener as BrowserDownloadListener);
+    } else if (event === "select-webauthn-account") {
+      this.passkeyListener = listener as PasskeyListener;
+    }
   }
 
   userAgent: string | null = null;
@@ -915,5 +939,87 @@ describe("browser view session policy", () => {
     dispose();
     ask({ url: "https://example/", webContentsId: 77 });
     expect(replies).toEqual([{}]);
+  });
+
+  describe("passkey requests", () => {
+    async function open() {
+      const savedLogins = await import("../storage/browser-saved-logins");
+      vi.spyOn(savedLogins, "isBrowserSavedLoginsEnabled").mockReturnValue(
+        true,
+      );
+      const mod = await import("../browser-session");
+      const browserSession = new FakePolicySession();
+      electronState.browserSession = browserSession;
+      mod.ensureBrowserViewSession(PRIMARY);
+      const callback =
+        vi.fn<(credentialId: string | null | undefined) => void>();
+      const ask = (frame: object | null): void => {
+        browserSession.passkeyListener?.(
+          {},
+          {
+            relyingPartyId: "example.test",
+            accounts: [
+              { credentialId: "cred-a", name: "ada", displayName: "Ada" },
+              { credentialId: "cred-b" },
+            ],
+            frame,
+          },
+          callback,
+        );
+      };
+      return { mod, callback, ask };
+    }
+
+    it("answers Electron once, however often the listener answers", async () => {
+      const { mod, callback, ask } = await open();
+      const seen: unknown[] = [];
+      mod.onBrowserViewPasskeyRequest((request) => {
+        seen.push({
+          webContentsId: request.webContentsId,
+          relyingPartyId: request.relyingPartyId,
+          accounts: request.accounts,
+        });
+        request.choose("cred-a");
+        request.choose(undefined);
+        return true;
+      });
+
+      ask(KNOWN_FRAME);
+
+      expect(callback.mock.calls).toEqual([["cred-a"]]);
+      expect(seen).toEqual([
+        {
+          webContentsId: 42,
+          relyingPartyId: "example.test",
+          accounts: [
+            { credentialId: "cred-a", name: "ada", displayName: "Ada" },
+            { credentialId: "cred-b", name: null, displayName: null },
+          ],
+        },
+      ]);
+    });
+
+    it.each([
+      { why: "the frame is gone", frame: null, listener: () => true },
+      {
+        why: "no listener takes it",
+        frame: KNOWN_FRAME,
+        listener: () => false,
+      },
+      {
+        why: "the listener throws",
+        frame: KNOWN_FRAME,
+        listener: (): boolean => {
+          throw new Error("boom");
+        },
+      },
+    ])("cancels once when $why", async ({ frame, listener }) => {
+      const { mod, callback, ask } = await open();
+      mod.onBrowserViewPasskeyRequest(listener);
+
+      ask(frame);
+
+      expect(callback.mock.calls).toEqual([[undefined]]);
+    });
   });
 });
