@@ -2,7 +2,6 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import {
   STATUS_ANIMATION_PULSE_CADENCE_MS,
-  STATUS_ANIMATION_SMOOTH_CADENCE_MS,
   statusAnimationElapsedMs,
   subscribeStatusAnimation,
   useStatusAnimation,
@@ -717,23 +716,32 @@ export function AgentSpinningDots(props: AgentSpinningDotsProps) {
   // `useState(frameIndex)` re-rendered this component every `intervalMs` (up to
   // 12.5Hz per spinner); on a busy loading surface like the providers settings
   // panel - which mounts several spinners at once - that flickered the whole
-  // subtree on every frame. The span renders NO JSX children, so a parent
-  // re-render never resets the glyph; the layout effect (runs pre-paint, so
-  // the first frame shows immediately) is the sole owner of the text.
+  // subtree on every frame. Every frame is rendered once, stacked in one grid
+  // cell and hidden; the layout effect (runs pre-paint, so the first frame
+  // shows immediately) is the sole owner of which one shows, and a parent
+  // re-render never touches that.
   //
-  // Two details are load-bearing for the renderer's memory, not just its CPU:
+  // Three details are load-bearing for the renderer's CPU and memory:
   //
-  // - The glyph is written to ONE text node's `data`, never via `textContent`.
-  //   `textContent =` removes the old text node and inserts a new one, and a
-  //   child-list mutation inside a `:has()` subject (the tab strip's
-  //   `.group/tab:has(:focus-visible)`) invalidates the whole tab's style,
-  //   destroys and recreates the spinner's layout object, and wakes every
-  //   `childList` MutationObserver on `document.body`. A character-data
-  //   mutation does none of that: one text run relayouts.
-  // - Every spinner advances from the shared status animation clock, so N
-  //   spinners on screen are one timer task and one style/layout/paint pass
-  //   per tick, not N. Presets keep their own cadence, quantized to the
-  //   clock's 40 ms tick.
+  // - A frame change flips `visibility` on two frames that are already laid
+  //   out: a style recalc and a paint, and no layout. Writing the glyph's text
+  //   instead lays the text out again, and Blink follows every layout with a
+  //   hit test of the pointer in a frame of its own, so one running spinner on
+  //   screen cost 12.5 layouts, 12.5 hit tests and 25 frames a second. The
+  //   cell is exactly the box (one `minmax(0, 1fr)` track each way, so a
+  //   glyph larger than the box overflows it instead of growing the track) and
+  //   centres each frame in it, as the box centred its one glyph, so every
+  //   glyph keeps its size and place. A shown frame's `visibility` is
+  //   `inherit`, so an ancestor hidden with `visibility: hidden` still hides
+  //   it.
+  // - No node is inserted or removed per frame. A child-list mutation inside
+  //   a `:has()` subject (the tab strip's `.group/tab:has(:focus-visible)`)
+  //   invalidates the whole tab's style and wakes every `childList`
+  //   MutationObserver on `document.body`.
+  // - Every spinner advances from the shared status animation clock at its
+  //   frame length, so it is due only at the ticks where its glyph changes,
+  //   and N spinners on screen are one timer task and one style/paint pass
+  //   per tick, not N.
   //
   // A body that cannot paint (a hidden keep-alive pane, an unselected tab
   // body) holds its glyph and takes no ticks, and an on-screen spinner
@@ -744,6 +752,12 @@ export function AgentSpinningDots(props: AgentSpinningDotsProps) {
     if (presetFrames === null || presetIntervalMs === null) return;
     const node = frameRef.current;
     if (node === null) return;
+    const frames = node.children;
+    const setFrameShown = (index: number, shown: boolean): void => {
+      const frame = frames[index];
+      if (frame instanceof HTMLElement)
+        frame.style.visibility = shown ? "inherit" : "";
+    };
     // Start on the shared clock's current frame, so a spinner shown again
     // resumes in phase with every other one instead of restarting. A
     // one-frame preset (`static`, interval 0) has no phase to divide by.
@@ -752,19 +766,25 @@ export function AgentSpinningDots(props: AgentSpinningDotsProps) {
         ? 0
         : Math.floor(elapsedMs / presetIntervalMs) % presetFrames.length;
     let shownIndex = frameAt(statusAnimationElapsedMs());
-    const text = document.createTextNode(presetFrames[shownIndex] ?? "");
-    node.replaceChildren(text);
-    if (presetFrames.length === 1 || !bodyVisible) return;
-    return subscribeStatusAnimation(
-      (elapsedMs) => {
-        const frameIndex = frameAt(elapsedMs);
-        if (frameIndex === shownIndex) return;
-        shownIndex = frameIndex;
-        text.data = presetFrames[frameIndex] ?? "";
-      },
-      STATUS_ANIMATION_SMOOTH_CADENCE_MS,
-      node,
-    );
+    setFrameShown(shownIndex, true);
+    const unsubscribe =
+      presetFrames.length === 1 || !bodyVisible
+        ? null
+        : subscribeStatusAnimation(
+            (elapsedMs) => {
+              const frameIndex = frameAt(elapsedMs);
+              if (frameIndex === shownIndex) return;
+              setFrameShown(shownIndex, false);
+              shownIndex = frameIndex;
+              setFrameShown(shownIndex, true);
+            },
+            presetIntervalMs,
+            node,
+          );
+    return () => {
+      unsubscribe?.();
+      setFrameShown(shownIndex, false);
+    };
   }, [presetFrames, presetIntervalMs, bodyVisible]);
 
   const tone = props.tone ?? "inherit";
@@ -782,7 +802,6 @@ export function AgentSpinningDots(props: AgentSpinningDotsProps) {
 
   return (
     <span
-      ref={frameRef}
       data-testid={props.testId}
       aria-hidden="true"
       className={cn(
@@ -795,7 +814,20 @@ export function AgentSpinningDots(props: AgentSpinningDotsProps) {
         props.className,
       )}
       style={{ width: `${preset.widthCh}ch` }}
-    />
+    >
+      <span
+        ref={frameRef}
+        className="grid size-full grid-cols-1 grid-rows-1 place-items-center"
+      >
+        {Array.from(preset.frames, (frame, index) => (
+          // A preset's frames are a fixed list whose order is the animation,
+          // and frames repeat within one, so the position is the identity.
+          <span key={index} className="invisible col-start-1 row-start-1">
+            {frame}
+          </span>
+        ))}
+      </span>
+    </span>
   );
 }
 
