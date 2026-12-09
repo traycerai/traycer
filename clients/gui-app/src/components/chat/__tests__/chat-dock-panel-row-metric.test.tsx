@@ -561,11 +561,13 @@ describe("the five attached dock panels share one row metric", () => {
         // carries a label overrides it. What the ruling is about is the row's
         // LABEL, which each panel draws in an element of its own.
         if (node.tagName === "BUTTON") continue;
-        // Nor is a chip that declares its own line box: `leading-none` with a
-        // fixed height is a design-system glyph (the spinner, a `Badge`),
-        // which cannot move a line of row text or a row's height.
-        if (classesOf(node).has("leading-none")) continue;
-        for (const token of classesOf(node)) {
+        // Nor is a chip that declares its own line box: `leading-none` or
+        // `leading-0` with a fixed height is a design-system glyph (the
+        // spinner, a `Badge`), which cannot move a line of row text or a
+        // row's height.
+        const classes = classesOf(node);
+        if (classes.has("leading-none") || classes.has("leading-0")) continue;
+        for (const token of classes) {
           if (token.startsWith("text-ui") || token.startsWith("text-code"))
             sizes.add(token);
         }
