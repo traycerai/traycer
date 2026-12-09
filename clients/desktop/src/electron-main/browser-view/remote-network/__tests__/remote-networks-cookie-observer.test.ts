@@ -31,6 +31,8 @@ class FakePartitionCookieJar {
   readonly proxyConfigs: ProxyConfig[] = [];
   clearStorageDataCalls = 0;
   readonly localStorageClears: string[] = [];
+  /** A site clear's localStorage half rejects, after its cookies went. */
+  localStorageClearFails = false;
 
   async setProxy(config: ProxyConfig): Promise<void> {
     this.proxyConfigs.push(config);
@@ -49,6 +51,9 @@ class FakePartitionCookieJar {
       options.storages.length === 1 &&
       options.storages[0] === "localstorage"
     ) {
+      if (this.localStorageClearFails) {
+        throw new Error("localStorage clear failed");
+      }
       this.localStorageClears.push(options.origin);
       return;
     }
@@ -895,6 +900,57 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       "https://www.clear-me.test",
     ]);
     expect(networks.visitedOriginsOf(notRemote)).toEqual([]);
+  });
+
+  it("carries home the removals a clear made before it failed, so a retry that finds the jar empty has not lost them", async () => {
+    const entries = new Map<string, HostDirectoryEntry>([
+      [
+        "live-home",
+        makeRemoteEntry({
+          hostId: "live-home",
+          label: "Live Home",
+          kind: "personal",
+          ownerId: "user-a",
+          ownerKind: "user",
+        }),
+      ],
+    ]);
+    const delivered: RemotePartitionObservedDelta[] = [];
+    const networks = makeNetworks({
+      userId: () => "user-a",
+      entries,
+      delivered,
+      online: () => true,
+      onPortOpen: () => undefined,
+    });
+    const live = await networks.ensure("live-home");
+    if (live.kind !== "ready") throw new Error("expected ready");
+    const liveSession = getOrCreateSession(live.partition);
+    liveSession.seed(
+      makeCookie({ name: "live_sid", domain: "tab-clear.test" }),
+    );
+    networks.noteVisitedOrigin(liveSession, "https://tab-clear.test/");
+    liveSession.localStorageClearFails = true;
+
+    await expect(
+      networks.clearSiteInTab("tab-clear.test", liveSession),
+    ).rejects.toThrow("localStorage clear failed");
+    expect(await liveSession.cookies.get({})).toEqual([]);
+
+    liveSession.localStorageClearFails = false;
+    await networks.clearSiteInTab("tab-clear.test", liveSession);
+    await networks.flushPartition(live.partition);
+
+    expect(delivered.map((event) => event.delta.removedKeys)).toEqual([
+      [
+        {
+          domain: "tab-clear.test",
+          name: "live_sid",
+          path: "/",
+          valueDigest: null,
+        },
+      ],
+    ]);
   });
 
   it("clears an IPv6-literal site in a cold partition and carries its removal home, the jar spelling the host in brackets", async () => {

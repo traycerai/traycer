@@ -662,6 +662,13 @@ export class BrowserCookieChangeObserver {
     // it, so it is dropped - which subsumes asking whether a suppression
     // happens to be standing right now.
     if (this.suppressionEpoch !== epoch) return;
+    // A clear of this site started while the slice was read. The clear
+    // carries what the window watched leave, naming no value, and the slice,
+    // from before it, is not sent.
+    if (this.suppressedSites.has(domain)) {
+      this.oweToSiteInstruction(domain, window.removedKeys);
+      return;
+    }
     try {
       this.options.emit(delta);
     } catch (error) {
@@ -693,11 +700,7 @@ export class BrowserCookieChangeObserver {
     if (this.suppressedSites.has(domain)) {
       // An instruction for this site waits on this read and carries what it
       // watched leave, whatever the read's earlier failures.
-      const owed =
-        this.removalsOwedToSiteInstructions.get(domain) ??
-        new Map<string, BrowserPrimaryProfileRemovedCookieKey>();
-      for (const [keyId, key] of failed.removedKeys) owed.set(keyId, key);
-      this.removalsOwedToSiteInstructions.set(domain, owed);
+      this.oweToSiteInstruction(domain, failed.removedKeys);
       return;
     }
     if (failed.failedReads >= FAILED_READ_RETRIES) return;
@@ -706,6 +709,18 @@ export class BrowserCookieChangeObserver {
       if (!window.removedKeys.has(keyId)) window.removedKeys.set(keyId, key);
     }
     window.failedReads = Math.max(window.failedReads, failed.failedReads + 1);
+  }
+
+  /** Removals a site's instruction, waiting on a read, carries instead. */
+  private oweToSiteInstruction(
+    domain: string,
+    removedKeys: ReadonlyMap<string, BrowserPrimaryProfileRemovedCookieKey>,
+  ): void {
+    const owed =
+      this.removalsOwedToSiteInstructions.get(domain) ??
+      new Map<string, BrowserPrimaryProfileRemovedCookieKey>();
+    for (const [keyId, key] of removedKeys) owed.set(keyId, key);
+    this.removalsOwedToSiteInstructions.set(domain, owed);
   }
 
   /**
