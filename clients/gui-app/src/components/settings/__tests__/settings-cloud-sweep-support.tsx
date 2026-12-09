@@ -397,7 +397,7 @@ export function visibleSurfaces(container: HTMLElement): string[] {
 const NEEDS_HOST_LINE =
   /a host running|can be reached|Couldn't read .* (computers|hosts)/;
 
-/** The surfaces a scenario is expected to show, from the one table M3 edits. */
+/** The surfaces a scenario is expected to show, from `M3_SURFACES`. */
 export function expectedSurfaces(section: string, scenario: string): string[] {
   return [...(M3_SURFACES[`${section} / ${scenario}`] ?? [])];
 }
