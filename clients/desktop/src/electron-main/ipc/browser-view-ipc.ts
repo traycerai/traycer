@@ -540,14 +540,17 @@ export function registerBrowserViewIpc(
     () => powerMonitor,
   );
   /**
-   * Whether a home's write to this desktop's own jar is older than a removal
-   * of `site` there (see `BrowserViewPrimaryJarGate`): one the home had not
-   * answered when the write arrived, or one made since.
+   * Whether a home's write to this desktop's own jar may not land (see
+   * `BrowserViewPrimaryJarGate`): the jar is not, or is no longer, the
+   * account's the home's stream was opened for, or the write is older than a
+   * removal of `site` there - one the home had not answered when the write
+   * arrived, or one made since.
    */
   const isPrimaryJarWriteStale = (
     gate: BrowserViewPrimaryJarGate,
     site: string,
   ): boolean =>
+    !primaryJarServes(gate.userId) ||
     gate.unansweredRemovalSites?.includes(site) === true ||
     browserPrimarySiteRemovedSince(site, gate.removalGeneration);
   let remoteNetworks: RemoteNetworks | null = null;
@@ -755,6 +758,7 @@ export function registerBrowserViewIpc(
         reason:
           | "no-site"
           | "saving-off"
+          | "account-changed"
           | "owned-by-desktop"
           | "nothing-applied"
           | BrowserObservedProfileOutcome,
@@ -793,6 +797,15 @@ export function registerBrowserViewIpc(
       // long as the jar lives.
       if (!isPrimaryDurable && !isBrowserSavedLoginsEnabled()) {
         return refuseSeed("saving-off");
+      }
+      // A home of another account - its stream opened before an account
+      // change and not yet restarted - seeds nothing into this jar. The check
+      // runs again in the site's queue, with the seed's other gates.
+      if (
+        isPrimaryDurable &&
+        !primaryJarServes(input.seedStorageState.primaryJar.userId)
+      ) {
+        return refuseSeed("account-changed");
       }
       const networks = remoteNetworks;
       const isObservedRemote =
@@ -1194,14 +1207,12 @@ export function registerBrowserViewIpc(
       },
       // A sign-in a home of another account saw is dropped. The check runs
       // again in the site's queue, where a switch cannot land under it.
-      applyObservedProfile: async ({ userId, primaryJar, ...observed }) => {
-        if (!primaryJarServes(userId)) return;
+      applyObservedProfile: async ({ primaryJar, ...observed }) => {
+        if (!primaryJarServes(primaryJar.userId)) return;
         await applyHostContributedCookies(
           { source: "observed", ...observed },
           primaryProfileTarget,
-          (site) =>
-            !primaryJarServes(userId) ||
-            isPrimaryJarWriteStale(primaryJar, site),
+          (site) => isPrimaryJarWriteStale(primaryJar, site),
         );
       },
       wrapStoreKey,

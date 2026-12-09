@@ -191,7 +191,6 @@ export interface BrowserSessionsJarPort {
     waitMs: number | null,
   ): Promise<BrowserPrimaryProfileCaptureResult | null>;
   applyObservedProfile(input: {
-    readonly userId: string;
     readonly connectionId: string;
     readonly forgetLedgerAcked: number;
     readonly primaryJar: BrowserViewPrimaryJarGate;
@@ -1587,6 +1586,7 @@ class BrowserSessionsStream {
    */
   private primaryJarGate(): BrowserViewPrimaryJarGate {
     return {
+      userId: this.openedUserId,
       unansweredRemovalSites:
         this.client?.supportsRemovalAnswers() === true
           ? [
@@ -3169,8 +3169,7 @@ class BrowserSessionsStream {
     cookies: BrowserSessionsObservedCookies,
   ): void {
     const connectionId = this.connectionId;
-    const userId = this.openedUserId;
-    if (connectionId === null || userId === null) return;
+    if (connectionId === null || this.openedUserId === null) return;
     if (cookies.length > BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_COOKIES) {
       log.warn("[browser-sessions] dropped an over-bound observed sign-in", {
         hostId: this.hostId,
@@ -3180,7 +3179,6 @@ class BrowserSessionsStream {
     }
     void this.deps.jar
       .applyObservedProfile({
-        userId,
         connectionId,
         forgetLedgerAcked: this.deps.jar.readForgetLedgerAck(connectionId),
         primaryJar: this.primaryJarGate(),

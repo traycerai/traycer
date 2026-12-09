@@ -1141,7 +1141,11 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(harness.tabs.ensured[0]?.input.seedStorageState).toEqual({
       ...SEED,
       forgetLedgerAcked: 0,
-      primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+      primaryJar: {
+        userId: "user-1",
+        unansweredRemovalSites: null,
+        removalGeneration: 0,
+      },
       homePartition: null,
     });
     expect(harness.tabs.ensured[0]?.input.connectionId).not.toBeNull();
@@ -4374,6 +4378,7 @@ describe("a removal from this desktop's own jar", () => {
     // sign-ins before it applies it too.
     expect(removalIdsSent(other)).toEqual([]);
     expect(heldOnArrival(harness, other)).toEqual({
+      userId: "user-1",
       unansweredRemovalSites: ["example.com"],
       removalGeneration: 3,
     });
@@ -4496,6 +4501,7 @@ describe("a removal from this desktop's own jar", () => {
         .map((frame) => "removalId" in frame),
     ).toEqual([false]);
     expect(heldOnArrival(harness, session)).toEqual({
+      userId: "user-1",
       unansweredRemovalSites: null,
       removalGeneration: 0,
     });

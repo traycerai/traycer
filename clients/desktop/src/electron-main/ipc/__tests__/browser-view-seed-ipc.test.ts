@@ -348,7 +348,11 @@ async function seedInto(
     cookies,
     origins,
     forgetLedgerAcked: await ackedOnArrival(),
-    primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+    primaryJar: {
+      userId: null,
+      unansweredRemovalSites: null,
+      removalGeneration: 0,
+    },
     homePartition: null,
   });
 }
@@ -539,7 +543,11 @@ describe("createElectronTab storage seed", () => {
           cookies: [seedCookie("sid", {})],
           origins: [],
           forgetLedgerAcked: 0,
-          primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+          primaryJar: {
+            userId: null,
+            unansweredRemovalSites: null,
+            removalGeneration: 0,
+          },
           homePartition: null,
         },
         connectionId: fixture.connectionId,
@@ -657,7 +665,11 @@ describe("createElectronTab storage seed", () => {
         cookies: [seedCookie("sid", {})],
         origins: [ORIGIN],
         forgetLedgerAcked: await ackedOnArrival(),
-        primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+        primaryJar: {
+          userId: null,
+          unansweredRemovalSites: null,
+          removalGeneration: 0,
+        },
         homePartition: null,
       };
       // The home prunes and acks while the tab is still being placed.
@@ -770,6 +782,7 @@ describe("createElectronTab storage seed", () => {
     const primaryJarOnArrival = (
       unansweredRemovalSites: readonly string[] | null,
     ): BrowserViewPrimaryJarGate => ({
+      userId: fixture.verifiedUserId,
       unansweredRemovalSites,
       removalGeneration: fixture.primaryRemovals.length,
     });
@@ -859,7 +872,6 @@ describe("createElectronTab storage seed", () => {
         primaryJar: BrowserViewPrimaryJarGate,
       ): Promise<void> =>
         jar.applyObservedProfile({
-          userId: "user-1",
           connectionId,
           forgetLedgerAcked: 0,
           primaryJar,
@@ -878,6 +890,42 @@ describe("createElectronTab storage seed", () => {
       expect(fixture.merged).toEqual([{ name: "sid", domain: "example.test" }]);
     });
 
+    it("lands a seed only in the jar of the account its home's stream was opened for", async () => {
+      fixture.verifiedUserId = "user-2";
+      const { apply, isStaleAtAcceptance } = await registerSeedPath();
+      const { ensureBrowserViewSessionForPartition } =
+        await import("../../browser-view/browser-session");
+      const durable = ensureBrowserViewSessionForPartition(
+        fixture.durablePartition,
+      );
+      const seedFrom = async (userId: string): Promise<BrowserViewSeed> => ({
+        cookies: [seedCookie("sid", {})],
+        origins: [ORIGIN],
+        forgetLedgerAcked: await ackedOnArrival(),
+        primaryJar: { ...primaryJarOnArrival([]), userId },
+        homePartition: null,
+      });
+
+      // A home of the account signed out before this one, its stream not
+      // yet restarted.
+      const fromUser1 = await seedFrom("user-1");
+      expect(await apply(durable, fromUser1)).toBeNull();
+      expect(isStaleAtAcceptance(durable, fromUser1)).toBe(true);
+      expect(fixture.merged).toEqual([]);
+      expect(fixture.retained).toEqual([]);
+      expect(await seedRefusalLines()).toEqual([
+        refusalLine("account-changed"),
+      ]);
+
+      const fromUser2 = await seedFrom("user-2");
+      expect(await apply(durable, fromUser2)).toEqual({
+        cookies: [],
+        origins: [ORIGIN],
+      });
+      expect(isStaleAtAcceptance(durable, fromUser2)).toBe(false);
+      expect(fixture.merged).toEqual([{ name: "sid", domain: "example.test" }]);
+    });
+
     it("lands an observed sign-in only in the jar of the account its home's stream was opened for", async () => {
       fixture.verifiedUserId = "user-1";
       await registerSeedPath();
@@ -888,10 +936,9 @@ describe("createElectronTab storage seed", () => {
         connectionId: string,
       ): Promise<void> =>
         jar.applyObservedProfile({
-          userId,
           connectionId,
           forgetLedgerAcked: 0,
-          primaryJar: primaryJarOnArrival([]),
+          primaryJar: { ...primaryJarOnArrival([]), userId },
           hostId: "host-1",
           domain: "example.test",
           cookies: [seedCookie("sid", {})],
@@ -941,7 +988,11 @@ describe("createElectronTab storage seed", () => {
           cookies: [seedCookie("sid", {})],
           origins: [ORIGIN],
           forgetLedgerAcked: 0,
-          primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+          primaryJar: {
+            userId: null,
+            unansweredRemovalSites: null,
+            removalGeneration: 0,
+          },
           homePartition: homePartitionOnArrival(networks, unanswered),
         };
         await after(networks);
@@ -971,7 +1022,11 @@ describe("createElectronTab storage seed", () => {
           cookies: [seedCookie("sid", {})],
           origins: [],
           forgetLedgerAcked: 0,
-          primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+          primaryJar: {
+            userId: null,
+            unansweredRemovalSites: null,
+            removalGeneration: 0,
+          },
           homePartition,
         });
       }
@@ -990,7 +1045,11 @@ describe("createElectronTab storage seed", () => {
         cookies: [seedCookie("sid", {})],
         origins: [ORIGIN],
         forgetLedgerAcked: 0,
-        primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+        primaryJar: {
+          userId: null,
+          unansweredRemovalSites: null,
+          removalGeneration: 0,
+        },
         homePartition: homePartitionOnArrival(networks, {}),
       };
       expect(await apply(HOME_PARTITION, seed)).toEqual({

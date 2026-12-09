@@ -1268,6 +1268,7 @@ describe("remote-network IPC wiring", () => {
       connectionId: () => "connection-1",
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
+        userId: null,
         unansweredRemovalSites: null,
         removalGeneration: 0,
       }),
