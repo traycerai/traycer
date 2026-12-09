@@ -4293,6 +4293,28 @@ describe("MobileRunnerHost", () => {
       expect(window.localStorage.getItem(retiredKey(ACCOUNT_A))).toBeNull();
     });
 
+    it("keeps no pick from an older build's key through Clear, for an account not signed in since the update", async () => {
+      window.localStorage.setItem(retiredKey(ACCOUNT_B), PICKED);
+      hostWithWindow();
+
+      await clearAllPersistedStores({ hostClear: null });
+
+      const after = hostWithWindow();
+      await signIn(after.host, ACCOUNT_B);
+      await after.attach();
+      expect(after.view.preferredHostId).toBeNull();
+    });
+
+    it("removes an older build's key left beside the persisted pick when the app starts, and keeps the persisted pick", () => {
+      window.localStorage.setItem(pickKey(ACCOUNT_A), PICKED);
+      window.localStorage.setItem(retiredKey(ACCOUNT_A), "older-pick");
+
+      hostWithWindow();
+
+      expect(window.localStorage.getItem(retiredKey(ACCOUNT_A))).toBeNull();
+      expect(window.localStorage.getItem(pickKey(ACCOUNT_A))).toBe(PICKED);
+    });
+
     it("loses the pick when Clear local app state runs", async () => {
       const before = hostWithWindow();
       await signIn(before.host, ACCOUNT_A);

@@ -33,7 +33,11 @@ import {
 //   6. Reload last            — re-hydrate from the now-cleared storage / host
 //      state without racing a pending write.
 
-import { PERSIST_PREFIX, persistKey } from "@/lib/persist/keys";
+import {
+  PERSIST_PREFIX,
+  persistKey,
+  retiredMobilePreferredHostKeyPrefix,
+} from "@/lib/persist/keys";
 import {
   applyDesktopClear,
   requestDesktopClear,
@@ -93,7 +97,11 @@ function sweepStorage(storage: Storage): number {
   const keysToRemove: string[] = [];
   for (let index = 0; index < storage.length; index += 1) {
     const key = storage.key(index);
-    if (key !== null && key.startsWith(PERSIST_KEY_BOUNDARY)) {
+    if (
+      key !== null &&
+      (key.startsWith(PERSIST_KEY_BOUNDARY) ||
+        key.startsWith(retiredMobilePreferredHostKeyPrefix()))
+    ) {
       keysToRemove.push(key);
     }
   }

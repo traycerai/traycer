@@ -183,7 +183,10 @@ import type {
   SelectionAuthorityClient,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
-import { scopedPersistKey } from "@traycer-clients/gui-app/src/lib/persist/keys";
+import {
+  retiredMobilePreferredHostKeyPrefix,
+  scopedPersistKey,
+} from "@traycer-clients/gui-app/src/lib/persist/keys";
 import {
   disconnectSlackAppViaHttp,
   fetchSlackAppManifestViaHttp,
@@ -3526,24 +3529,21 @@ class MobileNoopTrayState implements ITrayState {
  * durable across launches and sign-outs via `localStorage`, under the app's
  * persisted prefix so Clear local app state removes it. Bucketing by identity
  * keeps the "another account inherits nothing" property the desktop store has.
- * A pick an older build stored under its own key is moved here the first time
- * it is read.
+ * Every pick an older build stored under its own key is moved here when the
+ * store is built, before the authority first reads it.
  *
  * A failed READ is genuinely "no preference" (first-run answer); a failed
  * WRITE is reported so the engine can treat the preference as unsaved.
  */
 class MobilePreferredHostStore implements PreferredHostStore {
+  constructor() {
+    moveRetiredPreferredHosts();
+  }
+
   load(identityKey: string | null): string | null {
     if (identityKey === null) return null;
     try {
-      const stored = window.localStorage.getItem(preferredHostKey(identityKey));
-      if (stored !== null) return stored;
-      const retiredKey = retiredPreferredHostKey(identityKey);
-      const retired = window.localStorage.getItem(retiredKey);
-      if (retired === null) return null;
-      window.localStorage.setItem(preferredHostKey(identityKey), retired);
-      window.localStorage.removeItem(retiredKey);
-      return retired;
+      return window.localStorage.getItem(preferredHostKey(identityKey));
     } catch {
       return null;
     }
@@ -3571,7 +3571,29 @@ function preferredHostKey(identityKey: string): string {
   return scopedPersistKey("preferred-host", identityKey);
 }
 
-/** Where builds before the move kept the pick, outside what Clear sweeps. */
-function retiredPreferredHostKey(identityKey: string): string {
-  return `traycer.mobile.preferred-host.${identityKey}`;
+/**
+ * Moves every account's pick from an older build's key: copied only where the
+ * account has none under the persisted key, and the old key always removed, so
+ * no account's old pick waits outside what Clear sweeps.
+ */
+function moveRetiredPreferredHosts(): void {
+  const prefix = retiredMobilePreferredHostKeyPrefix();
+  try {
+    const storage = window.localStorage;
+    const retiredKeys: string[] = [];
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key !== null && key.startsWith(prefix)) retiredKeys.push(key);
+    }
+    for (const retiredKey of retiredKeys) {
+      const hostId = storage.getItem(retiredKey);
+      const key = preferredHostKey(retiredKey.slice(prefix.length));
+      if (hostId !== null && storage.getItem(key) === null) {
+        storage.setItem(key, hostId);
+      }
+      storage.removeItem(retiredKey);
+    }
+  } catch {
+    // Storage that cannot be read holds nothing to move; the next launch tries.
+  }
 }
