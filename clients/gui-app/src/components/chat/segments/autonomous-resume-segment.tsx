@@ -21,6 +21,7 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
+  isListedHostOffline,
   quotedHostReference,
   useHostReachability,
 } from "@/hooks/agent/use-host-reachability";
@@ -682,11 +683,13 @@ function ResumeOutputUnavailablePanel() {
 }
 
 /**
- * The tab's computer, which holds the output file. While it cannot be reached
- * (the directory says so, or its lease is dead and Traycer cloud reads the
- * chat), nothing is sent and the panel says where the output is kept
- * (`unreachableLabel`). The read waits for a reachable computer
- * (`readable`), so it runs by itself when the computer is back.
+ * The tab's computer, which holds the output file. While the account lists it
+ * offline, or its lease is dead because it is offline (Traycer cloud reads
+ * the chat), nothing is sent and the panel says where the output is kept
+ * (`unreachableLabel`), by the rule the terminal and bot tab use. The read
+ * waits while the computer is checked or starting, and runs by itself when
+ * it is back. A computer that left the account, or one whose lease is dead
+ * for another reason, is read as before, and its own answer is shown.
  */
 function useResumeOutputHost(): {
   readonly readable: boolean;
@@ -694,13 +697,16 @@ function useResumeOutputHost(): {
 } {
   const hostId = useTabHostId();
   const reachability = useHostReachability(hostId);
-  const leaseDead = useHostLease(hostId)?.status === "dead";
+  const lease = useHostLease(hostId);
+  const offline =
+    isListedHostOffline(reachability) ||
+    (lease?.status === "dead" && lease.dead.reason === "offline");
+  const waiting =
+    reachability.status === "checking" ||
+    reachability.status === "host-starting";
   return {
-    readable: reachability.status === "reachable" && !leaseDead,
-    unreachableLabel:
-      reachability.status === "unreachable" || leaseDead
-        ? reachability.hostLabel
-        : null,
+    readable: !offline && !waiting,
+    unreachableLabel: offline ? reachability.hostLabel : null,
   };
 }
 

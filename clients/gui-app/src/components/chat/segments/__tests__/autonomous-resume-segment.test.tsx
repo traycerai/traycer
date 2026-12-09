@@ -1041,6 +1041,47 @@ describe("<AutonomousResumeSegment /> Output on a computer that cannot be read",
     expect(screen.getByText(/line one/)).toBeTruthy();
   });
 
+  it("sends the read, with no offline line, when the computer is online and its lease is dead as incompatible", () => {
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: COMPUTER_ID,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      readyComputers: [COMPUTER_ID],
+      pool: "disabled",
+    }).reportIncompatible(COMPUTER_ID, {
+      code: "PROTOCOL_MAJOR_MISMATCH",
+      hostVersion: "1.1.4",
+      minSupportedVersion: "1.2.0",
+      clientCompatibility: null,
+    });
+    render(segment());
+
+    fireEvent.click(screen.getByRole("button", { name: /Command completed/ }));
+
+    expect(screen.queryByTestId("resume-output-host-unreachable")).toBeNull();
+    expect(readsSent()).toBeGreaterThan(0);
+    expect(screen.getByText(/line one/)).toBeTruthy();
+  });
+
+  it("sends the read, with no offline line, for a computer that left the account", () => {
+    renderInTree(
+      onComputer(segment(), [
+        listedComputerEntry("another-host", "Other Mac", "connectable"),
+      ]),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Command completed/ }));
+
+    expect(screen.queryByTestId("resume-output-host-unreachable")).toBeNull();
+    expect(screen.queryByText(/is kept on that host/)).toBeNull();
+    expect(readsSent()).toBeGreaterThan(0);
+  });
+
   it("still shows only the path of a document output on an offline computer", () => {
     const document: AutonomousResumeTrigger = {
       ...COMMAND_WITH_OUTPUT,
