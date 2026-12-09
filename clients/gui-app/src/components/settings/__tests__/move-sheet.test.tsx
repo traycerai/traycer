@@ -1029,6 +1029,61 @@ describe("<MoveSheet />", () => {
     expect(
       screen.getByTestId("move-sheet-accept").hasAttribute("disabled"),
     ).toBe(false);
+
+    fireEvent.click(screen.getByTestId("move-sheet-accept"));
+    await waitFor(() => expect(useMoveSheetStore.getState().target).toBeNull());
+    expect(harness.stages.map((stage) => stage.target)).toEqual([
+      { kind: "personal", environmentId: ENVIRONMENT_ID },
+    ]);
+    expect(
+      harness.authn.requests
+        .filter((request) => request.url.endsWith("/move-acceptances"))
+        .map(({ body }) => body),
+    ).toEqual([expect.objectContaining({ environmentId: ENVIRONMENT_ID })]);
+    expect(harness.starts).toHaveLength(1);
+  });
+
+  it("says Personal could not be read, with no spinner, when /me fails for an account that has never used it, and moves once Retry reads it", async () => {
+    let meAnswers = false;
+    const harness = mount({
+      plans: [FIRST_PLAN],
+      personalListed: false,
+      authnAnswer: (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/environments/me"))
+          return meAnswers
+            ? { status: 200, body: { environmentId: ENVIRONMENT_ID } }
+            : { status: 403, body: {} };
+        if (path.endsWith(`/environments/${ENVIRONMENT_ID}/items`))
+          return { status: 200, body: { items: [] } };
+        if (path.endsWith(`/environments/${ENVIRONMENT_ID}/secrets`))
+          return { status: 200, body: { secrets: [], removed: [] } };
+        if (path.endsWith(`/environments/${ENVIRONMENT_ID}/profile-records`))
+          return { status: 404, body: {} };
+        throw new Error(
+          `Unexpected environment request: ${request.method} ${path}`,
+        );
+      },
+    });
+
+    await screen.findByText("Couldn't read which computers run Personal.");
+    expect(screen.queryByTestId("move-sheet-loading")).toBeNull();
+    expect(harness.plans).toEqual([]);
+
+    meAnswers = true;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("move-sheet-accept").hasAttribute("disabled"),
+      ).toBe(false),
+    );
+    expect(harness.plans.map((plan) => plan.target)).toEqual([
+      { kind: "personal", environmentId: ENVIRONMENT_ID },
+    ]);
+    expect(
+      screen.queryByText("Couldn't read which computers run Personal."),
+    ).toBeNull();
   });
 
   it("does not start or close when the sign-in changes during acceptance", async () => {
