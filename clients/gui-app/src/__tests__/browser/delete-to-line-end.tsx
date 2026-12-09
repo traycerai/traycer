@@ -109,7 +109,7 @@ installDeleteToLineEnd(window);
 (document.getElementById("claimed") as HTMLElement).addEventListener(
   "keydown",
   (event) => {
-    if (event.key === "Delete") event.preventDefault();
+    if (event.key === "Delete" && event.metaKey) event.preventDefault();
   },
 );
 
