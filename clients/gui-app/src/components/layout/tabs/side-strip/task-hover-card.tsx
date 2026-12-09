@@ -279,6 +279,20 @@ interface TaskCardViewProps {
   readonly migrationResult: ChatMigrationResult | null;
 }
 
+/**
+ * The Bots tab's row line for a bot the card shows as not `full`, or `null`
+ * for its state word: a `full` bot, and an `unknown` one while the task has
+ * no update result to say so.
+ */
+function cardReasonLine(
+  powers: ChatPowers,
+  result: ChatMigrationResult | null,
+): string | null {
+  if (powers === "full") return null;
+  if (powers === "unknown" && result === null) return null;
+  return CHAT_POWERS_ROW_LINE[powers];
+}
+
 /** The card, under the notification indicators of the task's chats, which its bots' states read. */
 /**
  * What a person may do with the task's chat `row`, as its message box would
@@ -418,7 +432,10 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
             }
             // Read-only or set aside for a reason: the Bots tab's own line, in
             // place of the state word, working or not.
-            reason={powers === "full" ? null : CHAT_POWERS_ROW_LINE[powers]}
+            // With no update result yet, "not checked yet" is not known to
+            // be true: a team computer never sorts its chats, and its open
+            // Bots tab shows them open. A reason known without one keeps it.
+            reason={cardReasonLine(powers, props.migrationResult)}
             word={botStateWord(bot.state, bot.chat, readState, now)}
             // An action on a task that is not open waits for the task to open
             // and the bot's row to arrive, then runs on the session's own view
