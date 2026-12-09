@@ -12,6 +12,7 @@ import {
   UNNAMED_HOST_LABEL,
 } from "@/hooks/agent/use-host-reachability";
 import { tileHostName } from "./tile-host-load-copy";
+import { snapshotOnComputerCopy } from "@/lib/chat/snapshot-on-computer-copy";
 
 /**
  * Dead-tile banners surface the per-tile host binding (CLAUDE.md):
@@ -340,14 +341,15 @@ export function SnapshotDiffSourceUnavailableBanner(
 }
 
 export interface SnapshotDiffOnComputerBannerProps {
-  readonly hostLabel: string;
+  /** The unreachable computer; `null` on a tile bound to Traycer cloud. */
+  readonly hostLabel: string | null;
   readonly testId: string;
 }
 
 /**
- * A snapshot diff whose chat Traycer cloud serves (read at rest, or its
- * computer offline): the snapshot blobs live only on the chat's computer, so
- * the tile names it rather than reporting the change as gone.
+ * A snapshot diff whose chat's computer cannot be asked: the snapshot blobs
+ * live only there, so the tile says where the change is rather than reporting
+ * it as gone.
  */
 export function SnapshotDiffOnComputerBanner(
   props: SnapshotDiffOnComputerBannerProps,
@@ -357,10 +359,7 @@ export function SnapshotDiffOnComputerBanner(
       className="flex h-full w-full flex-col items-center justify-center gap-3 bg-canvas px-6 text-center text-ui-sm text-muted-foreground"
       data-testid={props.testId}
     >
-      <p className="max-w-md">
-        This change is on {quotedHostReference(props.hostLabel, false)}, which
-        is currently unreachable. The diff will load once that host is back.
-      </p>
+      <p className="max-w-md">{snapshotOnComputerCopy(props.hostLabel)}</p>
     </div>
   );
 }

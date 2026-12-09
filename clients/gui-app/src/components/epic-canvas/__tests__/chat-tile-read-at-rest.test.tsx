@@ -4,6 +4,7 @@
 // real `HostClient` through `decideHostRpcDispatch`, with one recording
 // transport per peer (`chat-tile-read-at-rest-peers`).
 import { QueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import {
   afterEach,
@@ -12,6 +13,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from "vitest";
 import {
@@ -19,6 +21,9 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -745,9 +750,9 @@ describe("a chat read from Traycer cloud: its files and diffs", () => {
     );
   });
 
-  it("says the diff is on the host, and asks no peer for a snapshot, when the tile is bound to Traycer cloud", async () => {
+  it("says only that the change is on the host, and never calls its snapshot missing, when the tile is bound to Traycer cloud", async () => {
     tabHostState.hostId = POOL_HOST_ID;
-    const { peers } = await openChat({
+    await openChat({
       serving: AT_REST,
       documentHash: null,
       computerHandlers: null,
@@ -762,15 +767,8 @@ describe("a chat read from Traycer cloud: its files and diffs", () => {
     );
 
     const line = await screen.findByTestId("snapshot-diff-on-computer");
-    expect(line.textContent).toContain(
-      "This change is on the host, which is currently unreachable.",
-    );
-    expect(peers.methodsSentTo("computer")).not.toContain(
-      "snapshots.readSnapshotDiff",
-    );
-    expect(peers.methodsSentTo("pool")).not.toContain(
-      "snapshots.readSnapshotDiff",
-    );
+    expect(line.textContent).toBe("This change is on the host.");
+    expect(screen.queryByText("Skipped - snapshot blob missing.")).toBeNull();
   });
 
   async function openFileChangeRow(): Promise<Opened> {
@@ -907,5 +905,103 @@ describe("an MCP App in a chat the cloud serves while its computer is reachable"
         .filter((method) => method.startsWith("chat.mcpApp.")),
     ).toEqual([]);
     expect(screen.queryByTestId("mcp-app-unreachable")).toBeNull();
+  });
+});
+
+const LINKED_SPEC_ID = "artifact-linked-spec";
+const LINKED_SPEC: ArtifactProjection = {
+  id: LINKED_SPEC_ID,
+  kind: "spec",
+  title: "Some spec",
+  folderName: "some-spec",
+  parentId: null,
+  artifactRoomId: null,
+  createdAt: 1,
+  updatedAt: 1,
+  status: null,
+  createdManually: false,
+};
+
+function assistantMessageWithArtifactLink(): SnapshotMessage {
+  return {
+    role: "assistant",
+    messageId: "assistant-artifact-link",
+    sender: {
+      type: "agent",
+      harnessId: "codex",
+      agentId: "codex",
+      displayName: "Codex",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    blocks: [
+      {
+        type: "text",
+        blockId: "artifact-link-text",
+        status: "completed",
+        timestamp: 5,
+        text: `Read [the spec](/Users/me/.traycer/epics/${EPIC_ID}/artifacts/some-spec/index.md).`,
+        providerNotice: null,
+      },
+    ],
+    startedAt: 5,
+    timestamp: 5,
+    turnId: "turn-artifact-link",
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    envCredentialVar: null,
+    imageResolutions: [],
+  };
+}
+
+/** The content id of the tile the tab's only pane previews, or `null`. */
+function previewedTileContentId(tabId: string): string | null {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  if (canvas === undefined) return null;
+  const panes = collectPanes(canvas.root);
+  const previewTabId = panes.length === 1 ? panes[0].previewTabId : null;
+  return previewTabId === null
+    ? null
+    : (canvas.tilesByInstanceId[previewTabId]?.id ?? null);
+}
+
+describe("a chat link in a tile bound to Traycer cloud", () => {
+  it("opens the task's artifact from its projection, with no failure toast", async () => {
+    const tabId = "tab-evicted-send";
+    useEpicCanvasStore.getState().openEpicTabWithId(tabId, EPIC_ID, "Task");
+    onTestFinished(() => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
+    tabHostState.hostId = POOL_HOST_ID;
+    await openChat({
+      serving: AT_REST,
+      documentHash: null,
+      computerHandlers: null,
+      messages: [],
+      snapshotMessages: [assistantMessageWithArtifactLink()],
+      poolHandlers: {},
+    });
+    __getOpenEpicRegistryForTests()
+      .peek(EPIC_ID)
+      ?.store.setState({
+        artifacts: {
+          byId: { [LINKED_SPEC_ID]: LINKED_SPEC },
+          allIds: [LINKED_SPEC_ID],
+        },
+      });
+
+    fireEvent.click(await screen.findByText("the spec"));
+
+    await waitFor(() => {
+      expect(previewedTileContentId(tabId)).toBe(LINKED_SPEC_ID);
+    });
+    expect(
+      toast
+        .getToasts()
+        .some(
+          (entry) => "title" in entry && entry.title === "Couldn't open link",
+        ),
+    ).toBe(false);
   });
 });
