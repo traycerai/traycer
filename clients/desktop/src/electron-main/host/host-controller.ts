@@ -4523,20 +4523,23 @@ export class HostController {
   }
 
   /**
-   * Installed, not answering, and no service supervisor alive: a host launchd
-   * is still booting (a login start, a supervisor's relaunch) is not down, and
-   * the start's register would boot it out.
+   * Installed, not answering, and no supervisor alive or being admitted: a
+   * host launchd is still booting (a login start, a supervisor's relaunch) is
+   * not down, and the start's register would boot it out. A `pid.json` a
+   * killed host left behind does not count: with no live supervisor that
+   * host is down.
    */
   private async isInstalledHostDown(): Promise<boolean> {
     const [installed, runningRuntimeVersion, supervisor] = await Promise.all([
       readDesktopHostInstallRecord(this.layout),
       readRunningRuntimeVersion(this.layout, this.reachabilityProbe),
-      this.supervisorRun.readSupervisorRun(),
+      this.supervisorRun.readSupervisorRunProvingAbsence(),
     ]);
     return (
       installed !== null &&
       runningRuntimeVersion === null &&
-      supervisor.state === "not-running"
+      supervisor !== "in-motion" &&
+      supervisor.state !== "enforcing"
     );
   }
 

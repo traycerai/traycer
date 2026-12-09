@@ -16695,6 +16695,25 @@ describe("packaged-mac converge: an installed host that is down starts before it
     expect(events.filter((event) => event === "ensure")).toHaveLength(1);
   });
 
+  it("starts first over the pid.json a killed host left, with no supervisor alive", async () => {
+    const { controller, events } = stageDownHost(noopEnsure);
+    writePidMetadata("production", {
+      version: "1.7.0",
+      pid: await exitedChildPid(),
+    });
+    readSupervisorRunMock.mockResolvedValue({
+      state: "not-enforcing",
+      supervisorPid: null,
+      admittedAs: null,
+      cliVersion: null,
+    });
+
+    await expect(converge(controller)).resolves.toMatchObject({ kind: "ok" });
+
+    expect(events[0]).toBe("register");
+    expect(events).toContain("ensure");
+  });
+
   it.each([
     {
       when: "the converge is forced",
@@ -16735,6 +16754,14 @@ describe("packaged-mac converge: an installed host that is down starts before it
           admittedAs: "service",
           cliVersion: null,
         });
+      },
+    },
+    {
+      when: "the supervisor record is being written",
+      force: false,
+      policy: "keep-installed" as const,
+      arrange: (): void => {
+        readSupervisorRunProvingAbsenceMock.mockResolvedValue("in-motion");
       },
     },
   ])("runs the check first when $when", async ({ force, policy, arrange }) => {
