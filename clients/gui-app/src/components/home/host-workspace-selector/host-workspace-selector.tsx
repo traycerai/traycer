@@ -28,7 +28,12 @@ import {
   connectingHostOption,
   findHostOption,
   unavailableHostOption,
+  type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
+import type { HostHealthState } from "@/components/settings/host-scope/host-health";
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { useHostLease } from "@/hooks/host/use-host-lease";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import { activeRunNoticeFor } from "./active-run-notice";
 import type { PreparedWorkspaceFolder } from "@traycer/protocol/host/epic/unary-schemas";
@@ -542,13 +547,17 @@ export function ActiveHostWorkspaceControls(
     scopeHostId === null && composerPin.honoredSelection === null;
   const hostLabel =
     listedHostOption?.name ?? (following ? "Local" : "Unavailable");
-  const selectedHostOption =
-    activeHostId === null
-      ? null
-      : (listedHostOption ??
-        (following
-          ? connectingHostOption(activeHostId, null)
-          : unavailableHostOption(activeHostId, hostLabel)));
+  const localHostId = useReactiveLocalHostId();
+  const activeHostLease = useHostLease(activeHostId);
+  const activeRows = activeHostRows({
+    activeHostId,
+    localHostId,
+    lease: activeHostLease,
+    listed: listedHostOption,
+    hosts: hostOptions.hosts,
+    following,
+    hostLabel,
+  });
   const staging = useSandboxStaging({
     surface: props.sandboxStaging,
     memoryHostId: activeHostId,
@@ -557,9 +566,9 @@ export function ActiveHostWorkspaceControls(
   });
   const visibleHostOptions = hostPickerOptionsForScope(
     props.hostScope,
-    selectedHostOption,
-    listedHostOption,
-    hostOptions.hosts,
+    activeRows.selected,
+    activeRows.listed,
+    activeRows.hosts,
   );
   const homeWorkspaceSource = useHomeWorkspaceSource(
     props.stagingKey,
@@ -734,6 +743,73 @@ function useWorkspaceControlsDisablement(
     disabled: propDisabled || hostStarting,
     disabledReason: hostStarting ? HOST_PROGRESS_IDLE_HEADING : null,
   };
+}
+
+/** Row readings that only a host the engine has given up on can earn. */
+const GIVEN_UP_HEALTH_STATES: ReadonlySet<HostHealthState> = new Set([
+  "offline",
+  "stopped",
+]);
+
+/**
+ * The chip's row for the active host and the rows its picker lists.
+ *
+ * This machine, while the selection engine is still starting or dialing its
+ * host (no lease verdict, or `connecting`), reads as the connecting row, in
+ * the list as well as on the chip. Until the host process answers, its row's
+ * health falls back to readings taken before it: the registry's last-seen
+ * `offline`, the installed record's `stopped`, or, for a pin whose row is not
+ * listed yet, an unavailable row. Each would call a starting host given up.
+ * They stand again once the engine gives up (a `dead` lease), and a lane that
+ * reports the host being set up keeps its own row.
+ */
+function activeHostRows(args: {
+  readonly activeHostId: string | null;
+  readonly localHostId: string | null;
+  readonly lease: HostLeaseSnapshot | null;
+  readonly listed: HostScopeOption | null;
+  readonly hosts: readonly HostScopeOption[];
+  readonly following: boolean;
+  readonly hostLabel: string;
+}): {
+  readonly selected: HostScopeOption | null;
+  readonly listed: HostScopeOption | null;
+  readonly hosts: readonly HostScopeOption[];
+} {
+  const { activeHostId, listed, hosts } = args;
+  if (activeHostId === null) return { selected: null, listed, hosts };
+  if (localHostStarting({ ...args, activeHostId })) {
+    const starting = connectingHostOption(activeHostId, listed);
+    if (listed === null) return { selected: starting, listed: null, hosts };
+    return {
+      selected: starting,
+      listed: starting,
+      hosts: hosts.map((host) =>
+        host.hostId === activeHostId ? starting : host,
+      ),
+    };
+  }
+  const selected =
+    listed ??
+    (args.following
+      ? connectingHostOption(activeHostId, null)
+      : unavailableHostOption(activeHostId, args.hostLabel));
+  return { selected, listed, hosts };
+}
+
+function localHostStarting(args: {
+  readonly activeHostId: string;
+  readonly localHostId: string | null;
+  readonly lease: HostLeaseSnapshot | null;
+  readonly listed: HostScopeOption | null;
+}): boolean {
+  const { listed, lease } = args;
+  if (args.activeHostId !== args.localHostId) return false;
+  if (lease !== null && lease.status !== "connecting") return false;
+  return (
+    listed === null ||
+    (!listed.settingUp && GIVEN_UP_HEALTH_STATES.has(listed.health.state))
+  );
 }
 
 function inertWorkspaceSourceWhenDisabled(
