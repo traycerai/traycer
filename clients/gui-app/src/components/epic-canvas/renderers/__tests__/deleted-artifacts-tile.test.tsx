@@ -167,7 +167,11 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
     }
     if (args.method === "epic.deletedArtifacts.list") {
       return {
-        data: { entries: state.entries },
+        data: {
+          source: "legacy",
+          entries: state.entries,
+          nextCursor: null,
+        },
         isLoading: state.loading,
         isError: state.error,
         refetch: () => state.refetchCalls.push(args.method),
@@ -285,6 +289,7 @@ function negotiateKindAwareHost(): void {
   recordNegotiatedHostManifest("host-a", {
     "epic.deletedArtifacts.list": { major: 1, minor: 1 },
     "epic.deletedArtifacts.read": { major: 1, minor: 0 },
+    "epic.artifactVersions.getBlob": { major: 1, minor: 0 },
   });
 }
 
@@ -385,6 +390,10 @@ describe("<DeletedArtifactsTile />", () => {
     viewers.html.mockReset();
     viewers.file.mockReset();
     resetNegotiatedManifests();
+    // A host that serves the saved-body preview, until a case negotiates otherwise.
+    recordNegotiatedHostManifest("host-a", {
+      "epic.artifactVersions.getBlob": { major: 1, minor: 0 },
+    });
     state.reads = new Map();
     state.reach = new Map();
     state.failingMethod = null;
@@ -639,6 +648,7 @@ describe("<DeletedArtifactsTile />", () => {
     expect(callsTo("epic.deletedArtifacts.read")[0]?.params).toEqual({
       epicId: EPIC_ID,
       artifactId: "artifact-html",
+      deleteId: null,
     });
     expect(callsTo("epic.readArtifactObject")[0]).toEqual({
       method: "epic.readArtifactObject",
@@ -1248,4 +1258,52 @@ describe("<DeletedArtifactsTile />", () => {
       expect(rowStatus("Plan")).toBeNull();
     },
   );
+
+  describe("a 2.0 host's legacy markdown entry", () => {
+    const V2 = { major: 2, minor: 0 };
+    const markdownEntry = (): DeletedArtifactEntry => ({
+      ...objectEntry("artifact-md", "Plan", "spec"),
+      versionCount: 3,
+      lastContentHash: "a".repeat(64),
+      lastObservationId: "observation-a",
+    });
+
+    it("asks for no saved body, and says none is available, when the host has no getBlob", () => {
+      recordNegotiatedHostManifest("host-a", {
+        "epic.deletedArtifacts.list": V2,
+        "epic.deletedArtifacts.read": V2,
+        "epic.deletedArtifacts.revive": V2,
+      });
+      state.entries = [markdownEntry()];
+      state.blobs = new Map([["observation-a", "# Saved plan"]]);
+
+      renderTile(EPIC_ID);
+
+      expect(
+        callsTo("epic.artifactVersions.getBlob").filter(
+          ({ enabled }) => enabled,
+        ),
+      ).toEqual([]);
+      expect(
+        screen.getByText("No saved body is available to preview."),
+      ).toBeTruthy();
+      expect(screen.queryByRole("heading", { name: "Saved plan" })).toBeNull();
+    });
+
+    it("previews the saved body when the host has getBlob", () => {
+      recordNegotiatedHostManifest("host-a", {
+        "epic.deletedArtifacts.list": V2,
+        "epic.deletedArtifacts.read": V2,
+        "epic.deletedArtifacts.revive": V2,
+        "epic.artifactVersions.getBlob": { major: 1, minor: 0 },
+      });
+      state.entries = [markdownEntry()];
+      state.blobs = new Map([["observation-a", "# Saved plan"]]);
+
+      renderTile(EPIC_ID);
+
+      expect(screen.getByRole("heading", { name: "Saved plan" })).toBeTruthy();
+      expect(callsTo("epic.artifactVersions.getBlob")).toHaveLength(1);
+    });
+  });
 });
