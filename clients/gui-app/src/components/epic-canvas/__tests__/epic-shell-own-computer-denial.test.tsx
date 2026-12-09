@@ -17,13 +17,23 @@ import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { EpicAccessCoordinator } from "@/providers/epic-access-coordinator";
-import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
+import {
+  assertPoolTaskLanes,
+  assertTestFixture,
+} from "@/lib/registries/test-support/epic-session-pool-test-support";
 import {
   defaultTestEpicSessionEnvironment,
   installTestEpicSessionEnvironment,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
-import { useWaitRigHooks } from "@/lib/registries/test-support/epic-session-wait-rig";
+import {
+  useWaitRigHooks,
+  type WaitRig,
+} from "@/lib/registries/test-support/epic-session-wait-rig";
 import { openAllOnPool } from "@/lib/registries/test-support/epic-session-wait-rig-more";
+import { isEpicParked } from "@/lib/epics/epic-parking";
+import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
+import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
+import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -87,12 +97,8 @@ function mountAccessCoordinator(): void {
   );
 }
 
-/**
- * A task served by the computer for this window moves to Traycer cloud when
- * the computer goes away, and the cloud closes the candidate's status lane
- * with the fatal `EPIC_ACCESS_DENIED`.
- */
-async function moveToCloudAndGetDenied(owner: HostOwnerPrincipal) {
+/** The task served by the computer, a row of the owner's, with the window showing it. */
+async function openOnComputerOwnedBy(owner: HostOwnerPrincipal) {
   installShellFakeTimers();
   const rig = await openAllOnPool("own-computer-denial", 0);
   installComputerOwnedBy(owner);
@@ -114,13 +120,28 @@ async function moveToCloudAndGetDenied(owner: HostOwnerPrincipal) {
   const computer = await rig.beginReturn({ sessionIndex: 2, explicit: false });
   rig.computerCloudBack(computer);
   await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER_ID));
-  const served = rig.registry.peek(rig.epicId);
-  assertTestFixture(served, "expected the computer's session");
-  expect(served.store.getState().permissionRole).toBe("owner");
+  return { rig, result, computer };
+}
+
+/** The computer goes away and the move to Traycer cloud begins. */
+async function computerGoesAway(rig: WaitRig): Promise<void> {
   act(() => rig.computerGoesAway());
   await waitFor(() => expect(rig.presentation().kind).toBe("establishing"));
-  await closeCandidateStatus(rig, 3, "EPIC_ACCESS_DENIED", undefined);
-  return { rig, result };
+}
+
+/**
+ * A task served by the computer for this window moves to Traycer cloud when
+ * the computer goes away, and the cloud closes the candidate's status lane
+ * with the fatal `EPIC_ACCESS_DENIED`.
+ */
+async function moveToCloudAndGetDenied(owner: HostOwnerPrincipal) {
+  const opened = await openOnComputerOwnedBy(owner);
+  const served = opened.rig.registry.peek(opened.rig.epicId);
+  assertTestFixture(served, "expected the computer's session");
+  expect(served.store.getState().permissionRole).toBe("owner");
+  await computerGoesAway(opened.rig);
+  await closeCandidateStatus(opened.rig, 3, "EPIC_ACCESS_DENIED", undefined);
+  return opened;
 }
 
 describe("the pool's denial of an open tab's task", () => {
@@ -156,6 +177,108 @@ describe("the pool's denial of an open tab's task", () => {
       kind: "user",
       id: "another-user",
     });
+
+    await waitFor(() =>
+      expect(toastInfo).toHaveBeenCalledWith(
+        expect.stringContaining("no longer have access"),
+        expect.anything(),
+      ),
+    );
+    expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(rig.tabId);
+  });
+
+  it("keeps waiting for the computer when the held task is parked and rebuilt while the cloud still denies it", async () => {
+    const { rig, result } = await moveToCloudAndGetDenied({
+      kind: "user",
+      id: SIGNED_IN_USER,
+    });
+    await waitFor(() => expect(result.getByText(COMPUTER_COPY)).toBeTruthy());
+
+    setEpicSurfaceVisibility(rig.epicId, rig.tabId, false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PARK_HIDDEN_EPIC_AFTER_MS);
+    });
+    expect(isEpicParked(rig.epicId)).toBe(true);
+    setEpicSurfaceVisibility(rig.epicId, rig.tabId, true);
+    expect(isEpicParked(rig.epicId)).toBe(false);
+    await waitFor(() => expect(rig.spy.sessions).toHaveLength(5));
+    await closeCandidateStatus(rig, 4, "EPIC_ACCESS_DENIED", undefined);
+
+    await waitFor(() => expect(result.getByText(COMPUTER_COPY)).toBeTruthy());
+    expect(result.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(toastInfo).not.toHaveBeenCalled();
+    expect(useEpicCanvasStore.getState().openTabOrder).toContain(rig.tabId);
+  });
+
+  it("closes the tab with the deletion notice, not the computer card, when the cloud proves the task deleted", async () => {
+    const { rig, result } = await openOnComputerOwnedBy({
+      kind: "user",
+      id: SIGNED_IN_USER,
+    });
+    await computerGoesAway(rig);
+    const candidate = rig.candidateAt(3);
+    const { session } = candidate;
+    assertPoolTaskLanes(session, "expected the candidate's lanes");
+    const deleted = epicStatusSubscribeServerFrameSchemaV11.parse({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      authorityEpoch: candidate.epoch,
+      securityEpoch: 2,
+      permissionRole: null,
+      cloudSyncStatus: "connected",
+      dirty: null,
+      migration: null,
+      deletion: {
+        state: "deleted",
+        attribution: {
+          deletedByDisplayName: null,
+          deletedByTraycerUserId: null,
+        },
+      },
+      durability: "cloud",
+    });
+    if (deleted.kind !== "snapshot") throw new Error("expected a snapshot");
+    act(() => {
+      session.status.onConnectionStatus("open", null, null, null);
+      session.state.onConnectionStatus("open", null, null, null);
+      session.status.onSnapshot(deleted, true);
+    });
+    await closeCandidateStatus(rig, 3, "EPIC_ACCESS_DENIED", undefined);
+
+    await waitFor(() =>
+      expect(toastInfo).toHaveBeenCalledWith(
+        expect.stringContaining("was deleted"),
+        expect.anything(),
+      ),
+    );
+    expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(rig.tabId);
+    expect(result.queryByText(COMPUTER_COPY)).toBeNull();
+  });
+
+  it("still tells the person they lost access when they were not the owner on their own computer", async () => {
+    const { rig, computer } = await openOnComputerOwnedBy({
+      kind: "user",
+      id: SIGNED_IN_USER,
+    });
+    const { session } = computer;
+    assertPoolTaskLanes(session, "expected the computer's lanes");
+    const editor = epicStatusSubscribeServerFrameSchemaV11.parse({
+      kind: "permissionChanged",
+      hasBinaryPayload: false,
+      authorityEpoch: computer.epoch,
+      securityEpoch: 2,
+      permissionRole: "editor",
+    });
+    if (editor.kind !== "permissionChanged")
+      throw new Error("expected a permission change");
+    act(() => session.status.onTransition(editor, true));
+    await waitFor(() =>
+      expect(
+        rig.registry.peek(rig.epicId)?.store.getState().permissionRole,
+      ).toBe("editor"),
+    );
+    await computerGoesAway(rig);
+    await closeCandidateStatus(rig, 3, "EPIC_ACCESS_DENIED", undefined);
 
     await waitFor(() =>
       expect(toastInfo).toHaveBeenCalledWith(
