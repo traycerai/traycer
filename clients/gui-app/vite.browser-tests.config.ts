@@ -114,6 +114,7 @@ export default mergeConfig(base, {
   optimizeDeps: {
     entries: ["src/__tests__/browser/*.html"],
     exclude: ["@legendapp/list/react"],
+    include: ["@legendapp/list > use-sync-external-store/shim"],
   },
   server: {
     watch: null,
