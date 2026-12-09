@@ -111,6 +111,7 @@ import {
   bracketUnclearedForgets,
   markBrowserForgetLedgerCleared,
   onBrowserForgetLedgerChanged,
+  onBrowserForgetRecorded,
   recordForgetAllBrowserLogins,
   recordForgetLedgerAck,
   recordForgottenBrowserSite,
@@ -900,11 +901,23 @@ export function registerBrowserViewIpc(
     },
     // The gate the seed's cookies passed at provisioning, asked again as the
     // home accepts the tab: a removal of its site since then, a Settings or
-    // tab clear included, keeps the seed's localStorage script off the page.
+    // tab clear or a Remove all included, keeps the seed's localStorage
+    // script off the page.
     seedIsStale: (input, webContents) => {
       const scope = registrableDomainForUrl(input.requestedUrl);
       if (scope === null || input.seedStorageState === null) return false;
-      const { homePartition, primaryJar } = input.seedStorageState;
+      const { forgetLedgerAcked, homePartition, primaryJar } =
+        input.seedStorageState;
+      // A Remove all empties this desktop's jar with its removals unobserved,
+      // so only the ledger names it.
+      if (
+        isBrowserForgetLedgerPendingAck({
+          acked: forgetLedgerAcked,
+          domain: scope,
+        })
+      ) {
+        return true;
+      }
       if (homePartition !== null) {
         return isHomePartitionSeedStale(homePartition, input.hostId, scope);
       }
@@ -917,12 +930,13 @@ export function registerBrowserViewIpc(
       );
     },
     subscribeSiteRemovals: (listener) => {
-      const stopPrimary = onBrowserPrimarySiteRemoved(listener);
-      const stopRemote =
-        remoteNetworks?.onSiteRemoved(listener) ?? (() => undefined);
+      const stops = [
+        onBrowserPrimarySiteRemoved(listener),
+        onBrowserForgetRecorded(listener),
+        remoteNetworks?.onRemoval(listener) ?? (() => undefined),
+      ];
       return () => {
-        stopPrimary();
-        stopRemote();
+        for (const stop of stops) stop();
       };
     },
     observePrimaryProfileOrigin: (url, webContents, profile) => {

@@ -905,6 +905,35 @@ describe("createElectronTab storage seed", () => {
       expect(isStaleAtAcceptance(durable, seed)).toBe(true);
     });
 
+    it("finds a landed seed stale as the home accepts the tab once every login is removed, which its home has not acked", async () => {
+      const { apply, isStaleAtAcceptance } = await registerSeedPath();
+      const ledger =
+        await import("../../browser-view/storage/browser-forget-ledger");
+      const { ensureBrowserViewSessionForPartition } =
+        await import("../../browser-view/browser-session");
+      const durable = ensureBrowserViewSessionForPartition(
+        fixture.durablePartition,
+      );
+      const seed: BrowserViewSeed = {
+        cookies: [seedCookie("sid", {})],
+        origins: [ORIGIN],
+        forgetLedgerAcked: await ackedOnArrival(),
+        primaryJar: primaryJarOnArrival([]),
+        homePartition: null,
+      };
+      expect(await apply(durable, seed)).toEqual({
+        cookies: [],
+        origins: [ORIGIN],
+      });
+
+      await ledger.recordForgottenBrowserSite("other.test");
+      expect(isStaleAtAcceptance(durable, seed)).toBe(false);
+      // A Remove all empties the jar with its removals unobserved, so only
+      // the ledger names it.
+      await ledger.recordForgetAllBrowserLogins();
+      expect(isStaleAtAcceptance(durable, seed)).toBe(true);
+    });
+
     it("lands nothing from an observed sign-in for a site this jar removed: unanswered when it arrived, or removed since", async () => {
       fixture.verifiedUserId = "user-1";
       await registerSeedPath();
@@ -1109,6 +1138,46 @@ describe("createElectronTab storage seed", () => {
       stop();
       await removeEverywhere();
       expect(told).toHaveBeenCalledTimes(2);
+    });
+
+    it("tells the manager of each Remove all, of this desktop's logins or a home's partition, until it stops listening", async () => {
+      const { networks } = await registerSeedPath();
+      const ledger =
+        await import("../../browser-view/storage/browser-forget-ledger");
+      const subscribe = managerOptions.subscribeSiteRemovals;
+      if (subscribe === null) {
+        throw new Error("The manager was given no removal signal");
+      }
+      const told = vi.fn();
+      const removeAllEverywhere = async (): Promise<void> => {
+        await ledger.recordForgetAllBrowserLogins();
+        networks.bumpForgetEpoch("user-1", "host-1", Date.now());
+      };
+
+      const stop = subscribe(told);
+      await removeAllEverywhere();
+      expect(told).toHaveBeenCalledTimes(2);
+
+      stop();
+      await removeAllEverywhere();
+      expect(told).toHaveBeenCalledTimes(2);
+    });
+
+    it("tells the manager of each site the login import replaces as it is recorded, while its homes' digest waits for the import's end", async () => {
+      await registerSeedPath();
+      const ledger =
+        await import("../../browser-view/storage/browser-forget-ledger");
+      const subscribe = managerOptions.subscribeSiteRemovals;
+      if (subscribe === null) {
+        throw new Error("The manager was given no removal signal");
+      }
+      const told = vi.fn();
+      subscribe(told);
+
+      const digests = ledger.deferBrowserForgetLedgerNotifications();
+      await ledger.recordForgottenBrowserSites(["example.test"]);
+      expect(told).toHaveBeenCalledTimes(1);
+      digests.end();
     });
 
     it("finds a landed seed stale as the home accepts the tab once its site, and only its site, is removed there", async () => {

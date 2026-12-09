@@ -274,8 +274,8 @@ interface BrowserViewManagerOptions {
   ) => boolean;
   /**
    * Subscribes to every removal of a site this desktop makes, in its own jar
-   * or a home's partition: a seed's script still installed while its page
-   * loads is asked `seedIsStale` again on each.
+   * or a home's partition, a Remove all included: a seed's script still
+   * installed while its page loads is asked `seedIsStale` again on each.
    */
   readonly subscribeSiteRemovals: (listener: () => void) => () => void;
   readonly observePrimaryProfileOrigin: (
