@@ -88,10 +88,19 @@ async function waitOnFakeClock(
     pidPath,
     HOST_READY_POLL_MS,
     null,
-  ).then((result) => {
-    answeredAtMs = Date.now();
-    return result;
-  });
+  ).then(
+    (result) => {
+      answeredAtMs = Date.now();
+      return result;
+    },
+    (error: unknown) => {
+      // A rejection also ends the clock loop below; the `await` after it
+      // rethrows the original error.
+      answeredAtMs = Date.now();
+      throw error;
+    },
+  );
+  wait.catch(() => undefined);
   while (answeredAtMs === null) {
     // The clock moves only while the poll is asleep, so real I/O time never
     // counts against it.

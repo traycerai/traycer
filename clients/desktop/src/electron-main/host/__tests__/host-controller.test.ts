@@ -10622,6 +10622,43 @@ describe("HostControllerStatus.lastEnsureFailure", () => {
     expect(status.lastEnsureFailure).toBeNull();
   });
 
+  it("keeps a failure recorded after the reachability probe answered, while the status is still being read", async () => {
+    const answered = deferred<void>();
+    const controller = newControllerWithReachability("production", async () => {
+      answered.resolve();
+      return true;
+    });
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    const reading = deferred<void>();
+    const release = deferred<void>();
+    attemptReadHook.afterRead = async () => {
+      reading.resolve();
+      await release.promise;
+    };
+
+    const status = controller.getStatus();
+    await Promise.all([answered.promise, reading.promise]);
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      new Error("ECONNRESET"),
+    );
+    const outcome = await controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    expect(outcome.kind).toBe("failed");
+    release.resolve();
+
+    expect((await status).lastEnsureFailure).toEqual({
+      message: "ECONNRESET",
+      code: null,
+    });
+  });
+
   it("a failed ensure with no CLI code records code: null", async () => {
     const controller = newController("production");
     writeInstallRecord("production", {
@@ -16601,6 +16638,20 @@ describe("packaged-mac converge: an installed host that is down starts before it
     ).resolves.toBe("pending");
     answer.resolve();
     await expect(settled).resolves.toBe("settled");
+  });
+
+  it("reports the version serving after a no-op check, not the one the start saw", async () => {
+    const stage = stageDownHost(async () => {
+      await stage.startDone;
+      writePidMetadata("production", { version: "1.8.0", pid: process.pid });
+      return noopEnsure();
+    });
+
+    await expect(converge(stage.controller)).resolves.toEqual({
+      kind: "ok",
+      value: { running: true, version: "1.8.0" },
+    });
+    expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
   });
 
   it("starts the host again when it went down while a no-op check ran", async () => {

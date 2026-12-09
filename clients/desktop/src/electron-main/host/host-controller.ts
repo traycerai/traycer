@@ -1559,7 +1559,14 @@ export class HostController {
       await Promise.all([
         installedRead,
         readDesktopHostStagedRecord(this.layout),
-        readRunningRuntimeVersion(this.layout, this.reachabilityProbe),
+        // A reachable host answers whatever the last ensure failed on: cleared
+        // when the probe answers, so a failure recorded after it stays.
+        readRunningRuntimeVersion(this.layout, this.reachabilityProbe).then(
+          (version) => {
+            if (version !== null) this.lastEnsureFailure = null;
+            return version;
+          },
+        ),
         installedRead.then((record) =>
           this.readLocalAttemptFacts(
             record === null ? null : attestedInstallGenerationFromDisk(record),
@@ -1573,8 +1580,6 @@ export class HostController {
       installedVersion,
       staged?.version ?? null,
     );
-    // A reachable host answers whatever the last ensure failed on.
-    if (runningRuntimeVersion !== null) this.lastEnsureFailure = null;
     const updateDeferral =
       updateReady && staged !== null
         ? await this.readUpdateDeferral(staged.stageId)
@@ -4503,12 +4508,13 @@ export class HostController {
       return this.activatePackagedMacForConverge(false, null);
     }
     if (started.kind !== "ok") return started;
-    return (await readRunningRuntimeVersion(
+    const version = await readRunningRuntimeVersion(
       this.layout,
       this.reachabilityProbe,
-    )) === null
+    );
+    return version === null
       ? this.activatePackagedMacForConverge(false, null)
-      : started;
+      : { kind: "ok", value: { running: true, version } };
   }
 
   /** The reachable host's runtime version when it is the installed one, else null. */
