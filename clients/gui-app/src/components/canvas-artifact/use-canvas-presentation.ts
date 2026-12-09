@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type { Viewport } from "@xyflow/react";
 import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
 import {
@@ -13,6 +13,7 @@ import {
   type CanvasPageItems,
 } from "./canvas-model";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import { useCanvasBoardMounts } from "./use-canvas-board-mounts";
 import type { CanvasFullscreenSizing } from "./canvas-fullscreen";
 import { useCanvasFullscreenSurface } from "./use-canvas-fullscreen-surface";
@@ -22,6 +23,12 @@ import {
   useRememberShownCanvas,
   withoutSteppedBack,
 } from "./use-canvas-memory-steps";
+
+/**
+ * How long a board may take to empty its canvases before its frame goes
+ * anyway: a busy board answers within a frame or two.
+ */
+const RELEASE_TIMEOUT_MS = 250;
 
 function currentFullscreen(
   boards: Readonly<Record<string, unknown>>,
@@ -142,9 +149,24 @@ export function useCanvasPresentation({
       onScreen,
     ],
   );
+  const bridges = useRef(new Map<string, SandboxBridgeHost>());
+  const onBridge = useCallback(
+    (path: string, bridge: SandboxBridgeHost | null): void => {
+      if (bridge === null) bridges.current.delete(path);
+      else bridges.current.set(path, bridge);
+    },
+    [],
+  );
+  const release = useCallback(
+    (path: string): Promise<void> =>
+      bridges.current.get(path)?.release(RELEASE_TIMEOUT_MS) ??
+      Promise.resolve(),
+    [],
+  );
   const { liveBoards, onBoardStatus } = useCanvasBoardMounts(
     desiredBoards,
     paneVisible && tabSelected,
+    release,
   );
   useMemoryPressure((level) => memory.step(level, liveBoards, onScreen));
   useRememberShownCanvas(artifactId, liveBoards);
@@ -223,6 +245,7 @@ export function useCanvasPresentation({
     liveBoards,
     pausedBoards: memory.steps.paused,
     resumeBoard,
+    onBridge,
     onBoardStatus,
     renderedBoards,
     shownViewport,

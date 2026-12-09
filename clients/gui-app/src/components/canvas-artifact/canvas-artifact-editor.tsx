@@ -738,6 +738,7 @@ function CanvasEditorSurface({
     liveBoards,
     pausedBoards,
     resumeBoard,
+    onBridge,
     onBoardStatus,
     renderedBoards,
     shownViewport,
@@ -1113,6 +1114,7 @@ function CanvasEditorSurface({
         frameEvents?.onPageError?.(path, error);
       },
       onBridge: (path, bridge) => {
+        onBridge(path, bridge);
         setPageErrors((previous) =>
           previous[path] === null || previous[path] === undefined
             ? previous
@@ -1172,6 +1174,7 @@ function CanvasEditorSurface({
     }),
     [
       frameEvents,
+      onBridge,
       onBoardStatus,
       readOnly,
       onAddError,

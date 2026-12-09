@@ -117,7 +117,7 @@ describe("useCanvasPresentation mount retention", () => {
     expect(harness.current.liveBoards).toEqual(new Set([A, B]));
   });
 
-  it("releases the retained set once an unselected tab has been hidden for 180000ms", () => {
+  it("releases the retained set once an unselected tab has been hidden for 180000ms", async () => {
     vi.useFakeTimers();
     const harness = renderHarness(true, true);
     harness.rerender({ tabSelected: false, paneVisible: true });
@@ -125,6 +125,8 @@ describe("useCanvasPresentation mount retention", () => {
     act(() => {
       vi.advanceTimersByTime(180_000);
     });
+    // The boards go once their frames have released; these have none.
+    await act(async () => {});
 
     expect(harness.current.liveBoards.size).toBe(0);
   });

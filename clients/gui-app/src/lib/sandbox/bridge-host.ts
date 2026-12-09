@@ -699,6 +699,22 @@ export class SandboxBridgeHost {
     });
   }
 
+  /**
+   * Asks the board to empty its canvases before its frame is removed, so
+   * their memory is freed at once rather than when the page is collected.
+   * Settles when the board has, or after `timeoutMs`, so a stuck board cannot
+   * hold its removal up.
+   */
+  release(timeoutMs: number): Promise<void> {
+    return new Promise((settle) => {
+      const timer = window.setTimeout(settle, timeoutMs);
+      void this.canvasRequest("release", {}).then(() => {
+        window.clearTimeout(timer);
+        settle();
+      });
+    });
+  }
+
   setMode(mode: CanvasMode): Promise<boolean> {
     this.requestedMode = mode;
     if (mode !== "edit") this.dropPageActivity();
