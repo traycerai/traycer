@@ -2,6 +2,7 @@
  * The journal's own take, driven without a registry: what a take whose
  * transaction fails leaves behind for the next one.
  */
+import { waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
@@ -12,7 +13,10 @@ import {
   installFaultyIndexedDb,
   type FaultyIndexedDb,
 } from "@/lib/persist/test-support/faulty-indexed-db";
-import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
+import {
+  journalImages,
+  journalKeys,
+} from "@/lib/persist/test-support/held-body-journal-reader";
 import {
   FIRST_ACCOUNT,
   restoreLastWorld,
@@ -74,5 +78,42 @@ describe("the held-body journal's take", () => {
     expect(again?.bodies[0]?.edits).toHaveLength(
       first.bodies[0]?.edits.length ?? 0,
     );
+  }, 20_000);
+
+  it("a take of owed images whose transaction aborts leaves the image takeable by the next take", async () => {
+    const { createHeldBodyJournal } =
+      await import("@/lib/persist/held-body-journal");
+    // A window keeps an owed image and the app ends: its writer is gone and
+    // its record is on the device.
+    const dead = createHeldBodyJournal();
+    dead.keepImage(FIRST_ACCOUNT, "epic-journal-unit", "artifact-1", {
+      bytes: new Uint8Array([1, 2, 3]),
+      src: "images/shot.png",
+      attachmentHash: "b".repeat(64),
+    });
+    await waitFor(async () => expect(await journalImages()).toHaveLength(1));
+    locks.releaseAll();
+    faulty = installFaultyIndexedDb("pending-images");
+
+    const journal = createHeldBodyJournal();
+    // The first take gives the record to this journal; nothing finishes it,
+    // so it is given back.
+    const first = await journal.takeImages(FIRST_ACCOUNT, "epic-journal-unit");
+    expect(first).toHaveLength(1);
+    first[0]?.abandon();
+
+    // The next take reads the record and its transaction then aborts.
+    faulty.armAfterRead((write) => write === 1);
+    await expect(
+      journal.takeImages(FIRST_ACCOUNT, "epic-journal-unit"),
+    ).rejects.toThrow();
+    expect(faulty.writes()).toBe(1);
+
+    // The one after it finds the image again.
+    faulty.armAfterRead(() => false);
+    const again = await journal.takeImages(FIRST_ACCOUNT, "epic-journal-unit");
+    expect(again).toHaveLength(1);
+    expect(again[0]?.artifactId).toBe("artifact-1");
+    expect(again[0]?.image.src).toBe("images/shot.png");
   }, 20_000);
 });

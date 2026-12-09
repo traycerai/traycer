@@ -11,7 +11,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { paragraphBodyDoc } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
-import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import {
+  deleteDatabaseWhenClosed,
+  installFreshIndexedDb,
+} from "@/lib/composer/__tests__/fake-idb";
 import {
   installFakeWebLocks,
   type FakeWebLocks,
@@ -400,5 +403,26 @@ describe("an owed artifact image survives the app being ended", () => {
 
     await expectCommittedOnce(second);
     expect(callsOf(first.server, "commit")).toBe(1);
+  }, 20_000);
+
+  it("an image owed after another window's Clear is kept again, and the next open commits it once", async () => {
+    const name = nextName();
+    const cleared = await startOwedWorld(name, FIRST_ACCOUNT, true);
+    const kept = await startOwedWorld(name, FIRST_ACCOUNT, true);
+    await kept.world.rig.drive();
+    // Clear local app state in another window deletes the journal's database.
+    await deleteDatabaseWhenClosed("traycer-gui-app:held-body-journal");
+    expect(await recordKeys()).toEqual([]);
+
+    kept.server.commit = neverAnswers;
+    await kept.owe();
+    await waitFor(() => expect(callsOf(kept.server, "commit")).toBe(1));
+    await waitForOneRecord();
+    endProcess();
+
+    const next = await startOwedWorld(name, FIRST_ACCOUNT, true);
+
+    await expectCommittedOnce(next);
+    expect(cleared.server.calls).toEqual([]);
   }, 20_000);
 });
