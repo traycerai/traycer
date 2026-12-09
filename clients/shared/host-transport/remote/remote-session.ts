@@ -50,7 +50,7 @@ import { extractBearerForOpenFrame } from "../ws-rpc-client";
 import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol";
 import {
   hostRpcRouteOf,
-  type HostRpcRoute,
+  ROUTES_THE_POOL_NEVER_SERVES,
 } from "../../host-client/host-rpc-routing";
 import { recordNegotiatedHostManifest } from "../negotiated-manifest-registry";
 import { recordNegotiatedStreamMethodVersions } from "../negotiated-stream-version-registry";
@@ -934,13 +934,6 @@ function createClientPoolSessionAuth(
   };
 }
 
-/** The routes `decideHostRpcDispatch` never sends to the pool. */
-const ROUTES_THE_POOL_NEVER_SERVES: ReadonlySet<HostRpcRoute | null> = new Set([
-  "target-host",
-  "sender-host",
-  "selected-host",
-]);
-
 /**
  * Records what the pool negotiated, less what it never serves. Its handshake
  * lists every floor method, served or not (a floor name missing from either
@@ -955,9 +948,10 @@ function recordPoolNegotiatedManifest(
   recordNegotiatedHostManifest(
     hostId,
     Object.fromEntries(
-      Object.entries(manifest).filter(
-        ([method]) => !ROUTES_THE_POOL_NEVER_SERVES.has(hostRpcRouteOf(method)),
-      ),
+      Object.entries(manifest).filter(([method]) => {
+        const route = hostRpcRouteOf(method);
+        return route === null || !ROUTES_THE_POOL_NEVER_SERVES.has(route);
+      }),
     ),
   );
 }
