@@ -1018,3 +1018,30 @@ export const hostStatusUpgradeV110ToV111 = defineUpgradePath<
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => ({ ...response, previousExit: null }),
 });
+
+/**
+ * `host.status@1.12` adds `recordsHub`: whether this host reads and writes
+ * records (artifact index, files, canvas, comments) through the records
+ * service. An app switches its own reads and writes on it, per host.
+ */
+export const hostStatusV112 = defineRpcContract({
+  method: "host.status",
+  schemaVersion: { major: 1, minor: 12 } as const,
+  requestSchema: hostStatusV111.requestSchema,
+  responseSchema: lazySchema(() =>
+    hostStatusV111.responseSchema.extend({
+      recordsHub: z.boolean(),
+    }),
+  ),
+});
+
+// A pre-1.12 host has no records service: it is `false`, not unknown.
+export const hostStatusUpgradeV111ToV112 = defineUpgradePath<
+  typeof hostStatusV111,
+  typeof hostStatusV112
+>({
+  from: hostStatusV111.schemaVersion,
+  to: hostStatusV112.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, recordsHub: false }),
+});

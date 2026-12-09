@@ -86,6 +86,7 @@ const compatibleHostStatus: HostStatusResponse = {
   sessions: null,
   updatesExternallyManaged: null,
   previousExit: null,
+  recordsHub: false,
 };
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {

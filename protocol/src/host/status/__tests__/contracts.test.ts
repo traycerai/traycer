@@ -13,6 +13,7 @@ import {
   hostStatusUpgradeV18ToV19,
   hostStatusUpgradeV19ToV110,
   hostStatusUpgradeV110ToV111,
+  hostStatusUpgradeV111ToV112,
   hostStatusV10,
   hostStatusV11,
   hostStatusV12,
@@ -25,6 +26,7 @@ import {
   hostStatusV19,
   hostStatusV110,
   hostStatusV111,
+  hostStatusV112,
 } from "../contracts";
 
 const V10_RESPONSE = {
@@ -391,10 +393,10 @@ describe("host.status registry membership", () => {
     expect(hostStatusV18.requestSchema).toBe(hostStatusV17.requestSchema);
   });
 
-  it("installs @1.0 through @1.11 on the unary registry at major 1", () => {
+  it("installs @1.0 through @1.12 on the unary registry at major 1", () => {
     const entry = hostRpcRegistry["host.status"];
     expect(entry).toBeDefined();
-    expect(entry[1].latestMinor).toBe(11);
+    expect(entry[1].latestMinor).toBe(12);
     expect(entry[1].versions[0].contract).toBe(hostStatusV10);
     expect(entry[1].versions[1].contract).toBe(hostStatusV11);
     expect(entry[1].versions[2].contract).toBe(hostStatusV12);
@@ -436,6 +438,10 @@ describe("host.status registry membership", () => {
     expect(entry[1].versions[11].contract).toBe(hostStatusV111);
     expect(entry[1].versions[11].upgradeFromPreviousVersion).toBe(
       hostStatusUpgradeV110ToV111,
+    );
+    expect(entry[1].versions[12].contract).toBe(hostStatusV112);
+    expect(entry[1].versions[12].upgradeFromPreviousVersion).toBe(
+      hostStatusUpgradeV111ToV112,
     );
   });
 });
@@ -682,5 +688,18 @@ describe("hostStatusUpgradeV110ToV111", () => {
       previousExit: PREVIOUS_EXIT,
     });
     expect("previousExit" in parsed).toBe(false);
+  });
+});
+
+describe("hostStatusUpgradeV111ToV112", () => {
+  it("upgrades a v1.11 response with recordsHub: false, a host with no records service", () => {
+    const parsed = hostStatusV111.responseSchema.parse({
+      ...V19_RESPONSE,
+      updatesExternallyManaged: null,
+      previousExit: null,
+    });
+    const upgraded = hostStatusUpgradeV111ToV112.upgradeResponse(parsed);
+    expect(upgraded.recordsHub).toBe(false);
+    expect(() => hostStatusV112.responseSchema.parse(upgraded)).not.toThrow();
   });
 });

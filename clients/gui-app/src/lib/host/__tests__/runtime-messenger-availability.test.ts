@@ -292,6 +292,7 @@ const hostStatusResponse = {
   sessions: null,
   updatesExternallyManaged: null,
   previousExit: null,
+  recordsHub: false,
 } satisfies ResponseOfMethod<HostRpcRegistry, "host.status">;
 
 let hostTokensForHarness = inertHostTokenSource();
