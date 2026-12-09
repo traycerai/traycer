@@ -38,18 +38,32 @@ export function listedComputerEntry(
   );
 }
 
-/** The same listed computer, as a sandbox someone stopped. */
-export function stoppedSandboxEntry(
+function sandboxEntryIn(
   entry: HostDirectoryEntry,
+  state: "stopped" | "stopping",
 ): HostDirectoryEntry {
   return {
     ...entry,
     sandbox: {
-      state: "stopped",
+      state,
       frozen: false,
       profile: null,
       ownerTeamName: null,
       ownerTeamId: null,
     },
   } as HostDirectoryEntry;
+}
+
+/** The same listed computer, as a sandbox someone stopped. */
+export function stoppedSandboxEntry(
+  entry: HostDirectoryEntry,
+): HostDirectoryEntry {
+  return sandboxEntryIn(entry, "stopped");
+}
+
+/** The same listed computer, as a sandbox that is stopping. */
+export function stoppingSandboxEntry(
+  entry: HostDirectoryEntry,
+): HostDirectoryEntry {
+  return sandboxEntryIn(entry, "stopping");
 }

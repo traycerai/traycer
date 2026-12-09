@@ -9,6 +9,7 @@ import { ListedComputerDirectory } from "@/lib/host/test-support/listed-computer
 import {
   listedComputerEntry,
   stoppedSandboxEntry,
+  stoppingSandboxEntry,
 } from "@/lib/host/test-support/listed-computer-entries";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
@@ -430,7 +431,7 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
       expect(testState.closedNotification).not.toHaveBeenCalled();
     });
 
-    it("renders the live tile, without a remount, when the lease leaves dead", () => {
+    it("renders the live tile again, and files no notification, when the lease leaves dead", () => {
       const authority = mountLeaseOnHost();
       act(() => {
         authority.goCold(HOST_ID);
@@ -445,6 +446,27 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
       expect(screen.queryByText(OFFLINE_LINE)).toBeNull();
       expect(testState.handleArgs.length).toBeGreaterThan(0);
       expect(testState.closedNotification).not.toHaveBeenCalled();
+    });
+
+    it("says a stopping sandbox is stopped and files the stopped notification once", () => {
+      const stopping = stoppingSandboxEntry(ONLINE_ROW);
+      testState.sandboxEntry = stopping;
+      const authority = mountLeaseOnHost();
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      renderTile([stopping]);
+
+      expect(
+        screen.getByText(
+          "Work Mac is stopped. Start it to use this terminal again.",
+        ),
+      ).toBeTruthy();
+      expect(testState.handleArgs).toHaveLength(0);
+      expect(testState.closedNotification).toHaveBeenCalledTimes(1);
+      expect(testState.closedNotification).toHaveBeenCalledWith(
+        expect.objectContaining({ sandboxStopped: true }),
+      );
     });
 
     it("renders the live tile while a session to the computer is ready", () => {
