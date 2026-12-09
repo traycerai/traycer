@@ -368,6 +368,7 @@ export function settingsSaveBaseAddress(
       };
     case "providers.nativeMutate": {
       const mutation = save.request.mutation;
+      if (save.request.providerId === "antigravity") return null;
       if (mutation.kind !== "mcp" || mutation.scope !== "global") return null;
       const action = mutation.mutation;
       if (action.action === "toggleTool")
@@ -410,6 +411,7 @@ function nativeMutateEdit(
       : LOCAL_ONLY;
   }
   if (mutation.kind !== "mcp") return LOCAL_ONLY;
+  if (request.providerId === "antigravity") return LOCAL_ONLY;
   const action = mutation.mutation;
   if (action.action === "remove") {
     return mcpEdit(request.providerId, action, action.name, base);

@@ -27,7 +27,6 @@ import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import { useBareKeyClaimer } from "@/lib/keybindings/use-bare-key-claimer";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { preserveWhenNestedOverlay } from "./preserve-when-nested-overlay";
-import { useDialogOverlayBoundaryEl } from "@/providers/dialog-overlay-boundary-context";
 import {
   ADD_FOLDER_LABEL,
   AddFolderButton,
@@ -225,12 +224,6 @@ export function WorkspaceFolderSummaryControl(props: {
   // preserveWhenNestedOverlay.
   const contentRef = useRef<HTMLDivElement>(null);
   const confirmingSetupRef = useRef(false);
-  // Non-null only inside a modal dialog (the New Conversation modal) - see
-  // `DialogOverlayBoundaryContext`. Containing this popover inside the
-  // dialog's own DOM (instead of the default `document.body` portal) keeps it
-  // - and the branch/location popovers nested inside it - within the
-  // dialog's scroll-lock boundary, so wheel scrolling their lists works.
-  const dialogBoundaryEl = useDialogOverlayBoundaryEl();
 
   const handleExternalAddFolder = async (): Promise<boolean> => {
     setPopoverOpen(true);
@@ -378,7 +371,6 @@ export function WorkspaceFolderSummaryControl(props: {
         side={props.popoverSide}
         align="start"
         collisionPadding={12}
-        container={dialogBoundaryEl ?? undefined}
         className="w-[min(92vw,42rem)] max-w-[var(--radix-popover-content-available-width)] max-h-[min(var(--radix-popover-content-available-height),32rem)] overflow-hidden"
         data-testid={props.popoverTestId}
         onOpenAutoFocus={(event) => event.preventDefault()}

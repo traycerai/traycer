@@ -55,7 +55,13 @@ export function PersonalEntryMark(props: {
     props.name,
     props.target.scope,
   );
-  if (props.target.scope !== "global" || state?.kind !== "ready") return null;
+  if (
+    props.target.providerId === "antigravity" ||
+    props.target.scope !== "global" ||
+    state?.kind !== "ready"
+  ) {
+    return null;
+  }
   const environmentName = servedEnvironmentName(state.status);
   if (applied) {
     return (
@@ -106,7 +112,9 @@ export function AddToPersonalButton(props: {
       version,
       PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION,
     );
-  if (!supported || !mayChange) return null;
+  if (props.providerId === "antigravity" || !supported || !mayChange) {
+    return null;
+  }
   return (
     <>
       {refusal === null ? null : (
