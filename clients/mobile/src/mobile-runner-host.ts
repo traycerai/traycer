@@ -603,8 +603,9 @@ export class MobileRunnerHost implements IRunnerHost {
   /** The ordinal of the newest read that published, or 0. */
   private newestPublishedFleetRead = 0;
   /**
-   * Whether the last fleet read that finished could not fetch the list. The
-   * next resume or network change reads it again.
+   * Whether the last fleet read that finished could not fetch the list, until
+   * a read or a directory listing publishes it. The next resume or network
+   * change reads it again.
    */
   private fleetReadUnavailable = false;
   /**
@@ -990,6 +991,7 @@ export class MobileRunnerHost implements IRunnerHost {
       identity.generation,
       fleetRowsOfListing(response),
     );
+    this.fleetReadUnavailable = false;
     // Recorded whether the rows published, matched the fleet, or lost to a
     // later read that already published: in each case the authority holds
     // this identity's fleet at least as new as this listing.

@@ -1763,6 +1763,40 @@ describe("MobileRunnerHost", () => {
     ]);
   });
 
+  it("spends no read on a network change once a listing has published the fleet after a read that failed", async () => {
+    const { host, setRegistry } = await signedInOverRegistry([
+      registryRow("a-host", "connectable", null),
+    ]);
+    vi.mocked(fetch).mockImplementationOnce(() =>
+      Promise.reject(new Error("the host list is unreachable")),
+    );
+    await expect(host.refreshHostFleet()).resolves.toEqual({
+      kind: "unavailable",
+    });
+    setRegistry([
+      registryRow("a-host", "connectable", null),
+      registryRow("b-host", "unknown", null),
+    ]);
+    await host.listRegisteredHosts("access-token");
+    expect(fleetRoutes(host)).toEqual([
+      ["a-host", "relay"],
+      ["b-host", "relay-unconfirmed"],
+    ]);
+    const refreshes = vi.spyOn(host, "refreshHostFleet");
+    const changes: number[] = [];
+    const subscription = host.onNetworkPathChanged(() => changes.push(1));
+    await vi.waitFor(() =>
+      expect(capacitorEventMocks.networkListeners.length).toBeGreaterThan(0),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    fireNetworkStatus({ connected: true, connectionType: "cellular" });
+
+    await vi.waitFor(() => expect(changes).toEqual([1]));
+    expect(refreshes).not.toHaveBeenCalled();
+    subscription.dispose();
+  });
+
   it("listRegisteredHosts publishes nothing for a bearer that is not the stored one", async () => {
     const { host, setRegistry } = await signedInOverRegistry([
       registryRow("a-host", "offline", null),
