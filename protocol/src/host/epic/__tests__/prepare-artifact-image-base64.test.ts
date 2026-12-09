@@ -24,6 +24,9 @@ const BASELINE_PATH = join(
   "../../__tests__/__fixtures__/released-baseline-surface.json",
 );
 
+const RELEASED_PATTERN =
+  "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$";
+
 const BASE64_LEAF_PATH = [
   "request",
   "properties",
@@ -96,8 +99,10 @@ describe("prepareArtifactImageRequestSchema bytes base64", () => {
       "schemas",
       "1.0",
     ]);
-    expect(readPath(liveSchema, BASE64_LEAF_PATH)).toEqual(
-      readPath(baselineSchema, BASE64_LEAF_PATH),
-    );
+    const liveLeaf = readPath(liveSchema, BASE64_LEAF_PATH);
+    const baselineLeaf = readPath(baselineSchema, BASE64_LEAF_PATH);
+    expect(baselineLeaf).toMatchObject({ pattern: expect.any(String) });
+    expect(liveLeaf).toMatchObject({ pattern: RELEASED_PATTERN });
+    expect(liveLeaf).toEqual(baselineLeaf);
   });
 });
