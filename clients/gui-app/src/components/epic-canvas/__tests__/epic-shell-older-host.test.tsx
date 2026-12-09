@@ -1414,22 +1414,27 @@ describe("a task tab whose computer falls below the minimum host version", () =>
         expect(observedSessionClients.at(-1)).not.toBe(outgoingRequestClient);
         return;
       }
-      const card = await screen.findByTestId("epic-repoint-failure");
+      // A fresh open past the deadline is still trying: the loading body says
+      // so beside Retry, and no failure card shows.
+      const line = await screen.findByText(
+        "Still connecting to Traycer cloud…",
+      );
+      const delay = line.parentElement;
+      assertTestFixture(delay, "expected the delay line's row");
       expect(
-        within(card).getByText("Couldn't load this task from Traycer cloud."),
-      ).toBeTruthy();
-      expect(
-        within(card)
+        within(delay)
           .getAllByRole("button")
           .map((button) => button.textContent),
       ).toEqual(["Retry"]);
+      expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+      expect(screen.getByTestId("tile-canvas-loading")).toBeTruthy();
       expect(screen.queryByTestId("tile-canvas-stub")).toBeNull();
 
       const subscriptionsAtFailure = endpoint.sockets.reduce(
         (count, socket) => count + socket.subscriptions.length,
         0,
       );
-      fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
+      fireEvent.click(within(delay).getByRole("button", { name: "Retry" }));
       await waitFor(() => {
         const totalSubscriptions = endpoint.sockets.reduce(
           (count, socket) => count + socket.subscriptions.length,
@@ -1642,18 +1647,10 @@ describe("a task tab whose computer falls below the minimum host version", () =>
     ]);
   });
   describe.each([
-    {
-      form: "the desktop's modal",
-      mobile: false,
-      cover: "window-host-modal",
-    },
-    {
-      form: "the phone's startup card",
-      mobile: true,
-      cover: "window-host-startup-card",
-    },
+    { form: "the desktop", mobile: false },
+    { form: "the phone", mobile: true },
   ])("when the tab's computer is the window's own, on $form", (testCase) => {
-    it("narrates in the window's cover and draws no task card", async () => {
+    it("narrates in the window's startup card and draws no task card", async () => {
       setMobileApp(testCase.mobile);
       installStreams();
       publishTabRow("2.0.0");
@@ -1662,7 +1659,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
 
       publishTabRow("1.5.4");
 
-      const cover = await screen.findByTestId(testCase.cover);
+      const cover = await screen.findByTestId("window-host-startup-card");
       expect(within(cover).getByText("Host update needed")).toBeTruthy();
       await waitFor(() => {
         expect(screen.queryByTestId("tile-canvas-stub")).toBeNull();
