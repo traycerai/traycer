@@ -298,6 +298,14 @@ const STOPPING_STATUS: HostControllerStatus = {
     startedAt: "2026-05-15T00:00:00Z",
   },
 };
+const REFRESHING_STATUS: HostControllerStatus = {
+  ...IDLE_STATUS,
+  mutation: {
+    kind: "refreshService",
+    progress: null,
+    startedAt: "2026-05-15T00:00:00Z",
+  },
+};
 const INSTALLED_RECORD: HostInstalledRecord = {
   version: "1.4.2",
   installedAt: "2026-05-15T00:00:00Z",
@@ -524,6 +532,12 @@ function pinComposerTo(hostId: string): void {
   });
 }
 
+/**
+ * The window's Start-page wait, set by the case. The real controller raises it
+ * only once an attached authority aims at this machine, and holds it with no
+ * effective host (`host-readiness-controller.test.tsx`, "Timing A"), so a case
+ * that raises it mounts an attached authority first.
+ */
 function WindowHostLatches(props: {
   readonly startPageAwaitingHost: boolean;
   readonly children: ReactNode;
@@ -531,11 +545,7 @@ function WindowHostLatches(props: {
   const base = useHostReadinessController();
   return (
     <HostReadinessControllerContext.Provider
-      value={{
-        ...base,
-        startPageAwaitingHost: props.startPageAwaitingHost,
-        hasBeenDefaultHostReady: !props.startPageAwaitingHost,
-      }}
+      value={{ ...base, startPageAwaitingHost: props.startPageAwaitingHost }}
     >
       {props.children}
     </HostReadinessControllerContext.Provider>
@@ -586,7 +596,8 @@ function chipText(): string {
   return [label, status].filter((word) => word.length > 0).join(" ");
 }
 
-function startLocalHost(rig: Rig): void {
+/** This machine's host process answers, whatever the directory lists. */
+function runLocalProcess(rig: Rig): void {
   act(() => {
     rig.runnerHost.setLocalHost({
       hostId: LOCAL_ID,
@@ -597,6 +608,12 @@ function startLocalHost(rig: Rig): void {
       displayName: LOCAL_NAME,
       availability: "available",
     });
+  });
+}
+
+function startLocalHost(rig: Rig): void {
+  runLocalProcess(rig);
+  act(() => {
     publishWorld({ localRunning: true, localListed: true });
   });
 }
@@ -776,23 +793,22 @@ describe("composer host chip while this machine's host starts", () => {
       rig.arriveInstalledRecord();
       expect(chipText()).toBe(`${LOCAL_NAME} stopped`);
     });
+
+    it("reads connecting while the lane only refreshes the service", () => {
+      const rig = buildRig();
+      mountUnderOutage();
+      renderChip(rig, FIXED_SCOPE, false);
+      listLocalRow("offline");
+      rig.arriveStatus(REFRESHING_STATUS);
+      rig.arriveInstalledRecord();
+      expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
+    });
   });
 
   describe("following composer with no effective host", () => {
     function expectNoEffectiveHost(): void {
       expect(useSelectionAuthorityStore.getState().effectiveHostId).toBeNull();
     }
-
-    it("shows this machine starting before the authority attaches", () => {
-      const rig = buildRig();
-      expect(useSelectionAuthorityStore.getState().attached).toBe(false);
-      expectNoEffectiveHost();
-      renderChip(rig, ACTIVE_SCOPE, true);
-      expect(chipText()).toBe("Connecting…");
-
-      listLocalRow("offline");
-      expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
-    });
 
     it("shows this machine starting while the attached authority holds for it", () => {
       const rig = buildRig();
@@ -804,6 +820,23 @@ describe("composer host chip while this machine's host starts", () => {
 
       listLocalRow("offline");
       expect(chipText()).toBe(`${LOCAL_NAME} · Connecting…`);
+    });
+
+    it("asks for a host when this machine's host already runs but is not listed", () => {
+      const rig = buildRig();
+      mountAuthorityUnderOutage([LOCAL_FLEET_ENTRY], []);
+      expect(useSelectionAuthorityStore.getState().attached).toBe(true);
+      expectNoEffectiveHost();
+      runLocalProcess(rig);
+      // Another computer is listed: with no row at all there is no chip.
+      act(() => {
+        publishWorld({
+          registry: [registryItem(OTHER_ID, OTHER_NAME, "offline")],
+          otherListed: true,
+        });
+      });
+      renderChip(rig, ACTIVE_SCOPE, true);
+      expect(chipText()).toBe("Select a host");
     });
 
     it("asks for a host when the window is not waiting for one", () => {

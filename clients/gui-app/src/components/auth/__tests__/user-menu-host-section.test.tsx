@@ -73,6 +73,7 @@ const hostOptionsRef = vi.hoisted((): { value: HostOptions } => ({
     listsFailed: false,
     retryLists: () => undefined,
     nowMs: 0,
+    localHost: { running: false, takingDown: false },
   },
 }));
 const makeActiveRef = vi.hoisted(

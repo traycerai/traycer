@@ -24,10 +24,9 @@ import { workspaceMutationKeys } from "@/lib/query-keys";
 import { DropdownMenuLabel } from "@/components/ui/dropdown-menu";
 import { HostSection, WorkspaceHostSwitcher } from "./host-section";
 import {
-  mutationBringsHostUp,
   useHostOptions,
+  type LocalHostReading,
 } from "@/components/settings/host-scope/use-host-options";
-import { useRunnerHostControllerStatusQuery } from "@/hooks/runner/use-runner-host-controller-status-query";
 import {
   connectingHostOption,
   findHostOption,
@@ -556,6 +555,7 @@ export function ActiveHostWorkspaceControls(
     following,
     hostLabel,
     hosts: hostOptions.hosts,
+    localHost: hostOptions.localHost,
     surface: props.stagingKey.surface,
   });
   const staging = useSandboxStaging({
@@ -751,22 +751,32 @@ function useActiveHostRows(args: {
   readonly following: boolean;
   readonly hostLabel: string;
   readonly hosts: readonly HostScopeOption[];
+  readonly localHost: LocalHostReading;
   readonly surface: WorktreeStagingKey["surface"];
 }): ActiveHostRows {
-  const localHostId = useReactiveLocalHostId();
   const { startPageAwaitingHost } = useHostReadinessController();
+  // The directory's retained id: known before this machine's row is listed,
+  // and kept while its host is down.
+  const localHostId = useReactiveLocalHostId();
+  // A host already running needs no stand-in: the composer gets its host as
+  // soon as the authority dials it.
   const awaitedLocalHostId =
-    args.following && startPageAwaitingHost && args.surface === "landing"
+    args.following &&
+    startPageAwaitingHost &&
+    args.surface === "landing" &&
+    !args.localHost.running
       ? localHostId
       : null;
   const lease = useHostLease(args.activeHostId ?? awaitedLocalHostId);
-  const laneKind = useRunnerHostControllerStatusQuery().data?.mutation?.kind;
   return activeHostRows({
-    ...args,
+    activeHostId: args.activeHostId,
+    following: args.following,
+    hostLabel: args.hostLabel,
+    hosts: args.hosts,
     awaitedLocalHostId,
     localHostId,
     lease,
-    takingHostDown: laneKind !== undefined && !mutationBringsHostUp(laneKind),
+    takingHostDown: args.localHost.takingDown,
   });
 }
 
