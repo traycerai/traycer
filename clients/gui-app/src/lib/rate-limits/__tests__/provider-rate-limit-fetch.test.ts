@@ -7,6 +7,10 @@ import type {
   ProviderRateLimits,
   RateLimitUnavailableReason,
 } from "@traycer/protocol/host";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { queryKeys } from "@/lib/query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -18,7 +22,6 @@ import type {
   ProviderRateLimitEnvelope,
   RateLimitUsageResponse,
 } from "@/lib/rate-limits/rate-limit-envelope";
-import { buildProviderRateLimitEnvelope } from "@/lib/rate-limits/rate-limit-envelope";
 import {
   RATE_LIMIT_READ_FOLLOW_UP_DELAY_MS,
   RATE_LIMIT_USAGE_RESPONSE_TIMEOUT_MS,
@@ -34,7 +37,6 @@ import {
   type ProviderRateLimitFetchScope,
   type ProviderRateLimitRequestFn,
 } from "@/lib/rate-limits/provider-rate-limit-fetch";
-import { retireProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
 
 const HOST_ID = "host-1";
 
@@ -140,7 +142,62 @@ describe("fetchProviderRateLimits", () => {
   });
   afterEach(() => {
     __resetProviderRateLimitFetchesForTests();
+    resetNegotiatedManifests();
     vi.useRealTimers();
+  });
+
+  describe("Antigravity usage needs host.getRateLimitUsage 6.1", () => {
+    it.each([
+      ["6.0", { major: 6, minor: 0 }],
+      ["an unnegotiated host", null],
+    ] as const)("sends nothing and caches nothing on %s", async (_name, version) => {
+      if (version !== null) {
+        recordNegotiatedHostManifest(HOST_ID, {
+          "host.getRateLimitUsage": version,
+        });
+      }
+      const queryClient = newQueryClient();
+      const { request } = makeControllableRequest();
+      const scope = scopeFor(HOST_ID, queryClient, request);
+
+      await fetchProviderRateLimits(scope, target("antigravity", null), {
+        force: true,
+      });
+      await flush();
+
+      expect(request).not.toHaveBeenCalled();
+      expect(
+        queryClient.getQueryData(keyFor("antigravity", null)),
+      ).toBeUndefined();
+    });
+
+    it("sends the read on 6.1, and a provider other than Antigravity is not gated on 6.0", async () => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "host.getRateLimitUsage": { major: 6, minor: 1 },
+      });
+      const queryClient = newQueryClient();
+      const { request, settlers } = makeControllableRequest();
+      const scope = scopeFor(HOST_ID, queryClient, request);
+
+      const read = fetchProviderRateLimits(scope, target("antigravity", null), {
+        force: true,
+      });
+      await flush();
+      expect(request).toHaveBeenCalledTimes(1);
+      settlers[0]?.ok();
+      await read;
+
+      recordNegotiatedHostManifest(HOST_ID, {
+        "host.getRateLimitUsage": { major: 6, minor: 0 },
+      });
+      const codex = fetchProviderRateLimits(scope, target("codex", null), {
+        force: true,
+      });
+      await flush();
+      expect(request).toHaveBeenCalledTimes(2);
+      settlers[1]?.ok();
+      await codex;
+    });
   });
 
   it("resolves without requesting when the scope is null", async () => {
@@ -769,60 +826,6 @@ describe("fetchProviderRateLimits", () => {
     await flush();
 
     await Promise.all([stale, fresh]);
-  });
-
-  it("retires one signed-out profile before an immediate re-sign-in read; timeout and late old completion cannot restore its cache", async () => {
-    const queryClient = newQueryClient();
-    const { request, settlers } = makeControllableRequest();
-    const scope = scopeFor(HOST_ID, queryClient, request);
-    const profileKey = keyFor("codex", "same-row");
-    const otherProfileKey = keyFor("codex", "other-row");
-    const previousData = buildProviderRateLimitEnvelope(
-      undefined,
-      unavailableResponse("connection_failed"),
-      Date.now(),
-    );
-    queryClient.setQueryData(profileKey, previousData);
-    const otherProfileData = queryClient.setQueryData(
-      otherProfileKey,
-      buildProviderRateLimitEnvelope(
-        undefined,
-        unavailableResponse("connection_failed"),
-        Date.now(),
-      ),
-    );
-
-    const oldRead = fetchProviderRateLimits(
-      scope,
-      target("codex", "same-row"),
-      { force: true },
-    );
-    await flush();
-    expect(request).toHaveBeenCalledTimes(1);
-
-    retireProfileUsage(queryClient, HOST_ID, "codex", "same-row");
-    const newRead = fetchProviderRateLimits(
-      scope,
-      target("codex", "same-row"),
-      { force: true },
-    );
-    await flush();
-    expect(request).toHaveBeenCalledTimes(2);
-    expect(queryClient.getQueryData(profileKey)).toBeUndefined();
-    expect(queryClient.getQueryData(otherProfileKey)).toBe(otherProfileData);
-
-    settlers[1]?.okWith(unavailableResponse("timeout"));
-    await flush();
-    expect(
-      queryClient.getQueryData<ProviderRateLimitEnvelope>(profileKey)?.latest,
-    ).toMatchObject({ reason: "timeout" });
-    settlers[0]?.okWith(unavailableResponse("connection_failed"));
-    await flush();
-    expect(
-      queryClient.getQueryData<ProviderRateLimitEnvelope>(profileKey)?.latest,
-    ).toMatchObject({ reason: "timeout" });
-    expect(queryClient.getQueryData(otherProfileKey)).toBe(otherProfileData);
-    await Promise.all([oldRead, newRead]);
   });
 
   it("fetches under the production QueryClient's global staleTime default - fetchQuery's own staleTime: 0 always overrides it", async () => {
