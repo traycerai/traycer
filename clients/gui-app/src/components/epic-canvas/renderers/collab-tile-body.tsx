@@ -1019,7 +1019,11 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   }, [activeHandle, editor, heldSource, node.id]);
   useLayoutEffect(() => {
     if (!editable || editor === null) return undefined;
-    return bodyHandle.registerBodyWriter?.(node.id, (suspended) => {
+    // A restore that ends after this registration's cleanup (the tile turned
+    // read-only or unmounted) must not make the editor editable again.
+    let registered = true;
+    const unregister = bodyHandle.registerBodyWriter?.(node.id, (suspended) => {
+      if (!registered) return;
       if (suspended && canRestoreFocus()) focusHandover.capture(editor);
       const selection = editor.view.hasFocus()
         ? readEditorSelection(editor.view)
@@ -1030,6 +1034,10 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
       }
       if (!suspended && canRestoreFocus()) focusHandover.restore(editor);
     });
+    return () => {
+      registered = false;
+      unregister?.();
+    };
   }, [bodyHandle, doc, editable, editor, focusHandover, node.id]);
   const { ownedDraftRange, canShowDraft } = useOwnedDraftForBody({
     epicId,

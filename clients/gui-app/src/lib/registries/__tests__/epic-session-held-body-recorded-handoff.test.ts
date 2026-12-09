@@ -292,6 +292,7 @@ function prepareRecordingHandoff(
   const inputListeners = new Set<() => void>();
   const drainWaiters = new Set<() => void>();
   const handoff: BodyEditorHandoff = {
+    composing: () => false,
     drain: () => {
       drainCount += 1;
       if (drainCount === 1) notifyFirstDrain();
