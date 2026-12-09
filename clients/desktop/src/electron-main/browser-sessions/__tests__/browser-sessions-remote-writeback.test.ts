@@ -6,6 +6,7 @@ import type {
   BrowserPrimaryProfileDelta,
   BrowserRemotePartitionCookiesDelta,
   BrowserRemovedCookieKey,
+  BrowserSessionsClientFrameV26,
   BrowserSessionsServerFrame,
   BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
@@ -164,6 +165,19 @@ function makeDelta(
     cookies: [...cookies],
     removedKeys: [...removedKeys],
     capturedAt,
+    removalId: null,
+  };
+}
+
+/** `delta` as the 2.6 home these streams negotiate receives it: no removal id. */
+function deltaFrameAt26(
+  delta: BrowserRemotePartitionCookiesDelta,
+): BrowserSessionsClientFrameV26 {
+  const { removalId: _removalId, ...fields } = delta;
+  return {
+    kind: "remotePartitionCookiesDelta",
+    hasBinaryPayload: false,
+    ...fields,
   };
 }
 
@@ -479,11 +493,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
 
     // remote-a receives its own delta and forget, and NEVER primaryProfileDelta or forgetLogins from them.
     expect(remoteASession.framesOfKind("remotePartitionCookiesDelta")).toEqual([
-      {
-        kind: "remotePartitionCookiesDelta",
-        hasBinaryPayload: false,
-        ...deltaA,
-      },
+      deltaFrameAt26(deltaA),
     ]);
     expect(remoteASession.framesOfKind("forgetRemotePartitionCookies")).toEqual(
       [
@@ -1869,11 +1879,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
           frame.kind === "remotePartitionReleaseFlushed",
       ),
     ).toEqual([
-      {
-        kind: "remotePartitionCookiesDelta",
-        hasBinaryPayload: false,
-        ...signIn,
-      },
+      deltaFrameAt26(signIn),
       {
         kind: "remotePartitionReleaseFlushed",
         hasBinaryPayload: false,
@@ -2347,11 +2353,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         cookies: attachCookies,
         capturedAt: expect.any(Number),
       },
-      {
-        kind: "remotePartitionCookiesDelta",
-        hasBinaryPayload: false,
-        ...signIn,
-      },
+      deltaFrameAt26(signIn),
     ]);
     expect(recordedPending).toEqual([]);
   });
@@ -2525,11 +2527,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         cookies: attachCookies,
         capturedAt: expect.any(Number),
       },
-      {
-        kind: "remotePartitionCookiesDelta",
-        hasBinaryPayload: false,
-        ...signIn,
-      },
+      deltaFrameAt26(signIn),
       {
         kind: "remotePartitionReleaseFlushed",
         hasBinaryPayload: false,
@@ -2647,11 +2645,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         cookies: attachCookies,
         capturedAt: expect.any(Number),
       },
-      {
-        kind: "remotePartitionCookiesDelta",
-        hasBinaryPayload: false,
-        ...signIn,
-      },
+      deltaFrameAt26(signIn),
       {
         kind: "remotePartitionReleaseFlushed",
         hasBinaryPayload: false,

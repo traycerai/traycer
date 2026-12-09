@@ -1794,6 +1794,10 @@ class BrowserSessionsStream {
       case "remotePartitionForgetApplied":
         this.handleRemotePartitionForgetApplied(frame.forgottenAt);
         return;
+      case "remotePartitionRemovalApplied":
+        // This desktop names none of its removals, so no answer can name one
+        // it holds.
+        return;
       default:
         // A jar kind with no case here would be dropped without a trace.
         frame satisfies never;

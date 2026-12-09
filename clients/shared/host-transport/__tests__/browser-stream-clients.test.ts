@@ -1618,7 +1618,9 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
         },
       ],
       capturedAt: 2_000,
+      removalId: "removal-1",
     };
+    const { removalId: _removalId, ...deltaPayloadV26 } = deltaPayload;
     const forgetPayload = {
       forgottenAt: 3_000,
     };
@@ -1797,11 +1799,14 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     stream26.sendClientFrame(guestClosedFrame);
     stream26.sendClientFrame(reopenFrame);
 
-    // A 2.6 host's strict arm rejects the 2.7 digest, so it goes without one.
+    // A 2.6 host's strict arm rejects the 2.7 digest and removal id, so the
+    // delta goes without them.
     expect(sockets26[0].textSent.slice(sentBefore26).map(parseSent)).toEqual([
       snapshotFrame,
       {
-        ...deltaFrame,
+        kind: "remotePartitionCookiesDelta",
+        hasBinaryPayload: false,
+        ...deltaPayloadV26,
         removedKeys: [{ domain: "example.com", name: "old", path: "/" }],
       },
       forgetFrame,
@@ -1828,7 +1833,7 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     );
     expect(sockets26[0].textSent).toHaveLength(sentAfterClose);
 
-    // 3. On negotiated @2.7: the removal names the copy it ended.
+    // 3. On negotiated @2.7: the removal names the copy it ended, and itself.
     const { factory: factory27, sockets: sockets27 } = makeFactory();
     const stream27 = new BrowserSessionsStreamClient({
       wsStreamClient: makeClient(factory27),

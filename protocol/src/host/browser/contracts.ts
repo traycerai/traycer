@@ -504,6 +504,14 @@ export const browserRemotePartitionCookiesDeltaSchema = lazySchema(() =>
     .object({
       ...browserRemotePartitionCookiesDeltaV26Schema.shape,
       removedKeys: z.array(browserRemovedCookieKeySchema),
+      /**
+       * Names this delta's removals, so the home can say its slice holds them
+       * (`remotePartitionRemovalApplied`): a UUID the desktop mints exactly
+       * when `removedKeys` is non-empty, `null` otherwise. The desktop sends
+       * the delta unchanged until that answer arrives. A delta with removals
+       * and no id is applied as before and never answered.
+       */
+      removalId: z.string().nullable().default(null),
     })
     .strict(),
 );
@@ -2138,11 +2146,41 @@ const browserSessionsServerFrameV26Arms = [
   ),
 ] as const;
 
-/** The live `browser.sessions` server line, `@2.6`. */
-export const browserSessionsServerFrameSchema = lazySchema(() =>
+/** The frozen `browser.sessions` server line `@2.6`. */
+export const browserSessionsServerFrameV26Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserSessionsServerFrameV25Schema.options,
     ...browserSessionsServerFrameV26Arms,
+  ]),
+);
+export type BrowserSessionsServerFrameV26 = z.infer<
+  typeof browserSessionsServerFrameV26Schema
+>;
+
+// --- browser.sessions@2.7 server line: remote-partition removal answer ----
+
+const browserSessionsServerFrameV27Arms = [
+  lazySchema(() =>
+    z
+      .object({
+        // Answers a `remotePartitionCookiesDelta` that named its removals,
+        // once this home's slice durably holds, for each key it removed, that
+        // removal or a newer write of the key. `removalId` is the desktop's,
+        // unchanged. Sent on every live connection of the account: a desktop
+        // holding no such id ignores it.
+        kind: z.literal("remotePartitionRemovalApplied"),
+        ...textFrameFields,
+        removalId: z.string(),
+      })
+      .strict(),
+  ),
+] as const;
+
+/** The live `browser.sessions` server line, `@2.7`. */
+export const browserSessionsServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserSessionsServerFrameV26Schema.options,
+    ...browserSessionsServerFrameV27Arms,
   ]),
 );
 export type BrowserSessionsServerFrame = z.infer<
@@ -2407,17 +2445,34 @@ export function projectBrowserSessionInfoToV24(
 }
 
 /**
- * A live server frame as a 2.5 peer may receive it, or `null` for a 2.6 frame
+ * A live server frame as a 2.6 peer may receive it, or `null` for a 2.7 frame
+ * kind. Frames 2.6 already spoke pass through unchanged.
+ */
+export function projectBrowserSessionsServerFrameToV26(
+  frame: BrowserSessionsServerFrame,
+): BrowserSessionsServerFrameV26 | null {
+  switch (frame.kind) {
+    case "remotePartitionRemovalApplied":
+      return null;
+    default:
+      return frame;
+  }
+}
+
+/**
+ * A live server frame as a 2.5 peer may receive it, or `null` for a 2.6+ frame
  * kind. Frames 2.5 already spoke pass through unchanged.
  */
 export function projectBrowserSessionsServerFrameToV25(
   frame: BrowserSessionsServerFrame,
 ): BrowserSessionsServerFrameV25 | null {
-  switch (frame.kind) {
+  const v26 = projectBrowserSessionsServerFrameToV26(frame);
+  if (v26 === null) return null;
+  switch (v26.kind) {
     case "remotePartitionForgetApplied":
       return null;
     default:
-      return frame;
+      return v26;
   }
 }
 
@@ -2493,8 +2548,9 @@ export function projectBrowserPrimaryProfileDeltaToV26(
 
 /**
  * A live client frame as a 2.6 peer may receive it: removed keys without the
- * 2.7 value digest, which that peer's strict arms reject. Its removal is then
- * unconditional, as every removal was before 2.7.
+ * 2.7 value digest, which that peer's strict arms reject, and a remote
+ * partition's delta without its removal id. Its removal is then unconditional,
+ * as every removal was before 2.7, and never answered.
  */
 export function projectBrowserSessionsClientFrameToV26(
   frame: BrowserSessionsClientFrame,
@@ -2504,12 +2560,16 @@ export function projectBrowserSessionsClientFrameToV26(
       return projectBrowserPrimaryProfileDeltaToV26(frame);
     case "remotePartitionCookiesDelta":
       return {
-        ...frame,
+        kind: frame.kind,
+        hasBinaryPayload: frame.hasBinaryPayload,
+        domain: frame.domain,
+        cookies: frame.cookies,
         removedKeys: frame.removedKeys.map(({ domain, name, path }) => ({
           domain,
           name,
           path,
         })),
+        capturedAt: frame.capturedAt,
       };
     default:
       return frame;
@@ -2682,6 +2742,8 @@ export const BROWSER_SESSIONS_JAR_SERVER_FRAME_KINDS = [
   // 2.6: the answer to a remote partition's forget retires main's pending
   // forget, and main is the only reader.
   "remotePartitionForgetApplied",
+  // 2.7: so does the answer to one of its removals.
+  "remotePartitionRemovalApplied",
 ] as const;
 
 export type BrowserSessionsJarServerFrame = Extract<
@@ -2862,14 +2924,16 @@ export const browserSessionsV26 = defineStreamRpcContract({
   method: "browser.sessions",
   schemaVersion: { major: 2, minor: 6 } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
-  serverFrameSchema: browserSessionsServerFrameSchema,
+  serverFrameSchema: browserSessionsServerFrameV26Schema,
   clientFrameSchema: browserSessionsClientFrameV26Schema,
 });
 
 /**
  * A witnessed cookie removal names the copy it ended (`valueDigest` on the
  * removed keys of `primaryProfileDelta` and `remotePartitionCookiesDelta`), so
- * a home removes its own copy only when it is that same copy.
+ * a home removes its own copy only when it is that same copy. A remote
+ * partition's removals name themselves (`removalId`), and the home answers
+ * once its slice holds them (`remotePartitionRemovalApplied`).
  */
 export const browserSessionsV27 = defineStreamRpcContract({
   method: "browser.sessions",

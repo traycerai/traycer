@@ -676,6 +676,7 @@ function groupPendingRemovalsByDomain(
             start + PENDING_REMOVAL_DELTA_BATCH,
           ),
           capturedAt: bucket.capturedAt,
+          removalId: null,
         });
       }
       return deltas;

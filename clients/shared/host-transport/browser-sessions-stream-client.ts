@@ -175,6 +175,7 @@ export class BrowserSessionsStreamClient {
       cookies: delta.cookies,
       removedKeys: delta.removedKeys,
       capturedAt: delta.capturedAt,
+      removalId: delta.removalId,
     });
     return true;
   }

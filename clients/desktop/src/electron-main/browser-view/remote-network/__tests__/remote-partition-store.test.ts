@@ -581,12 +581,14 @@ describe("remote-partition-store", () => {
           cookies: [],
           removedKeys: [appKey],
           capturedAt: 1_500,
+          removalId: null,
         },
         {
           domain: "example.com",
           cookies: [],
           removedKeys: [sidKey],
           capturedAt: 2_000,
+          removalId: null,
         },
       ],
     });

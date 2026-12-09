@@ -1090,6 +1090,7 @@ export class RemoteNetworks {
             }),
           ),
           capturedAt: delta.issuedAt,
+          removalId: null,
         });
       },
     });
@@ -1201,6 +1202,7 @@ async function clearSiteCarryingRemovals(
     cookies: after,
     removedKeys,
     capturedAt: Date.now(),
+    removalId: null,
   });
 }
 
