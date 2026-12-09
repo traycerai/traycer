@@ -3504,6 +3504,29 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(screen.queryByRole("tab", { name: "Usage limits" })).toBeNull();
   });
 
+  it("reads Profiles, not Profiles & Limits, on Antigravity's usage tab", () => {
+    providerMocks.listResult.data = {
+      providers: [
+        providerState({
+          providerId: "antigravity",
+          selected: { kind: "bundled" },
+          candidates: [],
+          envOverrides: [],
+          nativeCapabilities: FULL_TABS,
+        }),
+      ],
+    };
+
+    render(
+      <TooltipProvider>
+        <ProvidersSettingsPanel />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByRole("tab", { name: "Profiles" })).toBeDefined();
+    expect(screen.queryByRole("tab", { name: "Profiles & Limits" })).toBeNull();
+  });
+
   it("keeps the current tab across providers when both support it", () => {
     providerMocks.listResult.data = {
       providers: [

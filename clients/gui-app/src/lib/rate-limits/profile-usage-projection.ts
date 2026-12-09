@@ -12,6 +12,7 @@ import {
   type RateLimitChatCredential,
   type RateLimitUnavailableReason,
 } from "@traycer/protocol/host/rate-limit";
+import type { ProviderId } from "@traycer/protocol/host/provider-ids";
 import type { ProviderProfileRateLimitStatus } from "@traycer/protocol/host/provider-schemas";
 import {
   envelopeDegradedReason,
@@ -74,8 +75,14 @@ export type ProfileUsageProjection =
         | "expired"
         | "missing_windows"
         | "unknown";
-      /** The credential chats use instead of the plan, when the host named one. */
-      readonly chatCredential: RateLimitChatCredential | null;
+      /**
+       * The credential chats use instead of the provider's plan, when the
+       * host named one.
+       */
+      readonly chatCredential: {
+        readonly provider: ProviderId;
+        readonly credential: RateLimitChatCredential;
+      } | null;
     });
 
 export interface ProfileUsageProjectionInput {
@@ -433,18 +440,13 @@ function projectedLiveWindows(
         }),
       ].filter((window): window is ProfileUsageWindow => window !== null);
     case "antigravity":
-      // Codex's shape: the first group (Gemini, in Google's order) is the base
-      // pair - the wire orders a group's windows shortest first, so its 5h
-      // window then its weekly one - and every other group's windows are
-      // extras named for their group, so the picker reads
-      // "Claude and GPT models · 5h" beside an unqualified "5h".
       return rateLimits.groups
         .flatMap((group, groupIndex) =>
           group.windows.map((window, windowIndex) =>
             windowProjection({
               id: `bucket:${window.bucketId}`,
               role: antigravityWindowRole(groupIndex, windowIndex),
-              name: groupIndex === 0 ? null : group.displayName,
+              name: group.displayName,
               window,
               now,
             }),
@@ -592,7 +594,13 @@ export function projectProfileUsage(
       kind: "unavailable",
       severity: "unknown",
       reason: retained.reason,
-      chatCredential: retained.chatCredential ?? null,
+      chatCredential:
+        retained.chatCredential === undefined
+          ? null
+          : {
+              provider: retained.provider,
+              credential: retained.chatCredential,
+            },
       compactWindow: null,
       windows: [],
       checkedAt: input.usageUpdatedAt,
@@ -627,6 +635,7 @@ export function projectProfileUsage(
 
   const windows = liveWindows.filter(
     (candidate) =>
+      retained.provider === "antigravity" ||
       candidate.role !== "extra" ||
       candidate.id === compactWindow.id ||
       candidate.severity !== "healthy",

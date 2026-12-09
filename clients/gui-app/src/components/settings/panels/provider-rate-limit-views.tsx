@@ -12,6 +12,7 @@ import type {
   RateLimitChatCredential,
   RateLimitUnavailableReason,
 } from "@traycer/protocol/host";
+import type { ProviderId } from "@traycer/protocol/host/provider-ids";
 import {
   classifyProviderRateLimitWindow,
   isOpenCodeGoRateLimitWindowLimited,
@@ -1559,22 +1560,18 @@ function CursorIncludedUsageBar({
  * separates its limits. A group that reports no windows keeps its heading and
  * caption, since upstream allows purely informational groups.
  *
- * Overview keeps only the first group, as Codex keeps only its base pair. The
- * plan is not part of this body: the popover header renders it as a chip
+ * The plan is not part of this body: the popover header renders it as a chip
  * (`resolveProviderPlanLabel`), the same as Codex's and Claude's.
  */
 export function AntigravityRateLimitView({
   data,
-  variant,
 }: {
   readonly data: AntigravityRateLimits;
   readonly variant: RateLimitViewVariant;
 }): ReactNode {
-  const overview = isOverviewVariant(variant);
-  const groups = overview ? data.groups.slice(0, 1) : data.groups;
   return (
     <RateLimitGroupStack
-      groups={groups.map((group) => ({
+      groups={data.groups.map((group) => ({
         key: `${group.displayName}:${group.windows.map((window) => window.bucketId).join(",")}`,
         node: <AntigravityGroup group={group} />,
       }))}
@@ -1623,6 +1620,7 @@ export function ProviderRateLimitBody(
   props: ProviderRateLimitQueryState & {
     readonly codexResetAction: CodexResetCreditActionRenderer | null;
     readonly openModelProvidersAction: (() => void) | null;
+    readonly onSignIn?: (() => void) | null;
   },
 ): ReactNode {
   const state = resolveProviderRateLimitViewState(props);
@@ -1666,7 +1664,28 @@ export function ProviderRateLimitBody(
   }
   const data = state.data;
   if (!data.available && data.chatCredential !== undefined) {
-    return <ChatCredentialNotice credential={data.chatCredential} />;
+    return (
+      <ChatCredentialNotice
+        provider={data.provider}
+        credential={data.chatCredential}
+      />
+    );
+  }
+  if (
+    !data.available &&
+    data.provider === "antigravity" &&
+    data.reason === "not_signed_in"
+  ) {
+    return (
+      <button
+        type="button"
+        className="text-left text-ui-xs text-muted-foreground underline"
+        disabled={props.onSignIn === null || props.onSignIn === undefined}
+        onClick={props.onSignIn ?? undefined}
+      >
+        Sign in to see usage
+      </button>
+    );
   }
   if (!data.available) {
     return (
@@ -1714,14 +1733,16 @@ export function ProviderRateLimitBody(
  * header popover so both say the same thing.
  */
 export function ChatCredentialNotice({
+  provider,
   credential,
 }: {
+  readonly provider: ProviderId;
   readonly credential: RateLimitChatCredential;
 }): ReactNode {
   return (
     <p className="rounded-md border border-warning/30 bg-warning/10 px-2 py-1.5 text-ui-xs text-warning-foreground">
       {/* A notice's runs never repeat, so each run's text is its key. */}
-      {formatChatCredentialNotice(credential).map((part) =>
+      {formatChatCredentialNotice(provider, credential).map((part) =>
         part.code ? (
           <code key={part.text} className="font-mono">
             {part.text}

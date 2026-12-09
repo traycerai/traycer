@@ -95,13 +95,22 @@ const GROK_GOOD: ProviderRateLimits = {
   prepaidBalance: null,
 };
 
+const ANTIGRAVITY_GOOD: ProviderRateLimits = {
+  provider: "antigravity",
+  available: true,
+  planName: "Google AI Pro",
+  groups: [],
+};
+
 function response(
   providerRateLimits: ProviderRateLimits | null,
 ): RateLimitUsageResponse {
   return { totalTokens: 0, remainingTokens: 0, providerRateLimits };
 }
 
-function unavailable(reason: RateLimitUnavailableReason): ProviderRateLimits {
+function unavailable(
+  reason: RateLimitUnavailableReason,
+): Extract<ProviderRateLimits, { available: false }> {
   return { provider: "claude-code", available: false, reason };
 }
 
@@ -127,6 +136,17 @@ describe("isTransientUnavailableReason", () => {
 });
 
 describe("buildProviderRateLimitEnvelope", () => {
+  it("retains an available Antigravity snapshot from the CLI usage reader", () => {
+    const envelope = buildProviderRateLimitEnvelope(
+      undefined,
+      response(ANTIGRAVITY_GOOD),
+      1_000,
+    );
+
+    expect(envelope.latest).toEqual(ANTIGRAVITY_GOOD);
+    expect(envelope.lastGood).toEqual(ANTIGRAVITY_GOOD);
+  });
+
   it("cold start (no previous envelope): a good reading becomes latest and lastGood", () => {
     const envelope = buildProviderRateLimitEnvelope(
       undefined,

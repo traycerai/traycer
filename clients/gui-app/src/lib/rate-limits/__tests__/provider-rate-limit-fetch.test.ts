@@ -7,6 +7,10 @@ import type {
   ProviderRateLimits,
   RateLimitUnavailableReason,
 } from "@traycer/protocol/host";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { queryKeys } from "@/lib/query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -138,7 +142,65 @@ describe("fetchProviderRateLimits", () => {
   });
   afterEach(() => {
     __resetProviderRateLimitFetchesForTests();
+    resetNegotiatedManifests();
     vi.useRealTimers();
+  });
+
+  describe("Antigravity usage needs host.getRateLimitUsage 6.1", () => {
+    it.each([
+      ["6.0", { major: 6, minor: 0 }],
+      ["an unnegotiated host", null],
+    ] as const)(
+      "sends nothing and caches nothing on %s",
+      async (_name, version) => {
+        if (version !== null) {
+          recordNegotiatedHostManifest(HOST_ID, {
+            "host.getRateLimitUsage": version,
+          });
+        }
+        const queryClient = newQueryClient();
+        const { request } = makeControllableRequest();
+        const scope = scopeFor(HOST_ID, queryClient, request);
+
+        await fetchProviderRateLimits(scope, target("antigravity", null), {
+          force: true,
+        });
+        await flush();
+
+        expect(request).not.toHaveBeenCalled();
+        expect(
+          queryClient.getQueryData(keyFor("antigravity", null)),
+        ).toBeUndefined();
+      },
+    );
+
+    it("sends the read on 6.1, and a provider other than Antigravity is not gated on 6.0", async () => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "host.getRateLimitUsage": { major: 6, minor: 1 },
+      });
+      const queryClient = newQueryClient();
+      const { request, settlers } = makeControllableRequest();
+      const scope = scopeFor(HOST_ID, queryClient, request);
+
+      const read = fetchProviderRateLimits(scope, target("antigravity", null), {
+        force: true,
+      });
+      await flush();
+      expect(request).toHaveBeenCalledTimes(1);
+      settlers[0]?.ok();
+      await read;
+
+      recordNegotiatedHostManifest(HOST_ID, {
+        "host.getRateLimitUsage": { major: 6, minor: 0 },
+      });
+      const codex = fetchProviderRateLimits(scope, target("codex", null), {
+        force: true,
+      });
+      await flush();
+      expect(request).toHaveBeenCalledTimes(2);
+      settlers[1]?.ok();
+      await codex;
+    });
   });
 
   it("resolves without requesting when the scope is null", async () => {

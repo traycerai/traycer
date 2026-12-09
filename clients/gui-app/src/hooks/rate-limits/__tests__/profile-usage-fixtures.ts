@@ -5,7 +5,7 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 
 export function rateLimitProviderState(
-  providerId: "claude-code" | "openrouter",
+  providerId: "antigravity" | "claude-code" | "openrouter",
   status: ProviderAuthStatus,
 ): ProviderCliState {
   return {

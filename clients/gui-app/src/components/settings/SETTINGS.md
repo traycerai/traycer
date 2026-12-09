@@ -3062,15 +3062,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       released client decodes through one
       `.catch(DEFAULT_PROVIDER_NATIVE_CAPABILITIES)` over the WHOLE object - an
       id an older client cannot parse fails the enum and drops that entire
-      object, silently taking MCP/Plugins/Skills with it. So `general` displays
-      as **"CLI & Args"** and `usage` as **"Profiles & Limits"** while both ids
-      stay put. The old "General" named nothing about its contents, which is
-      what the rename fixes.
-      **`usage` reads "Profiles & Limits" on every provider**
-      (`PROVIDER_TAB_LABELS`), as the design names it, though managed profiles
-      exist for `claude-code`, `codex`, `grok` and `antigravity` only: on the
-      other providers the tab holds usage limits alone. The ID never varies;
-      this is presentation.
+      object, silently taking MCP/Plugins/Skills with it. `general` displays
+      as **"CLI & Args"**. `usage` displays as **"Profiles & Limits"**
+      (`PROVIDER_TAB_LABELS`). Antigravity uses the same `usage` ID with the
+      label **"Profiles"** and shows usage when the host supports it.
     - **`account` is CLIENT-ONLY and deliberately not in the wire enum.** It is
       derived from `state.apiKey.supported` alone. The API key and the
       profile/limits surfaces answer different questions ("how does this
@@ -3161,7 +3156,8 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     where the provider's CLI or SDK has a switch for it (Claude, Codex,
     OpenCode and its derivatives, Kilo, Copilot, Cursor, Droid, Grok, Qwen,
     Antigravity) and, for every provider, tells the agent in its system prompt
-    to delegate through Traycer agents instead. Persisted as `nativeSubagents`
+    to delegate through Traycer agents instead. For Antigravity, turning this
+    off applies only to accounts added in Traycer. Persisted as `nativeSubagents`
     in `provider-overrides.json` via `providers.setNativeSubagents`
     (`useProvidersSetNativeSubagents`, invalidates only `providers.list`),
     read back as the row's `nativeSubagents` from `providers.list@10.5`. Drawn

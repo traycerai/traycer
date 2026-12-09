@@ -7,6 +7,7 @@ import {
   providerRateLimitsSchema,
   providerRateLimitWindows,
 } from "@traycer/protocol/host/rate-limit";
+
 import {
   fixedProviderWindowKeys,
   formatCompactWindowDuration,
@@ -14,11 +15,7 @@ import {
   providerWindowEntries,
 } from "@/lib/rate-limits/rate-limit-window-catalog";
 
-/**
- * Every fixture below is parsed through the wire schema before it is used, so a
- * shape that has drifted from the protocol fails here rather than certifying a
- * catalog arm against a payload no host would ever send.
- */
+/** Parse every fixture through the wire schema before using it. */
 function wire(rateLimits: ProviderRateLimits): ProviderRateLimits {
   return providerRateLimitsSchema.parse(rateLimits);
 }
@@ -158,54 +155,6 @@ const CURSOR: ProviderRateLimits = wire({
   displayMessage: null,
 });
 
-const ANTIGRAVITY: ProviderRateLimits = wire({
-  provider: "antigravity",
-  available: true,
-  planName: "Google AI Pro",
-  groups: [
-    {
-      displayName: "Gemini Models",
-      description: "Gemini 3 Pro and Gemini 3 Flash",
-      windows: [
-        {
-          usedPercent: 12,
-          resetsAt: 1_800_000,
-          durationMinutes: 300,
-          bucketId: "gemini-5h",
-          windowKind: "5h",
-        },
-        {
-          usedPercent: 40,
-          resetsAt: 2_000_000,
-          durationMinutes: 10_080,
-          bucketId: "gemini-weekly",
-          windowKind: "weekly",
-        },
-      ],
-    },
-    {
-      displayName: "Claude and GPT models",
-      description: null,
-      windows: [
-        {
-          usedPercent: 8,
-          resetsAt: 1_800_000,
-          durationMinutes: 300,
-          bucketId: "3p-5h",
-          windowKind: "5h",
-        },
-        {
-          usedPercent: 22,
-          resetsAt: 2_000_000,
-          durationMinutes: 10_080,
-          bucketId: "3p-weekly",
-          windowKind: "weekly",
-        },
-      ],
-    },
-  ],
-});
-
 const OPENROUTER: ProviderRateLimits = wire({
   provider: "openrouter",
   available: true,
@@ -265,16 +214,6 @@ describe("fixedProviderWindowKeys", () => {
     ["grok", GROK, []],
     ["cursor", CURSOR, []],
     ["kimi", KIMI, []],
-    [
-      "antigravity",
-      ANTIGRAVITY,
-      [
-        "antigravity:gemini-5h",
-        "antigravity:gemini-weekly",
-        "antigravity:3p-5h",
-        "antigravity:3p-weekly",
-      ],
-    ],
   ] as const)(
     "names exactly the fixed windows a full %s snapshot files, in its order",
     (providerId, rateLimits, discovered) => {
@@ -300,12 +239,6 @@ describe("fixedProviderWindowKeys", () => {
     },
   );
 
-  // Antigravity is windowed (unlike the credit providers above), but every
-  // bucket id is Google's own and cannot be named before a reading.
-  it("has none for antigravity - every window is discovered", () => {
-    expect(fixedProviderWindowKeys("antigravity")).toEqual([]);
-  });
-
   it("names all three of kimi's windows before any reading, in the order a reading files them", () => {
     expect(fixedProviderWindowKeys("kimi")).toEqual([
       "kimi:fiveHour",
@@ -316,10 +249,6 @@ describe("fixedProviderWindowKeys", () => {
 });
 
 describe("isWindowedRateLimitProvider", () => {
-  it("is true for antigravity", () => {
-    expect(isWindowedRateLimitProvider("antigravity")).toBe(true);
-  });
-
   it("is true for kimi", () => {
     expect(isWindowedRateLimitProvider("kimi")).toBe(true);
   });
@@ -331,7 +260,7 @@ describe("isWindowedRateLimitProvider", () => {
       "opencode",
       "grok",
       "cursor",
-      "antigravity",
+      "kimi",
     ] as const) {
       expect(isWindowedRateLimitProvider(providerId)).toBe(true);
     }
@@ -842,67 +771,6 @@ describe("providerWindowEntries", () => {
     ]);
   });
 
-  // Two groups can report windows of the same two durations, so the group
-  // name has to survive in the label - and the windows keep Google's wire
-  // order (Gemini first, each group's windows as reported).
-  it("keys and labels every Antigravity window by group and duration, in wire order", () => {
-    expect(
-      providerWindowEntries(ANTIGRAVITY).map((entry) => [
-        entry.windowKey,
-        entry.label,
-        entry.kind,
-      ]),
-    ).toEqual([
-      ["antigravity:gemini-5h", "Gemini Models · 5h", "model"],
-      ["antigravity:gemini-weekly", "Gemini Models · wk", "model"],
-      ["antigravity:3p-5h", "Claude and GPT models · 5h", "model"],
-      ["antigravity:3p-weekly", "Claude and GPT models · wk", "model"],
-    ]);
-  });
-
-  it("falls back to windowKind, then to the bucket id, when a window carries no duration", () => {
-    const entries = providerWindowEntries(
-      wire({
-        provider: "antigravity",
-        available: true,
-        planName: null,
-        groups: [
-          {
-            displayName: "Gemini Models",
-            description: null,
-            windows: [
-              {
-                usedPercent: 5,
-                resetsAt: null,
-                durationMinutes: null,
-                bucketId: "gemini-mystery",
-                windowKind: "beta",
-              },
-              {
-                usedPercent: 9,
-                resetsAt: null,
-                durationMinutes: null,
-                bucketId: "gemini-unknown",
-                windowKind: null,
-              },
-            ],
-          },
-        ],
-      }),
-    );
-
-    expect(entries.map((entry) => [entry.windowKey, entry.label])).toEqual([
-      ["antigravity:gemini-mystery", "Gemini Models · beta"],
-      ["antigravity:gemini-unknown", "Gemini Models · gemini-unknown"],
-    ]);
-  });
-
-  it("is false for every Antigravity window - two groups can share a duration pair, so the group name must survive a countdown", () => {
-    const entries = providerWindowEntries(ANTIGRAVITY);
-    expect(entries.length).toBeGreaterThan(0);
-    expect(entries.every((entry) => !entry.labelIsDuration)).toBe(true);
-  });
-
   // Credit providers report money, never a percentage of a rolling window -
   // the same reason the protocol's own window accessor returns nothing.
   it.each([
@@ -926,7 +794,6 @@ describe("providerWindowEntries", () => {
     ["grok", GROK],
     ["cursor", CURSOR],
     ["kimi", KIMI],
-    ["antigravity", ANTIGRAVITY],
     ["openrouter", OPENROUTER],
     ["kilocode", KILOCODE],
     ["huggingface", HUGGINGFACE],
@@ -947,7 +814,7 @@ describe("providerWindowEntries", () => {
       OPENCODE,
       GROK,
       CURSOR,
-      ANTIGRAVITY,
+      KIMI,
     ]) {
       const keys = providerWindowEntries(rateLimits).map(
         (entry) => entry.windowKey,

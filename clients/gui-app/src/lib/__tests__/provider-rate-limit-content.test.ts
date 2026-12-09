@@ -1,9 +1,7 @@
+import type { ProviderRateLimits as ProviderRateLimitSnapshot } from "@traycer/protocol/host";
 import { describe, expect, it } from "vitest";
 import { NO_EPISODE } from "@/lib/rate-limits/rate-limit-envelope";
-import type {
-  ProviderRateLimits,
-  RateLimitChatCredential,
-} from "@traycer/protocol/host";
+import type { RateLimitChatCredential } from "@traycer/protocol/host";
 import { envelopeFromRateLimits } from "@/lib/rate-limits/__tests__/rate-limit-envelope-fixtures";
 import {
   chatCredentialNoticeText,
@@ -14,28 +12,28 @@ import {
   resolveProviderRateLimitViewState,
 } from "@/lib/provider-rate-limit-content";
 
-const READY: ProviderRateLimits = {
+const READY: ProviderRateLimitSnapshot = {
   provider: "kilocode",
   available: true,
   creditBalance: 10,
   passState: null,
 };
 
-const ANOTHER_READY: ProviderRateLimits = {
+const ANOTHER_READY: ProviderRateLimitSnapshot = {
   provider: "kilocode",
   available: true,
   creditBalance: 25,
   passState: null,
 };
 
-const UNAVAILABLE: ProviderRateLimits = {
+const UNAVAILABLE: ProviderRateLimitSnapshot = {
   provider: "codex",
   available: false,
   reason: "cli_not_found",
 };
 
 /** A fresh, cold-start envelope wrapping a single response - no previous fetch. */
-function envelopeOf(data: ProviderRateLimits) {
+function envelopeOf(data: ProviderRateLimitSnapshot) {
   return envelopeFromRateLimits(data, 1_000);
 }
 
@@ -168,7 +166,7 @@ describe("resolveProviderRateLimitViewState", () => {
   );
 
   it("shows the transient reason itself when there's no lastGood yet (cold-after-reload), with no stale treatment", () => {
-    const transient: ProviderRateLimits = {
+    const transient: ProviderRateLimitSnapshot = {
       provider: "codex",
       available: false,
       reason: "usage_fetch_failed",
@@ -465,14 +463,30 @@ describe("formatChatCredentialNotice", () => {
     ],
   ])("words %s", (_name, credential, parts) => {
     expect(
-      formatChatCredentialNotice(credential).map((part) => [
+      formatChatCredentialNotice("claude-code", credential).map((part) => [
         part.text,
         part.code,
       ]),
     ).toEqual(parts);
-    expect(chatCredentialNoticeText(credential)).toBe(
+    expect(chatCredentialNoticeText("claude-code", credential)).toBe(
       parts.map(([text]) => text).join(""),
     );
+  });
+
+  it("names the Antigravity plan for an Antigravity account", () => {
+    expect(
+      formatChatCredentialNotice("antigravity", {
+        kind: "api-key",
+        source: "GEMINI_API_KEY",
+      }).map((part) => [part.text, part.code]),
+    ).toEqual([
+      ["Chats here are billed to ", false],
+      ["GEMINI_API_KEY", true],
+      [
+        ", not your Antigravity plan, so there are no plan limits to show.",
+        false,
+      ],
+    ]);
   });
 });
 
@@ -618,28 +632,6 @@ describe("resolveProviderPlanLabel", () => {
         onDemandCap: null,
         onDemandUsed: null,
         prepaidBalance: null,
-      }),
-    ).toBeNull();
-  });
-
-  it("returns Antigravity's planName verbatim (already display-ready)", () => {
-    expect(
-      resolveProviderPlanLabel({
-        provider: "antigravity",
-        available: true,
-        planName: "Google AI Pro",
-        groups: [],
-      }),
-    ).toBe("Google AI Pro");
-  });
-
-  it("is null when Antigravity did not report a planName", () => {
-    expect(
-      resolveProviderPlanLabel({
-        provider: "antigravity",
-        available: true,
-        planName: null,
-        groups: [],
       }),
     ).toBeNull();
   });
