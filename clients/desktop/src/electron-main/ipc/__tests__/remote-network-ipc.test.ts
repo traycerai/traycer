@@ -6,6 +6,8 @@ import { join } from "node:path";
 import type { BrowserViewNativeTabCapability } from "@traycer-clients/shared/platform/browser-view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
+import type { BrowserViewEnsureTab } from "../../browser-view/browser-view-port";
+import type { RemoteNetworkAnswer } from "../../browser-view/remote-network/remote-networks";
 
 interface FakeSession {
   readonly partition: string;
@@ -25,6 +27,14 @@ const state = vi.hoisted(() => ({
   sessions: new Map<string, FakeSession>(),
   deferClearPartition: null as string | null,
   releaseClear: null as (() => void) | null,
+  /** Partitions whose `clearStorageData` rejects, as Chromium's can. */
+  failingClears: new Set<string>(),
+  /** What `RemoteNetworks.ensure` answers in place of building a network. */
+  ensureAnswer: null as {
+    readonly kind: "ready";
+    readonly partition: string;
+    readonly mode: "direct";
+  } | null,
   siteClears: [] as Array<{
     readonly domain: string;
     readonly partition: string;
@@ -62,6 +72,9 @@ const state = vi.hoisted(() => ({
       profile: "primary" | "isolated",
     ) => void;
     readonly isCurrentPrimaryPartition: (partition: string) => boolean;
+    readonly resolvePartition: (
+      input: BrowserViewEnsureTab,
+    ) => string | Promise<string>;
   } | null,
   remoteSessions: new Set<object>(),
   visitedOriginNotes: [] as Array<{
@@ -104,6 +117,9 @@ function getOrCreateSession(partition: string): FakeSession {
     clearCacheCalls: 0,
     clearStorageData: async () => {
       created.clearStorageDataCalls += 1;
+      if (state.failingClears.has(partition)) {
+        throw new Error("clear failed");
+      }
       if (state.deferClearPartition === partition) {
         await new Promise<void>((resolve) => {
           state.releaseClear = resolve;
@@ -387,6 +403,12 @@ vi.mock(
         await super.removePartition(partition);
       }
 
+      override ensure(hostId: string): Promise<RemoteNetworkAnswer> {
+        return state.ensureAnswer === null
+          ? super.ensure(hostId)
+          : Promise.resolve(state.ensureAnswer);
+      }
+
       override endNetworksExcept(userId: string | null): void {
         state.endNetworksExceptCalls.push(userId);
         super.endNetworksExcept(userId);
@@ -451,6 +473,7 @@ import {
   remotePartitionsOfUser,
   removeRemotePartitions,
 } from "../../browser-view/remote-network/remote-partition-store";
+import { partitionForProfile } from "../../browser-view/browser-session";
 import { registerBrowserViewIpc } from "../browser-view-ipc";
 import { registerDesktopStateIpc } from "../desktop-state-ipc";
 
@@ -554,6 +577,8 @@ describe("remote-network IPC wiring", () => {
     state.sessions.clear();
     state.deferClearPartition = null;
     state.releaseClear = null;
+    state.failingClears.clear();
+    state.ensureAnswer = null;
     state.siteClears.length = 0;
     state.realTabClearTarget = null;
     state.closeRealTabsCalls.length = 0;
@@ -1093,6 +1118,108 @@ describe("remote-network IPC wiring", () => {
       clearedBefore + 1,
     );
     expect(isBrowserSavedLoginsEnabled()).toBe(false);
+  });
+
+  function tabInput(remoteRoute: boolean): BrowserViewEnsureTab {
+    return {
+      hostId: remoteRoute ? "host-1" : "local-host",
+      sessionId: "session-tab",
+      tabId: "tab",
+      requestedUrl: "https://site.test/",
+      profile: "primary",
+      remoteRoute,
+      seedStorageState: null,
+      connectionId: null,
+    };
+  }
+
+  it("places no tab on this computer's throwaway jar until a clear of it succeeds, when the one a saving-off period started with failed", async () => {
+    const bridge = makeBridge({
+      userId: "user-a",
+      token: "tok-a",
+      verified: true,
+    });
+    registerBrowserViewIpc(bridge as never);
+    disposers.push(...bridge.disposeFns);
+    const setSavedLogins = bridge.handlers.get(
+      RunnerHostInvoke.browserViewSaveLoginsSet,
+    );
+    const resolvePartition = state.managerOptions?.resolvePartition;
+    if (setSavedLogins === undefined || resolvePartition === undefined) {
+      throw new Error("missing toggle or partition resolver");
+    }
+    const throwaway = getOrCreateSession("traycer-browser-ephemeral");
+    const placeOnThrowaway = (): Promise<string> => {
+      vi.mocked(partitionForProfile).mockReturnValueOnce(
+        "traycer-browser-ephemeral",
+      );
+      return Promise.resolve(resolvePartition(tabInput(false)));
+    };
+
+    state.failingClears.add("traycer-browser-ephemeral");
+    await setSavedLogins({}, false);
+    expect(isBrowserSavedLoginsEnabled()).toBe(false);
+    expect(throwaway.clearStorageDataCalls).toBe(1);
+
+    // The tab's placement tries the clear again, and is refused when that
+    // fails too.
+    await expect(placeOnThrowaway()).rejects.toThrow(
+      "Earlier sign-ins could not be cleared",
+    );
+    expect(throwaway.clearStorageDataCalls).toBe(2);
+
+    state.failingClears.clear();
+    await expect(placeOnThrowaway()).resolves.toBe("traycer-browser-ephemeral");
+    expect(throwaway.clearStorageDataCalls).toBe(3);
+
+    // Emptied once: the next tab joins the jar without signing the first out.
+    await expect(placeOnThrowaway()).resolves.toBe("traycer-browser-ephemeral");
+    expect(throwaway.clearStorageDataCalls).toBe(3);
+  });
+
+  it("places no tab on a home's in-memory jar until a clear of it succeeds, when the one a saving-off period started with failed", async () => {
+    const bridge = makeBridge({
+      userId: "user-a",
+      token: "tok-a",
+      verified: true,
+    });
+    registerBrowserViewIpc(bridge as never);
+    disposers.push(...bridge.disposeFns);
+    const setSavedLogins = bridge.handlers.get(
+      RunnerHostInvoke.browserViewSaveLoginsSet,
+    );
+    const resolvePartition = state.managerOptions?.resolvePartition;
+    if (setSavedLogins === undefined || resolvePartition === undefined) {
+      throw new Error("missing toggle or partition resolver");
+    }
+    // An earlier saving-off period signed in on the home's in-memory jar.
+    await setSavedLogins({}, false);
+    const inMemory = remotePartitionFor("user-a", "host-1");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition: inMemory,
+    });
+    await setSavedLogins({}, true);
+    const jar = getOrCreateSession(inMemory);
+    state.failingClears.add(inMemory);
+    await setSavedLogins({}, false);
+    expect(jar.clearStorageDataCalls).toBe(1);
+    state.ensureAnswer = { kind: "ready", partition: inMemory, mode: "direct" };
+    const placeOnHome = (): Promise<string> =>
+      Promise.resolve(resolvePartition(tabInput(true)));
+
+    await expect(placeOnHome()).rejects.toThrow(
+      "Earlier sign-ins could not be cleared",
+    );
+    expect(jar.clearStorageDataCalls).toBe(2);
+
+    state.failingClears.clear();
+    await expect(placeOnHome()).resolves.toBe(inMemory);
+    expect(jar.clearStorageDataCalls).toBe(3);
+
+    await expect(placeOnHome()).resolves.toBe(inMemory);
+    expect(jar.clearStorageDataCalls).toBe(3);
   });
 
   it("empties the throwaway jar when another account is signed in or none is, but not on the same account's refresh", async () => {
