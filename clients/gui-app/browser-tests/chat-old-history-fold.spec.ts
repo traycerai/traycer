@@ -215,6 +215,158 @@ test("a reader among the new replies stays on the same replies when the fold arr
   await expect(fold(page)).toHaveCount(0);
 });
 
+/**
+ * The first two rows on screen whose boxes overlap, or null; `rows` is how many
+ * rows were on screen, so a sample that saw too few is not taken for clean.
+ */
+async function overlappingRows(
+  page: Page,
+): Promise<{ readonly rows: number; readonly overlap: string | null }> {
+  return page.evaluate((selector) => {
+    const scroller = document.querySelector(selector);
+    if (scroller === null) throw new Error("no scroller");
+    const frame = scroller.getBoundingClientRect();
+    const rows = [...scroller.querySelectorAll<HTMLElement>("[data-row-key]")]
+      .map((node) => ({
+        key: node.dataset.rowKey ?? "",
+        box: node.getBoundingClientRect(),
+      }))
+      .filter(
+        ({ box }) =>
+          box.height > 0 && box.bottom > frame.top && box.top < frame.bottom,
+      )
+      .sort((a, b) => a.box.top - b.box.top);
+    for (let index = 1; index < rows.length; index += 1) {
+      const above = rows[index - 1];
+      const below = rows[index];
+      if (above.box.bottom - below.box.top > 1) {
+        return {
+          rows: rows.length,
+          overlap: `${above.key} (to ${String(Math.round(above.box.bottom))}) over ${below.key} (from ${String(Math.round(below.box.top))})`,
+        };
+      }
+    }
+    return { rows: rows.length, overlap: null };
+  }, SCROLLER);
+}
+
+/**
+ * With the fold opened among new replies: up to the fold, open it, then up
+ * through the old rows to the top of the chat, down past the cut into the new
+ * replies, and back up across it again.
+ */
+async function openFoldAndScrollAcrossTheCut(
+  page: Page,
+): Promise<{ readonly samples: number; readonly overlaps: readonly string[] }> {
+  await openFixture(page, 14);
+  await setOldHistory(page, "folded");
+  await wheelUpUntil(page, async () => {
+    if ((await fold(page).count()) !== 1) return false;
+    const box = await fold(page).boundingBox();
+    return box !== null && box.y >= 0 && box.y + box.height <= 700;
+  });
+  await nextFrames(page, 4);
+  const toggle = await centreOf(fold(page).getByRole("button"));
+  await page.mouse.click(toggle.x, toggle.y);
+  await expect(oldAnswer(page).first()).toBeVisible();
+
+  const frame = await centreOf(page.locator(SCROLLER));
+  await page.mouse.move(frame.x, frame.y);
+  let samples = 0;
+  const overlaps: string[] = [];
+  for (const [steps, delta] of [
+    [90, 320],
+    [110, -320],
+    [40, 320],
+  ] as const) {
+    for (let step = 0; step < steps; step += 1) {
+      await page.mouse.wheel(0, delta);
+      await nextFrames(page, 1);
+      const seen = await overlappingRows(page);
+      if (seen.rows >= 3) samples += 1;
+      if (seen.overlap !== null) overlaps.push(seen.overlap);
+    }
+  }
+  await nextFrames(page, 6);
+  return { samples, overlaps };
+}
+
+test("scrolling across the opened old rows and the cut draws every row clear of the others", async ({
+  page,
+}) => {
+  const { samples, overlaps } = await openFoldAndScrollAcrossTheCut(page);
+
+  expect(samples).toBeGreaterThan(200);
+  expect(overlaps).toEqual([]);
+});
+
+/** How many rows of each item type the list has measured, from its own state. */
+async function measuredRowsByType(
+  page: Page,
+): Promise<Readonly<Record<string, number>>> {
+  return page.evaluate(() => {
+    const isRecord = (value: unknown): value is Record<string, unknown> =>
+      typeof value === "object" && value !== null;
+    const row = document.querySelector(
+      '[data-testid="chat-messages-scroll"] [data-row-key]',
+    );
+    if (row === null) throw new Error("no row is mounted");
+    const key = Object.keys(row).find((name) =>
+      name.startsWith("__reactFiber$"),
+    );
+    if (key === undefined) throw new Error("the row has no fiber");
+    let fiber: unknown = Reflect.get(row, key);
+    while (isRecord(fiber)) {
+      const props = fiber.memoizedProps;
+      const context = isRecord(props) ? props.value : null;
+      if (
+        isRecord(context) &&
+        context.values instanceof Map &&
+        isRecord(context.state) &&
+        isRecord(context.state.averageSizes)
+      ) {
+        const counts: Record<string, number> = {};
+        for (const [type, entry] of Object.entries(
+          context.state.averageSizes,
+        )) {
+          if (isRecord(entry) && typeof entry.num === "number") {
+            counts[type] = entry.num;
+          }
+        }
+        return counts;
+      }
+      fiber = fiber.return;
+    }
+    throw new Error("the list's state was not found");
+  });
+}
+
+test("an old row and a bubble never share a measured height in the list", async ({
+  page,
+}) => {
+  await openFoldAndScrollAcrossTheCut(page);
+  const counts = await measuredRowsByType(page);
+
+  // The new conversation is fifteen questions and fifteen replies. The old
+  // rows, drawn classic, are measured under their own types: were they
+  // pooled with the bubbles, a bubble type would have counted more than the
+  // bubbles there are, and estimates for rows not yet measured would blend
+  // two drawings.
+  const bubbleTypes = Object.entries(counts).filter(
+    ([type]) => !type.startsWith("old:") && type !== "old-history-fold",
+  );
+  for (const [type, measured] of bubbleTypes) {
+    expect(measured, type).toBeLessThanOrEqual(15);
+  }
+  const oldTypes = Object.entries(counts).filter(([type]) =>
+    type.startsWith("old:"),
+  );
+  expect(oldTypes.length).toBeGreaterThan(0);
+  expect(
+    oldTypes.reduce((sum, [, measured]) => sum + measured, 0),
+  ).toBeGreaterThan(20);
+});
+
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 780 } });
 
