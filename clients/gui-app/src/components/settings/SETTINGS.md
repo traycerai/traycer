@@ -3208,7 +3208,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   inline input with a live `--version` probe (`providers.detectVersion@1.1`
   names the provider: for Antigravity the host runs the save's own `agy`
   identity check, and a path the save would refuse previews that refusal,
-  never a "Detected" version). A refused save toasts the host's reason after
+  never a "Detected" version; the picker's floors below do not include
+  `providers.detectVersion@1.1`, and a host that answers only `@1.0` returns
+  no refusal, so its preview is the plain probe and the refusal arrives at the
+  save). A refused save toasts the host's reason after
   "Couldn't add custom CLI path.". For Antigravity, personal hosts
   satisfying `ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS` (`providers.list@10.17`,
   `providers.setSelection@2.4`, `providers.addCustomPath@2.2`,
