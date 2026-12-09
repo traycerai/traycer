@@ -8,10 +8,20 @@
 const LINK_BASE = "https://task.invalid/task/";
 const LINK_PATH = "/task/environment/retrospective";
 
+// `new URL` rather than `URL.canParse`, which is above the phone's WebView
+// floor (`clients/mobile/platform-floor.json`).
+function parsedUrl(link: string, base: string | undefined): URL | null {
+  try {
+    return new URL(link, base);
+  } catch {
+    return null;
+  }
+}
+
 /** The host a retrospective sheet link names, or null for any other link. */
 export function retrospectiveSheetLinkHostId(link: string): string | null {
-  if (!URL.canParse(link, LINK_BASE) || URL.canParse(link)) return null;
-  const url = new URL(link, LINK_BASE);
+  const url = parsedUrl(link, LINK_BASE);
+  if (url === null || parsedUrl(link, undefined) !== null) return null;
   if (url.pathname !== LINK_PATH) return null;
   const hostId = url.searchParams.get("host") ?? "";
   return hostId.length > 0 ? hostId : null;

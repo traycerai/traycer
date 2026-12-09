@@ -1126,6 +1126,8 @@ function PoolChatActions(props: {
       surfaceKey={JSON.stringify([currentEpicId, ownerHostId, nodeId])}
       watchPlacement={null}
       originatingChatHostId={ownerHostId}
+      releaseNamedHostOnConnect={null}
+      afterSandboxReady={null}
       place={(hostId) => {
         const tabs = useEpicCanvasStore.getState();
         if (

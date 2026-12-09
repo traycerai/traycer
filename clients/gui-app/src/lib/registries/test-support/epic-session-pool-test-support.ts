@@ -469,6 +469,7 @@ export interface PoolOpenObservation {
   readonly bearer: string;
   readonly authzPresent: boolean;
   readonly authz: unknown;
+  readonly capabilities: readonly string[];
 }
 
 export interface PoolEndpointSocket extends StreamWebSocketLike {
@@ -672,6 +673,7 @@ export class FakePoolEndpoint {
       clientIdentity: TEST_CLIENT_IDENTITY,
       windowLineageId: nextPoolConnectionLineageId,
       proactiveWakeEligible: true,
+      readsTaskUnavailable: true,
     });
     if (remoteTransport === null) {
       throw new Error("expected the real pool transport to build");
@@ -763,6 +765,12 @@ export class FakePoolEndpoint {
       authzPresent:
         open !== null && Object.prototype.hasOwnProperty.call(open, "authz"),
       authz: open?.authz ?? null,
+      capabilities: Array.isArray(open?.capabilities)
+        ? open.capabilities.filter(
+            (capability): capability is string =>
+              typeof capability === "string",
+          )
+        : [],
     });
     if (this.acknowledgeOpen) {
       queueMicrotask(() => socket.sendOpenAck());

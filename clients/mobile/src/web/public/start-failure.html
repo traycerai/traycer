@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en" data-minimum-webview="119">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Traycer</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        box-sizing: border-box;
+        font-family:
+          system-ui,
+          -apple-system,
+          sans-serif;
+        text-align: center;
+      }
+    </style>
+  </head>
+  <body>
+    <p id="message">Traycer couldn't start. Close it and open it again.</p>
+    <!-- Capacitor opens this page instead of the app below the WebView
+         floor (`platform-floor.json`, whose value `data-minimum-webview`
+         repeats), and also when the app's page fails to load. It runs no app
+         code, and its script stays ES5 so that a WebView too old for the app
+         can still run it: keep each line short, because the formatter adds a
+         trailing comma to a call it wraps, which ES5 rejects. -->
+    <script>
+      (function () {
+        var root = document.documentElement;
+        var minimum = Number(root.getAttribute("data-minimum-webview"));
+        var version = /Chrome\/(\d+)/.exec(navigator.userAgent);
+        if (version === null || Number(version[1]) >= minimum) return;
+        var update =
+          "Update Chrome and Android System WebView " +
+          "from Google Play, then open Traycer again.";
+        document.getElementById("message").textContent = update;
+      })();
+    </script>
+  </body>
+</html>

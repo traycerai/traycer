@@ -1260,6 +1260,15 @@ export class HostClient<
       // host still reaches the pool for an account-wide call, which is how
       // the app works while the pool serves it with no computer.
       const routed = this.routeRequest(method, entry, params);
+      // A requester bound to no host while Traycer cloud serves is refused for
+      // want of a computer, which the no-host preflight would otherwise hide.
+      if (
+        entry === null &&
+        routed instanceof HostRpcErrorCtor &&
+        routed.code === "E_COMPUTER_NEEDED"
+      ) {
+        return Promise.reject(routed);
+      }
       const preflightError = this.readRequestPreflightError(
         method,
         routed instanceof HostRpcErrorCtor ? entry : routed,

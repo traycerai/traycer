@@ -1,3 +1,4 @@
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
@@ -380,6 +381,7 @@ export function GitDiffPanelBodyLive(
         surfaceKey,
         client,
         latchOnFirstUse: pin.latchOnFirstUse,
+        computerNeeded: pin.computerNeeded,
         bindingsPending: bindingsQuery.isPending,
         bindingsFailure: classifyBindingsFailure(bindingsQuery.error),
         gitRows,
@@ -402,6 +404,7 @@ function renderGitDiffPanelBody(input: {
   readonly surfaceKey: string;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly latchOnFirstUse: () => void;
+  readonly computerNeeded: boolean;
   readonly bindingsPending: boolean;
   readonly bindingsFailure: BindingsFailure | null;
   readonly gitRows: ReadonlyArray<WorktreeBindingSelectorRowV12>;
@@ -466,6 +469,7 @@ function renderGitDiffPanelBody(input: {
 }
 
 function degradedGitDiffBody(input: {
+  readonly computerNeeded: boolean;
   readonly bindingsPending: boolean;
   readonly bindingsFailure: BindingsFailure | null;
   readonly gitRows: ReadonlyArray<WorktreeBindingSelectorRowV12>;
@@ -476,6 +480,11 @@ function degradedGitDiffBody(input: {
   readonly useDefaultHost: (() => void) | null;
   readonly resolvedHostName: string | null;
 }): ReactNode {
+  // No computer serves this panel while Traycer cloud does: the bindings read
+  // has no host to wait for.
+  if (input.computerNeeded) {
+    return <ComputerNeededState testId="git-diff-computer-needed" />;
+  }
   if (input.bindingsPending) return <DiffLoadingSkeleton variant="panel" />;
   // Both arms are distinct from `NoGitWorktrees`, which tells the user to add
   // workspaces - the wrong remedy, on the wrong machine, and indistinguishable

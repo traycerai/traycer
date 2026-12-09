@@ -482,6 +482,12 @@ export interface SelectionAuthorityEngineOptions {
   readonly localHostEnsure: LocalHostEnsurePort;
   readonly localOutage: LocalHostOutageSignal;
   readonly preferredStore: PreferredHostStore;
+  /**
+   * The shell deletes an account's pick itself, so the identity edge keeps the
+   * outgoing account's: the desktop at sign-out (credential retirement), a
+   * phone or browser tab at Clear local app state, since its only account
+   * change is a sign-out and the pick belongs to the account.
+   */
   readonly preferenceRetiredByCredentials?: boolean;
   readonly preferredHostRetirementCutoff?: (
     identityKey: string,
@@ -2292,8 +2298,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * `reattachRequired` at its OWN fresh unique revision.
    */
   private runIdentityTransition(outgoingIdentityKey: string | null): void {
-    // Desktop credential retirement owns deletion. The in-process shells
-    // still retire the outgoing preference on their identity edge.
+    // A shell that deletes picks itself keeps the outgoing account's here.
     if (!this.options.preferenceRetiredByCredentials)
       this.options.preferredStore.save(outgoingIdentityKey, null);
     this.preferredHostCutoff = this.readPreferredHostCutoff();

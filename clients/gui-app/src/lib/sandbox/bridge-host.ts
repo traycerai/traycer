@@ -683,8 +683,14 @@ export class SandboxBridgeHost {
     let reload: { readonly url: string; readonly document: number } | null =
       null;
     if (this.canvasDocumentUrl !== null) {
-      if (!URL.canParse(this.canvasDocumentUrl)) return Promise.resolve(false);
-      const url = new URL(this.canvasDocumentUrl);
+      // `new URL` rather than `URL.canParse`, which is above the phone's
+      // WebView floor (`clients/mobile/platform-floor.json`).
+      let url: URL;
+      try {
+        url = new URL(this.canvasDocumentUrl);
+      } catch {
+        return Promise.resolve(false);
+      }
       if (url.search !== destination.search) {
         url.search = destination.search;
         url.hash = destination.hash;

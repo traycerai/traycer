@@ -300,6 +300,10 @@ vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
       const effectiveHostId = actual.useEffectiveHostId();
       return hasActiveTestSelectionAuthority() ? effectiveHostId : "host-1";
     },
+    useDerivedEffectiveHostId: () => {
+      const effectiveHostId = actual.useEffectiveHostId();
+      return hasActiveTestSelectionAuthority() ? effectiveHostId : "host-1";
+    },
   };
 });
 

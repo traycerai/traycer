@@ -1575,6 +1575,7 @@ describe("tab command coordinator transactions", () => {
       useSelectionAuthorityStore.setState({
         attached: true,
         effectiveHostId: HOST_LOCAL,
+        servingPeer: { kind: "computer", hostId: HOST_LOCAL },
         leases: [readyLease(HOST_LOCAL), readyLease(HOST_REMOTE)],
       });
       useSurfaceHostSelectionStore.getState().resetForTests();
@@ -1586,6 +1587,7 @@ describe("tab command coordinator transactions", () => {
       useSelectionAuthorityStore.setState({
         attached: false,
         effectiveHostId: null,
+        servingPeer: null,
         leases: [],
       });
       useSurfaceHostSelectionStore.getState().resetForTests();
@@ -1696,6 +1698,7 @@ describe("tab command coordinator transactions", () => {
       useSelectionAuthorityStore.setState({
         attached: true,
         effectiveHostId: HOST_LOCAL,
+        servingPeer: { kind: "computer", hostId: HOST_LOCAL },
         leases: [readyLease(HOST_LOCAL), deadLease(HOST_REMOTE)],
       });
 

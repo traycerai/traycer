@@ -21,8 +21,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  hostRpcServingTierHostId,
+  readProcessHostRpcTierPlan,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import { useAppServingDecision } from "@/lib/host/app-serving-decision";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useChatAutoArchivePolicyQuery } from "@/hooks/chat-auto-archive/use-chat-auto-archive-policy-query";
 import { useChatAutoArchiveSetMutation } from "@/hooks/chat-auto-archive/use-chat-auto-archive-set-mutation";
@@ -50,20 +56,34 @@ import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gat
 /**
  * General ▸ Agents ▸ "Archive idle agents automatically".
  *
- * Rendered only when the app-wide host advertises BOTH `chatAutoArchive.get`
- * and `chatAutoArchive.set`: they negotiate independently, and a host that
- * could read but not write would draw a control whose every change fails.
- * Two hook calls, not one `&&`, because short-circuiting a hook breaks the
- * rules of hooks. `null` (no handshake yet) hides the row like `false`; it
- * appears on its own once the host advertises the methods.
+ * The policy is the account's, kept by the cloud, so the row reads and saves
+ * through the peer that answers the account-wide pair: the computer serving
+ * the app when it negotiated them, Traycer cloud otherwise, so it works with
+ * no computer at all.
  *
- * The setting is ACCOUNT-wide, applied by the host's sweep on every host the
+ * Rendered only when that peer advertises BOTH `chatAutoArchive.get` and
+ * `chatAutoArchive.set`: they negotiate independently, and a peer that could
+ * read but not write would draw a control whose every change fails. Two hook
+ * calls, not one `&&`, because short-circuiting a hook breaks the rules of
+ * hooks. `null` (no handshake yet) hides the row like `false`; it appears on
+ * its own once the peer advertises the methods.
+ *
+ * The setting is ACCOUNT-wide, applied by the sweep on every computer the
  * user runs. Nothing here schedules or simulates archiving.
  */
 export function ChatAutoArchiveSettingsRow(): ReactNode {
   const hostId = useAddressableHostId();
+  // Both gates read the manifest of the peer that answers each method.
   const getSupported = useHostMethodSupport(hostId, "chatAutoArchive.get");
   const setSupported = useHostMethodSupport(hostId, "chatAutoArchive.set");
+  const answeringHostId = hostRpcServingTierHostId(
+    "chatAutoArchive.get",
+    hostId,
+    readProcessHostRpcTierPlan(),
+    null,
+    useAppServingDecision(),
+    null,
+  );
   const viewerUserId = useCloudChatViewerId();
   if (getSupported !== true || setSupported !== true) return null;
   // Keyed by the viewer: the custom draft, the row's unsettled write and the
@@ -72,10 +92,18 @@ export function ChatAutoArchiveSettingsRow(): ReactNode {
   // with Settings open would keep following the outgoing account's in-flight
   // save, show its policy and build the next write on it. The scope still
   // queues the new account's writes behind the old one's.
-  return <ChatAutoArchiveSettingsRowBody key={viewerUserId} />;
+  return (
+    <ChatAutoArchiveSettingsRowBody
+      key={viewerUserId}
+      computerAnswers={answeringHostId !== POOL_HOST_ID}
+    />
+  );
 }
 
-function ChatAutoArchiveSettingsRowBody(): ReactNode {
+function ChatAutoArchiveSettingsRowBody(props: {
+  /** A computer answers the read, so a failure to reach it is named. */
+  readonly computerAnswers: boolean;
+}): ReactNode {
   const query = useChatAutoArchivePolicyQuery();
   const setPolicy = useChatAutoArchiveSetMutation();
 
@@ -105,9 +133,13 @@ function ChatAutoArchiveSettingsRowBody(): ReactNode {
           <div className="flex flex-col gap-1">
             <p>{GENERAL.definitions.chatAutoArchive.description}</p>
             <p>
-              <HostReadFailure scope="window" error={query.error} form="line">
-                {CHAT_AUTO_ARCHIVE_READ_ERROR_STATUS}
-              </HostReadFailure>
+              {props.computerAnswers ? (
+                <HostReadFailure scope="window" error={query.error} form="line">
+                  {CHAT_AUTO_ARCHIVE_READ_ERROR_STATUS}
+                </HostReadFailure>
+              ) : (
+                CHAT_AUTO_ARCHIVE_READ_ERROR_STATUS
+              )}
             </p>
           </div>
         ) : undefined

@@ -39,6 +39,7 @@ vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => hosts.effective,
+  useDerivedEffectiveHostId: () => hosts.effective,
 }));
 
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";

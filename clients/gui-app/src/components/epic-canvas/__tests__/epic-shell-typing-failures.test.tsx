@@ -1,5 +1,5 @@
-import { act, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   FakePoolEndpoint,
   sendPoolTaskSnapshots,
@@ -92,6 +92,18 @@ describe("the card when Traycer cloud cannot open a task", () => {
   });
 
   it("asks for an app update, with no Retry, when the cloud serves a lane at a version the app cannot bridge", async () => {
+    const original = Object.getOwnPropertyDescriptor(window, "location");
+    const reload = vi.fn();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      writable: true,
+      value: { ...window.location, reload },
+    });
+    onTestFinished(() => {
+      if (original !== undefined) {
+        Object.defineProperty(window, "location", original);
+      }
+    });
     const endpoint = new FakePoolEndpoint("wss://pool.test/app-behind", {
       omittedStreamMethods: [],
       streamVersionOverrides: {
@@ -103,10 +115,18 @@ describe("the card when Traycer cloud cannot open a task", () => {
     await waitFor(() =>
       expect(result.getByText("Update to open this task.")).toBeTruthy(),
     );
+    // A browser tab has no updater, so the remedy is to load the page again.
     expect(
-      result.getByTestId("client-update-required-download-page"),
-    ).toBeTruthy();
+      result.queryByTestId("client-update-required-download-page"),
+    ).toBeNull();
+    const reloadButton = result.getByTestId("client-update-required-reload");
+    expect(reloadButton.textContent).toBe("Reload");
     expect(result.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(reload).not.toHaveBeenCalled();
+
+    fireEvent.click(reloadButton);
+
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("offers the original host and no Retry when the cloud does not hold the task yet", async () => {

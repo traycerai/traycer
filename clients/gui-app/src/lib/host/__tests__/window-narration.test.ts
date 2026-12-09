@@ -27,6 +27,8 @@ import {
   useHostDoorStateStore,
 } from "@/stores/host/host-door-state-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { poolSessionPresence } from "@traycer-clients/shared/host-transport/remote/pool-session-presence";
 
 const windowNarrationBinding = vi.hoisted(() => ({
   directory: {
@@ -1140,6 +1142,20 @@ function publishPoolNarration(
   serving: boolean,
   selectionRevision: number,
 ): void {
+  publishPoolNarrationWithLeases(
+    noPeerPresentation,
+    serving,
+    selectionRevision,
+    [],
+  );
+}
+
+function publishPoolNarrationWithLeases(
+  noPeerPresentation: "connecting" | "offline" | null,
+  serving: boolean,
+  selectionRevision: number,
+  leases: readonly HostLeaseSnapshot[],
+): void {
   act(() => {
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
@@ -1148,7 +1164,7 @@ function publishPoolNarration(
       effectiveHostId: null,
       servingPeer: serving ? { kind: "pool" } : null,
       noPeerPresentation,
-      leases: [],
+      leases,
       selectionRevision,
     });
   });
@@ -1461,5 +1477,121 @@ describe("useWindowNarration door states through the real stores", () => {
     });
 
     expect(result.current.narration).toEqual({ kind: "silent" });
+  });
+});
+
+describe("useWindowNarration when Traycer cloud refuses this app's version", () => {
+  const POOL_USER = "user-1";
+  const poolDoor = () =>
+    poolSessionPresence.versionDoor(POOL_HOST_ID, POOL_USER);
+
+  function poolNamesAppAsOutdated(): void {
+    act(() => {
+      poolDoor().refused({
+        code: "INCOMPATIBLE",
+        reason: "refused",
+        incompatibleMethods: null,
+        upgradeGuidance: {
+          clientShouldUpgrade: true,
+          hostShouldUpgrade: false,
+        },
+      });
+    });
+  }
+
+  afterEach(() => {
+    cleanup();
+    poolDoor().admitted();
+    useSelectionAuthorityStore.getState().reset();
+  });
+
+  it("shows the connecting card while the wait runs, then asks for the update once it runs out", () => {
+    poolNamesAppAsOutdated();
+    publishPoolNarration("connecting", false, 1);
+    const { result } = renderPoolWindowNarration();
+    expect(result.current.narration).toEqual({
+      kind: "narrating",
+      cause: "cold-start",
+      variant: { kind: "offline" },
+      keepConnectingCard: true,
+    });
+
+    publishPoolNarration("offline", false, 2);
+
+    expect(result.current.narration).toEqual({
+      kind: "narrating",
+      cause: "no-usable-host",
+      variant: { kind: "update-client-for-pool" },
+    });
+  });
+
+  it("goes silent once the pool admits the app and serves", () => {
+    poolNamesAppAsOutdated();
+    publishPoolNarration("offline", false, 1);
+    const { result } = renderPoolWindowNarration();
+    expect(result.current.narration).toMatchObject({
+      variant: { kind: "update-client-for-pool" },
+    });
+
+    act(() => {
+      poolDoor().admitted();
+    });
+    publishPoolNarration(null, true, 2);
+
+    expect(result.current.narration).toEqual({ kind: "silent" });
+  });
+
+  it("shows the update card as soon as the refusal arrives after the wait ran out", () => {
+    publishPoolNarration("offline", false, 1);
+    const { result } = renderPoolWindowNarration();
+    expect(result.current.narration).toMatchObject({
+      variant: { kind: "offline" },
+    });
+
+    poolNamesAppAsOutdated();
+
+    expect(result.current.narration).toEqual({
+      kind: "narrating",
+      cause: "no-usable-host",
+      variant: { kind: "update-client-for-pool" },
+    });
+  });
+
+  it("keeps today's offline card when the refusal names the pool as the side to update", () => {
+    act(() => {
+      poolDoor().refused({
+        code: "INCOMPATIBLE",
+        reason: "refused",
+        incompatibleMethods: null,
+        upgradeGuidance: {
+          clientShouldUpgrade: false,
+          hostShouldUpgrade: true,
+        },
+      });
+    });
+    publishPoolNarration("offline", false, 1);
+    const { result } = renderPoolWindowNarration();
+
+    expect(result.current.narration).toEqual({
+      kind: "narrating",
+      cause: "no-usable-host",
+      variant: { kind: "offline" },
+    });
+  });
+
+  it("keeps the update a computer's incompatible lease names ahead of the pool's", () => {
+    poolNamesAppAsOutdated();
+    publishPoolNarrationWithLeases("offline", false, 1, [
+      deadLease("host-a", {
+        reason: "incompatible",
+        detail: incompatibility({ clientCompatibility: null }),
+      }),
+    ]);
+    const { result } = renderPoolWindowNarration();
+
+    expect(result.current.narration).toMatchObject({
+      kind: "narrating",
+      variant: { kind: "update-host", hostId: "host-a" },
+    });
   });
 });

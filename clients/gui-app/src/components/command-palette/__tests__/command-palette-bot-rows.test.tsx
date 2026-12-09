@@ -152,6 +152,7 @@ function resetStores(): void {
   useSelectionAuthorityStore.setState({
     attached: true,
     effectiveHostId: "host-window",
+    servingPeer: { kind: "computer", hostId: "host-window" },
   });
 }
 

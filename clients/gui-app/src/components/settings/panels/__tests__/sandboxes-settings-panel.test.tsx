@@ -290,6 +290,7 @@ vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "laptop",
+  useDerivedEffectiveHostId: () => "laptop",
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () =>

@@ -1,0 +1,307 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import type { SandboxCreateRequest } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxCatalogueFetchResult,
+  SandboxCreateFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
+import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
+import {
+  teamSubscription,
+  userSubscription,
+  userWith,
+} from "@/lib/sandboxes/__tests__/auth-user-fixture";
+import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
+const harness = vi.hoisted(() => ({
+  user: null as AuthenticatedUser | null,
+  getSandboxCatalogue: vi.fn<() => Promise<SandboxCatalogueFetchResult>>(),
+  createSandbox:
+    vi.fn<(input: SandboxCreateRequest) => Promise<SandboxCreateFetchResult>>(),
+  getTeamEnvironment:
+    vi.fn<(teamId: string) => Promise<TeamEnvironmentFetchResult>>(),
+  toastError: vi.fn(),
+  signInEra: 0,
+}));
+
+vi.mock("@/lib/host", () => {
+  const auth = {
+    environmentCloud: () => {
+      const era = harness.signInEra;
+      return { onOriginSignIn: () => harness.signInEra === era };
+    },
+    getSandboxCatalogue: harness.getSandboxCatalogue,
+    createSandbox: harness.createSandbox,
+    getTeamEnvironment: harness.getTeamEnvironment,
+  };
+  const directory = {
+    refresh: () => Promise.resolve([]),
+    findById: () => null,
+    onChange: () => ({ dispose: () => undefined }),
+  };
+  return { useHostBinding: () => ({ auth, directory }) };
+});
+vi.mock("@/hooks/auth/use-auth-user-query", () => ({
+  useAuthUser: () => ({ data: harness.user }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
+  useSandboxDefaultsLookup: () => () => null,
+}));
+vi.mock("@/hooks/sandboxes/use-team-bundle-balances", () => ({
+  useTeamBundleBalances: () => () => 0,
+}));
+vi.mock("@/components/settings/host-scope/use-host-scope", () => ({
+  useMakeActiveHost: () => ({
+    makeActiveWithWakeNotice: () => Promise.resolve("saved"),
+  }),
+}));
+vi.mock("@/lib/host/use-durable-stream-transport", () => ({
+  useDurableStreamTransportFactory: () => vi.fn(),
+}));
+vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useSystemTabModalActions: () => ({ openSettings: vi.fn() }),
+}));
+vi.mock("sonner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("sonner")>()),
+  toast: { error: harness.toastError, warning: vi.fn() },
+}));
+
+import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
+
+const OFFERED: SandboxCatalogueFetchResult = {
+  kind: "ok",
+  catalogue: readinessCatalogue({ warm: 0, coldCreateMeasuredMs: 60_000 }),
+};
+const NOTHING_OFFERED: SandboxCatalogueFetchResult = {
+  kind: "ok",
+  catalogue: { providers: [] },
+};
+const UNREACHABLE: SandboxCatalogueFetchResult = {
+  kind: "network-error",
+  detail: "",
+};
+const UNREACHABLE_MESSAGE = "Couldn't reach Traycer. Try again in a moment.";
+const SIZES_NOT_LOADED = "Sizes and regions couldn't be loaded.";
+
+function renderActions() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <PoolComposerActions
+        epicId={null}
+        surfaceKey="landing-test"
+        place={vi.fn()}
+        watchPlacement={null}
+        releaseNamedHostOnConnect={null}
+        afterSandboxReady={null}
+      />
+    </QueryClientProvider>,
+  );
+}
+
+function startButton(): HTMLElement {
+  return screen.getByRole("button", { name: "Start a sandbox" });
+}
+
+async function failedCatalogue(): Promise<HTMLElement> {
+  renderActions();
+  await waitFor(() =>
+    expect(startButton().hasAttribute("disabled")).toBe(false),
+  );
+  return startButton();
+}
+
+beforeEach(() => {
+  harness.user = userWith(
+    userSubscription({
+      totalPlanCredits: 100,
+      consumedFromPlan: 0,
+      bonusCredits: 0,
+      consumedFromBonus: 0,
+      bundleRemaining: 100,
+    }),
+    [teamSubscription(100)],
+  );
+  harness.getSandboxCatalogue.mockReset();
+  harness.createSandbox.mockReset();
+  harness.createSandbox.mockResolvedValue({
+    kind: "network-error",
+    detail: "offline",
+  });
+  harness.getTeamEnvironment.mockReset();
+  harness.getTeamEnvironment.mockResolvedValue({
+    kind: "ok",
+    environmentId: "team-env",
+  });
+  harness.toastError.mockReset();
+  harness.signInEra = 0;
+  act(() =>
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u1", username: "u1" },
+      profile: { userId: "u1", userName: "u1", email: "u1@example.test" },
+    }),
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  useAuthStore.setState({
+    status: "signed-out",
+    profile: null,
+    contextMetadata: null,
+  });
+});
+
+describe("PoolComposerActions while the sandbox catalogue has not answered", () => {
+  it("shows Start a sandbox disabled beside Connect a computer while the catalogue loads", () => {
+    harness.getSandboxCatalogue.mockReturnValue(new Promise(() => undefined));
+    renderActions();
+
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+    expect(startButton().hasAttribute("disabled")).toBe(true);
+  });
+
+  it("re-reads a failed catalogue when Start a sandbox is pressed, then creates Personal", async () => {
+    harness.getSandboxCatalogue.mockResolvedValue(UNREACHABLE);
+    const button = await failedCatalogue();
+    harness.getSandboxCatalogue.mockResolvedValue(OFFERED);
+
+    fireEvent.click(button);
+
+    await waitFor(() =>
+      expect(harness.createSandbox).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          environmentId: null,
+          os: "linux",
+          cpus: 2,
+          memoryMb: 4096,
+          region: "us-east",
+        }),
+      ),
+    );
+  });
+
+  it("shows one error toast with the catalogue's message and creates nothing when the re-read fails too", async () => {
+    harness.getSandboxCatalogue.mockResolvedValue(UNREACHABLE);
+    const button = await failedCatalogue();
+
+    fireEvent.click(button);
+
+    await waitFor(() =>
+      expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
+        SIZES_NOT_LOADED,
+        { description: UNREACHABLE_MESSAGE },
+      ),
+    );
+    expect(harness.createSandbox).not.toHaveBeenCalled();
+  });
+
+  it("shows Start a sandbox disabled with the can't-be-created tooltip when no size is offered", async () => {
+    harness.getSandboxCatalogue.mockResolvedValue(NOTHING_OFFERED);
+    renderActions();
+    await waitFor(() =>
+      expect(startButton().parentElement?.tagName).toBe("SPAN"),
+    );
+
+    expect(startButton().hasAttribute("disabled")).toBe(true);
+    const wrapper = startButton().parentElement;
+    if (wrapper === null) throw new Error("Expected the tooltip wrapper");
+    fireEvent.focus(wrapper);
+    expect(
+      (
+        await screen.findAllByText(
+          "Sandboxes can't be created on this account right now.",
+        )
+      ).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("offers the team's row as failed in the chevron and creates for that team once the catalogue answers", async () => {
+    harness.getSandboxCatalogue.mockResolvedValue(UNREACHABLE);
+    await failedCatalogue();
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Host: none selected" }),
+      { button: 0 },
+    );
+    const rows = await screen.findAllByRole("menuitem", {
+      name: new RegExp(SIZES_NOT_LOADED),
+    });
+    const teamRow = rows[1];
+    expect(teamRow.getAttribute("aria-disabled")).not.toBe("true");
+    harness.getSandboxCatalogue.mockResolvedValue(OFFERED);
+
+    fireEvent.click(teamRow);
+
+    await waitFor(() =>
+      expect(harness.createSandbox).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ environmentId: "team-env", os: "linux" }),
+      ),
+    );
+  });
+
+  it.each([
+    {
+      via: "the Start a sandbox button",
+      press: () => fireEvent.click(startButton()),
+    },
+    {
+      via: "a chevron row",
+      press: async () => {
+        fireEvent.pointerDown(
+          screen.getByRole("button", { name: "Host: none selected" }),
+          { button: 0 },
+        );
+        fireEvent.click(
+          (
+            await screen.findAllByRole("menuitem", {
+              name: new RegExp(SIZES_NOT_LOADED),
+            })
+          )[1],
+        );
+      },
+    },
+  ])(
+    "creates nothing when the sign-in changes while $via re-reads the catalogue",
+    async ({ press }) => {
+      harness.getSandboxCatalogue.mockResolvedValue(UNREACHABLE);
+      await failedCatalogue();
+      const reread = Promise.withResolvers<SandboxCatalogueFetchResult>();
+      harness.getSandboxCatalogue.mockReturnValue(reread.promise);
+      const reads = harness.getSandboxCatalogue.mock.calls.length;
+      await press();
+      await waitFor(() =>
+        expect(harness.getSandboxCatalogue.mock.calls.length).toBeGreaterThan(
+          reads,
+        ),
+      );
+
+      await act(async () => {
+        harness.signInEra += 1;
+        reread.resolve(OFFERED);
+        await reread.promise;
+      });
+
+      await waitFor(() =>
+        expect(startButton().getAttribute("aria-busy")).toBe("false"),
+      );
+      expect(harness.createSandbox).not.toHaveBeenCalled();
+      expect(harness.getTeamEnvironment).not.toHaveBeenCalled();
+      expect(harness.toastError).not.toHaveBeenCalled();
+    },
+  );
+});

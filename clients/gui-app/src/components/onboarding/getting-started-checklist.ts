@@ -9,6 +9,7 @@ import {
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
@@ -71,7 +72,11 @@ export type GettingStartedCard = (typeof CARDS)[number];
 export type GettingStartedCardId = GettingStartedCard["id"];
 
 export interface GettingStartedFacts {
-  readonly providerSetUp: boolean;
+  /**
+   * `null` while no computer can answer it: providers are a computer's own,
+   * and on Traycer cloud with no computer serving nothing can be read.
+   */
+  readonly providerSetUp: boolean | null;
   readonly hasTask: boolean;
   readonly hasSecret: boolean;
   readonly hasSecondPersonalComputer: boolean;
@@ -99,7 +104,7 @@ function stepIsDone(
 ): boolean {
   switch (id) {
     case "provider":
-      return facts.providerSetUp;
+      return facts.providerSetUp === true;
     case "task":
       return facts.hasTask;
     case "secret":
@@ -114,9 +119,10 @@ function stepIsDone(
 }
 
 /**
- * Whether a card is shown at all. Two are conditional, each on a fact about
- * whether the step EXISTS for this person rather than whether it is done:
- * credits while a sandbox is staged in this window, and the move while this
+ * Whether a card is shown at all. Three are conditional, each on a fact about
+ * whether the step EXISTS for this person, or can be judged, rather than
+ * whether it is done: credits while a sandbox is staged in this window,
+ * providers while a computer can say what is set up, and the move while this
  * computer can say where its settings stand - a card nobody can finish would
  * hold the checklist open for ever. A computer that runs a team's settings
  * (`team`) has no move to offer, so it shows no move card.
@@ -126,6 +132,7 @@ function cardApplies(
   facts: GettingStartedFacts,
 ): boolean {
   if (card.id === "credits") return facts.sandboxStaged;
+  if (card.id === "provider") return facts.providerSetUp !== null;
   if (card.id === "move") {
     const move = facts.thisComputersMove;
     return move === "not_moved" || move === "moved";
@@ -179,18 +186,25 @@ function gettingStartedEntries(
  */
 export function useGettingStartedFacts(): GettingStartedFacts {
   const client = useOptionalHostClient();
-  const hostId = useRequesterHostId(client);
   const providers = useProvidersListForClient(client, {
     enabled: client !== null,
     subscribed: true,
   });
-  const ownEnvironment = useHostOwnEnvironment(client, hostId, true);
+  // The serving computer's own environment, a team's on a team computer. With
+  // no computer serving, Personal's id from the account's environment list,
+  // which the cloud answers alone: secrets are a cloud record either way.
+  const hostId = useRequesterHostId(client);
+  const ownEnvironment = useHostOwnEnvironment(client, hostId, hostId !== null);
+  const personal = usePersonalEnvironment(hostId === null);
+  const environment = hostId === null ? personal : ownEnvironment;
   const secrets = useEnvironmentCloudQuery({
     method: "environment.secrets.list",
-    params: { environmentId: ownEnvironment.environmentId },
+    params: { environmentId: environment.environmentId },
     cacheKeyIdentity: [],
     mapResponse: (response) => response,
-    enabled: ownEnvironment.resolved,
+    enabled:
+      environment.resolved &&
+      (hostId !== null || environment.environmentId !== null),
     poll: false,
   });
   const { tasks } = useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, {
@@ -207,8 +221,9 @@ export function useGettingStartedFacts(): GettingStartedFacts {
   const computer = useThisComputer();
   const thisComputersMove = useThisComputersMove(computer, true);
   return {
-    providerSetUp:
-      providers.data !== undefined && providerSetUp(providers.data.providers),
+    providerSetUp: providers.computerNeeded
+      ? null
+      : providers.data !== undefined && providerSetUp(providers.data.providers),
     hasTask: tasks.length > 0,
     hasSecret: secrets.data?.secrets.some((secret) => !secret.revoked) === true,
     hasSecondPersonalComputer:

@@ -44,6 +44,7 @@ const refs = vi.hoisted<{
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => refs.effective,
+  useDerivedEffectiveHostId: () => refs.effective,
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({

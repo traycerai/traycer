@@ -1512,7 +1512,10 @@ describe("<UserMessageBody /> agent messages", () => {
         }
         return true;
       });
-      useSelectionAuthorityStore.setState({ effectiveHostId: TAB_HOST_ID });
+      useSelectionAuthorityStore.setState({
+        effectiveHostId: TAB_HOST_ID,
+        servingPeer: { kind: "computer", hostId: TAB_HOST_ID },
+      });
     });
 
     afterEach(() => {

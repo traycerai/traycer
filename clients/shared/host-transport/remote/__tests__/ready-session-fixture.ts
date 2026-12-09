@@ -286,6 +286,7 @@ export function mountPoolSessionFixture(
       requestId: () => `ready-pool-fixture-${(nextRequestId += 1)}`,
       clientIdentity: TEST_CLIENT_IDENTITY,
       proactiveWakeEligible: true,
+      readsTaskUnavailable: true,
     });
     if (transport === null) throw new Error("pool transport must build");
     acquiredTransports.push(transport);
