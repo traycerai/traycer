@@ -65,6 +65,9 @@ export function BotFeedbackDraftCard(
           blockRef: source,
           client,
           readOnly: view.readOnly,
+          // The bot view reads the draft through its own source, which says
+          // why it is unavailable in `readOnly`.
+          held: null,
           isPending: view.isPending,
           decide: decision.decide,
         }}

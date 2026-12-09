@@ -5,7 +5,13 @@
 // transport per peer (`chat-tile-read-at-rest-peers`).
 import { QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import {
   afterEach,
   beforeAll,
@@ -28,7 +34,10 @@ import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import type { ToolCallMcpAppStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import type {
+  ToolCallFeedbackDraftStamp,
+  ToolCallMcpAppStamp,
+} from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
 import type { OpenChatSubscribeWindowedServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { SandboxAppRequestHandler } from "@/lib/sandbox/bridge-host";
@@ -52,6 +61,8 @@ import {
   streams,
   teardownEvictedSendFixture,
   snapshotMessages,
+  ADMITTED_SAVED_CREATOR_ACCESS,
+  type ChatAccessFixture,
   type Mounted,
   type SnapshotMessage,
 } from "./chat-tile-evicted-send-support";
@@ -478,6 +489,30 @@ function poolServes(methods: readonly string[]): void {
   );
 }
 
+/** The owner comes back: the witness now says it serves the chat live, and the chat reopens there. */
+async function ownerComesBack(
+  mounted: Mounted,
+  serving: ChatServing,
+  access: ChatAccessFixture,
+): Promise<void> {
+  const streamsBefore = streams.length;
+  act(() => {
+    mounted.witnessClient.sessions[0]?.emit(
+      { kind: "serving", hasBinaryPayload: false, serving },
+      null,
+    );
+  });
+  await waitFor(() => {
+    expect(streams.length).toBeGreaterThan(streamsBefore);
+  });
+  openStream(
+    streams[streams.length - 1],
+    { ...access, ownerUserId: SOURCE.ownerUserId },
+    undefined,
+    SOURCE.ownerUserId,
+  );
+}
+
 interface Opened {
   readonly mounted: Mounted;
   readonly peers: ReadAtRestPeers;
@@ -506,26 +541,12 @@ async function openChat(input: {
   snapshotMessages.push(...input.snapshotMessages);
   const mounted = await mountOnThePoolBoundTo(
     tabHostState.hostId ?? HOST_ID,
+    AT_REST,
     POOL_VIEWER_ACCESS,
     SOURCE,
   );
   if (input.serving.state !== "at-rest") {
-    // The owner comes back: the witness now says it serves the chat live.
-    act(() => {
-      mounted.witnessClient.sessions[0]?.emit(
-        { kind: "serving", hasBinaryPayload: false, serving: input.serving },
-        null,
-      );
-    });
-    await waitFor(() => {
-      expect(streams.length).toBeGreaterThan(1);
-    });
-    openStream(
-      streams[streams.length - 1],
-      { ...POOL_VIEWER_ACCESS, ownerUserId: SOURCE.ownerUserId },
-      undefined,
-      SOURCE.ownerUserId,
-    );
+    await ownerComesBack(mounted, input.serving, POOL_VIEWER_ACCESS);
   }
   const { documentHash } = input;
   if (documentHash !== null) {
@@ -905,6 +926,263 @@ describe("an MCP App in a chat the cloud serves while its computer is reachable"
         .filter((method) => method.startsWith("chat.mcpApp.")),
     ).toEqual([]);
     expect(screen.queryByTestId("mcp-app-unreachable")).toBeNull();
+  });
+});
+
+const PENDING_FEEDBACK_DRAFT: ToolCallFeedbackDraftStamp = {
+  category: "tool_problem",
+  toolName: "traycer_run_shell",
+  goal: "Restart a shell with a new working directory.",
+  observed: "The process kept the old directory.",
+  suggestion: null,
+  suggestDiagnostics: false,
+  state: "pending",
+  decidedAt: null,
+  failureReason: null,
+};
+
+function assistantMessageWithFeedbackDraft(): SnapshotMessage {
+  return {
+    role: "assistant",
+    messageId: "assistant-feedback-draft",
+    sender: {
+      type: "agent",
+      harnessId: "codex",
+      agentId: "codex",
+      displayName: "Codex",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    blocks: [
+      {
+        type: "tool_call",
+        blockId: "feedback-draft-1",
+        toolName: "report_feedback",
+        inputSummary: "report_feedback",
+        inputDetail: null,
+        taskTodoItems: null,
+        error: null,
+        agentMessageSend: null,
+        managedCommand: null,
+        sandbox: null,
+        agentMessageReceipt: null,
+        agentMessageDelivery: null,
+        botSendReceipt: null,
+        artifact: null,
+        mcpApp: null,
+        feedbackDraft: PENDING_FEEDBACK_DRAFT,
+        progress: null,
+        backgroundOutput: null,
+        backgroundTask: false,
+        stopped: false,
+        status: "completed",
+        timestamp: 5,
+        startedAt: 5,
+        endedAt: 5,
+        imageResults: [],
+      },
+    ],
+    startedAt: 5,
+    timestamp: 5,
+    turnId: "turn-feedback-draft",
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    envCredentialVar: null,
+    imageResolutions: [],
+  };
+}
+
+function recordFeedbackDraftSupport(): void {
+  recordNegotiatedHostManifest(HOST_ID, {
+    "chat.feedbackDraft.decide": { major: 1, minor: 0 },
+    "chat.feedbackDraft.preview": { major: 1, minor: 0 },
+  });
+}
+
+const FEEDBACK_UNAVAILABLE =
+  "This feedback draft is unavailable. Try again when its computer is connected.";
+
+/** The card's own controls: the composer has a Send of its own. */
+function feedbackCard(): HTMLElement {
+  const card = screen
+    .getByText("Include diagnostic data")
+    .closest("div.flex-col.gap-2");
+  if (!(card instanceof HTMLElement)) throw new Error("expected the card");
+  return card;
+}
+
+function feedbackButton(name: "Send" | "Skip"): HTMLElement {
+  return within(feedbackCard()).getByRole("button", {
+    name: new RegExp(`^${name}`),
+  });
+}
+
+function feedbackRequestsTo(peer: "computer" | "pool"): string[] {
+  const methods = readAtRestPeers().methodsSentTo(peer);
+  return methods.filter((method) => method.startsWith("chat.feedbackDraft."));
+}
+
+function readAtRestPeers(): ReadAtRestPeers {
+  const { peers } = readAtRestState;
+  if (peers === null) throw new Error("No peers mounted");
+  return peers as ReadAtRestPeers;
+}
+
+function expectHeldCard(): void {
+  for (const name of ["Send", "Skip"] as const) {
+    expect(feedbackButton(name).hasAttribute("disabled")).toBe(true);
+  }
+  expect(
+    feedbackButton("Send").querySelector('[aria-hidden="true"]'),
+  ).toBeNull();
+}
+
+describe("a feedback draft in a chat Traycer cloud serves", () => {
+  beforeEach(recordFeedbackDraftSupport);
+
+  async function openDraftAtRest(): Promise<Opened> {
+    const opened = await openChat({
+      serving: AT_REST,
+      documentHash: null,
+      computerHandlers: null,
+      messages: [],
+      snapshotMessages: [assistantMessageWithFeedbackDraft()],
+      poolHandlers: {},
+    });
+    await screen.findByText("Include diagnostic data");
+    return opened;
+  }
+
+  it("holds Send and Skip with no spinner, says why, and asks neither peer, while the computer is unreachable", async () => {
+    computerIs("unreachable");
+    await openDraftAtRest();
+
+    expectHeldCard();
+    expect(screen.getByText(FEEDBACK_UNAVAILABLE)).not.toBeNull();
+    expect(feedbackRequestsTo("computer")).toEqual([]);
+    expect(feedbackRequestsTo("pool")).toEqual([]);
+  });
+
+  it("holds Send and Skip with no spinner and no line while the cloud serves a chat its reachable computer evicted", async () => {
+    computerIs("reachable");
+    await openDraftAtRest();
+
+    expectHeldCard();
+    expect(screen.queryByText(FEEDBACK_UNAVAILABLE)).toBeNull();
+    expect(feedbackRequestsTo("computer")).toEqual([]);
+    expect(feedbackRequestsTo("pool")).toEqual([]);
+  });
+
+  it("enables Send once the computer serves the chat again, and sends the decision to it", async () => {
+    computerIs("unreachable");
+    const { mounted, peers } = await openDraftAtRest();
+    expectHeldCard();
+
+    computerIs("reachable");
+    peers.setComputerHandlers({
+      "chat.feedbackDraft.decide": () => ({
+        kind: "settled",
+        feedbackDraft: {
+          ...PENDING_FEEDBACK_DRAFT,
+          state: "sent",
+          decidedAt: 6,
+        },
+      }),
+    });
+    await ownerComesBack(mounted, OWNER_LIVE, ADMITTED_SAVED_CREATOR_ACCESS);
+
+    await waitFor(() => {
+      expect(feedbackButton("Send").hasAttribute("disabled")).toBe(false);
+    });
+    expect(screen.queryByText(FEEDBACK_UNAVAILABLE)).toBeNull();
+    fireEvent.click(feedbackButton("Send"));
+
+    await waitFor(() => {
+      expect(feedbackRequestsTo("computer")).toEqual([
+        "chat.feedbackDraft.decide",
+      ]);
+    });
+    expect(feedbackRequestsTo("pool")).toEqual([]);
+  });
+
+  /** A chat live on its computer from the first pass: the witness says so at mount. */
+  async function openDraftLive(
+    access: ChatAccessFixture,
+    computerHandlers: Parameters<ReadAtRestPeers["setComputerHandlers"]>[0],
+  ): Promise<ReadAtRestPeers> {
+    const peers = createReadAtRestPeers(new QueryClient());
+    peers.setComputerHandlers(computerHandlers);
+    snapshotMessages.push(assistantMessageWithFeedbackDraft());
+    await mountOnThePoolBoundTo(HOST_ID, OWNER_LIVE, access, SOURCE);
+    await advanceLegendListTime(0);
+    await screen.findByText(/Include diagnostic data|Only someone who can act/);
+    return peers;
+  }
+
+  it("sends Skip to the computer in a chat live on it from the first pass", async () => {
+    await openDraftLive(ADMITTED_SAVED_CREATOR_ACCESS, {
+      "chat.feedbackDraft.decide": () => ({
+        kind: "settled",
+        feedbackDraft: {
+          ...PENDING_FEEDBACK_DRAFT,
+          state: "skipped",
+          decidedAt: 6,
+        },
+      }),
+    });
+
+    await waitFor(() => {
+      expect(feedbackButton("Skip").hasAttribute("disabled")).toBe(false);
+    });
+    fireEvent.click(feedbackButton("Skip"));
+
+    await waitFor(() => {
+      expect(feedbackRequestsTo("computer")).toEqual([
+        "chat.feedbackDraft.decide",
+      ]);
+    });
+    expect(feedbackRequestsTo("pool")).toEqual([]);
+  });
+
+  it("keeps View pressable while a Send is in flight", async () => {
+    await openDraftLive(ADMITTED_SAVED_CREATOR_ACCESS, {
+      "chat.feedbackDraft.decide": () => new Promise(() => undefined),
+      "chat.feedbackDraft.preview": () => ({
+        kind: "preview",
+        details: [{ label: "Host version", value: "1.6.0" }],
+        logTail: "started",
+        logTailTruncated: false,
+      }),
+    });
+    await waitFor(() => {
+      expect(feedbackButton("Send").hasAttribute("disabled")).toBe(false);
+    });
+
+    fireEvent.click(feedbackButton("Send"));
+
+    await waitFor(() => {
+      expect(feedbackButton("Send").hasAttribute("disabled")).toBe(true);
+    });
+    expect(
+      feedbackButton("Send").querySelector('[aria-hidden="true"]'),
+    ).not.toBeNull();
+    const view = within(feedbackCard()).getByRole("button", { name: "View" });
+    expect(view.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(view);
+    expect(await screen.findByText("Diagnostic data")).not.toBeNull();
+  });
+
+  it("tells a viewer who cannot act that only someone who can may send it, in a chat live on its computer from the first pass", async () => {
+    await openDraftLive(POOL_VIEWER_ACCESS, {});
+
+    expect(
+      await screen.findByText(
+        "Only someone who can act in this chat can send it.",
+      ),
+    ).not.toBeNull();
+    expect(screen.queryByText("Include diagnostic data")).toBeNull();
+    expect(feedbackRequestsTo("computer")).toEqual([]);
   });
 });
 
