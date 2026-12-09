@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useAuthService } from "@/lib/host";
+import { useEnvironmentHandOver } from "@/hooks/environment/use-environment-cloud";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import type {
   ProviderId,
@@ -58,6 +59,7 @@ export function TeamSyncedProviderProfiles(props: {
   const canEdit = canManageTeamProviderAccounts(source);
   const viewingHostId = useTeamViewingHost().viewingHost?.hostId ?? null;
   const auth = useAuthService();
+  const handOver = useEnvironmentHandOver();
   const put = useMutation({
     mutationKey: environmentMutationKeys.providersSetEnabled(),
     retry: false,
@@ -79,6 +81,8 @@ export function TeamSyncedProviderProfiles(props: {
         throw new Error("This connection changed. Refresh and try again.");
       if (result.kind === "failed")
         throw new Error("Couldn't update profile availability.");
+      // This page reads the cloud's list; a computer runs from its own copy.
+      await handOver(request.environmentId);
     },
     onError: (error: Error) => toast.error(error.message),
     onSettled: () => records?.reread(),
