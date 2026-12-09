@@ -3150,12 +3150,19 @@ describe("desktop DevTools port reports", () => {
   });
 });
 
-/** A personal home as production reads it: a host-list row, converted. */
-function personalRemoteEntry(hostId: string): HostDirectoryEntry {
-  const listed = hostListResultForOwner(hostId, PERSONAL_OWNER);
+/** A remote host as production reads it: a host-list row, converted. */
+function remoteEntryOwnedBy(
+  hostId: string,
+  owner: HostOwnerPrincipal,
+): HostDirectoryEntry {
+  const listed = hostListResultForOwner(hostId, owner);
   const item = listed.kind === "ok" ? listed.response.hosts[0] : undefined;
   if (item === undefined) throw new Error("expected a host-list row");
   return hostListItemToDirectoryEntry(item, `wss://relay.test/${hostId}`);
+}
+
+function personalRemoteEntry(hostId: string): HostDirectoryEntry {
+  return remoteEntryOwnedBy(hostId, PERSONAL_OWNER);
 }
 
 function acceptanceFrame(
@@ -3183,25 +3190,26 @@ function statusesForHost(harness: RegistryHarness, hostId: string) {
     }));
 }
 
-describe("remote desktop lifecycle readiness, capability gating, and acceptance", () => {
-  async function openStreamWithVersion(
-    harness: RegistryHarness,
-    registry: BrowserSessionsRegistry,
-    windowId: string,
-    hostId: string,
-    minor: number,
-  ): Promise<FakeStreamSession> {
-    const nextClient = harness.nextClient();
-    registry.open(windowId, { ...OPEN_REQUEST, hostId });
-    const client = await nextClient;
-    const session = client.sessions[0];
-    if (session === undefined) throw new Error("expected session");
-    session.negotiatedSchemaVersion = { major: 2, minor };
-    session.emitStatus("open");
-    session.emit(snapshotFrame(), null);
-    return session;
-  }
+/** Opens a stream that negotiated `browser.sessions@2.<minor>`, open with its snapshot delivered. */
+async function openStreamWithVersion(
+  harness: RegistryHarness,
+  registry: BrowserSessionsRegistry,
+  windowId: string,
+  hostId: string,
+  minor: number,
+): Promise<FakeStreamSession> {
+  const nextClient = harness.nextClient();
+  registry.open(windowId, { ...OPEN_REQUEST, hostId });
+  const client = await nextClient;
+  const session = client.sessions[0];
+  if (session === undefined) throw new Error("expected session");
+  session.negotiatedSchemaVersion = { major: 2, minor };
+  session.emitStatus("open");
+  session.emit(snapshotFrame(), null);
+  return session;
+}
 
+describe("remote desktop lifecycle readiness, capability gating, and acceptance", () => {
   it("opens a personal remote stream and sends remoteDesktopLifecycleReady without a local host", async () => {
     const harness = createRegistryHarness();
     const remoteHostId = "remote-host-no-local";
@@ -3238,6 +3246,151 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
     ).toHaveLength(1);
     expect(remote.framesOfKind("electronTabLifecycleReady")).toHaveLength(0);
     expect(remote.framesOfKind("electronTabLifecycleReadyV2")).toHaveLength(0);
+    registry.dispose();
+  });
+
+  it("tells a personal home a Remove all made while it was away when a hostless desktop reconnects, and tells a team host or a collaborator's host nothing", async () => {
+    const harness = createRegistryHarness();
+    const homeId = "remote-home";
+    const teamId = "remote-team";
+    const collaboratorId = "remote-collaborator";
+    const homeEntry = personalRemoteEntry(homeId);
+    const teamEntry = remoteEntryOwnedBy(teamId, TEAM_OWNER);
+    // Personal, but another person's: it must not hear this user's sites.
+    const collaboratorEntry = remoteEntryOwnedBy(collaboratorId, {
+      kind: "user",
+      id: "user-2",
+    });
+    harness.localHostId = null;
+    harness.publishDirectoryEntry(homeId, homeEntry);
+    harness.publishDirectoryEntry(teamId, teamEntry);
+    harness.publishDirectoryEntry(collaboratorId, collaboratorEntry);
+    const entries = new Map([
+      [homeId, homeEntry],
+      [teamId, teamEntry],
+      [collaboratorId, collaboratorEntry],
+    ]);
+    harness.resolveHost = async (hostId) => entries.get(hostId) ?? null;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const home = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-home",
+      homeId,
+      4,
+    );
+    const team = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-team",
+      teamId,
+      4,
+    );
+    const collaborator = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-collaborator",
+      collaboratorId,
+      4,
+    );
+
+    home.emitStatus("reconnecting");
+    harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 3 };
+    harness.jar.emitLedgerChange();
+    home.emitStatus("open");
+
+    expect(home.framesOfKind("primaryProfileForgetLedger").at(-1)).toEqual({
+      kind: "primaryProfileForgetLedger",
+      hasBinaryPayload: false,
+      forgetAllAt: 99,
+      domains: [],
+      revision: 3,
+    });
+    home.emit(
+      {
+        kind: "primaryProfileForgetLedgerAck",
+        hasBinaryPayload: false,
+        revision: 3,
+      },
+      null,
+    );
+    expect(harness.jar.acks.at(-1)).toMatchObject({
+      hostId: homeId,
+      revision: 3,
+      sentRevision: 3,
+    });
+    expect(team.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
+    expect(collaborator.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
+    registry.dispose();
+  });
+
+  it("tells a home listed with no owner, as the person's own, when a hostless desktop reconnects", async () => {
+    const harness = createRegistryHarness();
+    const homeId = "remote-unowned-row";
+    // An authn that ignores `include=owner` lists the person's homes so.
+    const homeEntry = { ...personalRemoteEntry(homeId), owner: null };
+    harness.localHostId = null;
+    harness.publishDirectoryEntry(homeId, homeEntry);
+    harness.resolveHost = async () => homeEntry;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const home = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-home",
+      homeId,
+      4,
+    );
+
+    home.emitStatus("reconnecting");
+    harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 3 };
+    harness.jar.emitLedgerChange();
+    home.emitStatus("open");
+
+    expect(home.framesOfKind("primaryProfileForgetLedger").at(-1)).toEqual({
+      kind: "primaryProfileForgetLedger",
+      hasBinaryPayload: false,
+      forgetAllAt: 99,
+      domains: [],
+      revision: 3,
+    });
+    registry.dispose();
+  });
+
+  it("gives a collaborator's home whose jar plane is ready the digest and the jar, as before", async () => {
+    const harness = createRegistryHarness();
+    const collaboratorId = "remote-collaborator-ready";
+    const collaboratorEntry = remoteEntryOwnedBy(collaboratorId, {
+      kind: "user",
+      id: "user-2",
+    });
+    harness.localHostId = "host-1";
+    harness.publishDirectoryEntry(collaboratorId, collaboratorEntry);
+    harness.resolveHost = async (hostId) =>
+      hostId === collaboratorId ? collaboratorEntry : LOCAL_HOST_ENTRY;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const collaborator = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-collaborator",
+      collaboratorId,
+      4,
+    );
+    await vi.waitFor(() => {
+      expect(
+        collaborator.framesOfKind("electronTabLifecycleReady"),
+      ).toHaveLength(1);
+    });
+
+    expect(
+      collaborator.framesOfKind("primaryProfileForgetLedger"),
+    ).toHaveLength(1);
+    harness.jar.emitDelta({
+      domain: "example.com",
+      cookies: SEED.cookies,
+      removedKeys: [],
+      issuedAt: 1,
+    });
+    expect(collaborator.framesOfKind("primaryProfileDelta")).toHaveLength(1);
     registry.dispose();
   });
 
@@ -3911,6 +4064,47 @@ describe("what the ledger every account shared still owes each home", () => {
       expect(legacyForgetsForHost("host-1")).not.toBeNull();
     },
   );
+
+  it("rides the digest a desktop with no host of its own pushes its own home on connect, and reaches no other person's home", async () => {
+    const homeEntry = personalRemoteEntry("host-3");
+    const collaboratorEntry = remoteEntryOwnedBy("host-4", {
+      kind: "user",
+      id: "user-2",
+    });
+    const entries = new Map([
+      ["host-3", homeEntry],
+      ["host-4", collaboratorEntry],
+    ]);
+    harness.localHostId = null;
+    for (const [hostId, entry] of entries) {
+      harness.publishDirectoryEntry(hostId, entry);
+    }
+    harness.resolveHost = async (hostId) => entries.get(hostId) ?? null;
+
+    const home = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-home",
+      "host-3",
+      4,
+    );
+    const collaborator = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-collaborator",
+      "host-4",
+      4,
+    );
+
+    // Neither home was ever named by the shared ledger, so it owes both all
+    // of it; only the person's own may hear it.
+    expect(grantJar(home)).toEqual({
+      forgetAllAt: 5,
+      domains: [{ domain: "example.com", forgottenAt: 10 }],
+      revision: 0,
+    });
+    expect(collaborator.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
+  });
 
   it.each([
     {

@@ -874,6 +874,13 @@ class BrowserSessionsStream {
   private openedLocally: boolean | null = null;
   /** Whether the route is authorized for primary-jar frames (`local` or personal physical remote). */
   private openedJarAuthorized = false;
+  /**
+   * Whether this user owns that host: this machine's own, or a remote whose
+   * owner is the signed-in user or unnamed. A collaborator's personal host is
+   * personal, but hears this user's forget digest only once its jar plane is
+   * ready.
+   */
+  private openedOwnedByUser = false;
   /** Whether the route targets a personal remote host/sandbox eligible for remote-partition write-back. */
   private openedPersonalRemote = false;
   private remotePartitionAttachSyncStartedConnectionId: string | null = null;
@@ -1048,6 +1055,13 @@ class BrowserSessionsStream {
             ? allowsBrowserLoginSync(target)
             : isRemoteHostDirectoryEntry(target) &&
               isPersonalRemoteHost(target);
+        // A row with no owner is the person's own, as the host list reads it:
+        // an authn that ignores `include=owner` sends none.
+        const owner = target.owner ?? null;
+        this.openedOwnedByUser =
+          target.kind === "local" ||
+          owner === null ||
+          (owner.kind === "user" && owner.id === userId);
         this.openedPersonalRemote =
           target.kind === "remote" &&
           isRemoteHostDirectoryEntry(target) &&
@@ -1303,11 +1317,15 @@ class BrowserSessionsStream {
   }
 
   get primaryProfileReady(): boolean {
+    return this.jarRouteOpen && this.localLifecycleReadySent;
+  }
+
+  /** An open or held route of this machine's jar plane, whatever its jar state. */
+  private get jarRouteOpen(): boolean {
     return (
       this.openedJarAuthorized &&
       this.ownerIsCurrent() &&
-      (this.connectionStatus === "open" || this.streamHeld) &&
-      this.localLifecycleReadySent
+      (this.connectionStatus === "open" || this.streamHeld)
     );
   }
 
@@ -1537,6 +1555,7 @@ class BrowserSessionsStream {
     this.openedOwnerKey = null;
     this.openedLocally = null;
     this.openedJarAuthorized = false;
+    this.openedOwnedByUser = false;
     this.openedPersonalRemote = false;
     this.retireConnection();
     this.resolveCaptureAckWaiters();
@@ -1649,6 +1668,11 @@ class BrowserSessionsStream {
       this.legacyForgetsSent = false;
       this.electronTabs?.connect();
       this.sendLifecycleReadyIfReady();
+      // A desktop with no host of its own never sends the local readiness
+      // burst that carries the digest, so its remote routes are told here.
+      if (this.openedLocally === false && this.deps.localHostId() === null) {
+        this.pushForgetLedger("attach");
+      }
     } else if (status === "open") {
       this.sendLifecycleReadyIfReady();
       // An attach sync that a held reconnect cut short starts again on the
@@ -2303,9 +2327,17 @@ class BrowserSessionsStream {
    * host last hear about" is the first question a resurrection asks. Counts
    * and the revision only - never a domain, which would put the user's sites
    * in a log that gets pasted into support threads.
+   *
+   * Pushed on any jar-plane route, ready or not: an erase discloses nothing
+   * and unseals nothing, and a home this desktop never enrolled still keeps a
+   * copy of the person's sign-ins. A team host is never told: the digest
+   * names sites. Nor, before its jar plane is ready, is another person's
+   * host: it would refuse a digest from a desktop it never granted, so
+   * sending one would only show it this user's sites.
    */
   private pushForgetLedger(stage: "attach" | "forget"): void {
-    if (!this.primaryProfileReady) return;
+    if (!this.jarRouteOpen) return;
+    if (!this.primaryProfileReady && !this.openedOwnedByUser) return;
     const ledger = this.forgetLedgerDigest(stage);
     this.sendClientFrame({
       kind: "primaryProfileForgetLedger",
