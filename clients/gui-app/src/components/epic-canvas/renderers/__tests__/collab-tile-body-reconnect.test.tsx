@@ -14,8 +14,14 @@ import {
 } from "@testing-library/react";
 import { Editor as TiptapEditor } from "@tiptap/core";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { ArtifactImagePrepareRefusal } from "@/hooks/artifacts/use-artifact-image-operations";
-import { observeOwedArtifactImages } from "@/lib/artifacts/owed-artifact-images";
+import {
+  ArtifactImagePrepareRefusal,
+  type ArtifactImageClient,
+} from "@/hooks/artifacts/use-artifact-image-operations";
+import type {
+  OwedArtifactImage,
+  OwedArtifactImageOutcome,
+} from "@/lib/artifacts/owed-artifact-images";
 import type { ComponentProps, ReactElement } from "react";
 import {
   afterEach,
@@ -148,6 +154,50 @@ function expectRetainedComposerText(args: {
   if (content === null || content === undefined)
     throw new Error("the hidden draft composer must retain its typed text");
   expect(JSON.stringify(content)).toContain("Unsent words survive handover");
+}
+
+// The real owner runs; what it settles a taken-over image with is the promise
+// its entry returned.
+const finishOwedArtifactImage = vi.hoisted(() =>
+  vi.fn(
+    (_image: OwedArtifactImage): Promise<OwedArtifactImageOutcome> =>
+      new Promise(() => undefined),
+  ),
+);
+const finishOwedArtifactImageAfterReadOnly = vi.hoisted(() =>
+  vi.fn(
+    (
+      _image: OwedArtifactImage,
+      _client: ArtifactImageClient,
+    ): Promise<OwedArtifactImageOutcome> => new Promise(() => undefined),
+  ),
+);
+vi.mock("@/lib/artifacts/owed-artifact-images", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/artifacts/owed-artifact-images")
+    >();
+  finishOwedArtifactImage.mockImplementation(actual.finishOwedArtifactImage);
+  finishOwedArtifactImageAfterReadOnly.mockImplementation(
+    actual.finishOwedArtifactImageAfterReadOnly,
+  );
+  return {
+    ...actual,
+    finishOwedArtifactImage,
+    finishOwedArtifactImageAfterReadOnly,
+  };
+});
+
+/** The outcome of the one image the owner took over. */
+function ownerOutcome(): Promise<OwedArtifactImageOutcome> {
+  const results = [
+    ...finishOwedArtifactImage.mock.results,
+    ...finishOwedArtifactImageAfterReadOnly.mock.results,
+  ];
+  expect(results).toHaveLength(1);
+  const [taken] = results;
+  if (taken.type !== "return") throw new Error("the owner took no image");
+  return taken.value;
 }
 
 vi.mock("@tiptap/react", async (importOriginal) => {
@@ -347,6 +397,8 @@ class FixtureClipboardEvent extends Event {
   }
 }
 beforeEach(() => {
+  finishOwedArtifactImage.mockClear();
+  finishOwedArtifactImageAfterReadOnly.mockClear();
   if (typeof globalThis.ClipboardEvent === "undefined")
     Object.defineProperty(globalThis, "ClipboardEvent", {
       configurable: true,
@@ -3006,15 +3058,6 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
       it("a lost operation is no refusal: the owner prepares again once, then waits for a session change and commits on the next server, and the image stays", async () => {
         const m = await mountMovable(plainSeed());
-        const outcomes: string[] = [];
-        const settled = deferred<void>();
-        const stop = observeOwedArtifactImages({
-          owed: () => undefined,
-          settled: (_image, outcome) => {
-            outcomes.push(outcome);
-            settled.resolve();
-          },
-        });
         imageOperations.commit.mockImplementation((client: unknown) =>
           client === m.clientA
             ? Promise.resolve({ status: "unknown-operation" })
@@ -3035,10 +3078,8 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         expect(sessionImages(m)).toHaveLength(1);
 
         m.moveSession();
-        await settled.promise;
-        stop();
+        await expect(ownerOutcome()).resolves.toBe("committed");
 
-        expect(outcomes).toEqual(["committed"]);
         expect(imageOperations.commit).toHaveBeenCalledWith(
           m.clientB,
           NODE_A.id,
@@ -3268,11 +3309,6 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
             ? Promise.reject(readOnly)
             : Promise.resolve({ committed: true }),
         );
-        const settled = deferred<void>();
-        const stop = observeOwedArtifactImages({
-          owed: () => undefined,
-          settled: () => settled.resolve(undefined),
-        });
         m.move();
         m.pasteImage();
         m.endMove();
@@ -3293,8 +3329,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         handleHostClients.set(m.rig.handle, clientC);
         setReconnecting(m.rig, true);
         setReconnecting(m.rig, false);
-        await settled.promise;
-        stop();
+        await expect(ownerOutcome()).resolves.toBe("committed");
 
         expect(
           imageOperations.prepareBytes.mock.calls.map(([client]) => client),

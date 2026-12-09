@@ -6,7 +6,7 @@ import type { MobileEnvironment } from "./mobile-environment";
  * What a shipped build packages to pass staging's IAP: the audience it bakes
  * into the config, and the service-account key it writes beside the page.
  */
-export interface ShippedIap {
+interface ShippedIap {
   /** The IAP OAuth client id; `""` for a build not behind IAP. */
   readonly audience: string;
   /** The key's JSON, or `null` for a build that packages none. */

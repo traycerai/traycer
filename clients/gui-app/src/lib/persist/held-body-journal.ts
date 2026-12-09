@@ -109,7 +109,7 @@ interface HeldEntry {
 }
 
 /** A restored edit and the record it was taken from. */
-export interface TakenHeldEdit extends RestoredRendererEdit {
+interface TakenHeldEdit extends RestoredRendererEdit {
   readonly key: JournalKey;
 }
 
@@ -396,7 +396,7 @@ function restoreRun(
   return { artifactId: head.key[2], sequence: head.record.sequence, edits };
 }
 
-export function createHeldBodyJournal(): HeldBodyJournal {
+function createHeldBodyJournal(): HeldBodyJournal {
   let writer: {
     readonly id: string;
     /** False when the browser refused this writer's lock. */

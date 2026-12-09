@@ -41,7 +41,7 @@ export type Rs256Signer = (
   privateKeyPem: string,
 ) => Promise<string>;
 
-export interface GoogleTokenExchangeOptions {
+interface GoogleTokenExchangeOptions {
   /** The service-account key's JSON; rejects when it cannot be read. */
   readonly readKey: () => Promise<string>;
   readonly sign: Rs256Signer;

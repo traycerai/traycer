@@ -22,7 +22,7 @@ import {
  */
 export type IapProxyTokenProvider = () => Promise<string | null>;
 
-export interface IapIdTokenOptions {
+interface IapIdTokenOptions {
   /** The key's JSON, or `null` when this build ships none. */
   readonly readKey: (() => Promise<string>) | null;
   /** The IAP OAuth client id; empty when this build is not behind IAP. */
