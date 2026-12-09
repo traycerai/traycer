@@ -147,8 +147,8 @@ function openTaskWithBot(chatKind: "bot" | null): void {
 
 const READ_ONLY_ROWS = [
   {
-    why: "no update result yet",
-    result: null,
+    why: "an update result that names nothing, as before any run",
+    result: { runId: 0 },
     line: CHAT_POWERS_ROW_LINE.unknown,
   },
   {
@@ -174,7 +174,7 @@ describe("a bot row on the hover card of an open task", () => {
     ({ result, line }) => {
       openTaskWithBot(null);
       renderCard(OPEN_TASK);
-      if (result !== null) setResult(result);
+      setResult(result);
 
       const row = screen.getByText(line);
       expect(row).not.toBeNull();
@@ -185,14 +185,24 @@ describe("a bot row on the hover card of an open task", () => {
     },
   );
 
-  it("on a computer that runs an older Traycer says its line too", () => {
+  it("keeps its state word, with no lock line and no New thread, for a kind-less bot while the task has no update result", () => {
+    openTaskWithBot(null);
+    renderCard(OPEN_TASK);
+
+    expect(screen.getByText("Idle")).not.toBeNull();
+    for (const line of Object.values(CHAT_POWERS_ROW_LINE)) {
+      expect(screen.queryByText(line)).toBeNull();
+    }
+    expect(offersNewThread()).toBe(false);
+  });
+
+  it("on a computer that runs an older Traycer says its line with no update result too", () => {
     recordNegotiatedHostManifest(SESSION_HOST, {
       "epic.createChat": { major: 1, minor: 6 },
       "epic.listChatRecords": { major: 1, minor: 1 },
     });
     openTaskWithBot("bot");
     renderCard(OPEN_TASK);
-    setResult({});
 
     expect(screen.getByText(CHAT_POWERS_ROW_LINE.older)).not.toBeNull();
     expect(offersNewThread()).toBe(false);

@@ -14,6 +14,7 @@ import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import {
   CHAT_ARTIFACT,
+  chatHarness,
   cleanUpQueueEditTileTest,
   EPIC_ID,
   hostState,
@@ -33,6 +34,8 @@ import {
 const NEUTRAL_NOTICE = "This chat is read-only until Traycer has checked it.";
 const OLDER_NOTICE =
   /^This chat is on .+, which runs an older Traycer\. Update Traycer there to use it from here\.$/;
+const UNCHECKED_NOTICE =
+  "We couldn't finish checking this chat. It's read-only for now.";
 const OWNER = "owner-1";
 /** The computers the host directory says run an older Traycer than this app. */
 const directory = vi.hoisted(() => ({ older: new Set<string>() }));
@@ -184,5 +187,32 @@ describe("a kind-less chat of the task's own computer, while its lane has no res
     expect(screen.getByText(NEUTRAL_NOTICE)).not.toBeNull();
     expect(screen.queryByTestId("chat-older-computer-update")).toBeNull();
     expect(screen.queryByText(OLDER_NOTICE)).toBeNull();
+  });
+});
+
+describe("a chat its own computer says it could not check, on a computer other than the task's own", () => {
+  it("keeps that notice and offers no update, even when the directory says that computer runs an older Traycer", async () => {
+    await openUnsortedChatElsewhere(true, TASK_HOST, true);
+    expect(screen.getByText(OLDER_NOTICE)).not.toBeNull();
+
+    // The chat's host restates its answer to a person's write on its stream.
+    act(() => {
+      chatHarness.callbacks().onPersonWriteChanged({
+        kind: "personWriteChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        chatKind: null,
+        personWriteRefusal: {
+          code: "CHAT_NOT_CHECKED",
+          reason: "unchecked",
+        },
+      });
+    });
+
+    expect(screen.getByText(UNCHECKED_NOTICE)).not.toBeNull();
+    expect(screen.queryByText(OLDER_NOTICE)).toBeNull();
+    expect(screen.queryByTestId("chat-older-computer-update")).toBeNull();
+    expect(sendBox()).toBeNull();
   });
 });
