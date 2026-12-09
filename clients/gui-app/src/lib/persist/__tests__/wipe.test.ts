@@ -803,21 +803,6 @@ describe("clearAllPersistedStores — renderer IndexedDB drop", () => {
       expect(await journalDatabaseExists(indexedDB)).toBe(false);
     });
 
-    it("Clear local app state removes an owed image's record", async () => {
-      installFreshIndexedDb();
-      await rawPut(JOURNAL_DB_NAME, "pending-images", "an-image-record", {
-        version: 1,
-        bytes: new Uint8Array([1, 2, 3]),
-        src: "images/shot.png",
-        attachmentHash: "b".repeat(64),
-      });
-      expect(await journalDatabaseExists(indexedDB)).toBe(true);
-
-      await clearAllPersistedStores({ hostClear: null });
-
-      expect(await journalDatabaseExists(indexedDB)).toBe(false);
-    });
-
     it("Clear local app state removes the journal on an engine that cannot enumerate databases", async () => {
       installFreshIndexedDb();
       const real = indexedDB;

@@ -11,10 +11,15 @@ export interface FaultyIndexedDb {
   readonly arm: (fails: (write: number) => boolean) => void;
   /**
    * Like `arm`, but a failing write transaction aborts once its cursor over
-   * the store has reached its end, as a transaction does that fails after the
-   * records were read.
+   * the store has reached its end (a key cursor too), as a transaction does that
+   * fails after the records were read.
    */
   readonly armAfterRead: (fails: (write: number) => boolean) => void;
+  /**
+   * Like `arm`, but a failing write transaction aborts with the error a full
+   * disk gives: a `QuotaExceededError`.
+   */
+  readonly armQuota: (fails: (write: number) => boolean) => void;
   /** Write transactions on the store opened since `arm`. */
   readonly writes: () => number;
   /** The next `indexedDB.open` ends with its request's error, once. */
@@ -50,6 +55,7 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
   let writes = 0;
   let fails: ((write: number) => boolean) | null = null;
   let failsAfterRead: ((write: number) => boolean) | null = null;
+  let failsWithQuota: ((write: number) => boolean) | null = null;
   const wrapped = new WeakMap<IDBDatabase, IDBDatabase>();
   const connections = new Set<IDBDatabase>();
   const dropped = new WeakSet<IDBDatabase>();
@@ -64,15 +70,48 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
           const objectStore = target.objectStore(name);
           return new Proxy(objectStore, {
             get: (inner, key) => {
-              if (key !== "openCursor") return boundMember(inner, key);
+              if (key !== "openCursor" && key !== "openKeyCursor")
+                return boundMember(inner, key);
               return (
                 range: IDBValidKey | IDBKeyRange | null | undefined,
                 direction: IDBCursorDirection | undefined,
               ): IDBRequest => {
-                const request = inner.openCursor(range, direction);
+                const request =
+                  key === "openCursor"
+                    ? inner.openCursor(range, direction)
+                    : inner.openKeyCursor(range, direction);
                 request.addEventListener("success", () => {
                   if (request.result === null) target.abort();
                 });
+                return request;
+              };
+            },
+          });
+        };
+      },
+    });
+
+  /**
+   * The transaction, which a full disk ends once a record is put: its error is
+   * a `QuotaExceededError`, and its put request fails with the abort.
+   */
+  const abortedForQuota = (transaction: IDBTransaction): IDBTransaction =>
+    new Proxy(transaction, {
+      get: (target, property) => {
+        if (property === "error")
+          return new DOMException("The disk is full.", "QuotaExceededError");
+        if (property !== "objectStore") return boundMember(target, property);
+        return (name: string): IDBObjectStore => {
+          const objectStore = target.objectStore(name);
+          return new Proxy(objectStore, {
+            get: (inner, key) => {
+              if (key !== "put") return boundMember(inner, key);
+              return (
+                value: unknown,
+                at: IDBValidKey | undefined,
+              ): IDBRequest => {
+                const request = inner.put(value, at);
+                queueMicrotask(() => target.abort());
                 return request;
               };
             },
@@ -104,6 +143,8 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
             );
             if (mode === "readwrite" && touches) {
               writes += 1;
+              if (failsWithQuota?.(writes) === true)
+                return abortedForQuota(transaction);
               if (fails?.(writes) === true)
                 queueMicrotask(() => transaction.abort());
               else if (failsAfterRead?.(writes) === true)
@@ -170,6 +211,10 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
     arm: (next) => {
       writes = 0;
       fails = next;
+    },
+    armQuota: (next) => {
+      writes = 0;
+      failsWithQuota = next;
     },
     armAfterRead: (next) => {
       writes = 0;

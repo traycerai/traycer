@@ -344,8 +344,9 @@ export interface OpenEpicSessionRegistryOptions {
   /** The device copy of the owed document edits; none keeps them in memory only. */
   readonly heldBodyJournal?: HeldBodyJournal;
   /**
-   * Finishes the images an account's task left owed on the device, called
-   * with each take of its kept edits.
+   * Finishes the images an account's task left owed on the device: called
+   * once each take of its kept edits answers, and again as each artifact's
+   * restored words are placed, since an image's node may be only in them.
    */
   readonly restoreHeldImages?: (accountSubject: string, epicId: string) => void;
 }
@@ -1806,12 +1807,14 @@ export class OpenEpicSessionRegistry {
     const { epicId } = handle;
     state.startBound();
     state.settled = false;
-    this.restoreHeldImages?.(state.userId, epicId);
     void journal.take(state.userId, epicId).then(
       (restore) => {
         state.settled = true;
         this.sessions.transact(() => {
           if (restore !== null) this.placeHeldBodyRestore(state, restore);
+          // Kept images of artifacts whose words are not being placed; the
+          // rest follow their words' placement.
+          this.restoreHeldImages?.(state.userId, epicId);
           // With no restore into a shown body left, the bound ends with the
           // read: a take for records offered meanwhile arms its own.
           this.endHeldBodyWindow(state);
@@ -1971,6 +1974,8 @@ export class OpenEpicSessionRegistry {
       done = true;
       state.unplaced.delete(atBound);
       journal.settle(body.edits, restored.cuts);
+      // The words are placed, so an image whose node is in them is too.
+      this.restoreHeldImages?.(state.userId, live.epicId);
       this.endHeldBodyWindow(state);
     });
   }
@@ -2380,6 +2385,7 @@ export class OpenEpicSessionRegistry {
     attributeEpicSessionTransportClose(entry.session.handle, "retry-rebuild");
     // Its restores ended with the worker and gave their records back: the
     // session that replaces it takes them as a first open does.
+    this.heldBodyRestores.get(epicId)?.endBound();
     this.heldBodyRestores.delete(epicId);
     this.heldBodyRetakes.delete(epicId);
     this.sessions.discard(epicId, "released");

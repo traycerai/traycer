@@ -55,9 +55,7 @@ import {
   reportArtifactImageFailure,
   type OwedArtifactImage,
 } from "@/lib/artifacts/owed-artifact-images";
-// Keeps each image this hook hands to the owner on the device until it
-// settles; loaded here, before any image is owed.
-import "@/lib/artifacts/pending-artifact-images";
+import { keepCommittingImage } from "@/lib/artifacts/pending-artifact-images";
 
 export interface PreparedArtifactImage {
   /** Replaced when the server that holds the task now prepares the bytes. */
@@ -678,6 +676,11 @@ export function useArtifactImagePaste(
           // While their first commit runs here, closing the tile hands these
           // to the owner, which then settles them instead of this tile.
           for (const image of accepted) inFlight.current.add(image);
+          // On the device from the moment its node is in the body, so ending
+          // the app while the first commit runs leaves it owed.
+          const forgets = accepted.map((image) =>
+            keepCommittingImage(owedImage(epicId, artifactId, image)),
+          );
           const ownedHere = (image: PreparedArtifactImage): boolean =>
             !handedOverImages.has(image);
           // Insertion and settlement start in the same turn. Register the
@@ -700,6 +703,9 @@ export function useArtifactImagePaste(
           outcomes.forEach((outcome, index) => {
             const image = accepted[index];
             if (!ownedHere(image)) return;
+            // Committed, or refused and rolled back: nothing is owed.
+            if (outcome.kind === "committed" || outcome.kind === "refused")
+              forgets[index]?.();
             if (outcome.kind === "moved")
               void finishOwedArtifactImage(
                 owedImage(epicId, artifactId, image),

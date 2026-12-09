@@ -83,37 +83,93 @@ describe("the held-body journal's take", () => {
   it("a take of owed images whose transaction aborts leaves the image takeable by the next take", async () => {
     const { createHeldBodyJournal } =
       await import("@/lib/persist/held-body-journal");
-    // A window keeps an owed image and the app ends: its writer is gone and
-    // its record is on the device.
-    const dead = createHeldBodyJournal();
-    dead.keepImage(FIRST_ACCOUNT, "epic-journal-unit", "artifact-1", {
+    faulty = installFaultyIndexedDb("pending-images");
+    const journal = createHeldBodyJournal();
+    journal.keepImage(FIRST_ACCOUNT, "epic-journal-unit", "artifact-1", {
       bytes: new Uint8Array([1, 2, 3]),
       src: "images/shot.png",
       attachmentHash: "b".repeat(64),
     });
     await waitFor(async () => expect(await journalImages()).toHaveLength(1));
-    locks.releaseAll();
-    faulty = installFaultyIndexedDb("pending-images");
 
-    const journal = createHeldBodyJournal();
-    // The first take gives the record to this journal; nothing finishes it,
-    // so it is given back.
-    const first = await journal.takeImages(FIRST_ACCOUNT, "epic-journal-unit");
-    expect(first).toHaveLength(1);
-    first[0]?.abandon();
+    // The task is handed off, which makes the image this window's own and no
+    // longer held; the hand-off's write fails, so its record is still here.
+    faulty.arm((write) => write === 1);
+    journal.handOff(FIRST_ACCOUNT, "epic-journal-unit");
+    await waitFor(() => expect(faulty?.writes()).toBe(1));
 
-    // The next take reads the record and its transaction then aborts.
+    // A take in the same window takes it back, and its transaction aborts
+    // after the read.
+    faulty.arm(() => false);
     faulty.armAfterRead((write) => write === 1);
     await expect(
       journal.takeImages(FIRST_ACCOUNT, "epic-journal-unit"),
     ).rejects.toThrow();
     expect(faulty.writes()).toBe(1);
 
-    // The one after it finds the image again.
+    // The next take finds it again.
     faulty.armAfterRead(() => false);
     const again = await journal.takeImages(FIRST_ACCOUNT, "epic-journal-unit");
     expect(again).toHaveLength(1);
     expect(again[0]?.artifactId).toBe("artifact-1");
     expect(again[0]?.image.src).toBe("images/shot.png");
+  }, 20_000);
+
+  it("a take leaves an owed image of an artifact whose kept words it holds, or gave back, for the take that places them", async () => {
+    // A window typed words the pool never confirmed and kept an owed image of
+    // the same artifact; the app ends.
+    const dead = await startWorld({
+      name: "journal-unit-words",
+      userId: FIRST_ACCOUNT,
+    });
+    await dead.rig.type(dead.edits.append(0, "vn2b"));
+    await dead.rig.drive();
+    expect(await journalKeys()).toHaveLength(1);
+    const { createHeldBodyJournal } =
+      await import("@/lib/persist/held-body-journal");
+    createHeldBodyJournal().keepImage(
+      FIRST_ACCOUNT,
+      dead.epicId,
+      dead.artifactId,
+      {
+        bytes: new Uint8Array([1, 2, 3]),
+        src: "images/shot.png",
+        attachmentHash: "b".repeat(64),
+      },
+    );
+    await waitFor(async () => expect(await journalImages()).toHaveLength(1));
+    locks.releaseAll();
+
+    const journal = createHeldBodyJournal();
+    const restore = await journal.take(FIRST_ACCOUNT, dead.epicId);
+    if (restore === null) throw new Error("expected the kept words");
+
+    // The words are taken and not yet placed: the image's node may be only in
+    // them, so it waits.
+    expect(await journal.takeImages(FIRST_ACCOUNT, dead.epicId)).toEqual([]);
+    // Given back unplaced, they still wait for the take that places them.
+    journal.abandon(restore);
+    expect(await journal.takeImages(FIRST_ACCOUNT, dead.epicId)).toEqual([]);
+    expect(await journalImages()).toHaveLength(1);
+  }, 20_000);
+
+  it("a sign-out keeps the images this window still owes: a take after it does not hand them out again", async () => {
+    const { createHeldBodyJournal } =
+      await import("@/lib/persist/held-body-journal");
+    const journal = createHeldBodyJournal();
+    journal.keepImage(FIRST_ACCOUNT, "epic-journal-unit", "artifact-1", {
+      bytes: new Uint8Array([1, 2, 3]),
+      src: "images/shot.png",
+      attachmentHash: "b".repeat(64),
+    });
+    await waitFor(async () => expect(await journalImages()).toHaveLength(1));
+
+    journal.forgetHeld();
+
+    // The owner entry of the image outlives the sign-out, and so does its record.
+    expect(
+      await journal.takeImages(FIRST_ACCOUNT, "epic-journal-unit"),
+    ).toEqual([]);
+    expect(await journalImages()).toHaveLength(1);
   }, 20_000);
 });

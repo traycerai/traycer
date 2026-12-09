@@ -154,11 +154,14 @@ export interface TakenPendingImage {
   readonly image: PendingArtifactImage;
   /** Committed, refused or gone: the record goes. */
   forget(): void;
-  /**
-   * Not finished this time: a later take here, or another window after a
-   * hand-off, takes it again.
-   */
-  abandon(): void;
+}
+
+/** An image this instance kept and handed off with its task. */
+export interface HandedOffImage {
+  readonly accountSubject: string;
+  readonly epicId: string;
+  readonly artifactId: string;
+  readonly attachmentHash: string;
 }
 
 export interface HeldBodyJournal {
@@ -213,12 +216,14 @@ export interface HeldBodyJournal {
   /**
    * The cuts in memory were dropped without being covered (sign-out, an
    * expired sign-in): their records stay, and this instance may take them on
-   * a later open.
+   * a later open. Kept images stay held here: their owner entries outlive a
+   * sign-out.
    */
   forgetHeld(): void;
   /**
    * Keep an image whose bytes are owed. Keeping the same picture again
-   * replaces its record.
+   * replaces its record. Each image is written in its own transaction, and
+   * one the device's storage has no room for is kept in memory only.
    */
   keepImage(
     accountSubject: string,
@@ -226,7 +231,17 @@ export interface HeldBodyJournal {
     artifactId: string,
     image: PendingArtifactImage,
   ): KeptPendingImage;
-  /** The pending images of this account's task no live instance holds, taken over by this one. */
+  /**
+   * Called for each image this instance kept and a hand-off of its task just
+   * handed off: another instance now owes it.
+   */
+  observeImagesHandedOff(listener: (image: HandedOffImage) => void): () => void;
+  /**
+   * The pending images of this account's task no live instance holds, taken
+   * over by this one. An image whose artifact still has kept words being
+   * placed here, or given back unplaced, is left for the take that places
+   * them: its node may be only in those words.
+   */
   takeImages(
     accountSubject: string,
     epicId: string,
@@ -241,16 +256,17 @@ export interface HeldBodyJournal {
 type JournalOp =
   /** The entry's record as it is when its transaction runs. */
   | { readonly kind: "put"; readonly entry: HeldEntry }
-  | {
-      readonly kind: "put-image";
-      readonly ref: RecordRef;
-      readonly record: PendingImageRecord;
-      readonly clearRevision: number;
-      /** The journal's generation when the image was kept. */
-      readonly generation: number;
-    }
   | { readonly kind: "delete"; readonly refs: readonly RecordRef[] }
   | HandOffOp;
+
+/** An image's record, written in a transaction of its own. */
+interface ImagePut {
+  readonly ref: RecordRef;
+  readonly record: PendingImageRecord;
+  readonly clearRevision: number;
+  /** The journal's generation when the image was kept. */
+  readonly generation: number;
+}
 
 interface HandOffOp {
   readonly kind: "hand-off";
@@ -519,11 +535,18 @@ export function createHeldBodyJournal(): HeldBodyJournal {
   const deleting = new Set<string>();
   /** Hand-offs issued and not yet landed. */
   const handingOff = new Set<HandOffOp>();
-  /** Images an owed entry in this instance holds, by `refId`. */
+  /**
+   * Images an owed entry in this instance holds, by `refId`. A put lands only
+   * for an image still held, so one forgotten or handed off meanwhile is not
+   * written back.
+   */
   const heldImages = new Set<string>();
   const takenImages = new Set<string>();
-  /** Images forgotten since they were kept: a write still queued for one is dropped. */
-  const releasedImages = new Set<string>();
+  let imagePuts: ImagePut[] = [];
+  let imageFlushQueued = false;
+  let imageRetryTimer: number | null = null;
+  let imageRetryRound = 0;
+  const imageHandOffListeners = new Set<(image: HandedOffImage) => void>();
   /**
    * Records a take here read and gave back unplaced, by `refId`. Their words
    * were never shown here, so a discard leaves them; a hand-off hands them
@@ -649,7 +672,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     handingOff.clear();
     heldImages.clear();
     takenImages.clear();
-    releasedImages.clear();
+    imagePuts = [];
   }
 
   /**
@@ -756,6 +779,98 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     }, delay);
   }
 
+  /**
+   * Writes each kept image in a transaction of its own, ahead of the words'
+   * writes of the same turn, with its own retry rounds: a failed image never
+   * holds back the words.
+   */
+  function scheduleImageFlush(): void {
+    if (imageFlushQueued || imageRetryTimer !== null) return;
+    imageFlushQueued = true;
+    queueMicrotask(() => {
+      imageFlushQueued = false;
+      const puts = imagePuts;
+      imagePuts = [];
+      for (const put of puts) void serially(() => writeImage(put));
+    });
+  }
+
+  async function writeImage(put: ImagePut): Promise<void> {
+    const own = ensureWriter();
+    if (!(await own.ready)) return;
+    try {
+      const transaction = await openTransaction("readwrite");
+      if (transaction === null) return;
+      if (
+        put.clearRevision === currentClearRevision() &&
+        put.generation === generation &&
+        heldImages.has(refId(put.ref))
+      ) {
+        const written = await Promise.allSettled([
+          requestDone(
+            transaction
+              .objectStore(PENDING_IMAGES_STORE)
+              .put(put.record, [...put.ref.key]),
+          ),
+          transactionDone(transaction),
+        ]);
+        const failed = written.find(
+          (result): result is PromiseRejectedResult =>
+            result.status === "rejected",
+        );
+        // An abort fails the put first; its cause is the transaction's error.
+        if (failed !== undefined) {
+          const reason: unknown = failed.reason;
+          throw transaction.error ?? reason;
+        }
+      }
+      imageRetryRound = 0;
+    } catch (error: unknown) {
+      // The browser has no room for it: the owner still owes the image in
+      // this run of the app, so it is kept in memory only, not tried again.
+      if (
+        error instanceof DOMException &&
+        error.name === "QuotaExceededError"
+      ) {
+        appLogger.warn("[held-body-journal] an owed image was not kept", {
+          reason: "storage quota",
+        });
+        return;
+      }
+      appLogger.warn("[held-body-journal] image write failed", {
+        error: describeLogError(error),
+      });
+      retryImage(put);
+    }
+  }
+
+  function retryImage(put: ImagePut): void {
+    imagePuts = [put, ...imagePuts];
+    if (imageRetryTimer !== null) return;
+    const delay = Math.min(
+      RETRY_DELAY_MS * 2 ** imageRetryRound,
+      MAX_RETRY_DELAY_MS,
+    );
+    imageRetryRound += 1;
+    imageRetryTimer = window.setTimeout(() => {
+      imageRetryTimer = null;
+      scheduleImageFlush();
+    }, delay);
+  }
+
+  /** Artifacts of this task with kept words a take here holds or gave back. */
+  function artifactsWithPendingWords(scope: string): Set<string> {
+    const artifacts = new Set<string>();
+    for (const id of takenIds) {
+      const key: unknown = JSON.parse(id);
+      if (isJournalKey(key) && epicScope(key[0], key[1]) === scope)
+        artifacts.add(key[2]);
+    }
+    for (const { ref, epicScope: of } of givenBack.values())
+      if (ref.store === CUTS_STORE && of === scope) artifacts.add(ref.key[2]);
+    return artifacts;
+  }
+
   function enqueue(op: JournalOp): void {
     queue.push(op);
     scheduleFlush();
@@ -801,16 +916,6 @@ export function createHeldBodyJournal(): HeldBodyJournal {
             transaction
               .objectStore(CUTS_STORE)
               .put(recordOf(op.entry), [...op.entry.key]);
-          break;
-        case "put-image":
-          if (
-            op.clearRevision === clearRevision &&
-            op.generation === generation &&
-            !releasedImages.has(refId(op.ref))
-          )
-            transaction
-              .objectStore(op.ref.store)
-              .put(op.record, [...op.ref.key]);
           break;
         case "delete":
           for (const { store, key } of op.refs)
@@ -1108,10 +1213,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       forgetEpic(scope, true);
       const records = recordsOf(scope);
       for (const ref of records)
-        if (ref.store === PENDING_IMAGES_STORE) {
-          heldImages.delete(refId(ref));
-          releasedImages.add(refId(ref));
-        }
+        if (ref.store === PENDING_IMAGES_STORE) heldImages.delete(refId(ref));
       // Exactly the records whose words or images this instance placed. A
       // take not yet placed is not among them: it was never shown here.
       enqueueDelete(records);
@@ -1134,6 +1236,26 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         ...placed,
         ...takeGivenBack(scope),
       ]);
+      // Another instance owes these images now: their owner entries here
+      // stand down.
+      for (const ref of placed) {
+        if (ref.store !== PENDING_IMAGES_STORE) continue;
+        heldImages.delete(refId(ref));
+        const handed: HandedOffImage = {
+          accountSubject,
+          epicId,
+          artifactId: ref.key[2],
+          attachmentHash: ref.key[4],
+        };
+        for (const listener of [...imageHandOffListeners]) listener(handed);
+      }
+    },
+
+    observeImagesHandedOff(listener) {
+      imageHandOffListeners.add(listener);
+      return () => {
+        imageHandOffListeners.delete(listener);
+      };
     },
 
     handOffGivenBack(accountSubject, epicId) {
@@ -1287,7 +1409,6 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       runs.clear();
       openRuns.clear();
       heldIds.clear();
-      heldImages.clear();
     },
 
     keepImage(accountSubject, epicId, artifactId, image) {
@@ -1299,10 +1420,8 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       };
       const id = refId(ref);
       heldImages.add(id);
-      releasedImages.delete(id);
       known.set(id, { ref, epicScope: epicScope(accountSubject, epicId) });
-      enqueue({
-        kind: "put-image",
+      imagePuts.push({
         ref,
         record: {
           version: RECORD_VERSION,
@@ -1313,10 +1432,10 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         clearRevision: currentClearRevision(),
         generation,
       });
+      scheduleImageFlush();
       return {
         forget() {
           if (!heldImages.delete(id)) return;
-          releasedImages.add(id);
           enqueueDelete([ref]);
         },
       };
@@ -1338,13 +1457,24 @@ export function createHeldBodyJournal(): HeldBodyJournal {
                 ),
               );
         const liveWriters = new Set<string>();
+        const waiting = artifactsWithPendingWords(scope);
+        const isFree = (ref: RecordRef): boolean => {
+          if (waiting.has(ref.key[2])) return false;
+          const id = refId(ref);
+          return (
+            freeRecord(ref, own.id, live, liveWriters) &&
+            (ref.key[3] !== own.id ||
+              (!heldImages.has(id) && !takenImages.has(id)))
+          );
+        };
         const transaction = await openTransaction("readwrite");
         if (transaction === null) return [];
         const done = transactionDone(transaction);
         const store = transaction.objectStore(PENDING_IMAGES_STORE);
-        const free: { ref: RecordRef; image: PendingArtifactImage }[] = [];
+        // Keys first: only a free record's bytes are read.
+        const freeRefs: RecordRef[] = [];
         await new Promise<void>((resolve, reject) => {
-          const cursor = store.openCursor(epicRange(accountSubject, epicId));
+          const cursor = store.openKeyCursor(epicRange(accountSubject, epicId));
           cursor.onerror = () =>
             reject(cursor.error ?? new Error("cursor failed"));
           cursor.onsuccess = () => {
@@ -1354,20 +1484,23 @@ export function createHeldBodyJournal(): HeldBodyJournal {
               return;
             }
             const key = at.primaryKey;
-            const image = readPendingImage(at.value);
-            if (isJournalKey(key) && image !== null) {
+            if (isJournalKey(key)) {
               const ref: RecordRef = { store: PENDING_IMAGES_STORE, key };
-              const id = refId(ref);
-              if (
-                freeRecord(ref, own.id, live, liveWriters) &&
-                (key[3] !== own.id ||
-                  (!heldImages.has(id) && !takenImages.has(id)))
-              )
-                free.push({ ref, image });
+              if (isFree(ref)) freeRefs.push(ref);
             }
             at.continue();
           };
         });
+        const free = (
+          await Promise.all(
+            freeRefs.map(async (ref) => ({
+              ref,
+              image: readPendingImage(
+                await requestValue(store.get([...ref.key])),
+              ),
+            })),
+          )
+        ).flatMap(({ ref, image }) => (image === null ? [] : [{ ref, image }]));
         const writes: Promise<void>[] = [];
         const undo: (() => void)[] = [];
         const taken = free.map(({ ref, image }): TakenPendingImage => {
@@ -1397,9 +1530,6 @@ export function createHeldBodyJournal(): HeldBodyJournal {
             forget() {
               if (!takenImages.delete(id)) return;
               enqueueDelete([owned]);
-            },
-            abandon() {
-              if (takenImages.delete(id)) giveBack(owned);
             },
           };
         });

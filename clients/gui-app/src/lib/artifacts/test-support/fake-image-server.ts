@@ -15,17 +15,17 @@ import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-polic
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 
-export const FAKE_IMAGE_SRC = "images/shot.png";
-export const FAKE_IMAGE_HASH = "b".repeat(64);
-
-export interface FakeImageServerCall {
-  readonly method: "prepare" | "commit" | "abort";
-  readonly operationId: string | null;
-}
+import {
+  FAKE_IMAGE_HASH,
+  FAKE_IMAGE_SRC,
+  type FakeImageServerCall,
+} from "./fake-image";
 
 /** A server that takes owed images: it records what it was sent and answers. */
 export interface FakeImageServer {
   readonly client: HostClient<HostRpcRegistry>;
+  /** What the client's requests reach, at the transport edge. */
+  readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly calls: FakeImageServerCall[];
   /** What this server answers a Prepare with; may wait or throw. */
   prepare: () =>
@@ -35,14 +35,6 @@ export interface FakeImageServer {
   commit: () =>
     | CommitArtifactImageResponse
     | Promise<CommitArtifactImageResponse>;
-}
-
-/** The calls of one method, in the order the server received them. */
-export function callsOf(
-  server: FakeImageServer,
-  method: FakeImageServerCall["method"],
-): number {
-  return server.calls.filter((call) => call.method === method).length;
 }
 
 /**
@@ -95,6 +87,7 @@ export function createFakeImageServer(): FakeImageServer {
   );
   const server: FakeImageServer = {
     client,
+    messenger,
     calls,
     prepare: () => ({
       ok: true,

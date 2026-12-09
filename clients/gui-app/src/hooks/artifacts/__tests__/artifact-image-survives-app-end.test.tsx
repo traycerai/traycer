@@ -5,12 +5,21 @@
  * `held-body-worlds.ts`): the owner, the journal and the registry are real;
  * the servers are scripted.
  */
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { Editor } from "@tiptap/core";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
-import { paragraphBodyDoc } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import {
   deleteDatabaseWhenClosed,
   installFreshIndexedDb,
@@ -19,7 +28,14 @@ import {
   installFakeWebLocks,
   type FakeWebLocks,
 } from "@/lib/persist/test-support/fake-web-locks";
-import { journalImages } from "@/lib/persist/test-support/held-body-journal-reader";
+import {
+  journalImages,
+  journalKeys,
+} from "@/lib/persist/test-support/held-body-journal-reader";
+import {
+  installFaultyIndexedDb,
+  type FaultyIndexedDb,
+} from "@/lib/persist/test-support/faulty-indexed-db";
 import {
   captureTimeouts,
   type CapturedTimeouts,
@@ -29,34 +45,110 @@ import {
   FIRST_ACCOUNT,
   restoreLastWorld,
   SECOND_ACCOUNT,
-  startWorld,
-  type World,
 } from "@/lib/registries/test-support/held-body-worlds";
 import {
   callsOf,
   FAKE_IMAGE_HASH,
   FAKE_IMAGE_SRC,
-  type FakeImageServer,
-} from "@/lib/artifacts/test-support/fake-image-server";
+} from "@/lib/artifacts/test-support/fake-image";
+import {
+  blocks,
+  drivenUntil,
+  expectCommittedOnce,
+  IMAGE,
+  IMAGE_BYTES,
+  neverAnswers,
+  recordKeys,
+  startOwedWorld,
+  waitForOneRecord,
+} from "@/lib/artifacts/test-support/owed-image-worlds";
 
 const reportableErrorToast = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/reportable-error-toast", () => ({ reportableErrorToast }));
 
-const IMAGE_BYTES = new Uint8Array([1, 2, 3]);
-/** How a body block reads in `blocks`. */
-const IMAGE = `[image ${FAKE_IMAGE_SRC}]`;
+/**
+ * What the tile-side surfaces (the paste hook and the image button) are given:
+ * their Prepare answers an image of this file's picture, and the test says
+ * how their Finish answers. The owner outside the tile is not mocked.
+ */
+const tile = vi.hoisted(() => ({
+  commit: vi.fn<() => Promise<unknown>>(),
+  handle: null as OpenEpicStoreHandle | null,
+  epicId: "",
+  artifactId: "",
+}));
+
+vi.mock(
+  "@/hooks/artifacts/use-artifact-image-operations",
+  async (original) => ({
+    ...(await original<
+      typeof import("@/hooks/artifacts/use-artifact-image-operations")
+    >()),
+    useArtifactImageOperations: () => ({
+      supported: true,
+      client: null,
+      prepareBytes: () =>
+        Promise.resolve({
+          ok: true as const,
+          operationId: "op-tile",
+          attachmentHash: "b".repeat(64),
+          mediaType: "image/png" as const,
+          src: "images/shot.png",
+        }),
+      prepareRemote: () => Promise.reject(new Error("no remote image")),
+      commit: tile.commit,
+      abort: () => Promise.resolve(),
+    }),
+  }),
+);
+vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
+  useEpicSessionHostId: () => "world-host",
+}));
+vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
+  useEpicSessionHostClient: () => ({
+    getActiveHostId: () => "world-host",
+    getRequestContextUserId: () => null,
+    request: () => Promise.resolve({ ok: false }),
+  }),
+}));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHost: () => ({
+    fileDrops: {
+      resolveDroppedFilePaths: () => Promise.resolve([]),
+      copyDroppedFilePaths: (paths: string[]) => Promise.resolve([...paths]),
+      readNativeClipboardFilePaths: () => Promise.resolve([]),
+    },
+  }),
+}));
+vi.mock("@/providers/use-open-epic-handle", () => ({
+  useOpenEpicHandle: () => tile.handle,
+}));
+vi.mock("@/lib/epic-selectors", async (original) => ({
+  ...(await original<typeof import("@/lib/epic-selectors")>()),
+  useOpenEpicId: () => tile.epicId,
+  useEpicArtifactRecords: () => [
+    { id: tile.artifactId, name: "Spec A", type: "spec" },
+  ],
+}));
+
 const TODAYS_MESSAGE = "Couldn't add the image to this artifact.";
 /** The owner's first wait before it sends again on the same session. */
 const RETRY_FIRST_DELAY_MS = 2_000;
+/** The journal's first wait before it writes a failed image again. */
+const JOURNAL_RETRY_FIRST_DELAY_MS = 1_000;
+/** The bound on how long an open waits for the device copy before its body installs. */
+const RESTORE_HOLD_MS = 5_000;
 
 let locks: FakeWebLocks;
 let timeouts: CapturedTimeouts | null = null;
+let faulty: FaultyIndexedDb | null = null;
 let serial = 0;
 
 beforeEach(() => {
   installFreshIndexedDb();
   locks = installFakeWebLocks();
   reportableErrorToast.mockClear();
+  tile.commit.mockReset();
 });
 
 afterEach(() => {
@@ -66,6 +158,9 @@ afterEach(() => {
   locks.restore();
   timeouts?.restore();
   timeouts = null;
+  faulty?.restore();
+  faulty = null;
+  vi.unstubAllGlobals();
 });
 
 function nextName(): string {
@@ -78,127 +173,57 @@ function endProcess(): void {
   locks.releaseAll();
 }
 
-/** A body's copy of the task: one paragraph, then the image's node when `withImage`. */
-function bodyOf(withImage: boolean) {
-  return (
-    artifactId: string,
-    _initial: readonly string[],
-    clientId: number,
-  ): Y.Doc => {
-    const doc = paragraphBodyDoc(artifactId, [BASE], clientId);
-    if (!withImage) return doc;
-    const image = new Y.XmlElement("image");
-    image.setAttribute("src", FAKE_IMAGE_SRC);
-    image.setAttribute("alt", "shot.png");
-    image.setAttribute("attachmentHash", FAKE_IMAGE_HASH);
-    image.setAttribute("mediaType", "image/png");
-    doc.getXmlFragment(artifactBodyFragmentName(artifactId)).insert(1, [image]);
-    return doc;
-  };
+/** A body's image node, as the paste hook and the button insert it. */
+function imageNode(): Y.XmlElement {
+  const image = new Y.XmlElement("image");
+  image.setAttribute("src", FAKE_IMAGE_SRC);
+  image.setAttribute("alt", "shot.png");
+  image.setAttribute("attachmentHash", FAKE_IMAGE_HASH);
+  image.setAttribute("mediaType", "image/png");
+  return image;
 }
 
-interface OwedWorld {
-  readonly world: World;
-  readonly server: FakeImageServer;
-  /** The owner's answer for the image handed to it, once `owe` ran. */
-  readonly outcome: () => Promise<string> | null;
-  /** The tile hands the image to the owner, as it does once the node is in the body. */
-  readonly owe: () => Promise<void>;
-}
-
-/**
- * One app instance of `userId` with the task open, a server that serves it,
- * and the image's node in its body when `withImage`. Everything that needs
- * this world's modules is built here, before another world starts.
- */
-async function startOwedWorld(
-  name: string,
-  userId: string,
-  withImage: boolean,
-): Promise<OwedWorld> {
-  const world = await startWorld({ name, userId, makeBody: bodyOf(withImage) });
-  // The paste hook, which hands images to the owner, loads the observer that
-  // keeps them on the device; the first open's restore imports it too.
-  await import("@/hooks/artifacts/use-artifact-image-paste");
-  await vi.dynamicImportSettled();
-  const owner = await import("@/lib/artifacts/owed-artifact-images");
-  const support =
-    await import("@/lib/artifacts/test-support/fake-image-server");
-  const server = support.createFakeImageServer();
-  const handle = world.peekHandle();
-  if (handle === null) throw new Error("expected the world's session");
-  // The controller stamps the client it resolves on the session whenever the
-  // frames are answered: it resolves this server's.
-  const controllerSupport =
-    await import("@/lib/registries/test-support/epic-session-controller-test-support");
-  controllerSupport.installTestEpicSessionEnvironment({
-    ...controllerSupport.defaultTestEpicSessionEnvironment(),
-    resolveHostClient: () => server.client,
-  });
-  world.registry.handleHostClients.set(handle, server.client);
-  act(() => handle.store.setState({ permissionRole: "editor" }));
-  let outcome: Promise<string> | null = null;
-  return {
-    world,
-    server,
-    outcome: () => outcome,
-    owe: async () => {
-      outcome = owner.finishOwedArtifactImage({
-        epicId: world.epicId,
-        artifactId: world.artifactId,
-        userId,
-        bytes: IMAGE_BYTES,
-        src: FAKE_IMAGE_SRC,
-        attachmentHash: FAKE_IMAGE_HASH,
-      });
-      // The owner holds the body, which the scripted servers' frames serve.
-      await world.rig.drive();
+/** A real editor over a body of one paragraph, the caret at its end. */
+async function buildEditor(): Promise<Editor> {
+  const editorCore = await import("@/editor-core");
+  const { Editor } = await import("@tiptap/core");
+  const { Awareness } = await import("y-protocols/awareness");
+  const ydoc = new Y.Doc();
+  const editor = new Editor({
+    editable: true,
+    extensions: editorCore.buildArtifactExtensions({
+      doc: ydoc,
+      fragment: ydoc.getXmlFragment("default"),
+      awareness: new Awareness(ydoc),
+      user: editorCore.deriveCollabUser({ userName: "P", email: "p@x.io" }),
+      onCommentShortcut: null,
+      placeholderText: "Start writing…",
+      titlePlaceholderText: "Untitled",
+    }),
+    content: {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: BASE }] }],
     },
-  };
-}
-
-/** The body's blocks: a paragraph by its text, an image by its src. */
-function blocks(world: World): readonly string[] {
-  const fragment = world
-    .peekHandle()
-    ?.store.getState()
-    .getArtifactFragment(world.artifactId);
-  if (fragment === null || fragment === undefined)
-    throw new Error("expected the body");
-  return fragment.toArray().map((node) => {
-    if (!(node instanceof Y.XmlElement)) throw new Error("expected a block");
-    if (node.nodeName === "image")
-      return `[image ${String(node.getAttribute("src"))}]`;
-    const text = node.get(0);
-    return text instanceof Y.XmlText ? text.toJSON() : "";
   });
+  editor.commands.setTextSelection(1 + BASE.length);
+  return editor;
 }
 
-/** The records the journal holds for the owed image: how many, by their keys' parts. */
-async function recordKeys(): Promise<readonly (readonly unknown[])[]> {
-  return (await journalImages()).map(({ key }) => key);
-}
-
-async function waitForOneRecord(): Promise<readonly unknown[]> {
-  let keys: readonly (readonly unknown[])[] = [];
-  await waitFor(async () => {
-    keys = await recordKeys();
-    expect(keys).toHaveLength(1);
+function imagesIn(editor: Editor): number {
+  let images = 0;
+  editor.state.doc.descendants((node) => {
+    if (node.type.name === "image") images += 1;
   });
-  return keys[0];
+  return images;
 }
 
-/** A commit that no server ever answers: the app is ended while it waits. */
-function neverAnswers(): Promise<never> {
-  return new Promise(() => undefined);
-}
-
-/** What a next open must do: commit the one image once, leaving one node and no record. */
-async function expectCommittedOnce(next: OwedWorld): Promise<void> {
-  await waitFor(() => expect(callsOf(next.server, "commit")).toBe(1));
-  await waitFor(async () => expect(await recordKeys()).toEqual([]));
-  expect(callsOf(next.server, "prepare")).toBe(1);
-  expect(blocks(next.world)).toEqual([BASE, IMAGE]);
+function expectTodaysMessageOnce(): void {
+  expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+  expect(reportableErrorToast).toHaveBeenCalledWith(
+    TODAYS_MESSAGE,
+    expect.anything(),
+    expect.anything(),
+  );
 }
 
 describe("an owed artifact image survives the app being ended", () => {
@@ -317,12 +342,7 @@ describe("an owed artifact image survives the app being ended", () => {
       await expect(first.outcome()).resolves.toBe("refused");
       await waitFor(async () => expect(await recordKeys()).toEqual([]));
       expect(blocks(first.world)).toEqual([BASE]);
-      expect(reportableErrorToast).toHaveBeenCalledTimes(1);
-      expect(reportableErrorToast).toHaveBeenCalledWith(
-        TODAYS_MESSAGE,
-        expect.anything(),
-        expect.anything(),
-      );
+      expectTodaysMessageOnce();
       await expectNextOpenSendsNothing(name);
     }, 20_000);
 
@@ -425,4 +445,263 @@ describe("an owed artifact image survives the app being ended", () => {
     await expectCommittedOnce(next);
     expect(cleared.server.calls).toEqual([]);
   }, 20_000);
+
+  describe("an image is kept from the moment its node is in the body", () => {
+    it("through the real paste hook: the node goes in, Finish never answers, the app ends, and the next open commits once", async () => {
+      const name = nextName();
+      const first = await startOwedWorld(name, FIRST_ACCOUNT, false);
+      tile.commit.mockImplementation(neverAnswers);
+      const editor = await buildEditor();
+      const { useArtifactImagePaste } =
+        await import("@/hooks/artifacts/use-artifact-image-paste");
+      const hook = renderHook(() =>
+        useArtifactImagePaste(
+          editor,
+          first.world.epicId,
+          first.world.artifactId,
+          {
+            canInsert: () => true,
+            subscribe: () => () => undefined,
+          },
+        ),
+      );
+
+      act(() => {
+        hook.result.current.paste.attachImageFiles([
+          new File([IMAGE_BYTES], "shot.png", { type: "image/png" }),
+        ]);
+      });
+
+      await waitFor(() => expect(tile.commit).toHaveBeenCalledTimes(1));
+      expect(imagesIn(editor)).toBe(1);
+      await waitForOneRecord();
+      endProcess();
+
+      const second = await startOwedWorld(name, FIRST_ACCOUNT, true);
+
+      await expectCommittedOnce(second);
+    }, 20_000);
+
+    it("through the image button's client-bytes path: the node goes in, the commit never answers, the app ends, and the next open commits once", async () => {
+      const name = nextName();
+      const first = await startOwedWorld(name, FIRST_ACCOUNT, false);
+      tile.commit.mockImplementation(neverAnswers);
+      tile.handle = first.world.peekHandle();
+      tile.epicId = first.world.epicId;
+      tile.artifactId = first.world.artifactId;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() =>
+          Promise.resolve(new Response(IMAGE_BYTES, { status: 200 })),
+        ),
+      );
+      const { AddImageToArtifactButton } =
+        await import("@/components/artifacts/add-image-to-artifact-button");
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <AddImageToArtifactButton
+            source={{ kind: "client", url: "blob:http://localhost/img" }}
+            alt="shot"
+            className={undefined}
+          />
+        </QueryClientProvider>,
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: /add image to artifact/i }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: /spec a/i }));
+
+      await waitFor(async () => {
+        await first.world.rig.drive();
+        expect(tile.commit).toHaveBeenCalledTimes(1);
+      });
+      expect(
+        blocks(first.world).filter((block) => block === IMAGE),
+      ).toHaveLength(1);
+      await waitForOneRecord();
+      endProcess();
+
+      // The node is in the words kept for it, not in the published body.
+      const second = await startOwedWorld(name, FIRST_ACCOUNT, false);
+
+      await expectCommittedOnce(second);
+    }, 20_000);
+
+    it("kept words whose restored text holds the image's node: the next open places the words, then commits the image once, and the record goes only after the commit", async () => {
+      const name = nextName();
+      const first = await startOwedWorld(name, FIRST_ACCOUNT, false);
+      // The node is typed into the body: it is only in the words kept for it.
+      await first.world.rig.type((fragment) =>
+        fragment.insert(fragment.length, [imageNode()]),
+      );
+      await waitFor(async () =>
+        expect((await journalKeys()).length).toBeGreaterThan(0),
+      );
+      first.server.commit = neverAnswers;
+      await first.owe();
+      await waitFor(() => expect(callsOf(first.server, "commit")).toBe(1));
+      await waitForOneRecord();
+      endProcess();
+
+      const second = await startOwedWorld(name, FIRST_ACCOUNT, false);
+
+      await waitFor(() => expect(callsOf(second.server, "commit")).toBe(1));
+      expect(blocks(second.world)).toEqual([BASE, IMAGE]);
+      await waitFor(async () => expect(await recordKeys()).toEqual([]));
+      expect(callsOf(second.server, "prepare")).toBe(1);
+    }, 20_000);
+  });
+
+  it("a slow first open: the words' take answers after the bound, the body installs without them, and the image is not taken to settle removed; the next open places the words and commits it once", async () => {
+    const name = nextName();
+    const first = await startOwedWorld(name, FIRST_ACCOUNT, false);
+    // The node is typed into the body: it is only in the words kept for it.
+    await first.world.rig.type((fragment) =>
+      fragment.insert(fragment.length, [imageNode()]),
+    );
+    await waitFor(async () =>
+      expect((await journalKeys()).length).toBeGreaterThan(0),
+    );
+    first.server.commit = neverAnswers;
+    await first.owe();
+    await waitFor(() => expect(callsOf(first.server, "commit")).toBe(1));
+    await waitForOneRecord();
+    endProcess();
+
+    // The journal answers no read until the bound of the open has passed.
+    const release = locks.holdQueries();
+    const held = (timeouts = captureTimeouts(
+      [RESTORE_HOLD_MS],
+      "open-epic/session-registry.ts",
+    ));
+    const opening = startOwedWorld(name, FIRST_ACCOUNT, false);
+    await waitFor(() =>
+      expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0),
+    );
+    held.fire(RESTORE_HOLD_MS);
+    const second = await opening;
+    release();
+
+    await drivenUntil(second.world, () =>
+      expect(blocks(second.world)).toEqual([BASE]),
+    );
+    await second.world.rig.drive();
+    // The words were given back unplaced: the image waits with them.
+    expect(second.server.calls).toEqual([]);
+    expect(await recordKeys()).toHaveLength(1);
+    endProcess();
+
+    const third = await startOwedWorld(name, FIRST_ACCOUNT, false);
+
+    await waitFor(() => expect(callsOf(third.server, "commit")).toBe(1));
+    expect(blocks(third.world)).toEqual([BASE, IMAGE]);
+    await waitFor(async () => expect(await recordKeys()).toEqual([]));
+    expect(callsOf(third.server, "prepare")).toBe(1);
+  }, 20_000);
+
+  it("an image whose put the device has no room for does not hold back the words, is not tried again, and is still committed by the owner", async () => {
+    const name = nextName();
+    faulty = installFaultyIndexedDb("pending-images");
+    timeouts = captureTimeouts([JOURNAL_RETRY_FIRST_DELAY_MS], null);
+    const first = await startOwedWorld(name, FIRST_ACCOUNT, true);
+    // The image's put is the next write transaction; it ends with a full disk.
+    faulty.armQuota((write) => write === 1);
+
+    await first.owe();
+    await expect(first.outcome()).resolves.toBe("committed");
+    await first.world.rig.type(first.world.edits.append(0, "words"));
+
+    await waitFor(async () =>
+      expect((await journalKeys()).length).toBeGreaterThan(0),
+    );
+    expect(await recordKeys()).toEqual([]);
+    // No second put for the image is waiting to be tried.
+    expect(timeouts.pending(JOURNAL_RETRY_FIRST_DELAY_MS)).toBe(0);
+    expect(callsOf(first.server, "commit")).toBe(1);
+  }, 20_000);
+
+  describe("a hand-off of the task", () => {
+    it("stands the first window's owner down: the second commits the image once, and the first answers handed-off and sends nothing more for it", async () => {
+      const name = nextName();
+      timeouts = captureTimeouts(
+        [RETRY_FIRST_DELAY_MS],
+        "owed-artifact-images",
+      );
+      const first = await startOwedWorld(name, FIRST_ACCOUNT, true);
+      // The first window's server cannot take the bytes now: its owner waits.
+      first.server.prepare = () => ({
+        ok: false,
+        state: "io-error",
+        message: "The server could not take it.",
+      });
+      await first.owe();
+      await waitFor(() =>
+        expect(timeouts?.pending(RETRY_FIRST_DELAY_MS)).toBe(1),
+      );
+      await waitForOneRecord();
+      const second = await startOwedWorld(name, FIRST_ACCOUNT, true);
+      await second.world.rig.drive();
+      expect(second.server.calls).toEqual([]);
+
+      first.world.registry.releaseOpenEpicSession(first.world.epicId);
+
+      await expectCommittedOnce(second);
+      // The first window's owner stood down: it answers `handed-off`, sent
+      // nothing more, and showed no message.
+      await expect(first.outcome()).resolves.toBe("handed-off");
+      expect(first.server.calls.map((call) => call.method)).toEqual([
+        "prepare",
+      ]);
+      expect(reportableErrorToast).not.toHaveBeenCalled();
+    }, 20_000);
+
+    it("is not needed for a sign-out: the same account's re-open does not take over the image its owner still owes", async () => {
+      const name = nextName();
+      timeouts = captureTimeouts(
+        [RETRY_FIRST_DELAY_MS],
+        "owed-artifact-images",
+      );
+      const first = await startOwedWorld(name, FIRST_ACCOUNT, true);
+      const accepts = first.server.prepare;
+      let prepares = 0;
+      first.server.prepare = () => {
+        prepares += 1;
+        return prepares === 1
+          ? {
+              ok: false,
+              state: "io-error",
+              message: "The server could not take it.",
+            }
+          : accepts();
+      };
+      await first.owe();
+      await waitFor(() =>
+        expect(timeouts?.pending(RETRY_FIRST_DELAY_MS)).toBe(1),
+      );
+      const record = await waitForOneRecord();
+
+      render(createElement(first.world.Bridge, { children: null }));
+      act(() => first.world.authStore.getState().setSignedOut());
+      await waitFor(() =>
+        expect(first.world.peekSession(first.world.epicId)).toBeNull(),
+      );
+      await journalImages();
+      expect(await recordKeys()).toEqual([record]);
+
+      // The same account signs in again in the same app instance.
+      await first.reopen();
+      await drivenUntil(first.world, () =>
+        expect(callsOf(first.server, "commit")).toBe(1),
+      );
+      await expect(first.outcome()).resolves.toBe("committed");
+      await waitFor(async () => expect(await recordKeys()).toEqual([]));
+      // Its own retry, and nothing a restore added.
+      expect(callsOf(first.server, "prepare")).toBe(2);
+      expect(callsOf(first.server, "commit")).toBe(1);
+      endProcess();
+      const next = await startOwedWorld(name, FIRST_ACCOUNT, true);
+      await next.world.rig.drive();
+      expect(next.server.calls).toEqual([]);
+    }, 20_000);
+  });
 });

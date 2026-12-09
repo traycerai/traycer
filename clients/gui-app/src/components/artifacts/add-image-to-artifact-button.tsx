@@ -18,6 +18,7 @@ import {
   type ArtifactImagePreparation,
 } from "@/hooks/artifacts/use-artifact-image-operations";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
+import { keepCommittingImage } from "@/lib/artifacts/pending-artifact-images";
 import {
   ArtifactBodyUnavailableError,
   holdArtifactBody,
@@ -124,13 +125,17 @@ export function AddImageToArtifactButton(props: {
       // `writeToMountedBody` refuses once the task has moved.
       const client = operations.client;
       let operationId: string | null = null;
+      // Bytes read here, which the device keeps while their commit runs; a
+      // remote image's bytes are only on the server that fetched them.
+      const clientBytes: { value: Uint8Array | null } = { value: null };
       try {
         const prepared =
           props.source.kind === "remote"
             ? await operations.prepareRemote(client, props.source.url)
-            : await prepareClientImage(props.source.url, (bytes) =>
-                operations.prepareBytes(client, bytes),
-              );
+            : await prepareClientImage(props.source.url, (bytes) => {
+                clientBytes.value = bytes;
+                return operations.prepareBytes(client, bytes);
+              });
         operationId = prepared.operationId;
         await writeToMountedBody(handle, artifactId, async (fragment) => {
           const rollback = appendArtifactImage(fragment, {
@@ -139,6 +144,19 @@ export function AddImageToArtifactButton(props: {
             attachmentHash: prepared.attachmentHash,
             mediaType: prepared.mediaType,
           });
+          // On the device from the moment its node is in the body, so ending
+          // the app while the commit runs leaves it owed.
+          const forget =
+            clientBytes.value === null
+              ? () => {}
+              : keepCommittingImage({
+                  epicId,
+                  artifactId,
+                  userId: handle.userId,
+                  bytes: clientBytes.value,
+                  src: prepared.src,
+                  attachmentHash: prepared.attachmentHash,
+                });
           try {
             await commitArtifactImageWithRetry((attempt) =>
               operations.commit(
@@ -148,8 +166,10 @@ export function AddImageToArtifactButton(props: {
                 attempt,
               ),
             );
+            forget();
           } catch (error) {
             rollbackAdmittedBodyWrite(rollback);
+            forget();
             throw error;
           }
         });

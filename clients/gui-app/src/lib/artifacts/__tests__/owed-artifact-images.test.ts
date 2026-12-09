@@ -599,23 +599,22 @@ describe("finishOwedArtifactImage", () => {
   });
 
   it.each(["prepare", "finish"] as const)(
-    "a read-only answer to %s is no refusal: no message, one prepare on that session however it changes, demand released, and a writable computer then commits",
+    "a read-only answer to the owner's own %s refuses the picture: today's message once, nothing sent again on any later session, and the image goes with the refused-picture rule",
     async (answeredBy) => {
       const readOnly = fakeServer(() => true);
-      const answered = Promise.withResolvers<void>();
       if (answeredBy === "prepare")
         readOnly.prepare = () => {
-          answered.resolve();
           throw readOnlyAnswer();
         };
       else
         readOnly.commit = () => {
-          answered.resolve();
           throw readOnlyAnswer();
         };
       const first = warmControllerSession(readOnly, [imageElement()]);
-      const finished = finishOwedArtifactImage(owedImage("alice"));
-      await answered.promise;
+
+      await expect(finishOwedArtifactImage(owedImage("alice"))).resolves.toBe(
+        "refused",
+      );
 
       await vi.waitFor(() => {
         expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
@@ -624,32 +623,24 @@ describe("finishOwedArtifactImage", () => {
             ?.demandHeld,
         ).toBe(false);
       });
-      // The session changes without being replaced: it is still read-only.
-      first.handle.store.setState({ permissionRole: "owner" });
-      first.handle.store.setState({ permissionRole: "editor" });
-      await advanceWithoutAnyEvent(60_000);
-
+      expectTodaysMessageOnce();
       expect(readOnly.calls.filter((c) => c.method === "prepare")).toHaveLength(
         1,
       );
-      expect(reportableErrorToast).not.toHaveBeenCalled();
-      expect(srcsInBody(first.body)).toEqual([SRC]);
+      // The server holds none of the bytes, so the refused picture goes.
+      expect(srcsInBody(first.body)).toEqual([]);
 
-      // The task's tab closes, so no controller entry follows what mounts
-      // next: a computer's session of the same account.
+      // A later session of the same account is sent nothing.
       closeTestEpicTab("tab-owed-image");
       const computer = fakeServer(() => true);
       const successor = sessionOfWithBody([imageElement()], "alice");
       openedHandles.push(successor.handle);
       serve(successor.handle, computer);
       mountEpicSession(successor.handle);
+      await advanceWithoutAnyEvent(60_000);
 
-      await expect(finished).resolves.toBe("committed");
-      expect(callMethods(computer)).toEqual(["prepare", "commit"]);
-      expect(readOnly.calls.filter((c) => c.method === "prepare")).toHaveLength(
-        1,
-      );
-      expect(reportableErrorToast).not.toHaveBeenCalled();
+      expect(computer.calls).toEqual([]);
+      expectTodaysMessageOnce();
     },
   );
 

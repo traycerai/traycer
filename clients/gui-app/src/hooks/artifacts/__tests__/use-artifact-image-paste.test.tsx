@@ -31,7 +31,7 @@ import type { ArtifactImagePreparation } from "@/hooks/artifacts/use-artifact-im
 import {
   observeOwedArtifactImages,
   type OwedArtifactImage,
-  type OwedArtifactImageOutcome,
+  type OwedArtifactImageResult,
 } from "@/lib/artifacts/owed-artifact-images";
 import { ArtifactImagePrepareRefusal } from "@/hooks/artifacts/use-artifact-image-operations";
 import { useArtifactImagePaste } from "@/hooks/artifacts/use-artifact-image-paste";
@@ -92,7 +92,7 @@ const reportableErrorToast = vi.hoisted(() => vi.fn());
 // hand-over is the observable.
 const finishOwedArtifactImage = vi.hoisted(() =>
   vi.fn(
-    (_image: OwedArtifactImage): Promise<OwedArtifactImageOutcome> =>
+    (_image: OwedArtifactImage): Promise<OwedArtifactImageResult> =>
       new Promise(() => undefined),
   ),
 );

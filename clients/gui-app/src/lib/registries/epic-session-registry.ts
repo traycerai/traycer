@@ -1,3 +1,4 @@
+import { appLogger } from "@/lib/logger";
 import {
   createEpicRuntimeWorker,
   type RuntimeWorkerLike,
@@ -226,9 +227,16 @@ export const registry = new OpenEpicSessionRegistry({
   heldBodyJournal,
   // Loaded lazily: the images module reaches this registry through the owner.
   restoreHeldImages: (accountSubject, epicId) => {
-    void import("@/lib/artifacts/pending-artifact-images").then((images) =>
-      images.restorePendingArtifactImages(accountSubject, epicId),
-    );
+    void import("@/lib/artifacts/pending-artifact-images")
+      .then((images) =>
+        images.restorePendingArtifactImages(accountSubject, epicId),
+      )
+      .catch(() => {
+        appLogger.warn(
+          "[epic-session-registry] kept images could not be restored",
+          { epicId },
+        );
+      });
   },
 });
 const ownershipReleasedListeners = new Set<(epicId: string) => void>();
