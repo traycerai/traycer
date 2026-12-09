@@ -62,9 +62,17 @@ describe("readLinuxPackageType", () => {
     expect(guidance.readLinuxPackageType()).toBe("rpm");
   });
 
-  it("returns null for an unrecognized package-type value", async () => {
+  it("reads 'pacman' from the package-type file", async () => {
     const { guidance } = await loadGuidance({
       packageTypeFile: "pacman",
+      procVersion: null,
+    });
+    expect(guidance.readLinuxPackageType()).toBe("pacman");
+  });
+
+  it("returns null for an unrecognized package-type value", async () => {
+    const { guidance } = await loadGuidance({
+      packageTypeFile: "unknown",
       procVersion: null,
     });
     expect(guidance.readLinuxPackageType()).toBeNull();

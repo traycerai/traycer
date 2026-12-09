@@ -18,21 +18,17 @@ export type LinuxPackageType = "deb" | "rpm";
 // conservatively "not registered" (see the function's own doc comment).
 const REGISTRATION_QUERY_TIMEOUT_MS = 5_000;
 
-/**
- * `package-type` is written by app-builder-lib's `FpmTarget` only for deb/rpm
- * (and pacman, which we don't currently ship - see `build.linux.target` in
- * `package.json`); AppImage never gets this file, so it correctly falls
- * through to `null` and stays on electron-updater's default silent-update
- * path. Mirrors `canCheckForUpdates`'s existing `resourcesPath` file-presence
- * pattern in `updater.ts`.
- */
-export function readLinuxPackageType(): LinuxPackageType | null {
+// electron-builder writes this marker for FPM targets. AppImage has no marker
+// and uses the default update path.
+export function readLinuxPackageType(): LinuxPackageType | "pacman" | null {
   const path = join(process.resourcesPath, "package-type");
   if (!existsSync(path)) {
     return null;
   }
   const value = readFileSync(path, "utf-8").trim();
-  return value === "deb" || value === "rpm" ? value : null;
+  return value === "deb" || value === "rpm" || value === "pacman"
+    ? value
+    : null;
 }
 
 /**

@@ -1953,7 +1953,7 @@ describe("channel-change queue ordering", () => {
   });
 });
 
-describe("Linux deb/rpm silent-install gating", () => {
+describe("Linux package update gating", () => {
   it("keeps autoInstallOnAppQuit enabled off Linux", async () => {
     setPlatform("darwin");
     const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
@@ -1994,6 +1994,23 @@ describe("Linux deb/rpm silent-install gating", () => {
 
     await updater.installAutoUpdater(true, makeDeps(true));
 
+    expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
+  });
+
+  it("directs a pacman install to the package manager without checking the feed", async () => {
+    setPlatform("linux");
+    const { autoUpdater, updater } = await loadUpdater({
+      ...NOT_LINUX_GUIDANCE,
+      packageType: "pacman",
+    });
+
+    await updater.installAutoUpdater(false, makeDeps(false));
+
+    expect(await updater.checkForUpdatesNow(false, "manual")).toMatchObject({
+      status: "unavailable",
+      errorMessage: "Download the latest Arch package and update with pacman.",
+    });
+    expect(autoUpdater.checkForUpdates).not.toHaveBeenCalled();
     expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
   });
   it("populates installGuidance on ready when silent install isn't supported", async () => {
@@ -2282,6 +2299,32 @@ describe("compat recovery: RC probe", () => {
     expect(autoUpdater.setFeedURL).toHaveBeenCalledTimes(generationBefore);
     return plan;
   }
+
+  it("uses manual recovery for pacman even when a compatible AppImage RC exists", async () => {
+    setPlatform("linux");
+    const { updater } = await loadUpdater({
+      ...NOT_LINUX_GUIDANCE,
+      packageType: "pacman",
+    });
+    const tag = "desktop-v2.0.0-rc.1";
+    const installer = "traycer-2.0.0-rc.1-x86_64.AppImage";
+    const fetchMock = fetchRouter(
+      [linuxReleaseFixture(tag, true, "latest-linux.yml", installer)],
+      {
+        [tag]: manifestYamlForTag(tag, installer) + "\ncompatibilityEpoch: 2\n",
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await updater.installAutoUpdater(false, makeDeps(false));
+
+    await expect(
+      updater.resolveCompatRecovery({
+        minimumEpoch: 2,
+        hostAllowsRcRecovery: true,
+      }),
+    ).resolves.toMatchObject({ route: "manual", rcCandidateVersion: null });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 
   it("waits for an in-flight selected-feed check before offering RC", async () => {
     setPlatform("darwin");
@@ -4233,7 +4276,7 @@ describe("macOS native update preparation", () => {
 });
 
 interface LinuxGuidanceTestConfig {
-  readonly packageType: "deb" | "rpm" | null;
+  readonly packageType: "deb" | "rpm" | "pacman" | null;
   readonly silentInstallSupported: boolean;
   readonly isEscalationError: boolean;
 }
