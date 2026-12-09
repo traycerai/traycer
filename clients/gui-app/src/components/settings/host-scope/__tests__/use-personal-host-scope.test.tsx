@@ -86,31 +86,45 @@ vi.mock(
 vi.mock("@/hooks/environment/use-reread-host-reads-on-focus", () => ({
   useRereadHostReadsOnFocus: () => undefined,
 }));
-vi.mock("@/components/settings/host-scope/host-scope-gate", () => ({
-  HostMinimumVersionGate: ({ children }: { readonly children: ReactNode }) =>
-    children,
-}));
-vi.mock("@/hooks/host/use-host-negotiated-method-version", () => {
-  const versions = new Map([
-    ["host-a", { major: 1, minor: 1 }],
-    ["host-b", { major: 1, minor: 1 }],
-    ["host-c", { major: 1, minor: 1 }],
-  ]);
-  return { useHostNegotiatedMethodVersions: () => versions };
-});
+vi.mock(
+  "@/components/settings/host-scope/host-scope-gate",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/settings/host-scope/host-scope-gate")
+    >()),
+    HostMinimumVersionGate: ({ children }: { readonly children: ReactNode }) =>
+      children,
+  }),
+);
+vi.mock(
+  "@/hooks/host/use-host-negotiated-method-version",
+  async (importOriginal) => {
+    const versions = new Map([
+      ["host-a", { major: 1, minor: 1 }],
+      ["host-b", { major: 1, minor: 1 }],
+      ["host-c", { major: 1, minor: 1 }],
+    ]);
+    return {
+      ...(await importOriginal<
+        typeof import("@/hooks/host/use-host-negotiated-method-version")
+      >()),
+      useHostNegotiatedMethodVersions: () => versions,
+    };
+  },
+);
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
   () => {
     const membership = () => ({
       state: "ready",
-      hosts: [],
+      hosts: harness.members.map((hostId) => ({ hostId, name: hostId })),
       collisions: [],
       retry: () => undefined,
     });
     return {
       useHostsRunningPersonal: () => ({
         state: "ready",
-        hosts: [],
+        hosts: harness.members.map((hostId) => ({ hostId, name: hostId })),
         collisions: [],
       }),
       useHostsRunningConfiguration: membership,
@@ -161,6 +175,7 @@ const harness = vi.hoisted(() => ({
   ambientClient: null as HostClient<HostRpcRegistry> | null,
   overrideClient: null as HostClient<HostRpcRegistry> | null,
   realSelection: false,
+  members: [] as string[],
   clients: {} as Record<string, HostClient<HostRpcRegistry>>,
   requests: [] as string[],
 }));
@@ -221,7 +236,9 @@ vi.mock("@/lib/analytics", () => ({
 
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import { HostScopeGate } from "@/components/settings/host-scope/host-scope-gate";
 import {
+  useHostScope,
   useAccountHostScope,
   useHostScopeFor,
   usePersonalComputerScope,
@@ -363,6 +380,7 @@ afterEach(() => {
   });
   harness.pageDefault = null;
   harness.realSelection = false;
+  harness.members = [];
   harness.clients = {};
   harness.requests = [];
   harness.hosts = [];
@@ -598,6 +616,9 @@ describe("a scope naming the authority's pick while another computer serves", ()
     expect(result.current.hostId).toBe(WINDOW_HOST_ID);
     expect(result.current.status).not.toBe("following");
     expect(result.current.client?.getActiveHostId()).toBe(WINDOW_HOST_ID);
+    expect(result.current.isViewingActive).toBe(false);
+    expect(result.current.activeHostId).toBe(PICKED_HOST_ID);
+    expect(result.current.activeHost?.hostId).toBe(PICKED_HOST_ID);
   });
 });
 
@@ -932,5 +953,76 @@ describe("Settings open while the app moves to another computer", () => {
     await waitFor(() =>
       expect(harness.requests.slice(count)).toEqual(["host-b"]),
     );
+  });
+});
+
+describe("Settings with nothing picked while Traycer cloud serves and the pick is still a computer", () => {
+  function HostPage(): ReactNode {
+    const scope = useHostScope();
+    return (
+      <>
+        <span data-testid="scope-active">{scope.activeHostId ?? "none"}</span>
+        <span data-testid="scope-viewing-active">
+          {String(scope.isViewingActive)}
+        </span>
+        <HostScopeGate scope={scope} skeleton={null}>
+          <span data-testid="host-page-body" />
+        </HostScopeGate>
+      </>
+    );
+  }
+
+  function openOnCloudWithPickA(members: string[]): void {
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: WINDOW_HOST_ID,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      readyComputers: [],
+      savedPick: WINDOW_HOST_ID,
+      pool: "ready",
+    }).openPool();
+    expect(useSelectionAuthorityStore.getState()).toMatchObject({
+      effectiveHostId: WINDOW_HOST_ID,
+      servingPeer: { kind: "pool" },
+    });
+    harness.members = members;
+    harness.realSelection = true;
+    harness.hosts = [
+      hostScopeOptionFixture({
+        hostId: WINDOW_HOST_ID,
+        isLocalMachine: false,
+        isActive: true,
+        connectable: true,
+        entry: remoteEntry(WINDOW_HOST_ID, null),
+      }),
+    ];
+    harness.clients = { [WINDOW_HOST_ID]: makeClient(WINDOW_HOST_ID) };
+    harness.ambientClient = harness.clients[WINDOW_HOST_ID];
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: { queries: { retry: false, gcTime: 0 } },
+          })
+        }
+      >
+        <HostPage />
+      </QueryClientProvider>,
+    );
+  }
+
+  it("names no active computer, and draws no way back to the pick and no notice about it", () => {
+    openOnCloudWithPickA([]);
+
+    expect(screen.getByTestId("scope-active").textContent).toBe("none");
+    expect(screen.queryByTestId("host-scope-return-to-active")).toBeNull();
+    expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
+    expect(document.body.textContent).not.toContain("Can't reach");
+    expect(screen.getByTestId("host-scope-empty")).toBeTruthy();
   });
 });
