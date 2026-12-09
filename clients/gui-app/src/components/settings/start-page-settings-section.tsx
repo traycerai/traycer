@@ -107,9 +107,10 @@ function usePendingCuratedId(): string | null {
 }
 
 /**
- * Settings > Appearance > Start page. Plain rows like every other group in the
+ * Settings > Appearance > Wallpaper. Plain rows like every other group in the
  * panel; each one writes straight through to the settings store (autosave).
- * There is no standalone preview card: the start page itself is the preview,
+ * There is no standalone preview card: the draft surface it draws behind is
+ * the preview,
  * and the curated tiles render under the current effect so they preview it too.
  */
 export function StartPageSettingsSection() {

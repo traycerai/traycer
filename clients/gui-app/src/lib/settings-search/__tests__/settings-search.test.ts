@@ -363,7 +363,7 @@ describe("settings search", () => {
     expect(searchSettings("Effect strength", DESKTOP)[0].entry).toMatchObject({
       section: "appearance",
       kind: "group",
-      label: "Start page",
+      label: "Wallpaper",
       anchor: "appearance-start-page",
     });
   });

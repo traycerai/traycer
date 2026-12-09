@@ -2080,7 +2080,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   Existing store keys and their legacy migrations remain unchanged.
 - `Appearance` (`panels/appearance-settings-panel.tsx`): seven areas in the
   master-detail card Providers and Layout use (`settings-master-detail.tsx`):
-  **Themes**, **Start page**, **Interface**, **Fonts and text**,
+  **Themes**, **Wallpaper**, **Interface**, **Fonts and text**,
   **Terminal**, **Diff viewer** and **Tasks**. It was one scroll of nine
   titled groups; at thirty rows it is the long page of the Application group,
   which is what the rail is for (see "Page shapes").
@@ -2119,9 +2119,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     Modal backdrops use shadcn Radix Nova's default blur without a setting;
     reduced-transparency preferences disable the filter. Theme mode and the
     light/dark selectors retain their settings search anchors.
-  - **Start page** (`start-page-settings-section.tsx`): the personal landing
-    backdrop. Plain rows only, like every other group here - the start page
-    itself is the preview. Its body scrolls when the composer and expanded
+  - **Wallpaper** (`start-page-settings-section.tsx`): the personal backdrop
+    behind a new task's greeting. Plain rows only, like every other group
+    here - that surface itself is the preview. Its body scrolls when the composer and expanded
     sandbox setup status exceed the available height. Rows: Wallpaper (56x34 thumbnail + "Choose
     image..." + Remove; secondary text is the stored file name, "Custom image"
     when the image has no stored name, or "None" when no image is loaded),

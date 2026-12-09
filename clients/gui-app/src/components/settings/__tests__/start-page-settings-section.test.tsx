@@ -86,7 +86,7 @@ describe("StartPageSettingsSection", () => {
   it("hides wallpaper effects until a wallpaper is set", () => {
     renderSection();
     expect(
-      screen.queryByRole("heading", { level: 2, name: "Start page" }),
+      screen.queryByRole("heading", { level: 2, name: "Wallpaper" }),
     ).toBeNull();
     expect(rowLabels()).toEqual([
       "Wallpaper",

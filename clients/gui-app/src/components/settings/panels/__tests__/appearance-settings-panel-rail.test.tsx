@@ -16,7 +16,7 @@ vi.mock("@/lib/appearance/curated-wallpapers", () => ({
 
 const AREA_LABELS = [
   "Themes",
-  "Start page",
+  "Wallpaper",
   "Interface",
   "Fonts and text",
   "Terminal",
@@ -161,14 +161,14 @@ describe("<AppearanceSettingsPanel /> rail", () => {
     expectArea("Themes");
   });
 
-  it("picks the Start page area from a pending reveal of the Start page group anchor", () => {
+  it("picks the Wallpaper area from a pending reveal of the Wallpaper group anchor", () => {
     useSettingsSearchStore
       .getState()
       .requestReveal("appearance", APPEARANCE.definitions.startPage.anchor);
 
     renderPanel(queryClient);
 
-    expectArea("Start page");
+    expectArea("Wallpaper");
   });
 });
 

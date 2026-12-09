@@ -73,7 +73,7 @@ export const APPEARANCE = defineSettingsSection("appearance", {
   startPage: {
     kind: "group",
     search: { anchor: "appearance-start-page" },
-    label: "Start page",
+    label: "Wallpaper",
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
@@ -101,7 +101,7 @@ export const APPEARANCE = defineSettingsSection("appearance", {
   // The effect rows exist only once a wallpaper is chosen, and Tint only for
   // the effect it adjusts. Strength applies to all three.
   // With no row of their own to land on, their names are found through the
-  // Start page group rather than the page: a page result opens Appearance on
+  // Wallpaper group rather than the page: a page result opens Appearance on
   // Themes, where none of these is.
   wallpaperEffect: {
     kind: "row",
