@@ -39,6 +39,7 @@ import {
 } from "./use-provider-profile-login-flow";
 import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
 import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
+import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 
 function noop(): void {}
 
@@ -79,6 +80,7 @@ export function ProviderProfileReauthPanel({
   // auto-reauth): on a sandbox no sign-in starts, not even the automatic one
   // this panel runs on mount.
   const credentialRefusal = useHostCredentialRefusal(null);
+  const signInHostId = useAddressableHostId();
   const startLogin = useProvidersStartLogin();
   const awaitLogin = useHostScopedProvidersAwaitLogin();
   const cancelLogin = useProvidersCancelLogin();
@@ -102,6 +104,7 @@ export function ProviderProfileReauthPanel({
   const flow = useProviderProfileLoginFlow({
     hostBlock,
     supportsLoginOwnership,
+    startLoginHostId: signInHostId,
     mode: "reauth",
     providerId: state.providerId,
     existingProfileId: entryProfile.profileId,

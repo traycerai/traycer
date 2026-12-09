@@ -1,3 +1,6 @@
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import { providerLoginAcceptsCode } from "@/components/providers/provider-login-code-paste";
+import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { UseMutationResult } from "@tanstack/react-query";
 import type {
@@ -296,6 +299,7 @@ export type ProviderProfileLoginFlowCodePastePhase =
   | "verifying";
 
 export interface ProviderProfileLoginFlowCodePaste {
+  readonly providerId: ProviderCliState["providerId"];
   /** `false` when the provider has no `codePaste` capability - callers
    *  should render nothing for the paste field in that case. */
   readonly enabled: boolean;
@@ -319,6 +323,9 @@ export interface ProviderProfileLoginFlowCodePaste {
 interface UseProviderProfileLoginFlowInput {
   readonly hostBlock: ProviderHostBlock | null;
   readonly supportsLoginOwnership: boolean;
+  /** The host `startLogin` is sent to: its negotiated version tells whether a
+   *  start answer's `acceptsCode` can be absent for an older line. */
+  readonly startLoginHostId: string | null;
   readonly mode: ProviderProfileLoginFlowMode;
   readonly providerId: ProviderCliState["providerId"];
   /** Reauth mode always targets this existing profile - the flow awaits THIS
@@ -429,6 +436,7 @@ export function useProviderProfileLoginFlow(
   const {
     hostBlock,
     supportsLoginOwnership,
+    startLoginHostId,
     mode,
     providerId,
     existingProfileId,
@@ -446,6 +454,10 @@ export function useProviderProfileLoginFlow(
     kind: "start",
   });
   const [restartNotice, setRestartNotice] = useState<string | null>(null);
+  const [attemptPasteEvidence, setAttemptPasteEvidence] = useState<{
+    readonly acceptsCode: boolean | null | undefined;
+    readonly version: SchemaVersion | null;
+  } | null>(null);
   // Mirrors `attemptIdRef` for render-safe reads (`codePaste.attemptId` is
   // read during render, where refs must not be touched). `attemptIdRef`
   // stays the source of truth for the async "is this callback stale"
@@ -1014,6 +1026,13 @@ export function useProviderProfileLoginFlow(
             return;
           }
           lastAnswerRef.current = data;
+          setAttemptPasteEvidence({
+            acceptsCode: data.acceptsCode,
+            version: readHostMethodSchemaVersion(
+              startLoginHostId,
+              "providers.startLogin",
+            ),
+          });
           // Create mode must have a minted profile id to proceed; reauth
           // mode never derives `nextProfileId` from this response (it is
           // always the caller's own `existingProfileId`, including the
@@ -1174,6 +1193,7 @@ export function useProviderProfileLoginFlow(
       restart,
       settleAttempt,
       startLogin,
+      startLoginHostId,
       supportsLoginOwnership,
       submitLoginCode,
       touchLogin,
@@ -1353,8 +1373,12 @@ export function useProviderProfileLoginFlow(
     touchLoginMutate({ providerId, profileId: state.profileId });
   }, [providerId, state, touchLoginMutate]);
 
-  const codePasteEnabled =
-    loginCapability !== null && loginCapability.codePaste !== null;
+  const codePasteEnabled = providerLoginAcceptsCode(
+    providerId,
+    loginCapability,
+    attemptPasteEvidence?.acceptsCode,
+    attemptPasteEvidence?.version ?? null,
+  );
 
   // Keep the provider child alive throughout the browser-approval leg. Users
   // may spend several minutes in account pickers or 2FA before interacting
@@ -1398,6 +1422,7 @@ export function useProviderProfileLoginFlow(
     cancelPending: cancelLogin.isPending,
     commitPending,
     codePaste: {
+      providerId,
       enabled: codePasteEnabled,
       attemptId,
       restartNotice,
