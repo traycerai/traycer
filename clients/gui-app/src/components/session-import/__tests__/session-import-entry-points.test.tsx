@@ -8,6 +8,14 @@ import {
   StreamRuntimeContext,
   type StreamRuntimeBinding,
 } from "@/lib/host/stream-runtime-context";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  ANTIGRAVITY_CLI_PICKER_FLOOR_LINES,
+  ANTIGRAVITY_CLI_PICKER_RELEASE_LINES,
+} from "@/components/settings/panels/__tests__/antigravity-cli-picker-test-support";
 import { HostImportMigrationSection } from "@/components/settings/panels/host-import-migration-section";
 import {
   progressEntryFrom,
@@ -106,6 +114,7 @@ describe("Import your work row (via HostImportMigrationSection)", () => {
 
   afterEach(() => {
     cleanup();
+    resetNegotiatedManifests();
   });
 
   function renderPanel(): void {
@@ -206,6 +215,31 @@ describe("Import your work row (via HostImportMigrationSection)", () => {
     expect(
       screen.getByText(
         "Bring work you already started in Claude Code, Codex, or OpenCode into Traycer as tasks.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("names Antigravity only on a host that serves the agy CLI picker", () => {
+    sessionImportStatusMock.data = statusOf({});
+    // The release host 1.5.5's lines: the picker's methods are all below floor.
+    recordNegotiatedHostManifest(HOST, {
+      ...ANTIGRAVITY_CLI_PICKER_RELEASE_LINES,
+    });
+    renderPanel();
+    expect(
+      screen.getByText(
+        "Bring work you already started in Claude Code, Codex, or OpenCode into Traycer as tasks.",
+      ),
+    ).toBeTruthy();
+    cleanup();
+
+    recordNegotiatedHostManifest(HOST, {
+      ...ANTIGRAVITY_CLI_PICKER_FLOOR_LINES,
+    });
+    renderPanel();
+    expect(
+      screen.getByText(
+        "Bring work you already started in Claude Code, Codex, Antigravity, or OpenCode into Traycer as tasks.",
       ),
     ).toBeTruthy();
   });

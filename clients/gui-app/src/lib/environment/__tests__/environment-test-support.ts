@@ -1,5 +1,6 @@
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   MockHostMessenger,
   type MockHandlerMap,
@@ -36,28 +37,41 @@ export interface EnvironmentClientFixture {
   readonly spine: HostClient<HostRpcRegistry>;
   /** A requester pinned to `hostId`. */
   readonly client: HostClient<HostRpcRegistry>;
+  /** The in-memory host the client's messenger (wrapped or not) reaches. */
+  readonly messenger: MockHostMessenger<HostRpcRegistry>;
 }
+
+export type EnvironmentMessengerWrapper = (
+  messenger: IHostMessenger<HostRpcRegistry>,
+) => IHostMessenger<HostRpcRegistry>;
 
 export function buildEnvironmentClient(options: {
   readonly hostId: string;
   readonly handlers: MockHandlerMap<HostRpcRegistry>;
+  /** Layers a transport stand-in (a version gate) over the in-memory host. */
+  readonly wrapMessenger?: EnvironmentMessengerWrapper;
 }): EnvironmentClientFixture {
   const entry = hostEntryFixture(options.hostId);
+  const rawMessenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => `req-${options.hostId}`,
+    handlers: options.handlers,
+  });
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: { invalidateHostScope: () => undefined },
     schedulingPolicy: hostRpcSchedulingPolicy,
     findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => `req-${options.hostId}`,
-      handlers: options.handlers,
-    }),
+    messenger: options.wrapMessenger?.(rawMessenger) ?? rawMessenger,
   });
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
-  return { spine, client: spine.createRequester(entry) };
+  return {
+    spine,
+    client: spine.createRequester(entry),
+    messenger: rawMessenger,
+  };
 }
 
 export function itemStatusFixture(

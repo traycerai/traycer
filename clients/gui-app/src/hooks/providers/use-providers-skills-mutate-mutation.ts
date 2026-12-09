@@ -5,8 +5,10 @@ import type {
   RequestOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { HostMethodVersionUnsatisfiedError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type {
   ProvidersSkillsMutateAction,
+  ProviderNativeAccountSelector,
   ProviderNativeScope,
 } from "@traycer/protocol/host/provider-native-schemas";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -33,6 +35,7 @@ export type SkillsMutateVariables = {
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
+  readonly account?: ProviderNativeAccountSelector | null;
   readonly mutation: ProvidersSkillsMutateAction;
   /**
    * When true, the hook skips the global toast so the caller can render the
@@ -50,6 +53,7 @@ interface SkillsMutateContext {
     readonly providerId: ProviderId;
     readonly scope: ProviderNativeScope;
     readonly workspaceRoot: string | null;
+    readonly account?: ProviderNativeAccountSelector | null;
   };
 }
 
@@ -74,6 +78,10 @@ export function useProvidersSkillsMutate(): UseMutationResult<
       const environmentId = variables.environmentId ?? null;
       if (environmentId !== null)
         cloudVerdictPreflight("providers.nativeMutate")();
+      const hasAccount =
+        variables.account !== undefined && variables.account !== null;
+      const requiresAccountFloor =
+        hasAccount || variables.providerId === "antigravity";
       const request = await grant<
         RequestOfMethod<HostRpcRegistry, "providers.nativeMutate">
       >(
@@ -81,6 +89,7 @@ export function useProvidersSkillsMutate(): UseMutationResult<
           providerId: variables.providerId,
           executableWriteGrant: null,
           expectedEnvironmentId: environmentId,
+          ...(hasAccount ? { account: variables.account } : {}),
           mutation: {
             kind: "skills",
             scope: variables.scope,
@@ -90,17 +99,29 @@ export function useProvidersSkillsMutate(): UseMutationResult<
         },
         client,
       );
+      let requiredVersion:
+        | typeof ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION
+        | {
+            readonly method: "providers.nativeMutate";
+            readonly version: { readonly major: 1; readonly minor: 4 };
+          }
+        | null = null;
+      if (requiresAccountFloor) {
+        requiredVersion = ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION;
+      } else if (environmentId !== null) {
+        requiredVersion = {
+          method: "providers.nativeMutate",
+          version: { major: 1, minor: 4 },
+        } as const;
+      }
       const response =
-        environmentId === null
+        requiredVersion === null
           ? await client.request("providers.nativeMutate", request)
           : await client.requestWithSignalRequiringHostMethodVersion(
               "providers.nativeMutate",
               request,
               undefined,
-              {
-                method: "providers.nativeMutate",
-                version: { major: 1, minor: 4 },
-              },
+              requiredVersion,
             );
       return mapNativeMutateToSkillsMutate({ response });
     },
@@ -110,6 +131,7 @@ export function useProvidersSkillsMutate(): UseMutationResult<
         providerId: variables.providerId,
         scope: variables.scope,
         workspaceRoot: variables.workspaceRoot,
+        account: variables.account,
       },
     }),
     onSuccess: (data, variables, ctx) => {

@@ -53,6 +53,7 @@ import {
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
 import { useScopedHostBinding } from "@/components/settings/host-scope/use-scoped-host-binding";
+import { useAntigravityCliPickerSupport } from "@/components/settings/panels/provider-cli-path-support";
 import { useScopedStreamBinding } from "@/components/settings/host-scope/use-scoped-stream-binding";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { isMobileApp } from "@/lib/mobile-app";
@@ -277,7 +278,14 @@ function OnboardingActs(props: { readonly replay: boolean }) {
   // window gets the same shell, the same scenes and the same copy, and an
   // installed app on a tablet gets the desktop stage.
   const phone = useIsMobileViewport();
-  const steps = onboardingStepsFor(sessionImportAvailable, phone);
+  // The host that imports Antigravity's chats is the one that runs the `agy`
+  // CLI, so the CLI picker's floors are what say it does.
+  const importsAntigravity = useAntigravityCliPickerSupport(scope.hostId);
+  const steps = onboardingStepsFor(
+    sessionImportAvailable,
+    phone,
+    importsAntigravity,
+  );
   const scopedBinding = useScopedHostBinding(scope);
   const ambientBinding = useHostBinding();
   const scopedStreamBinding = useScopedStreamBinding(scope);

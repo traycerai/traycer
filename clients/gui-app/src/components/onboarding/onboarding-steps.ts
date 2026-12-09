@@ -30,6 +30,20 @@ export const ONBOARDING_STEPS: ReadonlyArray<OnboardingStep> = [
 
 const WITHOUT_IMPORT = ONBOARDING_STEPS.slice(0, 2);
 
+/** The import act on a host that also imports Antigravity's chats. */
+const ANTIGRAVITY_IMPORT_SUBTITLE =
+  "Bring your Claude Code, Codex, Antigravity and OpenCode chats.";
+
+function withAntigravityImportCopy(
+  steps: ReadonlyArray<OnboardingStep>,
+): ReadonlyArray<OnboardingStep> {
+  return steps.map((step) =>
+    step.id === "session-import"
+      ? { ...step, subtitle: ANTIGRAVITY_IMPORT_SUBTITLE }
+      : step,
+  );
+}
+
 /**
  * Act 1 is the one act whose copy differs on a phone - the workspace it
  * describes is a drawer and a tab switcher rather than tiles side by side, and
@@ -63,7 +77,11 @@ function withPhoneCopy(
 export function onboardingStepsFor(
   sessionImportAvailable: boolean,
   phone: boolean,
+  importsAntigravity: boolean,
 ): ReadonlyArray<OnboardingStep> {
-  const steps = sessionImportAvailable ? ONBOARDING_STEPS : WITHOUT_IMPORT;
+  const available = sessionImportAvailable ? ONBOARDING_STEPS : WITHOUT_IMPORT;
+  const steps = importsAntigravity
+    ? withAntigravityImportCopy(available)
+    : available;
   return phone ? withPhoneCopy(steps) : steps;
 }

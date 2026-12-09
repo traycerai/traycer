@@ -836,7 +836,9 @@ function SkillsPageList(props: {
           skill={detailSkill}
           removed={open === null}
           configuration={name}
-          providerId={providers.at(0) ?? "claude-code"}
+          providerId={
+            providers.find((id) => id !== "antigravity") ?? "claude-code"
+          }
           canEdit={editable(props.canEdit, detailSkill)}
           canUpdate={canUpdate(detailSkill)}
           updatePending={update.isPending}

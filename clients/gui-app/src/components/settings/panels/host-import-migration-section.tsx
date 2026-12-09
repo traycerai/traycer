@@ -1,4 +1,6 @@
 import { useState, type ReactNode } from "react";
+import { sessionImportSourcesCopy } from "@/components/session-import/session-import-sources-copy";
+import { useAntigravityCliPickerSupport } from "./provider-cli-path-support";
 import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
@@ -92,6 +94,7 @@ function SessionImportRow(props: {
   const available = useSessionImportAvailableFor(props.binding.wsStreamClient);
   const statusQuery = useSessionImportStatus(available);
   const run = useSessionImportRun(props.hostId);
+  const importsAntigravity = useAntigravityCliPickerSupport(props.hostId);
   if (!available) return null;
 
   const status = statusQuery.data ?? null;
@@ -99,8 +102,7 @@ function SessionImportRow(props: {
     ? { done: sessionImportDoneCount(run), total: run.total }
     : (status?.active ?? null);
 
-  let description =
-    "Bring work you already started in Claude Code, Codex, or OpenCode into Traycer as tasks.";
+  let description = sessionImportSourcesCopy(importsAntigravity);
   if (active !== null) {
     // A run is active from the moment it is submitted, but its size is the
     // host's answer to that submission - so between the two there is a real

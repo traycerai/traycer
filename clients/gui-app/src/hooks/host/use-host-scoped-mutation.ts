@@ -25,7 +25,10 @@ import {
   providersMutationKeys,
   workspaceMutationKeys,
 } from "@/lib/query-keys";
-import { toastFromHostError } from "@/lib/host-error-toast";
+import {
+  toastFromHostError,
+  toastFromHostErrorWithDetail,
+} from "@/lib/host-error-toast";
 import {
   Analytics,
   AnalyticsEvent,
@@ -85,6 +88,13 @@ interface UseHostScopedMutationArgs<
    * write.
    */
   readonly invalidateMethods: ReadonlyArray<keyof HostRpcRegistry & string>;
+  /**
+   * The failure toast carries the host's own message after `errorMessage`
+   * (`toastFromHostErrorWithDetail`), for a refusal whose reason only the
+   * host can name. It is the mutation's own toast, so it shows once even
+   * when the caller unmounted while the request was in flight.
+   */
+  readonly errorToastDetail?: true;
   /**
    * Success work that must land even if the caller unmounted mid-flight.
    *
@@ -246,6 +256,10 @@ export function useHostScopedMutationForClient<
       onError: (error) => {
         if (args.silentCodes?.includes(error.code) === true) return;
         if (args.errorMessage === null) return;
+        if (args.errorToastDetail === true) {
+          toastFromHostErrorWithDetail(error, args.errorMessage);
+          return;
+        }
         toastFromHostError(error, args.errorMessage);
       },
     },
