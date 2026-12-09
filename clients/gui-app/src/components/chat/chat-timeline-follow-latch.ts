@@ -1999,6 +1999,9 @@ export function useChatTimelineFollowLatch(
       readerAnchorLandedRef.current,
     );
     if (capture === null) return;
+    expectedScrollTopRef.current ??= restingScrollTop(
+      readScrollGeometry(list.getScrollableNode()),
+    );
     readerAnchorStore.publish({ detached: true, capture });
   }, [listRef, readerAnchorStore]);
 
@@ -2072,14 +2075,17 @@ export function useChatTimelineFollowLatch(
     [hasCurrentReaderAnchor, moveOwnerGeneration, noteReaderAnchorActivity],
   );
 
-  // Only input that moves the view: a click on the content (a disclosure, a
-  // copy, a link) publishes no reading position and keeps the anchor, which
-  // is what holds the reading point through what the click opens.
-  // A content click publishes no reading position and keeps the anchor.
-  const retireReaderAnchorForIntent = useCallback(
-    (intent: ChatTimelineReaderGestureIntent): boolean =>
-      intent.publishesReaderPosition && retireReaderAnchorForMove("move"),
-    [retireReaderAnchorForMove],
+  // Input that moves the view retires the anchor. A content press keeps it
+  // and its expected offset, so a native reveal that preceded the press can
+  // still be detected once its scroll report arrives.
+  const prepareReaderAnchorForIntent = useCallback(
+    (intent: ChatTimelineReaderGestureIntent): boolean => {
+      const cancelled =
+        intent.publishesReaderPosition && retireReaderAnchorForMove("move");
+      if (!hasCurrentReaderAnchor()) expectedScrollTopRef.current = null;
+      return cancelled;
+    },
+    [hasCurrentReaderAnchor, retireReaderAnchorForMove],
   );
 
   // The app moved a detached reader's view (an inline editor keeping its
@@ -2421,11 +2427,10 @@ export function useChatTimelineFollowLatch(
   const noteReaderGesture = useCallback(
     (intent: ChatTimelineReaderGestureIntent): void => {
       // Releasing a supplied anchor also cancels any command it owns.
-      const listCommandAlreadyCancelled = retireReaderAnchorForIntent(intent);
+      const listCommandAlreadyCancelled = prepareReaderAnchorForIntent(intent);
       readerGestureGenerationRef.current += 1;
       noteReaderInputTime(lastReaderInputAtRef, intent);
       readerMomentumEndRef.current = null;
-      expectedScrollTopRef.current = null;
       retireEndWrites();
       if (intent.direction === "toward-end") {
         readerDepartureScrollTopRef.current = null;
@@ -2497,7 +2502,7 @@ export function useChatTimelineFollowLatch(
       cancelActiveCorrection,
       listRef,
       retireEndWrites,
-      retireReaderAnchorForIntent,
+      prepareReaderAnchorForIntent,
       supersedePendingEndCorrection,
     ],
   );
