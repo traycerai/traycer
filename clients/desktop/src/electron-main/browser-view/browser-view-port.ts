@@ -56,8 +56,26 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
  */
 export interface BrowserViewSeed extends BrowserStorageState {
   readonly forgetLedgerAcked: number;
+  /** Held to when the seed is bound for this desktop's own jar. */
+  readonly primaryJar: BrowserViewPrimaryJarGate;
   /** `null` for a seed bound anywhere but a personal home's partition. */
   readonly homePartition: BrowserViewHomePartitionGate | null;
+}
+
+/**
+ * What this desktop had removed from its own jar as a home's write to it
+ * arrived: a tab's seed, or an observed sign-in. The home built the write
+ * from its copy of the jar, so it lands nothing for a site removed above
+ * this.
+ */
+export interface BrowserViewPrimaryJarGate {
+  /**
+   * The sites with a removal the home had not answered on this connection.
+   * `null` from a home below `browser.sessions@2.7`, which answers none.
+   */
+  readonly unansweredRemovalSites: readonly string[] | null;
+  /** The count of removals the jar had performed, so a later one is seen. */
+  readonly removalGeneration: number;
 }
 
 /**

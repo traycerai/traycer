@@ -219,6 +219,8 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
 }));
 
 vi.mock("../../browser-view/browser-session", () => ({
+  browserPrimaryRemovalGeneration: () => 0,
+  browserPrimarySiteRemovedSince: () => false,
   createBrowserViewWebPreferences: vi.fn((request: unknown) => {
     captured.webPreferencesRequests.push(request);
     return { request };
@@ -482,6 +484,7 @@ describe("native browser tab IPC", () => {
         },
       ],
       forgetLedgerAcked: 0,
+      primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
       homePartition: null,
     };
     const input: BrowserViewEnsureTab = {

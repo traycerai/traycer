@@ -34,12 +34,15 @@ import type {
   BrowserViewHomePartitionGate,
   BrowserViewPopupCreateWindowOptions,
   BrowserViewPopupWindow,
+  BrowserViewPrimaryJarGate,
   BrowserViewWindow,
 } from "../browser-view/browser-view-port";
 import { hostPlatformFromProcessPlatform } from "../browser-view/manager/browser-view-chords";
 import { pickGuestReset } from "../browser-view/manager/browser-view-guest-rest";
 import {
   BROWSER_VIEW_EPHEMERAL_PARTITION,
+  browserPrimaryRemovalGeneration,
+  browserPrimarySiteRemovedSince,
   createBrowserViewWebPreferences,
   cancelBrowserViewDownload,
   clearBrowserViewPendingCertificateError,
@@ -478,9 +481,10 @@ export function registerBrowserViewIpc(
    * `createElectronTab` storage seed - land here with the same dependencies,
    * so there is exactly one place that decides what a host may write and one
    * set of traces to read afterwards. Only the jar the write targets differs,
-   * which is why it is the argument: the observed frame always means the
-   * shared `primary` jar, while a seed means the guest's own, and only a
-   * seed can be bound for a home's partition.
+   * and with it the removals the write is held to, which is why both are
+   * arguments: the observed frame always means the shared `primary` jar,
+   * while a seed means the guest's own, and only a seed can be bound for a
+   * home's partition.
    */
   const applyHostContributedCookies = async (
     observed: BrowserObservedProfile,
@@ -529,6 +533,17 @@ export function registerBrowserViewIpc(
   const nativeCaptureDrawSignal = createNativeCaptureDrawSignal(
     () => powerMonitor,
   );
+  /**
+   * Whether a home's write to this desktop's own jar is older than a removal
+   * of `site` there (see `BrowserViewPrimaryJarGate`): one the home had not
+   * answered when the write arrived, or one made since.
+   */
+  const isPrimaryJarWriteStale = (
+    gate: BrowserViewPrimaryJarGate,
+    site: string,
+  ): boolean =>
+    gate.unansweredRemovalSites?.includes(site) === true ||
+    browserPrimarySiteRemovedSince(site, gate.removalGeneration);
   let remoteNetworks: RemoteNetworks | null = null;
   /**
    * Whether a seed bound for a home's partition is older than a removal this
@@ -787,7 +802,7 @@ export function registerBrowserViewIpc(
             },
           })
         : webContents.session;
-      const homePartition = input.seedStorageState.homePartition;
+      const { homePartition, primaryJar } = input.seedStorageState;
       const result = await applyHostContributedCookies(
         {
           source: "seed",
@@ -808,8 +823,9 @@ export function registerBrowserViewIpc(
           durableJar: isPrimaryDurable,
         }),
         (site) =>
-          homePartition !== null &&
-          isHomePartitionSeedStale(homePartition, input.hostId, site),
+          homePartition === null
+            ? isPrimaryDurable && isPrimaryJarWriteStale(primaryJar, site)
+            : isHomePartitionSeedStale(homePartition, input.hostId, site),
       );
       // One verdict for the whole seed. The frame-level refusals are the ones
       // that mean "this write may not land at all" - above all `ledger-unacked`,
@@ -1111,11 +1127,11 @@ export function registerBrowserViewIpc(
         );
         return read.ok ? read.value : null;
       },
-      applyObservedProfile: async (observed) => {
+      applyObservedProfile: async ({ primaryJar, ...observed }) => {
         await applyHostContributedCookies(
           { source: "observed", ...observed },
           primaryProfileTarget,
-          () => false,
+          (site) => isPrimaryJarWriteStale(primaryJar, site),
         );
       },
       wrapStoreKey,
@@ -1123,6 +1139,7 @@ export function registerBrowserViewIpc(
       attestDesktopIdentity,
       readForgetLedger: browserForgetLedgerDigestForHost,
       readForgetLedgerAck: browserForgetLedgerConnectionAck,
+      readRemovalGeneration: browserPrimaryRemovalGeneration,
       recordForgetLedgerAck,
       releaseForgetLedgerConnection: releaseBrowserForgetLedgerConnection,
       onForgetLedgerChanged: onBrowserForgetLedgerChanged,

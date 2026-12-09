@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
   async (importOriginal) => {
@@ -1138,6 +1139,7 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(harness.tabs.ensured[0]?.input.seedStorageState).toEqual({
       ...SEED,
       forgetLedgerAcked: 0,
+      primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
       homePartition: null,
     });
     expect(harness.tabs.ensured[0]?.input.connectionId).not.toBeNull();
@@ -4164,5 +4166,176 @@ describe("what the ledger every account shared still owes each home", () => {
     );
 
     expect(grantJar(session)).toEqual(harness.jar.ledger);
+  });
+});
+
+describe("a removal from this desktop's own jar", () => {
+  const signOut: BrowserPrimaryProfileDelta = {
+    domain: "example.com",
+    cookies: [],
+    removedKeys: [
+      {
+        domain: "example.com",
+        name: "sid",
+        path: "/",
+        valueDigest: null,
+        withinRemovalGrace: false,
+      },
+    ],
+    issuedAt: 1,
+  };
+
+  function removalAnswer(removalId: string): BrowserSessionsServerFrame {
+    return {
+      kind: "primaryProfileRemovalApplied",
+      hasBinaryPayload: false,
+      removalId,
+    };
+  }
+
+  function removalIdsSent(
+    session: FakeStreamSession,
+  ): readonly (string | null)[] {
+    return session
+      .framesOfKind("primaryProfileDelta")
+      .map(
+        (frame) =>
+          z.object({ removalId: z.string().nullable() }).parse(frame).removalId,
+      );
+  }
+
+  /** What an observed sign-in arriving on `session` now is held to. */
+  function heldOnArrival(
+    harness: RegistryHarness,
+    session: FakeStreamSession,
+  ): unknown {
+    session.emit(observedProfileFrame(), null);
+    return harness.jar.observed.at(-1)?.primaryJar;
+  }
+
+  it("names it to a 2.7 home, and holds its site on every connection to that home until each hears the answer", async () => {
+    const harness = createRegistryHarness();
+    harness.jar.ledger = { forgetAllAt: null, domains: [], revision: 4 };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const carrier = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-a",
+      OPEN_REQUEST.hostId,
+      7,
+    );
+    const other = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-b",
+      OPEN_REQUEST.hostId,
+      7,
+    );
+    carrier.emit(
+      {
+        kind: "primaryProfileForgetLedgerAck",
+        hasBinaryPayload: false,
+        revision: 4,
+      },
+      null,
+    );
+    harness.jar.removalGeneration = 3;
+
+    harness.jar.emitDelta(signOut);
+    const [removalId] = removalIdsSent(carrier);
+    if (removalId === undefined || removalId === null) {
+      throw new Error("expected a named removal");
+    }
+    // Only the carrier sends it, but the home may build the other window's
+    // sign-ins before it applies it too.
+    expect(removalIdsSent(other)).toEqual([]);
+    expect(heldOnArrival(harness, other)).toEqual({
+      unansweredRemovalSites: ["example.com"],
+      removalGeneration: 3,
+    });
+
+    carrier.emit(removalAnswer(removalId), null);
+    expect(heldOnArrival(harness, carrier)).toMatchObject({
+      unansweredRemovalSites: [],
+    });
+    expect(heldOnArrival(harness, other)).toMatchObject({
+      unansweredRemovalSites: ["example.com"],
+    });
+    other.emit(removalAnswer(removalId), null);
+    expect(heldOnArrival(harness, other)).toMatchObject({
+      unansweredRemovalSites: [],
+    });
+
+    // A delta that removes nothing names nothing, and holds nothing.
+    harness.jar.emitDelta({
+      ...signOut,
+      removedKeys: [],
+      cookies: SEED.cookies,
+    });
+    expect(removalIdsSent(carrier).at(-1)).toBeNull();
+    expect(heldOnArrival(harness, other)).toMatchObject({
+      unansweredRemovalSites: [],
+    });
+    registry.dispose();
+  });
+
+  it("drops what a connection holds when the connection ends", async () => {
+    const harness = createRegistryHarness();
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-a",
+      OPEN_REQUEST.hostId,
+      7,
+    );
+    const heldThenEnded = async (end: () => void): Promise<void> => {
+      harness.jar.emitDelta(signOut);
+      expect(heldOnArrival(harness, session)).toMatchObject({
+        unansweredRemovalSites: ["example.com"],
+      });
+      end();
+      expect(heldOnArrival(harness, session)).toMatchObject({
+        unansweredRemovalSites: [],
+      });
+    };
+
+    // A connection that drops, and one held through a drop that comes back
+    // as a new connection.
+    await heldThenEnded(() => {
+      session.emitStatus("reconnecting");
+      session.emitStatus("open");
+      session.emit(snapshotFrame(), null);
+    });
+    await heldThenEnded(() => {
+      session.emitContinuityStatus("reconnecting", "held");
+      session.emitContinuityStatus("open", null);
+      session.emit(snapshotFrame(), null);
+    });
+    registry.dispose();
+  });
+
+  it("sends a 2.6 home its removals unnamed, and holds them to no answer", async () => {
+    const harness = createRegistryHarness();
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-a",
+      OPEN_REQUEST.hostId,
+      6,
+    );
+    harness.jar.emitDelta(signOut);
+
+    expect(
+      session
+        .framesOfKind("primaryProfileDelta")
+        .map((frame) => "removalId" in frame),
+    ).toEqual([false]);
+    expect(heldOnArrival(harness, session)).toEqual({
+      unansweredRemovalSites: null,
+      removalGeneration: 0,
+    });
+    registry.dispose();
   });
 });

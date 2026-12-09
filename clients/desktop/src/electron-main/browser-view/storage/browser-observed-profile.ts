@@ -72,10 +72,10 @@ export type BrowserObservedProfileReason =
    */
   | "ledger-unacked"
   /**
-   * A seed bound for a home's partition, for a site this desktop removed
-   * there: by a Remove all, a Clear or a sign-out the home had not answered
-   * when the create arrived, or by one made after it arrived. The home built
-   * the seed from what its slice held before that removal.
+   * A write for a site this desktop removed from the jar it is bound for: by
+   * a Remove all, a Clear or a sign-out the home had not answered when the
+   * write arrived, or by one made after it arrived. The home built the write
+   * from what its copy held before that removal.
    */
   | "removal-unanswered";
 
@@ -179,9 +179,9 @@ export interface BrowserObservedProfileDependencies {
     readonly domain: string;
   }) => boolean;
   /**
-   * Has this desktop removed the site from the home's partition the write is
-   * bound for, where the write is older than that removal? Asked in the
-   * site's queue, which a removal from a home's partition takes too.
+   * Has this desktop removed the site from the jar the write is bound for,
+   * where the write is older than that removal? Asked in the site's queue,
+   * so a removal made while the write waits is seen.
    */
   readonly isRemovalUnanswered: (domain: string) => boolean;
   /**

@@ -435,6 +435,7 @@ describe("clearBrowserSite delta behaviour", () => {
       removalGraceClock: null,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
       includeSessionCookieRemovals: false,
+      onSiteRemoval: () => undefined,
       onLocalCookieWrite: () => undefined,
     });
     observer.attach();

@@ -26,12 +26,14 @@ import type {
   BrowserViewEnsureTab,
   BrowserViewNativeTabTransfer,
   BrowserViewOrphanTabRelease,
+  BrowserViewPrimaryJarGate,
 } from "../../browser-view/browser-view-port";
 
 export interface JarRecorder {
   readonly observed: Array<{
     readonly connectionId: string;
     readonly forgetLedgerAcked: number;
+    readonly primaryJar: BrowserViewPrimaryJarGate;
     readonly hostId: string;
     readonly domain: string;
     readonly cookieNames: readonly string[];
@@ -47,6 +49,8 @@ export interface JarRecorder {
   readonly unwrapped: string[];
   readonly attested: Array<{ readonly hostId: string; readonly nonce: string }>;
   captures: number;
+  /** What `readRemovalGeneration` answers: the primary jar's removal count. */
+  removalGeneration: number;
   ledger: BrowserForgetLedger;
   emitLedgerChange: () => void;
   emitDelta: (delta: BrowserPrimaryProfileDelta) => void;
@@ -123,6 +127,7 @@ export function createJarRecorder(): JarRecorder {
     unwrapped: [],
     attested: [],
     captures: 0,
+    removalGeneration: 0,
     deferCaptures: false,
     failNextCapture: null,
     deferBarrier: false,
@@ -187,6 +192,7 @@ export function createJarRecorder(): JarRecorder {
         recorder.observed.push({
           connectionId: input.connectionId,
           forgetLedgerAcked: input.forgetLedgerAcked,
+          primaryJar: input.primaryJar,
           hostId: input.hostId,
           domain: input.domain,
           cookieNames: input.cookies.map((cookie) => cookie.name),
@@ -222,6 +228,7 @@ export function createJarRecorder(): JarRecorder {
             .filter((ack) => ack.connectionId === connectionId)
             .map((ack) => Math.min(ack.revision, ack.sentRevision)),
         ),
+      readRemovalGeneration: () => recorder.removalGeneration,
       recordForgetLedgerAck: (ack) => {
         recorder.acks.push(ack);
         return Promise.resolve();

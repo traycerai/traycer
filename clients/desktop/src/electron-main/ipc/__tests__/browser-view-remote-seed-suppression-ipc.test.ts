@@ -193,6 +193,8 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
 vi.mock("../../browser-view/browser-session", () => {
   const durableSession = { partition: "persist:traycer-browser" };
   return {
+    browserPrimaryRemovalGeneration: () => 0,
+    browserPrimarySiteRemovedSince: () => false,
     durablePrimaryPartition: () => "persist:traycer-browser",
     setBrowserPrimaryAccount: vi.fn(() => true),
     createBrowserViewWebPreferences: vi.fn(() => ({})),
@@ -367,6 +369,7 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
       removalGraceClock: null,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
       includeSessionCookieRemovals: true,
+      onSiteRemoval: () => undefined,
       onLocalCookieWrite: () => undefined,
     });
     observer.attach();
@@ -411,6 +414,7 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
           ],
           origins: [],
           forgetLedgerAcked: 0,
+          primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
           homePartition: null,
         },
       },
@@ -449,6 +453,7 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
           ],
           origins: [],
           forgetLedgerAcked: 0,
+          primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
           homePartition: null,
         },
       },
