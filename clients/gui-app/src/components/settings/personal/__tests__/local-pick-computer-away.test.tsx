@@ -471,10 +471,25 @@ describe("Local pick of a computer the HOSTS list shows offline", () => {
     expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
   });
 
-  it("a caller that does not read a listed-offline computer as away still dials it", () => {
+  it("a Hosts-scope pick of a computer listed offline 30 minutes ago, with no lease, reads unreachable, builds no client and sends it nothing", () => {
     recordManifests();
     setHostLists({ awayConnectivity: "offline", leases: [] });
-    world.clients.set(AWAY_HOST_ID, reachableAwayClient("moved"));
+    // Inside the relay fuse's 4-hour grace, so the entry stays dialable.
+    world.registry = world.registry.map((item) =>
+      item.hostId === AWAY_HOST_ID
+        ? {
+            ...item,
+            status: {
+              ...item.status,
+              lastSeenAt: new Date(
+                Date.now() - 30 * 60 * SECONDS,
+              ).toISOString(),
+            },
+          }
+        : item,
+    );
+    const away = awayClient();
+    world.clients.set(AWAY_HOST_ID, away.client);
     const harness = mountWindowHost(personalStatusHandler("moved"));
     const { result } = renderHook(
       () =>
@@ -496,8 +511,9 @@ describe("Local pick of a computer the HOSTS list shows offline", () => {
 
     expect(result.current.hostId).toBe(AWAY_HOST_ID);
     expect(result.current.host?.health.state).toBe("offline");
-    expect(result.current.status).toBe("ready");
-    expect(result.current.client).not.toBeNull();
+    expect(result.current.status).toBe("unreachable");
+    expect(result.current.client).toBeNull();
+    expect(away.messenger.calls).toEqual([]);
   });
 
   it("keeps the update line for a Local pick whose secrets have not moved", async () => {
@@ -897,7 +913,8 @@ function setActiveAwayHostLists(input: {
   world.activeHostId = AWAY_HOST_ID;
   world.options = null;
   // The ambient requester follows the effective host, which is G itself: the
-  // authority's own pick, the computer a person saved, with a live session.
+  // authority's own pick, the computer a person saved. No session is live, so
+  // the computer's offline listing is not contradicted by a lease.
   mountTestSelectionAuthority({
     hosts: [
       {
@@ -915,7 +932,7 @@ function setActiveAwayHostLists(input: {
     ],
     localHostId: WINDOW_HOST_ID,
     savedPick: AWAY_HOST_ID,
-    readyComputers: [AWAY_HOST_ID],
+    readyComputers: [],
     pool: "disabled",
   });
 }
