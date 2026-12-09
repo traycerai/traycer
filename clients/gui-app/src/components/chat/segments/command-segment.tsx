@@ -128,6 +128,7 @@ export function CommandSegment(props: CommandSegmentProps) {
           <LivePulse
             size="xs"
             tone="active"
+            running
             ariaLabel="Command running"
             className={undefined}
           />

@@ -7,7 +7,15 @@ import {
 import { useRef } from "react";
 import { createPortal } from "react-dom";
 import { toast, Toaster } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
 import { CanvasMovingLayer } from "@/components/canvas-artifact/canvas-moving-layer";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
@@ -68,6 +76,17 @@ interface Canvas {
   readonly zoom: number;
 }
 
+/** What each canvas, by id, has told about being drawn in the canvas page. */
+const drawnReports = new Map<string, Mock<(drawn: boolean) => void>>();
+
+function drawnReportOf(id: string): Mock<(drawn: boolean) => void> {
+  const existing = drawnReports.get(id);
+  if (existing !== undefined) return existing;
+  const report = vi.fn<(drawn: boolean) => void>();
+  drawnReports.set(id, report);
+  return report;
+}
+
 function canvases(shown: readonly Canvas[]) {
   return shown.map(({ id, zoom }) => (
     <div key={id} data-testid={`stage-${id}`}>
@@ -75,6 +94,7 @@ function canvases(shown: readonly Canvas[]) {
         className="relative w-full"
         style={{ height: 300 }}
         zoom={zoom}
+        onDrawnInCanvasPage={drawnReportOf(id)}
       >
         <span data-testid={`content-${id}`}>board</span>
       </CanvasMovingLayer>
@@ -150,6 +170,7 @@ function Drawer({ open }: { readonly open: boolean }) {
 }
 
 beforeEach(() => {
+  drawnReports.clear();
   vi.useFakeTimers();
 });
 
@@ -176,6 +197,7 @@ describe("<CanvasMovingLayer /> with no canvas page", () => {
         className="relative w-full"
         style={{ height: 300 }}
         zoom={0.5}
+        onDrawnInCanvasPage={() => undefined}
       >
         <span>board</span>
       </CanvasMovingLayer>,
@@ -199,6 +221,7 @@ describe("<CanvasMovingLayer /> when the canvas page cannot open", () => {
         className="relative w-full"
         style={{ height: 300 }}
         zoom={0.5}
+        onDrawnInCanvasPage={() => undefined}
       >
         <span>board</span>
       </CanvasMovingLayer>,
@@ -228,6 +251,65 @@ describe("<CanvasMovingLayer /> with a canvas page", () => {
 
     view.unmount();
     expect(page.document.body.children).toHaveLength(0);
+  });
+
+  it("tells a canvas it is drawn in the page, and nothing after it is gone", () => {
+    installPage();
+    const view = render(canvases([{ id: "a", zoom: 1 }]), {
+      container: appRoot(),
+    });
+    expect(drawnReportOf("a")).toHaveBeenLastCalledWith(true);
+
+    view.unmount();
+
+    expect(drawnReportOf("a")).toHaveBeenLastCalledWith(true);
+  });
+
+  it("tells only the canvas whose page could not open that it is not drawn there", () => {
+    const page = fakePage();
+    setCanvasPageOpener(
+      vi
+        .fn<() => CanvasPage | null>()
+        .mockReturnValueOnce(null)
+        .mockReturnValueOnce(page)
+        .mockReturnValue(null),
+    );
+    render(canvases([{ id: "a", zoom: 1 }]), { container: appRoot() });
+    render(canvases([{ id: "b", zoom: 1 }]), { container: appRoot() });
+
+    expect(drawnReportOf("a")).toHaveBeenLastCalledWith(false);
+    expect(drawnReportOf("b")).toHaveBeenLastCalledWith(true);
+    expect(
+      stageOf("a").querySelector('[data-testid="content-a"]'),
+    ).not.toBeNull();
+    expect(page.document.querySelector('[data-testid="content-a"]')).toBeNull();
+    expect(
+      page.document.querySelector('[data-testid="content-b"]'),
+    ).not.toBeNull();
+  });
+
+  it("leaves the open page alone when a canvas that fell back to the app's page unmounts", () => {
+    const page = fakePage();
+    const open = vi
+      .fn<() => CanvasPage | null>()
+      .mockReturnValueOnce(null)
+      .mockReturnValueOnce(page)
+      .mockReturnValue(null);
+    setCanvasPageOpener(open);
+    const first = render(canvases([{ id: "a", zoom: 1 }]), {
+      container: appRoot(),
+    });
+    render(canvases([{ id: "b", zoom: 1 }]), { container: appRoot() });
+
+    expect(() => first.unmount()).not.toThrow();
+    // Well past the close; a shown canvas's clock never runs out.
+    vi.advanceTimersByTime(1000);
+
+    expect(
+      page.document.querySelector('[data-testid="content-b"]'),
+    ).not.toBeNull();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(page.close).not.toHaveBeenCalled();
   });
 
   it("opens one page for two canvases and closes it a task after the last goes", () => {
@@ -1180,7 +1262,12 @@ describe("<CanvasMovingLayer /> under a box in the top layer", () => {
     });
     render(
       <div data-testid="stage-a">
-        <layer.CanvasMovingLayer className="" style={{}} zoom={1}>
+        <layer.CanvasMovingLayer
+          className=""
+          style={{}}
+          zoom={1}
+          onDrawnInCanvasPage={() => undefined}
+        >
           board
         </layer.CanvasMovingLayer>
       </div>,

@@ -323,6 +323,13 @@ export type BrowserViewViewportPresetId =
 
 export type BrowserViewStatus = "loading" | "ready" | "dead";
 
+/**
+ * The `dead` reason main reports for a tab whose load stopped at a
+ * certificate error. The tile shows that error's card only while the tab's
+ * status still says this.
+ */
+export const BROWSER_VIEW_CERTIFICATE_ERROR_REASON = "Certificate error";
+
 export interface BrowserViewNativeTabStatusChange extends BrowserViewNativeTabCapability {
   readonly url: string;
   readonly title: string | null;
@@ -927,6 +934,8 @@ export type BrowserSessionsStreamEvent =
       readonly continuity: StreamContinuity;
       readonly lifecycle: BrowserSessionsLifecycle;
       readonly errorMessage: string | null;
+      readonly remoteDesktopPlacementPending: boolean;
+      readonly supportsReopenTabHere: boolean;
     }
   | { readonly kind: "frame"; readonly frame: BrowserSessionsUxServerFrame }
   | {
@@ -994,6 +1003,12 @@ export interface BrowserViewBridge {
    * the caller must not send the host frames either.
    */
   forgetLogins(): Promise<boolean>;
+  /**
+   * The person's role on task `epicId` stopped being editable in this window:
+   * main closes that task's real tabs here. It touches no other task's tab
+   * and no connection; a tab of the task in a window that did not ask stays.
+   */
+  closeRealTabsOfTask(epicId: string): Promise<void>;
   /**
    * "Clear cookies for this site" (spec §6.5): removes the tile's registrable
    * domain from the shared `primary` jars - cookies and the localStorage of

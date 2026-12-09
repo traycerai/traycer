@@ -4,6 +4,8 @@ import { canDeleteLandingDraft } from "@/lib/drafts/draft-inventory-actions";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ListFilter } from "lucide-react";
 import { DraftRow } from "@/components/composer/drafts/draft-row";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -72,11 +74,16 @@ export function DraftsDialog(props: {
 }): ReactNode {
   const { activeEpicId } = props;
   const onPool = useServingPeerHostId() === POOL_HOST_ID;
+  // While this machine's host starts, a Start page draft only a host can
+  // delete (one a host holds, or one from another device) waits for it, as it
+  // does on the Start page's own list.
+  const hostStarting = useHostReadinessController().startPageAwaitingHost;
+  const hostId = hostStarting ? null : props.hostId;
   const rows = useDraftInventory(
     { surface: "landing", activeDraftId: null },
     "all",
   );
-  const actions = useDraftInventoryActions(props.hostId, "avatar_menu");
+  const actions = useDraftInventoryActions(hostId, "avatar_menu");
   const openingRow = useRef(false);
   const recordedOpen = useRef(false);
   const [search, setSearch] = useState("");
@@ -239,11 +246,11 @@ export function DraftsDialog(props: {
                     onOpen={(input) => openRow(row, input)}
                     onCopy={(input) => actions.copyRow(row, input)}
                     onDelete={
-                      onPool &&
+                      (onPool || hostStarting) &&
                       row.kind === "landing" &&
                       !canDeleteLandingDraft(
                         row.ownerHostId !== null || row.foreign,
-                        props.hostId,
+                        hostId,
                       )
                         ? null
                         : (input) => {
@@ -252,6 +259,9 @@ export function DraftsDialog(props: {
                             );
                             actions.deleteRow(row, input);
                           }
+                    }
+                    deleteDisabledReason={
+                      hostStarting ? HOST_PROGRESS_IDLE_HEADING : null
                     }
                   />
                 ))}

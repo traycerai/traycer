@@ -39,9 +39,13 @@ interface FakeSession extends IRemoteSession<
 > {
   readonly closeCalls: number;
   ready: boolean;
+  /** Ready, with the host away inside the resume mask. */
+  hostAway: boolean;
   closedUnderneath: boolean;
   /** Simulates the session reaching its ready boundary (clean open or recovery). */
   fireAvailabilityRecovered(): void;
+  /** Simulates the host attached again, a resume inside the mask included. */
+  fireHostAttached(): void;
   /**
    * Simulates the DOWN edge - a relay `host_detached` or a drop into
    * `reconnecting`. Flips `ready` false as the real session does, so a test
@@ -56,6 +60,7 @@ function fakeSession(): FakeSession {
   let closeCalls = 0;
   const recoveredListeners = new Set<() => void>();
   const readinessLostListeners = new Set<() => void>();
+  const hostAttachedListeners = new Set<() => void>();
   const closedListeners = new Set<() => void>();
   const methodSupportListeners = new Set<() => void>();
   const methodSupport: StreamMethodSupport = "supported";
@@ -65,6 +70,7 @@ function fakeSession(): FakeSession {
       return closeCalls;
     },
     ready: false,
+    hostAway: false,
     closedUnderneath: false,
     start: vi.fn(),
     isClosed: () => closeCalls > 0 || session.closedUnderneath,
@@ -107,6 +113,13 @@ function fakeSession(): FakeSession {
         readinessLostListeners.delete(listener);
       };
     },
+    isHostAttached: () => session.ready && !session.hostAway,
+    subscribeHostAttached: (listener) => {
+      hostAttachedListeners.add(listener);
+      return () => {
+        hostAttachedListeners.delete(listener);
+      };
+    },
     getMethodSupport: () => methodSupport,
     getMethodSchemaVersion: () => methodSchemaVersion,
     subscribeMethodSupport: (listener) => {
@@ -121,6 +134,10 @@ function fakeSession(): FakeSession {
     },
     fireAvailabilityRecovered: () => {
       for (const listener of [...recoveredListeners]) listener();
+    },
+    fireHostAttached: () => {
+      session.hostAway = false;
+      for (const listener of [...hostAttachedListeners]) listener();
     },
     fireReadinessLost: () => {
       session.ready = false;
@@ -462,5 +479,31 @@ describe("subscribeRemoteSessionReadiness — the BORROWABILITY edges (Ticket 06
     await Promise.resolve();
 
     expect(readings).toEqual([true, false]);
+  });
+});
+
+describe("the view's host attachment", () => {
+  it("reads the session's isHostAttached, not isReady, and forwards the host-attached edge alone", () => {
+    const session = fakeSession();
+    const view = acquireRemoteSession(
+      freshIdentity(),
+      ELIGIBLE_POLICY,
+      () => session,
+    );
+    // Ready, with the host away inside the resume mask.
+    session.ready = true;
+    session.hostAway = true;
+    expect(view.isReady()).toBe(true);
+    expect(view.isHostAttached()).toBe(false);
+
+    const attached = vi.fn();
+    view.subscribeHostAttached(attached);
+    session.fireAvailabilityRecovered();
+    expect(attached).not.toHaveBeenCalled();
+
+    session.fireHostAttached();
+    expect(attached).toHaveBeenCalledTimes(1);
+    expect(view.isHostAttached()).toBe(true);
+    view.close();
   });
 });

@@ -27,6 +27,7 @@ const HISTORY_KEY = deviceKey("history-search");
 const LAYOUT_KEY = deviceKey("layout");
 const SEEN_KEY = deviceKey("team-host-disclosure-seen");
 const PALETTE_KEY = deviceKey("command-palette");
+const COMPOSER_DRAFTS_KEY = deviceKey("composer-drafts-by-task");
 
 // The export declares no parameters. A member store calls it with the key and value.
 interface WholeRecordWrite {
@@ -515,5 +516,137 @@ describe("preference storage ordering", () => {
     expect(settings.useSettingsStore.getState().theme).toBe("dark");
     expect(preferenceStorage.servesFromLocalStorage(SETTINGS_KEY)).toBe(true);
     expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(local);
+  });
+
+  it("preserves draftProjection when an equal-revision projection arrives while writes are held", async () => {
+    const bridge = new ScriptedBridge(
+      snapshotFor(
+        {
+          [COMPOSER_DRAFTS_KEY]: record(
+            {
+              state: { drafts: {}, pendingSubmittedDraftDeletes: {} },
+              version: 1,
+            },
+            4,
+          ),
+        },
+        4,
+      ),
+    );
+    bridge.delaySets = true;
+    await openDesktopPreferences(bridge);
+    const composer = await import("@/stores/composer/composer-draft-store");
+    const { chatDraftKey } = await import("@/lib/drafts/chat-draft-address");
+    await composer.useComposerDraftStore.persist.rehydrate();
+    const addr = { epicId: "epic-hold", chatId: "chat-hold" };
+    const doc = (text: string) => ({
+      type: "doc" as const,
+      content: [
+        {
+          type: "paragraph" as const,
+          content: [{ type: "text" as const, text }],
+        },
+      ],
+    });
+    composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(addr, doc("first"), null);
+    composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(addr, doc("second"), null);
+    const localDraftId = composer.readComposerDraftSnapshot(addr).draftId;
+    expect(localDraftId).not.toBeNull();
+    expect(bridge.setItems).toHaveLength(2);
+    const [first, second] = bridge.setItems;
+
+    const projectedId = "leased-hold-id";
+    const projectedValue: PreferenceRecordValue = {
+      state: {
+        drafts: {
+          [chatDraftKey(addr)]: JSON.stringify({
+            content: doc("second"),
+            selection: null,
+            draftId: projectedId,
+            draftEditId: "editor:2",
+          }),
+        },
+        pendingSubmittedDraftDeletes: {},
+      },
+      version: 1,
+    };
+    await bridge.finish(first.requestId, record(projectedValue, 6));
+    bridge.emit({
+      kind: "record",
+      requestId: null,
+      id: { key: COMPOSER_DRAFTS_KEY, accountId: null },
+      record: { value: projectedValue, revision: 6, draftProjection: true },
+    });
+    await bridge.finish(second.requestId, record(projectedValue, 6));
+
+    expect(composer.readComposerDraftSnapshot(addr).draftId).toBe(projectedId);
+  });
+
+  it("rehydrates when an equal-revision draftProjection arrives after a write settled that revision", async () => {
+    const bridge = new ScriptedBridge(
+      snapshotFor(
+        {
+          [COMPOSER_DRAFTS_KEY]: record(
+            {
+              state: { drafts: {}, pendingSubmittedDraftDeletes: {} },
+              version: 1,
+            },
+            4,
+          ),
+        },
+        4,
+      ),
+    );
+    bridge.delaySets = true;
+    await openDesktopPreferences(bridge);
+    const composer = await import("@/stores/composer/composer-draft-store");
+    const { chatDraftKey } = await import("@/lib/drafts/chat-draft-address");
+    await composer.useComposerDraftStore.persist.rehydrate();
+    const addr = { epicId: "epic-settled", chatId: "chat-settled" };
+    const doc = {
+      type: "doc" as const,
+      content: [
+        {
+          type: "paragraph" as const,
+          content: [{ type: "text" as const, text: "typed" }],
+        },
+      ],
+    };
+    composer.useComposerDraftStore.getState().replaceDraft(addr, doc, null);
+    const localDraftId = composer.readComposerDraftSnapshot(addr).draftId;
+    expect(localDraftId).not.toBeNull();
+    expect(bridge.setItems).toHaveLength(1);
+    const first = bridge.setItems[0];
+
+    const projectedId = "leased-settled-id";
+    const projectedValue: PreferenceRecordValue = {
+      state: {
+        drafts: {
+          [chatDraftKey(addr)]: JSON.stringify({
+            content: doc,
+            selection: null,
+            draftId: projectedId,
+            draftEditId: "editor:1",
+          }),
+        },
+        pendingSubmittedDraftDeletes: {},
+      },
+      version: 1,
+    };
+    await bridge.finish(first.requestId, record(projectedValue, 6));
+    expect(composer.readComposerDraftSnapshot(addr).draftId).toBe(localDraftId);
+
+    bridge.emit({
+      kind: "record",
+      requestId: null,
+      id: { key: COMPOSER_DRAFTS_KEY, accountId: null },
+      record: { value: projectedValue, revision: 6, draftProjection: true },
+    });
+
+    expect(composer.readComposerDraftSnapshot(addr).draftId).toBe(projectedId);
   });
 });

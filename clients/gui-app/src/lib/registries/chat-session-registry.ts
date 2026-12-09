@@ -1033,6 +1033,8 @@ function useChatSessionBinding(
           result.client.ultracodeProtocolSupported(),
         queuePauseReasonProtocolSupported: () =>
           result.client.queuePauseReasonProtocolSupported(),
+        managedCommandsOpenOnlyProtocolSupported: () =>
+          result.client.managedCommandsOpenOnlyProtocolSupported(),
         queuedSteerRestartConfirmationSupported: () =>
           result.client.queuedSteerRestartConfirmationSupported(),
         queuedWorktreeIntentProtocolSupported: () =>

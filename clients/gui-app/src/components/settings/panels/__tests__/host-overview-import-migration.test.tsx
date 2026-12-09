@@ -328,7 +328,6 @@ describe("Host Overview · Import & migration", () => {
         label: "Restarting…",
         detail: null,
         tone: "idle",
-        live: false,
       },
     });
     scopeOverrides.current = {

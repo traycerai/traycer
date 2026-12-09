@@ -42,8 +42,9 @@ export type NotificationCountSubject =
  * and the app icon all go through here, for every plane. A notification it
  * refuses stays listed, and unread until read, but adds nothing.
  *
- * Invitations are listed, not counted: they arrive only as a room `INVITED`
- * event. A kind `counted` leaves out (switched off in Settings → Alerts, for
+ * Invitations are listed, not counted, whether they arrive as a room `INVITED`
+ * event or as a cloud-feed `collab.invited` row. A kind `counted` leaves out
+ * (switched off in Settings → Alerts, for
  * the marks) is not counted either, on either plane; a room event's kind is
  * `severityForGlobalEvent`'s.
  *
@@ -56,7 +57,7 @@ export function notificationCountsTowardUnread(
 ): boolean {
   switch (subject.plane) {
     case "feed":
-      return counted[subject.severity];
+      return subject.kind !== "collab.invited" && counted[subject.severity];
     case "room":
       return (
         subject.event.kind !== NOTIFICATION_EVENT_TYPES.INVITED &&

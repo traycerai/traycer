@@ -5,8 +5,8 @@ import type {
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { ChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
+  ChatManagedCommand,
   HeldManagedCommandUpdate,
-  ManagedCommand,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { ChatPortForward } from "@traycer/protocol/host/port-forward";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
@@ -33,14 +33,14 @@ export interface ManagedCommandChatSessionStub {
    * order matters to any surface that waits for the host's first word before
    * reading an empty set as "deleted".
    */
-  readonly setCommands: (commands: readonly ManagedCommand[]) => void;
-  readonly sendSnapshot: (commands: readonly ManagedCommand[]) => void;
+  readonly setCommands: (commands: readonly ChatManagedCommand[]) => void;
+  readonly sendSnapshot: (commands: readonly ChatManagedCommand[]) => void;
   /**
    * A change frame with no snapshot before it - the pre-hydration window a
    * surface must not mistake for the host's answer.
    */
   readonly setCommandsWithoutSnapshot: (
-    commands: readonly ManagedCommand[],
+    commands: readonly ChatManagedCommand[],
   ) => void;
   /**
    * The chat's whole set of held updates, as the host sends it on a
@@ -70,13 +70,32 @@ type ChatSnapshot = Extract<
 const TEST_SCOPE_KEY = "managed-command-test-scope";
 const TEST_USER_ID = "user-1";
 
-export function installManagedCommandChatSession(args: {
+interface ManagedCommandChatSessionArgs {
   readonly epicId: string;
   readonly chatId: string;
   /** The host this session belongs to - part of the registry's session
    *  identity, so the surface under test must be bound to the same one. */
   readonly hostId: string;
-}): ManagedCommandChatSessionStub {
+}
+
+/** A session on a line that sends the chat's whole set, ended shells too. */
+export function installManagedCommandChatSession(
+  args: ManagedCommandChatSessionArgs,
+): ManagedCommandChatSessionStub {
+  return installChatSession(args, false);
+}
+
+/** A session on a line that sends only the chat's open shells. */
+export function installOpenOnlyManagedCommandChatSession(
+  args: ManagedCommandChatSessionArgs,
+): ManagedCommandChatSessionStub {
+  return installChatSession(args, true);
+}
+
+function installChatSession(
+  args: ManagedCommandChatSessionArgs,
+  openOnly: boolean,
+): ManagedCommandChatSessionStub {
   const { epicId, chatId, hostId } = args;
   const registry = __getChatSessionRegistryForTests();
   let captured: ChatStreamCallbacks | null = null;
@@ -102,6 +121,7 @@ export function installManagedCommandChatSession(args: {
             close: () => undefined,
             sameTurnSteeringProtocolSupported: () => true,
             draftBlobBridgeSupported: () => true,
+            managedCommandsOpenOnlyProtocolSupported: () => openOnly,
             requestTranscriptRange: () => undefined,
             requestResnapshot: () => undefined,
           };
@@ -122,7 +142,7 @@ export function installManagedCommandChatSession(args: {
 
   let snapshotDelivered = false;
 
-  const changeFrame = (commands: readonly ManagedCommand[]): void => {
+  const changeFrame = (commands: readonly ChatManagedCommand[]): void => {
     callbacks().onManagedCommandsChanged({
       kind: "managedCommandsChanged",
       hasBinaryPayload: false,
@@ -132,7 +152,7 @@ export function installManagedCommandChatSession(args: {
     });
   };
 
-  const sendSnapshot = (commands: readonly ManagedCommand[]): void => {
+  const sendSnapshot = (commands: readonly ChatManagedCommand[]): void => {
     snapshotDelivered = true;
     callbacks().onSnapshot({
       kind: "snapshot",
@@ -193,7 +213,7 @@ export function installManagedCommandChatSession(args: {
 function emptyChatSnapshot(args: {
   readonly chatId: string;
   readonly hostId: string;
-  readonly commands: readonly ManagedCommand[];
+  readonly commands: readonly ChatManagedCommand[];
 }): ChatSnapshot {
   return {
     chat: {

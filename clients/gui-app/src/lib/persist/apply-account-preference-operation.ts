@@ -34,10 +34,10 @@ import { migratePreferenceState } from "./preference-migrations";
 import {
   applyStagingStateOperation,
   isStagingOperation,
-  jsonValuesEqual,
   type StagingOperation,
   type StagingStateOutcome,
 } from "@/stores/worktree/worktree-intent-staging-persisted";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 
 type RunOperation = Extract<
   AccountPreferenceOperation,

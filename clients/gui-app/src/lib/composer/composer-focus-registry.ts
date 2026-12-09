@@ -43,6 +43,7 @@ export function registerComposerFocus(
     isActive,
     isSurfaceFocusedNow,
   };
+  // An inactive composer never takes focus from a request parked for it.
   if (!isActive) {
     cancelPrimaryFocusIntent(
       (target) => target.kind === "composer" && target.surfaceId === surfaceId,
@@ -88,8 +89,8 @@ export function focusActiveComposer(): boolean {
  * Focuses a composer only when one has explicitly registered as active.
  *
  * Mount-time autofocus and picker close hand-offs must not use
- * `focusActiveComposer`'s inactive fallback: a newly active Tiptap editor
- * registers asynchronously, so a retained split partner may temporarily be the
+ * `focusActiveComposer`'s inactive fallback: while the newly active
+ * composer's surface is still loading, a retained split partner may be the
  * only endpoint in the registry.
  */
 export function focusRegisteredActiveComposer(): boolean {

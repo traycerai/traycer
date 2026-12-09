@@ -5,6 +5,8 @@ import { disposingForIdentityTeardown } from "@/stores/chats/chat-session-store"
 import { disposeAllTerminalSessions } from "@/lib/registries/terminal-session-registry";
 import { disposeAllOpenEpicSessions } from "@/lib/registries/epic-session-registry";
 import { clearSessionCreatedEpics } from "@/lib/epics/session-created-epics";
+import { clearLandedInitialChats } from "@/lib/epics/landed-initial-chats";
+import { closeAllNewChatPrestarts } from "@/lib/epics/new-chat-prestart";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
@@ -83,6 +85,9 @@ export function EpicSessionLifecycleBridge(
       // tabs are reconciled normally instead of being protected by the prior
       // identity's create markers.
       clearSessionCreatedEpics();
+      clearLandedInitialChats();
+      // An agent started for a draft runs as the outgoing account.
+      closeAllNewChatPrestarts();
       // A released computer this window remembered was the outgoing person's.
       processReleasedHosts.forgetAll();
       // Settings selections and pending entries are cleared, and the

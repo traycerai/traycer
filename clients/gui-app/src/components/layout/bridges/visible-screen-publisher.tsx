@@ -43,20 +43,21 @@ export function VisibleScreenPublisher(props: {
   );
   const boards = counts?.boards ?? null;
   const liveBoards = counts?.liveBoards ?? null;
+  const inCanvasPage = counts?.inCanvasPage ?? null;
 
   useEffect(() => {
     if (kind === "canvas") {
       runnerHost.reportVisibleScreen({
         kind,
         counts:
-          boards === null || liveBoards === null
+          boards === null || liveBoards === null || inCanvasPage === null
             ? null
-            : { boards, liveBoards },
+            : { boards, liveBoards, inCanvasPage },
       });
     } else {
       runnerHost.reportVisibleScreen({ kind });
     }
-  }, [runnerHost, kind, boards, liveBoards]);
+  }, [runnerHost, kind, boards, liveBoards, inCanvasPage]);
   return null;
 }
 

@@ -22,11 +22,14 @@ import {
 } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import {
   getTileSurfaceEnvironment,
+  holdTileSurfacePaint,
+  isTileSurfacePaintHeld,
   isTileSurfacePresented,
   publishTileSurfaceEnvironment,
   resetTileSurfaceEnvironmentRegistryForTesting,
   retractTileSurfacePresentation,
   subscribeTileSurfaceEnvironment,
+  subscribeTileSurfacePaintHold,
   type ReadyTileSurfaceEnvironment,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { MAX_RETAINED_TOP_LEVEL_SURFACES } from "@/stores/tabs/top-level-surface-retention";
@@ -723,5 +726,39 @@ describe("tile surface environment registry", () => {
     expect(gotA.identity.instanceId).toBe("chat-a");
     expect(gotB.identity.instanceId).toBe("chat-b");
     expect(gotA).not.toBe(gotB);
+  });
+});
+
+describe("tile surface paint hold", () => {
+  beforeEach(() => resetAll());
+  afterEach(() => resetAll());
+
+  it("holds until released, releases idempotently, and needs one release per hold", () => {
+    expect(isTileSurfacePaintHeld("chat-1")).toBe(false);
+    const releaseFirst = holdTileSurfacePaint("chat-1");
+    const releaseSecond = holdTileSurfacePaint("chat-1");
+    expect(isTileSurfacePaintHeld("chat-1")).toBe(true);
+    expect(isTileSurfacePaintHeld("chat-2")).toBe(false);
+
+    releaseFirst();
+    releaseFirst();
+    expect(isTileSurfacePaintHeld("chat-1")).toBe(true);
+    releaseSecond();
+    expect(isTileSurfacePaintHeld("chat-1")).toBe(false);
+  });
+
+  it("notifies a subscriber of its instance on every hold and release, until it unsubscribes", () => {
+    const heldStates: boolean[] = [];
+    const unsubscribe = subscribeTileSurfacePaintHold("chat-1", () => {
+      heldStates.push(isTileSurfacePaintHeld("chat-1"));
+    });
+    const release = holdTileSurfacePaint("chat-1");
+    holdTileSurfacePaint("chat-2");
+    release();
+    expect(heldStates).toEqual([true, false]);
+
+    unsubscribe();
+    holdTileSurfacePaint("chat-1");
+    expect(heldStates).toEqual([true, false]);
   });
 });

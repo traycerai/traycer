@@ -193,10 +193,10 @@ describe("main-owned browser.sessions streams held by preparation and UI", () =>
     expect(session.closed).toBe(false);
 
     session.emit(releaseTabFrame(), null);
-    await settle();
+    // The stream is wanted until the release is answered, then let go.
+    await vi.waitFor(() => expect(session.closed).toBe(true));
 
     expect(harness.tabs.released).toHaveLength(1);
-    expect(session.closed).toBe(true);
   });
 
   it("a renderer that comes back to a stream the host ended while a native tab held it starts the stream again", async () => {
@@ -238,8 +238,7 @@ describe("main-owned browser.sessions streams held by preparation and UI", () =>
     expect(session.closed).toBe(false);
 
     session.emit(releaseTabFrame(), null);
-    await settle();
-    expect(session.closed).toBe(true);
+    await vi.waitFor(() => expect(session.closed).toBe(true));
   });
 
   it("a restore that replaces the last tab in one step does not close the stream mid-transition", async () => {

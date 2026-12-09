@@ -1,4 +1,7 @@
-import type { SandboxLifecycleVerbFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  SandboxCostsFetchResult,
+  SandboxLifecycleVerbFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -20,7 +23,10 @@ import {
 import type { ReactNode } from "react";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxCost,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import {
   hostListItemToDirectoryEntry,
   type RemoteHostDirectoryEntry,
@@ -37,8 +43,11 @@ import {
   sandboxHostEntry,
   sandboxHostEntryWithoutOwner,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { sandboxMutationKeys } from "@/lib/query-keys";
+import {
+  sandboxCostFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import {
   fatalDoorRefusal,
   signInForUnaryTest,
@@ -66,6 +75,8 @@ const mocks = vi.hoisted(() => ({
   listError: false,
   listFetching: false,
   listRefetch: vi.fn(),
+  useRealCosts: false,
+  costs: null as { sandboxes: readonly SandboxCost[] } | null,
   entryReads: vi.fn(),
   /** `IRunnerHost.sandboxControlUnavailableReason`; `null` reaches the control plane. */
   unavailableReason: null as string | null,
@@ -103,6 +114,17 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
             isFetching: mocks.listFetching,
             refetch: mocks.listRefetch,
           },
+  };
+});
+vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-costs-query")
+    >();
+  return {
+    ...actual,
+    useSandboxCosts: () =>
+      mocks.useRealCosts ? actual.useSandboxCosts() : { data: mocks.costs },
   };
 });
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -294,6 +316,8 @@ beforeEach(() => {
   mocks.list = null;
   mocks.listError = false;
   mocks.listFetching = false;
+  mocks.useRealCosts = false;
+  mocks.costs = null;
   mocks.entryReads.mockClear();
   mocks.unavailableReason = null;
 });
@@ -640,6 +664,107 @@ describe("<SandboxTileStateFrame />", () => {
       `${hostSandboxStateWord("stopped")} · ${sandboxFrozenLine(null)}`,
     );
     expect(overlay.querySelectorAll("p")).toHaveLength(1);
+  });
+
+  it.each([
+    ["with its removal date", new Date(2026, 9, 9, 12).getTime()],
+    ["with no removal date", null],
+  ])(
+    "names a frozen sandbox's kept files under its cause, %s",
+    (_label, frozenAt) => {
+      setSandboxEntry("suspended", true);
+      frozenOnThePersonsOwnSandbox();
+      mocks.list = {
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: "sbx_1",
+            hostId: HOST_ID,
+            state: "suspended",
+            frozen: true,
+            frozenAt,
+          }),
+        ],
+      };
+      mocks.costs = {
+        sandboxes: [
+          sandboxCostFixture({
+            sandboxId: "sbx_other",
+            keptFilesMillicredits: 9_000,
+          }),
+          sandboxCostFixture({ keptFilesMillicredits: 1_221 }),
+        ],
+      };
+      renderFrame(false);
+
+      expect(
+        Array.from(
+          screen.getByTestId("sandbox-tile-overlay").querySelectorAll("p"),
+          (paragraph) => paragraph.textContent,
+        ),
+      ).toEqual([
+        `${hostSandboxStateWord("suspended")} · ${sandboxFrozenLine(null)}`,
+        "Kept files $1.23.",
+        ...(frozenAt === null ? [] : [sandboxFrozenClock(frozenAt)]),
+      ]);
+    },
+  );
+
+  it("names no kept files when only another sandbox's cost has an amount", () => {
+    setSandboxEntry("stopped", true);
+    frozenOnThePersonsOwnSandbox();
+    mocks.costs = {
+      sandboxes: [
+        sandboxCostFixture({
+          sandboxId: "sbx_other",
+          keptFilesMillicredits: 9_000,
+        }),
+        sandboxCostFixture({ state: "stopped" }),
+      ],
+    };
+    renderFrame(false);
+
+    expect(screen.getByTestId("sandbox-tile-overlay").textContent).toBe(
+      `${hostSandboxStateWord("stopped")} · ${sandboxFrozenLine(null)}`,
+    );
+  });
+
+  it("refetches the cost list when a sandbox freezes under its asleep overlay, and names the kept files", async () => {
+    mocks.useRealCosts = true;
+    const answer = (cost: SandboxCost): SandboxCostsFetchResult => ({
+      kind: "ok",
+      costs: {
+        sandboxes: [cost],
+        awakeBurnMillicreditsPerHour: 0,
+        todayYoursMillicredits: 0,
+        todayByEnvironment: [],
+      },
+    });
+    const getSandboxCosts = vi
+      .fn<() => Promise<SandboxCostsFetchResult>>()
+      .mockResolvedValueOnce(answer(sandboxCostFixture({ frozen: false })))
+      .mockResolvedValue(
+        answer(sandboxCostFixture({ keptFilesMillicredits: 1_221 })),
+      );
+    if (mocks.binding === null) throw new Error("expected a binding");
+    const auth = Object.assign(mocks.binding.auth, { getSandboxCosts });
+    setSandboxEntry("suspended", false);
+    const { queryClient, rerenderFrame } = renderFrame(false);
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData(sandboxQueryKeys.costs(auth, "u1")),
+      ).toBeDefined(),
+    );
+    expect(
+      screen.getByTestId("sandbox-tile-overlay").getAttribute("data-kind"),
+    ).toBe("asleep");
+
+    setSandboxEntry("suspended", true);
+    rerenderFrame();
+
+    expect(
+      (await screen.findByTestId("sandbox-tile-overlay-kept-files"))
+        .textContent,
+    ).toBe("Kept files $1.23.");
   });
 
   it("puts the body out of the tab order and Resume in it: Tab can reach Resume, not the terminal", () => {

@@ -41,17 +41,3 @@ export function useManagedCommandDoor(): ManagedCommandDoor | null {
   if (tabHostId === null || epicId === null) return null;
   return open;
 }
-
-/**
- * The door for a surface whose shells always run on the tab's own host - the
- * start/restart cards and the running-work panel, which only ever list shells
- * this host owns - so it takes the command id alone.
- */
-export function localManagedCommandDoor(
-  door: ManagedCommandDoor | null,
-): ((commandId: string) => void) | null {
-  if (door === null) return null;
-  return (commandId) => {
-    door(commandId, null);
-  };
-}

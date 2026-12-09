@@ -189,6 +189,10 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
     return Promise.resolve(true);
   }
 
+  closeRealTabsOfTask(): Promise<void> {
+    return Promise.resolve();
+  }
+
   clearSite(): Promise<void> {
     return Promise.resolve();
   }

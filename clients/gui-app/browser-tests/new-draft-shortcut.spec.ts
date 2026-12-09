@@ -1,0 +1,381 @@
+import { expect, test, type CDPSession, type Page } from "@playwright/test";
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+// New Task's shortcut, then typing at once. Playwright's `page.keyboard` waits
+// for each key's acknowledgement, which hides the race between the new Start
+// Page's editor and the keys already queued behind the shortcut; these specs
+// send the chord and the keys over CDP without waiting between them. The page
+// is `src/__tests__/browser/new-draft-shortcut.tsx` (the real keybinding
+// provider, tab host and landing composer).
+
+declare global {
+  interface Window {
+    __focusAfterShortcutTask?: {
+      readonly surface: string | null;
+      readonly editorFocused: boolean;
+    };
+    __newDraftShortcut?: {
+      readonly activeSurface: () => string | null;
+      readonly editorText: (surface: string) => string | null;
+      readonly heldOwnershipReads: () => number;
+      readonly settleOwnershipReads: (
+        outcome: "personal" | "network-error",
+      ) => void;
+      readonly createRequests: () => number;
+    };
+  }
+}
+
+const FOCUSED_EDITOR =
+  '[data-surface-kind="draft"][data-focused="true"] [data-testid="composer-editor"][contenteditable="true"]';
+const TWELVE_KEYS = "abcdefghijkl";
+
+interface KeyEvent {
+  readonly type: "keyDown" | "keyUp" | "rawKeyDown";
+  readonly key: string;
+  readonly code: string;
+  readonly windowsVirtualKeyCode: number;
+  readonly modifiers?: number;
+  readonly text?: string;
+  readonly unmodifiedText?: string;
+}
+
+const CTRL_N: readonly KeyEvent[] = [
+  {
+    type: "rawKeyDown",
+    key: "Control",
+    code: "ControlLeft",
+    windowsVirtualKeyCode: 17,
+    modifiers: 2,
+  },
+  {
+    type: "rawKeyDown",
+    key: "n",
+    code: "KeyN",
+    windowsVirtualKeyCode: 78,
+    modifiers: 2,
+  },
+  {
+    type: "keyUp",
+    key: "n",
+    code: "KeyN",
+    windowsVirtualKeyCode: 78,
+    modifiers: 2,
+  },
+  {
+    type: "keyUp",
+    key: "Control",
+    code: "ControlLeft",
+    windowsVirtualKeyCode: 17,
+  },
+];
+
+const ENTER: readonly KeyEvent[] = [
+  {
+    type: "keyDown",
+    key: "Enter",
+    code: "Enter",
+    windowsVirtualKeyCode: 13,
+    text: "\r",
+    unmodifiedText: "\r",
+  },
+  { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 },
+];
+
+function charEvents(char: string): readonly KeyEvent[] {
+  if (char === "!") {
+    return [
+      {
+        type: "keyDown",
+        key: "!",
+        code: "Digit1",
+        windowsVirtualKeyCode: 49,
+        modifiers: 8,
+        text: "!",
+        unmodifiedText: "1",
+      },
+      {
+        type: "keyUp",
+        key: "!",
+        code: "Digit1",
+        windowsVirtualKeyCode: 49,
+        modifiers: 8,
+      },
+    ];
+  }
+  const code = `Key${char.toUpperCase()}`;
+  const vk = char.toUpperCase().charCodeAt(0);
+  return [
+    {
+      type: "keyDown",
+      key: char,
+      code,
+      windowsVirtualKeyCode: vk,
+      text: char,
+      unmodifiedText: char,
+    },
+    { type: "keyUp", key: char, code, windowsVirtualKeyCode: vk },
+  ];
+}
+
+/** Every event is sent before any is acknowledged, in order. */
+async function queue(
+  cdp: CDPSession,
+  events: readonly KeyEvent[],
+): Promise<void> {
+  await Promise.all(
+    events.map((event) => cdp.send("Input.dispatchKeyEvent", event)),
+  );
+}
+
+function typed(text: string): readonly KeyEvent[] {
+  return [...text].flatMap(charEvents);
+}
+
+async function open(
+  page: Page,
+  ownership: "cached" | "held",
+): Promise<{ readonly cdp: CDPSession; readonly first: string }> {
+  await page.goto(
+    `${fixture("new-draft-shortcut")}${ownership === "held" ? "?ownership=held" : ""}`,
+  );
+  const editor = page.locator(FOCUSED_EDITOR);
+  await expect(editor).toBeVisible();
+  await editor.click();
+  await page.keyboard.type("seed");
+  await expect(editor).toHaveText("seed");
+  const first = await activeSurface(page);
+  return { cdp: await page.context().newCDPSession(page), first };
+}
+
+async function activeSurface(page: Page): Promise<string> {
+  const surface = await page.evaluate(() =>
+    window.__newDraftShortcut?.activeSurface(),
+  );
+  if (surface === null || surface === undefined) {
+    throw new Error("no focused Start Page");
+  }
+  return surface;
+}
+
+/** Waits for the Start Page the shortcut opened and returns its surface. */
+async function newSurface(page: Page, previous: string): Promise<string> {
+  await expect
+    .poll(() => page.evaluate(() => window.__newDraftShortcut?.activeSurface()))
+    .not.toBe(previous);
+  return activeSurface(page);
+}
+
+function textOf(page: Page, surface: string): Promise<string | null> {
+  return page.evaluate(
+    (ref) => window.__newDraftShortcut?.editorText(ref) ?? null,
+    surface,
+  );
+}
+
+function heldReads(page: Page): Promise<number> {
+  return page.evaluate(
+    () => window.__newDraftShortcut?.heldOwnershipReads() ?? -1,
+  );
+}
+
+function settle(
+  page: Page,
+  outcome: "personal" | "network-error",
+): Promise<void> {
+  return page.evaluate((result) => {
+    window.__newDraftShortcut?.settleOwnershipReads(result);
+  }, outcome);
+}
+
+function sendButton(page: Page, surface: string) {
+  return page
+    .locator(`[data-surface-ref="${surface}"]`)
+    .getByRole("button", { name: "Send" });
+}
+
+function createRequests(page: Page): Promise<number> {
+  return page.evaluate(() => window.__newDraftShortcut?.createRequests() ?? -1);
+}
+
+test("a warm window: the shortcut and 12 keys queued at once all reach the new Start Page's editor", async ({
+  page,
+}) => {
+  const { cdp, first } = await open(page, "cached");
+
+  await queue(cdp, [...CTRL_N, ...typed(TWELVE_KEYS)]);
+
+  const surface = await newSurface(page, first);
+  await expect.poll(() => textOf(page, surface)).toBe(TWELVE_KEYS);
+  expect(await textOf(page, first)).toBe("seed");
+});
+
+test("an ownership read in flight with no cached answer: every queued key arrives, the editor is focused", async ({
+  page,
+}) => {
+  const { cdp, first } = await open(page, "held");
+  await expect.poll(() => heldReads(page)).toBeGreaterThan(0);
+
+  await queue(cdp, [...CTRL_N, ...typed(TWELVE_KEYS)]);
+
+  const surface = await newSurface(page, first);
+  await expect.poll(() => textOf(page, surface)).toBe(TWELVE_KEYS);
+  await expect(
+    page.locator(
+      `[data-surface-ref="${surface}"] [data-testid="composer-editor"]`,
+    ),
+  ).toBeFocused();
+  expect(await heldReads(page)).toBeGreaterThan(0);
+  await expect(sendButton(page, surface)).toBeDisabled();
+
+  await settle(page, "personal");
+
+  await expect(sendButton(page, surface)).toBeEnabled();
+  expect(await textOf(page, surface)).toBe(TWELVE_KEYS);
+});
+
+test("a failing ownership read refetched on each mount: keys arrive, Send follows the read, no error shows", async ({
+  page,
+}) => {
+  const { cdp, first } = await open(page, "held");
+  await expect.poll(() => heldReads(page)).toBeGreaterThan(0);
+  await settle(page, "network-error");
+  await expect.poll(() => heldReads(page)).toBe(0);
+
+  await queue(cdp, CTRL_N);
+  const surface = await newSurface(page, first);
+  await expect.poll(() => heldReads(page)).toBe(1);
+
+  await queue(cdp, typed(TWELVE_KEYS));
+  await expect.poll(() => textOf(page, surface)).toBe(TWELVE_KEYS);
+  await expect(sendButton(page, surface)).toBeDisabled();
+
+  await settle(page, "network-error");
+
+  await expect(sendButton(page, surface)).toBeEnabled();
+  expect(await heldReads(page)).toBe(0);
+  const composer = page.locator(`[data-surface-ref="${surface}"]`);
+  await expect(composer.getByRole("alert")).toHaveCount(0);
+  await expect(composer.getByText(/owner|owns|ownership|network/i)).toHaveCount(
+    0,
+  );
+});
+
+test("the read settling mid-word and mid-composition loses, moves and doubles nothing", async ({
+  page,
+}) => {
+  const { cdp, first } = await open(page, "held");
+  await expect.poll(() => heldReads(page)).toBeGreaterThan(0);
+
+  await queue(cdp, CTRL_N);
+  const surface = await newSurface(page, first);
+  await queue(cdp, typed("hel"));
+  await expect.poll(() => textOf(page, surface)).toBe("hel");
+  await settle(page, "personal");
+  await expect.poll(() => heldReads(page)).toBe(0);
+  await queue(cdp, typed("lo!"));
+  await expect.poll(() => textOf(page, surface)).toBe("hello!");
+  await nextFrames(page, 2);
+  expect(await textOf(page, surface)).toBe("hello!");
+
+  // A new Start Page reads again (the answer is not cached while held reads
+  // settle as personal only for the reads in flight), giving a read to settle
+  // in the middle of a composition.
+  await queue(cdp, CTRL_N);
+  const second = await newSurface(page, surface);
+  await expect(
+    page.locator(
+      `[data-surface-ref="${second}"] [data-testid="composer-editor"]`,
+    ),
+  ).toBeFocused();
+  await cdp.send("Input.imeSetComposition", {
+    text: "wor",
+    selectionStart: 3,
+    selectionEnd: 3,
+  });
+  await expect.poll(() => textOf(page, second)).toBe("wor");
+  await settle(page, "personal");
+  await expect.poll(() => heldReads(page)).toBe(0);
+  await cdp.send("Input.insertText", { text: "world" });
+
+  await expect.poll(() => textOf(page, second)).toBe("world");
+  await nextFrames(page, 2);
+  expect(await textOf(page, second)).toBe("world");
+});
+
+test("Enter while the ownership read is in flight sends nothing, now or after the read settles", async ({
+  page,
+}) => {
+  const { cdp, first } = await open(page, "held");
+  await expect.poll(() => heldReads(page)).toBeGreaterThan(0);
+
+  await queue(cdp, CTRL_N);
+  const surface = await newSurface(page, first);
+  await queue(cdp, typed("hi"));
+  await expect.poll(() => textOf(page, surface)).toBe("hi");
+  await queue(cdp, ENTER);
+  await nextFrames(page, 2);
+  expect(await createRequests(page)).toBe(0);
+
+  await settle(page, "personal");
+  await expect.poll(() => heldReads(page)).toBe(0);
+  await nextFrames(page, 2);
+  expect(await createRequests(page)).toBe(0);
+  expect(await textOf(page, surface)).toBe("hi");
+
+  await queue(cdp, ENTER);
+
+  await expect.poll(() => createRequests(page)).toBe(1);
+});
+
+test("a warm window: the new Start Page's editor holds focus before the task that handled the shortcut ends", async ({
+  page,
+}) => {
+  const { cdp, first } = await open(page, "cached");
+  await page.evaluate(() => {
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (!event.ctrlKey || event.key.toLowerCase() !== "n") return;
+        // This microtask is queued behind the keybinding provider's listener
+        // and runs before the task that handled the shortcut ends: the new
+        // editor already holds focus, so the next key is dispatched to it.
+        queueMicrotask(() => {
+          const surface = window.__newDraftShortcut?.activeSurface() ?? null;
+          const holder = document.activeElement?.closest(
+            '[data-testid="composer-editor"]',
+          );
+          window.__focusAfterShortcutTask = {
+            surface,
+            editorFocused:
+              surface !== null &&
+              holder?.closest(`[data-surface-ref="${surface}"]`) !== null &&
+              holder?.closest(`[data-surface-ref="${surface}"]`) !== undefined,
+          };
+        });
+      },
+      true,
+    );
+  });
+
+  await queue(cdp, CTRL_N);
+
+  await expect
+    .poll(() => page.evaluate(() => window.__focusAfterShortcutTask ?? null))
+    .not.toBeNull();
+  const recorded = await page.evaluate(() => window.__focusAfterShortcutTask);
+  expect(recorded?.surface).not.toBe(first);
+  expect(recorded?.editorFocused).toBe(true);
+});
+
+test("a warm window: Enter on a typed Start Page sends", async ({ page }) => {
+  const { cdp, first } = await open(page, "cached");
+  await queue(cdp, CTRL_N);
+  const surface = await newSurface(page, first);
+  await queue(cdp, typed("go"));
+  await expect.poll(() => textOf(page, surface)).toBe("go");
+
+  await queue(cdp, ENTER);
+
+  await expect.poll(() => createRequests(page)).toBe(1);
+});
