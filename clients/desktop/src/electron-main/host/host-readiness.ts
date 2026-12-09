@@ -23,7 +23,14 @@ import { TraycerCliError } from "../cli/traycer-cli";
 // Sized to absorb a slow shell init + native-module/Prisma load on first
 // spawn (mirrors HostLifecycle.HOST_READY_TIMEOUT_MS).
 export const HOST_READY_TIMEOUT_MS = 60_000;
-export const HOST_READY_POLL_MS = 250;
+// The interval is how long a host that has bound waits to be seen: a start
+// publishes `available` only once this poll answers, so it sits on every cold
+// start's path. A tick is one pid.json read; the reachability check, which can
+// spawn a process-identity probe, runs on the first tick that sees a published
+// record and is repeated for that same record at most every
+// `UNANSWERED_REPROBE_MS`.
+export const HOST_READY_POLL_MS = 50;
+const UNANSWERED_REPROBE_MS = 250;
 
 export type HostReadinessResult =
   | {
@@ -62,6 +69,8 @@ export async function waitForHostReady(
 ): Promise<HostReadinessResult> {
   const deadline = Date.now() + timeoutMs;
   let lastReason = "pid metadata never appeared";
+  let lastProbe: { readonly record: string; readonly atMs: number } | null =
+    null;
   while (Date.now() < deadline) {
     const snapshot = await readPidMetadataForReady(pidPath);
     if (snapshot === null) {
@@ -70,23 +79,33 @@ export async function waitForHostReady(
       lastReason = `old host pid ${skipPid} still bound; waiting for replacement`;
     } else if (!isCurrentHostWebsocketUrl(snapshot.websocketUrl)) {
       lastReason = `websocket URL ${snapshot.websocketUrl} does not match the committed host WS shape`;
-    } else if (
-      !(await isPublishedHostEndpointReachable(
-        snapshot.websocketUrl,
-        snapshot.pid,
-        snapshot.startIdentity,
-        canReachHostWebsocketUrl,
-      ))
-    ) {
-      lastReason = `websocket URL ${snapshot.websocketUrl} is not yet reachable as the published host process`;
     } else {
-      return {
-        ready: true,
-        version: snapshot.version,
-        pid: snapshot.pid,
-        startedAt: snapshot.startedAt,
-        reason: "ready",
-      };
+      const record = `${snapshot.pid} ${snapshot.websocketUrl}`;
+      const nowMs = Date.now();
+      if (
+        lastProbe === null ||
+        lastProbe.record !== record ||
+        nowMs - lastProbe.atMs >= UNANSWERED_REPROBE_MS
+      ) {
+        lastProbe = { record, atMs: nowMs };
+        if (
+          await isPublishedHostEndpointReachable(
+            snapshot.websocketUrl,
+            snapshot.pid,
+            snapshot.startIdentity,
+            canReachHostWebsocketUrl,
+          )
+        ) {
+          return {
+            ready: true,
+            version: snapshot.version,
+            pid: snapshot.pid,
+            startedAt: snapshot.startedAt,
+            reason: "ready",
+          };
+        }
+        lastReason = `websocket URL ${snapshot.websocketUrl} is not yet reachable as the published host process`;
+      }
     }
     await sleep(pollIntervalMs);
   }

@@ -357,6 +357,42 @@ vi.mock("@traycer-clients/shared/host-update", async () => {
   };
 });
 
+// Parks `getStatus()`'s own reads, by name, so a test can see which were
+// issued while none has answered. `null` passes every read straight through.
+const statusReadGate = vi.hoisted(() => ({
+  hold: null as ((read: string) => Promise<void>) | null,
+}));
+
+vi.mock("../host-state", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../host-state")>();
+  return {
+    ...actual,
+    readDesktopHostStagedRecord: async (
+      ...args: Parameters<typeof actual.readDesktopHostStagedRecord>
+    ) => {
+      await statusReadGate.hold?.("staged");
+      return actual.readDesktopHostStagedRecord(...args);
+    },
+    readRunningRuntimeVersion: async (
+      ...args: Parameters<typeof actual.readRunningRuntimeVersion>
+    ) => {
+      await statusReadGate.hold?.("running-version");
+      return actual.readRunningRuntimeVersion(...args);
+    },
+  };
+});
+
+vi.mock("../host-removal-state", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../host-removal-state")>();
+  return {
+    ...actual,
+    isHostRemovedByUser: async () => {
+      await statusReadGate.hold?.("removed-by-user");
+      return actual.isHostRemovedByUser();
+    },
+  };
+});
+
 vi.mock("../update-mutation", async () => {
   const actual =
     await vi.importActual<typeof import("../update-mutation")>(
@@ -530,6 +566,7 @@ const SUPERVISOR_RUN_PORT = {
 
 beforeEach(() => {
   compatibilityFloor.useReleaseFloor = false;
+  statusReadGate.hold = null;
   attemptReadHook.afterRead = null;
   attemptOpenGap.path = null;
   attemptOpenGap.step = null;
@@ -2533,6 +2570,72 @@ describe("lock-contention terminal contract: convergeReady defers like every oth
 // state - exactly what production sees on a real relaunch, since nothing
 // HostController tracks that matters here is held in memory).
 // ---------------------------------------------------------------------------
+describe("canonical status: reads are issued together", () => {
+  it("requests the staged, running-version and removed-by-user reads before any of them answers", async () => {
+    const release = deferred<void>();
+    const allRequested = deferred<void>();
+    const requested = new Set<string>();
+    statusReadGate.hold = (read) => {
+      requested.add(read);
+      if (requested.size === 3) allRequested.resolve();
+      return release.promise;
+    };
+
+    const status = newController("production").getStatus();
+    // Never settles if one read waits for another's answer.
+    await allRequested.promise;
+
+    expect(requested).toEqual(
+      new Set(["staged", "running-version", "removed-by-user"]),
+    );
+    release.resolve();
+    await status;
+  });
+
+  it("assembles every field for an installed, reachable host with a newer parked stage", async () => {
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      new Error("ECONNRESET"),
+    );
+    // Leaves a `lastEnsureFailure` for the reachable read below to clear.
+    const ensure = await controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    expect(ensure.kind).toBe("failed");
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    await writeHostUpdateParkLatch(getHostFsLayout("production"), {
+      stageFingerprint: encodeStageFingerprint("stage-1.8.0"),
+      reason: "disabled",
+      latchedAtMs: Date.now(),
+    });
+    await markHostRemovedByUser();
+
+    await expect(controller.getStatus()).resolves.toMatchObject({
+      localAttempt: null,
+      installedVersion: "1.7.0",
+      installedRuntimeVersion: "1.7.0",
+      stagedVersion: "1.8.0",
+      runningRuntimeVersion: "1.7.0",
+      updateReady: true,
+      activation: "activated",
+      reachable: true,
+      removedByUser: true,
+      lastEnsureFailure: null,
+      updateDeferral: {
+        message: HOST_UPDATE_SERVICE_DISABLED_MESSAGE,
+        code: "E_SERVICE_REGISTRATION_DISABLED",
+      },
+    });
+  });
+});
+
 describe("canonical status: activation-state derivation", () => {
   it("unavailable when there is no reachable running host", async () => {
     writeInstallRecord("production", {
@@ -16157,6 +16260,423 @@ describe("packaged-mac activation: bounded auto-retry on readiness timeout", () 
 
     expect(outcome.kind).toBe("failed");
     expect(waitForHostReady).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("packaged-mac converge: an installed host that is down starts before its bytes check", () => {
+  type Ensure = () => Promise<StreamTraycerCliResult<unknown>>;
+
+  const NOT_READY = {
+    ready: false,
+    version: null,
+    pid: null,
+    startedAt: null,
+    reason: "pid metadata never appeared",
+  } as const;
+  const noopEnsure: Ensure = async () => ({
+    data: { action: "noop", version: "1.7.0", runtimeVersion: "1.7.0" },
+  });
+  // What the CLI does when the installed version has been withdrawn.
+  const replacingEnsure: Ensure = async () => {
+    writeInstallRecord("production", {
+      version: "1.8.0",
+      runtimeVersion: "1.8.0",
+    });
+    return {
+      data: { action: "installed", version: "1.8.0", runtimeVersion: "1.8.0" },
+    };
+  };
+  // One boot, in order, when the check is answered before the host is ready.
+  const BOOT_WITH_CHECK_ALONGSIDE = ["register", "ensure", "ready", "publish"];
+
+  // 1.7.0 installed and nothing running. A register starts whatever is
+  // installed. `events` is the order of the steps a person waits on; "ready"
+  // is the moment a readiness wait succeeds.
+  function stageDownHost(ensure: Ensure): {
+    readonly controller: HostController;
+    readonly events: string[];
+    /** Resolves when `host ensure` is spawned. */
+    readonly spawned: Promise<void>;
+    /** Resolves when a host is first published. */
+    readonly published: Promise<void>;
+    /** Resolves when the start reads the running version, its last step. */
+    readonly startDone: Promise<void>;
+    /** Keeps every readiness wait pending until the returned call. */
+    readonly holdReadiness: () => () => void;
+  } {
+    const events: string[] = [];
+    const spawned = deferred<void>();
+    const published = deferred<void>();
+    const startDone = deferred<void>();
+    let readiness = Promise.resolve();
+    let started = "none";
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    vi.mocked(registerHostLoginItem).mockImplementation(async () => {
+      events.push("register");
+      started = readInstallRecordVersion("production") ?? "none";
+      writePidMetadata("production", { version: started, pid: process.pid });
+      return "enabled";
+    });
+    vi.mocked(waitForHostReady).mockImplementation(async () => {
+      const version = started;
+      await readiness;
+      events.push("ready");
+      return {
+        ready: true,
+        version,
+        pid: process.pid,
+        startedAt: "2026-01-01T00:00:00.000Z",
+        reason: "ready",
+      };
+    });
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      expect(opts.args.slice(0, 2)).toEqual(["host", "ensure"]);
+      events.push("ensure");
+      spawned.resolve();
+      return ensure();
+    });
+    const lifecycle = fakeHostLifecycle();
+    const reload = lifecycle.reloadSnapshotFromDisk;
+    const controller = newControllerWithLifecycle(
+      {
+        ...lifecycle,
+        reloadSnapshotFromDisk: async () => {
+          events.push("publish");
+          published.resolve();
+          return reload();
+        },
+      },
+      async () => {
+        startDone.resolve();
+        return true;
+      },
+    );
+    return {
+      controller,
+      events,
+      spawned: spawned.promise,
+      published: published.promise,
+      startDone: startDone.promise,
+      holdReadiness: () => {
+        const held = deferred<void>();
+        readiness = held.promise;
+        return () => held.resolve();
+      },
+    };
+  }
+
+  function converge(controller: HostController) {
+    return controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+  }
+
+  it("spawns `host ensure` after the register and while the host is still booting, and reports ok once it is ready", async () => {
+    const { controller, events, spawned, holdReadiness } =
+      stageDownHost(noopEnsure);
+    const becomeReady = holdReadiness();
+
+    const outcome = converge(controller);
+    await spawned;
+
+    expect(events).toEqual(["register", "ensure"]);
+    becomeReady();
+    await expect(outcome).resolves.toEqual({
+      kind: "ok",
+      value: { running: true, version: "1.7.0" },
+    });
+    expect(events).toEqual(BOOT_WITH_CHECK_ALONGSIDE);
+  });
+
+  it("restarts onto the bytes an early check installed only after the start has settled", async () => {
+    const { controller, events, spawned, holdReadiness } =
+      stageDownHost(replacingEnsure);
+    const becomeReady = holdReadiness();
+
+    const outcome = converge(controller);
+    await spawned;
+    // A full event-loop turn: the check has answered and been read.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(events).toEqual(["register", "ensure"]);
+    becomeReady();
+    await expect(outcome).resolves.toEqual({
+      kind: "ok",
+      value: { running: true, version: "1.8.0" },
+    });
+    expect(events).toEqual([
+      ...BOOT_WITH_CHECK_ALONGSIDE,
+      "register",
+      "ready",
+      "publish",
+    ]);
+  });
+
+  it("restarts nothing when a no-op check answers after the host is ready", async () => {
+    const stage = stageDownHost(async () => {
+      await stage.startDone;
+      return noopEnsure();
+    });
+
+    await expect(converge(stage.controller)).resolves.toEqual({
+      kind: "ok",
+      value: { running: true, version: "1.7.0" },
+    });
+    expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+  });
+
+  it("still runs the check when the start ends before any register, and reports the start's deferral", async () => {
+    const { events } = stageDownHost(noopEnsure);
+    const controller = newControllerWithLockTiming(
+      "production",
+      async () => true,
+      150,
+      25,
+    );
+    const held = await acquireDesktopCliLock({
+      lockPath: cliLockPath("production"),
+      reason: "test-held-elsewhere",
+      waitMs: 0,
+      pollIntervalMs: 25,
+    });
+    if (held.kind !== "acquired") {
+      throw new Error("failed to seed a held lock for this test");
+    }
+
+    const outcome = await converge(controller);
+
+    expect(outcome.kind).toBe("deferred");
+    expect(events).toEqual(["ensure"]);
+    await held.handle.release();
+  });
+
+  it("recovers a withdrawn version that cannot start with the activation that follows the failed start", async () => {
+    const checked = deferred<void>();
+    const { controller, events, spawned } = stageDownHost(async () => {
+      const answer = await replacingEnsure();
+      checked.resolve();
+      return answer;
+    });
+    // Both of the start's cycles time out with nothing published; the cycle
+    // after them comes up.
+    let registers = 0;
+    vi.mocked(registerHostLoginItem).mockImplementation(async () => {
+      events.push("register");
+      registers += 1;
+      if (registers === 3) {
+        writePidMetadata("production", { version: "1.8.0", pid: process.pid });
+      }
+      return "enabled";
+    });
+    vi.mocked(waitForHostReady).mockImplementation(async () => {
+      await spawned;
+      await checked.promise;
+      if (registers < 3) {
+        events.push("timed out");
+        return NOT_READY;
+      }
+      events.push("ready");
+      return {
+        ready: true,
+        version: "1.8.0",
+        pid: process.pid,
+        startedAt: "2026-01-01T00:00:00.000Z",
+        reason: "ready",
+      };
+    });
+
+    await expect(converge(controller)).resolves.toEqual({
+      kind: "ok",
+      value: { running: true, version: "1.8.0" },
+    });
+    expect(events.filter((event) => event !== "publish")).toEqual([
+      "register",
+      "ensure",
+      "timed out",
+      "register",
+      "timed out",
+      "register",
+      "ready",
+    ]);
+  });
+
+  it("does not restart again when the start's own retry already runs the bytes the check installed", async () => {
+    const checked = deferred<void>();
+    const { controller } = stageDownHost(async () => {
+      const answer = await replacingEnsure();
+      checked.resolve();
+      return answer;
+    });
+    // The first cycle times out with nothing published; the retry, which reads
+    // the replaced install record, comes up.
+    let registers = 0;
+    vi.mocked(registerHostLoginItem).mockImplementation(async () => {
+      registers += 1;
+      if (registers === 2) {
+        writePidMetadata("production", { version: "1.8.0", pid: process.pid });
+      }
+      return "enabled";
+    });
+    vi.mocked(waitForHostReady).mockImplementation(async () => {
+      await checked.promise;
+      return registers < 2
+        ? NOT_READY
+        : {
+            ready: true,
+            version: "1.8.0",
+            pid: process.pid,
+            startedAt: "2026-01-01T00:00:00.000Z",
+            reason: "ready",
+          };
+    });
+
+    await expect(converge(controller)).resolves.toEqual({
+      kind: "ok",
+      value: { running: true, version: "1.8.0" },
+    });
+    expect(registerHostLoginItem).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts the host again when it went down while a no-op check ran", async () => {
+    const stage = stageDownHost(async () => {
+      await stage.startDone;
+      removePidMetadata("production");
+      return noopEnsure();
+    });
+
+    await expect(converge(stage.controller)).resolves.toEqual({
+      kind: "ok",
+      value: { running: true, version: "1.7.0" },
+    });
+    expect(registerHostLoginItem).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    {
+      refusal: "a generic CLI failure",
+      code: "E_SOMETHING_ELSE",
+      expected: { kind: "failed", errorCode: "E_SOMETHING_ELSE" },
+    },
+    {
+      refusal: "E_HOST_BUSY over a turn in flight",
+      code: "E_HOST_BUSY",
+      expected: { kind: "busy", continuation: "retry-with-force" },
+    },
+  ])(
+    "reports the check refusing with $refusal and leaves the started host running",
+    async ({ code, expected }) => {
+      const { controller } = stageDownHost(async () => {
+        throw new TraycerCliError(code, "ensure refused");
+      });
+
+      const outcome = await converge(controller);
+
+      expect(outcome).toMatchObject(expected);
+      expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+      expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+    },
+  );
+
+  it("leaves a busy host running when the check installed other bytes, as an update-forced restart does today", async () => {
+    vi.mocked(probeHostActivityBusy).mockResolvedValue(true);
+    const { controller } = stageDownHost(replacingEnsure);
+
+    const outcome = await converge(controller);
+
+    expect(outcome).toMatchObject({ kind: "busy", continuation: "activate" });
+    expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+    expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+  });
+
+  it("has the host published while a check that takes 10s to fail open is still pending", async () => {
+    const { controller, spawned, published } = stageDownHost(
+      () =>
+        new Promise((resolve) => {
+          setTimeout(() => resolve(noopEnsure()), 10_000);
+        }),
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let settled = false;
+      const outcome = converge(controller).finally(() => {
+        settled = true;
+      });
+      await spawned;
+      await published;
+
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(outcome).resolves.toEqual({
+        kind: "ok",
+        value: { running: true, version: "1.7.0" },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports the activation failure when both start attempts time out and the check is a no-op", async () => {
+    const { controller, events } = stageDownHost(noopEnsure);
+    // The host never comes up, so it publishes nothing.
+    vi.mocked(registerHostLoginItem).mockImplementation(async () => {
+      events.push("register");
+      return "enabled";
+    });
+    vi.mocked(waitForHostReady).mockResolvedValue(NOT_READY);
+
+    const outcome = await converge(controller);
+
+    expect(outcome).toMatchObject({
+      kind: "failed",
+      message: expect.stringContaining("pid metadata never appeared"),
+    });
+    expect(registerHostLoginItem).toHaveBeenCalledTimes(2);
+    expect(events.filter((event) => event === "ensure")).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      when: "the converge is forced",
+      force: true,
+      policy: "keep-installed" as const,
+      arrange: (): void => {},
+    },
+    {
+      when: "the converge seeks a version",
+      force: false,
+      policy: "pinned-minimum" as const,
+      arrange: (): void => {},
+    },
+    {
+      when: "nothing is installed",
+      force: false,
+      policy: "keep-installed" as const,
+      arrange: (): void => {
+        rmSync(getHostFsLayout("production").installRecordFile);
+      },
+    },
+    {
+      when: "the host is already reachable",
+      force: false,
+      policy: "keep-installed" as const,
+      arrange: (): void => {
+        writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+      },
+    },
+  ])("runs the check first when $when", async ({ force, policy, arrange }) => {
+    const { controller, events } = stageDownHost(noopEnsure);
+    arrange();
+
+    await controller.convergeReady(force, { kind: "background" }, policy);
+
+    expect(events[0]).toBe("ensure");
   });
 });
 
