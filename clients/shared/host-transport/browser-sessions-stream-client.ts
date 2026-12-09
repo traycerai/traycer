@@ -149,10 +149,10 @@ export class BrowserSessionsStreamClient {
 
   /**
    * Whether this session negotiated `browser.sessions@2.7`, so the home
-   * answers a remote partition's named removal once its slice holds it.
-   * `false` until the handshake settles.
+   * answers a named removal, of the primary jar or of a remote partition,
+   * once it holds it. `false` until the handshake settles.
    */
-  supportsRemotePartitionRemovalAnswers(): boolean {
+  supportsRemovalAnswers(): boolean {
     return this.supportsV2Minor(7);
   }
 

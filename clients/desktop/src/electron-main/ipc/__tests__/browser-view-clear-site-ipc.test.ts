@@ -228,6 +228,8 @@ vi.mock("../../browser-view/browser-session", () => {
     return created;
   };
   return {
+    browserPrimaryRemovalGeneration: () => 0,
+    browserPrimarySiteRemovedSince: () => false,
     durablePrimaryPartition: durable,
     setBrowserPrimaryAccount: vi.fn((userId: string | null) => {
       const changed = fixture.account !== userId;

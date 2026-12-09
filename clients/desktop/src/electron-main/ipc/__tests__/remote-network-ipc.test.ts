@@ -348,6 +348,8 @@ vi.mock("../../browser-view/browser-session", async () => {
   const { isBrowserSavedLoginsEnabled } =
     await import("../../browser-view/storage/browser-saved-logins");
   return {
+    browserPrimaryRemovalGeneration: () => 0,
+    browserPrimarySiteRemovedSince: () => false,
     durablePrimaryPartition: () => "persist:traycer-browser",
     setBrowserPrimaryAccount: vi.fn(() => true),
     BROWSER_VIEW_EPHEMERAL_PARTITION: "traycer-browser-ephemeral",
@@ -1254,6 +1256,10 @@ describe("remote-network IPC wiring", () => {
       tabs: port,
       connectionId: () => "connection-1",
       forgetLedgerAcked: () => 0,
+      primaryJarGate: () => ({
+        unansweredRemovalSites: null,
+        removalGeneration: 0,
+      }),
       homePartitionGate: () => null,
       sendFrame: (frame) => sent.push(frame),
       onTabBound: () => undefined,

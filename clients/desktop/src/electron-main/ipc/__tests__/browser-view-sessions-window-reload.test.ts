@@ -100,6 +100,8 @@ vi.mock("../../app/cert-trust", () => ({
 }));
 
 vi.mock("../../browser-view/browser-session", () => ({
+  browserPrimaryRemovalGeneration: () => 0,
+  browserPrimarySiteRemovedSince: () => false,
   createBrowserViewWebPreferences: vi.fn((request: unknown) => ({ request })),
   cancelBrowserViewDownload: vi.fn(),
   setBrowserViewOnScreenProbe: vi.fn(),

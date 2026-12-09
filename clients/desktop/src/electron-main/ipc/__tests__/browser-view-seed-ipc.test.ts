@@ -4,8 +4,13 @@ import type {
   BrowserStorageState,
 } from "@traycer/protocol/host/browser/contracts";
 import type {
+  BrowserSessionsJarPort,
+  BrowserSessionsRegistryDeps,
+} from "../../browser-sessions/browser-sessions-owner";
+import type {
   BrowserViewEnsureTab,
   BrowserViewHomePartitionGate,
+  BrowserViewPrimaryJarGate,
   BrowserViewSeed,
 } from "../../browser-view/browser-view-port";
 import type {
@@ -44,6 +49,8 @@ const fixture = vi.hoisted(() => ({
   connectionId: "connection-1" as string | null,
   /** The "Save website sessions on this computer" setting. */
   saveLogins: true,
+  /** Each site this desktop's own jar removed a cookie of, in order. */
+  primaryRemovals: [] as string[],
   userDataDir: "/tmp/traycer-desktop-seed-test-0",
 }));
 
@@ -120,6 +127,28 @@ vi.mock(
   },
 );
 
+/** The jar port the registered IPC gave the stream owner. */
+const sessionsJar = vi.hoisted(() => ({
+  latest: null as BrowserSessionsJarPort | null,
+}));
+
+vi.mock(
+  "../../browser-sessions/browser-sessions-owner",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../browser-sessions/browser-sessions-owner")
+      >();
+    class RecordedRegistry extends actual.BrowserSessionsRegistry {
+      constructor(deps: BrowserSessionsRegistryDeps) {
+        super(deps);
+        sessionsJar.latest = deps.jar;
+      }
+    }
+    return { ...actual, BrowserSessionsRegistry: RecordedRegistry };
+  },
+);
+
 vi.mock("../../browser-view/browser-view-manager", () => ({
   BrowserViewManager: class {
     constructor(options: {
@@ -138,6 +167,10 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
 vi.mock("../../browser-view/browser-session", () => {
   const durableSession = { partition: fixture.durablePartition };
   return {
+    // The durable jar's removal marks, as the cookie observer feeds them.
+    browserPrimaryRemovalGeneration: () => fixture.primaryRemovals.length,
+    browserPrimarySiteRemovedSince: (site: string, generation: number) =>
+      fixture.primaryRemovals.slice(generation).includes(site),
     durablePrimaryPartition: () => fixture.durablePartition,
     setBrowserPrimaryAccount: vi.fn(() => true),
     createBrowserViewWebPreferences: vi.fn(() => ({})),
@@ -295,6 +328,7 @@ async function seedInto(
     cookies,
     origins,
     forgetLedgerAcked: await ackedOnArrival(),
+    primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
     homePartition: null,
   });
 }
@@ -425,6 +459,7 @@ describe("createElectronTab storage seed", () => {
     fixture.retained = [];
     fixture.connectionId = "connection-1";
     fixture.saveLogins = true;
+    fixture.primaryRemovals = [];
     // A fresh userData directory and module registry per test: the forget
     // ledger is real and persists both on disk and in module state, so the
     // custody marks one test records must not decide the next test's
@@ -473,6 +508,7 @@ describe("createElectronTab storage seed", () => {
           cookies: [seedCookie("sid", {})],
           origins: [],
           forgetLedgerAcked: 0,
+          primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
           homePartition: null,
         },
         connectionId: fixture.connectionId,
@@ -590,6 +626,7 @@ describe("createElectronTab storage seed", () => {
         cookies: [seedCookie("sid", {})],
         origins: [ORIGIN],
         forgetLedgerAcked: await ackedOnArrival(),
+        primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
         homePartition: null,
       };
       // The home prunes and acks while the tab is still being placed.
@@ -697,6 +734,93 @@ describe("createElectronTab storage seed", () => {
     expect(fixture.retained).toEqual([ORIGIN.origin]);
   });
 
+  describe("into this desktop's own jar", () => {
+    /** What a write arriving now is held to, given the sites still unanswered. */
+    const primaryJarOnArrival = (
+      unansweredRemovalSites: readonly string[] | null,
+    ): BrowserViewPrimaryJarGate => ({
+      unansweredRemovalSites,
+      removalGeneration: fixture.primaryRemovals.length,
+    });
+
+    it("lands nothing, localStorage included, from a seed for a site this jar removed: unanswered when the create arrived, or removed since", async () => {
+      const { apply } = await registerSeedPath();
+      // The durable jar's own session: a seed bound anywhere else is not
+      // held to this jar's removals.
+      const { ensureBrowserViewSessionForPartition } =
+        await import("../../browser-view/browser-session");
+      const durable = ensureBrowserViewSessionForPartition(
+        fixture.durablePartition,
+      );
+      const seedHeldTo = async (
+        primaryJar: BrowserViewPrimaryJarGate,
+      ): Promise<BrowserViewSeed> => ({
+        cookies: [seedCookie("sid", {})],
+        origins: [ORIGIN],
+        forgetLedgerAcked: await ackedOnArrival(),
+        primaryJar,
+        homePartition: null,
+      });
+
+      // A sign-out the home had not answered on this connection.
+      expect(
+        await apply(
+          durable,
+          await seedHeldTo(primaryJarOnArrival(["example.test"])),
+        ),
+      ).toBeNull();
+      // One made while the tab was being placed.
+      const placing = await seedHeldTo(primaryJarOnArrival([]));
+      fixture.primaryRemovals.push("example.test");
+      expect(await apply(durable, placing)).toBeNull();
+      expect(fixture.merged).toEqual([]);
+      expect(fixture.retained).toEqual([]);
+      expect(await seedRefusalLines()).toEqual([
+        refusalLine("removal-unanswered"),
+        refusalLine("removal-unanswered"),
+      ]);
+
+      // Answered, and with no removal since: it lands, as does one held
+      // only for another site.
+      expect(
+        await apply(
+          durable,
+          await seedHeldTo(primaryJarOnArrival(["other.test"])),
+        ),
+      ).toEqual({ cookies: [], origins: [ORIGIN] });
+      expect(fixture.merged).toEqual([{ name: "sid", domain: "example.test" }]);
+    });
+
+    it("lands nothing from an observed sign-in for a site this jar removed: unanswered when it arrived, or removed since", async () => {
+      await registerSeedPath();
+      const jar = sessionsJar.latest;
+      if (jar === null) throw new Error("The stream owner was given no jar");
+      // Each on its own connection, so none is priced against another's
+      // replay budget.
+      const observe = (
+        connectionId: string,
+        primaryJar: BrowserViewPrimaryJarGate,
+      ): Promise<void> =>
+        jar.applyObservedProfile({
+          connectionId,
+          forgetLedgerAcked: 0,
+          primaryJar,
+          hostId: "host-1",
+          domain: "example.test",
+          cookies: [seedCookie("sid", {})],
+        });
+
+      await observe("connection-1", primaryJarOnArrival(["example.test"]));
+      const waiting = primaryJarOnArrival([]);
+      fixture.primaryRemovals.push("example.test");
+      await observe("connection-2", waiting);
+      expect(fixture.merged).toEqual([]);
+
+      await observe("connection-3", primaryJarOnArrival(["other.test"]));
+      expect(fixture.merged).toEqual([{ name: "sid", domain: "example.test" }]);
+    });
+  });
+
   describe("into a home's partition", () => {
     it.each([
       {
@@ -733,6 +857,7 @@ describe("createElectronTab storage seed", () => {
           cookies: [seedCookie("sid", {})],
           origins: [ORIGIN],
           forgetLedgerAcked: 0,
+          primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
           homePartition: homePartitionOnArrival(networks, unanswered),
         };
         await after(networks);
@@ -762,6 +887,7 @@ describe("createElectronTab storage seed", () => {
           cookies: [seedCookie("sid", {})],
           origins: [],
           forgetLedgerAcked: 0,
+          primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
           homePartition,
         });
       }

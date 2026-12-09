@@ -74,6 +74,14 @@ export interface BrowserCookieChangeObserverOptions {
    * announced through {@link BrowserCookieChangeObserver.noteAppliedKeys}.
    */
   readonly onLocalCookieWrite: (key: BrowserCookieKey) => void;
+  /**
+   * This jar removed a cookie of `site`, its registrable domain: reported as
+   * the jar performs the removal, not when its window closes, so a host's
+   * write that is older than it and lands meanwhile is seen as older.
+   * Chromium's housekeeping and a refresh, whose insert sets the key again,
+   * are not reported.
+   */
+  readonly onSiteRemoval: (site: string) => void;
   /** Wall clock. It stamps `issuedAt`, which the host orders captures by. */
   readonly now: () => number;
   /**
@@ -483,6 +491,13 @@ export class BrowserCookieChangeObserver {
     // the logout CLAIM is withheld.
     const window = this.windows.get(scope) ?? this.openWindow(scope);
     window.quietTimer.refresh();
+    if (
+      removed &&
+      !HOUSEKEEPING_REMOVAL_CAUSES.has(cause) &&
+      cause !== "overwrite"
+    ) {
+      this.options.onSiteRemoval(scope);
+    }
     if (normalized === null) return;
     const keyId = cookieKeyId(normalized);
     if (!removed) {

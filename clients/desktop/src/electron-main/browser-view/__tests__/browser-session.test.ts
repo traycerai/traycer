@@ -109,6 +109,7 @@ vi.mock("electron", () => ({
 }));
 
 vi.mock("../../app/logger", () => ({
+  isDebugEnabled: () => false,
   log: {
     info: vi.fn(),
     warn: vi.fn(),
@@ -272,6 +273,12 @@ class FakeJarSession extends FakePolicySession {
   /** A cookie read from disk when the jar loads: Chromium reports nothing. */
   seed(cookie: Cookie): void {
     this.jar.push(cookie);
+  }
+
+  /** A site's sign-out: a `Set-Cookie` with a past date. */
+  signOut(cookie: Cookie): void {
+    this.jar = this.jar.filter((held) => held !== cookie);
+    this.emitChange(cookie, "expired-overwrite", true);
   }
 
   override clearStorageData(): Promise<void> {
@@ -1089,6 +1096,31 @@ describe("each account's own durable jar", () => {
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
 
     expect(domains).toEqual(["b.test"]);
+  });
+
+  it("marks a sign-out in the signed-in account's jar as it happens, before its delta goes", async () => {
+    const mod = await import("../browser-session");
+    mod.setBrowserPrimaryAccount("user-a");
+    mod.ensureBrowserViewSession(PRIMARY);
+    const jar = jarOf(mod.browserViewPartitionForAccount("user-a"));
+    const session = persistentCookie("user_session", "github.com");
+    jar.seed(session);
+    const arrived = mod.browserPrimaryRemovalGeneration();
+
+    jar.signOut(session);
+
+    expect(mod.browserPrimarySiteRemovedSince("github.com", arrived)).toBe(
+      true,
+    );
+    expect(mod.browserPrimarySiteRemovedSince("gitlab.com", arrived)).toBe(
+      false,
+    );
+    expect(
+      mod.browserPrimarySiteRemovedSince(
+        "github.com",
+        mod.browserPrimaryRemovalGeneration(),
+      ),
+    ).toBe(false);
   });
 
   it("empties the jar every account shared without reporting its cookies as sign-outs", async () => {
