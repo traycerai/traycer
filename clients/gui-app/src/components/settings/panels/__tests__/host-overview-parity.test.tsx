@@ -396,13 +396,6 @@ async function renderOverviewSnapshot(options: {
     // `SHARED_ROW_NAME`.
     .split(options.hostId)
     .join("<HOST_ID>")
-    // The Ports tab's port-forwards read never settles in this fixture, so its
-    // loading line renders `AgentSpinningDots`' braille glyph the whole
-    // time — real-clock-driven, one 80ms frame at a
-    // time, so which frame two SEQUENTIAL renders land on is not a fact about
-    // local/remote parity. Normalized for the same reason the host id is:
-    // real variance the comparison must not fail on.
-    .replace(/[⠀-⣿]/gu, "<SPINNER_FRAME>")
     .replace(/\s+/gu, " ")
     .trim();
 
