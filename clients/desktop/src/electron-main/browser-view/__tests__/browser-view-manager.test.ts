@@ -4978,6 +4978,41 @@ describe("BrowserViewManager native tab lifecycle", () => {
       });
     });
 
+    it.each(["tile", "menu"])(
+      "names the page a %s Reload left it on, not an address the Reload discarded",
+      async (door) => {
+        const harness = createHarness();
+        const { capability, view } = await attachNativeTab(
+          harness,
+          "window-1",
+          BASE_KEY,
+          PAGE,
+        );
+        view.nextLoadURLDeferred = Promise.withResolvers<void>();
+        await harness.manager.controlElectronTab("window-1", {
+          ...capability,
+          action: { kind: "navigate", url: "https://typed.example/" },
+          origin: "tileChrome",
+        });
+        if (door === "menu") {
+          expect(harness.manager.reloadBrowserTab(view.id, false)).toBe(true);
+        } else {
+          await harness.manager.controlElectronTab("window-1", {
+            ...capability,
+            action: { kind: "reload" },
+            origin: "tileChrome",
+          });
+        }
+
+        view.emit("render-process-gone", {}, { reason: "crashed" });
+
+        expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
+          status: "dead",
+          url: PAGE,
+        });
+      },
+    );
+
     it("stays dead: the crash alone does not tell its home", async () => {
       const harness = createHarness();
       await crashedTab(harness);

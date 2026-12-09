@@ -1542,7 +1542,12 @@ export class BrowserViewManager {
     return true;
   }
 
+  /**
+   * Every reload, the tile's and the menu's: it discards any address still
+   * loading, as Stop does.
+   */
   private reloadGuest(entry: BrowserViewEntry, ignoreCache: boolean): void {
+    entry.requestedUrl = entry.currentUrl;
     this.debugSessions
       .ensure(entry)
       .reloadGuest(ignoreCache)
