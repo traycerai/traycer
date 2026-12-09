@@ -77,6 +77,7 @@ import {
   usePanelHeaderSearchSlot,
   usePanelHeaderSearchStore,
 } from "@/stores/epics/panel-header-search-store";
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { SidebarContent } from "@/components/ui/sidebar";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -241,6 +242,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
     searchActive,
     results: allResults,
     response,
+    computerNeeded,
     isUnsupported,
     isError,
     isFetching,
@@ -374,6 +376,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
 
   const statusMessage = deriveArtifactSearchStatusMessage({
     searchActive,
+    computerNeeded,
     isUnsupported,
     isError,
     response,
@@ -419,6 +422,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
         <ArtifactSearchResultsRegion
           epicId={epicId}
           listboxId={listboxId}
+          computerNeeded={computerNeeded}
           isUnsupported={isUnsupported}
           isError={isError}
           isPending={response === null}
@@ -439,6 +443,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
 interface ArtifactSearchResultsRegionProps {
   readonly epicId: string;
   readonly listboxId: string;
+  readonly computerNeeded: boolean;
   readonly isUnsupported: boolean;
   readonly isError: boolean;
   readonly isPending: boolean;
@@ -456,6 +461,11 @@ interface ArtifactSearchResultsRegionProps {
 }
 
 function ArtifactSearchResultsRegion(props: ArtifactSearchResultsRegionProps) {
+  if (props.computerNeeded) {
+    return (
+      <ComputerNeededState testId="epic-artifact-search-computer-needed" />
+    );
+  }
   if (props.isUnsupported) {
     return (
       <SidebarPanelEmptyState

@@ -175,7 +175,12 @@ const mocks = vi.hoisted(() => {
       >(),
     navigateToTabIntent:
       vi.fn<(navigate: unknown, intent: unknown, source: unknown) => void>(),
-    readiness: { ready: true, listeners: new Set<() => void>() },
+    readiness: {
+      ready: true,
+      // The peer the click asks to look the agent up.
+      hostId: "host-test",
+      listeners: new Set<() => void>(),
+    },
     agentRoles: { enabled: true, listeners: new Set<() => void>() },
     drawLegacyAgent: false,
     freezeDrawnClaim: false,
@@ -326,7 +331,7 @@ vi.mock("@/hooks/host/use-reactive-host-readiness", async () => {
         () => mocks.readiness.ready,
       );
       return {
-        hostId: "host-test",
+        hostId: mocks.readiness.hostId,
         isReady,
         hasRpcEndpoint: true,
         canExecute: isReady,
@@ -645,6 +650,7 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false } },
   });
   mocks.readiness.ready = true;
+  mocks.readiness.hostId = "host-test";
   mocks.agentRoles.enabled = true;
   mocks.roleClaims.current = {};
   mocks.freezeDrawnClaim = false;
@@ -2926,6 +2932,49 @@ describe("a click on a chip drawn by a prefix, with another chat listed since th
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(mocks.request).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      peer: "Traycer cloud",
+      hostId: POOL_HOST_ID,
+      notice: "Connect a computer to look up this agent.",
+      action: "Connect a computer" as string | null,
+    },
+    {
+      peer: "a computer",
+      hostId: HOST_ID,
+      notice: "This computer can’t look up this agent.",
+      action: null,
+    },
+  ])(
+    "says what $peer lacks when its handshake states no resolver",
+    async ({ hostId, notice, action }) => {
+      mocks.readiness.hostId = hostId;
+      recordNegotiatedHostMethods(hostId, ["agent.resolveReference"]);
+      const handle = openEpicListing({ chats: [CHAT_A] });
+      renderMarkdown(handle, `Ask ${PREFIX} now.`);
+      const chip = await chipOfChatA();
+      act(() => {
+        recordNegotiatedHostMethods(hostId, ["epic.listTasks"]);
+      });
+      act(() => {
+        listChatB(handle, COMPETING.publicId);
+        fireEvent.click(chip);
+      });
+
+      expect(toastError).toHaveBeenCalledTimes(1);
+      const [message, options] = toastError.mock.calls[0];
+      expect(message).toBe(notice);
+      const offered = options?.action;
+      expect(
+        typeof offered === "object" && offered !== null && "label" in offered
+          ? offered.label
+          : null,
+      ).toBe(action);
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(mocks.request).not.toHaveBeenCalled();
+    },
+  );
 
   it("opens an owned chip offline when the chat listed since does not share the prefix", async () => {
     await clickOfflineAsChatBLists(CHAT_A.userId, UNRELATED.publicId);

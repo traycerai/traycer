@@ -373,6 +373,7 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
 // client to serve cloud reads.
 vi.mock("@/hooks/epic/use-epic-search-artifacts-query", () => ({
   useEpicSearchArtifacts: () => ({
+    computerNeeded: false,
     isSuccess: false,
     isError: false,
     isFetching: false,
