@@ -195,11 +195,12 @@ afterEach(() => {
   setDesktopWindowOnScreen(true);
   __resetDocumentVisibilitySubscribersForTests();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
 describe("subscribeStatusAnimation", () => {
-  it("drives every subscribed writer from one shared interval", () => {
+  it("drives every subscribed writer from one shared timer", () => {
     const calls1: number[] = [];
     const calls2: number[] = [];
     const unsubscribe1 = subscribeStatusAnimation(
@@ -213,7 +214,7 @@ describe("subscribeStatusAnimation", () => {
       null,
     );
 
-    // Two subscribers, ONE interval - not one each.
+    // Two subscribers, ONE timer - not one each.
     expect(vi.getTimerCount()).toBe(1);
 
     act(() => {
@@ -238,7 +239,7 @@ describe("subscribeStatusAnimation", () => {
     unsubscribe2();
   });
 
-  it("stops the interval once the last writer unsubscribes and resumes without resetting elapsed time", () => {
+  it("stops the timer once the last writer unsubscribes and resumes without resetting elapsed time", () => {
     const unsubscribe = subscribeStatusAnimation(
       () => {},
       STATUS_ANIMATION_TICK_MS,
@@ -367,7 +368,7 @@ describe("subscribeStatusAnimation", () => {
       null,
     );
 
-    // Registered, but the interval refuses to start while reduced motion matches.
+    // Registered, but the timer refuses to start while reduced motion matches.
     expect(vi.getTimerCount()).toBe(0);
 
     act(() => {
@@ -426,41 +427,127 @@ describe("subscribeStatusAnimation", () => {
     unsubscribePulse();
   });
 
-  it("normalizes a requested cadence to the nearest multiple of the tick", () => {
-    const snapToSmoothCalls: number[] = [];
-    const snapToPulseCalls: number[] = [];
-    // 50 / STATUS_ANIMATION_TICK_MS (40) = 1.25, rounds to 1 tick -> snaps
-    // down to 40: called on every tick, same as the smooth cadence.
-    const unsubscribeSnapToSmooth = subscribeStatusAnimation(
-      (elapsed) => snapToSmoothCalls.push(elapsed),
-      50,
-      null,
-    );
-    // 90 / STATUS_ANIMATION_TICK_MS (40) = 2.25, rounds to 2 ticks -> snaps
-    // to 80: called on every second tick, same as the pulse cadence.
-    const unsubscribeSnapToPulse = subscribeStatusAnimation(
-      (elapsed) => snapToPulseCalls.push(elapsed),
-      90,
-      null,
-    );
+  it("ticks a writer at the first tick at or after every multiple of its cadence", () => {
+    const every50: number[] = [];
+    const every100: number[] = [];
+    subscribeStatusAnimation((elapsed) => every50.push(elapsed), 50, null);
+    subscribeStatusAnimation((elapsed) => every100.push(elapsed), 100, null);
 
     act(() => {
-      vi.advanceTimersByTime(STATUS_ANIMATION_TICK_MS * 4);
+      vi.advanceTimersByTime(160);
+    });
+    // Multiples 50, 100 and 150 land on ticks 80, 120 and 160.
+    expect(every50).toEqual([80, 120, 160]);
+
+    act(() => {
+      vi.advanceTimersByTime(240);
+    });
+    // Multiples 100, 200, 300 and 400 land on ticks 120, 200, 320 and 400.
+    expect(every100).toEqual([120, 200, 320, 400]);
+  });
+
+  it.each([0, -80, Number.NaN])(
+    "runs a writer whose cadence is %s on every tick",
+    (cadenceMs) => {
+      const calls: number[] = [];
+      subscribeStatusAnimation(
+        (elapsed) => calls.push(elapsed),
+        cadenceMs,
+        null,
+      );
+
+      act(() => {
+        vi.advanceTimersByTime(STATUS_ANIMATION_TICK_MS * 3);
+      });
+      expect(calls).toEqual([40, 80, 120]);
+    },
+  );
+
+  it("sleeps through a tick where no writer is due, and still counts it", () => {
+    const calls: number[] = [];
+    subscribeStatusAnimation((elapsed) => calls.push(elapsed), 80, null);
+    const startedAt = performance.now();
+
+    act(() => {
+      vi.advanceTimersToNextTimer();
+    });
+    expect(performance.now() - startedAt).toBe(80);
+    expect(calls).toEqual([80]);
+
+    // Halfway to the next wakeup the clock reads the tick it slept through.
+    act(() => {
+      vi.advanceTimersByTime(40);
+    });
+    expect(statusAnimationElapsedMs()).toBe(120);
+    expect(calls).toEqual([80]);
+  });
+
+  it("keeps a writer on its own ticks while faster writers come and go, waking only as often as the writers left need", () => {
+    const first: number[] = [];
+    const steady: number[] = [];
+    const late: number[] = [];
+    const unsubscribeFirst = subscribeStatusAnimation(
+      (elapsed) => first.push(elapsed),
+      40,
+      null,
+    );
+    subscribeStatusAnimation((elapsed) => steady.push(elapsed), 80, null);
+
+    act(() => {
+      vi.advanceTimersByTime(120);
+    });
+    unsubscribeFirst();
+
+    // Only the 80 ms writer is left: the next wakeup is its tick at 160.
+    const leftAt = performance.now();
+    act(() => {
+      vi.advanceTimersToNextTimer();
+    });
+    expect(performance.now() - leftAt).toBe(40);
+    act(() => {
+      vi.advanceTimersToNextTimer();
+    });
+    expect(performance.now() - leftAt).toBe(120);
+
+    // A faster writer arriving while the clock sleeps towards 320 is ticked
+    // at 280, on the same grid.
+    act(() => {
+      vi.advanceTimersByTime(10);
+    });
+    subscribeStatusAnimation((elapsed) => late.push(elapsed), 40, null);
+    act(() => {
+      vi.advanceTimersByTime(150);
     });
 
-    expect(snapToSmoothCalls).toEqual([
-      STATUS_ANIMATION_TICK_MS,
-      STATUS_ANIMATION_TICK_MS * 2,
-      STATUS_ANIMATION_TICK_MS * 3,
-      STATUS_ANIMATION_TICK_MS * 4,
-    ]);
-    expect(snapToPulseCalls).toEqual([
-      STATUS_ANIMATION_TICK_MS * 2,
-      STATUS_ANIMATION_TICK_MS * 4,
-    ]);
+    expect(first).toEqual([40, 80, 120]);
+    expect(late).toEqual([280, 320, 360, 400]);
+    expect(steady).toEqual([80, 160, 240, 320, 400]);
+  });
 
-    unsubscribeSnapToSmooth();
-    unsubscribeSnapToPulse();
+  it("follows a late tick with a full cadence of sleep instead of catching up in a burst", () => {
+    const calls: number[] = [];
+    subscribeStatusAnimation((elapsed) => calls.push(elapsed), 80, null);
+
+    // A busy main thread: by the time the 80 ms timer runs, the wall clock is
+    // 200 ms further on.
+    const timerNow = performance.now.bind(performance);
+    let lateByMs = 0;
+    vi.spyOn(performance, "now").mockImplementation(
+      () => timerNow() + lateByMs,
+    );
+    lateByMs = 200;
+
+    act(() => {
+      vi.advanceTimersToNextTimer();
+    });
+    expect(calls).toEqual([80]);
+
+    const ranAt = performance.now();
+    act(() => {
+      vi.advanceTimersToNextTimer();
+    });
+    expect(performance.now() - ranAt).toBe(80);
+    expect(calls).toEqual([80, 160]);
   });
 });
 
@@ -574,7 +661,7 @@ describe("useStatusAnimation", () => {
     expect(clearCalls).toEqual([probeElement]);
   });
 
-  it("clears and stops the interval when reduced motion turns on mid-run, then resumes with a synchronous write and a new interval when it turns off", () => {
+  it("clears and stops the timer when reduced motion turns on mid-run, then resumes with a synchronous write and a new timer when it turns off", () => {
     // Install the listener-recording stub BEFORE the first render: the
     // module attaches its change listener only once, on the first
     // subscribe/render after a reset.
@@ -604,7 +691,7 @@ describe("useStatusAnimation", () => {
     });
 
     // The effect's cleanup ran: clear fired once with the element, and the
-    // interval stopped.
+    // timer stopped.
     expect(clearCalls).toEqual([probeElement]);
     expect(vi.getTimerCount()).toBe(0);
 
@@ -620,7 +707,7 @@ describe("useStatusAnimation", () => {
     });
 
     // Flipping off re-runs the effect: a synchronous write with the clock's
-    // current (frozen) elapsed time, and a fresh interval.
+    // current (frozen) elapsed time, and a fresh timer.
     expect(writes).toEqual([
       0,
       STATUS_ANIMATION_TICK_MS,
@@ -654,7 +741,7 @@ describe("useStatusAnimation", () => {
         <Probe write={write} clear={clear} />
       </PaneVisibilityContext.Provider>,
     );
-    // Hidden from the start: nothing written, no interval.
+    // Hidden from the start: nothing written, no timer.
     expect(writes).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
 
@@ -663,7 +750,7 @@ describe("useStatusAnimation", () => {
         <Probe write={write} clear={clear} />
       </PaneVisibilityContext.Provider>,
     );
-    // Shown: a synchronous write and a live interval.
+    // Shown: a synchronous write and a live timer.
     expect(writes).toEqual([0]);
     expect(vi.getTimerCount()).toBe(1);
     act(() => {
@@ -676,7 +763,7 @@ describe("useStatusAnimation", () => {
         <Probe write={write} clear={clear} />
       </PaneVisibilityContext.Provider>,
     );
-    // Hidden again: the element is cleared, the interval stops, no writes.
+    // Hidden again: the element is cleared, the timer stops, no writes.
     expect(cleared).toEqual([screen.getByTestId("probe")]);
     expect(vi.getTimerCount()).toBe(0);
     act(() => {
@@ -695,7 +782,7 @@ describe("status animation clock on-screen gating", () => {
     });
   }
 
-  it("does not tick a writer whose node is off screen and stops the interval when none is on screen", () => {
+  it("does not tick a writer whose node is off screen and stops the timer when none is on screen", () => {
     const io = installFakeIntersectionObserver();
     const node = document.createElement("div");
     const calls: number[] = [];
@@ -710,7 +797,7 @@ describe("status animation clock on-screen gating", () => {
     expect(vi.getTimerCount()).toBe(0);
     advanceTicks(5);
     expect(calls).toEqual([TICK]);
-    // The logical clock froze with the interval.
+    // The logical clock froze with the timer.
     expect(statusAnimationElapsedMs()).toBe(TICK);
   });
 
@@ -755,7 +842,7 @@ describe("status animation clock on-screen gating", () => {
     );
 
     io.report(hiddenNode, false);
-    // One writer is still on screen: the interval stays.
+    // One writer is still on screen: the timer stays.
     expect(vi.getTimerCount()).toBe(1);
     advanceTicks(2);
 
@@ -763,7 +850,7 @@ describe("status animation clock on-screen gating", () => {
     expect(hiddenCalls).toEqual([]);
   });
 
-  it("restarts the interval for a new writer after an off-screen writer unsubscribed", () => {
+  it("restarts the timer for a new writer after an off-screen writer unsubscribed", () => {
     const io = installFakeIntersectionObserver();
     const offScreen = document.createElement("div");
     const unsubscribeOffScreen = subscribeStatusAnimation(
@@ -860,7 +947,7 @@ describe("useStatusAnimation on-screen gating", () => {
 
   it("stops ticking a hook's element the shared observer reports off screen, and resumes at the shared phase", () => {
     const io = installFakeIntersectionObserver();
-    // Keeps the interval alive while the probe is off screen.
+    // Keeps the timer alive while the probe is off screen.
     subscribeStatusAnimation(() => undefined, TICK, null);
 
     const writes: number[] = [];
@@ -912,7 +999,7 @@ describe("useStatusAnimation host element swap", () => {
     expect(cleared).toEqual([oldNode]);
     expect(io.observed.has(oldNode)).toBe(false);
     expect(io.observed.has(newNode)).toBe(true);
-    // One interval, not one per node.
+    // One timer, not one per node.
     expect(vi.getTimerCount()).toBe(1);
 
     act(() => {
