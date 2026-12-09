@@ -197,9 +197,9 @@ export interface BrowserSessionsJarPort {
   releaseForgetLedgerConnection(connectionId: string): void;
   onForgetLedgerChanged(listener: () => void): { dispose: () => void };
   /**
-   * What the ledger every account shared, before each had its own, told this
-   * home and the home never acked, or null. It goes to this home alone, at
-   * attach, until the home acks it.
+   * What the ledger every account shared, before each had its own, still owes
+   * this home, or null: what it told this home and the home never acked, or
+   * all of it for a home it never named. Sent at attach until the home acks.
    */
   readLegacyForgets(hostId: string): BrowserForgetLedger | null;
   recordLegacyForgetAck(hostId: string): Promise<void>;

@@ -11,7 +11,7 @@ import {
   type StrictJsonFileStore,
 } from "../../app/json-file-store";
 import { clearLegacyBrowserViewJar } from "../browser-session";
-import { unackedLegacyForgetsByHost } from "./browser-forget-ledger";
+import { legacyForgetsOwed } from "./browser-forget-ledger";
 
 /**
  * Before each account had its own durable jar, every account on this computer
@@ -19,10 +19,12 @@ import { unackedLegacyForgetsByHost } from "./browser-forget-ledger";
  * per-account jars empties that jar and deletes that ledger, once, so no
  * account inherits another's sign-ins.
  *
- * What that ledger told a home and the home never acked is not dropped with
- * it. Each such home keeps its own pending digest, sent to that home alone on
- * each attach, whichever account is signed in, until it acks. No site goes to
- * a home it was not already addressed to.
+ * What that ledger still owed a home is not dropped with it. A home it named
+ * is owed the forgets it never acked; any other home is owed all of it, as
+ * that home's next attach would have been sent before. Each is sent at
+ * attach, whichever account is signed in, until that home acks, and the ack
+ * is kept against that home so nothing is sent to it again. No site goes
+ * anywhere the shared ledger would not have sent it.
  */
 
 const LEGACY_JAR_RETIRED_MARKER_FILE_NAME = "browser-legacy-jar-retired";
@@ -30,13 +32,19 @@ const LEGACY_FORGET_LEDGER_FILE_NAME = "browser-forget-ledger.json";
 const LEGACY_FORGETS_FILE_NAME = "browser-legacy-forgets.json";
 
 const legacyForgetsSchema = z.strictObject({
+  /** Every home named or acked, with what it is still owed: null for nothing. */
   homes: z.array(
-    z.strictObject({ hostId: z.string(), digest: browserForgetLedgerSchema }),
+    z.strictObject({
+      hostId: z.string(),
+      digest: browserForgetLedgerSchema.nullable(),
+    }),
   ),
+  /** What a home not in `homes` is owed: the whole shared ledger. */
+  unnamed: browserForgetLedgerSchema.nullable(),
 });
 type LegacyForgets = z.infer<typeof legacyForgetsSchema>;
 
-const NO_LEGACY_FORGETS: LegacyForgets = { homes: [] };
+const NO_LEGACY_FORGETS: LegacyForgets = { homes: [], unnamed: null };
 
 let store: StrictJsonFileStore<LegacyForgets> | null = null;
 let pending: LegacyForgets = NO_LEGACY_FORGETS;
@@ -70,8 +78,8 @@ export function retireLegacyBrowserJar(): Promise<boolean> {
 }
 
 /**
- * Every start, before any home can attach: each home's pending digest, taken
- * from the shared ledger the first time and read back after that. Taken only
+ * Every start, before any home can attach: what the shared ledger owes each
+ * home, taken from it the first time and read back after that. Taken only
  * while that ledger is still there, and never again once kept, so a home that
  * acked its share is not handed it back.
  */
@@ -90,13 +98,13 @@ export async function keepLegacyBrowserForgetsIn(
     pending = await store.load();
     return;
   }
-  pending = { homes: await unackedForgetsIn(paths.legacyLedgerPath) };
+  pending = await legacyForgetsOwedIn(paths.legacyLedgerPath);
   await store.saveStrict(pending);
 }
 
 /**
  * Empties the shared jar and deletes the shared ledger, once. True when this
- * call did. Refused until each home's pending digest is kept, so the marker,
+ * call did. Refused until what each home is owed is kept, so the marker,
  * written last, never stands for a retirement that dropped one; a clear that
  * fails leaves no marker, and the next start tries again.
  */
@@ -119,14 +127,22 @@ export async function retireLegacyBrowserJarOnce(
 export function legacyForgetsForHost(
   hostId: string,
 ): BrowserForgetLedger | null {
-  return pending.homes.find((home) => home.hostId === hostId)?.digest ?? null;
+  const home = pending.homes.find((entry) => entry.hostId === hostId);
+  return home === undefined ? pending.unnamed : home.digest;
 }
 
-/** `hostId` acked its share of the shared ledger, so nothing is owed it. */
+/**
+ * `hostId` acked what the shared ledger owed it. Kept as a row owed nothing
+ * rather than dropped, because a home with no row is owed all of it.
+ */
 export async function recordLegacyForgetAck(hostId: string): Promise<void> {
   if (legacyForgetsForHost(hostId) === null) return;
   pending = {
-    homes: pending.homes.filter((home) => home.hostId !== hostId),
+    homes: [
+      ...pending.homes.filter((home) => home.hostId !== hostId),
+      { hostId, digest: null },
+    ],
+    unnamed: pending.unnamed,
   };
   await store?.saveStrict(pending);
 }
@@ -136,15 +152,15 @@ export async function recordLegacyForgetAck(hostId: string): Promise<void> {
  * ledger's own reading of a corrupt file. Any other read failure throws, so
  * it is never taken for "nothing owed", and the next start takes it again.
  */
-async function unackedForgetsIn(
+async function legacyForgetsOwedIn(
   legacyLedgerPath: string,
-): Promise<LegacyForgets["homes"]> {
+): Promise<LegacyForgets> {
   let text: string;
   try {
     text = await readFile(legacyLedgerPath, "utf8");
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return [];
+      return NO_LEGACY_FORGETS;
     }
     throw error;
   }
@@ -152,9 +168,11 @@ async function unackedForgetsIn(
   try {
     raw = JSON.parse(text);
   } catch {
-    return [];
+    return NO_LEGACY_FORGETS;
   }
-  return [...(unackedLegacyForgetsByHost(raw) ?? [])];
+  const owed = legacyForgetsOwed(raw);
+  if (owed === null) return NO_LEGACY_FORGETS;
+  return { homes: [...owed.homes], unnamed: owed.unnamed };
 }
 
 async function fileExists(path: string): Promise<boolean> {

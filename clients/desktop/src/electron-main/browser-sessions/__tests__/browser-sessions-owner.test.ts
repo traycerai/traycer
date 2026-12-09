@@ -3689,14 +3689,17 @@ describe("what the ledger every account shared still owes each home", () => {
     };
     // The shared ledger as the last build left it: host-1 acked through
     // revision 1, so it never confirmed example.com's forget at 2; host-2
-    // confirmed it.
+    // confirmed both; host-3 was never named.
     await writeFile(
       paths.legacyLedgerPath,
       JSON.stringify({
         revision: 2,
         clearedThrough: 2,
         forgetAll: null,
-        domains: [{ domain: "example.com", forgottenAt: 10, revision: 2 }],
+        domains: [
+          { domain: "older.org", forgottenAt: 5, revision: 1 },
+          { domain: "example.com", forgottenAt: 10, revision: 2 },
+        ],
         ackedByHost: [
           { hostId: "host-1", revision: 1 },
           { hostId: "host-2", revision: 2 },
@@ -3726,64 +3729,80 @@ describe("what the ledger every account shared still owes each home", () => {
     await rm(directory, { recursive: true, force: true });
   });
 
-  it("reaches the home that never acked them on its next attach, until it acks", async () => {
-    const session = await openLiveStream(harness, registry, "window-1");
-
-    expect(
-      session
-        .framesOfKind("primaryProfileForgetLedger")
-        .map(({ domains, revision }) => ({ domains, revision })),
-    ).toEqual([
-      { domains: [{ domain: "example.com", forgottenAt: 10 }], revision: 2 },
-      { domains: [], revision: 0 },
-    ]);
-
-    session.emit(
-      {
-        kind: "primaryProfileForgetLedgerAck",
-        hasBinaryPayload: false,
-        revision: 2,
-      },
-      null,
-    );
-    // That ack was for the shared ledger, not the signed-in account's.
-    expect(harness.jar.acks).toEqual([]);
-    await vi.waitFor(async () => {
-      const kept: unknown = JSON.parse(
-        await readFile(legacyForgetsPath, "utf8"),
+  it.each([
+    {
+      why: "the home that never acked its last forget",
+      home: "host-1",
+      owed: [{ domain: "example.com", forgottenAt: 10 }],
+    },
+    {
+      why: "a home it never named, with all of it",
+      home: "host-3",
+      owed: [
+        { domain: "older.org", forgottenAt: 5 },
+        { domain: "example.com", forgottenAt: 10 },
+      ],
+    },
+  ])(
+    "reaches $why on its next attach, until it acks",
+    async ({ home, owed }) => {
+      const session = await openLiveStreamForHost(
+        harness,
+        registry,
+        "window-1",
+        home,
       );
-      expect(kept).toEqual({ homes: [] });
-    });
 
-    session.emitStatus("reconnecting");
-    session.emitStatus("open");
-    session.emit(snapshotFrame(), null);
+      expect(
+        session
+          .framesOfKind("primaryProfileForgetLedger")
+          .map(({ domains, revision }) => ({ domains, revision })),
+      ).toEqual([
+        { domains: owed, revision: 2 },
+        { domains: [], revision: 0 },
+      ]);
 
-    const digests = session.framesOfKind("primaryProfileForgetLedger");
-    expect(digests).toHaveLength(3);
-    expect(digests[2]?.domains).toEqual([]);
-  });
+      session.emit(
+        {
+          kind: "primaryProfileForgetLedgerAck",
+          hasBinaryPayload: false,
+          revision: 2,
+        },
+        null,
+      );
+      // That ack was for the shared ledger, not the signed-in account's.
+      expect(harness.jar.acks).toEqual([]);
+      await vi.waitFor(async () => {
+        const kept: unknown = JSON.parse(
+          await readFile(legacyForgetsPath, "utf8"),
+        );
+        expect(kept).toMatchObject({
+          homes: expect.arrayContaining([{ hostId: home, digest: null }]),
+        });
+      });
 
-  it("never reaches a home it was not owed to", async () => {
-    const caughtUp = await openLiveStreamForHost(
+      session.emitStatus("reconnecting");
+      session.emitStatus("open");
+      session.emit(snapshotFrame(), null);
+
+      const digests = session.framesOfKind("primaryProfileForgetLedger");
+      expect(digests).toHaveLength(3);
+      expect(digests[2]?.domains).toEqual([]);
+    },
+  );
+
+  it("never reaches a home that had acked all of it", async () => {
+    const session = await openLiveStreamForHost(
       harness,
       registry,
       "window-1",
       "host-2",
     );
-    const neverNamed = await openLiveStreamForHost(
-      harness,
-      registry,
-      "window-1",
-      "host-3",
-    );
 
-    for (const session of [caughtUp, neverNamed]) {
-      expect(
-        session
-          .framesOfKind("primaryProfileForgetLedger")
-          .map(({ domains, revision }) => ({ domains, revision })),
-      ).toEqual([{ domains: [], revision: 0 }]);
-    }
+    expect(
+      session
+        .framesOfKind("primaryProfileForgetLedger")
+        .map(({ domains, revision }) => ({ domains, revision })),
+    ).toEqual([{ domains: [], revision: 0 }]);
   });
 });

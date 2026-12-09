@@ -259,42 +259,38 @@ export function browserForgetLedgerFilePath(): string {
 
 /**
  * What the single ledger every account shared, before each had its own,
- * told each home and that home never acked: per home, the forgets above its
- * acked revision, under that ledger's revision. A home the file never
- * recorded an ack from is left out, because nothing names it. `null` when
- * `raw` is not such a ledger.
+ * still owed when it was retired: for each home it named, the forgets above
+ * that home's acked revision (null when it was caught up), and for every home
+ * it never named, all of it - what such a home would have been sent on its
+ * next attach. Under that ledger's revision. `null` when `raw` is not such a
+ * ledger.
  */
-export function unackedLegacyForgetsByHost(
-  raw: unknown,
-): readonly LegacyHostForgets[] | null {
+export function legacyForgetsOwed(raw: unknown): LegacyForgetsOwed | null {
   const parsed = recordSchema.safeParse(raw);
   if (!parsed.success) return null;
   const legacy = clampedLoadedRecord(parsed.data);
-  return legacy.ackedByHost.flatMap((acked): LegacyHostForgets[] => {
-    const forgetAllAt =
-      legacy.forgetAll !== null && legacy.forgetAll.revision > acked.revision
-        ? legacy.forgetAll.at
-        : null;
-    const domains = legacy.domains
-      .filter((entry) => entry.revision > acked.revision)
-      .map((entry) => ({
-        domain: entry.domain,
-        forgottenAt: entry.forgottenAt,
-      }));
-    if (forgetAllAt === null && domains.length === 0) return [];
-    return [
-      {
-        hostId: acked.hostId,
-        digest: { forgetAllAt, domains, revision: legacy.revision },
-      },
-    ];
-  });
+  return {
+    homes: legacy.ackedByHost.map((acked) => ({
+      hostId: acked.hostId,
+      digest: nonEmpty(digestAbove(legacy, acked.revision)),
+    })),
+    unnamed: nonEmpty(digestAbove(legacy, 0)),
+  };
 }
 
-/** One home's share of {@link unackedLegacyForgetsByHost}. */
-export interface LegacyHostForgets {
-  readonly hostId: string;
-  readonly digest: BrowserForgetLedger;
+/** See {@link legacyForgetsOwed}. */
+export interface LegacyForgetsOwed {
+  readonly homes: readonly {
+    readonly hostId: string;
+    readonly digest: BrowserForgetLedger | null;
+  }[];
+  readonly unnamed: BrowserForgetLedger | null;
+}
+
+function nonEmpty(digest: BrowserForgetLedger): BrowserForgetLedger | null {
+  return digest.forgetAllAt === null && digest.domains.length === 0
+    ? null
+    : digest;
 }
 
 /**
@@ -817,18 +813,25 @@ export function withoutUnclearedForgets(
 export function browserForgetLedgerDigestForHost(
   hostId: string,
 ): BrowserForgetLedger {
-  const acked = ackedRevisionForHost(hostId);
-  const forgetAll = ledger.forgetAll;
+  return digestAbove(ledger, ackedRevisionForHost(hostId));
+}
+
+/** What `record` holds above `acked`, under its current top revision. */
+function digestAbove(
+  record: ForgetLedgerRecord,
+  acked: number,
+): BrowserForgetLedger {
+  const forgetAll = record.forgetAll;
   return {
     forgetAllAt:
       forgetAll !== null && forgetAll.revision > acked ? forgetAll.at : null,
-    domains: ledger.domains
+    domains: record.domains
       .filter((entry) => entry.revision > acked)
       .map((entry) => ({
         domain: entry.domain,
         forgottenAt: entry.forgottenAt,
       })),
-    revision: ledger.revision,
+    revision: record.revision,
   };
 }
 
