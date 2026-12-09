@@ -155,26 +155,34 @@ export interface StagedSandboxRunDeps {
  */
 const running = new Map<string, string>();
 
-// The typed refusal belongs to this failure object. Restored stages and later
-// attempts cannot inherit it through the persisted generic wake failure.
-const stagedWakeRefusalCodes = new WeakMap<StagedSandboxFailure, string>();
-
-export function stagedWakeRefusalMessage(
-  stage: StagedSandbox | null,
-  row: SandboxSummary | undefined,
+/**
+ * The no-room sentence for an attempt's own refused wake, while its sandbox
+ * still rests with that refusal's code. A code the row kept from an earlier
+ * attempt does not speak for this one.
+ */
+export function wakeRefusalMessage(
+  attemptFailureCode: string | undefined,
+  row: SandboxSummary | null | undefined,
 ): string | null {
-  const failure = stage?.failure;
   if (
-    failure === null ||
-    failure === undefined ||
-    (row?.state !== "stopped" && row?.state !== "suspended")
+    attemptFailureCode === undefined ||
+    (row?.state !== "stopped" && row?.state !== "suspended") ||
+    row.failureCode !== attemptFailureCode
   ) {
     return null;
   }
-  const code = stagedWakeRefusalCodes.get(failure);
-  return row.failureCode === code
-    ? sandboxWakeCapacityRefusalMessage(code)
-    : null;
+  return sandboxWakeCapacityRefusalMessage(attemptFailureCode);
+}
+
+export function stagedWakeRefusalMessage(
+  stage: StagedSandbox | null,
+  row: SandboxSummary | null | undefined,
+): string | null {
+  const failure = stage?.failure;
+  return wakeRefusalMessage(
+    failure?.kind === "failed" ? failure.failureCode : undefined,
+    row,
+  );
 }
 
 interface SandboxSession {
@@ -472,15 +480,7 @@ async function wakeCurrentStage(
   // A newer request owns settlement. Supersession is not a failed wake.
   if (observed === "unknown") return false;
   if (!awake) {
-    const failure = stagedWakeFailure(answered);
-    if (
-      typeof answered === "object" &&
-      answered?.kind === "failed" &&
-      answered.failureCode !== undefined
-    ) {
-      stagedWakeRefusalCodes.set(failure, answered.failureCode);
-    }
-    fail(surfaceKey, failure);
+    fail(surfaceKey, stagedWakeFailure(answered));
     return false;
   }
   // A list read still on its way predates the wake: the wait must not join
@@ -503,6 +503,13 @@ function stagedWakeFailure(
       };
     if (answered.kind === "refused")
       return { kind: "credits", shortfallMc: null };
+    if (answered.kind === "failed" && answered.failureCode !== undefined)
+      return {
+        kind: "failed",
+        code: "wake",
+        step: "booting",
+        failureCode: answered.failureCode,
+      };
   }
   return { kind: "failed", code: "wake", step: "booting" };
 }

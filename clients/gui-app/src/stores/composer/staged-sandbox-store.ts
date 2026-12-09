@@ -91,6 +91,8 @@ type StagedSandboxFailureDetail =
       readonly kind: "failed";
       readonly code: string;
       readonly step: StagedSandboxStep;
+      /** The server's failure code for a wake it refused; absent otherwise. */
+      readonly failureCode?: string;
     }
   /** Awake, but the configuration's settings did not apply. */
   | {

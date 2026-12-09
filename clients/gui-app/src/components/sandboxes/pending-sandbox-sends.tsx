@@ -210,8 +210,8 @@ import {
   settleVerdict,
   stagedRunActive,
   stagedWakeRefusalMessage,
+  wakeRefusalMessage,
 } from "@/lib/sandboxes/staged-sandbox-run";
-import { sandboxWakeCapacityRefusalMessage } from "@traycer-clients/shared/host-client/sandbox-control";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -1768,31 +1768,6 @@ function claimPendingDispatch(
 /** Per-window requests still in flight; another window replays the same durable IDs. */
 const dispatchesInFlight = new Set<string>();
 
-/**
- * The failure code of each send's own refused wake, held for this window
- * only, as the staged run holds its own: a restored send or a later attempt
- * cannot inherit it, and the line names it only while the row still carries
- * that code.
- */
-const sendWakeRefusalCodes = new Map<string, string>();
-
-function sendWakeRefusalMessage(
-  sendId: string,
-  row: SandboxSummary | null,
-): string | null {
-  const code = sendWakeRefusalCodes.get(sendId);
-  if (
-    code === undefined ||
-    row === null ||
-    (row.state !== "stopped" && row.state !== "suspended")
-  ) {
-    return null;
-  }
-  return row.failureCode === code
-    ? sandboxWakeCapacityRefusalMessage(code)
-    : null;
-}
-
 function PendingDispatchDriver(props: {
   readonly send: PendingSandboxSend;
   readonly dispatch: PendingSandboxSendDispatch;
@@ -2210,16 +2185,12 @@ function usePendingDispatchLifecycle(
       .holdObservation(send.id, decision);
     if (wakeBoundary === null) return;
     wakeRequested.current = true;
-    sendWakeRefusalCodes.delete(send.id);
     void startSandboxWake(
       queryClient,
       binding,
       dispatch.input.hostId,
       "send",
     ).then((outcome) => {
-      if (outcome?.kind === "failed" && outcome.failureCode !== undefined) {
-        sendWakeRefusalCodes.set(send.id, outcome.failureCode);
-      }
       const settled = usePendingSandboxSendStore
         .getState()
         .dispatchEvent(
@@ -2228,7 +2199,12 @@ function usePendingDispatchLifecycle(
           {
             ...environment,
             wakeInFlight: true,
-            observation: { kind: "wake-result", requestedAt: wakeBoundary },
+            observation: {
+              kind: "wake-result",
+              requestedAt: wakeBoundary,
+              failureCode:
+                outcome?.kind === "failed" ? outcome.failureCode : undefined,
+            },
           },
         );
       if (settled?.effects.includes("poll")) void refetch();
@@ -2551,8 +2527,8 @@ function PendingDispatchItem(props: {
         line={view.line}
         row={row.row}
         wakeRefusal={
-          stagedWakeRefusalMessage(stage, row.row ?? undefined) ??
-          sendWakeRefusalMessage(props.id, row.row)
+          stagedWakeRefusalMessage(stage, row.row) ??
+          wakeRefusalMessage(props.dispatch.wakeFailureCode, row.row)
         }
       />
     );
