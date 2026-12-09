@@ -1617,6 +1617,32 @@ describe("ChatMessages scroll policy", () => {
     expect(getScrollNode().scrollTop).toBe(parked);
   });
 
+  it.each([
+    { button: 1, mode: "free-scrolling" },
+    { button: 0, mode: "following-end" },
+  ])(
+    "a button $button press on the content leaves the transcript $mode when the view then moves",
+    async ({ button, mode }) => {
+      const messages = makeTranscript(20);
+      renderChatMessages({
+        messages,
+        scrollStateKey: `pointerdown-button-${String(button)}`,
+      });
+      await settleLegendList();
+
+      // A middle-button press starts the browser's autoscroll: the reader's,
+      // where a primary click on a row is not.
+      act(() => {
+        fireEvent.pointerDown(screen.getAllByText(/User message \d+/)[0], {
+          button,
+        });
+      });
+      await fireScrollTopAndFlush(0);
+
+      expect(getScrollNode().dataset.scrollMode).toBe(mode);
+    },
+  );
+
   /**
    * Edge-aware wheel cancellation. A downward wheel
    * at the true live edge must not cancel follow (clamped momentum shape:
@@ -2038,6 +2064,71 @@ describe("ChatMessages scroll policy", () => {
           expect(isJumpPillVisible()).toBe(true);
         },
       );
+    });
+
+    describe("Space", () => {
+      function pressSpace(
+        target: HTMLElement,
+        init: { readonly shiftKey: boolean },
+      ): KeyboardEvent {
+        const event = new KeyboardEvent("keydown", {
+          key: " ",
+          shiftKey: init.shiftKey,
+          bubbles: true,
+          cancelable: true,
+        });
+        act(() => {
+          target.dispatchEvent(event);
+        });
+        return event;
+      }
+
+      async function freeReaderWithScrollBy() {
+        renderChatMessages({
+          messages: makeTranscript(20),
+          scrollStateKey: "kbd-space-key",
+        });
+        await settleLegendList();
+        await enterFreeScrollingAwayFromEnd();
+        await waitForPillVisible();
+        const scrollNode = getScrollNode();
+        const scrollBy = vi.fn();
+        Object.defineProperty(scrollNode, "scrollBy", {
+          configurable: true,
+          value: scrollBy,
+        });
+        return { scrollNode, scrollBy };
+      }
+
+      it("pages by seven eighths of the viewport, smoothly, and Shift+Space pages back", async () => {
+        const { scrollNode, scrollBy } = await freeReaderWithScrollBy();
+        const step = Math.floor(scrollNode.clientHeight * 0.875);
+        expect(step).toBeGreaterThan(0);
+
+        const down = pressSpace(scrollNode, { shiftKey: false });
+        expect(down.defaultPrevented).toBe(true);
+        expect(scrollBy).toHaveBeenLastCalledWith({
+          top: step,
+          behavior: "smooth",
+        });
+
+        pressSpace(scrollNode, { shiftKey: true });
+        expect(scrollBy).toHaveBeenLastCalledWith({
+          top: -step,
+          behavior: "smooth",
+        });
+      });
+
+      it("is left to a button inside the transcript", async () => {
+        const { scrollNode, scrollBy } = await freeReaderWithScrollBy();
+        const button = document.createElement("button");
+        scrollNode.appendChild(button);
+
+        const event = pressSpace(button, { shiftKey: false });
+
+        expect(event.defaultPrevented).toBe(false);
+        expect(scrollBy).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -7801,6 +7892,80 @@ describe("ChatMessages scroll policy", () => {
       view.unmount();
     });
 
+    it("restores a surviving neighbor when the skeleton finishes after mount", async () => {
+      const rowCount = 60;
+      const neighbor = "row-22";
+      const offset = 24;
+      const skeleton = Array.from({ length: rowCount }, (_, ordinal) => ({
+        rowId: `row-${ordinal}`,
+        createdAt: ordinal,
+        role: "assistant" as const,
+        byteLength: 80,
+        bodyDigest: `digest-${ordinal}`,
+      }));
+      const window: TranscriptWindow = {
+        ...emptyTranscriptWindow(),
+        epoch: 1,
+        rowCount,
+        skeleton,
+        skeletonRevision: 2,
+        skeletonComplete: true,
+        skeletonStreamCoveredThrough: rowCount,
+        indexRevision: 2,
+        indexRevisionRebuilding: false,
+      };
+      const instanceId = "late-neighbor-restore";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "deleted-row",
+        anchorRowKey: "deleted-row",
+        anchorIndex: 21,
+        offset,
+        readerAnchorFallbacks: [{ key: neighbor, offset }],
+      });
+      setLegendListScrollContainerScrollHeightOverride(
+        LEGEND_LIST_HEADER_PX + rowCount * TICKET_13_ROW_HEIGHT_PX + 40,
+      );
+      tileLiveness.live = true;
+      const view = renderChatMessages({
+        messages: [],
+        instanceId,
+        epicId: "epic-1",
+        taskId: "task-1",
+        transcriptWindow: {
+          ...window,
+          skeleton: skeleton.map((row, ordinal) =>
+            ordinal < 10 ? row : undefined,
+          ),
+          skeletonComplete: false,
+          skeletonStreamCoveredThrough: 10,
+        },
+      });
+      await waitForNavigationSettle();
+      expect(pendingHydrationRestore(identity)).not.toBeNull();
+
+      const list = legendListRefHolder.current;
+      if (list === null) throw new Error("LegendList ref is not mounted");
+      const scrollToIndex = vi.spyOn(list, "scrollToIndex");
+      view.rerenderWith({ transcriptWindow: window });
+      await waitForNavigationSettle();
+      await waitFor(() => {
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(legendListRefHolder.current?.getState().isAtEnd).toBe(false);
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        expect(scrollToIndex).toHaveBeenCalledWith(
+          expect.objectContaining({
+            index: list.getState().indexByKey(neighbor),
+            viewOffset: offset,
+          }),
+        );
+      });
+      scrollToIndex.mockRestore();
+      view.unmount();
+    });
+
     describe.each([
       {
         label: "invalidated",
@@ -8783,12 +8948,23 @@ describe("ChatMessages scroll policy", () => {
           if (result === "size") {
             const list = legendListRefHolder.current;
             expect(list).not.toBeNull();
-            // Disclosure: mid-list row grows without an app scroll command.
-            const midId = base[6]?.id;
-            expect(midId).toBeTruthy();
+            // The disclosure changes painted geometry as well as the list's
+            // measurement, including the range the anchor can scroll into.
+            const midId = base[14].id;
+            if (list === null) {
+              throw new Error("no disclosure row");
+            }
+            assertRowMounted(midId);
+            const disclosureHeight = 240;
+            setLegendListMessageRowHeightOverrides(
+              new Map([[midId, disclosureHeight]]),
+            );
+            setLegendListScrollContainerScrollHeightOverride(
+              getScrollNode().scrollHeight + disclosureHeight - 90,
+            );
             act(() => {
-              list?.setItemSize(midId, {
-                height: 240,
+              list.setItemSize(midId, {
+                height: disclosureHeight,
                 width: VIEWPORT_WIDTH_PX,
               });
             });
@@ -8827,6 +9003,9 @@ describe("ChatMessages scroll policy", () => {
             const offsetAfter = viewportOffsetForKey(awayAnchorId);
             expect(offsetAfter, mutation.label).toBeCloseTo(offsetBefore, 0);
             expect(isJumpPillVisible(), mutation.label).toBe(true);
+          }
+          if (result === "size") {
+            setLegendListMessageRowHeightOverrides(new Map());
           }
         }
       }
@@ -12756,6 +12935,46 @@ describe("ChatMessages scroll policy", () => {
 
       expect(currentSliceKeys()).toContain("message-39");
       expect(currentSliceKeys()).not.toContain("message-0");
+    });
+
+    it("reveals the reader’s moved row after a blocking pin is released", async () => {
+      setLegendListScrollContainerScrollHeightOverride(4000);
+      const messages = makeSlicedTranscript(40);
+      const instanceId = "row-slice-pin-reader-anchor";
+      const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: "message-0",
+        anchorIndex: 0,
+        offset: 0,
+      });
+      const { rerenderMessages } = renderChatMessages({
+        instanceId,
+        messages,
+        heightCap: 4000,
+      });
+      await waitForNavigationSettle();
+      await waitForPillVisible();
+      expect(currentSliceKeys()).toContain("message-2");
+
+      let releasePin: (() => void) | undefined;
+      act(() => {
+        releasePin = holdTranscriptRow("message-2");
+      });
+      onTestFinished(() => releasePin?.());
+
+      rerenderMessages([
+        ...messages.slice(-2),
+        ...messages.slice(2, -2),
+        ...messages.slice(0, 2),
+      ]);
+      expect(currentSliceKeys()).toContain("message-2");
+      expect(currentSliceKeys()).not.toContain("message-0");
+
+      act(() => releasePin?.());
+
+      await waitFor(() => expect(currentSliceKeys()).toContain("message-0"));
     });
 
     it("does not block slice moves when the pinned row belongs to another tile", () => {

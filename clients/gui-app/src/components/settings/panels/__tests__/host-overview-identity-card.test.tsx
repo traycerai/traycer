@@ -337,6 +337,7 @@ describe("<HostSettingsPanel /> Overview identity card — Busy/Idle status", ()
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           };
         },
       },
@@ -401,6 +402,7 @@ describe("<HostSettingsPanel /> Overview identity card — Busy/Idle status", ()
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           };
         },
       },

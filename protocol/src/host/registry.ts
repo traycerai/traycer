@@ -508,6 +508,7 @@ import {
   hostStatusUpgradeV18ToV19,
   hostStatusUpgradeV19ToV110,
   hostStatusUpgradeV110ToV111,
+  hostStatusUpgradeV111ToV112,
   hostStatusV15,
   hostStatusV16,
   hostStatusV17,
@@ -515,6 +516,7 @@ import {
   hostStatusV19,
   hostStatusV110,
   hostStatusV111,
+  hostStatusV112,
 } from "@traycer/protocol/host/status/contracts";
 import {
   hostRestartUpgradeV10ToV11,
@@ -14499,7 +14501,7 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
   },
   "host.status": {
     1: {
-      latestMinor: 11,
+      latestMinor: 12,
       versions: {
         0: {
           contract: hostStatusV10,
@@ -14558,6 +14560,12 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
         11: {
           contract: hostStatusV111,
           upgradeFromPreviousVersion: hostStatusUpgradeV110ToV111,
+        },
+        // @1.12 adds `recordsHub`: whether the app reads and writes this
+        // host's records.
+        12: {
+          contract: hostStatusV112,
+          upgradeFromPreviousVersion: hostStatusUpgradeV111ToV112,
         },
       },
       downgradePathsFromLatest: {},

@@ -1,0 +1,185 @@
+import { expect, test, type Page } from "@playwright/test";
+import { readView, settle } from "./support/chat-scroll-oracle";
+import {
+  openAtRest,
+  pointAtTranscript,
+  restHydrated,
+  wheel,
+} from "./support/chat-scroll-windowed-line";
+import { nextFrames } from "./support/fixtures";
+
+/**
+ * A reader parked part way down a long reply keeps the paragraph at the top of
+ * the view where it was through each thing that lays the transcript out again.
+ * The windowed line, with long turns drawn in parts; the second shape also
+ * lowers the height cap, so the list holds a slice of the chat.
+ */
+
+const SHAPES = [
+  { name: "long turns", query: "&shape=longTail" },
+  {
+    name: "long turns in a row slice",
+    query: "&shape=longTail&heightCap=20000",
+  },
+];
+const HELD_PX = 2;
+const MAX_PARK_STEPS = 80;
+
+interface Paragraph {
+  readonly messageId: string;
+  readonly text: string;
+  /** Its top, down from the viewport's. */
+  readonly top: number;
+}
+
+/** The first paragraph ending below the top of the view, in a row that starts
+ *  at least 150px above it. */
+function paragraphAtTop(page: Page): Promise<Paragraph | null> {
+  return page.evaluate(() => {
+    const node = document.querySelector<HTMLElement>(
+      '[data-testid="chat-messages-scroll"]',
+    );
+    if (node === null) return null;
+    const top = node.getBoundingClientRect().top;
+    for (const paragraph of node.querySelectorAll<HTMLElement>("p, li")) {
+      const rect = paragraph.getBoundingClientRect();
+      if (rect.bottom <= top + 2 || rect.top > top + 100) continue;
+      const row = paragraph.closest<HTMLElement>("[data-message-id]");
+      const messageId = row?.dataset.messageId;
+      if (row === null || messageId === undefined) continue;
+      if (row.getBoundingClientRect().top > top - 150) continue;
+      return { messageId, text: paragraph.textContent, top: rect.top - top };
+    }
+    return null;
+  });
+}
+
+/** Where that paragraph stands now; null when it is not mounted. */
+function topOf(page: Page, paragraph: Paragraph): Promise<number | null> {
+  return page.evaluate(({ messageId, text }) => {
+    const node = document.querySelector<HTMLElement>(
+      '[data-testid="chat-messages-scroll"]',
+    );
+    if (node === null) return null;
+    const found = Array.from(
+      node.querySelectorAll<HTMLElement>(
+        `[data-message-id="${messageId}"] :is(p, li)`,
+      ),
+    ).find((candidate) => candidate.textContent === text);
+    return found === undefined
+      ? null
+      : found.getBoundingClientRect().top - node.getBoundingClientRect().top;
+  }, paragraph);
+}
+
+async function park(page: Page, query: string): Promise<Paragraph> {
+  await openAtRest(page, query);
+  await pointAtTranscript(page);
+  await wheel(page, [-2000, -2000], 2);
+  for (let step = 0; step < MAX_PARK_STEPS; step += 1) {
+    await restHydrated(page);
+    if ((await paragraphAtTop(page)) !== null) break;
+    await wheel(page, [-170], 0);
+    await nextFrames(page, 2);
+  }
+  await settle(page, 12);
+  const paragraph = await paragraphAtTop(page);
+  if (paragraph === null) throw new Error("not parked inside a long reply");
+  expect((await readView(page)).mode).toBe("free-scrolling");
+  return paragraph;
+}
+
+async function expectHeld(page: Page, paragraph: Paragraph): Promise<void> {
+  await restHydrated(page);
+  await nextFrames(page, 20);
+  const top = await topOf(page, paragraph);
+  expect(
+    top === null ? null : Math.round(top - paragraph.top),
+    "how far the paragraph at the top moved (null: not mounted)",
+  ).not.toBeNull();
+  expect(Math.abs((top ?? 0) - paragraph.top)).toBeLessThanOrEqual(HELD_PX);
+  expect((await readView(page)).mode).toBe("free-scrolling");
+}
+
+const EVENTS: ReadonlyArray<{
+  readonly name: string;
+  readonly run: (page: Page) => Promise<void>;
+}> = [
+  {
+    name: "a narrower and then wider pane",
+    run: async (page) => {
+      await page.setViewportSize({ width: 600, height: 700 });
+      await nextFrames(page, 30);
+      await page.setViewportSize({ width: 900, height: 700 });
+    },
+  },
+  {
+    name: "a re-index into a narrower pane",
+    run: async (page) => {
+      await page.setViewportSize({ width: 600, height: 700 });
+      await page.evaluate(() => window.__chatScrollProbe.reindex());
+    },
+  },
+  {
+    name: "a width change while the tile is hidden",
+    run: async (page) => {
+      await page.evaluate(() => window.__chatScrollProbe.hide("intact"));
+      await page.setViewportSize({ width: 600, height: 700 });
+      await nextFrames(page, 20);
+      await page.evaluate(() => window.__chatScrollProbe.show());
+    },
+  },
+  {
+    name: "a remount",
+    run: async (page) => {
+      await page.evaluate(() => window.__chatScrollProbe.remountLater(true));
+    },
+  },
+  {
+    name: "a remount into a narrower pane",
+    run: async (page) => {
+      await page.setViewportSize({ width: 600, height: 700 });
+      await page.evaluate(() => window.__chatScrollProbe.remountLater(true));
+    },
+  },
+];
+
+for (const shape of SHAPES) {
+  test.describe(shape.name, () => {
+    for (const event of EVENTS) {
+      test(`${event.name} leaves the paragraph at the top where it was`, async ({
+        page,
+      }) => {
+        const paragraph = await park(page, shape.query);
+        await event.run(page);
+        await nextFrames(page, 30);
+        await expectHeld(page, paragraph);
+      });
+    }
+  });
+}
+
+test("a following reader stays on the end through a narrower pane", async ({
+  page,
+}) => {
+  await openAtRest(page, "&shape=longTail");
+  await page.setViewportSize({ width: 600, height: 700 });
+  await nextFrames(page, 30);
+  const view = await settle(page, 12);
+  expect(view.mode).toBe("following-end");
+  expect(view.fromEnd).toBeLessThanOrEqual(1);
+});
+
+test("a re-index straight after the reader scrolls on keeps where they scrolled to", async ({
+  page,
+}) => {
+  await park(page, "&shape=longTail");
+  // Down, so the view stays inside the reply the reader is parked in.
+  await wheel(page, [60], 0);
+  await nextFrames(page, 1);
+  const paragraph = await paragraphAtTop(page);
+  if (paragraph === null) throw new Error("no paragraph after the scroll");
+  await page.evaluate(() => window.__chatScrollProbe.reindex());
+  await nextFrames(page, 30);
+  await expectHeld(page, paragraph);
+});

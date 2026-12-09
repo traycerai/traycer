@@ -356,6 +356,7 @@ const REPLACEMENT_STATUS_RESPONSE = {
   sessions: null,
   updatesExternallyManaged: null,
   previousExit: null,
+  recordsHub: false,
 } satisfies ResponseOfMethod<HostRpcRegistry, "host.status">;
 
 function buildTransportRequester(
@@ -2572,6 +2573,7 @@ describe("Overview updates — record-leg liveness and entry-level floor gates",
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           };
         },
         "host.update.check": () => ({

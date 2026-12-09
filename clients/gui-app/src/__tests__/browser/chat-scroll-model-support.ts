@@ -107,6 +107,8 @@ export interface ChatScrollModelProbe {
   startParagraphStream: (intervalMs: number) => void;
   stopStream: () => void;
   appendTurn: () => void;
+  /** Apply a native offset and commit a row update before its scroll report. */
+  scrollUpThenCommit: (delta: number) => number;
   /** A turn whose reply opens with a collapsible reasoning card. */
   appendCardTurn: () => void;
   /** Like `appendCardTurn`, with five paragraphs above the card. */

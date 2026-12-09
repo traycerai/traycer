@@ -1,0 +1,201 @@
+import type { LegendListRef, LegendListState } from "@legendapp/list/react";
+import {
+  assistantRowTurnKey,
+  assistantSliceRowId,
+} from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import { messageIdForBlock } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
+import { chatTimelineRowKeyForBlock } from "@/components/chat/chat-messages-scroll-helpers";
+import {
+  matchingReaderAnchorNodes,
+  readerAnchorNodeMatches,
+  type ChatTimelineReaderAnchorCapture,
+} from "@/components/chat/chat-timeline-follow-latch";
+import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import type {
+  ChatTabScrollMode,
+  SavedChatTabScrollState,
+} from "@/stores/chats/chat-tab-state-cache";
+import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+
+interface ReaderAnchorPlacement {
+  readonly key: string;
+  readonly captureKey: string;
+  readonly offsetInRow: number;
+  readonly screenOffset: number;
+  readonly reading: ChatTimelineReaderAnchorCapture["reading"];
+}
+
+function remapReadingRow(
+  messages: ReadonlyArray<ChatMessageModel>,
+  rowId: string,
+  blockId: string | null,
+  splitLongTurns: boolean,
+): string {
+  const turnKey = assistantRowTurnKey(rowId);
+  const steerOwner =
+    blockId !== null && turnKey !== null
+      ? messageIdForBlock(
+          messages.filter(
+            (message) => assistantRowTurnKey(message.id) === turnKey,
+          ),
+          blockId,
+        )
+      : null;
+  return chatTimelineRowKeyForBlock(
+    messages,
+    steerOwner ?? rowId,
+    blockId,
+    splitLongTurns,
+  );
+}
+
+export function placeChatReaderAnchor(
+  capture: ChatTimelineReaderAnchorCapture,
+  rows: ReadonlyArray<TranscriptListRow>,
+  messages: ReadonlyArray<ChatMessageModel>,
+  splitLongTurns: boolean,
+): ReadonlyArray<ReaderAnchorPlacement> {
+  const knownKeys = new Set(rows.map((row) => row.key));
+  const placements = new Map<string, ReaderAnchorPlacement>();
+  const reading = capture.reading;
+  if (reading !== null) {
+    const { rowId, segmentId } = reading.row;
+    const savedKey = segmentId === null ? rowId : `${rowId}#${segmentId}`;
+    const mappedKey = remapReadingRow(
+      messages,
+      rowId,
+      reading.blockId ?? segmentId,
+      splitLongTurns,
+    );
+    // A named part still describes the captured point when no painted block
+    // supplied a better identity. A segment guessed from its key may also
+    // map through the unsplit owner, which would move the reader up a part.
+    const preferred = reading.blockId === null ? savedKey : mappedKey;
+    const alternate = reading.blockId === null ? mappedKey : savedKey;
+    const key = [preferred, alternate].find((candidate) =>
+      knownKeys.has(candidate),
+    );
+    if (key !== undefined) {
+      placements.set(key, {
+        key,
+        captureKey: savedKey,
+        offsetInRow: key === savedKey ? reading.offsetInRow : 0,
+        screenOffset: reading.screenOffset,
+        reading,
+      });
+    }
+  }
+  for (const row of capture.rows) {
+    const { rowId, segmentId } = row;
+    const savedKey = segmentId === null ? rowId : `${rowId}#${segmentId}`;
+    const turnKey = assistantRowTurnKey(rowId);
+    const firstSlice =
+      turnKey === null ? rowId : assistantSliceRowId(turnKey, 0, true);
+    const key = [savedKey, rowId, firstSlice].find((candidate) =>
+      knownKeys.has(candidate),
+    );
+    if (key !== undefined && !placements.has(key)) {
+      placements.set(key, {
+        key,
+        captureKey: savedKey,
+        offsetInRow: 0,
+        screenOffset: row.screenTop,
+        reading: null,
+      });
+    }
+  }
+  return Array.from(placements.values());
+}
+
+export function sameReaderAnchorPlacements(
+  left: ReadonlyArray<ReaderAnchorPlacement>,
+  right: ReadonlyArray<ReaderAnchorPlacement>,
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((a, index) => {
+      const b = right[index];
+      return (
+        a.key === b.key &&
+        a.captureKey === b.captureKey &&
+        a.screenOffset === b.screenOffset &&
+        a.offsetInRow === b.offsetInRow &&
+        a.reading === b.reading
+      );
+    })
+  );
+}
+
+export function resolveReaderAnchorNode(
+  list: {
+    getState: () => Pick<LegendListState, "indexByKey" | "elementAtIndex">;
+  } | null,
+  key: string,
+  reading: NonNullable<ReaderAnchorPlacement["reading"]>,
+): Element | null {
+  const state = list?.getState();
+  const index = state?.indexByKey(key);
+  const row: unknown =
+    index === undefined ? null : state?.elementAtIndex(index);
+  if (!(row instanceof Element)) return null;
+  const { element, blockId, head } = reading;
+  const matches = (node: Element): boolean =>
+    readerAnchorNodeMatches(node, head);
+  if (element && row.contains(element) && matches(element)) return element;
+  if (blockId === null) return null;
+  const block = row.querySelector(`[data-block-id="${CSS.escape(blockId)}"]`);
+  if (block === null) return null;
+  if (element === null || reading.occurrence === undefined) return null;
+  return (
+    matchingReaderAnchorNodes(block, element, head)[reading.occurrence] ?? null
+  );
+}
+
+function captureChatReaderFallbacks(
+  list: LegendListRef,
+  scrollableNode: Element,
+  capture: ChatTimelineReaderAnchorCapture | null | undefined,
+  anchorMessageId: string | null,
+): ReadonlyArray<{ readonly key: string; readonly offset: number }> {
+  if (!capture) return [];
+  const state = list.getState();
+  const viewport = scrollableNode.getBoundingClientRect();
+  return capture.rows
+    .flatMap(({ rowId, segmentId }) => {
+      const key = segmentId === null ? rowId : `${rowId}#${segmentId}`;
+      const index = state.indexByKey(key);
+      if (index === undefined || key === anchorMessageId) return [];
+      const element: unknown = state.elementAtIndex(index);
+      if (!(element instanceof Element)) return [];
+      const box = element.getBoundingClientRect();
+      return box.bottom > viewport.top && box.top < viewport.bottom
+        ? [{ key, offset: box.top - viewport.top }]
+        : [];
+    })
+    .sort((left, right) => Math.abs(left.offset) - Math.abs(right.offset));
+}
+
+export function savedReaderAnchorFields(input: {
+  readonly mode: ChatTabScrollMode;
+  readonly row: TranscriptListRow | null;
+  readonly list: LegendListRef;
+  readonly node: Element;
+  readonly capture: ChatTimelineReaderAnchorCapture | null | undefined;
+  readonly key: string | null;
+}): Pick<SavedChatTabScrollState, "anchorRowKey" | "readerAnchorFallbacks"> {
+  const { mode, row, list, node, capture, key } = input;
+  const owner =
+    row?.kind === "hydrated" && row.part !== null
+      ? { anchorRowKey: row.model.id }
+      : {};
+  if (mode !== "free-scrolling") return owner;
+  const readerAnchorFallbacks = captureChatReaderFallbacks(
+    list,
+    node,
+    capture,
+    key,
+  );
+  return readerAnchorFallbacks.length > 0
+    ? { ...owner, readerAnchorFallbacks }
+    : owner;
+}

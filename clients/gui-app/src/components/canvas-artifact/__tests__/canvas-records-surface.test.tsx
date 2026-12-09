@@ -1,4 +1,10 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IStreamSession } from "@traycer/protocol/host-transport/stream-session";
 import type {
@@ -10,19 +16,33 @@ import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import type { CanvasStreamClient } from "../records-canvas-layout-store";
 
 const mockState: {
-  recordsHub: boolean;
+  recordsHub: boolean | null;
+  statusFailed: boolean;
+  refetches: number;
   yjsFragmentCalls: number;
   yjsAwarenessCalls: number;
   streamClient: CanvasStreamClient | null;
 } = {
   recordsHub: true,
+  statusFailed: false,
+  refetches: 0,
   yjsFragmentCalls: 0,
   yjsAwarenessCalls: 0,
   streamClient: null,
 };
 
 vi.mock("@/hooks/host/use-host-records-hub", () => ({
-  useHostRecordsHub: () => mockState.recordsHub,
+  useHostRecordsHubQuery: () => ({
+    data:
+      mockState.recordsHub === null
+        ? undefined
+        : { recordsHub: mockState.recordsHub },
+    isError: mockState.statusFailed,
+    refetch: () => {
+      mockState.refetches += 1;
+      return Promise.resolve();
+    },
+  }),
 }));
 
 vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
@@ -116,6 +136,8 @@ const ARTIFACT: ArtifactProjection = {
 afterEach(() => {
   cleanup();
   mockState.recordsHub = true;
+  mockState.statusFailed = false;
+  mockState.refetches = 0;
   mockState.yjsFragmentCalls = 0;
   mockState.yjsAwarenessCalls = 0;
   mockState.streamClient = null;
@@ -215,6 +237,48 @@ describe("CanvasArtifactSurface records switch", () => {
     expect(subscribe).not.toHaveBeenCalled();
     expect(mockState.yjsFragmentCalls).toBeGreaterThan(0);
     expect(mockState.yjsAwarenessCalls).toBeGreaterThan(0);
+  });
+
+  it("opens neither store before the host has answered whether it uses records", () => {
+    mockState.recordsHub = null;
+    const subscribe = vi.fn<CanvasStreamClient["subscribe"]>();
+    mockState.streamClient = { subscribe };
+
+    render(
+      <TabHostContext value="host-1">
+        <CanvasArtifactSurface
+          epicId="epic-1"
+          artifactId="art-1"
+          artifact={ARTIFACT}
+        />
+      </TabHostContext>,
+    );
+
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(mockState.yjsFragmentCalls).toBe(0);
+    expect(mockState.yjsAwarenessCalls).toBe(0);
+  });
+
+  it("offers a retry, and opens neither store, when the host's status cannot be read", () => {
+    mockState.recordsHub = null;
+    mockState.statusFailed = true;
+    const subscribe = vi.fn<CanvasStreamClient["subscribe"]>();
+    mockState.streamClient = { subscribe };
+
+    render(
+      <TabHostContext value="host-1">
+        <CanvasArtifactSurface
+          epicId="epic-1"
+          artifactId="art-1"
+          artifact={ARTIFACT}
+        />
+      </TabHostContext>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(mockState.refetches).toBe(1);
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(mockState.yjsFragmentCalls).toBe(0);
   });
 
   it("does not serve a disposed records store when the same wsStreamClient returns after going null", async () => {

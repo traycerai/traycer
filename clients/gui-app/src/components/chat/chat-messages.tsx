@@ -1,4 +1,11 @@
 import { QuoteArea } from "@/components/chat/quote/quote-area";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
+import {
+  savedReaderAnchorFields,
+  resolveReaderAnchorNode,
+  placeChatReaderAnchor,
+  sameReaderAnchorPlacements,
+} from "@/components/chat/chat-reader-anchor";
 import { useChatFindController } from "@/components/chat/use-chat-find-controller";
 import { type ChatMessageActions } from "@/components/chat/chat-message";
 import {
@@ -6,6 +13,7 @@ import {
   type ChatTimelineInitialScrollAnchor,
 } from "@/components/chat/chat-timeline";
 import {
+  CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
   type ChatTimelineFollowLatch,
   type ChatTimelineReaderGesture,
   type ChatTimelineReaderGestureIntent,
@@ -86,6 +94,7 @@ import {
   peekSavedChatTabState,
   restoreChatTabState,
   restoreChatTabStateForMount,
+  restoreNeighboringChatAnchor,
   savedChatTabScrollMode,
   restoreSplitTurnAnchorForMount,
   savedAnchorTurnWasSplit,
@@ -230,6 +239,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
@@ -583,6 +593,20 @@ function readIntactConcealedGeometry(
   return geometry.scrollTop === lastVisibleScrollTop ? geometry : null;
 }
 
+/** A point captured on this latch can resume without replaying a row offset. */
+function hasRetainedReaderAnchor(
+  generation: number | undefined,
+  source: ChatTimelineFollowLatch["readerAnchor"] | null,
+  latch: ChatTimelineFollowLatch | null,
+): boolean {
+  return (
+    generation !== undefined &&
+    latch !== null &&
+    latch.readerAnchor === source &&
+    latch.readerAnchor.getSnapshot().capture?.generation === generation
+  );
+}
+
 /**
  * Whether a list shown again after concealment is exactly where the reader
  * left it, so the visibility handoff can skip its replay (see
@@ -600,6 +624,7 @@ function listUndisturbedSinceConcealment(
   concealed: ConcealedScrollGeometry | null,
   node: HTMLElement | undefined,
   replayMode: ChatTabScrollMode,
+  retainsReaderAnchor: boolean,
 ): boolean {
   if (concealed === null || node === undefined || node.clientHeight <= 0) {
     return false;
@@ -611,7 +636,8 @@ function listUndisturbedSinceConcealment(
       scrollHeight: node.scrollHeight,
     });
   }
-  return node.scrollTop === concealed.scrollTop;
+  // The live list can reflow without disturbing its in-row reading point.
+  return retainsReaderAnchor || node.scrollTop === concealed.scrollTop;
 }
 
 /** The scroll offset that lands `index`'s row at `viewOffset` px from the
@@ -771,10 +797,39 @@ function isDemonstrablyPastIssuedFreeRestoreTarget(
 type ChatKeyboardScrollAction =
   | "page-up"
   | "page-down"
+  | "space-up"
+  | "space-down"
   | "line-up"
   | "line-down"
   | "top"
   | "bottom";
+
+/** Space's step, as a share of the viewport: the browser's own (Chromium
+ *  steps a page by 87.5% of it, measured here at 400, 700 and 1000 px tall),
+ *  so the last lines of one screen stay on the next. */
+const CHAT_SPACE_SCROLL_PAGE_FRACTION = 0.875;
+
+/** What Space acts on rather than scrolls past: a control it presses or
+ *  toggles, a field it types into. */
+const SPACE_ACTIVATED_SELECTOR = [
+  "button",
+  "summary",
+  "select",
+  "input",
+  "textarea",
+  "a[href]",
+  "[contenteditable]",
+  '[role="button"]',
+  '[role="checkbox"]',
+  '[role="switch"]',
+  '[role="menuitem"]',
+  '[role="menuitemcheckbox"]',
+  '[role="menuitemradio"]',
+  '[role="option"]',
+  '[role="radio"]',
+  '[role="tab"]',
+  '[role="link"]',
+].join(",");
 
 function isEditableTarget(target: EventTarget | null): boolean {
   return (
@@ -936,9 +991,38 @@ function homeEndBoundaryScrollAction(
   return event.key === "Home" ? "top" : "bottom";
 }
 
+/** Space and Shift+Space page the transcript as the browser would, except on
+ *  anything Space presses, toggles or types into. Taken here rather than left
+ *  to the browser so the transcript knows the reader moved it before it
+ *  moves. */
+function spaceScrollAction(
+  event: globalThis.KeyboardEvent,
+): ChatKeyboardScrollAction | null {
+  if (
+    event.key !== " " ||
+    event.isComposing ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey
+  ) {
+    return null;
+  }
+  const target = event.target;
+  if (isEditableTarget(target) || ownsArrowKeys(target)) return null;
+  if (
+    target instanceof Element &&
+    target.closest(SPACE_ACTIVATED_SELECTOR) !== null
+  ) {
+    return null;
+  }
+  return event.shiftKey ? "space-up" : "space-down";
+}
+
 function chatKeyboardScrollAction(
   event: globalThis.KeyboardEvent,
 ): ChatKeyboardScrollAction | null {
+  const space = spaceScrollAction(event);
+  if (space !== null) return space;
   if (event.key === "PageUp") return "page-up";
   if (event.key === "PageDown") return "page-down";
   const macCommandBoundary = macCommandArrowBoundaryScrollAction(event);
@@ -960,9 +1044,21 @@ function chatKeyboardScrollDelta(
 ): number {
   if (action === "page-up") return -scroller.clientHeight;
   if (action === "page-down") return scroller.clientHeight;
+  if (action === "space-up" || action === "space-down") {
+    const step = Math.floor(
+      scroller.clientHeight * CHAT_SPACE_SCROLL_PAGE_FRACTION,
+    );
+    return action === "space-up" ? -step : step;
+  }
   return action === "line-up"
     ? -CHAT_ARROW_SCROLL_STEP_PX
     : CHAT_ARROW_SCROLL_STEP_PX;
+}
+
+/** Space moves the view as the browser's own Space does, smoothly; every
+ *  other key steps it at once. */
+function isSmoothKeyboardScroll(action: ChatKeyboardScrollAction): boolean {
+  return action === "space-up" || action === "space-down";
 }
 
 function applyChatKeyboardScroll(
@@ -976,6 +1072,13 @@ function applyChatKeyboardScroll(
   }
   if (action === "bottom") {
     scroller.scrollTop = maxScrollTop;
+    return;
+  }
+  if (isSmoothKeyboardScroll(action)) {
+    scroller.scrollBy({
+      top: chatKeyboardScrollDelta(scroller, action),
+      behavior: "smooth",
+    });
     return;
   }
   scroller.scrollTop = Math.min(
@@ -2326,6 +2429,9 @@ function ChatLiveAnnouncements(props: ChatLiveAnnouncementsProps) {
   );
 }
 
+const noReaderAnchor = () => null;
+const subscribeToNoReaderAnchor = () => () => undefined;
+
 // eslint-disable-next-line complexity
 function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const {
@@ -2416,6 +2522,19 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const raw =
       pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity);
     const restored = restoreChatTabStateForMount(identity, rowKeys);
+    const neighbor =
+      transcriptWindow?.skeletonComplete === true &&
+      !transcriptWindow.invalidated
+        ? restoreNeighboringChatAnchor(raw, restored, rowKeys)
+        : null;
+    if (neighbor !== null) {
+      return {
+        restored: neighbor,
+        raw: neighbor,
+        splitSettled: false,
+        savedMode: neighbor.mode,
+      };
+    }
     if (raw === null || !savedAnchorTurnWasSplit(raw, rowKeys)) {
       return {
         restored,
@@ -2573,6 +2692,35 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // reactive: the height memory has to be told, and nothing else would.
   const uiFontSize = useSettingsStore((state) => state.uiFontSize);
   const followLatchRef = useRef<ChatTimelineFollowLatch | null>(null);
+  const [readerAnchorSource, setReaderAnchorSource] = useState<
+    ChatTimelineFollowLatch["readerAnchor"] | null
+  >(null);
+  const readerSnapshot = useSyncExternalStore(
+    readerAnchorSource?.subscribe ?? subscribeToNoReaderAnchor,
+    readerAnchorSource?.getSnapshot ?? noReaderAnchor,
+  );
+  const readerCapture =
+    visible && readerSnapshot?.detached ? readerSnapshot.capture : null;
+  const readerSession = useExistingChatSessionHandle(epicId, taskId, hostId);
+  useLayoutEffect(
+    () =>
+      readerSession?.store.subscribe((next, previous) => {
+        if (
+          next.transcriptWindow.epoch !== previous.transcriptWindow.epoch ||
+          next.transcriptWindow.skeleton !==
+            previous.transcriptWindow.skeleton ||
+          next.transcriptWindow.spans !== previous.transcriptWindow.spans
+        ) {
+          followLatchRef.current?.captureBeforeTranscriptChange();
+        }
+      }),
+    [readerSession],
+  );
+  // A restore writes the view for a detached reader: it owns the view until
+  // it lands, so the reader's anchor is retired before its write.
+  const noteRestoreIssued = useCallback((): void => {
+    followLatchRef.current?.noteRestoreIssued();
+  }, []);
   const minimapInViewRefreshRef = useRef<() => void>(() => undefined);
   const transcriptContainerRef = useRef<HTMLDivElement>(null);
   // A hosted record conceals with its box kept (`ConcealmentKeepsBoxContext`):
@@ -2974,6 +3122,98 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     },
     [readRowSliceBudget, readRowSliceHeights, reseatRowSlice],
   );
+  const placements = useMemo(
+    () =>
+      readerCapture === null
+        ? []
+        : placeChatReaderAnchor(
+            readerCapture,
+            chatRows,
+            messages,
+            splitLongTurns,
+          ),
+    [chatRows, messages, readerCapture, splitLongTurns],
+  );
+  const inSlice = useMemo(() => {
+    const keys = new Set(listRows.map((row) => row.key));
+    return placements.filter(({ key }) => keys.has(key));
+  }, [listRows, placements]);
+  const stablePlacements = useStableValue(inSlice, sameReaderAnchorPlacements);
+  const preferredReaderKey = placements.at(0)?.key;
+  const visibleReaderKey = stablePlacements.at(0)?.key;
+  const readerGeneration = readerCapture?.generation;
+  const [blockedReaderSlice, setBlockedReaderSlice] = useState<string | null>(
+    null,
+  );
+  const sliceRequest =
+    preferredReaderKey === undefined || preferredReaderKey === visibleReaderKey
+      ? null
+      : `${readerGeneration}:${preferredReaderKey}`;
+  useLayoutEffect(() => {
+    if (
+      sliceRequest === null ||
+      preferredReaderKey === undefined ||
+      afterRowSliceCommitRef.current !== null ||
+      inFlightNavigationSettleRef.current !== null
+    ) {
+      return;
+    }
+    // A requested navigation owns its slice until its landing settles.
+    const outcome = revealRowInSlice(preferredReaderKey, () => undefined, null);
+    let active = true;
+    queueMicrotask(() => {
+      if (active)
+        setBlockedReaderSlice(outcome === "blocked" ? sliceRequest : null);
+    });
+    return () => {
+      active = false;
+    };
+  }, [
+    fullscreenPinnedRowKeys,
+    preferredReaderKey,
+    revealRowInSlice,
+    sliceRequest,
+  ]);
+  const readerAnchor = useMemo(() => {
+    if (
+      readerGeneration === undefined ||
+      stablePlacements.length === 0 ||
+      (sliceRequest !== null && blockedReaderSlice !== sliceRequest)
+    ) {
+      return undefined;
+    }
+    return {
+      generation: readerGeneration,
+      candidates: stablePlacements.map(
+        ({ key, captureKey, reading, offsetInRow, screenOffset }) => ({
+          key,
+          captureKey,
+          node:
+            reading === null
+              ? null
+              : () =>
+                  resolveReaderAnchorNode(
+                    chatTimelineRef.current,
+                    key,
+                    reading,
+                  ),
+          offsetInRow,
+          screenOffset,
+        }),
+      ),
+    };
+  }, [blockedReaderSlice, readerGeneration, sliceRequest, stablePlacements]);
+  const retainedReaderAnchorGeneration = readerAnchor?.generation;
+  const heldOrdinal =
+    preferredReaderKey === undefined
+      ? null
+      : (chatRows.find((row) => row.key === preferredReaderKey)?.ordinal ??
+        null);
+  useLayoutEffect(() => {
+    if (heldOrdinal === null || !readerSession) return;
+    return readerSession.store.getState().holdTranscriptOrdinal(heldOrdinal);
+  }, [heldOrdinal, readerSession]);
+
   /**
    * Re-seats the slice at the chat's first or latest row, and runs `then` once
    * the list holds it.
@@ -3145,6 +3385,23 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // commit - the hazard above, read from the other side. Consumed by the
   // visibility handoff through `readIntactConcealedGeometry`.
   const lastVisibleScrollTopRef = useRef<number | null>(null);
+  const wasSurfaceVisibleRef = useRef(visible);
+  // The scroll node's raw geometry at the moment it was concealed, or `null`
+  // when the hide had already collapsed it (a `display:none` top-level tab;
+  // `readIntactConcealedGeometry` says how that is read). A retained in-pane chat
+  // is concealed with `visibility:hidden` (`use-mounted-pane-tabs.ts`) and its
+  // hosted record keeps its rect (`stable-tile-surface-host.tsx`), so the list
+  // never stops measuring and `scrollTop` survives. Replaying the saved anchor
+  // over that intact list is not a no-op: LegendList's `scrollToOffset` /
+  // `scrollToEnd` re-resolve unmeasured rows from an average-size snapshot
+  // while a scroll is in flight, so the viewport visibly jumps through an
+  // estimated layout and converges back over several frames (rows from the
+  // mis-landed window painted over the rows the reader was looking at). The
+  // show branch below compares the live node against this record and leaves
+  // an undisturbed list alone; a collapsed or moved one still takes the replay.
+  const concealedScrollGeometryRef = useRef<ConcealedScrollGeometry | null>(
+    null,
+  );
   // Mirrors `timelineScrollModeRef.current` into render - the pill formula
   // and `data-scroll-mode` derive from this single value. The ref above
   // stays the authoritative value every imperative callback reads/writes
@@ -3268,6 +3525,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       freezeInFlightScroll,
       publishesReaderPosition,
       viewportCanAnswer,
+      listCommandAlreadyCancelled,
     }: ChatTimelineReaderGesture): void => {
       clearNavigationHighlight();
       const hadActiveAnimatedImperativeScroll =
@@ -3313,7 +3571,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // generation bump must land before the cancel settles the command's
         // promise - reversed, that settle would re-issue into a loop the bump
         // is about to abort.
-        if (inFlightNavigationSettleRef.current !== null) {
+        if (
+          !listCommandAlreadyCancelled &&
+          inFlightNavigationSettleRef.current !== null
+        ) {
           chatTimelineRef.current?.cancelPendingScroll();
         }
       }
@@ -3367,7 +3628,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // ensuing ResizeObserver/MVCP movement is layout-owned and must not
       // detach follow. Pointer input targeting the scroll node itself is the
       // scrollbar interaction shape; it publishes the ensuing scroll position.
-      const publishesReaderPosition = event.target === scrollNode;
+      // So does a middle-button press, which starts the browser's autoscroll.
+      const publishesReaderPosition =
+        event.target === scrollNode || event.button === 1;
       cancelTimelineLiveFollowForUserNavigation({
         direction: "indeterminate",
         freezeInFlightScroll: true,
@@ -3587,6 +3850,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       }
       const towardEnd =
         scrollAction === "page-down" ||
+        scrollAction === "space-down" ||
         scrollAction === "line-down" ||
         scrollAction === "bottom";
       const applyToTimeline = (): void => {
@@ -3603,15 +3867,19 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           publishesReaderPosition: true,
         });
         const scrollTopBefore = scroller.scrollTop;
-        applyChatKeyboardScroll(
-          scroller,
-          scrollAction,
-          chatTimelineEndScrollTop(timeline, scroller),
-        );
+        const endScrollTop = chatTimelineEndScrollTop(timeline, scroller);
+        applyChatKeyboardScroll(scroller, scrollAction, endScrollTop);
+        const atIntendedEdge = towardEnd
+          ? scrollTopBefore >=
+            endScrollTop - CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+          : scrollTopBefore <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX;
+        const movedNothing = isSmoothKeyboardScroll(scrollAction)
+          ? atIntendedEdge
+          : scroller.scrollTop === scrollTopBefore;
         // A step that moved nothing sends no scroll event. At the end, as a
         // wheel down there, it is the reader asking for the end; at an edge
         // of the slice it is the reader asking for the rows beyond it.
-        if (scroller.scrollTop === scrollTopBefore) {
+        if (movedNothing) {
           if (towardEnd) followLatchRef.current?.followEndIfPermitted();
           checkRowSlice(true);
         }
@@ -3831,9 +4099,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     return {
       mode,
       anchorMessageId,
-      ...(anchorRow?.kind === "hydrated" && anchorRow.part !== null
-        ? { anchorRowKey: anchorRow.model.id }
-        : {}),
+      ...savedReaderAnchorFields({
+        mode,
+        row: anchorRow ?? null,
+        list,
+        node: scrollableNode,
+        capture: followLatchRef.current?.readerAnchor.getSnapshot().capture,
+        key: anchorMessageId,
+      }),
       // Saved as an index into the CHAT's rows, which the restore resolves
       // against: a list index means a different row once the slice moves.
       anchorIndex:
@@ -3926,9 +4199,28 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         instanceId,
         () => {
           const snapshot = captureLiveChatTabScrollSnapshot();
-          if (snapshot !== null) {
-            saveChatTabState({ identity, ...snapshot });
+          if (snapshot === null) return;
+          const mirror = lastVisibleScrollSnapshotRef.current;
+          if (
+            !wasSurfaceVisibleRef.current &&
+            concealedScrollGeometryRef.current !== null
+          ) {
+            // An intact hidden tile can move. A structural flush deliberately
+            // saves that newer coordinate, which takes priority on reveal.
+            if (
+              mirror !== null &&
+              snapshot.mode === mirror.mode &&
+              snapshot.anchorMessageId === mirror.anchorMessageId &&
+              snapshot.anchorRowKey === mirror.anchorRowKey &&
+              snapshot.anchorIndex === mirror.anchorIndex &&
+              snapshot.offset === mirror.offset
+            ) {
+              saveChatTabState({ identity, ...mirror });
+              return;
+            }
+            concealedScrollGeometryRef.current = null;
           }
+          saveChatTabState({ identity, ...snapshot });
         },
         readingPositionIdentityForChat(identity),
       ),
@@ -4347,18 +4639,24 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // deep in a long reply would otherwise be targeted from that reply's
       // estimated height, clamp at an estimated end, and never render to be
       // measured.
-      const issue = (index: number): Promise<void> =>
-        list.scrollToIndex({
+      const issue = (index: number): Promise<void> => {
+        noteRestoreIssued();
+        return list.scrollToIndex({
           index,
           animated: false,
           viewPosition: 0,
           viewOffset,
         });
+      };
 
       let pendingRestoreScrollPromise = issue(initialIndex);
       const releaseSettle = claimNavigationSettle(
         () => pendingRestoreScrollPromise,
       );
+      const endRestore = (): void => {
+        releaseSettle();
+        followLatchRef.current?.noteRestoreEnded();
+      };
       let lastRestoreSettleTimedOut = false;
       // The saved row's own position as of the PREVIOUS settle, for the
       // still-settling check below. A closure local, not a ref: it belongs to
@@ -4471,6 +4769,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               restorePersistencePendingRef,
               pendingMeasuredFreeRestoreRef,
             );
+            followLatchRef.current?.noteRestoreLanded();
           } else {
             pendingMeasuredFreeRestoreRef.current = null;
           }
@@ -4489,17 +4788,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           }
         },
         onSettledInvalid: () => {
-          releaseSettle();
+          endRestore();
           onExhausted();
         },
-        onAborted: releaseSettle,
+        onAborted: endRestore,
         maxRetries: CHAT_TIMELINE_NAVIGATION_MAX_RETRIES,
       });
       activeNavigationSettleCleanupRef.current = {
         owner: "restore",
         cancel: (): void => {
           cancelSettle();
-          releaseSettle();
+          endRestore();
         },
       };
       return true;
@@ -4509,6 +4808,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       claimNavigationSettle,
       isSavedTurnPart,
       revealRowInSlice,
+      noteRestoreIssued,
       setTimelineMode,
     ],
   );
@@ -4880,26 +5180,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // `restoreChatTabState` (not the frozen mount-time `restoredTabState`)
   // picks up the SAME clamp-to-surviving-neighbor/natural-clamp fallback a
   // destructive mutation while hidden already gets on an ordinary remount.
-  const wasSurfaceVisibleRef = useRef(visible);
-  // Where the scroll node was at the moment it was concealed, or `null` when
-  // the hide had already collapsed it (a `display:none` top-level tab;
-  // `readIntactConcealedGeometry` says how that is read). In a kept-box
-  // context it comes from the scroll-report mirrors
-  // (`concealScrollGeometry`). A retained in-pane chat is concealed with
-  // `visibility:hidden` (`use-mounted-pane-tabs.ts`) and its hosted record
-  // keeps its rect (`stable-tile-surface-host.tsx`), so the list never stops
-  // measuring and `scrollTop` survives. Replaying the saved anchor over that
-  // intact list is not a no-op: LegendList's `scrollToOffset` /
-  // `scrollToEnd` re-resolve unmeasured rows from an average-size snapshot
-  // while a scroll is in flight, so the viewport visibly jumps through an
-  // estimated layout and converges back over several frames (rows from the
-  // mis-landed window painted over the rows the reader was looking at). The
-  // show branch below compares the live node against this record and leaves
-  // an undisturbed list alone; a collapsed or moved one still takes the
-  // replay.
-  const concealedScrollGeometryRef = useRef<ConcealedScrollGeometry | null>(
-    null,
-  );
   // Ends the navigation settle loop a hide leaves behind. Only a hide that
   // COLLAPSED the box makes that loop unfinishable, so only that hide calls
   // this: the collapse zeroes this tile's measured geometry, every further
@@ -5003,6 +5283,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     activeNavigationSettleCleanupRef.current = null;
     reissuingScrollRequestIdRef.current = null;
   }, []);
+  // Ahead of the show replay below, which may restore the view: the latch
+  // must already know the tile is shown.
+  useLayoutEffect(() => {
+    followLatchRef.current?.setConcealed(!visible);
+  }, [visible]);
   // What a hide records for its show. A list in a kept box that has an area
   // answers from what it already knows rather than from the node: the box is
   // not collapsing, so the node would answer the same at the cost of laying
@@ -5068,15 +5353,24 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (
       keptInPlace: boolean,
       concealed: ConcealedScrollGeometry | null,
-    ): boolean =>
-      !restorePersistencePendingRef.current &&
-      (keptInPlace ||
-        listUndisturbedSinceConcealment(
-          concealed,
-          chatTimelineRef.current?.getScrollableNode(),
-          savedChatTabScrollMode(identity),
-        )),
-    [identity],
+    ): boolean => {
+      if (restorePersistencePendingRef.current) return false;
+      if (keptInPlace) return true;
+
+      const node = chatTimelineRef.current?.getScrollableNode();
+      const mode = savedChatTabScrollMode(identity);
+      return listUndisturbedSinceConcealment(
+        concealed,
+        node,
+        mode,
+        hasRetainedReaderAnchor(
+          retainedReaderAnchorGeneration,
+          readerAnchorSource,
+          followLatchRef.current,
+        ),
+      );
+    },
+    [identity, readerAnchorSource, retainedReaderAnchorGeneration],
   );
   // `whenLaidOut`'s open waits, the frames checked so far, and the frame that
   // checks next. A frame is requested only while someone waits.
@@ -5535,6 +5829,29 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       );
     },
   );
+  const restoreCompletedWindowNeighbor = useEffectEvent(
+    (saved: SavedChatTabScrollState, rowKeys: ReadonlyArray<string>): void => {
+      const neighbor = restoreNeighboringChatAnchor(
+        saved,
+        { ...saved, anchorMessageId: null },
+        rowKeys,
+      );
+      if (!neighbor?.anchorMessageId) {
+        retireGoneAnchor();
+        return;
+      }
+      const key = neighbor.anchorMessageId;
+      if (revealRowInSlice(key, () => undefined, null) !== "unchanged") return;
+      restorePersistedTimelineLocation(key, neighbor.offset, {
+        isAborted: () => false,
+        onValidated: () => {
+          pendingHydrationRestoreAnchorIdRef.current = null;
+          forgetPendingHydrationRestore(identity);
+        },
+        onExhausted: () => undefined,
+      });
+    },
+  );
   // Whether a row missing from the list is gone rather than late. A skeleton
   // mid-stream has not named every row, and a window recovering from a void is
   // being renamed. The legacy line has no such signal, so its restore waits.
@@ -5608,7 +5925,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const ownerIndex =
         owner === null ? undefined : rowIndexByKeyRef.current.get(owner);
       if (ownerIndex === undefined) {
-        if (everyRowIsNamed) retireGoneAnchor();
+        if (everyRowIsNamed)
+          restoreCompletedWindowNeighbor(rawSavedTabState, rowKeys);
         return;
       }
       const ownerRow = listRows[ownerIndex];
@@ -5625,6 +5943,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         fromOrdinal: ownerRow.ordinal,
         toOrdinal: ownerRow.ordinal + 1,
       });
+      noteRestoreIssued();
       void chatTimelineRef.current?.scrollToIndex({
         index: ownerIndex,
         animated: false,
@@ -5648,6 +5967,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     fullscreenPinnedRowKeys,
     identity,
     listRows,
+    noteRestoreIssued,
     onVisibleOrdinalRangeChange,
     rawSavedTabState,
     restorePersistedTimelineLocation,
@@ -5970,6 +6290,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const timeline = (
     <ChatTimeline
       rows={listRows}
+      readerAnchor={readerAnchor}
+      readerAnchorSourceForProp={readerAnchorSource}
+      onReaderAnchorSource={setReaderAnchorSource}
       onVisibleRowRangeChange={onChatTimelineVisibleRowsChange}
       taskTitle={taskTitle}
       backgroundToolBlockIds={backgroundToolBlockIds}
@@ -5983,6 +6306,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       contentInsetEndAdjustment={endInset}
       onFollowIntentChange={onFollowIntentChange}
       onReaderGesture={handleTimelineReaderGesture}
+      onReaderContact={blockReveal.clearReveal}
       followLatchRef={followLatchRef}
       isFollowCorrectionSuppressed={isFollowCorrectionSuppressed}
       resolveSuppressedEndLanding={resolveSuppressedEndLanding}
