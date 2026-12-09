@@ -742,7 +742,10 @@ describe("the composer of an evicted chat the pool serves", () => {
       expect(
         screen.getByRole("button", { name: "Host: none selected" }),
       ).toBeTruthy();
+      // No composer, so no route for a file to reach the pool: the composer is
+      // where a file is attached and uploaded from the chat's own computer.
       expect(screen.queryByTestId("composer-stub")).toBeNull();
+      expect(screen.queryByRole("button", { name: /attach/i })).toBeNull();
     },
   );
 

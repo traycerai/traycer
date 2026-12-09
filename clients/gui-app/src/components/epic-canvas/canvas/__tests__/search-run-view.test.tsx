@@ -16,6 +16,7 @@ import {
 } from "@testing-library/react";
 import { Command, CommandList } from "@/components/ui/command";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { PaletteQueryProvider } from "@/lib/commands/palette-query-context";
 import type { CommandContext } from "@/lib/commands/types";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
@@ -29,6 +30,7 @@ import type { UseWorkspaceSearchTextArgs } from "@/hooks/workspace/use-workspace
 // untyped, so the real hook's return type never has to be reconstructed).
 interface MockQueryResult {
   readonly data: unknown;
+  readonly computerNeeded?: boolean;
   readonly isError: boolean;
   readonly error: { readonly code: string; readonly message: string } | null;
 }
@@ -225,6 +227,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useAddHostDialogStore.getState().closeDialog();
   vi.clearAllMocks();
 });
 
@@ -299,19 +302,32 @@ describe("SearchRunView - code target", () => {
     expect(screen.getByText(/no longer available/i)).not.toBeNull();
   });
 
-  it.each(["E_HOST_UNSUPPORTED", "E_COMPUTER_NEEDED"])(
-    "degrades gracefully, not as a failed search, when %s refuses text search",
-    (code) => {
-      state.codeResult = {
-        data: undefined,
-        isError: true,
-        error: { code, message: "no" },
-      };
-      renderView(CODE_TARGET, "foo");
-      expect(screen.getByText(/isn.t available on this host/i)).not.toBeNull();
-      expect(screen.queryByText("Search failed.")).toBeNull();
-    },
-  );
+  it("degrades gracefully, not as a failed search, when an older host refuses text search", () => {
+    state.codeResult = {
+      data: undefined,
+      isError: true,
+      error: { code: "E_HOST_UNSUPPORTED", message: "no" },
+    };
+    renderView(CODE_TARGET, "foo");
+    expect(screen.getByText(/isn.t available on this host/i)).not.toBeNull();
+    expect(screen.queryByText("Search failed.")).toBeNull();
+  });
+
+  it("offers a row that opens Add a computer, not a line about the host, when Traycer cloud refuses text search", () => {
+    state.codeResult = {
+      data: undefined,
+      computerNeeded: true,
+      isError: true,
+      error: { code: "E_COMPUTER_NEEDED", message: "no" },
+    };
+    renderView(CODE_TARGET, "foo");
+
+    expect(screen.queryByText(/isn.t available on this host/i)).toBeNull();
+    expect(screen.queryByText("Search failed.")).toBeNull();
+    expect(useAddHostDialogStore.getState().open).toBe(false);
+    fireEvent.click(screen.getByText("Connect a computer"));
+    expect(useAddHostDialogStore.getState().open).toBe(true);
+  });
 
   it("drops a late payload whose echoed root no longer matches the target", () => {
     // The response echoes a DIFFERENT root than the current target, so it is a

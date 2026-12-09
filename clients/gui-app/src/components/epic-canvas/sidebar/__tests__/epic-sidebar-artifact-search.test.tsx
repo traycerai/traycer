@@ -16,6 +16,7 @@ import type {
 import type { UseEpicSearchArtifactsArgs } from "@/hooks/epic/use-epic-search-artifacts-query";
 
 interface QueryResultStub {
+  readonly computerNeeded: boolean;
   readonly isSuccess: boolean;
   readonly isError: boolean;
   readonly isFetching: boolean;
@@ -147,6 +148,7 @@ const DEFAULT_EPIC_ID = "epic-1";
 
 function loadingResult(): QueryResultStub {
   return {
+    computerNeeded: false,
     isSuccess: false,
     isError: false,
     isFetching: true,
@@ -158,6 +160,7 @@ function loadingResult(): QueryResultStub {
 
 function successResult(response: SearchArtifactsResponse): QueryResultStub {
   return {
+    computerNeeded: false,
     isSuccess: true,
     isError: false,
     isFetching: false,
@@ -169,6 +172,7 @@ function successResult(response: SearchArtifactsResponse): QueryResultStub {
 
 function errorResult(code: string): QueryResultStub {
   return {
+    computerNeeded: false,
     isSuccess: false,
     isError: true,
     isFetching: false,

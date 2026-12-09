@@ -52,6 +52,29 @@ function cloudServesWhilePickConnects(): void {
   });
 }
 
+// Another ready computer serves while the saved pick is still connecting: the
+// connect window a pick goes through when a computer can serve.
+function computerServesWhilePickConnects(): void {
+  const authority = mountTestSelectionAuthority({
+    hosts: [
+      { hostId: "pick-host", kind: "remote", teamOwned: false, route: "relay" },
+      {
+        hostId: "serving-host",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
+    ],
+    savedPick: "pick-host",
+    readyComputers: ["serving-host"],
+    pool: "ready",
+  });
+  expect(authority.snapshot()).toMatchObject({
+    effectiveHostId: "pick-host",
+    servingPeer: { kind: "computer", hostId: "serving-host" },
+  });
+}
+
 function adoptedOn(hostId: string): LandingDraftAdoption {
   return { state: "adopted", hostId };
 }
@@ -64,6 +87,16 @@ describe("landing draft adoption host", () => {
 
   it("stays on the pick while Traycer cloud serves and the pick connects", () => {
     cloudServesWhilePickConnects();
+    render(<LandingDraftMirrorMount />);
+
+    expect(landingPlacementHostId()).toBe("pick-host");
+    expect(
+      landingRowIsForeign({ origin: "own", adoption: adoptedOn("pick-host") }),
+    ).toBe(false);
+  });
+
+  it("stays on the pick while another computer serves and the pick connects", () => {
+    computerServesWhilePickConnects();
     render(<LandingDraftMirrorMount />);
 
     expect(landingPlacementHostId()).toBe("pick-host");

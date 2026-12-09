@@ -28,9 +28,12 @@ export const pendingSaves: PendingSave[] = [];
 /** The module a test installs with `vi.mock("../use-artboard-edit", ...)`. */
 export function artboardEditModule() {
   return {
+    // A computer serves the canvas in these suites.
+    useCanvasEditComputerNeeded: () => false,
     useArtboardEdit: () => {
       const [inFlight, setInFlight] = useState(0);
       return {
+        computerNeeded: false,
         isPending: inFlight > 0,
         mutateAsync: (variables: CanvasEditVariables) => {
           setInFlight((count) => count + 1);

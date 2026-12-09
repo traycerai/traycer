@@ -25,6 +25,7 @@ export function useCanvasClipboard(
     file: File,
     selection: CanvasSelection | null,
   ): Promise<void> => {
+    if (action.computerNeeded) return;
     if (selection?.element.tagName !== "img") {
       action.setMessage("Select an image to replace.");
       return;
@@ -58,6 +59,7 @@ export function useCanvasClipboard(
     html: string,
     selection: CanvasSelection | null,
   ): Promise<void> => {
+    if (action.computerNeeded) return;
     if (selection === null) {
       action.setMessage("Select an element to paste after.");
       return;

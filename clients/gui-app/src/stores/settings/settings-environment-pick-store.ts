@@ -1,6 +1,7 @@
 import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { create } from "zustand";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   UNRESOLVED_PICK,
@@ -79,14 +80,26 @@ function endFollowsOnAccountChange(): void {
   });
 }
 
+/**
+ * A Local row names a computer. Traycer cloud is none, so a pick naming it is
+ * no pick at all: every write into the store, a restore included, keeps a
+ * computer or nothing.
+ */
+export function computerPick(
+  pick: EnvironmentPick | null,
+): EnvironmentPick | null {
+  return pick?.kind === "local" && pick.hostId === POOL_HOST_ID ? null : pick;
+}
+
 export const useSettingsEnvironmentPickStore =
   create<SettingsEnvironmentPickState>((set, get) => ({
     pick: null,
     defaultPick: UNRESOLVED_PICK,
     defaultHostId: null,
     acts: 0,
-    setPick: (pick) => set((state) => ({ pick, acts: state.acts + 1 })),
-    setPickUnprompted: (pick) => set({ pick }),
+    setPick: (pick) =>
+      set((state) => ({ pick: computerPick(pick), acts: state.acts + 1 })),
+    setPickUnprompted: (pick) => set({ pick: computerPick(pick) }),
     startFollow: () => {
       endFollowsOnAccountChange();
       const act = get().acts + 1;
@@ -94,7 +107,9 @@ export const useSettingsEnvironmentPickStore =
       return act;
     },
     followPick: (act, pick) =>
-      set((state) => (state.acts === act ? { pick } : state)),
+      set((state) =>
+        state.acts === act ? { pick: computerPick(pick) } : state,
+      ),
     endFollows: () => set((state) => ({ acts: state.acts + 1 })),
     setDefaultPick: (defaultPick, defaultHostId) =>
       set({ defaultPick, defaultHostId }),
