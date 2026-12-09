@@ -3084,17 +3084,30 @@ describe("<TabStrip />", () => {
     // The last tab is neither end of the switch, nor a neighbour of one.
     [1, 2, 3, 4].forEach((index) => openEpicFixture(epicFixture(index)));
     const router = buildRouter("/epics/e-1/e-1");
+    // The router emits `onResolved` from a layout effect, which `act` runs as
+    // it closes: so `act` awaits the load, and the event is awaited after it.
+    const nextResolved = (): Promise<void> =>
+      new Promise((resolve) => {
+        const unsubscribe = router.subscribe("onResolved", () => {
+          unsubscribe();
+          resolve();
+        });
+      });
+    const mounted = nextResolved();
     render(
       <KeybindingProvider router={router}>
         <RouterProvider router={router} />
       </KeybindingProvider>,
     );
-    await screen.findByTestId("tab-epic-e-4");
-    await act(flushNav);
+    await act(() => router.load());
+    await mounted;
+    expect(screen.getByTestId("tab-epic-e-4")).toBeDefined();
     stripTabRenders.length = 0;
 
+    const switched = nextResolved();
     fireEvent.click(screen.getByTestId("tab-epic-e-2"));
-    await act(flushNav);
+    await act(() => router.load());
+    await switched;
 
     expect(router.state.location.pathname).toBe("/epics/e-2/e-2");
     expect(stripTabRenders).toContain("e-2");

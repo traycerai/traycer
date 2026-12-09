@@ -1178,14 +1178,13 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
   it("keeps both open-in-new-window callbacks across a navigation", async () => {
     seedPairedSplit();
     const router = renderFlow(MOVING_ROUTE);
-    await flush();
+    await act(() => router.load());
     const requestOpenInNewWindow = flowRef?.requestOpenInNewWindow;
     const requestOpen = tabRequestOpenRef;
     expect(requestOpenInNewWindow).toBeDefined();
     expect(requestOpen).not.toBeNull();
 
     await navigateTo(router, PARTNER_ROUTE);
-    await flush();
 
     expect(flowRef?.requestOpenInNewWindow).toBe(requestOpenInNewWindow);
     expect(tabRequestOpenRef).toBe(requestOpen);
@@ -1209,9 +1208,26 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     async ({ from, to, landsOn }) => {
       seedPairedSplit();
       const windows = createControllableWindowsBridge();
-      setDesktopEpicOwnershipBridge(windows.bridge);
+      const requested = Promise.withResolvers<void>();
+      setDesktopEpicOwnershipBridge({
+        ...windows.bridge,
+        requestOpenEpicInNewWindow: (epicId, title, tabId) => {
+          requested.resolve();
+          return windows.bridge.requestOpenEpicInNewWindow(
+            epicId,
+            title,
+            tabId,
+          );
+        },
+      });
+      const removed = Promise.withResolvers<void>();
+      onTestFinished(
+        useEpicCanvasStore.subscribe((state) => {
+          if (state.tabsById[MOVING.id] === undefined) removed.resolve();
+        }),
+      );
       const router = renderFlow(from);
-      await flush();
+      await act(() => router.load());
       // Held from before the navigation, as a memoized tab holds it.
       const requestOpenInNewWindow = flowRef?.requestOpenInNewWindow;
       await navigateTo(router, to);
@@ -1223,16 +1239,18 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
           title: "Moving",
         });
       });
-      await flush();
-      act(() => {
+      await act(() => requested.promise);
+      await act(() => {
         windows.resolveOpenInNewWindow({
           result: "moved",
           windowId: "window-b",
         });
+        return removed.promise;
       });
-      await flush();
+      // The move navigates, if at all, in the same turn as the removal, so
+      // this load settles on wherever it went.
+      await act(() => router.load());
 
-      expect(useEpicCanvasStore.getState().tabsById[MOVING.id]).toBeUndefined();
       expect(router.state.location.pathname).toBe(landsOn);
     },
   );
