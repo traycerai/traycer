@@ -238,7 +238,10 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
 }));
 // The Activity count reads the notification host's reachability; these
 // suites do not mount a host directory, so it reads as reachable.
-vi.mock("@/hooks/agent/use-host-reachability", () => ({
+vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/agent/use-host-reachability")
+  >()),
   useHostReachability: () => ({ status: "reachable" }),
 }));
 vi.mock("@/hooks/bots/use-bot-list-query", () => ({

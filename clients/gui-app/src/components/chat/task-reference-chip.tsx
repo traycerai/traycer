@@ -38,6 +38,7 @@ import { openEpicInBackground } from "@/lib/commands/actions/open-epic-in-backgr
 import { onMiddleClick } from "@/lib/dom/on-middle-click";
 import { useRegisteredEpicTitles } from "@/lib/epic-selectors";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
+import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { TASK_REFERENCE_LOOKUP_TAG } from "@/lib/query-keys/host-query-keys";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -295,7 +296,10 @@ function useTaskReference(
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const hostId = hostClient.getActiveHostId();
+  // The window's client names no host on Traycer cloud, which holds the task
+  // record itself.
+  const lookupClient = useTaskRecordRequester(hostClient);
+  const hostId = lookupClient.getActiveHostId();
   const loss = useTaskLossRegister((state) =>
     taskLossFor(state, userId, hostId, taskId),
   );
@@ -339,7 +343,7 @@ function useTaskReference(
     GetTaskContextsResponse,
     number
   >({
-    client: hostClient,
+    client: lookupClient,
     method: "epic.getTaskContexts",
     params,
     cacheKeyIdentity:

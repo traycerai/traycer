@@ -22,7 +22,9 @@ function landingPinKey(windowId: string): string {
  * the authority honors it, else both the computer that serves the app and the
  * authority's pick. The composer shows the serving computer, and the pick is
  * where it returns after a failover, so a failover alone releases neither.
- * `null` is a placement still unresolved.
+ * `null` is a placement still unresolved: nothing serves, or the cloud does.
+ * No pick while a computer serves is not unresolved - the draft is shown on
+ * that computer alone.
  */
 function landingPlacements(
   draft: PerWindowLandingDraft,
@@ -39,12 +41,12 @@ function landingPlacements(
     })
   )
     return [pin];
-  return [
+  const serving =
     selection?.servingPeer?.kind === "computer"
       ? selection.servingPeer.hostId
-      : null,
-    selection?.effectiveHostId ?? null,
-  ];
+      : null;
+  const pick = selection?.effectiveHostId ?? null;
+  return pick === null ? [serving] : [serving, pick];
 }
 
 /**

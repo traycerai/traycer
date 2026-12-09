@@ -56,6 +56,7 @@ export function CanvasTweakFocusFixture() {
     <div className="grid w-full max-w-sm gap-3 p-4">
       <CanvasTweaksSection
         properties={properties}
+        disabled={false}
         pending={inFlight > 0}
         message={message}
         onCommit={onCommit}

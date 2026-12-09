@@ -1,7 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { readPoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
-import { useServingPeerHostId } from "@/lib/host/serving-decision";
+import { readHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
 import {
   resolveProjectedReparentNode,
   type ProjectedReparentNode,
@@ -47,23 +45,27 @@ export function reparentOwnerHostId(
   return ownValue(state.chats.byId, node.id)?.hostId ?? sessionHostId;
 }
 
-export function readPoolAgentReparentBlocked(
+/**
+ * Whether an agent's reparent cannot be sent: the chat's row rule for a write
+ * to its owner ({@link readHostCannotTakeWrite}), whoever serves. A chat with
+ * no route asks about no host, which Traycer cloud refuses.
+ */
+export function readAgentReparentBlocked(
   route: ReparentRoute,
   ownerHostId: string | null,
 ): boolean {
   return (
     route !== "artifact" &&
-    readPoolComputerUnavailable(route === "unavailable" ? null : ownerHostId)
+    readHostCannotTakeWrite(route === "unavailable" ? null : ownerHostId)
   );
 }
 
-export function usePoolSidebarReparentBlocked(
+export function useSidebarReparentBlocked(
   nodeId: string,
   sessionHostId: string | null,
 ): boolean {
-  const onPool = useServingPeerHostId() === POOL_HOST_ID;
   const handle = useMaybeOpenEpicHandle();
-  const store = onPool && handle !== null ? handle.store : null;
+  const store = handle === null ? null : handle.store;
   const subscribe = useCallback(
     (onChange: () => void) => {
       if (store === null) return () => undefined;
@@ -82,7 +84,7 @@ export function usePoolSidebarReparentBlocked(
     const node = resolveProjectedReparentNode(state.tree, nodeId);
     if (node?.family !== "agent") return false;
     const ownerHostId = reparentOwnerHostId(state, node, sessionHostId);
-    return readPoolAgentReparentBlocked(
+    return readAgentReparentBlocked(
       agentReparentRoute(state, node, ownerHostId),
       ownerHostId,
     );

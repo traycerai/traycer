@@ -10205,6 +10205,51 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the own com
     authority.dispose();
   });
 
+  it.each([
+    { remotes: ["Q"], away: { kind: "computer", hostId: "Q" } as const },
+    { remotes: [], away: { kind: "pool" } as const },
+  ])(
+    "keeps serving $away.kind when the own computer's session is back before its lane ends, and returns 5 s after the lane",
+    async ({ remotes, away }) => {
+      const { authority, clock, outage, window } = await ownComputerAuthority({
+        poolConfigured: true,
+        remotes,
+      });
+      poolOpen(authority, window);
+      const from = authority.events.length;
+      establish(authority, window, "L", "l-1");
+      for (const hostId of remotes) establish(authority, window, hostId, "q-1");
+      expect(serving(authority)).toEqual(OWN);
+
+      outage.set(true);
+      authority.engine.ingestEvidence(
+        "window",
+        window,
+        sessionEvidence("L", "l-1", "lost", clock.now()),
+      );
+      expect(serving(authority)).toEqual(away);
+
+      // The new process answers while the lane is still converging.
+      establish(authority, window, "L", "l-2");
+      expect(serving(authority)).toEqual(away);
+      clock.advance(1_000);
+      expect(serving(authority)).toEqual(away);
+
+      outage.set(false);
+      clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
+      expect(serving(authority)).toEqual(away);
+      clock.advance(1);
+
+      expect(serving(authority)).toEqual(OWN);
+      expect(servingTrace(authority.events, from)).toEqual([
+        "L",
+        away.kind === "pool" ? "pool" : away.hostId,
+        "L",
+      ]);
+      authority.dispose();
+    },
+  );
+
   it("returns to the own computer only after 5 s of ready without a break, and a reconnect still holds it", async () => {
     const { authority, clock, outage, window } = await ownComputerAuthority({
       poolConfigured: true,
