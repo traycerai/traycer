@@ -373,6 +373,7 @@ async function runLogin(
                 label: target.create.label ?? "",
                 shareSkillsAndPlugins: false,
               },
+        target: null,
       },
       abort.signal,
       // Each answer, not only the last: a create's "still starting" answer

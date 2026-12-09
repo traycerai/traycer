@@ -113,6 +113,7 @@ function startLoginAnswer(
     failure: null,
     pending: null,
     pack: null,
+    acceptsCode: null,
     ...overrides,
   };
 }

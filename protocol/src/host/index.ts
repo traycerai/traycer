@@ -117,6 +117,8 @@ export {
   worktreeSetRepoBranchPrefixV10,
   worktreeGetBindingV10,
   PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION,
+  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
   type HostRpcRegistry,
   type HostStreamRpcRegistry,
 } from "./registry";
