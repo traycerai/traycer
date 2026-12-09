@@ -192,7 +192,7 @@ function SandboxTileOverlayLayer(props: {
   // while asleep stays mounted when its sandbox freezes, and the observer
   // refetches the list on that change, so the amount follows. The price: an
   // asleep or moving tile keeps the list's minute poll running while any
-  // sandbox accrues, even where nothing else on screen reads it.
+  // sandbox accrues or is frozen, even where nothing else on screen reads it.
   useSandboxCostsObserver();
   const costs = useSandboxCosts();
   const keptFilesMc = sandboxKeptFilesMc(

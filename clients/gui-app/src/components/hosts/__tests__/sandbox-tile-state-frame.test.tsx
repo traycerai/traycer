@@ -11,6 +11,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -152,6 +153,7 @@ vi.mock("@/lib/auth-error-toast", () => ({ toastFromAuthError: vi.fn() }));
 import { sandboxFrozenLine } from "@/components/hosts/sandbox-card-model";
 import { SandboxTileStateFrame } from "@/components/hosts/sandbox-tile-state-frame";
 import { sandboxFrozenClock } from "@/lib/sandboxes/sandbox-row-lines";
+import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { hostSandboxStateWord } from "@traycer/protocol/host/host-status";
 
 function registryItem(kind: "personal" | "sandbox"): HostListItem {
@@ -302,6 +304,31 @@ function overlayParagraph(
     throw new Error("expected an overlay paragraph");
   }
   return paragraphs[index];
+}
+
+/**
+ * The real cost query against a cost route that answers `first` once, then a
+ * frozen row with an amount.
+ */
+function costsThatThenFreeze(first: SandboxCost) {
+  mocks.useRealCosts = true;
+  const answer = (cost: SandboxCost): SandboxCostsFetchResult => ({
+    kind: "ok",
+    costs: {
+      sandboxes: [cost],
+      awakeBurnMillicreditsPerHour: 0,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    },
+  });
+  const getSandboxCosts = vi
+    .fn<() => Promise<SandboxCostsFetchResult>>()
+    .mockResolvedValueOnce(answer(first))
+    .mockResolvedValue(
+      answer(sandboxCostFixture({ keptFilesMillicredits: 1_221 })),
+    );
+  if (mocks.binding === null) throw new Error("expected a binding");
+  return Object.assign(mocks.binding.auth, { getSandboxCosts });
 }
 
 beforeEach(() => {
@@ -729,24 +756,7 @@ describe("<SandboxTileStateFrame />", () => {
   });
 
   it("refetches the cost list when a sandbox freezes under its asleep overlay, and names the kept files", async () => {
-    mocks.useRealCosts = true;
-    const answer = (cost: SandboxCost): SandboxCostsFetchResult => ({
-      kind: "ok",
-      costs: {
-        sandboxes: [cost],
-        awakeBurnMillicreditsPerHour: 0,
-        todayYoursMillicredits: 0,
-        todayByEnvironment: [],
-      },
-    });
-    const getSandboxCosts = vi
-      .fn<() => Promise<SandboxCostsFetchResult>>()
-      .mockResolvedValueOnce(answer(sandboxCostFixture({ frozen: false })))
-      .mockResolvedValue(
-        answer(sandboxCostFixture({ keptFilesMillicredits: 1_221 })),
-      );
-    if (mocks.binding === null) throw new Error("expected a binding");
-    const auth = Object.assign(mocks.binding.auth, { getSandboxCosts });
+    const auth = costsThatThenFreeze(sandboxCostFixture({ frozen: false }));
     setSandboxEntry("suspended", false);
     const { queryClient, rerenderFrame } = renderFrame(false);
     await waitFor(() =>
@@ -757,6 +767,36 @@ describe("<SandboxTileStateFrame />", () => {
     expect(
       screen.getByTestId("sandbox-tile-overlay").getAttribute("data-kind"),
     ).toBe("asleep");
+
+    setSandboxEntry("suspended", true);
+    rerenderFrame();
+
+    expect(
+      (await screen.findByTestId("sandbox-tile-overlay-kept-files"))
+        .textContent,
+    ).toBe("Kept files $1.23.");
+  });
+
+  it("refetches a cost list read before the freeze when the overlay first mounts on a frozen sandbox", async () => {
+    const auth = costsThatThenFreeze(
+      sandboxCostFixture({ state: "awake", frozen: false }),
+    );
+    setSandboxEntry("awake", false);
+    const { queryClient, rerenderFrame } = renderFrame(false);
+    // The app's own freshness window, so mounting the overlay refetches nothing.
+    queryClient.setDefaultOptions({ queries: { staleTime: 60_000 } });
+    // The list was read once, by a surface that has since closed.
+    const reader = renderHook(() => useSandboxCosts(), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    });
+    await waitFor(() => expect(reader.result.current.data).toBeDefined());
+    reader.unmount();
+    expect(screen.queryByTestId("sandbox-tile-overlay")).toBeNull();
+    expect(auth.getSandboxCosts).toHaveBeenCalledTimes(1);
 
     setSandboxEntry("suspended", true);
     rerenderFrame();
