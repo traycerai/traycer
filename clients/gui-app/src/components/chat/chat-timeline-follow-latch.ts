@@ -29,7 +29,6 @@ const LEGEND_LIST_SCROLL_SETTLED_EVENT = "legend-list-scroller-settled";
 type ReaderAnchorTravel =
   | {
       readonly kind: "gesture";
-      readonly direction: "away-from-end" | "toward-end";
       accountedTop: number | null;
       credited: boolean;
     }
@@ -164,8 +163,8 @@ function restingScrollTop(geometry: ChatTimelineScrollGeometry): number {
   );
 }
 
-// Small native steps belong to the same gesture. Only accounted browser
-// moves and announced writes carry its baseline, so residuals can add up.
+// Real native travel can be as small as a pixel. Accounted browser moves
+// and announced writes only carry the baseline for the current input.
 function creditReaderAnchorTravel(
   travel: ReaderAnchorTravel | null,
   geometry: ChatTimelineScrollGeometry,
@@ -182,10 +181,7 @@ function creditReaderAnchorTravel(
     travel.accountedTop = resting;
     return;
   }
-  const delta = resting - reference;
-  const epsilon = CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX;
-  travel.credited =
-    travel.direction === "toward-end" ? delta > epsilon : delta < -epsilon;
+  travel.credited = resting !== reference;
 }
 
 /** Whether a view stands over the end `write` landed on, or a lower one the
@@ -2510,7 +2506,6 @@ export function useChatTimelineFollowLatch(
         mayMove && intent.direction !== "indeterminate"
           ? {
               kind: "gesture",
-              direction: intent.direction,
               accountedTop:
                 accountedBeforeInput ??
                 (reference === null ? null : restingScrollTop(reference)),

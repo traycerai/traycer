@@ -10561,6 +10561,32 @@ describe("useChatTimelineFollowLatch", () => {
         expect(node.scrollTop).toBe(497);
       });
 
+      it.each([459, 461])(
+        "captures after the final one-pixel wheel in a burst settles at %i",
+        (finalTop) => {
+          const { node, result } = mountCaptured({});
+          node.dispatchEvent(
+            new WheelEvent("wheel", { deltaY: -40, bubbles: true }),
+          );
+          node.scrollTop = 460;
+          fireNativeScroll(node);
+
+          node.dispatchEvent(
+            new WheelEvent("wheel", { deltaY: -1, bubbles: true }),
+          );
+          settleReaderTravel(node, "scroll");
+          expect(captureOf(result)).toBeNull();
+
+          node.scrollTop = finalTop;
+          fireNativeScroll(node);
+          expect(captureOf(result)).toBeNull();
+          settleReaderTravel(node, "scroll");
+
+          expect(captureOf(result)?.generation).toBe(2);
+          expect(node.scrollTop).toBe(finalTop);
+        },
+      );
+
       it("does not credit a browser clamp when content grows back below the reader", () => {
         const { node, result } = mountCaptured({
           isReattachSuppressed: () => true,
