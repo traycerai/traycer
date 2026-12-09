@@ -68,7 +68,8 @@ function pressureLevel(event: Event): PressureLevel | null {
 /**
  * Warning: the boards off screen go, those on screen stay. Critical: only the
  * one nearest the centre of the view stays; the others on screen pause.
- * Normal: boards may start again, except the paused ones.
+ * Normal: boards on screen may start again; nothing paused or unloaded
+ * restarts by itself.
  */
 function nextSteps(
   current: CanvasMemorySteps,
