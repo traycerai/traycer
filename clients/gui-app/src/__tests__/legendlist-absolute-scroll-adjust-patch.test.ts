@@ -983,6 +983,77 @@ describe("@legendapp/list web patch", () => {
     "react-native.web.js",
     "react-native.web.mjs",
   ]) {
+    it(`${file} renders the requested key while the index belongs to the previous slice`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const body = sliceFunction(source, "getRenderedItem");
+      const getRenderedItem: unknown = runInNewContext(
+        `${body}\ngetRenderedItem`,
+        {
+          peek$: () => undefined,
+          isNullOrUndefined: (value: unknown) =>
+            value === null || value === undefined,
+        },
+      );
+      if (typeof getRenderedItem !== "function") {
+        throw new Error("no getRenderedItem");
+      }
+      const previousData = Array.from({ length: 20 }, (_, index) => ({
+        key: `row-${140 + index}`,
+      }));
+      const data = previousData.slice(9);
+      const indexByKey = new Map(
+        previousData.map(({ key }, index) => [key, index]),
+      );
+      const ctx = {
+        state: {
+          indexByKey,
+          props: {
+            data,
+            keyExtractor: ({ key }: { key: string }) => key,
+            renderItem: ({ item }: { item: { key: string } }) => item.key,
+          },
+        },
+      };
+      // One stale index is out of range and one points at a different row.
+      expect(
+        Reflect.apply(getRenderedItem, undefined, [ctx, "row-156"]),
+      ).toEqual({
+        index: 7,
+        item: data[7],
+        renderedItem: "row-156",
+      });
+      expect(
+        Reflect.apply(getRenderedItem, undefined, [ctx, "row-150"]),
+      ).toEqual({
+        index: 1,
+        item: data[1],
+        renderedItem: "row-150",
+      });
+      expect(
+        Reflect.apply(getRenderedItem, undefined, [ctx, "row-140"]),
+      ).toBeNull();
+      expect(indexByKey.get("row-156")).toBe(16);
+      const indexKeyed = {
+        state: {
+          indexByKey: new Map([
+            [7, 7],
+            [16, 16],
+          ]),
+          props: { data, renderItem: ctx.state.props.renderItem },
+        },
+      };
+      expect(
+        Reflect.apply(getRenderedItem, undefined, [indexKeyed, 7]),
+      ).toEqual({
+        index: 7,
+        item: data[7],
+        renderedItem: "row-156",
+      });
+      expect(
+        Reflect.apply(getRenderedItem, undefined, [indexKeyed, 16]),
+      ).toBeNull();
+    });
+
     it(`${file} declares the size-only data flag in the pass that reads it`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const calculate = sliceFunction(source, "calculateItemsInView");

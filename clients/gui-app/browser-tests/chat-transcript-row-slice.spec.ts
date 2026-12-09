@@ -26,10 +26,13 @@ const MAX_WHEEL_STEPS = 200;
 
 /** Mounts the chat following its tail; resolves with the row the reading line
  *  crosses there, which is the row at the bottom of the chat. */
-async function openMounted(page: Page): Promise<string> {
+async function openMounted(
+  page: Page,
+  observeIntegrity: boolean,
+): Promise<string> {
   await page.setViewportSize({ width: 900, height: 700 });
   await page.goto(
-    `${fixture("chat-scroll-model")}?line=windowed&turns=${String(TURNS)}&heightCap=${String(HEIGHT_CAP)}`,
+    `${fixture("chat-scroll-model")}?line=windowed&turns=${String(TURNS)}&heightCap=${String(HEIGHT_CAP)}${observeIntegrity ? "&sliceIntegrity=1" : ""}`,
   );
   await page.waitForFunction(
     () =>
@@ -103,10 +106,28 @@ async function expectAtLatest(page: Page, lastRow: string): Promise<void> {
     });
 }
 
+async function watchSliceIntegrity(page: Page) {
+  const stop = await page.evaluateHandle(() => {
+    const watch = window.__chatScrollProbe.watchSliceIntegrity;
+    if (!watch) throw new Error("slice integrity probe is unavailable");
+    return watch();
+  });
+  return async (): Promise<void> => {
+    const integrity = await stop.evaluate((read) => read());
+    await stop.dispose();
+    expect(integrity.frames).toBeGreaterThan(0);
+    expect({
+      emptyHydratedRows: integrity.emptyHydratedRows,
+      followWithZeroRows: integrity.followWithZeroRows,
+    }).toEqual({ emptyHydratedRows: [], followWithZeroRows: [] });
+  };
+}
+
 test("the wall: the first row and the last row are both reachable by wheel", async ({
   page,
 }) => {
-  const lastRow = await openMounted(page);
+  const lastRow = await openMounted(page, true);
+  const checkSliceIntegrity = await watchSliceIntegrity(page);
   const mounted = await readView(page);
   await pointAtTranscript(page);
 
@@ -123,6 +144,7 @@ test("the wall: the first row and the last row are both reachable by wheel", asy
     WHEEL_STEP,
     (view) => atBottom(view) && readingRowIs(lastRow)(view),
   );
+  await checkSliceIntegrity();
   expect(down.view.reading?.messageId, "wheeled down to the last row").toBe(
     lastRow,
   );
@@ -134,7 +156,8 @@ test("the wall: the first row and the last row are both reachable by wheel", asy
 test("a reader at the bottom of a slice that is not the chat's tail is not made to follow", async ({
   page,
 }) => {
-  const lastRow = await openMounted(page);
+  const lastRow = await openMounted(page, true);
+  const checkSliceIntegrity = await watchSliceIntegrity(page);
   await wheelIntoHistory(page, FIRST_ROW);
   await settle(page, 12);
 
@@ -152,6 +175,7 @@ test("a reader at the bottom of a slice that is not the chat's tail is not made 
     }
     return atChatEnd;
   });
+  await checkSliceIntegrity();
   expect(premature, "following or pill hidden before the chat's end").toEqual(
     [],
   );
@@ -162,7 +186,7 @@ test("a reader at the bottom of a slice that is not the chat's tail is not made 
 test("End from deep in history goes to the latest and follows", async ({
   page,
 }) => {
-  const lastRow = await openMounted(page);
+  const lastRow = await openMounted(page, false);
   await wheelIntoHistory(page, FIRST_ROW);
   await page.keyboard.press("End");
   await expectAtLatest(page, lastRow);
@@ -171,7 +195,7 @@ test("End from deep in history goes to the latest and follows", async ({
 test("the Scroll to end pill goes to the latest and follows", async ({
   page,
 }) => {
-  const lastRow = await openMounted(page);
+  const lastRow = await openMounted(page, false);
   await wheelIntoHistory(page, FIRST_ROW);
   const pill = page.locator('[aria-label="Scroll to end"]');
   await expect(pill).toBeVisible();
@@ -182,7 +206,7 @@ test("the Scroll to end pill goes to the latest and follows", async ({
 test("a turn pick of the first turn from the tail lands on it", async ({
   page,
 }) => {
-  await openMounted(page);
+  await openMounted(page, false);
   const first = await page.evaluate(
     () => window.__chatScrollProbe.pickItems()[0] ?? null,
   );
@@ -199,7 +223,7 @@ test("a turn pick of the first turn from the tail lands on it", async ({
 });
 
 test("a remount deep in history keeps the reading row", async ({ page }) => {
-  await openMounted(page);
+  await openMounted(page, false);
   await pointAtTranscript(page);
   // Wheel up to the middle of the chat: ordinal TURNS of its TURNS * 2 rows.
   for (let step = 0; step < MAX_WHEEL_STEPS; step += 1) {
