@@ -1,5 +1,8 @@
 import { isTeamSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import {
+  useChatOwnerPoolState,
+  type ChatOwnerPoolState,
+} from "@/lib/chats/chat-owner-pool-state";
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
@@ -16,6 +19,11 @@ import {
   ChatSandboxLineContext,
   ChatStateLineContext,
 } from "./chat-state-line";
+import {
+  ChatTileCompositionContext,
+  reportChatTileComposing,
+  useChatTileComposition,
+} from "@/components/chat/composer/composer-composition";
 import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
 import { reportSentChatMessage } from "@/components/share-on-x/sent-messages";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
@@ -745,11 +753,27 @@ function useTagMatchedChatTile(input: {
   ]);
 }
 
+/**
+ * The owner routing the tile's session binding acts on. A word being composed
+ * in the message box keeps the session the box is in: routing to another
+ * session (the owner lost, Traycer cloud's session not yet answered) removes
+ * the editor, and the word with it, so the routing stands still until the
+ * word is in the draft.
+ */
+function useRoutingHeldWhileComposing(
+  ownerPoolState: ChatOwnerPoolState,
+  composing: boolean,
+): ChatOwnerPoolState {
+  const [routed, setRouted] = useState(ownerPoolState);
+  if (!composing && routed !== ownerPoolState) setRouted(ownerPoolState);
+  return routed;
+}
+
 function useChatTileTranscript(
   node: EpicNodeRef,
   servingKey: ChatServingKey,
   canOpen: boolean,
-  parked: boolean,
+  tile: { readonly parked: boolean; readonly composing: boolean },
 ) {
   const { hostId, chatId } = servingKey;
   const {
@@ -759,6 +783,10 @@ function useChatTileTranscript(
     ownerPoolState,
     sessionOwnerUserId,
   } = useChatTileOwnerScope(node, servingKey);
+  const routedPoolState = useRoutingHeldWhileComposing(
+    ownerPoolState,
+    tile.composing,
+  );
   // A chat whose folded create this renderer saw land needs no record: the
   // host answered only once the chat was committed, so the subscribe-first
   // race the record gate closes cannot occur. The marker stands in only until
@@ -769,13 +797,12 @@ function useChatTileTranscript(
     if (canOpen && createLanded)
       retireInitialChatLanded(hostId, epicId, chatId);
   }, [canOpen, createLanded, hostId, epicId, chatId]);
-  const enabled =
-    !parked && (canOpen || createLanded || ownerPoolState !== "legacy");
   const binding = useChatTileSessionBinding(chatId, hostId, {
-    enabled,
+    enabled:
+      !tile.parked && (canOpen || createLanded || routedPoolState !== "legacy"),
     instanceId: node.instanceId,
     ownerUserId: sessionOwnerUserId,
-    ownerPoolState,
+    ownerPoolState: routedPoolState,
   });
   const handle = binding?.handle ?? null;
   // The selected live binding alone can adopt an open recovery attempt.
@@ -1001,6 +1028,16 @@ function LiveChatTile(props: ChatTileProps) {
   // render, immediately after the disposal.
   const epicParked = useEpicParked(epicId);
   const servingKey = { hostId: tabHostId, epicId, chatId: node.id };
+  // Held here, above the session routing, so a word being composed keeps the
+  // session its box is in, and reported to the tab body, which holds its swap
+  // to the published copy.
+  const composition = useChatTileComposition();
+  useEffect(() => {
+    reportChatTileComposing(node.instanceId, composition.composing);
+    return () => {
+      reportChatTileComposing(node.instanceId, false);
+    };
+  }, [node.instanceId, composition.composing]);
   const {
     handle,
     address,
@@ -1012,7 +1049,7 @@ function LiveChatTile(props: ChatTileProps) {
     node,
     servingKey,
     chatRecord !== null || isCrossHostOpen || recordlessEvidence,
-    epicParked,
+    { parked: epicParked, composing: composition.composing },
   );
   // The session this tile acquired, for the transcript's own readers of it.
   const tileSession = useMemo<ChatTileSessionValue | null>(
@@ -1226,21 +1263,23 @@ function LiveChatTile(props: ChatTileProps) {
               <PaneActivationFocusIntentContext value={loadFocusHold.intent}>
                 <ChatLoadAutofocusContext value={loadFocusHold.loadAutofocus}>
                   <ChatTileSessionContext value={tileSession}>
-                    <ChatTileSessionView
-                      titleOwner={titleOwner}
-                      handle={handle}
-                      node={node}
-                      viewTabId={viewTabId}
-                      tileId={props.tileId}
-                      isActive={isActive}
-                      currentEpicId={epicId}
-                      ownerHostId={tabHostId}
-                      restingSandbox={wakeOf(sandbox)}
-                      evictedSend={evictedSend}
-                      readOnlyNotice={readOnlyNotice}
-                      isLiveSession
-                      preContent={preContentFrame}
-                    />
+                    <ChatTileCompositionContext value={composition}>
+                      <ChatTileSessionView
+                        titleOwner={titleOwner}
+                        handle={handle}
+                        node={node}
+                        viewTabId={viewTabId}
+                        tileId={props.tileId}
+                        isActive={isActive}
+                        currentEpicId={epicId}
+                        ownerHostId={tabHostId}
+                        restingSandbox={wakeOf(sandbox)}
+                        evictedSend={evictedSend}
+                        readOnlyNotice={readOnlyNotice}
+                        isLiveSession
+                        preContent={preContentFrame}
+                      />
+                    </ChatTileCompositionContext>
                   </ChatTileSessionContext>
                 </ChatLoadAutofocusContext>
               </PaneActivationFocusIntentContext>
