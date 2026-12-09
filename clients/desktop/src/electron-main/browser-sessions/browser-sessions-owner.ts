@@ -1637,14 +1637,19 @@ class BrowserSessionsStream {
   }
 
   /**
-   * An open or held route to a home that hears this person's forget ledger:
-   * the jar plane's, and every other personal home, a sandbox no team owns
-   * included. A forget can only remove, so a home the jar is not authorized
-   * for still hears it.
+   * Whether this route's home hears this person's forget ledger, and is
+   * heard acking it: the jar plane's, and every other personal home, a
+   * sandbox no team owns included. A forget can only remove, so a home the
+   * jar is not authorized for still hears it.
    */
+  private get hearsForgetLedger(): boolean {
+    return this.openedJarAuthorized || this.openedPersonalRemote;
+  }
+
+  /** An open or held route whose home {@link hearsForgetLedger}. */
   private get forgetLedgerRouteOpen(): boolean {
     return (
-      (this.openedJarAuthorized || this.openedPersonalRemote) &&
+      this.hearsForgetLedger &&
       this.ownerIsCurrent() &&
       (this.connectionStatus === "open" || this.streamHeld)
     );
@@ -2043,9 +2048,13 @@ class BrowserSessionsStream {
       this.holdUnansweredOnOpen();
       this.electronTabs?.connect();
       this.sendLifecycleReadyIfReady();
-      // A desktop with no host of its own never sends the local readiness
-      // burst that carries the digest, so its remote routes are told here.
-      if (this.openedLocally === false && this.deps.localHostId() === null) {
+      // The local readiness burst carries the digest only on a route the
+      // jar is authorized for, and only from a desktop with a host of its
+      // own, so every other remote route is told here.
+      if (
+        this.openedLocally === false &&
+        (this.deps.localHostId() === null || !this.openedJarAuthorized)
+      ) {
         this.pushForgetLedger("attach");
       }
     } else if (status === "open") {
@@ -2180,7 +2189,7 @@ class BrowserSessionsStream {
         this.answerIdentityChallenge(frame.requestId, frame.nonce);
         return;
       case "primaryProfileForgetLedgerAck":
-        if (!this.openedJarAuthorized) return;
+        if (!this.hearsForgetLedger) return;
         this.handleForgetLedgerAck(frame.revision);
         return;
       case "remotePartitionForgetApplied":

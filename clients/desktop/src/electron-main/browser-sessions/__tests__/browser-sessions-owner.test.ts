@@ -3385,7 +3385,7 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
     registry.dispose();
   });
 
-  it("tells a personal sandbox no team owns a Remove all made while it was away when a hostless desktop reconnects, and a team's sandbox nothing", async () => {
+  it("tells a personal sandbox no team owns a Remove all made while it was away when a hostless desktop reconnects, and hears its ack, and a team's sandbox nothing", async () => {
     const harness = createRegistryHarness();
     const sandboxId = "remote-sandbox";
     const teamSandboxId = "remote-team-sandbox";
@@ -3425,6 +3425,20 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
       forgetAllAt: 99,
       domains: [],
       revision: 3,
+    });
+    // Its ack is heard too, so its next digest carries only what follows.
+    sandbox.emit(
+      {
+        kind: "primaryProfileForgetLedgerAck",
+        hasBinaryPayload: false,
+        revision: 3,
+      },
+      null,
+    );
+    expect(harness.jar.acks.at(-1)).toMatchObject({
+      hostId: sandboxId,
+      revision: 3,
+      sentRevision: 3,
     });
     expect(teamSandbox.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
     registry.dispose();
