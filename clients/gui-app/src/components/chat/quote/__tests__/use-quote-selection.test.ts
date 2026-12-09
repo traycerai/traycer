@@ -1,5 +1,9 @@
+import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook, screen } from "@testing-library/react";
+
+import { visibleSpinnerFrames } from "@/components/ui/__tests__/visible-spinner-frames";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 
 import {
   isSingleUsableSelection,
@@ -316,6 +320,54 @@ describe("resolveQuoteSelection - endpoint resolution", () => {
     expect(snapshot?.text).toBe("Third.");
     expect(snapshot?.range.endContainer).toBe(root);
     expect(snapshot?.range.endOffset).toBe(root.childNodes.length);
+  });
+
+  it("strips an excluded tail that holds a spinner, whose hidden frames are in the DOM but not in the selection", () => {
+    const segment = document.createElement("div");
+    const root = document.createElement("div");
+    root.setAttribute("data-quotable", "true");
+    const paragraph = document.createElement("p");
+    paragraph.textContent = "Quoted line.";
+    root.appendChild(paragraph);
+    const chrome = document.createElement("div");
+    const trailing = document.createElement("p");
+    trailing.textContent = "tail";
+    segment.append(root, chrome, trailing);
+    document.body.appendChild(segment);
+    // Shaped like an MCP app row waking its session: an excluded figure with
+    // its labels and the real spinner beside them.
+    const { unmount } = render(
+      createElement(
+        "figure",
+        { "data-quote-exclude": "" },
+        createElement("span", null, "server"),
+        createElement("span", null, "·"),
+        createElement("span", null, "Waking the agent session"),
+        createElement(AgentSpinningDots, {
+          className: undefined,
+          testId: "waking-spinner",
+          variant: undefined,
+        }),
+      ),
+      { container: chrome },
+    );
+    const shown = visibleSpinnerFrames(screen.getByTestId("waking-spinner"));
+    expect(shown).toHaveLength(1);
+
+    const range = document.createRange();
+    range.setStart(firstText(paragraph), 0);
+    range.setEnd(trailing, 0);
+    // jsdom's `toString()` keeps every frame, hidden or not.
+    expect(range.toString()).toContain("⠋⠙⠹");
+
+    // Chrome's `Selection.toString()` for this selection, as probed in a real
+    // browser: the labels and the ONE shown glyph.
+    const selectionText = `Quoted line.\n\nserver·Waking the agent session${shown[0]}\n`;
+
+    expect(resolveQuoteSelection(range, selectionText)?.text).toBe(
+      "Quoted line.",
+    );
+    unmount();
   });
 
   it("strips ALL rendered option labels from a NextStepsActionGroup-shaped excluded container, not just the first", () => {
