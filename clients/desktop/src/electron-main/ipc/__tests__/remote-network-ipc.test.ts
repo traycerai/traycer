@@ -348,7 +348,8 @@ vi.mock("../../browser-view/browser-session", async () => {
   const { isBrowserSavedLoginsEnabled } =
     await import("../../browser-view/storage/browser-saved-logins");
   return {
-    BROWSER_VIEW_PARTITION: "persist:traycer-browser",
+    durablePrimaryPartition: () => "persist:traycer-browser",
+    setBrowserPrimaryAccount: vi.fn(() => true),
     BROWSER_VIEW_EPHEMERAL_PARTITION: "traycer-browser-ephemeral",
     createBrowserViewWebPreferences: vi.fn(() => ({})),
     cancelBrowserViewDownload: vi.fn(),

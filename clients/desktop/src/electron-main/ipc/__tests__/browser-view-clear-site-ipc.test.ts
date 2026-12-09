@@ -19,6 +19,14 @@ interface ClearCall {
 }
 
 const fixture = vi.hoisted(() => ({
+  /**
+   * The account `primary` browses as, which the IPC layer names to
+   * browser-session. Null keeps the one durable and the one live jar below.
+   */
+  account: null as string | null,
+  /** What the bridge's auth session answers, and who hears it change. */
+  authSnapshot: { status: "signed-out", token: null, profile: null } as object,
+  authListeners: [] as Array<() => void>,
   durablePartition: "persist:traycer-browser",
   ephemeralPartition: "traycer-browser-ephemeral",
   /** Which jar `primary` guests are born into right now - the pref's answer. */
@@ -194,6 +202,14 @@ vi.mock("../../browser-view/browser-session", () => {
     clearStorageData(): Promise<void>;
   }
   const sessions = new Map<string, FakeSession>();
+  // Each account's own durable jar while one is named, as browser-session
+  // names it; otherwise the fixture's durable and live jars.
+  const durable = (): string =>
+    fixture.account === null
+      ? fixture.durablePartition
+      : `${fixture.durablePartition}-${fixture.account}`;
+  const active = (): string =>
+    fixture.account === null ? fixture.activePartition : durable();
   const ensureBrowserViewSessionForPartition = (
     partition: string,
   ): FakeSession => {
@@ -212,7 +228,12 @@ vi.mock("../../browser-view/browser-session", () => {
     return created;
   };
   return {
-    BROWSER_VIEW_PARTITION: fixture.durablePartition,
+    durablePrimaryPartition: durable,
+    setBrowserPrimaryAccount: vi.fn((userId: string | null) => {
+      const changed = fixture.account !== userId;
+      fixture.account = userId;
+      return changed;
+    }),
     BROWSER_VIEW_EPHEMERAL_PARTITION: fixture.ephemeralPartition,
     createBrowserViewWebPreferences: vi.fn(() => ({})),
     cancelBrowserViewDownload: vi.fn(),
@@ -220,7 +241,7 @@ vi.mock("../../browser-view/browser-session", () => {
     discardHeldBrowserViewDownloads: vi.fn(),
     clearBrowserViewPendingCertificateError: vi.fn(),
     ensureBrowserViewSession: vi.fn(() =>
-      ensureBrowserViewSessionForPartition(fixture.activePartition),
+      ensureBrowserViewSessionForPartition(active()),
     ),
     ensureBrowserViewSessionForPartition: vi.fn(
       ensureBrowserViewSessionForPartition,
@@ -229,7 +250,7 @@ vi.mock("../../browser-view/browser-session", () => {
     onBrowserPrimaryProfileDelta: vi.fn(() => () => undefined),
     onBrowserViewCertificateError: vi.fn(),
     onBrowserViewDownloadChange: vi.fn(),
-    partitionForProfile: vi.fn(() => fixture.activePartition),
+    partitionForProfile: vi.fn(active),
     readBrowserViewPendingCertificateError: vi.fn(() => ({
       hostname: "expired.test",
       certificate: { data: "pem" },
@@ -406,8 +427,10 @@ function makeBridge() {
       },
     },
     authSession: {
-      get: () => ({ status: "signed-out", token: null, profile: null }),
-      on: vi.fn(),
+      get: () => fixture.authSnapshot,
+      on: vi.fn((_event: string, listener: () => void) => {
+        fixture.authListeners.push(listener);
+      }),
       off: vi.fn(),
     },
   };
@@ -538,6 +561,9 @@ describe("clear-site IPC jar targeting", () => {
     fixture.deferSiteClears = false;
     fixture.releaseSiteClear = null;
     fixture.userDataDir = `/tmp/traycer-desktop-test-${ledgerRun}`;
+    fixture.account = null;
+    fixture.authSnapshot = { status: "signed-out", token: null, profile: null };
+    fixture.authListeners = [];
     ledgerRun += 1;
     // Reset the real ledger's in-memory state between cases.
     vi.resetModules();
@@ -631,6 +657,43 @@ describe("clear-site IPC jar targeting", () => {
 
     expect(confirmed).toBe(true);
     expect(fixture.confirmations).toEqual(["Remove this website session?"]);
+  });
+
+  it("forgets only the signed-in account's jar and ledger: another account's sign-ins stay where they are", async () => {
+    const verifiedAs = (userId: string): object => ({
+      status: "signed-in",
+      verified: true,
+      token: `token-${userId}`,
+      profile: { userId },
+    });
+    const switchTo = async (userId: string): Promise<void> => {
+      fixture.authSnapshot = verifiedAs(userId);
+      for (const listener of fixture.authListeners) listener();
+      await vi.waitFor(() => expect(fixture.account).toBe(userId));
+    };
+    fixture.authSnapshot = verifiedAs("user-a");
+    const forgetAll = await handlerFor("browserViewForgetLogins");
+    const { browserForgetLedgerDigestForHost } =
+      await import("../../browser-view/storage/browser-forget-ledger");
+
+    // The throwaway jar is emptied on every account change; any other jar a
+    // forget clears is one it named.
+    const accountJarClears = (): string[] =>
+      fixture.jarClears.filter(
+        (partition) => partition !== fixture.ephemeralPartition,
+      );
+
+    await switchTo("user-b");
+    await forgetAll({}, undefined);
+    expect(accountJarClears()).toEqual([`${fixture.durablePartition}-user-b`]);
+
+    // The first account's jar was never cleared, and its homes are owed no
+    // forget: the second account's was recorded in that account's ledger.
+    await switchTo("user-a");
+    expect(accountJarClears()).toEqual([`${fixture.durablePartition}-user-b`]);
+    expect(browserForgetLedgerDigestForHost(LEDGER_HOST_ID).forgetAllAt).toBe(
+      null,
+    );
   });
 
   it("forgets from the one shared jar when saving is on", async () => {

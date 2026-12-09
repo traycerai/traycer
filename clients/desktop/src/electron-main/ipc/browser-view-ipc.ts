@@ -39,11 +39,11 @@ import { hostPlatformFromProcessPlatform } from "../browser-view/manager/browser
 import { pickGuestReset } from "../browser-view/manager/browser-view-guest-rest";
 import {
   BROWSER_VIEW_EPHEMERAL_PARTITION,
-  BROWSER_VIEW_PARTITION,
   createBrowserViewWebPreferences,
   cancelBrowserViewDownload,
   clearBrowserViewPendingCertificateError,
   discardHeldBrowserViewDownloads,
+  durablePrimaryPartition,
   ensureBrowserViewSession,
   ensureBrowserViewSessionForPartition,
   forgetBrowserPrimaryProfileAppliedKeys,
@@ -55,6 +55,7 @@ import {
   readBrowserViewPendingCertificateError,
   registerBrowserViewWebContents,
   releaseBrowserViewSession,
+  setBrowserPrimaryAccount,
   setBrowserViewOnScreenProbe,
   suppressAllBrowserPrimaryProfileDeltas,
   type BrowserSessionProfileRequest,
@@ -108,8 +109,14 @@ import {
   recordHeadlessOriginCookieKeys,
   releaseBrowserForgetLedgerConnection,
   releaseHeadlessOriginCookieKeys,
+  selectBrowserForgetLedgerAccount,
   withoutUnclearedForgets,
 } from "../browser-view/storage/browser-forget-ledger";
+import {
+  legacyForgetsForHost,
+  recordLegacyForgetAck,
+  selectLegacyForgetsAccount,
+} from "../browser-view/storage/browser-legacy-jar";
 import { trustBrowserCertificate } from "../app/cert-trust";
 import {
   isRemoteDebuggingOn,
@@ -139,6 +146,7 @@ import {
   flushPendingRemotePartitionWriteBack,
   isPersistedRemotePartition,
   isRemoteIsolatedPartition,
+  isRemotePartition,
   recordPendingRemotePartitionRemovals,
   remotePartitionOwesClear,
   removeRemotePartitions,
@@ -261,9 +269,9 @@ export function registerBrowserViewIpc(
     );
   };
   /**
-   * The saved-logins toggle and the account-change clear of the throwaway jar,
-   * one at a time and each to its end: no outcome depends on when the next
-   * one arrived.
+   * The saved-logins toggle, the account-change clear of the throwaway jar
+   * and the switch of `primary` to another account's jar, one at a time and
+   * each to its end: no outcome depends on when the next one arrived.
    */
   let jarPeriodChain: Promise<unknown> = Promise.resolve();
   const inJarPeriodOrder = <T>(step: () => Promise<T>): Promise<T> => {
@@ -272,25 +280,34 @@ export function registerBrowserViewIpc(
     return run;
   };
   /**
-   * Every jar a `primary` login can be sitting in right now, durable one first.
+   * The switch of `primary` to another account's jar while it runs: a local
+   * `primary` tab placed meanwhile waits for it, so it is never born on the
+   * previous account's jar.
+   */
+  let primaryAccountSwitch: Promise<void> | null = null;
+  /**
+   * Every jar a `primary` login of the verified account can be sitting in
+   * right now, durable one first. Another account's jar never is: a clear or
+   * forget under one account leaves another's sign-ins where they are.
    *
-   * The durable `persist:` jar is always in the list, for the same reason
-   * "forget all" used to open it explicitly: it survives the saved-logins pref,
-   * so a clear taken while saving is OFF would leave the login on disk and
-   * turning the pref back on would restore what the user deleted. When saving
-   * is off the live guests are on the EPHEMERAL jar instead, which is not
-   * `persist:` but does outlive the toggle for the whole process run - so
-   * leaving it out signs nobody out until the app restarts.
+   * The account's durable `persist:` jar is always in the list, for the same
+   * reason "forget all" used to open it explicitly: it survives the
+   * saved-logins pref, so a clear taken while saving is OFF would leave the
+   * login on disk and turning the pref back on would restore what the user
+   * deleted. When saving is off the live guests are on the EPHEMERAL jar
+   * instead, which is not `persist:` but does outlive the toggle for the
+   * whole process run - so leaving it out signs nobody out until the app
+   * restarts.
    *
    * Sessions are memoised per partition, so the two entries are the very same
    * object whenever the pref leaves `primary` guests on the durable jar, and
    * identity is what collapses the list back to one.
    */
   const primaryProfileJars = (): readonly Session[] => {
-    const durableSession = ensureBrowserViewSessionForPartition(
-      BROWSER_VIEW_PARTITION,
-    );
     const activeSession = ensureBrowserViewSession(PRIMARY_PROFILE_REQUEST);
+    const durable = durablePrimaryPartition();
+    if (durable === null) return [activeSession];
+    const durableSession = ensureBrowserViewSessionForPartition(durable);
     return activeSession === durableSession
       ? [durableSession]
       : [durableSession, activeSession];
@@ -489,7 +506,7 @@ export function registerBrowserViewIpc(
     );
     return {
       session: ensureBrowserViewSessionForPartition(partition),
-      durableJar: partition === BROWSER_VIEW_PARTITION,
+      durableJar: partition === durablePrimaryPartition(),
     };
   };
   const nativeCaptureDrawSignal = createNativeCaptureDrawSignal(
@@ -606,14 +623,20 @@ export function registerBrowserViewIpc(
       bridge.safeSendToWindow(windowId, channel, payload),
     resolvePartition: (input) => {
       if (!input.remoteRoute) {
-        const partition = partitionForProfile(input.profile, input.sessionId);
-        if (
-          partition !== BROWSER_VIEW_EPHEMERAL_PARTITION ||
-          !throwawayJarOwesClear()
-        ) {
-          return partition;
-        }
-        return throwawayJarEmptied().then(() => partition);
+        const localPartition = (): string | Promise<string> => {
+          const partition = partitionForProfile(input.profile, input.sessionId);
+          if (
+            partition !== BROWSER_VIEW_EPHEMERAL_PARTITION ||
+            !throwawayJarOwesClear()
+          ) {
+            return partition;
+          }
+          return throwawayJarEmptied().then(() => partition);
+        };
+        const switching = primaryAccountSwitch;
+        return input.profile === "primary" && switching !== null
+          ? switching.then(localPartition)
+          : localPartition();
       }
       const networks = remoteNetworks;
       if (networks === null) {
@@ -690,10 +713,11 @@ export function registerBrowserViewIpc(
       const origins = input.seedStorageState.origins.filter(
         (origin) => registrableDomainForUrl(origin.origin) === scope,
       );
-      const primaryDurableSession = ensureBrowserViewSessionForPartition(
-        BROWSER_VIEW_PARTITION,
-      );
-      const isPrimaryDurable = webContents.session === primaryDurableSession;
+      const durablePartition = durablePrimaryPartition();
+      const isPrimaryDurable =
+        durablePartition !== null &&
+        webContents.session ===
+          ensureBrowserViewSessionForPartition(durablePartition);
       // Saving off puts a real tab on a throwaway jar - the ephemeral primary
       // one, or an in-memory remote partition - and the person was told its
       // tabs reload signed out. The home's seed would sign them back in, so
@@ -817,12 +841,18 @@ export function registerBrowserViewIpc(
     onPartitionLastTabClosed: async (partition) => {
       await remoteNetworks?.flushPartition(partition);
     },
-    // A `primary` jar, of this computer's own host or of a home's, keeps
-    // sign-ins exactly while saving is on.
+    // A home's `primary` jar keeps sign-ins exactly while saving is on. This
+    // computer's own is the jar `primary` names now: the verified account's
+    // while saving is on, and otherwise the throwaway one.
     isCurrentPrimaryPartition: (partition) =>
-      (partition === BROWSER_VIEW_PARTITION ||
-        isPersistedRemotePartition(partition)) ===
-      isBrowserSavedLoginsEnabled(),
+      isRemotePartition(partition)
+        ? isPersistedRemotePartition(partition) ===
+          isBrowserSavedLoginsEnabled()
+        : partition ===
+          partitionForProfile(
+            PRIMARY_PROFILE_REQUEST.profile,
+            PRIMARY_PROFILE_REQUEST.sessionId,
+          ),
     hostPlatform: hostPlatformFromProcessPlatform(process.platform),
   });
   // A dangerous download is asked about only where a person is looking; the
@@ -833,7 +863,7 @@ export function registerBrowserViewIpc(
 
   /**
    * Forgets this machine recorded but never finished clearing, re-run at
-   * startup.
+   * startup and whenever an account's ledger becomes the current one.
    *
    * The ledger is written BEFORE the jar is touched, deliberately - that is
    * what refuses an in-flight observation for a site the user just deleted -
@@ -846,7 +876,7 @@ export function registerBrowserViewIpc(
    * process does later can slip underneath it, and the whole-jar capture waits
    * on it explicitly - that is the one jar read that does not queue here.
    */
-  const forgetLedgerReconciled = (async (): Promise<void> => {
+  const reconcileForgetLedger = async (): Promise<void> => {
     const pending = browserForgetLedgerPendingClears();
     const forgetAll = pending.forgetAll;
     if (forgetAll === null && pending.domains.length === 0) return;
@@ -876,7 +906,18 @@ export function registerBrowserViewIpc(
         error: describeLogError(error),
       });
     }
-  })();
+  };
+  /**
+   * The account `primary` browses as (see `followAccountForDurableJar`). The
+   * one verified at registration is taken at once - no tab and no jar work
+   * exists yet to wait for - so the startup re-run is that account's.
+   */
+  let followedPrimaryAccountId = jarPlanePrincipal()?.userId ?? null;
+  setBrowserPrimaryAccount(followedPrimaryAccountId);
+  selectBrowserForgetLedgerAccount(followedPrimaryAccountId);
+  selectLegacyForgetsAccount(followedPrimaryAccountId);
+  /** Re-run for each account's ledger as it becomes current. */
+  let forgetLedgerReconciled = reconcileForgetLedger();
 
   /**
    * Every whole-jar capture, read as the ledger says the jar WILL be: a site
@@ -1035,6 +1076,8 @@ export function registerBrowserViewIpc(
       recordForgetLedgerAck,
       releaseForgetLedgerConnection: releaseBrowserForgetLedgerConnection,
       onForgetLedgerChanged: onBrowserForgetLedgerChanged,
+      readLegacyForgets: legacyForgetsForHost,
+      recordLegacyForgetAck,
       onPrimaryProfileDelta: (listener) => {
         const stop = onBrowserPrimaryProfileDelta(listener);
         return { dispose: stop };
@@ -1223,6 +1266,58 @@ export function registerBrowserViewIpc(
     );
   };
   bridge.authSession.on("change", followAccountForThrowawayJar);
+  /**
+   * `primary` browses as main's verified account: on that account's own jar,
+   * with its forget ledger, and with the origins remembered for it; with
+   * nobody verified, on the throwaway jar. A switch first lets the jar work
+   * of the account it leaves finish - a forget, a site clear, an unfinished
+   * forget re-running - so none of it lands in the next account's jar or
+   * ledger. Then that account's own unfinished forgets re-run, and every
+   * `primary` tab is placed again, on the jar `primary` names now.
+   */
+  const followAccountForDurableJar = (): void => {
+    const accountId = jarPlanePrincipal()?.userId ?? null;
+    if (accountId === followedPrimaryAccountId) return;
+    followedPrimaryAccountId = accountId;
+    const switchAccount = (): void => {
+      setBrowserPrimaryAccount(accountId);
+      selectBrowserForgetLedgerAccount(accountId);
+      selectLegacyForgetsAccount(accountId);
+      primaryProfileSnapshots.reset();
+    };
+    const switching = inJarPeriodOrder(async () => {
+      await forgetLedgerReconciled;
+      // Longer than any login import holds the jar, so the switch waits for
+      // one to end. Only a wedged jar call outlasts it, and the account
+      // moves then anyway: browsing on another account's jar is the worse
+      // fault.
+      await jarSerializer
+        .runOnEveryDomain(async () => {
+          switchAccount();
+        }, LOGIN_IMPORT_JAR_BARRIER_TIMEOUT_MS + BARRIER_ACTION_TIMEOUT_MS)
+        .catch((error: unknown) => {
+          log.warn("[browser-view] switched accounts past a held jar", {
+            error: describeLogError(error),
+          });
+          switchAccount();
+        });
+      forgetLedgerReconciled = reconcileForgetLedger();
+      ensureBrowserViewSession(PRIMARY_PROFILE_REQUEST);
+      sessions.reportGuestsClosed(
+        await manager.recreateNativeTabsOnCurrentPartition(),
+        "replaced",
+      );
+    }).catch((error: unknown) => {
+      log.warn("[browser-view] moving tabs to the account's jar failed", {
+        error: describeLogError(error),
+      });
+    });
+    primaryAccountSwitch = switching;
+    void switching.then(() => {
+      if (primaryAccountSwitch === switching) primaryAccountSwitch = null;
+    });
+  };
+  bridge.authSession.on("change", followAccountForDurableJar);
   const followAccountForRemoteTabs = (): void => {
     followRemoteAccount({
       verifiedUserId: () => jarPlanePrincipal()?.userId ?? null,
@@ -1747,12 +1842,15 @@ export function registerBrowserViewIpc(
     // the host. The durable jar only: the import refuses when saving is
     // off, and with it on the durable jar IS the jar the tiles are on.
     clearSiteLocalStorage: async (site, signal) => {
-      await clearBrowserSiteLocalStorage(
-        site,
-        ensureBrowserViewSessionForPartition(BROWSER_VIEW_PARTITION),
-        rememberedClearSiteOrigins,
-        signal,
-      );
+      const durable = durablePrimaryPartition();
+      if (durable !== null) {
+        await clearBrowserSiteLocalStorage(
+          site,
+          ensureBrowserViewSessionForPartition(durable),
+          rememberedClearSiteOrigins,
+          signal,
+        );
+      }
       primaryProfileSnapshots.forgetOriginsUnder(site);
     },
     // The push is main's, exactly like forget-all's frames: a renderer may

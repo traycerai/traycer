@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { initLogger, log } from "../app/logger";
+import { describeLogError, initLogger, log } from "../app/logger";
 import {
   DRAFT_IMAGES_DIRECTORY_NAME,
   DraftImageStore,
@@ -229,6 +229,10 @@ import {
   browserForgetLedgerFilePath,
   initBrowserForgetLedger,
 } from "../browser-view/storage/browser-forget-ledger";
+import {
+  keepLegacyBrowserForgets,
+  retireLegacyBrowserJar,
+} from "../browser-view/storage/browser-legacy-jar";
 import { installProductionProxyAuthHandler } from "../app/proxy-auth";
 import {
   browserRemotePartitionsFilePath,
@@ -705,6 +709,21 @@ async function runOnReady(state: BootState): Promise<void> {
     timed("on-ready", "browser-forget-ledger", () =>
       initBrowserForgetLedger(browserForgetLedgerFilePath()),
     ),
+    // Once, on the first start where each account has its own jar: the jar
+    // every account shared, and its ledger, go. What that ledger still owes,
+    // and to which accounts, is kept first, and read on every start before
+    // any host stream can attach. The clear is not awaited: no account browses on
+    // that jar, so nothing waits for it to empty.
+    timed("on-ready", "browser-legacy-jar", async () => {
+      await keepLegacyBrowserForgets(state.config.environment);
+      void retireLegacyBrowserJar(state.config.environment).catch(
+        (error: unknown) => {
+          log.warn("[browser-view] retiring the shared browser jar failed", {
+            error: describeLogError(error),
+          });
+        },
+      );
+    }),
     timed("on-ready", "spell-check", () => enableSpellCheck()),
     timed("on-ready", "notification-handler", () =>
       installNotificationActivationHandler(),

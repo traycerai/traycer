@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
   async (importOriginal) => {
@@ -43,6 +43,22 @@ import {
   type FakeStreamSession,
   type RegistryHarness,
 } from "./browser-sessions-stream-fixture";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import {
+  BROWSER_FORGET_LEDGER_MAX_DOMAINS,
+  browserForgetLedgerSchema,
+  type BrowserForgetLedger,
+} from "@traycer/protocol/host/browser/contracts";
+import {
+  keepLegacyBrowserForgetsIn,
+  legacyForgetsForHost,
+  recordLegacyForgetAck,
+  retireLegacyBrowserJarOnce,
+  selectLegacyForgetsAccount,
+} from "../../browser-view/storage/browser-legacy-jar";
 
 /**
  * The jar plane in the main process (browser-security-hardening H10).
@@ -57,6 +73,12 @@ import {
 vi.mock("../../app/logger", () => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   describeLogError: (error: unknown) => String(error),
+}));
+vi.mock("electron", () => ({
+  app: { getPath: () => "/tmp/traycer-desktop-test" },
+}));
+vi.mock("../../browser-view/browser-session", () => ({
+  clearLegacyBrowserViewJar: () => Promise.resolve(),
 }));
 
 const OPEN_REQUEST = {
@@ -3655,5 +3677,261 @@ describe("status events carry the negotiated reopenTabHere capability", () => {
 
   it("is false on a stream that negotiated browser.sessions@2.4", async () => {
     expect(await liveStatusAt(4)).toBe(false);
+  });
+});
+
+/**
+ * The host's rule for digests that reach it before it grants the jar: it
+ * parks one per connection, each replacing the last, and prunes and acks the
+ * parked one at the grant. Answers what it pruned.
+ */
+function grantJar(session: FakeStreamSession): BrowserForgetLedger {
+  const parked = session.framesOfKind("primaryProfileForgetLedger").at(-1);
+  if (parked === undefined) throw new Error("no digest parked");
+  const pruned = browserForgetLedgerSchema.parse({
+    forgetAllAt: parked.forgetAllAt,
+    domains: parked.domains,
+    revision: parked.revision,
+  });
+  session.emit(
+    {
+      kind: "primaryProfileForgetLedgerAck",
+      hasBinaryPayload: false,
+      revision: pruned.revision,
+    },
+    null,
+  );
+  return pruned;
+}
+
+describe("what the ledger every account shared still owes each home", () => {
+  let harness: RegistryHarness;
+  let registry: BrowserSessionsRegistry;
+  let directory = "";
+  let legacyForgetsPath = "";
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), "legacy-forgets-"));
+    legacyForgetsPath = join(directory, "browser-legacy-forgets.json");
+    const paths = {
+      markerPath: join(directory, "browser-legacy-jar-retired"),
+      legacyLedgerPath: join(directory, "browser-forget-ledger.json"),
+      legacyForgetsPath,
+      credentialsPath: join(directory, "credentials.json"),
+      accountCacheIdentityDirectory: join(directory, "identity"),
+    };
+    // The shared ledger as the last build left it: a forget-all at revision
+    // 1, then example.com at 2. host-1 acked through 1, so it never
+    // confirmed example.com; host-2 confirmed both; host-3 was never named.
+    await writeFile(
+      paths.legacyLedgerPath,
+      JSON.stringify({
+        revision: 2,
+        clearedThrough: 2,
+        forgetAll: { at: 5, revision: 1 },
+        domains: [{ domain: "example.com", forgottenAt: 10, revision: 2 }],
+        ackedByHost: [
+          { hostId: "host-1", revision: 1 },
+          { hostId: "host-2", revision: 2 },
+        ],
+        headlessOriginKeys: [],
+      }),
+    );
+    // user-a browsed on that jar: its account-cache identity is saved.
+    await mkdir(paths.accountCacheIdentityDirectory);
+    await writeFile(
+      join(
+        paths.accountCacheIdentityDirectory,
+        `${credentialAccountHash("user-a")}.json`,
+      ),
+      "{}",
+    );
+    // The update's first start.
+    await keepLegacyBrowserForgetsIn(paths);
+    await retireLegacyBrowserJarOnce({
+      ...paths,
+      clearLegacyJar: () => Promise.resolve(),
+    });
+    selectLegacyForgetsAccount("user-a");
+    harness = createRegistryHarness();
+    registry = new BrowserSessionsRegistry({
+      ...harness.deps,
+      jar: {
+        ...harness.jar.port,
+        readLegacyForgets: legacyForgetsForHost,
+        recordLegacyForgetAck,
+      },
+    });
+  });
+
+  afterEach(async () => {
+    registry.dispose();
+    selectLegacyForgetsAccount(null);
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  it.each([
+    {
+      why: "what the home never acked",
+      home: "host-1",
+      owed: {
+        forgetAllAt: null,
+        domains: [{ domain: "example.com", forgottenAt: 10 }],
+      },
+    },
+    {
+      why: "all of it, for a home it never named",
+      home: "host-3",
+      owed: {
+        forgetAllAt: 5,
+        domains: [{ domain: "example.com", forgottenAt: 10 }],
+      },
+    },
+  ])(
+    "has a pre-update account's home prune $why at the grant, though a later forget parked over the first digest, then never again",
+    async ({ home, owed }) => {
+      const session = await openLiveStreamForHost(
+        harness,
+        registry,
+        "window-1",
+        home,
+      );
+      // A forget lands before the host grants the jar: a second digest.
+      harness.jar.ledger = {
+        forgetAllAt: null,
+        domains: [{ domain: "new.test", forgottenAt: 20 }],
+        revision: 1,
+      };
+      harness.jar.emitLedgerChange();
+
+      expect(grantJar(session)).toEqual({
+        forgetAllAt: owed.forgetAllAt,
+        domains: [{ domain: "new.test", forgottenAt: 20 }, ...owed.domains],
+        revision: 1,
+      });
+      // One ack, and it is the account's too.
+      expect(harness.jar.acks).toEqual([
+        expect.objectContaining({ revision: 1, sentRevision: 1 }),
+      ]);
+      await vi.waitFor(async () => {
+        const kept: unknown = JSON.parse(
+          await readFile(legacyForgetsPath, "utf8"),
+        );
+        expect(kept).toMatchObject({
+          homes: expect.arrayContaining([{ hostId: home, digest: null }]),
+        });
+      });
+
+      session.emitStatus("reconnecting");
+      session.emitStatus("open");
+      session.emit(snapshotFrame(), null);
+
+      expect(grantJar(session)).toEqual(harness.jar.ledger);
+    },
+  );
+
+  it("counts no ack for a home that became owed after it attached, and carries them at its next attach", async () => {
+    // Verification is still pending when the stream attaches.
+    selectLegacyForgetsAccount(null);
+    const session = await openLiveStreamForHost(
+      harness,
+      registry,
+      "window-1",
+      "host-1",
+    );
+    // It completes on the same connection, and a forget lands.
+    selectLegacyForgetsAccount("user-a");
+    harness.jar.ledger = {
+      forgetAllAt: null,
+      domains: [{ domain: "new.test", forgottenAt: 20 }],
+      revision: 1,
+    };
+    harness.jar.emitLedgerChange();
+    // The host acks the attach digest, which carried none of them.
+    session.emit(
+      {
+        kind: "primaryProfileForgetLedgerAck",
+        hasBinaryPayload: false,
+        revision: 0,
+      },
+      null,
+    );
+
+    expect(legacyForgetsForHost("host-1")).not.toBeNull();
+
+    session.emitStatus("reconnecting");
+    session.emitStatus("open");
+    session.emit(snapshotFrame(), null);
+    expect(grantJar(session).domains).toContainEqual({
+      domain: "example.com",
+      forgottenAt: 10,
+    });
+  });
+
+  it.each([
+    {
+      why: "it would go over the frame's bound",
+      forget: () => {
+        harness.jar.ledger = {
+          forgetAllAt: null,
+          domains: Array.from(
+            { length: BROWSER_FORGET_LEDGER_MAX_DOMAINS },
+            (_, index) => ({ domain: `site-${index}.test`, forgottenAt: 20 }),
+          ),
+          revision: 1,
+        };
+      },
+    },
+    {
+      why: "nothing is owed while it is built",
+      forget: () => {
+        selectLegacyForgetsAccount("user-c");
+        harness.jar.ledger = {
+          forgetAllAt: null,
+          domains: [{ domain: "new.test", forgottenAt: 20 }],
+          revision: 1,
+        };
+      },
+    },
+  ])(
+    "counts no ack for a later digest that carried none of them because $why",
+    async ({ forget }) => {
+      const session = await openLiveStreamForHost(
+        harness,
+        registry,
+        "window-1",
+        "host-1",
+      );
+      forget();
+      harness.jar.emitLedgerChange();
+      selectLegacyForgetsAccount("user-a");
+
+      grantJar(session);
+
+      expect(legacyForgetsForHost("host-1")).not.toBeNull();
+    },
+  );
+
+  it.each([
+    {
+      why: "a home that had acked all of it",
+      account: "user-a",
+      home: "host-2",
+    },
+    {
+      why: "the home of an account first seen after the update, not even its forget-all",
+      account: "user-c",
+      home: "host-3",
+    },
+  ])("never reaches $why", async ({ account, home }) => {
+    selectLegacyForgetsAccount(account);
+    const session = await openLiveStreamForHost(
+      harness,
+      registry,
+      "window-1",
+      home,
+    );
+
+    expect(grantJar(session)).toEqual(harness.jar.ledger);
   });
 });
