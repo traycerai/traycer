@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import * as actions from "../new-conversation-actions";
 import type { IntroDraftEnvironment, IntroDraftSpec } from "../intro-drafts";
 
 // The composer's host when a draft opens.
@@ -13,8 +16,9 @@ const navigation = vi.hoisted(() => ({
   open: vi.fn<(...args: readonly unknown[]) => void>(),
 }));
 
-vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
-  ...(await importOriginal<object>()),
+// Without the real module: it loads the new-task actions, which load this mock
+// back, so the actions are imported statically below as they are imported.
+vi.mock("@/lib/tab-navigation", () => ({
   navigateToTabIntent: (...args: readonly unknown[]) => {
     navigation.open(...args);
   },
@@ -52,35 +56,56 @@ function readyTarget(
 }
 
 /**
- * The module graph afresh: the actions keep a request made before the app
- * shell published its target in module state, which one test must not leave to
- * the next.
+ * What a case works with. The modules are imported once, at the top of the
+ * file, where collecting them has no test timeout; `beforeEach` forgets the
+ * actions' module state, so one case's waiting request or target is not the
+ * next one's.
  */
-async function load() {
-  vi.resetModules();
-  const [actions, { useLandingDraftStore }, { useSideTabStripStore }] =
-    await Promise.all([
-      import("../new-conversation-actions"),
-      import("@/stores/home/landing-draft-store"),
-      import("@/stores/layout/side-tab-strip-store"),
-    ]);
+function load() {
   const navigate: UseNavigateResult<string> = vi.fn();
   const row = (draftId: string) =>
     useLandingDraftStore
       .getState()
       .drafts.find((draft) => draft.id === draftId);
-  return { actions, useLandingDraftStore, useSideTabStripStore, navigate, row };
+  return Promise.resolve({
+    actions,
+    useLandingDraftStore,
+    useSideTabStripStore,
+    navigate,
+    row,
+  });
+}
+
+function resetWorld(): void {
+  actions.__resetNewTaskActionsForTesting();
+  useLandingDraftStore.setState({
+    drafts: [],
+    activeDraftId: null,
+    pendingLandingDraftId: null,
+  });
+  useSideTabStripStore.setState({
+    excludedEnvironmentIds: [],
+    factoriesFolded: false,
+    tasksFolded: false,
+  });
+  // The drafts are persisted.
+  localStorage.clear();
 }
 
 beforeEach(() => {
   navigation.open.mockReset();
-  // The drafts are persisted: a fresh module graph reads the last test's.
-  localStorage.clear();
+  // The navigation makes the draft it opens, as the real one does: an opener
+  // waits for that draft to claim it, and one left waiting would claim the
+  // next case's draft.
+  navigation.open.mockImplementation(() => {
+    useLandingDraftStore.getState().createDraft(null);
+  });
+  resetWorld();
 });
 
 afterEach(() => {
-  vi.resetModules();
-  localStorage.clear();
+  vi.useRealTimers();
+  resetWorld();
 });
 
 describe("startNewTask", () => {
@@ -741,5 +766,60 @@ describe("newTaskSendHold: what a send from a provisional new task waits for", (
 
     expect(timersWhileHeld).toBeGreaterThan(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("__resetNewTaskActionsForTesting", () => {
+  it("forgets a request waiting for a target, so the next target opens nothing", async () => {
+    const { actions, navigate } = await load();
+    actions.startNewTask({ replace: false });
+
+    actions.__resetNewTaskActionsForTesting();
+    actions.registerNewTaskTarget(readyTarget(taskSpec(PERSONAL), navigate));
+
+    expect(navigation.open).not.toHaveBeenCalled();
+  });
+
+  it("forgets a draft waiting for a target, so the next target marks nothing", async () => {
+    const { actions, useLandingDraftStore, navigate, row } = await load();
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    actions.markNewDraftAsNewTask(draftId);
+
+    actions.__resetNewTaskActionsForTesting();
+    actions.registerNewTaskTarget(readyTarget(taskSpec(PERSONAL), navigate));
+
+    expect(row(draftId)?.intro).toBeUndefined();
+  });
+
+  it("forgets the target, so a new task waits for the next one", async () => {
+    const { actions, navigate } = await load();
+    actions.registerNewTaskTarget(readyTarget(taskSpec(PERSONAL), navigate));
+
+    actions.__resetNewTaskActionsForTesting();
+    actions.startNewTask({ replace: false });
+
+    expect(navigation.open).not.toHaveBeenCalled();
+  });
+
+  it("drops the sends held for the directory, which an answer then releases no more", async () => {
+    vi.useFakeTimers();
+    const { actions, useLandingDraftStore, navigate } = await load();
+    actions.registerNewTaskTarget(
+      target(taskSpec(PERSONAL), navigate, { answered: false }),
+    );
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    actions.markNewDraftAsNewTask(draftId);
+    let released = false;
+    void actions.newTaskSendHold(draftId)?.then(() => {
+      released = true;
+    });
+
+    actions.__resetNewTaskActionsForTesting();
+    actions.registerNewTaskTarget(
+      target(taskSpec(TEAM), navigate, { answered: true }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(released).toBe(false);
   });
 });

@@ -5,10 +5,17 @@
  * gives it. The composer, its real send actions and the real draft store are
  * under test; the create request is the harness's.
  */
-import { act, fireEvent, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  type RenderResult,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import {
+  LANDING_SURFACE,
   editComposerContent,
   mountComposer,
   payloadAt,
@@ -17,6 +24,7 @@ import {
 } from "./landing-composer-real-actions-harness";
 import {
   NEW_TASK_SEND_HOLD_MS,
+  __resetNewTaskActionsForTesting,
   markNewDraftAsNewTask,
   registerNewTaskTarget,
 } from "@/components/task-bots/new-conversation-actions";
@@ -25,6 +33,8 @@ import type {
   IntroDraftSpec,
 } from "@/components/task-bots/intro-drafts";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 const { createEpic } = sharedComposerMocks();
@@ -92,14 +102,15 @@ function draftIntro() {
  * A new task opened under Personal while the directory had not answered
  * (provisional), the composer mounted on it, and "hello" typed.
  */
-async function provisionalNewTask(): Promise<void> {
+async function provisionalNewTask(): Promise<RenderResult> {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
   publish(PERSONAL, false);
   markNewDraftAsNewTask(DRAFT_ID);
   expect(draftIntro()?.provisional).toBe(true);
-  mountComposer(DRAFT_ID, null);
+  const view = mountComposer(DRAFT_ID, null);
   await prepareComposerContent();
   vi.useFakeTimers();
+  return view;
 }
 
 function press(): void {
@@ -126,6 +137,7 @@ function sentText(): string {
 }
 
 beforeEach(() => {
+  __resetNewTaskActionsForTesting();
   DRAFT_ID = `hold-draft-${String(++draftCount)}`;
   world.owner = USER_OWNER;
   useAuthStore.setState({
@@ -136,6 +148,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   for (const unregister of unregisters.splice(0)) unregister();
+  __resetNewTaskActionsForTesting();
   for (const draft of useLandingDraftStore.getState().drafts) {
     useLandingDraftStore.getState().deleteDraft(draft.id);
   }
@@ -362,5 +375,86 @@ describe("the Send of a draft that is not held", () => {
     await advance(0);
 
     expect(createEpic).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a held Send whose composer is gone, and one on a staged sandbox", () => {
+  it("sends nothing when the composer unmounts during the hold, keeps the text, and sends once from the next composer", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      world.owner = TEAM_OWNER;
+      const view = await provisionalNewTask();
+      press();
+      await advance(500);
+      view.unmount();
+      await advance(NEW_TASK_SEND_HOLD_MS);
+      for (let tick = 0; tick < 40; tick++) await Promise.resolve();
+
+      expect(createEpic).not.toHaveBeenCalled();
+      expect(unhandled).toEqual([]);
+      const stored = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === DRAFT_ID);
+      if (stored === undefined) throw new Error("expected the draft kept");
+      expect(extractPlainTextFromComposerJSONContent(stored.content)).toBe(
+        "hello",
+      );
+
+      // The directory answers, and the person comes back to the draft.
+      vi.useRealTimers();
+      act(() => {
+        publish(TEAM, true);
+      });
+      mountComposer(DRAFT_ID, null);
+      await prepareComposerContent();
+      vi.useFakeTimers();
+      press();
+      await advance(0);
+
+      expect(createEpic).toHaveBeenCalledTimes(1);
+      expect(sentOwner()).toEqual({ kind: "team", teamId: "org-acme" });
+      expect(sentText()).toBe("hello");
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("sends a staged team sandbox's task under the answered environment's team, the owner read when the hold ends", async () => {
+    world.owner = TEAM_OWNER;
+    await provisionalNewTask();
+    vi.useRealTimers();
+    act(() => {
+      useStagedSandboxStore.getState().stage(LANDING_SURFACE, {
+        ...STAGED_NEW_TARGET,
+        configuration: {
+          kind: "team",
+          teamId: "org-acme",
+          teamName: "acme",
+        },
+      });
+    });
+    vi.useFakeTimers();
+
+    press();
+    await advance(1_000);
+    expect(createEpic).not.toHaveBeenCalled();
+
+    act(() => {
+      publish(TEAM, true);
+    });
+    await advance(0);
+
+    expect(createEpic).toHaveBeenCalledTimes(1);
+    const request = createEpic.mock.calls[0]?.[0];
+    expect(payloadAt(request, ["owner"])).toEqual({
+      kind: "team",
+      teamId: "org-acme",
+    });
+    // The staged path: a task with no chat of its own yet.
+    expect(payloadAt(request, ["chat"])).toBeNull();
   });
 });

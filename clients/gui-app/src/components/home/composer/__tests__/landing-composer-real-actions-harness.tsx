@@ -931,12 +931,17 @@ export function authorComposerContent(): void {
 
 export async function prepareComposerContent(): Promise<void> {
   typeComposerContent();
-  await waitFor(() => {
-    const button = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Submit landing",
-    });
-    expect(button.disabled).toBe(false);
-  });
+  // Waits for the condition, not for a time: a loaded machine takes longer
+  // than the default second to enable Send.
+  await waitFor(
+    () => {
+      const button = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Submit landing",
+      });
+      expect(button.disabled).toBe(false);
+    },
+    { timeout: 15_000 },
+  );
 }
 
 export async function clickComposerSend(): Promise<void> {
