@@ -1,7 +1,9 @@
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { cleanup, render, screen } from "@testing-library/react";
+import type { Root } from "hast";
 import { afterEach, expect, it } from "vitest";
 import { TraycerMarkdown } from "@/markdown";
+import { rehypeBracketedHostLinks } from "@/markdown/plugins/rehype-bracketed-host-links";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
@@ -69,4 +71,82 @@ it("keeps a bracketed URL in code as written, and a written link as one working 
   expect(
     screen.getAllByRole("link").map((link) => link.getAttribute("href")),
   ).toEqual(["http://[::1]:8000/", "http://[2001:db8::1]/docs"]);
+});
+
+it("leaves the sentence a `)` the URL did not open, and keeps one it did", () => {
+  const text =
+    "(see http://[::1]/wiki/a(b)), then (http://[::1]:8000/x)? and http://[::1]/y).";
+  const view = renderMarkdown(text);
+
+  expect(
+    screen.getAllByRole("link").map((link) => link.getAttribute("href")),
+  ).toEqual([
+    "http://[::1]/wiki/a(b)",
+    "http://[::1]:8000/x",
+    "http://[::1]/y",
+  ]);
+  expect(view.container.textContent).toBe(text);
+});
+
+/** Runs the plugin alone over one paragraph, so the time is the trim's. */
+function linkParagraph(text: string): {
+  readonly children: Root["children"];
+  readonly elapsedMs: number;
+} {
+  const tree: Root = {
+    type: "root",
+    children: [
+      {
+        type: "element",
+        tagName: "p",
+        properties: {},
+        children: [{ type: "text", value: text }],
+      },
+    ],
+  };
+  const startedAt = performance.now();
+  rehypeBracketedHostLinks()(tree);
+  return { children: tree.children, elapsedMs: performance.now() - startedAt };
+}
+
+function linkedParagraph(url: string, rest: string): Root["children"] {
+  return [
+    {
+      type: "element",
+      tagName: "p",
+      properties: {},
+      children: [
+        {
+          type: "element",
+          tagName: "a",
+          properties: { href: url },
+          children: [{ type: "text", value: url }],
+        },
+        { type: "text", value: rest },
+      ],
+    },
+  ];
+}
+
+it.each([
+  {
+    tail: "32,000 `)`",
+    url: "http://[::1]/",
+    rest: ")".repeat(32_000),
+  },
+  {
+    tail: "32,000 `.`",
+    url: "http://[::1]/",
+    rest: ".".repeat(32_000),
+  },
+  {
+    tail: "16,000 `.)` after a `)` the URL opened",
+    url: "http://[::1]/a(b)",
+    rest: ".)".repeat(16_000),
+  },
+])("trims a tail of $tail in time linear in its length", ({ url, rest }) => {
+  const { children, elapsedMs } = linkParagraph(`${url}${rest}`);
+
+  expect(children).toEqual(linkedParagraph(url, rest));
+  expect(elapsedMs).toBeLessThan(50);
 });

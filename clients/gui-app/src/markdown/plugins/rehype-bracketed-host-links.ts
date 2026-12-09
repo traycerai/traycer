@@ -17,8 +17,8 @@ const BRACKETED_HOST_URL =
  */
 const ENCODED_BRACKETED_HOST = /^(https?:\/\/)%5B([0-9a-f:.]+)%5D/i;
 
-/** What GFM leaves off the end of an autolink literal. */
-const TRAILING_PUNCTUATION = /[?!.,:;*_~'"]$/;
+/** The characters GFM leaves off the end of an autolink literal. */
+const TRAILING_PUNCTUATION = "?!.,:;*_~'\"";
 
 /** Elements whose text is never linked: an existing link, and code. */
 const SKIPPED_TAGS = new Set(["a", "code", "pre"]);
@@ -78,28 +78,29 @@ function splitBracketedHostUrls(value: string): Array<Text | Element> | null {
 
 /**
  * GFM's rule for where a literal ends: trailing punctuation belongs to the
- * sentence, and so does a `)` the URL did not open.
+ * sentence, and so does a `)` the URL did not open. Each step looks at one
+ * character, so a tail of any length is trimmed in one pass.
  */
 function trimTrailing(candidate: string): string {
-  let url = candidate;
-  for (;;) {
-    if (TRAILING_PUNCTUATION.test(url)) {
-      url = url.slice(0, -1);
-    } else if (url.endsWith(")") && !parensBalanced(url)) {
-      url = url.slice(0, -1);
-    } else {
-      return url;
-    }
-  }
-}
-
-function parensBalanced(url: string): boolean {
+  // `(` minus `)` before `end`: below zero, the `)` at `end - 1` is one the
+  // URL did not open.
   let depth = 0;
-  for (const char of url) {
+  for (const char of candidate) {
     if (char === "(") depth += 1;
     else if (char === ")") depth -= 1;
   }
-  return depth >= 0;
+  let end = candidate.length;
+  for (;;) {
+    const last = candidate.charAt(end - 1);
+    if (last !== "" && TRAILING_PUNCTUATION.includes(last)) {
+      end -= 1;
+    } else if (last === ")" && depth < 0) {
+      end -= 1;
+      depth += 1;
+    } else {
+      return candidate.slice(0, end);
+    }
+  }
 }
 
 /** The match parses as a URL, and its host is the bracketed literal. */
