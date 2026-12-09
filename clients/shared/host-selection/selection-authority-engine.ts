@@ -2610,18 +2610,25 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // over again once it has been ready for the return window (the owner's
     // "Traycer cloud at once"). A remote computer's restart, and any
     // reconnect, keep their holds.
+    // Down, not merely busy: the outage lane also runs for a HostController job
+    // that restarts nothing (a lifecycle mode change, a service registration),
+    // and its lease reads `restarting-expected` while its session is up.
     const restartingHere = (lease: HostLeaseSnapshot | null): boolean =>
       poolOpen &&
       lease?.status === "restarting-expected" &&
-      lease.hostId === this.fleet.localHostId;
+      lease.hostId === this.fleet.localHostId &&
+      !this.hasLiveSession(lease.hostId);
 
     // A ready fallback can serve while discovery points at another computer.
-    // Its next session loss still gets the serving incumbent's normal hold.
+    // Its next session loss still gets the serving incumbent's normal hold,
+    // when it may go on serving at all (a sandbox picked away from only in
+    // its window, see `mayKeepServing`).
     const heldDuringDiscovery =
       !returning &&
       cause !== "activate" &&
       incumbent?.kind === "computer" &&
       incumbent.hostId !== this.selection.effectiveHostId &&
+      this.mayKeepServing(incumbent.hostId, effective, targetHostId, leases) &&
       ((incumbentLease?.status === "restarting-expected" &&
         !restartingHere(incumbentLease)) ||
         (incumbentLease?.status === "connecting" &&
