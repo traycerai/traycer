@@ -18,6 +18,7 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -39,7 +40,7 @@ import {
   CHAT_ARTIFACT,
   EPIC_ID,
   POOL_VIEWER_ACCESS,
-  mountOnThePool,
+  mountOnThePoolBoundTo,
   openStream,
   resetEvictedSendFixture,
   settleEvictedSendHostTier,
@@ -61,6 +62,7 @@ import {
 import {
   directoryState,
   readAtRestState,
+  tabHostState,
 } from "./chat-tile-read-at-rest-state";
 
 vi.mock(
@@ -105,7 +107,11 @@ vi.mock("@/hooks/host/use-tab-host-client", async () => {
   const { stableTestHostRequester: stable } =
     await import("@/lib/host/test-support/stable-host-requester");
   return {
-    useTabHostClient: () => stable(state.requireSpine(), support.HOST_ID),
+    useTabHostClient: () =>
+      stable(
+        state.requireSpine(),
+        state.tabHostState.hostId ?? support.HOST_ID,
+      ),
   };
 });
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importActual) => ({
@@ -493,7 +499,11 @@ async function openChat(input: {
     peers.setComputerHandlers(input.computerHandlers);
   }
   snapshotMessages.push(...input.snapshotMessages);
-  const mounted = await mountOnThePool(POOL_VIEWER_ACCESS, SOURCE);
+  const mounted = await mountOnThePoolBoundTo(
+    tabHostState.hostId ?? HOST_ID,
+    POOL_VIEWER_ACCESS,
+    SOURCE,
+  );
   if (input.serving.state !== "at-rest") {
     // The owner comes back: the witness now says it serves the chat live.
     act(() => {
@@ -577,6 +587,7 @@ beforeEach(() => {
 afterEach(() => {
   teardownEvictedSendFixture();
   readAtRestState.peers = null;
+  tabHostState.hostId = null;
 });
 
 function renderedImage(): HTMLElement | null {
@@ -725,6 +736,34 @@ describe("a chat read from Traycer cloud: its files and diffs", () => {
     const line = await screen.findByTestId("snapshot-diff-on-computer");
     expect(line.textContent).toContain(
       "which is currently unreachable. The diff will load once that host is back.",
+    );
+    expect(peers.methodsSentTo("computer")).not.toContain(
+      "snapshots.readSnapshotDiff",
+    );
+    expect(peers.methodsSentTo("pool")).not.toContain(
+      "snapshots.readSnapshotDiff",
+    );
+  });
+
+  it("says the diff is on the host, and asks no peer for a snapshot, when the tile is bound to Traycer cloud", async () => {
+    tabHostState.hostId = POOL_HOST_ID;
+    const { peers } = await openChat({
+      serving: AT_REST,
+      documentHash: null,
+      computerHandlers: null,
+      messages: [],
+      snapshotMessages: [assistantMessageWithFileChange()],
+      poolHandlers: {},
+    });
+
+    fireEvent.click(await screen.findByText(/Edited 1 file/));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Edit.*app\.ts/ }),
+    );
+
+    const line = await screen.findByTestId("snapshot-diff-on-computer");
+    expect(line.textContent).toContain(
+      "This change is on the host, which is currently unreachable.",
     );
     expect(peers.methodsSentTo("computer")).not.toContain(
       "snapshots.readSnapshotDiff",
