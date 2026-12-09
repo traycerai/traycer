@@ -55,6 +55,10 @@ interface BrowserViewProvisioningOptions {
     input: BrowserViewEnsureTab,
     webContents: BrowserViewWebContents,
   ) => Promise<BrowserStorageState | null>;
+  readonly seedIsStale: (
+    input: BrowserViewEnsureTab,
+    webContents: BrowserViewWebContents,
+  ) => boolean;
   readonly closeEntry: (entry: BrowserViewEntry) => Promise<void>;
   /**
    * The release an entry's close skipped because it was `succeededByReplacement`,
@@ -108,6 +112,15 @@ export class BrowserViewProvisioning {
     input: BrowserViewEnsureTab,
     webContents: BrowserViewWebContents,
   ) => Promise<BrowserStorageState | null>;
+  private readonly seedIsStale: (
+    input: BrowserViewEnsureTab,
+    webContents: BrowserViewWebContents,
+  ) => boolean;
+  /** The ensure input of each entry holding a seed script, until it goes. */
+  private readonly seededInputs = new WeakMap<
+    BrowserViewEntry,
+    BrowserViewEnsureTab
+  >();
   private readonly closeEntry: (entry: BrowserViewEntry) => Promise<void>;
   private readonly releaseIsolatedSessionStorage: (
     entry: BrowserViewEntry,
@@ -157,6 +170,7 @@ export class BrowserViewProvisioning {
     this.attachRendererGuest = options.attachRendererGuest;
     this.releaseRendererGuest = options.releaseRendererGuest;
     this.seedStorageState = options.seedStorageState;
+    this.seedIsStale = options.seedIsStale;
     this.closeEntry = options.closeEntry;
     this.releaseIsolatedSessionStorage = options.releaseIsolatedSessionStorage;
     this.navigate = options.navigate;
@@ -599,28 +613,42 @@ export class BrowserViewProvisioning {
   /**
    * Runs the initial navigation once the host accepts a provisioned tab, then
    * drops the storage seed script so it cannot replay on later navigations.
+   * A seed whose site was removed since it was taken (a site cleared while
+   * the home had not yet accepted the tab) has its script dropped before the
+   * navigation instead, so it never writes the storage the clear emptied.
    */
   async navigateAccepted(entry: BrowserViewEntry): Promise<void> {
+    const seedInput = this.seededInputs.get(entry);
+    this.seededInputs.delete(entry);
     try {
+      if (
+        seedInput !== undefined &&
+        this.seedIsStale(seedInput, entry.webContents)
+      ) {
+        await this.removeSeedScript(entry);
+      }
       await this.navigate(entry, entry.requestedUrl);
     } finally {
-      const seedScriptId = entry.identity.lifecycle.takeSeedScriptId();
-      if (seedScriptId !== null) {
-        try {
-          await this.debugSessions
-            .ensure(entry)
-            .removeScriptBeforeNavigation(seedScriptId);
-        } catch (error) {
-          log.warn("[browser-view] failed to remove native tab seed script", {
-            error: describeLogError(error),
-            sessionId: entry.identity.key.sessionId,
-            tabId: entry.identity.key.tabId,
-          });
-        }
-      }
+      await this.removeSeedScript(entry);
       // The script is gone, so the debugger the seed needed can go with it.
       entry.seedLease?.release();
       entry.seedLease = null;
+    }
+  }
+
+  private async removeSeedScript(entry: BrowserViewEntry): Promise<void> {
+    const seedScriptId = entry.identity.lifecycle.takeSeedScriptId();
+    if (seedScriptId === null) return;
+    try {
+      await this.debugSessions
+        .ensure(entry)
+        .removeScriptBeforeNavigation(seedScriptId);
+    } catch (error) {
+      log.warn("[browser-view] failed to remove native tab seed script", {
+        error: describeLogError(error),
+        sessionId: entry.identity.key.sessionId,
+        tabId: entry.identity.key.tabId,
+      });
     }
   }
 
@@ -783,6 +811,7 @@ export class BrowserViewProvisioning {
       seedScript === null
         ? null
         : await this.installSeedScript(entry, seedScript);
+    if (seedScriptId !== null) this.seededInputs.set(entry, input);
     const provisioned = this.resolveNativeTabProvisioned(entry);
     logEnsureStage(input, startedAt, "manager_settled", "ok", null);
     return { provisioned, seedScriptId };

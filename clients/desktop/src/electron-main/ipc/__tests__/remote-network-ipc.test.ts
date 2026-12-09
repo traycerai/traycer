@@ -279,6 +279,7 @@ vi.mock("../../browser-view/browser-view-manager", async () => {
           },
           releaseRendererGuest: () => undefined,
           seedStorageState: async () => null,
+          seedIsStale: () => false,
           closeEntry: async () => undefined,
           releaseIsolatedSessionStorage: () => undefined,
           navigate: async () => undefined,

@@ -1008,6 +1008,8 @@ type HarnessOptions = {
   ) => string | Promise<string>;
   readonly onPartitionLastTabClosed?: (partition: string) => Promise<void>;
   readonly isCurrentPrimaryPartition?: (partition: string) => boolean;
+  /** Whether a removal of the seed's site came after the seed. */
+  readonly seedIsStale?: (input: BrowserViewEnsureTab) => boolean;
 };
 
 /**
@@ -1412,6 +1414,7 @@ function createHarnessWithOptions(
       harnessOptions?.onPartitionLastTabClosed ?? (async () => undefined),
     isCurrentPrimaryPartition:
       harnessOptions?.isCurrentPrimaryPartition ?? (() => true),
+    seedIsStale: (input) => harnessOptions?.seedIsStale?.(input) ?? false,
     hostPlatform: harnessOptions?.hostPlatform ?? "darwin",
     onCrashedGuestReplaced: (capability) => {
       replacedGuests.push(capability);
@@ -2777,6 +2780,51 @@ describe("BrowserViewManager native tab lifecycle", () => {
     expect(
       view.lifecycle.filter((step) => step === "Page.enable"),
     ).toHaveLength(2);
+  });
+
+  it("drops a seed's localStorage script before the first navigation when its site was removed after the seed", async () => {
+    let siteRemoved = false;
+    const harness = createHarnessWithOptions({
+      requireLoadedTargetForPageCommands: true,
+      seedIsStale: () => siteRemoved,
+    });
+    const provisioned = await harness.manager.ensureTab("window-1", {
+      hostId: "host-1",
+      sessionId: "session-1",
+      tabId: "tab-1",
+      requestedUrl: "https://example.com/target",
+      profile: "primary",
+      remoteRoute: false,
+      seedStorageState: {
+        cookies: [],
+        origins: [
+          {
+            origin: "https://example.com",
+            localStorage: [{ name: "token", value: "carried" }],
+          },
+        ],
+        forgetLedgerAcked: 0,
+        primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+        homePartition: null,
+      },
+      connectionId: null,
+    });
+    const view = harness.guests[0];
+    if (view === undefined) throw new Error("expected native guest");
+    expect(view.lifecycle.at(-1)).toBe("Page.addScriptToEvaluateOnNewDocument");
+
+    // The person clears the site before its home accepts the tab.
+    siteRemoved = true;
+    await harness.manager.acceptTab(provisioned);
+    await view.debugger.until(() =>
+      view.loadUrls.includes("https://example.com/target"),
+    );
+
+    // Gone before the page loads, so it never writes the cleared storage.
+    expect(view.lifecycle.slice(-2)).toEqual([
+      "Page.removeScriptToEvaluateOnNewDocument",
+      "loadURL",
+    ]);
   });
 
   it("attaches on the first agent dispatch and keeps that attachment for the incarnation", async () => {

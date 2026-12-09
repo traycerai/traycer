@@ -93,8 +93,9 @@ vi.mock("../../app/cert-trust", () => ({
 }));
 
 /**
- * Only the constructor options are wanted: `seedStorageState` is what the
- * provisioning path calls, and it is the unit under test.
+ * Only the constructor options are wanted: `seedStorageState` and
+ * `seedIsStale` are what the provisioning path calls, and they are the units
+ * under test.
  */
 const managerOptions = vi.hoisted(() => ({
   seedStorageState: null as
@@ -102,6 +103,9 @@ const managerOptions = vi.hoisted(() => ({
         input: BrowserViewEnsureTab,
         webContents: unknown,
       ) => Promise<BrowserStorageState | null>)
+    | null,
+  seedIsStale: null as
+    | ((input: BrowserViewEnsureTab, webContents: unknown) => boolean)
     | null,
 }));
 
@@ -156,8 +160,13 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
         input: BrowserViewEnsureTab,
         webContents: unknown,
       ) => Promise<BrowserStorageState | null>;
+      readonly seedIsStale: (
+        input: BrowserViewEnsureTab,
+        webContents: unknown,
+      ) => boolean;
     }) {
       managerOptions.seedStorageState = options.seedStorageState;
+      managerOptions.seedIsStale = options.seedIsStale;
     }
 
     dispose(): void {}
@@ -346,37 +355,47 @@ async function ackedOnArrival(): Promise<number> {
     : ledger.browserForgetLedgerConnectionAck(fixture.connectionId);
 }
 
-/** A freshly registered IPC's seed path, and the home networks it reads. */
+/**
+ * A freshly registered IPC's seed path, the check it makes again as the home
+ * accepts the tab, and the home networks both read.
+ */
 async function registerSeedPath(): Promise<{
   readonly networks: RemoteNetworks;
   readonly apply: (
     session: object,
     seedStorageState: BrowserViewSeed,
   ) => Promise<BrowserStorageState | null>;
+  readonly isStaleAtAcceptance: (
+    session: object,
+    seedStorageState: BrowserViewSeed,
+  ) => boolean;
 }> {
   const { registerBrowserViewIpc } = await import("../browser-view-ipc");
   registerBrowserViewIpc(makeBridge() as never);
   const apply = managerOptions.seedStorageState;
+  const isStale = managerOptions.seedIsStale;
   const networks = homeNetworks.latest;
-  if (apply === null || networks === null) {
+  if (apply === null || isStale === null || networks === null) {
     throw new Error("The manager was given no seed path");
   }
+  const ensureInput = (
+    seedStorageState: BrowserViewSeed,
+  ): BrowserViewEnsureTab => ({
+    hostId: "host-1",
+    sessionId: "session-1",
+    tabId: "tab-1",
+    requestedUrl: "https://app.example.test/inbox",
+    profile: "primary",
+    remoteRoute: false,
+    seedStorageState,
+    connectionId: fixture.connectionId,
+  });
   return {
     networks,
     apply: (session, seedStorageState) =>
-      apply(
-        {
-          hostId: "host-1",
-          sessionId: "session-1",
-          tabId: "tab-1",
-          requestedUrl: "https://app.example.test/inbox",
-          profile: "primary",
-          remoteRoute: false,
-          seedStorageState,
-          connectionId: fixture.connectionId,
-        },
-        { session },
-      ),
+      apply(ensureInput(seedStorageState), { session }),
+    isStaleAtAcceptance: (session, seedStorageState) =>
+      isStale(ensureInput(seedStorageState), { session }),
   };
 }
 
@@ -792,6 +811,31 @@ describe("createElectronTab storage seed", () => {
       expect(fixture.merged).toEqual([{ name: "sid", domain: "example.test" }]);
     });
 
+    it("finds a landed seed stale as the home accepts the tab once its site, and only its site, is removed from this jar", async () => {
+      const { apply, isStaleAtAcceptance } = await registerSeedPath();
+      const { ensureBrowserViewSessionForPartition } =
+        await import("../../browser-view/browser-session");
+      const durable = ensureBrowserViewSessionForPartition(
+        fixture.durablePartition,
+      );
+      const seed: BrowserViewSeed = {
+        cookies: [seedCookie("sid", {})],
+        origins: [ORIGIN],
+        forgetLedgerAcked: await ackedOnArrival(),
+        primaryJar: primaryJarOnArrival([]),
+        homePartition: null,
+      };
+      expect(await apply(durable, seed)).toEqual({
+        cookies: [],
+        origins: [ORIGIN],
+      });
+
+      fixture.primaryRemovals.push("other.test");
+      expect(isStaleAtAcceptance(durable, seed)).toBe(false);
+      fixture.primaryRemovals.push("example.test");
+      expect(isStaleAtAcceptance(durable, seed)).toBe(true);
+    });
+
     it("lands nothing from an observed sign-in for a site this jar removed: unanswered when it arrived, or removed since", async () => {
       await registerSeedPath();
       const jar = sessionsJar.latest;
@@ -898,6 +942,27 @@ describe("createElectronTab storage seed", () => {
         { name: "sid", domain: "example.test" },
       ]);
       expect(await seedRefusalLines()).toEqual([]);
+    });
+
+    it("finds a landed seed stale as the home accepts the tab once its site, and only its site, is removed there", async () => {
+      fixture.connectionId = "home-connection";
+      const { networks, apply, isStaleAtAcceptance } = await registerSeedPath();
+      const seed: BrowserViewSeed = {
+        cookies: [seedCookie("sid", {})],
+        origins: [ORIGIN],
+        forgetLedgerAcked: 0,
+        primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+        homePartition: homePartitionOnArrival(networks, {}),
+      };
+      expect(await apply(HOME_PARTITION, seed)).toEqual({
+        cookies: [],
+        origins: [ORIGIN],
+      });
+
+      await removeFromHomePartition(networks, "host-1", "other.test");
+      expect(isStaleAtAcceptance(HOME_PARTITION, seed)).toBe(false);
+      await removeFromHomePartition(networks, "host-1", "example.test");
+      expect(isStaleAtAcceptance(HOME_PARTITION, seed)).toBe(true);
     });
   });
 });
