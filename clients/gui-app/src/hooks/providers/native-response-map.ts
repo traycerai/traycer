@@ -1,7 +1,7 @@
 import type {
   NativeAuthResult,
-  NativeListResult,
-  NativeMutationResultV14,
+  NativeListResultV1016,
+  NativeMutationResultV15,
   ProviderMcpServer,
   ProviderMcpNotice,
   ProviderMcpCoverage,
@@ -38,7 +38,10 @@ export type McpListData = {
   readonly refreshError: HostRpcError | null;
 };
 export type PluginsListData = { readonly plugins: readonly ProviderPlugin[] };
-export type SkillsListData = { readonly skills: readonly ProviderSkill[] };
+export type SkillsListData = {
+  readonly skills: readonly ProviderSkill[];
+  readonly readOnly?: boolean;
+};
 export type McpDiscoverData = { readonly server: ProviderMcpServer };
 export type PluginIconData = { readonly icon: ProviderPluginIcon };
 
@@ -100,7 +103,7 @@ export function isProviderNativeRpcError(
 }
 
 function throwIfNativeError<
-  Result extends NativeListResult | NativeMutationResultV14,
+  Result extends NativeListResultV1016 | NativeMutationResultV15,
 >(
   result: Result | null,
   method: string,
@@ -161,7 +164,9 @@ export function mapProvidersListToSkills(args: {
   if (native === null || native.kind !== "skills") {
     return { skills: [] };
   }
-  return { skills: native.skills };
+  return native.readOnly === true
+    ? { skills: native.skills, readOnly: true }
+    : { skills: native.skills };
 }
 
 export function mapProvidersListToMcpDiscover(args: {

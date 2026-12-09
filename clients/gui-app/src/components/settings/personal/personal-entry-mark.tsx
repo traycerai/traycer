@@ -46,7 +46,13 @@ export function PersonalEntryMark(props: {
     props.name,
     props.target.scope,
   );
-  if (props.target.scope !== "global" || state?.kind !== "ready") return null;
+  if (
+    props.target.providerId === "antigravity" ||
+    props.target.scope !== "global" ||
+    state?.kind !== "ready"
+  ) {
+    return null;
+  }
   if (personal) {
     return (
       <Badge variant="secondary" data-testid="personal-entry-mark">
@@ -92,7 +98,7 @@ function AddToPersonalButton(props: {
       version,
       PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION,
     );
-  if (!supported) return null;
+  if (props.providerId === "antigravity" || !supported) return null;
   return (
     <>
       {/* A refusal the host words reads beside the button, as it reads. */}

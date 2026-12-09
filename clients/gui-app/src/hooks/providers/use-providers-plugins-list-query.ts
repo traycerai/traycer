@@ -1,7 +1,11 @@
 import { useEffect } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { ProviderNativeScope } from "@traycer/protocol/host/provider-native-schemas";
+import { ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
+import type {
+  ProviderNativeAccountSelector,
+  ProviderNativeScope,
+} from "@traycer/protocol/host/provider-native-schemas";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
@@ -19,6 +23,7 @@ export function useProvidersPluginsList(args: {
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
+  readonly account?: ProviderNativeAccountSelector | null;
   readonly enabled: boolean;
 }): UseQueryResult<PluginsListData, HostRpcError> {
   const client = useHostClient();
@@ -26,7 +31,11 @@ export function useProvidersPluginsList(args: {
     providerId: args.providerId,
     scope: args.scope,
     workspaceRoot: args.workspaceRoot,
+    account: args.account,
   };
+  const requiresAccountFloor =
+    (args.account !== undefined && args.account !== null) ||
+    args.providerId === "antigravity";
   const query = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "providers.list",
@@ -36,6 +45,10 @@ export function useProvidersPluginsList(args: {
     client,
     method: "providers.list",
     params: nativePluginsListParams(listParams),
+    requiredHostMethodVersion: () =>
+      requiresAccountFloor
+        ? ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION
+        : null,
     mapResponse: ({ response }) => mapProvidersListToPlugins({ response }),
     options: {
       enabled: args.enabled,
