@@ -22,6 +22,13 @@ import {
   StreamRuntimeContext,
   type StreamRuntimeBinding,
 } from "@/lib/host/stream-runtime-context";
+import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
+import {
+  mountReadyRemoteSession,
+  type ReadyPoolSessionFixture,
+} from "@traycer-clients/shared/host-transport/remote/__tests__/ready-session-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { prDetailTileId } from "@/lib/pr/pr-detail-tile";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -149,6 +156,7 @@ function resetCanvas(): void {
 describe("PrPanelBody card list", () => {
   let queryClient: QueryClient;
   let mockWsStreamClient: MockWsStreamClient;
+  let poolSession: ReadyPoolSessionFixture | null = null;
 
   const panelTree = (props: { epicId: string; tabId: string }) => (
     <QueryClientProvider client={queryClient}>
@@ -226,6 +234,9 @@ describe("PrPanelBody card list", () => {
 
   afterEach(() => {
     cleanup();
+    poolSession?.close();
+    poolSession = null;
+    retireAllRemoteSessions();
     usePrPanelStore.setState({ stateFilter: "all", searchQueryByTabId: {} });
     resetCanvas();
     useSidebarNodeRevealStore.setState(
@@ -539,6 +550,28 @@ describe("PrPanelBody card list", () => {
     renderPanel({ epicId: "epic-unsupported", tabId: "tab-unsupported" });
     expect(screen.getByTestId("pr-panel-host-update-required")).toBeTruthy();
     expect(unsupportedClient.subscribeCallCount).toBe(0);
+  });
+
+  it("offers a computer, not an update, when Traycer cloud serves the canvas host", async () => {
+    poolSession = await mountReadyRemoteSession({
+      entry: poolEntry,
+      userId: "user-1",
+      bearer: new MutableBearerLease("user-token", "user-1"),
+      chatSubscribeVersion: null,
+    });
+    streamBindingsByHost["host-a"] = {
+      wsStreamClient: poolSession.transport.streamClient,
+      hostId: "host-a",
+      retain: null,
+    };
+    renderPanel({ epicId: "epic-cloud", tabId: "tab-cloud" });
+
+    const state = screen.getByTestId("pr-panel-computer-needed");
+    expect(
+      within(state).getAllByRole("button", { name: "Connect a computer" }),
+    ).toHaveLength(1);
+    expect(screen.queryByTestId("pr-panel-host-update-required")).toBeNull();
+    expect(poolSession.peer.subscribeFrames).toEqual([]);
   });
 
   it("keeps the header actions while the canvas host reports a recoverable stream error", async () => {

@@ -22,6 +22,7 @@ import {
 } from "@/stores/epics/open-epic/types";
 import { DEFAULT_DIFF_VIEWER_PREFERENCES } from "@/lib/diff/diff-viewer-preferences";
 import { getBasename } from "@/lib/path/cross-platform-path";
+import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 interface GitListChangedFilesArgs {
@@ -33,6 +34,7 @@ interface GitListChangedFilesArgs {
 
 const state = vi.hoisted(() => ({
   openTileIntoTargetGroup: vi.fn<(args: OpenTileIntoTargetGroupArgs) => void>(),
+  openSettings: vi.fn<() => void>(),
   query: "",
   rows: [] as ReadonlyArray<WorktreeBindingSelectorRowV12>,
   changedFiles: [] as ReadonlyArray<GitChangedFile>,
@@ -43,6 +45,7 @@ const state = vi.hoisted(() => ({
   searchRootUnavailable: false,
   searchTruncated: false,
   searchIsError: false,
+  searchComputerNeeded: false,
   streamSupport: "supported" as "supported" | "unsupported",
   streamClientAvailable: true,
   streamIsPending: false,
@@ -67,7 +70,15 @@ vi.mock("@/hooks/worktree/use-worktree-list-bindings-for-epic-query", () => ({
     isError: false,
   }),
 }));
-vi.mock("@/lib/host", () => ({ useHostClient: () => ({}) }));
+vi.mock("@/lib/host", () => ({
+  useHostClient: () => ({}),
+  useHostBinding: () => null,
+}));
+// "Connect a computer" runs the real opener; only Settings itself, which
+// needs a router this fixture does not mount, is recorded.
+vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useSystemTabModalActions: () => ({ openSettings: state.openSettings }),
+}));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) => ({ mockHostId: hostId }),
 }));
@@ -111,6 +122,7 @@ vi.mock("@/hooks/workspace/use-workspace-search-paths-query", async () => {
           ? undefined
           : buildSearchResponse(args.source, args.epicId),
       isError: state.searchIsError,
+      computerNeeded: state.searchComputerNeeded,
     }),
   };
 });
@@ -297,6 +309,7 @@ beforeEach(() => {
   state.searchRootUnavailable = false;
   state.searchTruncated = false;
   state.searchIsError = false;
+  state.searchComputerNeeded = false;
   state.streamSupport = "supported";
   state.streamClientAvailable = true;
   state.streamIsPending = false;
@@ -312,6 +325,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useAddHostDialogStore.getState().closeDialog();
   vi.clearAllMocks();
 });
 
@@ -659,6 +673,21 @@ describe("Files opener sub-page (Artifacts step)", () => {
     expect(items.map((i) => i.id)).toEqual([
       "open:files:artifacts:unsupported",
     ]);
+  });
+
+  it("offers a row that opens Add a computer, not a line about the host, when the search needs a computer", () => {
+    state.projection = projectionOf([]);
+    state.searchIsError = true;
+    state.searchComputerNeeded = true;
+    const items = artifactStepItems();
+    expect(items.map((i) => [i.id, i.label])).toEqual([
+      ["open:files:artifacts:connect-a-computer", "Connect a computer"],
+    ]);
+
+    expect(useAddHostDialogStore.getState().open).toBe(false);
+    runById(items, "open:files:artifacts:connect-a-computer");
+    expect(useAddHostDialogStore.getState().open).toBe(true);
+    expect(state.openSettings).toHaveBeenCalledOnce();
   });
 
   it("appends a truncated hint for a capped artifact result set", () => {

@@ -6,7 +6,10 @@ import { useHostDirectoryEntryForHostId } from "@/hooks/host/use-host-client-for
 import { useHostStreamClientFor } from "@/hooks/host/use-host-stream-client-for";
 import { usePrListSubscriptionForClient } from "@/hooks/pr/use-pr-list-subscription";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
-import { useStreamMethodSupportFor } from "@/lib/host/stream-runtime-context";
+import {
+  useStreamComputerNeededFor,
+  useStreamMethodSupportFor,
+} from "@/lib/host/stream-runtime-context";
 
 export interface OwnerListPrReferencesResult {
   readonly references: readonly WorktreePrReference[];
@@ -36,11 +39,16 @@ export function useOwnerListPrReferences(args: {
     client,
     "pr.subscribeListForEpic",
   );
+  // Traycer cloud refuses the stream before sending it; nothing to subscribe.
+  const computerNeeded = useStreamComputerNeededFor(
+    client,
+    "pr.subscribeListForEpic",
+  );
   const subscription = usePrListSubscriptionForClient({
     hostId: args.hostId,
     epicId: args.epicId,
     mode: "background",
-    enabled: args.enabled && methodSupport !== "unsupported",
+    enabled: args.enabled && methodSupport !== "unsupported" && !computerNeeded,
     client,
   });
   const references = useMemo(

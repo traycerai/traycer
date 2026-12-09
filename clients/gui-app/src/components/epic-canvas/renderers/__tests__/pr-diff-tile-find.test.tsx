@@ -85,6 +85,7 @@ const detailSubscription: { current: PrDetailSubscriptionResult } = vi.hoisted(
       isPending: false,
       sendRefresh: () => undefined,
       methodSupported: true,
+      computerNeeded: false,
     },
   }),
 );
@@ -170,6 +171,7 @@ function populatedSubscription(): PrDetailSubscriptionResult {
     isPending: false,
     sendRefresh: () => undefined,
     methodSupported: true,
+    computerNeeded: false,
   };
 }
 

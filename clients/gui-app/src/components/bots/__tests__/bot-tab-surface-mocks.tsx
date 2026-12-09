@@ -154,6 +154,12 @@ export const mocks = {
      * it had kept, or none when `listedBotIds` is `undefined` (a cold read).
      */
     listFailed: false,
+    /**
+     * Hosts the account lists as offline; every other listed host is online.
+     * Replace the array to change the answer: the directory rows are cached
+     * against it, as the real directory's rows are.
+     */
+    offlineHostIds: [] as readonly string[],
     /** The environment list's status; `pending` carries no data. */
     environmentsStatus: "success",
     /** A failed environment list kept `environments` from before; else none. */
@@ -386,17 +392,49 @@ export const connectableHostIdsMock = {
 
 // The directory still holds host labels: if the tab ever read it to say where
 // the bot runs, a label would reach the screen and the no-machine checks below
-// would catch it.
-const DIRECTORY_HOSTS = [
+// would catch it. Each host reads online unless `mocks.state.offlineHostIds`
+// names it.
+const DIRECTORY_LABELS = [
   { hostId: "host-tab", label: "Laptop" },
   { hostId: "host-bound", label: "Studio Mac" },
 ];
 
+let directoryRows: {
+  readonly offline: readonly string[];
+  readonly rows: ReadonlyArray<{
+    readonly hostId: string;
+    readonly label: string;
+    readonly kind: "remote";
+    readonly websocketUrl: string;
+    readonly version: string;
+    readonly transportDialability: "dialable" | "not-dialable";
+  }>;
+} | null = null;
+
+function directoryHosts() {
+  const offline = mocks.state.offlineHostIds;
+  if (directoryRows === null || directoryRows.offline !== offline) {
+    directoryRows = {
+      offline,
+      rows: DIRECTORY_LABELS.map((host) => ({
+        ...host,
+        kind: "remote",
+        websocketUrl: "wss://relay.example.test/attach",
+        version: "1.0.0",
+        transportDialability: offline.includes(host.hostId)
+          ? "not-dialable"
+          : "dialable",
+      })),
+    };
+  }
+  return directoryRows.rows;
+}
+
 export const hostDirectoryListMock = {
-  useHostDirectoryList: () => ({ data: DIRECTORY_HOSTS }),
+  useHostDirectoryList: () => ({ data: directoryHosts() }),
   // The mention menu's host entries read the same list, answered.
   useHostDirectoryListQuery: () => ({
-    data: DIRECTORY_HOSTS,
+    data: directoryHosts(),
     isPending: false,
     isError: false,
   }),

@@ -145,7 +145,10 @@ vi.mock(
 vi.mock("@/hooks/host/use-host-queries", () => hostQueriesMock);
 // The Activity count needs the notification host to read as reachable before
 // a quiet task may leave the list.
-vi.mock("@/hooks/agent/use-host-reachability", () => ({
+vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/agent/use-host-reachability")
+  >()),
   useHostReachability: () => ({ status: "reachable" }),
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({

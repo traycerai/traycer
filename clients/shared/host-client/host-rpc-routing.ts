@@ -115,6 +115,16 @@ export type ClientHostUnaryRpcMethod = Exclude<
 >;
 export type HostStreamRpcMethod = keyof HostStreamRpcRegistry & string;
 
+/**
+ * The routes {@link decideHostRpcDispatch} never sends to the pool: a
+ * computer's own work (`target-host`, `sender-host`) is refused when the pool
+ * is the target, and `selected-host` goes only to a host that serves input
+ * devices. A method the pool's handshake lists under one of these, it cannot
+ * serve.
+ */
+export const ROUTES_THE_POOL_NEVER_SERVES: ReadonlySet<HostRpcRoute> =
+  new Set<HostRpcRoute>(["target-host", "sender-host", "selected-host"]);
+
 /** The client route of `method`, unary or stream; `null` when none is declared. */
 export function hostRpcRouteOf(method: string): HostRpcRoute | null {
   return ROUTE_BY_METHOD.get(method) ?? null;

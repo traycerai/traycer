@@ -1319,11 +1319,13 @@ describe("mountSelectionAuthorityBridge", () => {
           .snapshot()
           .leases.find((lease) => lease.hostId === "host-1")?.status,
       ).toBe("ready");
+      // The ready computer serving keeps serving while the pick connects, so
+      // the departed computer's return does not move the app on its way to B.
       authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
       expect(authority.engine.snapshot()).toMatchObject({
         preferredHostId: "host-b",
         effectiveHostId: "host-b",
-        servingPeer: { kind: "computer", hostId: "host-1" },
+        servingPeer: { kind: "computer", hostId: "host-c" },
       });
       expect(toastSpy).not.toHaveBeenCalled();
       kernel.sessionEstablished("host-b", "b-ready", "remote-relay", null);

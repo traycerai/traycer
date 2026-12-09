@@ -35,6 +35,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
 
 const seam = vi.hoisted(() => {
   // Typed through a helper rather than an `as TreeSlice` on the literal: the
@@ -321,6 +322,44 @@ describe("commitSidebarReparentDrop routes by which plane owns the pointer", () 
       "failed",
     );
     expect(seam.request).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing when a computer serves and the chat owner's lease is dead", async () => {
+    mountWriteGateFleet({
+      servedBy: { computer: "host-2" },
+      computers: { "host-2": "ready", "host-1": "offline" },
+    });
+    seam.tree = treeOf([
+      node("tui-1", "chat", null),
+      node("tui-parent", "chat", null),
+    ]);
+    seam.recordIds = ["tui-1", "tui-parent"];
+
+    await drop("tui-1", "tui-parent");
+
+    expect(seam.beginReparentMutation).not.toHaveBeenCalled();
+    expect(seam.request).not.toHaveBeenCalled();
+    expect(seam.reparentArtifact).not.toHaveBeenCalled();
+  });
+
+  it("sends the reparent when a computer serves and the chat owner is up and not dialed", async () => {
+    mountWriteGateFleet({
+      servedBy: { computer: "host-2" },
+      computers: { "host-2": "ready", "host-1": "connecting" },
+    });
+    seam.tree = treeOf([
+      node("tui-1", "chat", null),
+      node("tui-parent", "chat", null),
+    ]);
+    seam.recordIds = ["tui-1", "tui-parent"];
+
+    await drop("tui-1", "tui-parent");
+
+    expect(seam.request).toHaveBeenCalledWith("epic.reparentChat", {
+      epicId: "epic-1",
+      chatId: "tui-1",
+      newParentId: "tui-parent",
+    });
   });
 
   it.each([false, true])(
