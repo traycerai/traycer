@@ -769,6 +769,47 @@ describe("SelectionEvidenceKernel - a sleep nothing reported is read off the clo
     advance(20_000);
     expect(reports(client, "lost", "K")).toEqual(["k1"]);
   });
+
+  it("the late report of an inferred sleep keeps the first settle's end", async () => {
+    const { client, kernel } = await startedKernel();
+    kernel.sessionEstablished("H", "h1", "remote-relay", undefined);
+    wallClockJumps(300_000);
+    kernel.sessionLost("H", "h1", "remote-relay");
+
+    advance(5_000);
+    kernel.noteSuspended();
+    kernel.noteResumed();
+    client.reportEvidenceCalls.length = 0;
+
+    advance(14_999);
+    expect(reports(client, "lost", "H")).toEqual([]);
+    advance(1);
+    expect(reports(client, "lost", "H")).toEqual(["h1"]);
+  });
+
+  it("holds what a tab hidden within an inferred wake's settle sees, and settles at its visible edge", async () => {
+    const { client, kernel } = await startedKernel();
+    kernel.sessionEstablished("H", "h1", "remote-relay", undefined);
+    wallClockJumps(300_000);
+    kernel.sessionLost("H", "h1", "remote-relay");
+    kernel.sessionEstablished("K", "k1", "remote-relay", undefined);
+    client.reportEvidenceCalls.length = 0;
+
+    // A new backgrounding, inside the settle: the tab stays hidden 10 min.
+    advance(5_000);
+    kernel.noteSuspended();
+    advance(600_000);
+    kernel.sessionLost("K", "k1", "remote-relay");
+    expect(reports(client, "lost", "H")).toEqual([]);
+    expect(reports(client, "lost", "K")).toEqual([]);
+
+    kernel.noteResumed();
+    advance(19_999);
+    expect(reports(client, "lost", "K")).toEqual([]);
+    advance(1);
+    expect(reports(client, "lost", "H")).toEqual(["h1"]);
+    expect(reports(client, "lost", "K")).toEqual(["k1"]);
+  });
 });
 
 describe("SelectionEvidenceKernel - compat evidence", () => {

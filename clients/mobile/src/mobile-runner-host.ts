@@ -182,7 +182,7 @@ import type {
   HostFleetRoute,
   SelectionAuthorityClient,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import { takeSleepGap } from "@traycer-clients/shared/host-selection/sleep-gap";
+import { SleepGapReader } from "@traycer-clients/shared/host-selection/sleep-gap";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import {
   retiredMobilePreferredHostKeyPrefix,
@@ -2858,6 +2858,8 @@ class MobileSystemResume {
    * or making the null-dwell fallback report a number.
    */
   private nativeOwnerToken = 0;
+  /** This pair's own reading of the clocks (`sleep-gap.ts`). */
+  private readonly sleepGap = new SleepGapReader();
 
   constructor(private readonly mode: ResumeEvidenceMode) {}
 
@@ -2872,14 +2874,18 @@ class MobileSystemResume {
   /**
    * The DOM pair hears no sleep when no visibility change comes with it: a
    * browser tab whose laptop lid closed. Its clocks show it (`sleep-gap.ts`),
-   * so at the first `online` or `focus` after one, the pair runs anyway,
+   * so at the first `online` or `focus` after one, the resume runs anyway,
    * dated to the gap. Only on these events: no timer polls the clocks.
+   *
+   * The background edge does not run: the suspend it stands for is over, and
+   * the edge is what ends a live voice call, which a clock read must not.
    */
   private readonly onWakeEvidence = (): void => {
     if (this.background) return;
-    const gapMs = takeSleepGap();
+    const gapMs = this.sleepGap.take();
     if (gapMs === null) return;
-    this.noteBackground(Date.now() - gapMs);
+    this.background = true;
+    this.enteredAt = Date.now() - gapMs;
     this.noteForeground();
   };
 
@@ -3007,7 +3013,7 @@ class MobileSystemResume {
       this.noteBackground(null);
     }
     document.addEventListener("visibilitychange", this.onVisibilityChange);
-    takeSleepGap();
+    this.sleepGap.take();
     window.addEventListener("online", this.onWakeEvidence);
     window.addEventListener("focus", this.onWakeEvidence);
   }

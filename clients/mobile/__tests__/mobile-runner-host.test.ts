@@ -36,6 +36,7 @@ import { MobileSandboxArtifacts } from "../src/sandbox-artifacts-plugin";
 import { scopedPersistKey } from "@/lib/persist/keys";
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
 import { deleteConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
+import { SleepGapReader } from "@traycer-clients/shared/host-selection/sleep-gap";
 import {
   MobileVoiceAudio,
   type MicrophonePermissionState,
@@ -2411,7 +2412,7 @@ describe("MobileRunnerHost", () => {
       }
 
       it.each(["focus", "online"] as const)(
-        "a %s after a sleep runs the background and foreground pair dated to the gap",
+        "a %s after a sleep runs the resume dated to the gap, and no background edge to end a call",
         (eventName) => {
           const host = runner(null);
           const { log, dispose } = watch(host);
@@ -2420,13 +2421,42 @@ describe("MobileRunnerHost", () => {
           expect(log).toEqual([]);
           window.dispatchEvent(new Event(eventName));
 
-          expect(log).toEqual(["background", 300_000]);
+          expect(log).toEqual([300_000]);
           // The sleep was taken: the next event finds nothing.
           window.dispatchEvent(new Event(eventName));
-          expect(log).toEqual(["background", 300_000]);
+          expect(log).toEqual([300_000]);
           dispose();
         },
       );
+
+      it("resumes once for a sleep another reader of the clocks found first", () => {
+        const host = runner(null);
+        const { log, dispose } = watch(host);
+        const otherReader = new SleepGapReader();
+        otherReader.take();
+
+        wall += 300_000;
+        expect(otherReader.take()).toBe(300_000);
+        window.dispatchEvent(new Event("focus"));
+        window.dispatchEvent(new Event("online"));
+
+        expect(log).toEqual([300_000]);
+        dispose();
+      });
+
+      it("leaves the sleep it resumed for to the window's other readers of the clocks", () => {
+        const host = runner(null);
+        const { log, dispose } = watch(host);
+        const otherReader = new SleepGapReader();
+        otherReader.take();
+
+        wall += 300_000;
+        window.dispatchEvent(new Event("focus"));
+
+        expect(log).toEqual([300_000]);
+        expect(otherReader.take()).toBe(300_000);
+        dispose();
+      });
 
       it("a clock jump of 2 s is not a sleep", () => {
         const host = runner(null);
