@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
+import type { StripTabItemInput } from "@/components/layout/tabs/use-strip-tab-item";
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   SheetJoinBridge,
@@ -261,9 +262,7 @@ vi.mock(
       >();
     return {
       ...actual,
-      useStripTabItem: (
-        input: Parameters<typeof actual.useStripTabItem>[0],
-      ) => {
+      useStripTabItem: (input: StripTabItemInput) => {
         stripTabRenders.push(input.tab.id);
         return actual.useStripTabItem(input);
       },
