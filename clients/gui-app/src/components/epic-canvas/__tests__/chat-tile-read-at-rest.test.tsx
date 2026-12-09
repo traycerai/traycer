@@ -76,7 +76,7 @@ import {
   evictActivityGroupOpenStores,
 } from "@/stores/chats/activity-group-open-store-core";
 import {
-  directoryState,
+  publishDirectoryReading,
   readAtRestState,
   tabHostState,
 } from "./chat-tile-read-at-rest-state";
@@ -140,14 +140,18 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importActual) => ({
   }),
 }));
 // The reachability reading's one source: the host directory as the chat
-// computer's entry stands in it (see `computerIs`).
+// computer's entry stands in it (see `computerIs`), redrawing its readers
+// when it moves.
 vi.mock("@/hooks/host/use-host-directory-reading", async (importActual) => {
   const state = await import("./chat-tile-read-at-rest-state");
+  const { useSyncExternalStore } = await import("react");
+  const read = () => state.directoryState.reading;
   return {
     ...(await importActual<
       typeof import("@/hooks/host/use-host-directory-reading")
     >()),
-    useHostDirectoryReading: () => state.directoryState.reading,
+    useHostDirectoryReading: () =>
+      useSyncExternalStore(state.subscribeDirectoryReading, read, read),
   };
 });
 vi.mock("@/hooks/host/use-host-client-for-host-id", async (importActual) => {
@@ -592,7 +596,9 @@ function computerIs(reachability: ComputerReachability): void {
     checking: { entries: undefined, loading: true },
     "host-starting": { entries: [], loading: false },
   };
-  directoryState.reading = readings[reachability];
+  act(() => {
+    publishDirectoryReading(readings[reachability]);
+  });
 }
 
 beforeEach(() => {
@@ -1160,11 +1166,6 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
     expect(screen.getByText(FEEDBACK_UNAVAILABLE)).not.toBeNull();
   }
 
-  /** A transcript event after the computer's reachability moved: the open card redraws. */
-  function aMessageArrives(): void {
-    appendMessage(streams[streams.length - 1].callbacks, userMessageWithFile());
-  }
-
   it("holds the controls and says it is unavailable when the computer becomes unreachable while the session stays attached to it", async () => {
     await openDraftLive(ADMITTED_SAVED_CREATOR_ACCESS, {});
     await waitFor(() => {
@@ -1172,7 +1173,6 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
     });
 
     computerIs("unreachable");
-    aMessageArrives();
 
     await screen.findByText(FEEDBACK_UNAVAILABLE);
     expectUnavailableCard();
@@ -1192,14 +1192,9 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
       }),
     });
     computerIs("unreachable");
-    aMessageArrives();
     await screen.findByText(FEEDBACK_UNAVAILABLE);
 
     computerIs("reachable");
-    appendMessage(streams[streams.length - 1].callbacks, {
-      ...userMessageWithFile(),
-      messageId: "message-file-2",
-    });
 
     await waitFor(() => {
       expect(feedbackButton("Send").hasAttribute("disabled")).toBe(false);
