@@ -2,7 +2,7 @@ import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   onWritePress,
-  useWritePress,
+  useServiceWritePress,
   type WritePress,
 } from "@/hooks/use-write-press";
 import { toast } from "sonner";
@@ -97,7 +97,7 @@ export function useSandboxCreate(
   const queryClient = useQueryClient();
   // The account the sandbox list and costs are keyed by.
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const press = useWritePress();
+  const press = useServiceWritePress();
   return usePressCapturedMutation<
     SandboxCreateAccepted,
     Error,

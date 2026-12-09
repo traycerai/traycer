@@ -1,3 +1,4 @@
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import type { StagedSandboxRunDeps } from "@/lib/sandboxes/staged-sandbox-run";
 import { vi, type Mock } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -51,6 +52,9 @@ type StagedSandboxAuth = StagedSandboxRunDeps["auth"];
 
 /** The AuthService methods used by staged runs, sandbox mutations and tab-open wake. */
 export interface FakeSandboxAuth extends StagedSandboxAuth {
+  /** The sign-in a press takes: one signed-in user, current throughout. */
+  readonly chosenSignIn: () => ChosenSignIn;
+  readonly isIdentityCurrent: (generation: number) => boolean;
   /** `null` is a build that can reach the control plane; a string is why not. */
   readonly sandboxControlUnavailableReason: Mock<() => string | null>;
   readonly getTeamEnvironment: Mock<
@@ -79,6 +83,8 @@ export interface FakeSandboxBinding {
 export function createFakeSandboxBinding(): FakeSandboxBinding {
   return {
     auth: {
+      chosenSignIn: () => ({ identityGeneration: 1, userId: "user-1" }),
+      isIdentityCurrent: (generation) => generation === 1,
       getSandboxSessionGeneration: () => 0,
       getSandboxCatalogue: () =>
         Promise.resolve({ kind: "ok", catalogue: { providers: [] } }),

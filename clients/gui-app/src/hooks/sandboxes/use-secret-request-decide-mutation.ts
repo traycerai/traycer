@@ -1,7 +1,7 @@
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   onWritePress,
-  useWritePress,
+  useServiceWritePress,
   type WritePress,
 } from "@/hooks/use-write-press";
 import {
@@ -56,7 +56,7 @@ export function useSecretRequestDecide(
 ): UseMutationResult<SecretRequestDecideOutcome, Error, SecretRequestDecision> {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
-  const press = useWritePress();
+  const press = useServiceWritePress();
   return usePressCapturedMutation(press, {
     mutationKey: sandboxMutationKeys.decideSecretRequest(requestId),
     mutationFn: (decision: SecretRequestDecision, write: WritePress) =>

@@ -2,7 +2,7 @@ import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   failedOnPress,
   sendOnPress,
-  useWritePress,
+  useServiceWritePress,
   type WritePress,
 } from "@/hooks/use-write-press";
 import {
@@ -96,7 +96,7 @@ export function useSandboxDestroy(
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const runnerHost = useRunnerHost();
-  const press = useWritePress();
+  const press = useServiceWritePress();
   const mutation = usePressCapturedMutation<
     boolean,
     Error,

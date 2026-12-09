@@ -9,10 +9,6 @@ import {
   createRealSignInBinding,
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
-import {
-  reenterAndSettle,
-  switchAndSettle,
-} from "@/hooks/auth/__tests__/settled-sign-in";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   claimedStatusWithCode,
@@ -114,7 +110,7 @@ describe("LinkPhonePanel approve held before it is sent", () => {
     const respond = vi.spyOn(realSignIn().auth, "respondLinkLogin");
     await pressApproveHeld();
 
-    await switchAndSettle(realSignIn());
+    await realSignIn().switchTo("user-b");
     await release();
 
     expect(respond).not.toHaveBeenCalled();
@@ -125,7 +121,7 @@ describe("LinkPhonePanel approve held before it is sent", () => {
     const respond = vi.spyOn(realSignIn().auth, "respondLinkLogin");
     await pressApproveHeld();
 
-    await reenterAndSettle(realSignIn());
+    await realSignIn().reenter();
     await release();
 
     expect(respond).not.toHaveBeenCalled();

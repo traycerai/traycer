@@ -2,7 +2,7 @@ import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cos
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   onWritePress,
-  useWritePress,
+  useServiceWritePress,
   type WritePress,
 } from "@/hooks/use-write-press";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
@@ -70,7 +70,7 @@ export function useSandboxVerb(
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const runnerHost = useRunnerHost();
-  const press = useWritePress();
+  const press = useServiceWritePress();
   const mutation = usePressCapturedMutation<
     SandboxVerbOutcome,
     Error,

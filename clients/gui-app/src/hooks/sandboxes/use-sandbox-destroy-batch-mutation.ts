@@ -1,6 +1,6 @@
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { useWritePress, type WritePress } from "@/hooks/use-write-press";
+import { useServiceWritePress, type WritePress } from "@/hooks/use-write-press";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import {
   useQueryClient,
@@ -76,7 +76,7 @@ export function useSandboxDestroyBatch(): UseMutationResult<
   const queryClient = useQueryClient();
   const runnerHost = useRunnerHost();
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const press = useWritePress();
+  const press = useServiceWritePress();
   const mutation = usePressCapturedMutation<
     readonly SandboxBatchResult[],
     Error,

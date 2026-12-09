@@ -1,7 +1,7 @@
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   onWritePress,
-  useWritePress,
+  useServiceWritePress,
   type WritePress,
 } from "@/hooks/use-write-press";
 import type { RequestContext } from "@traycer/protocol/auth/request-context";
@@ -144,7 +144,7 @@ export function useEnvironmentInvitationAcceptMutation() {
     void binding?.directory.refresh();
     requestFleetRefresh(runnerHost);
   };
-  const press = useWritePress();
+  const press = useServiceWritePress();
   return usePressCapturedMutation(press, {
     mutationKey: environmentMutationKeys.invitationsAccept(),
     mutationFn: (request: EnvironmentInvitationsAcceptRequest, write: WritePress) =>

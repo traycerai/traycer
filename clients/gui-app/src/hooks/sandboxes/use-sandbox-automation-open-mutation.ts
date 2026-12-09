@@ -2,7 +2,7 @@ import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   onWritePress,
-  useWritePress,
+  useServiceWritePress,
   type WritePress,
 } from "@/hooks/use-write-press";
 import type {
@@ -55,7 +55,7 @@ export function useSandboxAutomationOpen(
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const press = useWritePress();
+  const press = useServiceWritePress();
   return usePressCapturedMutation<
     SandboxAutomationOpened,
     Error,

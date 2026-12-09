@@ -10,27 +10,42 @@ import { useHostBinding } from "@/lib/host/runtime";
 /** The sign-in a write was pressed on, and where its refusal may be said. */
 export interface WritePress {
   /**
-   * Null with no sign-in service in the app, or for a press made signed out:
-   * that press has no sign-in to end, and goes out as it was pressed.
+   * Null with no sign-in service in the app, or for a host write pressed
+   * signed out: that press has no sign-in to end, and goes out as it was
+   * pressed.
    */
   readonly signIn: PressSignIn | null;
   readonly notice: SaveNotice;
 }
 
 /** Takes a write's sign-in at its press, before TanStack can hold it. */
-export function useWritePress(): () => WritePress {
+function usePressOn(signedOutGoesOut: boolean): () => WritePress {
   const auth = useHostBinding()?.auth ?? null;
   const notice = useSaveNotice();
   return useCallback(
     () => ({
       signIn:
-        auth === null || auth.chosenSignIn().userId === null
+        auth === null ||
+        (signedOutGoesOut && auth.chosenSignIn().userId === null)
           ? null
           : pressSignIn(auth),
       notice: notice(),
     }),
-    [auth, notice],
+    [auth, notice, signedOutGoesOut],
   );
+}
+
+/** A host write's press. One made signed out goes out as it was pressed. */
+export function useWritePress(): () => WritePress {
+  return usePressOn(true);
+}
+
+/**
+ * A service write's press. The service needs the sign-in it was pressed on,
+ * so one made signed out never goes out on a sign-in made after it.
+ */
+export function useServiceWritePress(): () => WritePress {
+  return usePressOn(false);
 }
 
 function writePressEnded(press: WritePress): boolean {

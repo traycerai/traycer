@@ -1,7 +1,7 @@
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   onWritePress,
-  useWritePress,
+  useServiceWritePress,
   type WritePress,
 } from "@/hooks/use-write-press";
 import {
@@ -74,7 +74,7 @@ export function useAuthClaimCreditOffer(): UseMutationResult<
   const auth = useAuthService();
   const queryClient = useQueryClient();
 
-  const press = useWritePress();
+  const press = useServiceWritePress();
   return usePressCapturedMutation(press, {
     mutationKey: authMutationKeys.claimCreditOffer(),
     onMutate: (): ClaimCreditOfferMutationContext => ({

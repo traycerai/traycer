@@ -7,10 +7,6 @@ import {
   createRealSignInBinding,
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
-import {
-  reenterAndSettle,
-  switchAndSettle,
-} from "@/hooks/auth/__tests__/settled-sign-in";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const bound = vi.hoisted(
@@ -115,7 +111,7 @@ describe("a secret request decision held before it is sent", () => {
     const { decide, press } = pressDecide();
     await press();
 
-    await switchAndSettle(realSignIn());
+    await realSignIn().switchTo("user-b");
     await release();
 
     expect(decide).not.toHaveBeenCalled();
@@ -126,11 +122,28 @@ describe("a secret request decision held before it is sent", () => {
     const { decide, press } = pressDecide();
     await press();
 
-    await reenterAndSettle(realSignIn());
+    await realSignIn().reenter();
     await release();
 
     expect(decide).not.toHaveBeenCalled();
     expect(storedToastTitles()).toContain("Couldn't record your decision.");
+  });
+});
+
+describe("a service write pressed signed out", () => {
+  it("sends nothing, and says nothing, once an account signed in before the release", async () => {
+    await realSignIn().auth.signOut();
+    const decide = vi.spyOn(realSignIn().auth, "decideSecretRequest");
+    const { result } = renderHook(() => useSecretRequestDecide("env-1", "req-1"), {
+      wrapper,
+    });
+    await pressHeld(() => result.current.mutate("decline"));
+
+    await realSignIn().reenter();
+    await release();
+
+    expect(decide).not.toHaveBeenCalled();
+    expect(storedToastTitles()).toEqual([]);
   });
 });
 
@@ -140,7 +153,7 @@ describe("a credit offer claim held before it is sent", () => {
     const { result } = renderHook(() => useAuthClaimCreditOffer(), { wrapper });
     await pressHeld(() => result.current.mutate("campaign-1"));
 
-    await switchAndSettle(realSignIn());
+    await realSignIn().switchTo("user-b");
     await release();
 
     expect(claim).not.toHaveBeenCalled();
@@ -155,7 +168,7 @@ describe("a revoke of every session held before it is sent", () => {
     const revocation = realSignIn().auth.prepareSessionRevocation(null);
     await pressHeld(() => result.current.mutate(revocation.isCurrent));
 
-    await switchAndSettle(realSignIn());
+    await realSignIn().switchTo("user-b");
     await release();
 
     expect(revoke).not.toHaveBeenCalled();

@@ -1,7 +1,7 @@
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   onWritePress,
-  useWritePress,
+  useServiceWritePress,
   type WritePress,
 } from "@/hooks/use-write-press";
 import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
@@ -79,7 +79,7 @@ export function useDeregisterHostFromAccount(
   // `lib/host/fleet-refresh.ts`.
   const runnerHost = useRunnerHost();
 
-  const press = useWritePress();
+  const press = useServiceWritePress();
   return usePressCapturedMutation(press, {
     mutationKey: authMutationKeys.deregisterHostFromAccount(hostId),
     onMutate: (): DeregisterHostMutationContext => ({

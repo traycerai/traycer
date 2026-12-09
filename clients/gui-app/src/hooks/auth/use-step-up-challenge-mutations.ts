@@ -1,7 +1,7 @@
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   onWritePress,
-  useWritePress,
+  useServiceWritePress,
   type WritePress,
 } from "@/hooks/use-write-press";
 import type { UseMutationResult } from "@tanstack/react-query";
@@ -47,7 +47,7 @@ export function useAuthRequestStepUpChallenge(): UseMutationResult<
   void
 > {
   const binding = useHostBinding();
-  const press = useWritePress();
+  const press = useServiceWritePress();
   return usePressCapturedMutation(press, {
     mutationKey: authMutationKeys.requestStepUpChallenge(),
     mutationFn: (_variables: void, write: WritePress) =>
@@ -72,7 +72,7 @@ export function useAuthVerifyStepUpChallenge(
   clearCodeInput: () => void,
 ): UseMutationResult<RetainedStepUpVerifyResponse, Error, void> {
   const binding = useHostBinding();
-  const press = useWritePress();
+  const press = useServiceWritePress();
   return usePressCapturedMutation(press, {
     mutationKey: authMutationKeys.verifyStepUpChallenge(),
     onSettled: clearCodeInput,

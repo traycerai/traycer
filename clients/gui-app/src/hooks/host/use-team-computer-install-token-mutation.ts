@@ -1,7 +1,7 @@
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   onWritePress,
-  useWritePress,
+  useServiceWritePress,
   type WritePress,
 } from "@/hooks/use-write-press";
 import type { UseMutationResult } from "@tanstack/react-query";
@@ -39,7 +39,7 @@ export function useTeamComputerInstallTokenMutation(
   const binding = useHostBinding();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const status = useAuthStore((state) => state.status);
-  const press = useWritePress();
+  const press = useServiceWritePress();
   return usePressCapturedMutation(press, {
     mutationKey: teamComputerMutationKeys.installToken(userId, environmentId),
     retry: false,

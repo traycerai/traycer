@@ -1,7 +1,7 @@
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   onWritePress,
-  useWritePress,
+  useServiceWritePress,
   type WritePress,
 } from "@/hooks/use-write-press";
 import type { UseMutationResult } from "@tanstack/react-query";
@@ -28,7 +28,7 @@ export function useRespondLinkLoginMutation(
   clearCodeInput: () => void,
 ): UseMutationResult<RespondLinkLoginOutcome, Error, RespondLinkLoginInput> {
   const auth = useAuthService();
-  const press = useWritePress();
+  const press = useServiceWritePress();
   return usePressCapturedMutation(press, {
     mutationKey: authMutationKeys.respondLinkLogin(),
     onSettled: clearCodeInput,

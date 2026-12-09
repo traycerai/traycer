@@ -15,10 +15,6 @@ import {
   createRealSignInBinding,
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
-import {
-  reenterAndSettle,
-  switchAndSettle,
-} from "@/hooks/auth/__tests__/settled-sign-in";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const bound = vi.hoisted(
@@ -107,7 +103,7 @@ describe("StepUpChallengeDialog writes held before they are sent", () => {
       ).toBe(true),
     );
 
-    await reenterAndSettle(realSignIn());
+    await realSignIn().reenter();
     await releaseUntilSettled();
 
     expect(await screen.findByText(SEND_FAILED)).toBeTruthy();
@@ -124,7 +120,7 @@ describe("StepUpChallengeDialog writes held before they are sent", () => {
       ).toBe(true),
     );
 
-    await switchAndSettle(realSignIn());
+    await realSignIn().switchTo("user-b");
     await releaseUntilSettled();
 
     expect(request).not.toHaveBeenCalled();
@@ -154,7 +150,7 @@ describe("StepUpChallengeDialog writes held before they are sent", () => {
       ).toBe(true),
     );
 
-    await switchAndSettle(realSignIn());
+    await realSignIn().switchTo("user-b");
     onlineManager.setOnline(true);
     await waitFor(() =>
       expect(
