@@ -4839,17 +4839,25 @@ function preferFresherHeldMessages(
   const substitutions = new Map<number, OpenMessage>();
   messages.forEach((message, index) => {
     if (message.role !== "assistant") return;
+    // A delayed same-epoch range response framed before `turnStateChanged` can
+    // still carry the provisional launch `turnId` for the active turn's
+    // assistant record after the client already remapped the held copy to the
+    // provider `turnId`. Check both `message` and `held` against `activeTurnId`
+    // so that delayed response does not revert `turnId` back to the provisional
+    // id while keeping the fast exit for idle versionless scrollback.
+    if (activeTurnId === null && message.blocksVersion === undefined) return;
+    const held = heldMessageCopy(window, message.messageId);
+    if (held === null) return;
     const active =
-      activeTurnId !== null && assistantTurnKey(message) === activeTurnId;
+      activeTurnId !== null &&
+      (assistantTurnKey(message) === activeTurnId ||
+        (held.role === "assistant" && assistantTurnKey(held) === activeTurnId));
     // The ARM decides which rules run: the active arm never consults the
     // settled evidence rules - the stream is its authority, and
     // `heldCopyIsBehindServed` alone displaces it. A SETTLED record is only
     // substituted on positive proof, so a serve with no version to compare is
-    // not worth the held-copy scan (unchanged from before the evidence rules:
-    // this guard bounds reachability, not the rules' semantics).
+    // not worth the evidence scan.
     if (!active && message.blocksVersion === undefined) return;
-    const held = heldMessageCopy(window, message.messageId);
-    if (held === null) return;
     if (
       active
         ? heldCopyIsBehindServed(held, message)

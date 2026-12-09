@@ -75,7 +75,12 @@ export interface DraftSelection {
   readonly to: number;
 }
 
+// Only this window needs to distinguish a mirror refresh from an explicit
+// restore. A symbol keeps that distinction out of persisted and mirrored rows.
+export const COMPOSER_HOST_REFRESH_EPOCH = Symbol("composerHostRefreshEpoch");
+
 export interface DraftState {
+  readonly [COMPOSER_HOST_REFRESH_EPOCH]?: number | undefined;
   readonly draftEditId?: string | undefined;
   readonly returnedDraftDeliveries?:
     | readonly DesktopDraftDelivery[]
@@ -1493,6 +1498,10 @@ function draftsWithHostDocument(
       hostRevision: document.revision,
       lastTouchedAt: document.lastTouchedAt,
       resetEpoch: current.resetEpoch + 1,
+      [COMPOSER_HOST_REFRESH_EPOCH]:
+        current.draftId === document.draftId
+          ? current.resetEpoch + 1
+          : undefined,
       revision: current.revision + 1,
       generation: current.generation,
       syncedGeneration: current.generation,

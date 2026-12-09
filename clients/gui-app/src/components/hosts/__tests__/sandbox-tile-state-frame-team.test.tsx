@@ -64,6 +64,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
   useSandboxCosts: () => ({ data: mocks.costs }),
+  useCachedSandboxCosts: () => mocks.costs ?? null,
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),

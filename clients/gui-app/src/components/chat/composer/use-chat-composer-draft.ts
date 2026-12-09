@@ -5,10 +5,13 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
+  COMPOSER_HOST_REFRESH_EPOCH,
   EMPTY_COMPOSER_DRAFT,
+  type DraftState,
   EMPTY_COMPOSER_SELECTION,
   readComposerDraftSnapshot,
   selectComposerDraft,
@@ -155,7 +158,9 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
           EMPTY_COMPOSER_DRAFT.content,
           EMPTY_COMPOSER_DRAFT.selection,
         );
-      else editor.syncContent(draft.content, draft.selection);
+      else if (shouldSyncDraft(editor, draft)) {
+        editor.syncContent(draft.content, draft.selection);
+      }
     }
     appliedResetEpochRef.current = draft?.resetEpoch ?? -1;
   }, [editorRef, address]);
@@ -241,5 +246,16 @@ function useDraftContentFact(
       selectComposerDraft(state.drafts, address)?.content ??
         EMPTY_COMPOSER_DRAFT.content,
     ),
+  );
+}
+
+function shouldSyncDraft(
+  editor: ComposerPromptEditorHandle,
+  draft: DraftState,
+): boolean {
+  return (
+    draft[COMPOSER_HOST_REFRESH_EPOCH] !== draft.resetEpoch ||
+    !editor.hasFocus() ||
+    replaceEqualDeep(draft.content, editor.getJSON()) !== draft.content
   );
 }

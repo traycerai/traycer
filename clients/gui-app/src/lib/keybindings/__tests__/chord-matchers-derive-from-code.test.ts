@@ -233,6 +233,11 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // (every key from an Android soft keyboard) is sent under its own name, so
   // the page acts on it. Forwarded to the page, not a registered chord.
   "gui-app/src/lib/browser-view/sessions/screencast-input-encoding.ts": 5,
+  // Text typed while the window starts, before anything has focus, is kept
+  // and typed into the restored chat's message box once its editor is ready:
+  // a key is read to tell typing from other keys and to replay the character
+  // it types. Not a registered chord.
+  "gui-app/src/lib/composer/startup-keys.ts": 6,
   "gui-app/src/lib/keybindings/bare-key-owner.ts": 1,
   "gui-app/src/lib/keybindings/chord.ts": 4,
   // The macOS Ctrl+N/P/J/K list aliases are a platform text-editing
@@ -253,6 +258,10 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // the key, not chords.
   "gui-app/src/lib/simulator-view/simulator-input-encoding.ts": 2,
   "gui-app/src/lib/terminal-line-edit.ts": 6,
+  // The code a highlight slot shows (`ShownCode`) has a `code` and a `key`
+  // field, so the scan reads it as an event; the `.key` there is its cache
+  // key, not a keyboard key.
+  "gui-app/src/markdown/shiki-highlight-cache.ts": 3,
   "gui-app/src/providers/keybinding-provider.tsx": 2,
   // `${item.kind}:${item.key}` builds a row key for an environment
   // configuration item; the `.key` there is a field, not a keyboard key.
