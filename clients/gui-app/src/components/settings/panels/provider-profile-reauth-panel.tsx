@@ -8,6 +8,7 @@ import {
 } from "react";
 import { AlertTriangle } from "lucide-react";
 import type {
+  AntigravityLoginMethod,
   ProviderCliState,
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
@@ -32,7 +33,15 @@ import { providerLoginRetryLabel } from "@/lib/providers/provider-login-retry-la
 import {
   AddProfileIdentityStep,
   AddProfileWaitingStep,
+  LinkAccountCard,
 } from "./add-provider-profile-dialog";
+import { AntigravitySignInMethodStepSection } from "./antigravity-sign-in-method-chooser";
+import {
+  antigravityMethodForStartRequest,
+  initialAntigravitySignInMethodFromProfile,
+  supportsAntigravitySignInMethodChooser,
+} from "./antigravity-sign-in-method-model";
+import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import {
   useProviderProfileLoginFlow,
   type ProviderProfileLoginFlow,
@@ -121,30 +130,48 @@ export function ProviderProfileReauthPanel({
     },
     onFailed: noop,
   });
+  const antigravityChooserSupported = supportsAntigravitySignInMethodChooser({
+    providerId: state.providerId,
+    antigravityCli: state.antigravityCli,
+    loginVersion: readHostMethodSchemaVersion(
+      signInHostId,
+      "providers.startLogin",
+    ),
+    isManagedProfile: entryProfile.kind === "managed",
+  });
+  const [antigravityMethod, setAntigravityMethod] =
+    useState<AntigravityLoginMethod>(() =>
+      initialAntigravitySignInMethodFromProfile(entryProfile),
+    );
   const [emailRevealed, setEmailRevealed] = useState(false);
   const startedRef = useRef(false);
   const handedOffRef = useRef(false);
 
-  const showWaiting =
-    flow.state.kind === "start" ||
-    flow.state.kind === "starting" ||
-    flow.state.kind === "waiting";
-  const showIdentity = flow.state.kind === "identity";
-  const identityChanged =
-    flow.state.kind === "identity" &&
-    !sameProfileIdentity(entryProfile, flow.state.profile);
-  const handingOff =
-    onSameAccountReconnected !== null && showIdentity && !identityChanged;
-  // Suppressed from the render, not just skipped afterwards: the hand-off
-  // runs in an effect, so the card would otherwise paint for a frame - and
-  // stay painted for the caller's exit animation - before vanishing. A card
-  // that appears only to fade out reads as a step the user missed.
-  const showIdentityCard = showIdentity && !handingOff;
+  const {
+    showChooserStart,
+    showWaiting,
+    showIdentityCard,
+    identityChanged,
+    handoffProfile,
+  } = resolveReauthViewFlags({
+    antigravityChooserSupported,
+    flowState: flow.state,
+    entryProfile,
+    onSameAccountReconnected,
+  });
 
+  const startMethod = antigravityMethodForStartRequest({
+    chooserSupported: antigravityChooserSupported,
+    selectedMethod: antigravityMethod,
+  });
   const start = useCallback((): void => {
     if (credentialRefusal !== null) return;
-    flow.start({ label: null, shareSkillsAndPlugins: false });
-  }, [credentialRefusal, flow]);
+    flow.start({
+      label: null,
+      shareSkillsAndPlugins: false,
+      antigravityMethod: startMethod,
+    });
+  }, [credentialRefusal, flow, startMethod]);
 
   const cancel = (): void => {
     flow.cancel();
@@ -159,11 +186,17 @@ export function ProviderProfileReauthPanel({
 
   useEffect(() => {
     // Not latched while refused, so the automatic start is never spent on a
-    // sign-in that was not allowed to begin.
-    if (startedRef.current || credentialRefusal !== null) return;
+    // sign-in that was not allowed to begin. With the method chooser on
+    // screen the person picks a method first, so nothing starts by itself.
+    if (
+      antigravityChooserSupported ||
+      startedRef.current ||
+      credentialRefusal !== null
+    )
+      return;
     startedRef.current = true;
     start();
-  }, [credentialRefusal, start]);
+  }, [antigravityChooserSupported, credentialRefusal, start]);
 
   // One-shot on its own ref, not on the dep list: the caller's handler is an
   // inline closure, so deps alone would re-fire this on every render the
@@ -172,14 +205,12 @@ export function ProviderProfileReauthPanel({
   // exactly the correction this should settle (wrong account -> retry -> the
   // original account back = nothing left to ask about).
   //
-  // No re-test of the state kind or the handler: `handingOff` is a const alias
-  // for `kind === "identity"` plus the null check, and narrows both below.
   useEffect(() => {
-    if (!handingOff) return;
+    if (handoffProfile === null || onSameAccountReconnected === null) return;
     if (handedOffRef.current) return;
     handedOffRef.current = true;
-    onSameAccountReconnected(flow.state.profile);
-  }, [flow.state, handingOff, onSameAccountReconnected]);
+    onSameAccountReconnected(handoffProfile);
+  }, [handoffProfile, onSameAccountReconnected]);
 
   if (credentialRefusal !== null) {
     return (
@@ -208,6 +239,20 @@ export function ProviderProfileReauthPanel({
             : "The profile name and color will not change."}
         </p>
       </div>
+
+      <AntigravitySignInMethodStepSection
+        supported={antigravityChooserSupported}
+        flowKind={flow.state.kind}
+        value={antigravityMethod}
+        disabled={flow.busy}
+        onChange={setAntigravityMethod}
+      />
+      <AntigravityReauthStartActions
+        visible={showChooserStart}
+        disabled={flow.busy || hostBlock?.kind === "macos"}
+        onSignIn={start}
+        onCancel={cancel}
+      />
 
       <ProviderProfileReauthState
         flow={flow}
@@ -418,6 +463,77 @@ function ProviderProfileReauthActions({
           {identityChanged ? "Keep new account" : "Done"}
         </Button>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * What the panel shows for the flow's state. With the method chooser offered,
+ * `start` is the chooser and its Link account card rather than a wait. A
+ * same-account result is handed off instead of shown: the hand-off runs in an
+ * effect, so the card would otherwise paint for a frame before vanishing.
+ */
+function resolveReauthViewFlags(input: {
+  readonly antigravityChooserSupported: boolean;
+  readonly flowState: ProviderProfileLoginFlow["state"];
+  readonly entryProfile: ProviderProfile;
+  readonly onSameAccountReconnected:
+    | ((profile: ProviderProfile) => void)
+    | null;
+}): {
+  readonly showChooserStart: boolean;
+  readonly showWaiting: boolean;
+  readonly showIdentityCard: boolean;
+  readonly identityChanged: boolean;
+  readonly handoffProfile: ProviderProfile | null;
+} {
+  const { flowState } = input;
+  const showChooserStart =
+    input.antigravityChooserSupported && flowState.kind === "start";
+  const showWaiting =
+    (!input.antigravityChooserSupported && flowState.kind === "start") ||
+    flowState.kind === "starting" ||
+    flowState.kind === "waiting";
+  const identityProfile =
+    flowState.kind === "identity" ? flowState.profile : null;
+  const identityChanged =
+    identityProfile !== null &&
+    !sameProfileIdentity(input.entryProfile, identityProfile);
+  const handoffProfile =
+    input.onSameAccountReconnected !== null &&
+    identityProfile !== null &&
+    !identityChanged
+      ? identityProfile
+      : null;
+  return {
+    showChooserStart,
+    showWaiting,
+    showIdentityCard: identityProfile !== null && handoffProfile === null,
+    identityChanged,
+    handoffProfile,
+  };
+}
+
+function AntigravityReauthStartActions(props: {
+  readonly visible: boolean;
+  readonly disabled: boolean;
+  readonly onSignIn: () => void;
+  readonly onCancel: () => void;
+}): ReactNode {
+  if (!props.visible) return null;
+  return (
+    <div className="flex flex-col gap-3">
+      <LinkAccountCard disabled={props.disabled} onLink={props.onSignIn} />
+      <div className="flex justify-end">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={props.onCancel}
+        >
+          Cancel
+        </Button>
+      </div>
     </div>
   );
 }

@@ -780,7 +780,11 @@ function OAuthReauthForm({
   });
 
   const onAuthenticate = (): void => {
-    flow.start({ label: null, shareSkillsAndPlugins: false });
+    flow.start({
+      label: null,
+      shareSkillsAndPlugins: false,
+      antigravityMethod: null,
+    });
   };
 
   if (flow.state.kind === "waiting") {
