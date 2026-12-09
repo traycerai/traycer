@@ -1779,7 +1779,9 @@ function checkedHostLocatedOrdinal(
  * Its peer is the one serving this session's transcript, so text and
  * attachments come from one peer: the chat's computer while it is live,
  * Traycer cloud while the chat is at rest, its computer is offline or its
- * computer evicted it. Answers stay keyed by the tile's bound host, so a
+ * computer evicted it. Whether the bound host is out of reach is read here
+ * once, for every row that would ask the computer itself. Answers stay keyed by
+ * the tile's bound host, so a
  * rendered image keeps its bytes when the serving peer changes. The peer's
  * BUILD, not just its id, goes with it: a peer can be upgraded in place under
  * the same id, and the attachment fetcher remembers its "predates
@@ -1803,16 +1805,27 @@ function useChatTileAttachmentScope(input: {
     [binding, servingHostId, tabHostClient, tabHostId],
   );
   const hostVersion = useHostDirectoryEntry(servingHostId)?.version ?? null;
+  const computerUnreachable =
+    useHostReachability(tabHostId).status === "unreachable";
   return useMemo(
     () => ({
       epicId,
       chatId,
       hostId: tabHostId,
       servingHostId,
+      computerUnreachable,
       hostVersion,
       client,
     }),
-    [chatId, client, epicId, hostVersion, servingHostId, tabHostId],
+    [
+      chatId,
+      client,
+      computerUnreachable,
+      epicId,
+      hostVersion,
+      servingHostId,
+      tabHostId,
+    ],
   );
 }
 

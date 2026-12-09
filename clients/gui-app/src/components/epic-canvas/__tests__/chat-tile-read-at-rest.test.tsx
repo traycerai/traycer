@@ -22,8 +22,10 @@ import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { ToolCallMcpAppStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
 import type { OpenChatSubscribeWindowedServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { SandboxAppRequestHandler } from "@/lib/sandbox/bridge-host";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -52,7 +54,14 @@ import {
   createReadAtRestPeers,
   type ReadAtRestPeers,
 } from "./chat-tile-read-at-rest-peers";
-import { readAtRestState } from "./chat-tile-read-at-rest-state";
+import {
+  evictActivityGroupOpenStoreForChat,
+  evictActivityGroupOpenStores,
+} from "@/stores/chats/activity-group-open-store-core";
+import {
+  directoryState,
+  readAtRestState,
+} from "./chat-tile-read-at-rest-state";
 
 vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
@@ -108,6 +117,17 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importActual) => ({
     isPending: false,
   }),
 }));
+// The reachability reading's one source: the host directory as the chat
+// computer's entry stands in it (see `computerIs`).
+vi.mock("@/hooks/host/use-host-directory-reading", async (importActual) => {
+  const state = await import("./chat-tile-read-at-rest-state");
+  return {
+    ...(await importActual<
+      typeof import("@/hooks/host/use-host-directory-reading")
+    >()),
+    useHostDirectoryReading: () => state.directoryState.reading,
+  };
+});
 vi.mock("@/hooks/host/use-host-client-for-host-id", async (importActual) => {
   const support = await import("./chat-tile-evicted-send-mock-state");
   const state = await import("./chat-tile-read-at-rest-state");
@@ -193,6 +213,24 @@ vi.mock("@/lib/files/save-blob-to-disk", () => ({
 }));
 vi.mock("@/lib/files/saved-file-toast", () => ({ toastSavedFile: vi.fn() }));
 
+// This tree mounts no ThemeProvider.
+vi.mock("@/providers/use-resolved-theme", () => ({
+  useResolvedTheme: () => ({ resolvedTheme: "dark", themePreset: "neutral" }),
+}));
+// jsdom has no iframe document to run an app in; the stand-in keeps the
+// request handler the sandbox bridge would call for the app.
+const appFrame = vi.hoisted(() => ({
+  appRequests: null as SandboxAppRequestHandler | null,
+}));
+vi.mock("@/components/sandbox/sandbox-frame", () => ({
+  SandboxFrame: (props: {
+    readonly appRequests: SandboxAppRequestHandler | null;
+  }) => {
+    appFrame.appRequests = props.appRequests;
+    return <div data-testid="sandbox-frame" />;
+  },
+}));
+
 type AcceptedUserMessage = Extract<
   OpenChatSubscribeWindowedServerFrame,
   { readonly kind: "messageAccepted" }
@@ -202,6 +240,7 @@ type AcceptedUserMessage = Extract<
 const CLOUD_IMAGE_HASH = "c".repeat(64);
 const OLDER_CLOUD_IMAGE_HASH = "d".repeat(64);
 const LIVE_IMAGE_HASH = "e".repeat(64);
+const MOVED_IMAGE_HASH = "9".repeat(64);
 const POOL_BYTES_BASE64 = "AQID";
 const OWNER_LIVE: ChatServing = {
   ownerHostId: HOST_ID,
@@ -250,6 +289,82 @@ function userMessageWithFile(): AcceptedUserMessage {
 }
 
 const CHANGED_FILE = "/Users/test/project/src/app.ts";
+
+const MCP_APP_STAMP: ToolCallMcpAppStamp = {
+  server: "Sheets",
+  tool: "open_budget",
+  resourceUri: "ui://sheets/budget",
+  snapshot: { path: "files/mcp-apps/budget.html", sha256: "a".repeat(64) },
+  csp: {
+    connectDomains: [],
+    resourceDomains: [],
+    frameDomains: [],
+    baseUriDomains: [],
+  },
+  permissions: [],
+  prefersBorder: false,
+  toolInput: { year: 2026 },
+  toolResult: { content: [{ type: "text", text: "ok" }] },
+  source: {
+    originChatId: CHAT_ARTIFACT.id,
+    harnessId: "claude",
+    nativeSessionId: "session-1",
+    serverKey: "b".repeat(64),
+  },
+  modelContext: null,
+};
+
+function assistantMessageWithMcpApp(): SnapshotMessage {
+  return {
+    role: "assistant",
+    messageId: "assistant-mcp-app",
+    sender: {
+      type: "agent",
+      harnessId: "codex",
+      agentId: "codex",
+      displayName: "Codex",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    blocks: [
+      {
+        type: "tool_call",
+        blockId: "mcp-app-1",
+        toolName: "open_budget",
+        inputSummary: "open_budget",
+        inputDetail: null,
+        taskTodoItems: null,
+        error: null,
+        agentMessageSend: null,
+        managedCommand: null,
+        sandbox: null,
+        agentMessageReceipt: null,
+        agentMessageDelivery: null,
+        botSendReceipt: null,
+        artifact: null,
+        mcpApp: MCP_APP_STAMP,
+        feedbackDraft: null,
+        progress: null,
+        backgroundOutput: null,
+        backgroundTask: false,
+        stopped: false,
+        status: "completed",
+        timestamp: 5,
+        startedAt: 5,
+        endedAt: 5,
+        imageResults: [],
+      },
+    ],
+    startedAt: 5,
+    timestamp: 5,
+    turnId: "turn-mcp-app",
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    envCredentialVar: null,
+    imageResolutions: [],
+  };
+}
 
 function assistantMessageWithFileChange(): SnapshotMessage {
   return {
@@ -423,7 +538,37 @@ const AT_REST: ChatServing = {
 
 beforeAll(settleEvictedSendHostTier);
 
+type ComputerReachability =
+  | "reachable"
+  | "unreachable"
+  | "checking"
+  | "host-starting";
+
+/** What the host directory says of the chat's computer, as `useHostReachability` reads it. */
+function computerIs(reachability: ComputerReachability): void {
+  const entry = { ...COMPUTER_ENTRY, label: "Studio Mac" };
+  const readings = {
+    reachable: { entries: [entry], loading: false },
+    unreachable: {
+      entries: [{ ...entry, transportDialability: "not-dialable" as const }],
+      loading: false,
+    },
+    checking: { entries: undefined, loading: true },
+    "host-starting": { entries: [], loading: false },
+  };
+  directoryState.reading = readings[reachability];
+}
+
 beforeEach(() => {
+  // The transcript's activity groups remember what the reader opened, per tile
+  // instance and per chat, at module scope: a case that opens "Edited 1 file"
+  // would otherwise start the next case with it already open.
+  evictActivityGroupOpenStores([CHAT_ARTIFACT.instanceId]);
+  evictActivityGroupOpenStoreForChat({
+    epicId: EPIC_ID,
+    chatId: CHAT_ARTIFACT.id,
+  });
+  computerIs("reachable");
   resetEvictedSendFixture();
   resetNegotiatedManifests();
   resetChatAttachmentHostSupport();
@@ -561,7 +706,8 @@ describe("a chat read from Traycer cloud: its files and diffs", () => {
     expect(peers.methodsSentTo("computer")).not.toContain("epic.readChatFile");
   });
 
-  it("says a file-change row's diff is on the computer, and asks for no snapshot", async () => {
+  it("says a file-change row's diff is on the computer, and asks for no snapshot, when the computer is unreachable", async () => {
+    computerIs("unreachable");
     const { peers } = await openChat({
       serving: AT_REST,
       documentHash: null,
@@ -586,5 +732,141 @@ describe("a chat read from Traycer cloud: its files and diffs", () => {
     expect(peers.methodsSentTo("pool")).not.toContain(
       "snapshots.readSnapshotDiff",
     );
+  });
+
+  async function openFileChangeRow(): Promise<Opened> {
+    const opened = await openChat({
+      serving: AT_REST,
+      documentHash: null,
+      computerHandlers: null,
+      messages: [],
+      snapshotMessages: [assistantMessageWithFileChange()],
+      poolHandlers: {},
+    });
+    fireEvent.click(await screen.findByText(/Edited 1 file/));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Edit.*app\.ts/ }),
+    );
+    return opened;
+  }
+
+  it("asks the computer for the snapshot diff when the cloud serves a chat its reachable computer evicted", async () => {
+    const { peers } = await openFileChangeRow();
+
+    await waitFor(() => {
+      expect(peers.methodsSentTo("computer")).toContain(
+        "snapshots.readSnapshotDiff",
+      );
+    });
+    expect(screen.queryByTestId("snapshot-diff-on-computer")).toBeNull();
+  });
+
+  it.each(["checking", "host-starting"] as const)(
+    'draws no "on the computer" line while the computer is %s, and asks it for the diff',
+    async (reachability) => {
+      computerIs(reachability);
+      const { peers } = await openFileChangeRow();
+
+      await waitFor(() => {
+        expect(peers.methodsSentTo("computer")).toContain(
+          "snapshots.readSnapshotDiff",
+        );
+      });
+      expect(screen.queryByTestId("snapshot-diff-on-computer")).toBeNull();
+    },
+  );
+});
+
+describe("a chat that moves between Traycer cloud and its computer", () => {
+  it("keeps a rendered image, asking neither peer again", async () => {
+    poolServes(["epic.readChatAttachment"]);
+    recordNegotiatedHostManifest(COMPUTER_ENTRY.hostId, {
+      "epic.readChatAttachment": { major: 1, minor: 1 },
+    });
+    const { mounted, peers } = await openChat({
+      serving: AT_REST,
+      documentHash: null,
+      computerHandlers: readImageFromPool(),
+      messages: [userMessageWithImage(MOVED_IMAGE_HASH)],
+      snapshotMessages: [],
+      poolHandlers: readImageFromPool(),
+    });
+    await waitFor(() => {
+      expect(renderedImage()).not.toBeNull();
+    });
+    expect(attachmentRequestsTo(peers.pool)).toHaveLength(1);
+
+    // The computer comes back and serves the chat live; the same message is
+    // in the transcript it opens with.
+    act(() => {
+      mounted.witnessClient.sessions[0]?.emit(
+        { kind: "serving", hasBinaryPayload: false, serving: OWNER_LIVE },
+        null,
+      );
+    });
+    await waitFor(() => {
+      expect(streams.length).toBeGreaterThan(1);
+    });
+    openStream(
+      streams[streams.length - 1],
+      { ...POOL_VIEWER_ACCESS, ownerUserId: SOURCE.ownerUserId },
+      undefined,
+      SOURCE.ownerUserId,
+    );
+    appendMessage(
+      streams[streams.length - 1].callbacks,
+      userMessageWithImage(MOVED_IMAGE_HASH),
+    );
+    await advanceLegendListTime(0);
+
+    // Rendered straight from what the tile already holds: no loading state.
+    expect(renderedImage()).not.toBeNull();
+    expect(attachmentRequestsTo(peers.pool)).toHaveLength(1);
+    expect(attachmentRequestsTo(peers.computer)).toEqual([]);
+  });
+});
+
+describe("an MCP App in a chat the cloud serves while its computer is reachable", () => {
+  it("sends the app's call to the computer, and draws no offline notice", async () => {
+    const { peers } = await openChat({
+      serving: AT_REST,
+      documentHash: null,
+      computerHandlers: {
+        "chat.mcpApp.callTool": () => ({
+          kind: "result",
+          result: { content: [{ type: "text", text: "42" }] },
+        }),
+      },
+      messages: [],
+      snapshotMessages: [assistantMessageWithMcpApp()],
+      poolHandlers: {
+        "epic.readArtifactObject": () => ({
+          kind: "text",
+          text: "<main>budget</main>",
+          mediaType: "text/html",
+          networkPolicy: "https-only",
+        }),
+      },
+    });
+    await screen.findByTestId("sandbox-frame");
+
+    await act(async () => {
+      await appFrame.appRequests?.("tools/call", {
+        name: "t",
+        arguments: {},
+      });
+    });
+
+    expect(
+      peers
+        .methodsSentTo("computer")
+        .filter((method) => method.startsWith("chat.mcpApp.")),
+    ).toEqual(["chat.mcpApp.callTool"]);
+    expect(
+      peers
+        .methodsSentTo("pool")
+        .filter((method) => method.startsWith("chat.mcpApp.")),
+    ).toEqual([]);
+    expect(screen.queryByTestId("mcp-app-unreachable")).toBeNull();
   });
 });

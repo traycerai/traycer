@@ -485,6 +485,7 @@ const scope: ChatAttachmentScopeValue = {
   chatId: CHAT_ID,
   hostId: HOST_ID,
   servingHostId: HOST_ID,
+  computerUnreachable: false,
   hostVersion: null,
   client: readClient,
 };

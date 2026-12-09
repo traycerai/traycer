@@ -17,12 +17,6 @@ const mocks = vi.hoisted(() => ({
   hasBinding: true,
 }));
 
-// The chat's computer is within reach in every case here: what this seam does
-// when it is not is the at-rest suite's.
-vi.mock("@/hooks/chats/use-chat-computer-unreachable", () => ({
-  useChatComputerUnreachable: () => false,
-}));
-
 // The tab's host client is built from the app-wide binding by host id.
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),

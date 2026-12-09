@@ -94,14 +94,21 @@ const CHAT_ID = "chat-1";
 const COMPUTER_ID = COMPUTER_ENTRY.hostId;
 const SERVER = "Sheets";
 
-const SCOPE: ChatAttachmentScopeValue = {
-  epicId: EPIC_ID,
-  chatId: CHAT_ID,
-  hostId: POOL_HOST_ID,
-  servingHostId: POOL_HOST_ID,
-  hostVersion: null,
-  client: null,
-};
+// The chat's computer is the tab's bound host; the cloud serves the chat. The
+// chat tile reads the computer's reachability once and carries it in the scope.
+function cloudServedScope(
+  computerUnreachable: boolean,
+): ChatAttachmentScopeValue {
+  return {
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    hostId: COMPUTER_ID,
+    servingHostId: POOL_HOST_ID,
+    computerUnreachable,
+    hostVersion: null,
+    client: null,
+  };
+}
 
 const STAMP: ToolCallMcpAppStamp = {
   server: SERVER,
@@ -132,7 +139,10 @@ const THEME: ResolvedThemeContextValue = {
   themePreset: "traycer-green",
 };
 
-function renderRowFromCloud(): ReadAtRestPeers {
+function renderRow(input: {
+  readonly scope: ChatAttachmentScopeValue;
+  readonly tabHostId: string;
+}): ReadAtRestPeers {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { gcTime: Infinity } },
   });
@@ -149,8 +159,8 @@ function renderRowFromCloud(): ReadAtRestPeers {
   render(
     <QueryClientProvider client={queryClient}>
       <ResolvedThemeContext.Provider value={THEME}>
-        <ChatAttachmentScopeContext.Provider value={SCOPE}>
-          <TabHostContext.Provider value={COMPUTER_ID}>
+        <ChatAttachmentScopeContext.Provider value={input.scope}>
+          <TabHostContext.Provider value={input.tabHostId}>
             <McpAppRow
               id="block-1"
               app={STAMP}
@@ -162,6 +172,15 @@ function renderRowFromCloud(): ReadAtRestPeers {
     </QueryClientProvider>,
   );
   return peers;
+}
+
+function mcpAppMethodsSentTo(
+  peers: ReadAtRestPeers,
+  peer: "computer" | "pool",
+): string[] {
+  return peers
+    .methodsSentTo(peer)
+    .filter((method) => method.startsWith("chat.mcpApp."));
 }
 
 /** What the app inside the frame does: one JSON-RPC request to the host. */
@@ -181,9 +200,12 @@ afterEach(() => {
   readAtRestState.peers = null;
 });
 
-describe("<McpAppRow /> in a chat read from Traycer cloud", () => {
+describe("<McpAppRow /> in a chat whose computer is unreachable", () => {
   it("answers each app call at once without a frame, and says the session is on the computer", async () => {
-    const peers = renderRowFromCloud();
+    const peers = renderRow({
+      scope: cloudServedScope(true),
+      tabHostId: COMPUTER_ID,
+    });
     await screen.findByTestId("sandbox-frame");
 
     await act(async () => {
@@ -204,10 +226,52 @@ describe("<McpAppRow /> in a chat read from Traycer cloud", () => {
     );
     // The app is still on screen, showing its last result.
     expect(screen.getByTestId("sandbox-frame")).toBeTruthy();
-    expect(
-      peers
-        .methodsSentTo("computer")
-        .filter((method) => method.startsWith("chat.mcpApp.")),
-    ).toEqual([]);
+    expect(mcpAppMethodsSentTo(peers, "computer")).toEqual([]);
+  });
+});
+
+describe("<McpAppRow /> with a reachable computer", () => {
+  it("sends the app's call to the computer whichever peer the scope's serving host names", async () => {
+    const peers = renderRow({
+      scope: cloudServedScope(false),
+      tabHostId: COMPUTER_ID,
+    });
+    await screen.findByTestId("sandbox-frame");
+
+    await act(async () => {
+      await askAsApp("tools/call", { name: "t", arguments: {} }).catch(
+        () => undefined,
+      );
+    });
+
+    expect(mcpAppMethodsSentTo(peers, "computer")).toEqual([
+      "chat.mcpApp.callTool",
+    ]);
+    expect(mcpAppMethodsSentTo(peers, "pool")).toEqual([]);
+  });
+});
+
+describe("<McpAppRow /> in a chat tile bound to Traycer cloud", () => {
+  it("sends nothing and shows the offline notice, never that the host cannot run tools", async () => {
+    const peers = renderRow({
+      scope: {
+        ...cloudServedScope(false),
+        hostId: POOL_HOST_ID,
+        servingHostId: POOL_HOST_ID,
+      },
+      tabHostId: POOL_HOST_ID,
+    });
+    await screen.findByTestId("sandbox-frame");
+
+    await act(async () => {
+      await askAsApp("tools/call", { name: "t", arguments: {} }).catch(
+        () => undefined,
+      );
+    });
+
+    const notice = screen.getByTestId("mcp-app-unreachable");
+    expect(notice.textContent).not.toContain("can't run tools here");
+    expect(mcpAppMethodsSentTo(peers, "computer")).toEqual([]);
+    expect(mcpAppMethodsSentTo(peers, "pool")).toEqual([]);
   });
 });

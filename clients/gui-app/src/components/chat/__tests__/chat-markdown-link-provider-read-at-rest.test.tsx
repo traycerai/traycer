@@ -105,12 +105,17 @@ vi.mock("@/components/epic-canvas/sidebar/open-projected-sidebar-node", () => ({
 
 const ARTIFACT_LINK_PATH = `/Users/me/.traycer/epics/${OPEN_EPIC_ID}/artifacts/some-spec/index.md`;
 
-function scopeOn(hostId: string): ChatAttachmentScopeValue {
+// The chat's computer is the tab's bound host; the cloud serves the chat. The
+// chat tile reads the computer's reachability once and carries it in the scope.
+function cloudServedScope(
+  computerUnreachable: boolean,
+): ChatAttachmentScopeValue {
   return {
     epicId: OPEN_EPIC_ID,
     chatId: "chat-1",
-    hostId,
-    servingHostId: hostId,
+    hostId: HOST_ID,
+    servingHostId: POOL_HOST_ID,
+    computerUnreachable,
     hostVersion: null,
     client: null,
   };
@@ -155,7 +160,7 @@ function LinkButton(props: {
 
 function renderProvider(
   tabId: string,
-  scope: ChatAttachmentScopeValue,
+  computerUnreachable: boolean,
   children: ReactNode,
 ): void {
   const queryClient = new QueryClient({
@@ -163,7 +168,7 @@ function renderProvider(
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <ChatAttachmentScopeContext value={scope}>
+      <ChatAttachmentScopeContext value={cloudServedScope(computerUnreachable)}>
         <ChatMarkdownLinkProvider tabId={tabId} workspaceRoots={["/repo"]}>
           {children}
         </ChatMarkdownLinkProvider>
@@ -183,11 +188,11 @@ function previewTileContentId(tabId: string): string | null {
 }
 
 describe("chat links in a chat read from Traycer cloud", () => {
-  it("opens an artifact link from the task's projection and asks the computer nothing", async () => {
+  it("opens an artifact link from the task's projection and asks the computer nothing, when the computer is unreachable", async () => {
     const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
     renderProvider(
       tabId,
-      scopeOn(POOL_HOST_ID),
+      true,
       <LinkButton
         label="Open artifact"
         link={{
@@ -213,11 +218,11 @@ describe("chat links in a chat read from Traycer cloud", () => {
     expect(mocks.workspaceRequest).not.toHaveBeenCalled();
   });
 
-  it("opens a workspace file link's tile without probing the computer", async () => {
+  it("opens a workspace file link's tile without probing the computer, when the computer is unreachable", async () => {
     const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
     renderProvider(
       tabId,
-      scopeOn(POOL_HOST_ID),
+      true,
       <LinkButton
         label="Open file"
         link={{
@@ -241,7 +246,7 @@ describe("chat links in a chat read from Traycer cloud", () => {
     expect(mocks.resolveArtifactByPath).not.toHaveBeenCalled();
   });
 
-  it("still resolves an artifact link on the computer while the computer serves the chat", async () => {
+  it("still resolves an artifact link on the computer when the cloud serves a chat its reachable computer evicted", async () => {
     mocks.resolveArtifactByPath.mockResolvedValue({
       artifactId: "artifact-from-computer",
       kind: "spec",
@@ -249,7 +254,7 @@ describe("chat links in a chat read from Traycer cloud", () => {
     const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
     renderProvider(
       tabId,
-      scopeOn(HOST_ID),
+      false,
       <LinkButton
         label="Open artifact"
         link={{

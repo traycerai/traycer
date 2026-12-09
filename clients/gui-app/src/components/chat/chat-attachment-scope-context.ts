@@ -88,6 +88,13 @@ export interface ChatAttachmentScopeValue {
    */
   readonly servingHostId: string;
   /**
+   * The bound host is known to be unreachable, read once per tile from the
+   * reading the tile's own offline notices take. What lives only on the chat's
+   * computer (snapshot diffs, an MCP App's session, the workspace) is then not
+   * asked. Never true while reachability is still being established.
+   */
+  readonly computerUnreachable: boolean;
+  /**
    * The serving peer's BUILD, from its directory entry; `null` while the
    * directory has not resolved one.
    *

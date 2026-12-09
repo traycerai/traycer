@@ -363,6 +363,7 @@ const SCOPE_BASE = {
   chatId: "chat-1",
   hostId: "host-1",
   servingHostId: "host-1",
+  computerUnreachable: false,
   hostVersion: "1.30.0",
 };
 
