@@ -81,13 +81,11 @@ export async function waitForHostReady(
       lastReason = `websocket URL ${snapshot.websocketUrl} does not match the committed host WS shape`;
     } else {
       const record = `${snapshot.pid} ${snapshot.websocketUrl}`;
-      const nowMs = Date.now();
       if (
         lastProbe === null ||
         lastProbe.record !== record ||
-        nowMs - lastProbe.atMs >= UNANSWERED_REPROBE_MS
+        Date.now() - lastProbe.atMs >= UNANSWERED_REPROBE_MS
       ) {
-        lastProbe = { record, atMs: nowMs };
         if (
           await isPublishedHostEndpointReachable(
             snapshot.websocketUrl,
@@ -104,6 +102,9 @@ export async function waitForHostReady(
             reason: "ready",
           };
         }
+        // Stamped once it has answered, so a slow probe still leaves the
+        // full interval before the next one.
+        lastProbe = { record, atMs: Date.now() };
         lastReason = `websocket URL ${snapshot.websocketUrl} is not yet reachable as the published host process`;
       }
     }

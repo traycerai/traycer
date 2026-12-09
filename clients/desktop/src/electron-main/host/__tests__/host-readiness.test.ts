@@ -188,6 +188,28 @@ describe("waitForHostReady", () => {
     }
   });
 
+  it("leaves the whole 250ms after a slow check answers before checking again", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "host-readiness-"));
+    const pidPath = join(dir, "pid.json");
+    const checkedAtMs: number[] = [];
+    publishPidRecord(pidPath, process.pid, await closedPort());
+    useFakeClock();
+    const startedAtMs = Date.now();
+    __setAsyncProcessLivenessReaderForTest(async () => {
+      checkedAtMs.push(Date.now() - startedAtMs);
+      await new Promise<void>((resolve) => setTimeout(resolve, 200));
+      return "alive";
+    });
+    try {
+      await waitOnFakeClock(1_000, pidPath, () => undefined);
+
+      // Each check takes 200ms, so the next starts 450ms after it did.
+      expect(checkedAtMs).toEqual([0, 450, 900]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("checks a replacement record on the next poll, however recently the old one was checked", async () => {
     const dir = await mkdtemp(join(tmpdir(), "host-readiness-"));
     const pidPath = join(dir, "pid.json");

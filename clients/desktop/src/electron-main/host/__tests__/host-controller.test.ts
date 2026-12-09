@@ -16401,10 +16401,6 @@ describe("packaged-mac converge: an installed host that is down starts before it
 
     const outcome = converge(controller);
     await spawned;
-    // A full event-loop turn: the check has answered and been read.
-    await new Promise<void>((resolve) => setImmediate(resolve));
-
-    expect(events).toEqual(["register", "ensure"]);
     becomeReady();
     await expect(outcome).resolves.toEqual({
       kind: "ok",
@@ -16543,6 +16539,64 @@ describe("packaged-mac converge: an installed host that is down starts before it
     expect(registerHostLoginItem).toHaveBeenCalledTimes(2);
   });
 
+  it("does not restart a replacement the service's relaunch already brought up, though the start failed on its version", async () => {
+    const checked = deferred<void>();
+    const { controller } = stageDownHost(async () => {
+      const answer = await replacingEnsure();
+      checked.resolve();
+      return answer;
+    });
+    // The first readiness wait sees the replacement, not the version the
+    // start registered.
+    vi.mocked(waitForHostReady).mockImplementation(async () => {
+      await checked.promise;
+      writePidMetadata("production", { version: "1.8.0", pid: process.pid });
+      return {
+        ready: true,
+        version: "1.8.0",
+        pid: process.pid,
+        startedAt: "2026-01-01T00:00:00.000Z",
+        reason: "ready",
+      };
+    });
+
+    await expect(converge(controller)).resolves.toEqual({
+      kind: "ok",
+      value: { running: true, version: "1.8.0" },
+    });
+    expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not settle while the check is still running when the start throws", async () => {
+    const answer = deferred<void>();
+    const threw = deferred<void>();
+    const { controller, spawned } = stageDownHost(async () => {
+      await answer.promise;
+      return noopEnsure();
+    });
+    vi.mocked(waitForHostReady).mockImplementation(async () => {
+      await spawned;
+      threw.resolve();
+      throw new Error("readiness wait failed");
+    });
+
+    const settled = converge(controller).then(
+      () => "settled",
+      () => "settled",
+    );
+    await threw.promise;
+
+    // A bounded observation: nothing signals that a job has not ended.
+    await expect(
+      Promise.race([
+        settled,
+        new Promise((resolve) => setTimeout(() => resolve("pending"), 100)),
+      ]),
+    ).resolves.toBe("pending");
+    answer.resolve();
+    await expect(settled).resolves.toBe("settled");
+  });
+
   it("starts the host again when it went down while a no-op check ran", async () => {
     const stage = stageDownHost(async () => {
       await stage.startDone;
@@ -16668,6 +16722,19 @@ describe("packaged-mac converge: an installed host that is down starts before it
       policy: "keep-installed" as const,
       arrange: (): void => {
         writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+      },
+    },
+    {
+      when: "a service supervisor is alive though the host does not answer yet",
+      force: false,
+      policy: "keep-installed" as const,
+      arrange: (): void => {
+        readSupervisorRunMock.mockResolvedValue({
+          state: "enforcing",
+          supervisorPid: 9001,
+          admittedAs: "service",
+          cliVersion: null,
+        });
       },
     },
   ])("runs the check first when $when", async ({ force, policy, arrange }) => {
@@ -17277,6 +17344,69 @@ describe("the packaged-Mac park kickstart, and CLI-owned --defer-if-parked", () 
     expect(stampRuntimeWasCalled()).toBe(false);
     expect(rcReadAttemptRecordBytes()).toBe(beforeBytes);
   });
+
+  it.each([
+    { start: "`host service start`", jobLoaded: true },
+    { start: "the login-item register", jobLoaded: false },
+  ])(
+    "spawns `host ensure` while the host that $start launched over a park is still booting",
+    async ({ jobLoaded }) => {
+      const { controller, comeUp } = stageParkedHostDownMutable();
+      rcWriteAttemptRecord(
+        rcAttemptRecordFields({
+          phase: "waiting-for-work",
+          execution: "parked",
+          continuation: "resume-apply",
+          targetVersion: "9.9.9",
+        }),
+      );
+      const spawned = deferred<void>();
+      const ready = deferred<void>();
+      vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+        async (opts) => {
+          if (opts.args.includes("ensure")) {
+            spawned.resolve();
+            return {
+              data: {
+                action: "noop",
+                version: RC_INSTALLED_VERSION,
+                runtimeVersion: RC_INSTALLED_VERSION,
+              },
+            };
+          }
+          if (!jobLoaded && argvHasConsecutive(opts.args, ["service", "start"]))
+            throw new TraycerCliError(
+              "E_SERVICE_CONTROL_FAILED",
+              "the job is not loaded",
+            );
+          return { data: {} };
+        },
+      );
+      vi.mocked(waitForHostReady).mockImplementation(async () => {
+        await ready.promise;
+        comeUp();
+        return {
+          ready: true,
+          version: RC_INSTALLED_VERSION,
+          pid: process.pid,
+          startedAt: "2026-01-01T00:00:00.000Z",
+          reason: "ready",
+        };
+      });
+
+      const outcome = controller.convergeReady(
+        false,
+        { kind: "background" },
+        "keep-installed",
+      );
+      // Never resolves if the check waits for the start's readiness.
+      await spawned.promise;
+      ready.resolve();
+
+      await expect(outcome).resolves.toMatchObject({ kind: "ok" });
+      expect(registerHostLoginItem).toHaveBeenCalledTimes(jobLoaded ? 0 : 1);
+    },
+  );
 
   it("(r6) mode none: a quiesced controller's background convergeReady defers with zero spawns", async () => {
     const controller = stageParkedHostDown();

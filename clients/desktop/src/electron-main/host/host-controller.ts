@@ -3140,6 +3140,7 @@ export class HostController {
           force,
           postCommitContinuation,
           outcome,
+          afterRegister,
         );
       }
       return this.desktopContenderRefusal(outcome);
@@ -3296,6 +3297,7 @@ export class HostController {
       DesktopUpdateContenderOutcome<unknown>,
       { kind: "nonterminal-attempt" }
     >,
+    afterRegister: (() => void) | null,
   ): Promise<MacActivationCycleAttempt> {
     if (
       (await readReachableHostIdentity(this.layout, this.reachabilityProbe)) !==
@@ -3324,12 +3326,14 @@ export class HostController {
             force,
             postCommitContinuation,
             refusal,
+            afterRegister,
           );
         }
       }
       await this.reloadAfterServiceCycleFailure();
       return this.classifyMutationSubprocessError(err, postCommitContinuation);
     }
+    afterRegister?.();
     try {
       await this.completeServiceStart(null, null, record.runtimeVersion, false);
     } catch (err) {
@@ -3346,6 +3350,7 @@ export class HostController {
       DesktopUpdateContenderOutcome<unknown>,
       { kind: "nonterminal-attempt" }
     >,
+    afterRegister: (() => void) | null,
   ): Promise<MacActivationCycleAttempt> {
     const outcome = await withDesktopSupervisorRelaunchContender(
       {
@@ -3371,6 +3376,7 @@ export class HostController {
     if (outcome.kind !== "acquired") {
       return this.desktopContenderRefusal(outcome);
     }
+    afterRegister?.();
     return this.completeMacActivationStep(outcome.result, force, false, null);
   }
 
@@ -4455,9 +4461,9 @@ export class HostController {
    *   running;
    * - an ensure that installed other bytes is followed by the activation cycle
    *   that restarts onto them, whose busy probe leaves a host with work in
-   *   progress running. The check replaces a withdrawn version's bytes while
-   *   that version is still being started, so a relaunch of one that cannot
-   *   start already runs the replacement;
+   *   progress running - unless the reachable host already runs them: the
+   *   check replaces a withdrawn version's bytes while that version is still
+   *   being started, so a relaunch can already have brought them up;
    * - a no-op ensure leaves the start's outcome, and a host that went down
    *   meanwhile is started again, as the check-first order starts a host it
    *   finds down.
@@ -4473,17 +4479,25 @@ export class HostController {
       false,
       registered.resolve,
     );
-    await Promise.race([registered.promise, start]);
-    const [ensure, started] = await Promise.all([
-      this.runPackagedMacBytesEnsure(false, true),
-      start,
+    await Promise.race([
+      registered.promise,
+      start.then(
+        () => undefined,
+        () => undefined,
+      ),
     ]);
+    // Awaited before the start, so a start that throws still leaves no check
+    // running once this job has ended.
+    const ensure = await this.runPackagedMacBytesEnsure(false, true);
+    const started = await start;
     if (ensure.kind === "refused") return ensure.outcome;
     if (ensure.result.action !== "noop") {
-      // The start's own retry can already have started the bytes the check
-      // installed; those are not restarted again.
-      if (started.kind === "ok" && (await this.runsInstalledRuntime())) {
-        return started;
+      // A host already running the bytes the check installed - the start's
+      // own retry or the service's relaunch brought them up - is not
+      // restarted again, whatever the start itself answered.
+      const version = await this.runningInstalledRuntimeVersion();
+      if (version !== null && (await this.publishReachableHostSnapshot())) {
+        return { kind: "ok", value: { running: true, version } };
       }
       return this.activatePackagedMacForConverge(false, null);
     }
@@ -4496,24 +4510,34 @@ export class HostController {
       : started;
   }
 
-  private async runsInstalledRuntime(): Promise<boolean> {
+  /** The reachable host's runtime version when it is the installed one, else null. */
+  private async runningInstalledRuntimeVersion(): Promise<string | null> {
     const [installed, runningRuntimeVersion] = await Promise.all([
       readDesktopHostInstallRecord(this.layout),
       readRunningRuntimeVersion(this.layout, this.reachabilityProbe),
     ]);
-    return (
-      installed?.runtimeVersion !== null &&
-      installed?.runtimeVersion !== undefined &&
-      runningRuntimeVersion === installed.runtimeVersion
-    );
+    return runningRuntimeVersion !== null &&
+      runningRuntimeVersion === installed?.runtimeVersion
+      ? runningRuntimeVersion
+      : null;
   }
 
+  /**
+   * Installed, not answering, and no service supervisor alive: a host launchd
+   * is still booting (a login start, a supervisor's relaunch) is not down, and
+   * the start's register would boot it out.
+   */
   private async isInstalledHostDown(): Promise<boolean> {
-    const [installed, runningRuntimeVersion] = await Promise.all([
+    const [installed, runningRuntimeVersion, supervisor] = await Promise.all([
       readDesktopHostInstallRecord(this.layout),
       readRunningRuntimeVersion(this.layout, this.reachabilityProbe),
+      this.supervisorRun.readSupervisorRun(),
     ]);
-    return installed !== null && runningRuntimeVersion === null;
+    return (
+      installed !== null &&
+      runningRuntimeVersion === null &&
+      supervisor.state === "not-running"
+    );
   }
 
   /** `host ensure --no-service-register`: the CLI installs bytes, starts nothing. */
