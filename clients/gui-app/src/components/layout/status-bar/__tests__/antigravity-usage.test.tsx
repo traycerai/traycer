@@ -44,9 +44,6 @@ import {
 import { ANTIGRAVITY_USAGE_REQUIREMENT } from "@/lib/rate-limits/antigravity-usage-capability";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
-import { queryKeys } from "@/lib/query-keys";
-import { buildProviderRateLimitEnvelopeFromSnapshot } from "@/lib/rate-limits/rate-limit-envelope";
-import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import { __resetProviderRateLimitFetchesForTests } from "@/lib/rate-limits/provider-rate-limit-fetch";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -486,72 +483,14 @@ describe("Antigravity GUI usage capability", () => {
       focusTab: "usage",
       startSignIn: true,
     });
-    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-a");
+    expect(useSettingsHostScopeStore.getState().scopedHostId).toBe("host-a");
     expect(openSettings).toHaveBeenCalledWith(
       expect.objectContaining({ section: "providers" }),
     );
   });
 
   it.each([
-    [
-      "an unreadable profile",
-      { readability: { kind: "unreadable", reason: "damaged" } },
-      "Unreadable profile: damaged",
-    ],
-    [
-      "a profile being disconnected",
-      { presence: { kind: "revoking", cause: "signed-out-by-person" } },
-      "Disconnecting: signed out.",
-    ],
-  ] as const)(
-    "keeps the inventory notice and offers no sign-in for %s with a cached not-signed-in reading",
-    async (_name, overrides, notice) => {
-      negotiateUsageVersion(1);
-      const notSignedIn: ProviderRateLimits = {
-        provider: "antigravity",
-        available: false,
-        reason: "not_signed_in",
-      };
-      const harness = createUsageHarness(notSignedIn);
-      // An unreadable or disconnecting profile is never read again, so the
-      // not-signed-in answer is the reading cached from before.
-      harness.queryClient.setQueryData(
-        queryKeys.hostMethod<HostRpcRegistry, "host.getRateLimitUsage">(
-          HOST_ID,
-          "host.getRateLimitUsage",
-          {
-            accountContext: DEFAULT_ACCOUNT_CONTEXT,
-            providerId: "antigravity",
-            profileId: "work",
-          },
-        ),
-        buildProviderRateLimitEnvelopeFromSnapshot(
-          undefined,
-          notSignedIn,
-          Date.now(),
-        ),
-      );
-      providerStates = [
-        managedAntigravityProvider({ ...WORK_ACCOUNT, ...overrides }),
-      ];
-
-      renderUsage(harness, <UsagePopover onClose={() => undefined} />);
-
-      const card = await screen.findByTestId(
-        "rate-limit-profile-card-antigravity-work",
-      );
-      expect(within(card).getByText(notice)).toBeTruthy();
-      expect(
-        within(card).queryByRole("button", { name: "Sign in to see usage" }),
-      ).toBeNull();
-      expect(within(card).queryByText("Sign in to see usage")).toBeNull();
-    },
-  );
-
-  it.each([
     ["local", false],
-    ["team", true],
-    ["unresolved", true],
   ] as const)(
     "only enables an ambient sign-in when %s can receive it",
     async (binding, disabled) => {

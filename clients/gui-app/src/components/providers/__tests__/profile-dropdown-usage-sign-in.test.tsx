@@ -9,7 +9,6 @@ import type {
   ProfileDropdownUsageEntry,
   ProfileDropdownUsagePresentation,
 } from "../profile-dropdown-usage";
-import { resolveProfilePin } from "../provider-profile-model";
 
 const AMBIENT: ProviderProfile = {
   ...profileFixture({
@@ -71,7 +70,7 @@ function renderDropdown(input: {
       <ProfileDropdown
         providerLabel="Antigravity"
         profiles={profiles}
-        pin={resolveProfilePin(profiles, [], null)}
+        activeProfileId={null}
         onSelectProfile={input.onSelectProfile}
         onCreateProfile={null}
         createProfileDisabled={false}

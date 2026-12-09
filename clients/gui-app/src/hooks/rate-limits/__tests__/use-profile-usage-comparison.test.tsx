@@ -19,6 +19,10 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { ReactNode } from "react";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { providersListQueryKey, queryKeys } from "@/lib/query-keys";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import type { RunTargetHost } from "@/hooks/rate-limits/use-run-target-host";
@@ -168,10 +172,46 @@ describe("useProfileUsageComparison", () => {
   });
   afterEach(() => {
     cleanup();
+    resetNegotiatedManifests();
     __resetProviderRateLimitFetchesForTests();
     scopesRef.byHostId.clear();
     providerStateRef.providers = [];
   });
+
+  it.each([
+    ["6.0", 0, 0],
+    ["6.1", 1, 2],
+  ] as const)(
+    "lists Antigravity's profiles for comparison only from a host.getRateLimitUsage 6.1 host (%s)",
+    (_name, minor, entryCount) => {
+      recordNegotiatedHostManifest("default-host", {
+        "host.getRateLimitUsage": { major: 6, minor },
+      });
+      providerStateRef.providers = [
+        rateLimitProviderState("antigravity", "authenticated"),
+      ];
+      const queryClient = new QueryClient();
+      const request = vi.fn(goodResponse);
+      const { scope } = buildHostScope("default-host", queryClient, request);
+      scopesRef.byHostId.set(null, scope);
+
+      const { result } = renderHook(
+        () =>
+          useProfileUsageComparison({
+            runTargetHostId: null,
+            providerId: "antigravity",
+            profiles: [
+              profile("ambient-1", "ambient", "Terminal account", {}),
+              profile("work-1", "managed", "Work", {}),
+            ],
+          }),
+        { wrapper: wrapperFor(queryClient) },
+      );
+
+      expect(result.current.entries.size).toBe(entryCount);
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
 
   it("issues zero host.getRateLimitUsage calls purely from mounting (cache-only observation)", () => {
     const queryClient = new QueryClient();

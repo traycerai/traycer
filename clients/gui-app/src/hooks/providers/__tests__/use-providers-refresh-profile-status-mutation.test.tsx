@@ -17,6 +17,7 @@ import type {
   ProviderRateLimitEnvelope,
 } from "@/lib/rate-limits/rate-limit-envelope";
 import { NO_EPISODE } from "@/lib/rate-limits/rate-limit-envelope";
+import { ANTIGRAVITY_USAGE_REQUIREMENT } from "@/lib/rate-limits/antigravity-usage-capability";
 import { useProvidersRefreshProfileStatusForClient } from "@/hooks/providers/use-providers-refresh-profile-status-mutation";
 
 type RefreshRequest = RequestOfMethod<
@@ -30,6 +31,7 @@ type RefreshResponse = ResponseOfMethod<
 type CapturedOptions = {
   readonly method: string;
   readonly mapVariables: (variables: RefreshRequest) => RefreshRequest;
+  readonly requiredHostMethodVersion: (variables: RefreshRequest) => unknown;
   readonly onMutate?: () => { readonly hostId: string | null };
   readonly onSuccess?: (
     data: RefreshResponse,
@@ -46,11 +48,13 @@ vi.mock("@/hooks/host/use-host-query", () => ({
   useHostMutation: (args: {
     readonly method: string;
     readonly mapVariables: CapturedOptions["mapVariables"];
+    readonly requiredHostMethodVersion: CapturedOptions["requiredHostMethodVersion"];
     readonly options: Omit<CapturedOptions, "method" | "mapVariables">;
   }) => {
     testState.captured = {
       method: args.method,
       mapVariables: args.mapVariables,
+      requiredHostMethodVersion: args.requiredHostMethodVersion,
       ...args.options,
     };
     return {
@@ -129,6 +133,20 @@ describe("useProvidersRefreshProfileStatusForClient", () => {
   });
 
   afterEach(() => cleanup());
+
+  it("asks the 6.1 usage floor of an Antigravity refresh only, so a 6.0 host refuses it unsent", () => {
+    const client = makeClient({ ...mockLocalHostEntry, hostId: "host-a" });
+    renderHook(() => useProvidersRefreshProfileStatusForClient(client), {
+      wrapper: wrapperFor(new QueryClient()),
+    });
+    const floor = testState.captured?.requiredHostMethodVersion;
+    if (floor === undefined) throw new Error("floor was not captured");
+
+    expect(
+      floor({ providerId: "antigravity", profileId: "work-profile" }),
+    ).toEqual(ANTIGRAVITY_USAGE_REQUIREMENT);
+    expect(floor({ providerId: "codex", profileId: "work-profile" })).toBeNull();
+  });
 
   it("writes the response to the captured host/profile cache and invalidates only that host after a swap", async () => {
     const queryClient = new QueryClient({

@@ -116,7 +116,7 @@ describe("useProfileUsagePresentation Antigravity sign-in", () => {
       focusTab: "usage",
       startSignIn: true,
     });
-    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(RUN_HOST);
+    expect(useSettingsHostScopeStore.getState().scopedHostId).toBe(RUN_HOST);
     expect(mocks.openSettings).toHaveBeenCalledWith(
       expect.objectContaining({ section: "providers" }),
     );
