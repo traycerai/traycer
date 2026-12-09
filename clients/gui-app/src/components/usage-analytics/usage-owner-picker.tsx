@@ -5,7 +5,6 @@ import {
   Select,
   SelectContent,
   SelectItem,
-  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -27,12 +26,6 @@ export interface UsageOwnerPickerProps {
  */
 export function UsageOwnerPicker(props: UsageOwnerPickerProps): ReactNode {
   const labelId = useId();
-  const environments = props.options.filter(
-    (option) => option.owner.kind === "environment",
-  );
-  const unowned = props.options.filter(
-    (option) => option.owner.kind === "none",
-  );
   return (
     <div className="flex min-w-0 items-center gap-1.5">
       <span id={labelId} className="text-ui-xs text-muted-foreground">
@@ -64,13 +57,7 @@ export function UsageOwnerPicker(props: UsageOwnerPickerProps): ReactNode {
           />
         </SelectTrigger>
         <SelectContent>
-          {environments.map((option) => (
-            <UsageOwnerItem key={option.value} option={option} />
-          ))}
-          {environments.length > 0 && unowned.length > 0 ? (
-            <SelectSeparator />
-          ) : null}
-          {unowned.map((option) => (
+          {props.options.map((option) => (
             <UsageOwnerItem key={option.value} option={option} />
           ))}
         </SelectContent>

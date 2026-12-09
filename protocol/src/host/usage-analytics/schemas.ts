@@ -340,7 +340,10 @@ export const usageOwnerScopeSchema = lazySchema(() =>
     z.object({ kind: z.literal("none") }),
   ]),
 );
-export type UsageOwnerScope = z.infer<typeof usageOwnerScopeSchema>;
+const usageDashboardOwnerScopeSchema = lazySchema(() =>
+  usageOwnerScopeSchema.or(z.object({ kind: z.literal("mine") })),
+);
+export type UsageOwnerScope = z.infer<typeof usageDashboardOwnerScopeSchema>;
 
 /**
  * `@3.0`: the read names its owner.
@@ -363,8 +366,18 @@ export const hostUsageSummaryRequestSchemaV30 = lazySchema(() =>
     })
     .strict(),
 );
-export type HostUsageSummaryRequest = z.infer<
+export type HostUsageSummaryRequestV30 = z.infer<
   typeof hostUsageSummaryRequestSchemaV30
+>;
+
+/** Account-wide personal usage across the caller's personal environment and account history. */
+export const hostUsageSummaryRequestSchemaV40 = lazySchema(() =>
+  hostUsageSummaryRequestSchemaV30.extend({
+    owner: usageDashboardOwnerScopeSchema.nullable(),
+  }),
+);
+export type HostUsageSummaryRequest = z.infer<
+  typeof hostUsageSummaryRequestSchemaV40
 >;
 
 /**

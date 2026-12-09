@@ -90,13 +90,11 @@ export function UsageSettingsPanel(): ReactNode {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  // Whose usage the dashboard reads, decided for the same host as the
-  // version above: the "Usage for" picker opens on the environment that host
-  // is in now.
   const ownerControl = useUsageOwnerControl(
     client,
     activeHostId,
     negotiatedUsageTakesOwnerScope(usageVersion),
+    cloudAuthorized && !!usageVersion && usageVersion.major >= 4,
   );
   return (
     <SettingsPanelShell
@@ -239,6 +237,7 @@ export function UsageSettingsPanelForClient(props: {
     props.client,
     hostId,
     negotiatedUsageTakesOwnerScope(usageVersion),
+    cloudAuthorized && !!usageVersion && usageVersion.major >= 4,
   );
   // Same two gates in the same order as `UsageSettingsPanelBody`, minus its
   // pending branch: `useUsageSummarySupported` is the boolean form, which

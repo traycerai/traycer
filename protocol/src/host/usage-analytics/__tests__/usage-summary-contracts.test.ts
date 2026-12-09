@@ -4,11 +4,13 @@ import {
   hostUsageSummaryDowngradeV30ToV10,
   hostUsageSummaryDowngradeV30ToV20,
   hostUsageSummaryUpgradeV20ToV30,
+  hostUsageSummaryDowngradeV40ToV30,
 } from "@traycer/protocol/host/usage-analytics/contracts";
 import {
   hostUsageSummaryRequestSchema,
   hostUsageSummaryRequestSchemaV10,
   hostUsageSummaryRequestSchemaV30,
+  hostUsageSummaryRequestSchemaV40,
 } from "@traycer/protocol/host/usage-analytics/schemas";
 
 const VALID_REQUEST = {
@@ -131,5 +133,21 @@ describe("host.usage.summary@3.0 owner scope", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.message).toContain("local-only usage plane selector");
+  });
+});
+
+it("accepts My usage in 4.0 and refuses to narrow it on a 3.0 host", () => {
+  const request = hostUsageSummaryRequestSchemaV40.parse({
+    ...VALID_REQUEST,
+    owner: { kind: "mine" },
+  });
+  expect(hostUsageSummaryRequestSchemaV30.safeParse(request).success).toBe(
+    false,
+  );
+  expect(
+    hostUsageSummaryDowngradeV40ToV30.downgradeRequest(request),
+  ).toMatchObject({
+    ok: false,
+    error: { code: "DOWNGRADE_UNSUPPORTED" },
   });
 });
