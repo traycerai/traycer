@@ -82,24 +82,22 @@ function splitBracketedHostUrls(value: string): Array<Text | Element> | null {
  */
 function trimTrailing(candidate: string): string {
   let url = candidate;
-  for (;;) {
-    if (TRAILING_PUNCTUATION.test(url)) {
-      url = url.slice(0, -1);
-    } else if (url.endsWith(")") && !parensBalanced(url)) {
-      url = url.slice(0, -1);
-    } else {
-      return url;
-    }
-  }
-}
-
-function parensBalanced(url: string): boolean {
+  // `(` minus `)` in `url`: below zero, its last `)` is one it did not open.
   let depth = 0;
   for (const char of url) {
     if (char === "(") depth += 1;
     else if (char === ")") depth -= 1;
   }
-  return depth >= 0;
+  for (;;) {
+    if (TRAILING_PUNCTUATION.test(url)) {
+      url = url.slice(0, -1);
+    } else if (url.endsWith(")") && depth < 0) {
+      url = url.slice(0, -1);
+      depth += 1;
+    } else {
+      return url;
+    }
+  }
 }
 
 /** The match parses as a URL, and its host is the bracketed literal. */
