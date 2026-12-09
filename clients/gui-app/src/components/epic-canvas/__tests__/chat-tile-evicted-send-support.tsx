@@ -21,6 +21,7 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { ChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatRunSettings,
@@ -260,6 +261,17 @@ interface ChatStream {
 
 export const streams: ChatStream[] = [];
 
+export type SnapshotMessage = Extract<
+  ChatSubscribeServerFrame,
+  { readonly kind: "snapshot" }
+>["snapshot"]["chat"]["messages"][number];
+
+/**
+ * Messages a test adds to the transcript every opened stream's snapshot
+ * carries, after the fixture's earlier message. Reset for every test.
+ */
+export const snapshotMessages: SnapshotMessage[] = [];
+
 function installChatStreams(): void {
   __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     const sent: ChatSubscribeClientFrame[] = [];
@@ -340,6 +352,7 @@ export function openStream(
               timestamp: 1,
               sessionAnchor: null,
             },
+            ...snapshotMessages,
           ],
           events: [],
         },
@@ -685,6 +698,7 @@ export function resetEvictedSendFixture(): void {
   // The image's bytes are already on the chat's host, so its hash goes bare.
   setHostHeldImageHashes(CHAT_ARTIFACT.id, null, [HASH]);
   streams.length = 0;
+  snapshotMessages.length = 0;
   hydrates.length = 0;
   installChatStreams();
   epicHarness.install(seedDocWithChat, "editor");
