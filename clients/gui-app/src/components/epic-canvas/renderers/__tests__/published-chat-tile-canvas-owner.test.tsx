@@ -657,6 +657,37 @@ describe("TabGroupView with the live and published chat renderers", () => {
     ).toEqual([]);
   });
 
+  it.each(["checking", "host-starting"] as const)(
+    "says the session is read-only, with no Send or Skip and no unavailable line, on a feedback draft in one's own copy whose computer reads %s",
+    async (status) => {
+      createCanvasAuthority("dead");
+      mockUseHostReachability.mockReturnValue({
+        status,
+        hostLabel: "Owner's computer",
+      });
+      await clearChatPartCache(undefined);
+      await publishCohort([
+        publishedToolCall("feedback-draft-1", {
+          feedbackDraft: PENDING_FEEDBACK_DRAFT,
+        }),
+      ]);
+      openCanvasChat(publishedCanvasChat(POOL_ID));
+      renderCanvas();
+      await advanceLegendListTime(0);
+
+      expect(
+        await screen.findByText("This session is read-only."),
+      ).not.toBeNull();
+      expect(screen.queryByRole("button", { name: /^Send/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Skip/ })).toBeNull();
+      expect(
+        screen.queryByText(
+          "This feedback draft is unavailable. Try again when its computer is connected.",
+        ),
+      ).toBeNull();
+    },
+  );
+
   it("keeps the read-only line and no buttons on a feedback draft in someone else's copy whose computer cannot be reached", async () => {
     createCanvasAuthority("dead");
     mockUseHostReachability.mockReturnValue({

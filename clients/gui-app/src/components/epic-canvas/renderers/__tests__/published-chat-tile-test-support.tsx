@@ -191,7 +191,7 @@ interface MockReplicaQueryResult {
 }
 
 export interface MockHostReachability {
-  readonly status: "reachable" | "unreachable";
+  readonly status: "reachable" | "unreachable" | "checking" | "host-starting";
   readonly hostLabel: string;
   /** Only the offline-owner recovery cases read these two. */
   readonly unavailability?: HostUnavailability | null;
