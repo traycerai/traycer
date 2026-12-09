@@ -29,6 +29,12 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { createHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   AGENT_ID,
   HOST_ID,
@@ -65,6 +71,10 @@ import {
 } from "@/lib/cloud-epic-tasks-query";
 import { queryKeys } from "@/lib/query-keys";
 import { botThreadListParams } from "@/hooks/bots/use-bot-thread-list-query";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { createAppQueryClient } from "@/lib/query-client";
 import { taskReferenceLookupKey } from "@/lib/query-keys/__tests__/task-reference-lookup-key";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
@@ -94,6 +104,8 @@ const mocks = vi.hoisted(() => {
   return {
     request,
     host,
+    /** The window's real client, when a case needs one. */
+    windowClient: null as HostClient<HostRpcRegistry> | null,
     client: {
       getActiveHostId: () => "host-test",
       getRequestContextUserId: () => host.requestContextUserId,
@@ -106,12 +118,12 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useOptionalHostClient: () => mocks.client,
+  useOptionalHostClient: () => mocks.windowClient ?? mocks.client,
 }));
 
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
-  useOptionalHostClient: () => mocks.client,
+  useOptionalHostClient: () => mocks.windowClient ?? mocks.client,
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -154,6 +166,7 @@ afterEach(() => {
   useTaskLossRegister.setState({ byUserId: {} });
   useAuthStore.getState().setSignedOut();
   installSpeech(null);
+  mocks.windowClient = null;
 });
 
 /** The window's task list holds `tasks`, as History's first page would. */
@@ -897,3 +910,59 @@ describe.each(ROWS)(
     });
   },
 );
+
+describe("a located agent chip on a task Traycer cloud serves, with no computer", () => {
+  let messenger: MockHostMessenger<HostRpcRegistry>;
+
+  beforeEach(() => {
+    mountTestSelectionAuthority({
+      hosts: [],
+      readyComputers: [],
+      pool: "ready",
+    });
+    recordNegotiatedHostMethods(POOL_HOST_ID, ["agent.resolveReference"]);
+    messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "req",
+      handlers: {
+        "agent.resolveReference": () => ({
+          result: { match: "agent", agent: referencedAgent({}) },
+        }),
+      },
+    });
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      schedulingPolicy: hostRpcSchedulingPolicy,
+      invalidator: createHostQueryInvalidator(queryClient),
+      findHostById: (hostId) => (hostId === POOL_HOST_ID ? poolEntry : null),
+      messenger,
+      routing: {
+        plan: createHostRpcTierPlan(poolEntry),
+        selectedHostId: () => null,
+        serving: () => ({
+          servingPeer: poolEntry,
+          servingPeerMethods: null,
+          servingPeerEnvironmentId: null,
+        }),
+      },
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+    );
+    // The window's client names no host while Traycer cloud serves.
+    mocks.windowClient = spine.createRequesterForHostId(null);
+  });
+
+  it("is spoken on the stopped-boundary row with the title the chip drew from the pool", async () => {
+    const markdown = `Ask \`${AGENT_ID}\`.`;
+    const epic = emptyEpic();
+    mountReply(markdown, false, epic);
+    await screen.findByRole("button", { name: "Fix the build" });
+    cleanup();
+
+    expect(spokenAfterPlay(markdown, true, epic)).toBe("Ask Fix the build.");
+    expect(
+      messenger.calls.map((call) => call.authority.endpoint.hostId),
+    ).toEqual([POOL_HOST_ID]);
+  });
+});
