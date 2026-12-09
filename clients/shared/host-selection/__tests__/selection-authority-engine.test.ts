@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
   type AuthorityIdentitySource,
@@ -34,9 +34,11 @@ import {
   type PreferredHostSaveResult,
   type PreferredHostStore,
 } from "../selection-authority-engine";
+import { SelectionEvidenceKernel } from "../selection-evidence-kernel";
 import {
   InMemoryHostFleetSource,
   InMemoryPreferredHostStore,
+  createInProcessSelectionAuthorityClient,
   inertLocalHostOutageSignal,
   unavailableLocalHostEnsurePort,
 } from "../in-process-selection-authority";
@@ -52,6 +54,7 @@ import {
   type RecordedAuthorityLog,
   type RecordedEngineEvent,
   type RecordingAuthorityLog,
+  type TestAuthority,
 } from "./selection-authority-harness";
 
 // ---------------------------------------------------------------- builders
@@ -9192,5 +9195,185 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
         authority.dispose();
       },
     );
+  });
+});
+
+describe("SelectionAuthorityEngineImpl - a wake settles once, through the evidence kernel", () => {
+  // Two clocks run here: the authority's fake clock, which the engine and the
+  // kernel's `now()` read, and vitest's fake timers, which drive the kernel's
+  // settle timer (a global setTimeout). `Wake.advance` moves both by the same
+  // amount, then lets the in-process client deliver what the kernel reported.
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  interface Wake {
+    readonly authority: TestAuthority;
+    readonly kernel: SelectionEvidenceKernel;
+    readonly peers: () => string;
+    advance(ms: number): Promise<void>;
+    flush(): Promise<void>;
+    dispose(): void;
+  }
+
+  async function windowOnPool(): Promise<Wake> {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("R", "remote")],
+      },
+      initialIdentityKey: "acct-wake",
+      clock,
+      poolConfigured: true,
+    });
+    const client = createInProcessSelectionAuthorityClient(
+      authority.engine,
+      silentAuthorityLog,
+    );
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => clock.now(),
+      log: silentAuthorityLog,
+    });
+    const flush = async (): Promise<void> => {
+      for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    };
+    await kernel.start();
+    await flush();
+    return {
+      authority,
+      kernel,
+      peers: () => JSON.stringify(authority.engine.snapshot().servingPeer),
+      advance: async (ms) => {
+        clock.advance(ms);
+        vi.advanceTimersByTime(ms);
+        await flush();
+      },
+      flush,
+      dispose: () => {
+        kernel.dispose();
+        client.dispose();
+        authority.dispose();
+      },
+    };
+  }
+
+  const ROUTE_R = JSON.stringify({ kind: "computer", hostId: "R" });
+
+  it("returns to a computer that came back after a wake at the same time whichever connection reopens first", async () => {
+    const returnTimes: number[] = [];
+    for (const order of ["computer first", "pool first"] as const) {
+      const wake = await windowOnPool();
+      try {
+        const { kernel } = wake;
+        // Before the sleep: the pool is open and computer R has departed.
+        kernel.sessionEstablished("pool", "pool-1", "remote-relay", undefined);
+        kernel.sessionEstablished("R", "r-1", "remote-relay", undefined);
+        kernel.sessionLost("R", "r-1", "remote-relay");
+        for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i += 1) {
+          kernel.reportDialRefusal("R", `r-refused-${i}`, "remote-relay");
+        }
+        await wake.flush();
+        expect(wake.peers()).toBe(JSON.stringify({ kind: "pool" }));
+
+        kernel.noteSuspended();
+        await wake.advance(60_000);
+        kernel.noteResumed();
+        let computerReopenedAt = 0;
+
+        // After the wake: the pool's socket is gone and redials, and R is back.
+        const reopenR = (): void => {
+          computerReopenedAt = wake.authority.clock.now();
+          kernel.sessionEstablished("R", "r-2", "remote-relay", undefined);
+        };
+        const reopenPool = (): void => {
+          kernel.sessionLost("pool", "pool-1", "remote-relay");
+          kernel.sessionEstablished(
+            "pool",
+            "pool-2",
+            "remote-relay",
+            undefined,
+          );
+        };
+        if (order === "computer first") {
+          reopenR();
+          await wake.advance(2_000);
+          reopenPool();
+        } else {
+          reopenPool();
+          await wake.advance(2_000);
+          reopenR();
+        }
+        await wake.flush();
+
+        let returnedAt: number | null = null;
+        for (let step = 0; step < 60 && returnedAt === null; step += 1) {
+          if (wake.peers() === ROUTE_R) returnedAt = wake.authority.clock.now();
+          else await wake.advance(1_000);
+        }
+        if (returnedAt === null) throw new Error("never returned to R");
+        returnTimes.push(returnedAt - computerReopenedAt);
+      } finally {
+        wake.dispose();
+      }
+    }
+    // Measured from when R's session opened.
+    expect(returnTimes).toEqual([
+      RETURN_TO_TARGET_STABILITY_MS,
+      RETURN_TO_TARGET_STABILITY_MS,
+    ]);
+  });
+
+  it("keeps serving from computer R while R answers absent for 7 s after a wake and attaches at 12 s", async () => {
+    const wake = await windowOnPool();
+    try {
+      const { kernel } = wake;
+      kernel.sessionEstablished("pool", "pool-1", "remote-relay", undefined);
+      kernel.sessionEstablished("R", "r-1", "remote-relay", undefined);
+      await wake.flush();
+      expect(wake.peers()).toBe(ROUTE_R);
+
+      kernel.noteSuspended();
+      // Both sockets die in the sleep; the pool redials after the wake.
+      kernel.sessionLost("R", "r-1", "remote-relay");
+      kernel.sessionLost("pool", "pool-1", "remote-relay");
+      await wake.advance(120_000);
+      kernel.noteResumed();
+      kernel.sessionEstablished("pool", "pool-2", "remote-relay", undefined);
+      await wake.flush();
+
+      const seen: string[] = [wake.peers()];
+      const absentAt = [1_000, 3_000, 7_000];
+      let elapsed = 0;
+      for (const [index, at] of absentAt.entries()) {
+        await wake.advance(at - elapsed);
+        elapsed = at;
+        kernel.reportDialHostAbsent(
+          "R",
+          `absent-${index}`,
+          `park-${index}`,
+          "remote-relay",
+        );
+        await wake.flush();
+        seen.push(wake.peers());
+      }
+      await wake.advance(12_000 - elapsed);
+      kernel.sessionEstablished("R", "r-2", "remote-relay", undefined);
+      await wake.flush();
+      seen.push(wake.peers());
+      for (let step = 0; step < 40; step += 1) {
+        await wake.advance(1_000);
+        seen.push(wake.peers());
+      }
+
+      expect(new Set(seen)).toEqual(new Set([ROUTE_R]));
+    } finally {
+      wake.dispose();
+    }
   });
 });

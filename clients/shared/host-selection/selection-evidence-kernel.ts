@@ -68,6 +68,7 @@ import {
 } from "./selection-authority-contract";
 import {
   RESTART_INTENT_EPISODE_MS,
+  WAKE_SETTLE_MS,
   type AuthorityLog,
 } from "./selection-authority-engine";
 import { type TransportEvidenceReporter } from "./transport-evidence";
@@ -142,6 +143,19 @@ interface KernelSessionRecord {
 }
 
 /**
+ * A report about a host held through a wake settle. `release` reports it as
+ * it was observed; `settle` reports what it means once the host has answered
+ * after the wake.
+ */
+interface HeldReport {
+  readonly hostId: string;
+  /** The relay connection a held host-absent report names, so its end waits too. */
+  readonly absentParkId: string | null;
+  readonly release: () => void;
+  readonly settle: () => void;
+}
+
+/**
  * One window's kernel. Construct one per renderer load; `start()` registers
  * the authority subscriptions and performs the attach that carries the
  * window's complete live-session inventory.
@@ -190,21 +204,24 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
    */
   private sleeps = 0;
   /**
-   * Session losses seen while asleep, reported when the window wakes so the
-   * engine's no-session deadline counts from the wake, not from the freeze.
+   * The wake settle. Every connection a window had before a sleep reopens
+   * after the wake, in no fixed order, and a computer that slept too only
+   * re-attaches after its own backoff. Deciding on the first answers would
+   * move the window on half the evidence. So, for each host that had a session
+   * before the sleep (`settlingHosts`), its session loss and its dial failures
+   * are held (`held`, in arrival order) until the first of:
+   *
+   *  - that host's first session after the wake: the session is reported, then
+   *    the held loss, and the held failures are reported as indeterminate;
+   *  - {@link WAKE_SETTLE_MS} awake after the wake: everything held is
+   *    reported as observed, in order.
+   *
+   * Meanwhile the engine still counts the session from before the sleep, so
+   * neither the serving peer nor the target moves until the outcomes are in.
    */
-  private readonly lossesWhileSuspended: {
-    readonly hostId: string;
-    readonly sessionId: string;
-    readonly transportKind: SelectionTransportKind;
-  }[] = [];
-  /**
-   * Per host, how many sessions opened before the last sleep were lost after
-   * the wake and have not yet had their failure reported. A transport
-   * retracts a lost session before it reports the failure that follows it,
-   * so the failure cannot be matched to its session any other way.
-   */
-  private readonly sleptSessionFailures = new Map<string, number>();
+  private readonly settlingHosts = new Set<string>();
+  private readonly held: HeldReport[] = [];
+  private cancelSettle: (() => void) | null = null;
 
   private current: SelectionKernelSnapshot = DETACHED_SNAPSHOT;
   /**
@@ -273,6 +290,8 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.cancelSettle?.();
+    this.cancelSettle = null;
     for (const subscription of this.subscriptions) {
       subscription.dispose();
     }
@@ -307,42 +326,58 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
 
   // ----------------------------------------------------------- suspension
 
-  /** The window went to sleep: see {@link asleep}. */
+  /**
+   * The window went to sleep: see {@link asleep}. A settle still running
+   * stops; what it holds waits for the next wake.
+   */
   noteSuspended(): void {
     if (this.asleep) return;
     this.asleep = true;
     this.sleeps += 1;
+    this.cancelSettle?.();
+    this.cancelSettle = null;
   }
 
   /**
-   * The window woke. Losses held while asleep are reported now; from here on
-   * only what the transports find after the wake can count against a host.
+   * The window woke. Every host that had a session before the sleep settles
+   * (see {@link settlingHosts}); from here on only what the transports find
+   * after the wake can count against a host.
    */
   noteResumed(): void {
     if (!this.asleep) return;
     this.asleep = false;
-    const losses = this.lossesWhileSuspended.splice(0);
-    for (const loss of losses) {
-      this.reportSessionLost(loss.hostId, loss.sessionId, loss.transportKind);
+    for (const session of this.sessions.values()) {
+      if (session.sleepsBeforeOpen < this.sleeps)
+        this.settlingHosts.add(session.announcement.hostId);
     }
+    if (this.settlingHosts.size === 0) return;
+    const timer = setTimeout(() => {
+      this.cancelSettle = null;
+      this.endSettle();
+    }, WAKE_SETTLE_MS);
+    this.cancelSettle = () => {
+      clearTimeout(timer);
+    };
   }
 
-  /**
-   * Whether a failure reported now describes the sleep rather than the host:
-   * the window is asleep, or it is the failure that follows the loss of a
-   * session opened before the window last slept. Answering true for the
-   * latter uses it up.
-   */
-  private takeSleepFailure(hostId: string): boolean {
-    if (this.asleep) return true;
-    const pending = this.sleptSessionFailures.get(hostId) ?? 0;
-    if (pending === 0) return false;
-    if (pending === 1) {
-      this.sleptSessionFailures.delete(hostId);
-    } else {
-      this.sleptSessionFailures.set(hostId, pending - 1);
-    }
-    return true;
+  /** Reports everything held, as observed and in order. */
+  private endSettle(): void {
+    this.settlingHosts.clear();
+    for (const report of this.held.splice(0)) report.release();
+  }
+
+  /** The host answered after the wake: it no longer settles. */
+  private settleHost(hostId: string): void {
+    if (!this.settlingHosts.delete(hostId)) return;
+    const own: HeldReport[] = [];
+    const others: HeldReport[] = [];
+    for (const report of this.held)
+      (report.hostId === hostId ? own : others).push(report);
+    this.held.splice(0, this.held.length, ...others);
+    for (const report of own) report.settle();
+    if (this.settlingHosts.size > 0) return;
+    this.cancelSettle?.();
+    this.cancelSettle = null;
   }
 
   // -------------------------------------------------------------- sessions
@@ -371,7 +406,6 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     // intent after the host proved itself alive would hold a HEALTHY host out
     // of selection for a full episode.
     this.retainedRestartIntents.delete(hostId);
-    this.sleptSessionFailures.delete(hostId);
     void this.options.client.reportEvidence({
       kind: "session",
       ...announcement,
@@ -379,24 +413,32 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
       transition: "established",
       at: this.options.now(),
     });
+    // After the new session, so the host never reads as without one.
+    this.settleHost(hostId);
   }
 
+  /**
+   * A loss seen asleep, or of a host that still settles, waits for the settle:
+   * the session it ends was opened before the sleep.
+   */
   sessionLost(
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
   ): void {
-    const session = this.sessions.get(sessionId);
     this.sessions.delete(sessionId);
-    if (this.asleep) {
-      this.lossesWhileSuspended.push({ hostId, sessionId, transportKind });
-      return;
-    }
-    if (session !== undefined && session.sleepsBeforeOpen < this.sleeps) {
-      this.sleptSessionFailures.set(
+    if (this.asleep || this.settlingHosts.has(hostId)) {
+      this.settlingHosts.add(hostId);
+      const report = (): void => {
+        this.reportSessionLost(hostId, sessionId, transportKind);
+      };
+      this.held.push({
         hostId,
-        (this.sleptSessionFailures.get(hostId) ?? 0) + 1,
-      );
+        absentParkId: null,
+        release: report,
+        settle: report,
+      });
+      return;
     }
     this.reportSessionLost(hostId, sessionId, transportKind);
   }
@@ -438,8 +480,9 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
   }
 
   /**
-   * A dial the TRANSPORT terminally refused. One that describes the window's
-   * sleep instead (see {@link takeSleepFailure}) is inert.
+   * A dial the TRANSPORT terminally refused. One made asleep describes the
+   * sleep and is inert; one about a host that still settles waits for the
+   * settle (see {@link settlingHosts}).
    */
   reportDialRefusal(
     hostId: string,
@@ -465,20 +508,37 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
   /**
    * The relay connection that reported `hostId` absent is gone. Reported
    * whatever the window's sleep state: it withdraws an observation rather
-   * than making one.
+   * than making one. Only when that observation is itself still held does
+   * this wait behind it, so the two reach the authority in order.
    */
   reportHostAbsenceEnded(
     hostId: string,
     parkId: string,
     transportKind: SelectionTransportKind,
   ): void {
-    void this.options.client.reportEvidence({
-      kind: "host-absence-ended",
-      hostId,
-      parkId,
-      transportKind,
-      at: this.options.now(),
-    });
+    const report = (): void => {
+      void this.options.client.reportEvidence({
+        kind: "host-absence-ended",
+        hostId,
+        parkId,
+        transportKind,
+        at: this.options.now(),
+      });
+    };
+    if (
+      this.held.some(
+        (held) => held.hostId === hostId && held.absentParkId === parkId,
+      )
+    ) {
+      this.held.push({
+        hostId,
+        absentParkId: null,
+        release: report,
+        settle: report,
+      });
+      return;
+    }
+    report();
   }
 
   private reportRefusal(
@@ -487,36 +547,58 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     transportKind: SelectionTransportKind,
     absentParkId: string | null,
   ): void {
-    if (this.takeSleepFailure(hostId)) {
-      this.reportDial(hostId, attemptId, transportKind, "indeterminate");
-      return;
-    }
-    void this.options.client.reportEvidence({
-      kind: "dial",
-      hostId,
-      attemptId,
-      outcome: "confirmed-refusal",
-      absentParkId,
-      transportKind,
-      at: this.options.now(),
-    });
+    const report = (): void => {
+      void this.options.client.reportEvidence({
+        kind: "dial",
+        hostId,
+        attemptId,
+        outcome: "confirmed-refusal",
+        absentParkId,
+        transportKind,
+        at: this.options.now(),
+      });
+    };
+    this.reportFailure(hostId, attemptId, transportKind, absentParkId, report);
   }
 
   /**
-   * A dial that ran out of time without an answer. Death evidence, unless it
-   * describes the window's sleep (see {@link takeSleepFailure}).
+   * A dial that ran out of time without an answer. Death evidence, under the
+   * same sleep and settle rules as a refusal.
    */
   reportDialTimeout(
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
   ): void {
-    this.reportDial(
-      hostId,
-      attemptId,
-      transportKind,
-      this.takeSleepFailure(hostId) ? "indeterminate" : "timeout",
-    );
+    this.reportFailure(hostId, attemptId, transportKind, null, () => {
+      this.reportDial(hostId, attemptId, transportKind, "timeout");
+    });
+  }
+
+  /**
+   * A dial failure made asleep is inert: it describes the sleep. One about a
+   * host that still settles is held; if the host answers after the wake, it
+   * is reported inert, and otherwise as observed when the settle ends.
+   */
+  private reportFailure(
+    hostId: string,
+    attemptId: string,
+    transportKind: SelectionTransportKind,
+    absentParkId: string | null,
+    report: () => void,
+  ): void {
+    const inert = (): void => {
+      this.reportDial(hostId, attemptId, transportKind, "indeterminate");
+    };
+    if (this.asleep) {
+      inert();
+      return;
+    }
+    if (this.settlingHosts.has(hostId)) {
+      this.held.push({ hostId, absentParkId, release: report, settle: inert });
+      return;
+    }
+    report();
   }
 
   /**
