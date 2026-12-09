@@ -118,7 +118,10 @@ function withHarness(harness: TeamPageHarness) {
   );
 }
 
-/** The authority holds a live session to M and to the window's computer. */
+/**
+ * The authority holds a live session to M and to the window's computer, which
+ * serves: the scope picks M without following it.
+ */
 function holdLeaseOnAway(): void {
   mountTestSelectionAuthority({
     hosts: [
@@ -136,12 +139,13 @@ function holdLeaseOnAway(): void {
       },
     ],
     localHostId: WINDOW_HOST_ID,
-    savedPick: AWAY_HOST_ID,
-    readyComputers: [AWAY_HOST_ID],
+    savedPick: WINDOW_HOST_ID,
+    readyComputers: [WINDOW_HOST_ID, AWAY_HOST_ID],
     pool: "disabled",
   });
 }
 
+/** The window's computer serves; M has no lease until a test connects it. */
 function mountAuthorityWithoutLeaseOnAway() {
   return mountTestSelectionAuthority({
     hosts: [
@@ -159,8 +163,8 @@ function mountAuthorityWithoutLeaseOnAway() {
       },
     ],
     localHostId: WINDOW_HOST_ID,
-    savedPick: AWAY_HOST_ID,
-    readyComputers: [],
+    savedPick: WINDOW_HOST_ID,
+    readyComputers: [WINDOW_HOST_ID],
     pool: "disabled",
   });
 }

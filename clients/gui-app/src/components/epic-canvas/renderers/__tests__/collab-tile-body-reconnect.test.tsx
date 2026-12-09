@@ -65,6 +65,8 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { RestoredRendererEdit } from "@/stores/epics/open-epic/runtime/worker/named-body-obligations";
 import { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
@@ -593,6 +595,13 @@ function createBodyRig(
     const callbacks = bodyCallbacksByArtifactId.get(artifactId);
     if (callbacks === undefined) {
       throw new Error(`no body lane was opened for ${artifactId}`);
+    }
+    // A closed lane drops every frame it is sent: a host's frame cannot reach it.
+    if (
+      (bodyAdapterCloseCounts.get(artifactId) ?? 0) >=
+      (bodyAdapterOpenCounts.get(artifactId) ?? 0)
+    ) {
+      throw new Error(`the body lane for ${artifactId} is closed`);
     }
     return callbacks;
   }
@@ -3193,6 +3202,101 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(rig.outboundWrites).toHaveLength(1);
     expect(loggedMessages(refusals)).not.toContain(
       "[open-epic] body update refused by the runtime worker",
+    );
+  });
+
+  /**
+   * An edit the device kept for the body the rig shows: the body as it is now
+   * is its basis, and a paragraph on top of it is the typed word.
+   */
+  function keptEdit(rig: BodyRig, word: string): RestoredRendererEdit {
+    const state = rig.handle.store.getState();
+    const fragment = state.getArtifactFragment(NODE_A.id);
+    const doc = fragment?.doc ?? null;
+    const attachment = state.artifactRooms.attachmentByArtifactId?.[NODE_A.id];
+    if (doc === null || attachment === undefined)
+      throw new Error("expected the body and its attachment");
+    const basis = Y.encodeStateAsUpdate(doc);
+    const typed = new Y.Doc();
+    Y.applyUpdate(typed, basis);
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText(word)]);
+    typed
+      .getXmlFragment(artifactBodyFragmentName(NODE_A.id))
+      .insert(0, [paragraph]);
+    return {
+      source: { docGuid: doc.guid, attachment },
+      basis: { update: basis, previous: null },
+      update: Y.encodeStateAsUpdate(typed, Y.encodeStateVector(doc)),
+    };
+  }
+
+  /** The worker's answer to the next body materialize, and every frame after it, is held until the returned call. */
+  function holdReinstall(rig: BodyRig): () => void {
+    return rig.handle.holdMainFramesFrom(
+      (message) =>
+        isMainToWorkerFrame(message) &&
+        message.frame === "call" &&
+        message.call.kind === "body/materialize",
+    );
+  }
+
+  it("a tile turned read-only while a restore window is open stays read-only when the window ends", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch("editor");
+    await mountTile(rig.handle, NODE_A);
+    await rig.seedDoc(NODE_A.id, "guid-window", false);
+    expect(latestBodyEditor()?.isEditable).toBe(true);
+
+    // The window opens: the worker's answer to the reinstall is not delivered.
+    const kept = keptEdit(rig, "kept word");
+    const answer = holdReinstall(rig);
+    const restored = rig.handle.restoreHeldBodyEdits?.(NODE_A.id, [kept]);
+    if (restored === undefined) throw new Error("expected the restore");
+    expect(latestBodyEditor()?.isEditable).toBe(false);
+
+    // The tile turns read-only for another reason, then the install lands.
+    await rig.seedDoc(NODE_A.id, "guid-window", true);
+    expect(latestBodyEditor()?.isEditable).toBe(false);
+    answer();
+    await settleLeaseAttach(rig.handle);
+    await expect(restored.placed).resolves.toBe(true);
+    expect(latestBodyEditor()?.isEditable).toBe(false);
+    expect(screen.getByTestId("editor-content").textContent).toContain(
+      "kept word",
+    );
+
+    // The host serves the body writable again: the room and the editor follow.
+    await rig.seedDoc(NODE_A.id, "guid-window", false);
+    expect(
+      rig.handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+        NODE_A.id
+      ] ?? false,
+    ).toBe(false);
+    expect(latestBodyEditor()?.isEditable).toBe(true);
+  });
+
+  it("a tile mounted while a restore window is open takes no typing until the window ends", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch("editor");
+    const first = await mountTile(rig.handle, NODE_A);
+    await rig.seedDoc(NODE_A.id, "guid-window", false);
+    const kept = keptEdit(rig, "kept word");
+    first.unmount();
+
+    // The window opens with no tile mounted: the answer to the reinstall waits.
+    const answer = holdReinstall(rig);
+    const restored = rig.handle.restoreHeldBodyEdits?.(NODE_A.id, [kept]);
+    if (restored === undefined) throw new Error("expected the restore");
+    render(tileElement(rig.handle, NODE_A, null));
+    expect(latestBodyEditor()?.isEditable).toBe(false);
+
+    answer();
+    await settleLeaseAttach(rig.handle);
+    await expect(restored.placed).resolves.toBe(true);
+    expect(latestBodyEditor()?.isEditable).toBe(true);
+    expect(screen.getByTestId("editor-content").textContent).toContain(
+      "kept word",
     );
   });
 });

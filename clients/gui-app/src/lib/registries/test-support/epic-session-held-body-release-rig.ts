@@ -26,7 +26,10 @@ import {
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { registerRecordingBodyEditorHandoff } from "@/lib/registries/test-support/recording-body-editor-handoff";
+import {
+  registerRecordingBodyEditorHandoff,
+  type RecordingBodyEditorHandoff,
+} from "@/lib/registries/test-support/recording-body-editor-handoff";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
   getEpicRuntimeWorkerFactoryOverride,
@@ -39,6 +42,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { tapRuntimeWorkerFatals } from "@/lib/registries/test-support/runtime-worker-fatal-tap";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import {
   fakeDurableStreamTransports,
@@ -407,6 +411,17 @@ export interface ReleaseRig {
     seed: readonly string[] | Pick<SeedOptions, "paragraphs" | "makeBody">,
     position: number | undefined,
   ) => Promise<void>;
+  /** One trigger per spawned runtime worker, in spawn order; empty without `tapWorkerFatals`. */
+  readonly workerFatals: readonly (() => void)[];
+  /**
+   * The pool serves a session that replaced the window's, opened after
+   * `sessionsBefore` sessions existed: its seed is `paragraphs` at `position`.
+   */
+  readonly replacementPoolSeeds: (
+    sessionsBefore: number,
+    paragraphs: readonly string[],
+    position: number | undefined,
+  ) => Promise<void>;
   readonly holdSecondPoolAnswer: () => void;
   readonly answerCurrentServer: () => Promise<void>;
   /** The computer takes in the pool's saved revision of w2's word. */
@@ -452,6 +467,18 @@ export interface ReleaseRigOptions {
   /** Advertise the cloud durability needed by real comment-room tests. */
   readonly cloudDurability?: boolean;
   readonly makeBody?: ReleaseBodyFactory;
+  /** The signed-in account the window runs as; `synthetic-user` when absent. */
+  readonly userId?: string;
+  /** Typed in the editor as soon as the pool's body is shown, before anything else runs. */
+  readonly typeOnceShown?: BodyEdit;
+  /** What the mounted editor's hand-off answers to `drain`; true when absent. */
+  readonly editorDrain?: () => boolean;
+  /** Called with each mounted editor hand-off the rig registers. */
+  readonly onEditorHandoff?: (editor: RecordingBodyEditorHandoff) => void;
+  /** The computer's body is not served until this settles: its first install waits. */
+  readonly seedGate?: Promise<void>;
+  /** The rig reports the `fatal` of each runtime worker it spawns, as `workerFatals`. */
+  readonly tapWorkerFatals?: true;
 }
 
 /** Reset what the registry, workers and stores keep between tests. */
@@ -490,14 +517,11 @@ export async function openReleaseRig(
   const companionArtifactId =
     options.companionParagraphs === undefined ? null : `spec-${name}-companion`;
   const base = 3000;
+  const userId = options.userId ?? "synthetic-user";
   useAuthStore.setState({
     status: "signed-in",
-    profile: {
-      userId: "synthetic-user",
-      userName: "synthetic-user",
-      email: "synthetic-user",
-    },
-    contextMetadata: { userId: "synthetic-user", username: "synthetic-user" },
+    profile: { userId, userName: userId, email: userId },
+    contextMetadata: { userId, username: userId },
   });
   installTestEpicSessionEnvironment({
     ...defaultTestEpicSessionEnvironment(),
@@ -518,6 +542,8 @@ export async function openReleaseRig(
   const controller = getEpicSessionController();
   const registry = __getOpenEpicRegistryForTests();
   const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+  const workerFatals =
+    options.tapWorkerFatals === true ? tapRuntimeWorkerFatals() : [];
   const statusSnapshot = (epoch: string) => {
     const frame = poolStatusLaneSnapshot(epoch);
     return options.cloudDurability === true
@@ -676,8 +702,9 @@ export async function openReleaseRig(
       const registration = registerRecordingBodyEditorHandoff(
         shownBy,
         artifactId,
-        () => true,
+        options.editorDrain ?? (() => true),
       );
+      options.onEditorHandoff?.(registration);
       unregisterHandoff = () => registration.unregister();
       unsubscribeForBody?.();
       unsubscribeForBody = null;
@@ -828,6 +855,7 @@ export async function openReleaseRig(
   const confirmedSourceUpdates: Uint8Array[] = [];
   let returnedComputerSeedUpdate: Uint8Array | null = null;
   let successorAcks = 0;
+  await options.seedGate;
   await act(async () => {
     sendDoc(source.lane, source.guid, sourceDoc, {
       position: options.sourcePosition,
@@ -871,6 +899,7 @@ export async function openReleaseRig(
         opened.handle.store.getState().getArtifactBodyAvailability(artifactId),
       ).toBe("ready"),
     );
+    options.typeOnceShown?.(shownFragment());
     await flushAll();
     expect(registry.heldArtifactBody(epicId, artifactId)).toBeNull();
     expect(tile.handle).toBe(opened.handle);
@@ -1027,7 +1056,7 @@ export async function openReleaseRig(
       await seedSecondPool({ lane, worker, epoch, guid }, paragraphs, position);
     },
     holdSourceCapture: (observed) =>
-      source.worker.holdNextMainFrame((message) => {
+      source.worker.holdMainFramesFrom((message) => {
         const match = z
           .object({
             frame: z.literal("call"),
@@ -1254,6 +1283,19 @@ export async function openReleaseRig(
     secondPoolSeeds: async (seed, position) => {
       const next = await openHost(POOL_HOST_ID, 3, `${name}-pool-2`);
       await seedSecondPool(next, seed, position);
+    },
+    workerFatals,
+    replacementPoolSeeds: async (sessionsBefore, paragraphs, position) => {
+      await waitFor(() =>
+        expect(spy.sessions.length).toBeGreaterThan(sessionsBefore),
+      );
+      const index = spy.sessions.length - 1;
+      const next = await openHost(
+        POOL_HOST_ID,
+        index,
+        `${name}-pool-${String(index)}`,
+      );
+      await seedSecondPool(next, paragraphs, position);
     },
     holdSecondPoolAnswer: () => {
       secondPoolAnswers = false;

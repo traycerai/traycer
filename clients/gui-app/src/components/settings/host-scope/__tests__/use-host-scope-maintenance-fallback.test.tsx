@@ -1,3 +1,4 @@
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -189,6 +190,7 @@ describe("useHostScopeFor local-maintenance fallback construction", () => {
     harness.overrideClient = null;
     harness.hosts = [localHost()];
     harness.activeHostId = LOCAL_HOST_ID;
+    serveComputer(LOCAL_HOST_ID);
     harness.hostManagement = buildOverviewManagement({
       maintenanceUpdateCheck,
     });
@@ -230,6 +232,7 @@ describe("useHostScopeFor local-maintenance fallback construction", () => {
     harness.overrideClient = null;
     harness.hosts = [localHost()];
     harness.activeHostId = LOCAL_HOST_ID;
+    serveComputer(LOCAL_HOST_ID);
     harness.hostManagement = buildOverviewManagement({
       maintenanceUpdateCheck,
     });
@@ -275,6 +278,7 @@ describe("useHostScopeFor local-maintenance fallback construction", () => {
       remoteHost(),
     ];
     harness.activeHostId = REMOTE_HOST_ID;
+    serveComputer(REMOTE_HOST_ID);
     harness.hostManagement = buildOverviewManagement({});
 
     const { result } = renderScope(LOCAL_HOST_ID);
@@ -296,6 +300,7 @@ describe("useHostScopeFor local-maintenance fallback construction", () => {
     harness.overrideClient = null;
     harness.hosts = [remoteHost()];
     harness.activeHostId = REMOTE_HOST_ID;
+    serveComputer(REMOTE_HOST_ID);
     harness.hostManagement = buildOverviewManagement({});
 
     const { result } = renderScope(null);
@@ -314,6 +319,7 @@ describe("useHostScopeFor local-maintenance fallback construction", () => {
     harness.overrideClient = null;
     harness.hosts = [localHost()];
     harness.activeHostId = LOCAL_HOST_ID;
+    serveComputer(LOCAL_HOST_ID);
     harness.hostManagement = null;
 
     const { result } = renderScope(null);
@@ -332,6 +338,7 @@ describe("useHostScopeFor local-maintenance fallback construction", () => {
     harness.overrideClient = null;
     harness.hosts = [localHost()];
     harness.activeHostId = LOCAL_HOST_ID;
+    serveComputer(LOCAL_HOST_ID);
     harness.hostManagement = buildOverviewManagement({});
 
     const decorated = renderScope(null);
