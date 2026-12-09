@@ -1051,7 +1051,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     cacheKeyIdentity,
   });
   const repairReadScope = useMemo(
-    () => ({ sessionHostClient: tabHostClient, commentThreadReadHash }),
+    () => ({ hostClient: tabHostClient, commentThreadReadHash }),
     [tabHostClient, commentThreadReadHash],
   );
   useRepairCommentHighlights({

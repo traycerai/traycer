@@ -5,7 +5,7 @@ import {
   AnchoredDraftPopover,
   type AnchoredDraftTidInsertion,
 } from "@/components/comments/anchored-draft-popover";
-import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
 import {
   useAnchoredDraftStore,
@@ -101,7 +101,10 @@ export function CanvasSelectionProvider(
   );
   const parent = useContext(CanvasFrameEventsContext);
   const [registry] = useState(() => new CanvasFrameRegistry());
-  const hostClient = useTabHostClient();
+  // Comments belong to the task session. This layer also mounts inside a chat
+  // tile (an HTML artifact row), whose tab host is the chat's computer for
+  // life; in a task-record tile the session's host is the tile's own.
+  const hostClient = useEpicSessionHostClient();
   const queryClient = useQueryClient();
   const paneFocused = usePaneFocused();
   const commentsEnabled = useFrameCommentsEnabled() && props.viewOnly !== true;
