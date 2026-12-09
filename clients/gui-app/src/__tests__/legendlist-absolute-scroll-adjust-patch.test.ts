@@ -1887,7 +1887,7 @@ recheckReaderAnchor(ctx);`,
     it(`${file} lets a held scroll command be cancelled and settled`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(
-        'if (!state.scheduledWork.has("imperativeScrollReady") && state.pendingScrollToEnd === void 0 && state.scrollingTo === void 0) {\n        return false;\n      }\n      const isInitialScrollInFlight = !!(state.scrollingTo && state.scrollingTo.isInitialScroll);\n      ++imperativeScrollToken;\n      const runPendingScrollToEnd = state.runPendingScrollToEnd;\n      cancelImperativeScroll(state);\n      state.runPendingScrollToEnd = runPendingScrollToEnd;\n      state.scrollAdjustHandler.commitPendingAdjust(void 0);\n',
+        'if (!state.scheduledWork.has("imperativeScrollReady") && state.pendingScrollToEnd === void 0 && state.scrollingTo === void 0) {\n        return false;\n      }\n      const isInitialScrollInFlight = !!(state.scrollingTo && (state.scrollingTo.isInitialScroll || state.scrollingTo.tookViewFromInitialScroll && hasActiveInitialScroll(state)));\n      ++imperativeScrollToken;\n      const runPendingScrollToEnd = state.runPendingScrollToEnd;\n      cancelImperativeScroll(state);\n      state.runPendingScrollToEnd = runPendingScrollToEnd;\n      state.scrollAdjustHandler.commitPendingAdjust(void 0);\n',
       );
       expect(source).toContain(
         "      return true;\n    },\n    setScrollProcessingEnabled:",
@@ -1900,14 +1900,25 @@ recheckReaderAnchor(ctx);`,
     // the first-paint scroll over the reader and the list withheld its scroll
     // reports until it finished: hiding then saved the restored row, not the
     // one the reader had scrolled to. The cancel finishes the initial scroll
-    // at the observed offset instead; one not yet issued is left alone.
-    it(`${file} finishes an in-flight first-paint scroll where the reader is when it is cancelled`, () => {
+    // at the observed offset instead; one not yet issued is left alone, for
+    // the restore's own command to place the saved row. A command that
+    // replaced it before it finished (a following chat's end correction), or
+    // replaced such a command, is finished the same way: left unfinished, the
+    // list stays transparent and takes no pointer until a later measurement
+    // re-issues the first paint at the end.
+    it(`${file} finishes an in-flight first-paint scroll where the reader is when it, or a command that took the view from it, is cancelled`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(
-        "const isInitialScrollInFlight = !!(state.scrollingTo && state.scrollingTo.isInitialScroll);\n      ++imperativeScrollToken;\n      const runPendingScrollToEnd = state.runPendingScrollToEnd;\n      cancelImperativeScroll(state);\n      state.runPendingScrollToEnd = runPendingScrollToEnd;",
+        "const isInitialScrollInFlight = !!(state.scrollingTo && (state.scrollingTo.isInitialScroll || state.scrollingTo.tookViewFromInitialScroll && hasActiveInitialScroll(state)));\n      ++imperativeScrollToken;\n      const runPendingScrollToEnd = state.runPendingScrollToEnd;\n      cancelImperativeScroll(state);\n      state.runPendingScrollToEnd = runPendingScrollToEnd;",
       );
       expect(source).toContain(
         "        clearBootstrapInitialScrollSession(state);\n        finishInitialScroll(ctx, {\n          recalculateItems: true,\n          resolvedOffset: getObservedBootstrapInitialScrollOffset(state)\n        });\n      }\n      return true;",
+      );
+      expect(source).toContain(
+        "    const replaced = state.scrollingTo;\n    state.scrollingTo = {\n      ...scrollTarget,\n      ...averageSizeSnapshot ? { averageSizeSnapshot } : {},\n",
+      );
+      expect(source).toContain(
+        "      ...!isInitialScroll && replaced && (replaced.isInitialScroll || replaced.tookViewFromInitialScroll) ? { tookViewFromInitialScroll: true } : {},\n      targetOffset,\n",
       );
     });
 

@@ -8947,6 +8947,30 @@ describe("useChatTimelineFollowLatch", () => {
       expectDeparted(mounted);
     });
 
+    // Retiring the end command can finish the list's first-paint scroll, and
+    // the list then hands over the scroll report it held back while it
+    // painted, inside the retirement.
+    it("leaves the reader where they panned when retiring the end command reports their move again", () => {
+      const mounted = followingWithLiveLedger();
+      shim.setGeometry(mounted.node, { scrollHeight: 1700 });
+      mounted.result.current.followEndIfPermitted();
+      // The correction's write reaches the end, which ends the correction;
+      // the end command it queued is still the list's.
+      fireNativeScroll(mounted.node);
+      mounted.listRef.cancelPendingScroll.mockImplementation((): boolean => {
+        mounted.result.current.observeLiveGeometry();
+        return true;
+      });
+
+      shim.setGeometry(mounted.node, { scrollTop: 1150 });
+      fireNativeScroll(mounted.node);
+
+      expect(mounted.listRef.cancelPendingScroll).toHaveBeenCalledTimes(1);
+      expectDeparted(mounted);
+      expect(mounted.listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+      expect(mounted.node.scrollTop).toBe(1150);
+    });
+
     it("does not depart a reader whose owned free navigation still owns the view", () => {
       const mounted = followingWithLiveLedger();
       shim.setGeometry(mounted.node, { scrollTop: 970 });

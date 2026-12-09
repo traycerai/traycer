@@ -1886,6 +1886,11 @@ export function useChatTimelineFollowLatch(
   // a nested scroller owned may never move the transcript: that scroller's
   // `scrollend` ends the wait instead (`handleScrollEnd`).
   const departureAwaitsReportRef = useRef<DepartureAwaitingReport>(null);
+  // Whether an unannounced departure is retiring the list's end command.
+  // Retiring it can finish the list's first-paint scroll, which releases the
+  // scroll report the list held back while it painted: that report is the
+  // departure's own move, arriving before the reader is published as detached.
+  const publishingDepartureRef = useRef(false);
   const armedReaderDepartureRef = useRef<ArmedReaderDeparture>(null);
   const activeCorrectionRef = useRef<ActiveEndCorrection | null>(null);
   const pendingEndCorrectionScrollRef = useRef<Promise<void> | null>(null);
@@ -2781,7 +2786,9 @@ export function useChatTimelineFollowLatch(
       }
       readerDepartureScrollTopRef.current = geometry.scrollTop;
       departureAwaitsReportRef.current = null;
+      publishingDepartureRef.current = true;
       supersedePendingEndCorrection();
+      publishingDepartureRef.current = false;
       onReaderGestureRef.current?.({
         direction: "away-from-end",
         freezeInFlightScroll: true,
@@ -3733,7 +3740,9 @@ export function useChatTimelineFollowLatch(
   const observeLiveGeometry = useCallback((): void => {
     if (isConcealedFromReader()) return;
     noteReaderAnchorActivity();
-    judgeLiveGeometry();
+    // Judged as a following reader's drift, the departure's own move would
+    // take the reader back to the end they are leaving.
+    if (!publishingDepartureRef.current) judgeLiveGeometry();
   }, [isConcealedFromReader, judgeLiveGeometry, noteReaderAnchorActivity]);
 
   // The reader reached the end they asked for while the transcript held
