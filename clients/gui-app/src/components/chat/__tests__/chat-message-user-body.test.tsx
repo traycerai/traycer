@@ -247,19 +247,23 @@ const peerRpc = vi.hoisted(() => ({
   peer: null as AgentMessagePeer | null,
 }));
 
-vi.mock("@/hooks/host/use-host-query", () => ({
-  useHostQuery: (input: {
-    readonly method: string;
-    readonly options: { readonly enabled: boolean };
-  }) => ({
-    data:
-      input.method === "agent.resolveMessagePeer" &&
-      input.options.enabled &&
-      peerRpc.peer !== null
-        ? { peer: peerRpc.peer }
-        : undefined,
-  }),
-}));
+vi.mock("@/hooks/host/use-host-query", async () => {
+  const { stubHostQueryResult } =
+    await import("@/lib/host/test-support/stub-host-query-result");
+  return {
+    useHostQuery: (input: {
+      readonly method: string;
+      readonly options: { readonly enabled: boolean };
+    }) =>
+      stubHostQueryResult(
+        input.method === "agent.resolveMessagePeer" &&
+          input.options.enabled &&
+          peerRpc.peer !== null
+          ? { peer: peerRpc.peer }
+          : undefined,
+      ),
+  };
+});
 
 vi.mock("@/lib/epic-selectors", () => ({
   useRegisteredEpicLiveAgents: () => [],
