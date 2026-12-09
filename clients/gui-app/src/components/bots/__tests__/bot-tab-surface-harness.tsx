@@ -291,6 +291,7 @@ export function resetBotTabSurfaceMocks(): void {
   mocks.state.readAt = 1_000;
   mocks.state.readsCached = false;
   mocks.state.listFailed = false;
+  mocks.state.offlineHostIds = [];
   mocks.state.environmentsStatus = "success";
   mocks.state.environmentsKept = false;
   mocks.state.list = {

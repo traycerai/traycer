@@ -19,6 +19,12 @@ import { useChatContainerId } from "@/components/chat/chat-container-context";
 import { useManagedCommandPresence } from "@/stores/managed-commands/managed-commands-for-chat";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import {
+  quotedHostReference,
+  useHostReachability,
+} from "@/hooks/agent/use-host-reachability";
+import { useHostLease } from "@/hooks/host/use-host-lease";
 import type { HostRpcRegistry } from "@/lib/host";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { AgentReferenceMarkdown } from "./agent-reference-markdown";
@@ -675,7 +681,76 @@ function ResumeOutputUnavailablePanel() {
   );
 }
 
+/**
+ * The tab's computer, which holds the output file. While it cannot be reached
+ * (the directory says so, or its lease is dead and Traycer cloud reads the
+ * chat), nothing is sent and the panel says where the output is kept
+ * (`unreachableLabel`). The read waits for a reachable computer
+ * (`readable`), so it runs by itself when the computer is back.
+ */
+function useResumeOutputHost(): {
+  readonly readable: boolean;
+  readonly unreachableLabel: string | null;
+} {
+  const hostId = useTabHostId();
+  const reachability = useHostReachability(hostId);
+  const leaseDead = useHostLease(hostId)?.status === "dead";
+  return {
+    readable: reachability.status === "reachable" && !leaseDead,
+    unreachableLabel:
+      reachability.status === "unreachable" || leaseDead
+        ? reachability.hostLabel
+        : null,
+  };
+}
+
+function ResumeOutputHostUnreachablePanel(props: {
+  readonly hostLabel: string;
+}) {
+  return (
+    <SegmentPanel
+      label="Output"
+      copyValue={null}
+      tone="default"
+      bodyChrome="framed"
+      className={undefined}
+    >
+      <div className="px-3 py-2">
+        <p
+          className="m-0 text-ui-sm text-muted-foreground"
+          data-testid="resume-output-host-unreachable"
+        >
+          {quotedHostReference(props.hostLabel, true)} is unreachable, so this
+          output cannot be read. The output is kept on that host.
+        </p>
+      </div>
+    </SegmentPanel>
+  );
+}
+
 function ResumeOutputPanel(props: {
+  readonly outputFile: NonNullable<AutonomousResumeTrigger["outputFile"]>;
+  readonly enabled: boolean;
+}) {
+  const host = useResumeOutputHost();
+  if (
+    host.unreachableLabel !== null &&
+    !isDocumentAssetPath(props.outputFile.filePath)
+  ) {
+    return (
+      <ResumeOutputHostUnreachablePanel hostLabel={host.unreachableLabel} />
+    );
+  }
+  const readEnabled = props.enabled && host.readable;
+  return (
+    <ResumeOutputReadPanel
+      outputFile={props.outputFile}
+      enabled={readEnabled}
+    />
+  );
+}
+
+function ResumeOutputReadPanel(props: {
   readonly outputFile: NonNullable<AutonomousResumeTrigger["outputFile"]>;
   readonly enabled: boolean;
 }) {
