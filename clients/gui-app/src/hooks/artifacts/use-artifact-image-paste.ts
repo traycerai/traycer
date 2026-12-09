@@ -55,6 +55,9 @@ import {
   reportArtifactImageFailure,
   type OwedArtifactImage,
 } from "@/lib/artifacts/owed-artifact-images";
+// Keeps each image this hook hands to the owner on the device until it
+// settles; loaded here, before any image is owed.
+import "@/lib/artifacts/pending-artifact-images";
 
 export interface PreparedArtifactImage {
   /** Replaced when the server that holds the task now prepares the bytes. */

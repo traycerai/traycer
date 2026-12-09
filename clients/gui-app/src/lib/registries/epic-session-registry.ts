@@ -231,8 +231,6 @@ export const registry = new OpenEpicSessionRegistry({
     );
   },
 });
-// Its owner observer must be in place before any image is owed.
-void import("@/lib/artifacts/pending-artifact-images");
 const ownershipReleasedListeners = new Set<(epicId: string) => void>();
 
 registry.setReleaseListener((epicId) => {

@@ -85,3 +85,41 @@ export async function copyJournalRecordsTo(writerId: string): Promise<void> {
     db.close();
   }
 }
+
+const HELD_BODY_JOURNAL_IMAGE_STORE = "pending-images";
+
+export interface JournalImage {
+  readonly key: readonly unknown[];
+  readonly value: unknown;
+}
+
+/** Every owed image the journal keeps: its key and its stored value. */
+export async function journalImages(): Promise<readonly JournalImage[]> {
+  if (!(await journalExists())) return [];
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const open = indexedDB.open(HELD_BODY_JOURNAL_DB_NAME);
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(failure(open.error));
+  });
+  try {
+    if (!db.objectStoreNames.contains(HELD_BODY_JOURNAL_IMAGE_STORE)) return [];
+    return await new Promise((resolve, reject) => {
+      const store = db
+        .transaction(HELD_BODY_JOURNAL_IMAGE_STORE, "readonly")
+        .objectStore(HELD_BODY_JOURNAL_IMAGE_STORE);
+      const keys = store.getAllKeys();
+      const values = store.getAll();
+      values.onsuccess = () => {
+        const stored: unknown[] = values.result;
+        resolve(
+          keys.result.flatMap((key, index) =>
+            Array.isArray(key) ? [{ key, value: stored[index] }] : [],
+          ),
+        );
+      };
+      values.onerror = () => reject(failure(values.error));
+    });
+  } finally {
+    db.close();
+  }
+}
