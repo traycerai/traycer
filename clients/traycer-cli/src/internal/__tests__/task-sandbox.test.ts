@@ -758,14 +758,10 @@ describe("readyTaskSandbox", () => {
       );
 
       expect(error.message).toContain(expected);
-      expect(verbMock).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.anything(),
-        expect.anything(),
-        "sbx_1",
+      expect(verbMock).toHaveBeenCalledTimes(1);
+      expect(verbMock.mock.calls[0][3]).toBe("sbx_1");
+      expect(verbMock.mock.calls[0][4]).toBe(
         state === "stopped" ? "start" : "resume",
-        expect.anything(),
-        expect.any(Number),
       );
     },
   );
