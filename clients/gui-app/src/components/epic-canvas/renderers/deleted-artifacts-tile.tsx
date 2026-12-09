@@ -35,6 +35,7 @@ import { useDeletedArtifactKindSupport } from "@/hooks/epic/use-deleted-artifact
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
@@ -796,11 +797,28 @@ function DeletedArtifactPreviewPane(props: {
   );
 }
 
+function canReadSavedBody(
+  entry: DeletedArtifactEntry | null,
+  canReadBlob: boolean,
+): boolean {
+  return (
+    canReadBlob &&
+    entry !== null &&
+    entry.lastObservationId !== null &&
+    entry.unrestorable !== "missing_blob"
+  );
+}
+
 function DeletedArtifactVersionPreviewPane(props: {
   readonly epicId: string;
   readonly entry: DeletedArtifactEntry | null;
 }): ReactNode {
   const client = useTabHostClient();
+  const hostId = useTabHostId();
+  const canReadBlob = useHostSupportsMethod(
+    hostId,
+    "epic.artifactVersions.getBlob",
+  );
   const preview = useHostQuery({
     client,
     method: "epic.artifactVersions.getBlob",
@@ -815,19 +833,17 @@ function DeletedArtifactVersionPreviewPane(props: {
         ? undefined
         : [props.entry.lastContentHash],
     options: {
-      enabled:
-        props.entry?.lastObservationId !== null &&
-        props.entry?.lastObservationId !== undefined &&
-        props.entry.unrestorable !== "missing_blob",
+      enabled: canReadSavedBody(props.entry, canReadBlob),
     },
   });
 
   return (
     <DeletedArtifactPreview
       entry={props.entry}
-      markdown={preview.data?.markdown ?? null}
-      loading={preview.isLoading}
-      failed={preview.isError}
+      markdown={canReadBlob ? (preview.data?.markdown ?? null) : null}
+      loading={canReadBlob ? preview.isLoading : false}
+      failed={canReadBlob ? preview.isError : false}
+      unavailable={!canReadBlob}
       onRetry={() => {
         const hostId = client?.getActiveHostId() ?? null;
         if (showHostUpdateNeededForGesture(hostId)) return;
@@ -1026,10 +1042,12 @@ function DeletedArtifactPreview(props: {
   readonly markdown: string | null;
   readonly loading: boolean;
   readonly failed: boolean;
+  readonly unavailable: boolean;
   readonly onRetry: () => void;
 }): ReactNode {
   const title = props.entry?.title ?? "Untitled artifact";
   const previewUnavailable =
+    props.unavailable ||
     props.entry === null ||
     props.entry.lastObservationId === null ||
     props.entry.unrestorable === "missing_blob";
