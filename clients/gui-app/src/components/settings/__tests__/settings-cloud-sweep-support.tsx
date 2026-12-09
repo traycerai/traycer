@@ -221,6 +221,16 @@ export function answerHostList(
   hostListAnswer = answer;
 }
 
+let personalEnvironmentListed = true;
+
+/**
+ * Makes the environment list answer without a Personal row: the account has
+ * never used Personal. Reset with each case.
+ */
+export function listNoPersonalEnvironment(): void {
+  personalEnvironmentListed = false;
+}
+
 /** What the host inventory answers: the two computers, or what a listed team runs on. */
 function listedHosts(): Array<typeof STUDIO_HOST | typeof LAPTOP_HOST> {
   if (hostListAnswer !== null) return hostListAnswer();
@@ -524,6 +534,7 @@ export function registerSweepHarness(shell: WindowShell): void {
     expectedNullBoundReads = [];
     teamListed = false;
     hostListAnswer = null;
+    personalEnvironmentListed = true;
     harness = mountTeamPageOnPoolBuild(poolSource("owner"), {
       "environment.list": () => ({
         environments: [
@@ -542,17 +553,21 @@ export function registerSweepHarness(shell: WindowShell): void {
                 },
               ]
             : []),
-          {
-            environmentId: "env-personal",
-            ownerKind: "user" as const,
-            ownerId: "user-me",
-            roomId: "room-personal",
-            label: "Personal",
-            effectiveRole: "owner" as const,
-            kind: "personal" as const,
-            hostCount: 2,
-            providerHandle: null,
-          },
+          ...(personalEnvironmentListed
+            ? [
+                {
+                  environmentId: "env-personal",
+                  ownerKind: "user" as const,
+                  ownerId: "user-me",
+                  roomId: "room-personal",
+                  label: "Personal",
+                  effectiveRole: "owner" as const,
+                  kind: "personal" as const,
+                  hostCount: 2,
+                  providerHandle: null,
+                },
+              ]
+            : []),
         ],
       }),
       "providers.list": () => ({ providers: [], native: null }),

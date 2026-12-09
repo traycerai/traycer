@@ -9,9 +9,9 @@ import {
   usePersonalHostScope,
 } from "@/components/settings/host-scope/use-host-scope";
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   answerHostList,
+  listNoPersonalEnvironment,
   registerSweepHarness,
   settle,
   sweepTree,
@@ -119,7 +119,12 @@ describe("Settings served by Traycer cloud, with no computer running Personal", 
     });
     render(sweepTree(createElement(Window)));
     await settle();
-    expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+    // The window waits rather than open on Personal or on a computer.
+    expect(
+      screen
+        .getByTestId("environment-picker-trigger")
+        .getAttribute("aria-label"),
+    ).toBe("Choose settings");
 
     await userEvent.click(screen.getByTestId("environment-picker-trigger"));
     expect(
@@ -139,5 +144,27 @@ describe("Settings served by Traycer cloud, with no computer running Personal", 
     ).toBeNull();
     expect(screen.getByTestId("environment-picker-local-away-x")).toBeTruthy();
     expect(screen.getByTestId("environment-picker-local-away-y")).toBeTruthy();
+    expect(
+      screen.getByTestId("environment-picker-trigger").textContent,
+    ).toContain("Away X");
+  });
+
+  it("opens on the first away computer for an account that has never used Personal", async () => {
+    listNoPersonalEnvironment();
+    answerHostList(() => []);
+    render(sweepTree(createElement(Window)));
+    await settle();
+
+    expect(
+      screen.getByTestId("environment-picker-trigger").textContent,
+    ).toContain("Away X");
+    expect(screen.getByRole("list", { name: "Hosts" }).textContent).toBe(
+      "Away X",
+    );
+    expect(screen.queryByText("Couldn't load your hosts")).toBeNull();
+    await userEvent.click(screen.getByTestId("environment-picker-trigger"));
+    expect(
+      screen.queryByTestId("environment-picker-computers-failed"),
+    ).toBeNull();
   });
 });

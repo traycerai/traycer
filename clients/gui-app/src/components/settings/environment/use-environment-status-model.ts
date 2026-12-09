@@ -74,10 +74,6 @@ function sameRunningMembers(
   return (
     held.state === next.state &&
     held.hosts.length === next.hosts.length &&
-    held.hosts.every(
-      (host, index) =>
-        host.hostId === next.hosts[index]?.hostId &&
-        host.kind === next.hosts[index]?.kind,
-    )
+    held.hosts.every((host, index) => host.hostId === next.hosts[index]?.hostId)
   );
 }

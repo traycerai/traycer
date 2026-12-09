@@ -220,7 +220,7 @@ export function personalSubtitle(names: readonly string[]): string {
 /** Personal's host list, as the computer rows and the default read it. */
 interface PersonalRunning {
   readonly state: HostsRunningConfiguration["state"];
-  readonly hosts: readonly Pick<RunningHost, "hostId" | "kind">[];
+  readonly hosts: readonly Pick<RunningHost, "hostId">[];
 }
 
 export function environmentPickerModel(input: {
@@ -276,23 +276,23 @@ export function environmentPickerModel(input: {
 
 /**
  * The default while no computer serves this window (Traycer cloud, or a
- * desktop whose own computer is off). When no computer runs Personal, the
- * account's computers still run their own settings, so the window opens on
- * the first of them, in the dropdown's order. While Personal's list cannot be
- * read it waits rather than open an empty Personal that may be wrong.
+ * desktop whose own computer is off). It waits until Personal's list has
+ * answered, so Settings never opens on Personal and then moves, and while the
+ * list cannot be read, rather than open an empty Personal that may be wrong.
+ * Any host on Personal keeps Personal. Otherwise the account's computers
+ * still run their own settings, so the window opens on the first of them, in
+ * the dropdown's order, by the rule a window's own computer follows: a row
+ * too old to show, or one already partly moved, is not opened on.
  */
 function noWindowHostDefault(
   running: PersonalRunning,
   localRows: readonly LocalPickerRow[],
 ): EnvironmentPick {
-  if (running.state === "failed") return UNRESOLVED_PICK;
-  if (
-    running.state !== "ready" ||
-    running.hosts.some((host) => host.kind === "personal")
-  ) {
-    return PERSONAL_PICK;
-  }
-  const first = localRows.find((row) => !row.needsUpdate);
+  if (running.state !== "ready") return UNRESOLVED_PICK;
+  if (running.hosts.length > 0) return PERSONAL_PICK;
+  const first = localRows.find(
+    (row) => !row.needsUpdate && row.defaultsToLocal,
+  );
   return first === undefined
     ? PERSONAL_PICK
     : { kind: "local", hostId: first.hostId, hostName: first.name };
@@ -303,7 +303,8 @@ function noWindowHostDefault(
  * own status is unknown, still has a row the person can pick: it says the
  * computer cannot be reached, offers no move, and its pages show it away.
  * Only while Personal's host list has answered without it (its settings have
- * not moved), and never for a team's computer.
+ * not moved, so as far as is known nothing has, and it can be the default),
+ * and never for a team's computer.
  */
 function awayPickerRows(input: {
   readonly hosts: readonly HostScopeOption[];
@@ -330,7 +331,7 @@ function awayPickerRows(input: {
       subtitle: unreachableNoticeTitle(host),
       verb: null,
       needsUpdate: false,
-      defaultsToLocal: false,
+      defaultsToLocal: true,
     }));
 }
 

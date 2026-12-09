@@ -23,6 +23,22 @@ const PERSONAL_LIST_UNANSWERED = {
   accountHosts: [],
 } as const;
 
+const awayComputer = (hostId: string, name: string) =>
+  hostScopeOptionFixture({
+    hostId,
+    name,
+    isLocalMachine: false,
+    isActive: false,
+    connectable: false,
+    health: {
+      state: "offline",
+      label: "Offline",
+      detail: null,
+      tone: "idle",
+      live: false,
+    },
+  });
+
 const V11 = { major: 1, minor: 1 } as const;
 const V10 = { major: 1, minor: 0 } as const;
 
@@ -241,46 +257,32 @@ describe("environmentPickerModel", () => {
         ["old", V11],
         ["other", V11],
       ]),
+      // Personal's list has answered, and an away computer is listed too: the
+      // window's own host still decides.
+      running: { state: "ready" as const, hosts: [] },
+      accountHosts: [awayComputer("away", "Away")],
     };
     expect(
       environmentPickerModel({
-        ...PERSONAL_LIST_UNANSWERED,
         ...input,
         windowHostId: "old",
       }).defaultPick,
     ).toEqual({ kind: "local", hostId: "old", hostName: "Old laptop" });
     expect(
       environmentPickerModel({
-        ...PERSONAL_LIST_UNANSWERED,
         ...input,
         windowHostId: "elsewhere",
       }).defaultPick,
     ).toEqual(UNRESOLVED_PICK);
     expect(
       environmentPickerModel({
-        ...PERSONAL_LIST_UNANSWERED,
         ...input,
         windowHostId: null,
       }).defaultPick,
-    ).toEqual(PERSONAL_PICK);
+    ).toEqual({ kind: "local", hostId: "old", hostName: "Old laptop" });
   });
 
   describe("with no computer serving this window", () => {
-    const awayComputer = (hostId: string, name: string) =>
-      hostScopeOptionFixture({
-        hostId,
-        name,
-        isLocalMachine: false,
-        isActive: false,
-        connectable: false,
-        health: {
-          state: "offline",
-          label: "Offline",
-          detail: null,
-          tone: "idle",
-          live: false,
-        },
-      });
     const accountHosts = [
       awayComputer("x", "Away X"),
       awayComputer("y", "Away Y"),
@@ -315,6 +317,74 @@ describe("environmentPickerModel", () => {
       expect(
         environmentPickerModel({ ...input, running: listed(["z"]) })
           .defaultPick,
+      ).toEqual(PERSONAL_PICK);
+    });
+
+    it("opens on Personal when only a sandbox runs it", () => {
+      // Sandboxes count: Personal's settings are on a host, so no computer's own
+      // settings are the account's.
+      const onSandbox = {
+        state: "ready" as const,
+        hosts: [{ hostId: "sbx", kind: "sandbox" as const }],
+      };
+      expect(
+        environmentPickerModel({ ...input, running: onSandbox }).defaultPick,
+      ).toEqual(PERSONAL_PICK);
+    });
+
+    it("waits while Personal's list has not answered", () => {
+      const model = environmentPickerModel({
+        ...input,
+        running: { state: "loading", hosts: [] },
+      });
+
+      expect(model.localRows).toEqual([]);
+      expect(model.defaultPick).toEqual(UNRESOLVED_PICK);
+    });
+
+    it("skips a computer that needs an update for the next one", () => {
+      const model = environmentPickerModel({
+        ...input,
+        hosts: [OLD_LAPTOP],
+        statuses: statusMap([["old", awaiting]]),
+        versions: new Map([["old", V10]]),
+        running: listed([]),
+      });
+
+      expect(
+        model.localRows.map((row) => [row.hostId, row.needsUpdate]),
+      ).toEqual([
+        ["old", true],
+        ["x", false],
+        ["y", false],
+      ]);
+      expect(model.defaultPick).toEqual({
+        kind: "local",
+        hostId: "x",
+        hostName: "Away X",
+      });
+    });
+
+    it("skips a partly moved computer for the next one, and opens on Personal when none is left", () => {
+      const partly = {
+        ...input,
+        hosts: [OLD_LAPTOP],
+        statuses: statusMap([["old", partlyMovedStopped]]),
+        versions: new Map([["old", V11]]),
+        running: listed([]),
+      };
+      const withAway = environmentPickerModel(partly);
+      expect(withAway.localRows[0]).toMatchObject({
+        hostId: "old",
+        defaultsToLocal: false,
+      });
+      expect(withAway.defaultPick).toEqual({
+        kind: "local",
+        hostId: "x",
+        hostName: "Away X",
+      });
+      expect(
+        environmentPickerModel({ ...partly, accountHosts: [] }).defaultPick,
       ).toEqual(PERSONAL_PICK);
     });
 

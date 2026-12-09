@@ -832,14 +832,17 @@ listed and its status has answered. The picker shows a spinner, and every
 Environment page waits without mounting its editors. Failed host lists reuse
 `HostScopeGate`; failed status reads show the existing settings read error and
 Retry. An answered host keeps its Local or Personal default. A window with no
-host (Traycer cloud serves, or the desktop's own computer is off) defaults to
-Personal while a computer runs Personal; when none does, the account's
-computers still run their own settings, so it opens on the first computer row
-in the dropdown's order (status rows, then computers away since the app
-opened). While Personal's host list cannot be read, that window's default
-waits, and the dropdown shows "Couldn't load your hosts" with Try again where
-the computer rows go. A listed sandbox defaults to Personal without a Local
-status read. The stored default belongs to the window host it was derived for;
+host (Traycer cloud serves, or the desktop's own computer is off) waits until
+Personal's host list has answered, so it never opens on Personal and then
+moves. Any host on Personal, computer or sandbox, keeps Personal. When none
+is, the account's computers still run their own settings, so it opens on the
+first computer row in the dropdown's order (status rows, then computers away
+since the app opened), by the window computer's own rule: a row too old to
+show, or one already partly moved, is not opened on. An account that has never
+used Personal (authn creates it on first use) has an answered, empty list.
+While Personal's host list cannot be read, that window's default waits, and
+the dropdown shows "Couldn't load your hosts" with Try again where the computer
+rows go. A listed sandbox defaults to Personal without a Local status read. The stored default belongs to the window host it was derived for;
 a host change makes readers unresolved immediately, before upkeep runs.
 An explicit choice still takes precedence.
 A pending Settings host entry waits for a reachable computer's failed status
