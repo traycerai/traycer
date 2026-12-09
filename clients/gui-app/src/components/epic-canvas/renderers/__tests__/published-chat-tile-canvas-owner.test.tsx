@@ -38,6 +38,7 @@ import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-t
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
 import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { isEpicParked } from "@/lib/epics/epic-parking";
@@ -609,6 +610,114 @@ describe("TabGroupView with the live and published chat renderers", () => {
     ).not.toBeNull();
     expect(screen.queryByRole("button", { name: /^Send/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Skip/ })).toBeNull();
+  });
+
+  it("holds a feedback draft's controls disabled and says it is unavailable in one's own copy of a chat whose computer cannot be reached", async () => {
+    createCanvasAuthority("dead");
+    mockUseHostReachability.mockReturnValue({
+      status: "unreachable",
+      hostLabel: "Owner's computer",
+    });
+    await clearChatPartCache(undefined);
+    await publishCohort([
+      publishedToolCall("feedback-draft-1", {
+        feedbackDraft: PENDING_FEEDBACK_DRAFT,
+      }),
+    ]);
+    openCanvasChat(publishedCanvasChat(POOL_ID));
+    renderCanvas();
+    await advanceLegendListTime(0);
+
+    const diagnostics = await screen.findByText("Include diagnostic data");
+    const card = diagnostics.closest("div.flex-col.gap-2");
+    if (!(card instanceof HTMLElement)) throw new Error("expected the card");
+    for (const name of [/^Send/, /^Skip/, /^View/]) {
+      expect(
+        within(card).getByRole("button", { name }).hasAttribute("disabled"),
+      ).toBe(true);
+    }
+    expect(within(card).getByRole("checkbox").hasAttribute("disabled")).toBe(
+      true,
+    );
+    expect(
+      within(card)
+        .getByRole("button", { name: /^Send/ })
+        .querySelector('[aria-hidden="true"]'),
+    ).toBeNull();
+    expect(
+      screen.getByText(
+        "This feedback draft is unavailable. Try again when its computer is connected.",
+      ),
+    ).not.toBeNull();
+    expect(screen.queryByText("This session is read-only.")).toBeNull();
+    expect(
+      runtime.messenger?.calls.filter((call) =>
+        call.method.startsWith("chat.feedbackDraft."),
+      ),
+    ).toEqual([]);
+  });
+
+  it.each(["checking", "host-starting"] as const)(
+    "says the session is read-only, with no Send or Skip and no unavailable line, on a feedback draft in one's own copy whose computer reads %s",
+    async (status) => {
+      createCanvasAuthority("dead");
+      mockUseHostReachability.mockReturnValue({
+        status,
+        hostLabel: "Owner's computer",
+      });
+      await clearChatPartCache(undefined);
+      await publishCohort([
+        publishedToolCall("feedback-draft-1", {
+          feedbackDraft: PENDING_FEEDBACK_DRAFT,
+        }),
+      ]);
+      openCanvasChat(publishedCanvasChat(POOL_ID));
+      renderCanvas();
+      await advanceLegendListTime(0);
+
+      expect(
+        await screen.findByText("This session is read-only."),
+      ).not.toBeNull();
+      expect(screen.queryByRole("button", { name: /^Send/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Skip/ })).toBeNull();
+      expect(
+        screen.queryByText(
+          "This feedback draft is unavailable. Try again when its computer is connected.",
+        ),
+      ).toBeNull();
+    },
+  );
+
+  it("keeps the read-only line and no buttons on a feedback draft in someone else's copy whose computer cannot be reached", async () => {
+    createCanvasAuthority("dead");
+    mockUseHostReachability.mockReturnValue({
+      status: "unreachable",
+      hostLabel: "Owner's computer",
+    });
+    useAuthStore.setState({
+      profile: { userId: "u-2", userName: "Other", email: "u2@example.test" },
+      contextMetadata: { userId: "u-2", username: "Other" },
+    });
+    await clearChatPartCache(undefined);
+    await publishCohort([
+      publishedToolCall("feedback-draft-1", {
+        feedbackDraft: PENDING_FEEDBACK_DRAFT,
+      }),
+    ]);
+    openCanvasChat(publishedCanvasChat(POOL_ID));
+    renderCanvas();
+    await advanceLegendListTime(0);
+
+    expect(
+      await screen.findByText("This session is read-only."),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /^Send/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Skip/ })).toBeNull();
+    expect(
+      screen.queryByText(
+        "This feedback draft is unavailable. Try again when its computer is connected.",
+      ),
+    ).toBeNull();
   });
 
   it("draws an MCP App's own row, not the plain tool row, in a published copy", async () => {

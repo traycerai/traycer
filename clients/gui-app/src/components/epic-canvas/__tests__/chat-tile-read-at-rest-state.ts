@@ -23,6 +23,21 @@ export const directoryState: { reading: DirectoryReading } = {
   reading: { entries: undefined, loading: true },
 };
 
+const directoryListeners = new Set<() => void>();
+
+/** Subscribes the mocked reading the way the real one is: a new reading redraws its readers. */
+export function subscribeDirectoryReading(listener: () => void): () => void {
+  directoryListeners.add(listener);
+  return () => {
+    directoryListeners.delete(listener);
+  };
+}
+
+export function publishDirectoryReading(reading: DirectoryReading): void {
+  directoryState.reading = reading;
+  for (const listener of directoryListeners) listener();
+}
+
 export function requireSpine(): HostClient<HostRpcRegistry> {
   if (readAtRestState.peers === null) throw new Error("No peers mounted");
   return readAtRestState.peers.spine;

@@ -6,7 +6,10 @@ import {
 } from "@/lib/sandboxes/chat-sandbox-state";
 import { PendingSandboxSendForChat } from "@/components/sandboxes/pending-sandbox-sends";
 import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
-import { PublishedFeedbackDraftContext } from "@/components/chat/segments/published-feedback-draft-context";
+import {
+  PublishedFeedbackDraftContext,
+  type PublishedFeedbackDraft,
+} from "@/components/chat/segments/published-feedback-draft-context";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { use, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
@@ -325,6 +328,23 @@ function copyOwnerLabel(
     case "unreachable":
       return state.sandbox.displayName;
   }
+}
+
+/** How the copy's feedback-draft cards are drawn ({@link PublishedFeedbackDraft}). */
+function publishedFeedbackDraft(
+  owner: PublishedChatOwner,
+): PublishedFeedbackDraft {
+  if (owner.sandbox.composer.kind === "wake") return "held";
+  // One's own chat on a computer that cannot be reached: the draft waits for
+  // that computer, so its controls stay in view, disabled, and say so.
+  if (
+    owner.lockFacts.ownedByViewer &&
+    owner.sandboxState.kind === "none" &&
+    owner.reachability.status === "unreachable"
+  ) {
+    return "unavailable";
+  }
+  return "read-only";
 }
 
 /** The copy's own sentence, unless the sandbox's one line says it instead. */
@@ -666,11 +686,7 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
           tabId={props.viewTabId}
           owner={owner}
         >
-          <PublishedFeedbackDraftContext
-            value={
-              owner.sandbox.composer.kind === "wake" ? "held" : "read-only"
-            }
-          >
+          <PublishedFeedbackDraftContext value={publishedFeedbackDraft(owner)}>
             <ChatTileSessionView
               cloudChat={matchingCloudChat ?? undefined}
               ownerHostId={node.ownerHostId}
@@ -743,11 +759,7 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
           tabId={props.viewTabId}
           owner={owner}
         >
-          <PublishedFeedbackDraftContext
-            value={
-              owner.sandbox.composer.kind === "wake" ? "held" : "read-only"
-            }
-          >
+          <PublishedFeedbackDraftContext value={publishedFeedbackDraft(owner)}>
             <ChatTileSessionView
               cloudChat={matchingCloudChat ?? undefined}
               ownerHostId={node.ownerHostId}

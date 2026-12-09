@@ -345,6 +345,24 @@ describe("FeedbackDraftCard", () => {
     expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
   });
 
+  it("ends a failed send's reason with one period when the host's reason already ends in one", () => {
+    renderCard(
+      {
+        ...PENDING,
+        state: "failed",
+        decidedAt: 5,
+        failureReason: "Feedback reporting is not configured on this host.",
+      },
+      SCOPE,
+    );
+
+    expect(
+      screen.getByText(
+        "Not sent: Feedback reporting is not configured on this host. You can try again.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("holds Send and Skip while a decision on the draft is out from elsewhere", async () => {
     renderCard(PENDING, SCOPE);
     void decideCardDraft(new Promise(() => {}));

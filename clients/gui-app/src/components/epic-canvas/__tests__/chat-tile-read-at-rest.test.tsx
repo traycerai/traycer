@@ -76,7 +76,7 @@ import {
   evictActivityGroupOpenStores,
 } from "@/stores/chats/activity-group-open-store-core";
 import {
-  directoryState,
+  publishDirectoryReading,
   readAtRestState,
   tabHostState,
 } from "./chat-tile-read-at-rest-state";
@@ -140,14 +140,18 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importActual) => ({
   }),
 }));
 // The reachability reading's one source: the host directory as the chat
-// computer's entry stands in it (see `computerIs`).
+// computer's entry stands in it (see `computerIs`), redrawing its readers
+// when it moves.
 vi.mock("@/hooks/host/use-host-directory-reading", async (importActual) => {
   const state = await import("./chat-tile-read-at-rest-state");
+  const { useSyncExternalStore } = await import("react");
+  const read = () => state.directoryState.reading;
   return {
     ...(await importActual<
       typeof import("@/hooks/host/use-host-directory-reading")
     >()),
-    useHostDirectoryReading: () => state.directoryState.reading,
+    useHostDirectoryReading: () =>
+      useSyncExternalStore(state.subscribeDirectoryReading, read, read),
   };
 });
 vi.mock("@/hooks/host/use-host-client-for-host-id", async (importActual) => {
@@ -592,7 +596,9 @@ function computerIs(reachability: ComputerReachability): void {
     checking: { entries: undefined, loading: true },
     "host-starting": { entries: [], loading: false },
   };
-  directoryState.reading = readings[reachability];
+  act(() => {
+    publishDirectoryReading(readings[reachability]);
+  });
 }
 
 beforeEach(() => {
@@ -1145,6 +1151,65 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
     expect(feedbackRequestsTo("pool")).toEqual([]);
   });
 
+  /** The card's four controls, which the unavailable line disables together. */
+  function expectUnavailableCard(): void {
+    expectHeldCard();
+    const card = feedbackCard();
+    expect(
+      within(card)
+        .getByRole("button", { name: "View" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(within(card).getByRole("checkbox").hasAttribute("disabled")).toBe(
+      true,
+    );
+    expect(screen.getByText(FEEDBACK_UNAVAILABLE)).not.toBeNull();
+  }
+
+  it("holds the controls and says it is unavailable when the computer becomes unreachable while the session stays attached to it", async () => {
+    await openDraftLive(ADMITTED_SAVED_CREATOR_ACCESS, {});
+    await waitFor(() => {
+      expect(feedbackButton("Send").hasAttribute("disabled")).toBe(false);
+    });
+
+    computerIs("unreachable");
+
+    await screen.findByText(FEEDBACK_UNAVAILABLE);
+    expectUnavailableCard();
+    expect(feedbackRequestsTo("computer")).toEqual([]);
+    expect(feedbackRequestsTo("pool")).toEqual([]);
+  });
+
+  it("makes the card live again when that computer is reachable again, and Send decides on it", async () => {
+    await openDraftLive(ADMITTED_SAVED_CREATOR_ACCESS, {
+      "chat.feedbackDraft.decide": () => ({
+        kind: "settled",
+        feedbackDraft: {
+          ...PENDING_FEEDBACK_DRAFT,
+          state: "sent",
+          decidedAt: 6,
+        },
+      }),
+    });
+    computerIs("unreachable");
+    await screen.findByText(FEEDBACK_UNAVAILABLE);
+
+    computerIs("reachable");
+
+    await waitFor(() => {
+      expect(feedbackButton("Send").hasAttribute("disabled")).toBe(false);
+    });
+    expect(screen.queryByText(FEEDBACK_UNAVAILABLE)).toBeNull();
+    fireEvent.click(feedbackButton("Send"));
+
+    await waitFor(() => {
+      expect(feedbackRequestsTo("computer")).toEqual([
+        "chat.feedbackDraft.decide",
+      ]);
+    });
+    expect(feedbackRequestsTo("pool")).toEqual([]);
+  });
+
   it("keeps View pressable while a Send is in flight", async () => {
     await openDraftLive(ADMITTED_SAVED_CREATOR_ACCESS, {
       "chat.feedbackDraft.decide": () => new Promise(() => undefined),
@@ -1183,6 +1248,23 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
     ).not.toBeNull();
     expect(screen.queryByText("Include diagnostic data")).toBeNull();
     expect(feedbackRequestsTo("computer")).toEqual([]);
+  });
+
+  it("keeps telling a viewer who cannot act that only someone who can may send it when the computer becomes unreachable", async () => {
+    await openDraftLive(POOL_VIEWER_ACCESS, {});
+    await screen.findByText(
+      "Only someone who can act in this chat can send it.",
+    );
+
+    computerIs("unreachable");
+
+    expect(
+      screen.getByText("Only someone who can act in this chat can send it."),
+    ).not.toBeNull();
+    expect(screen.queryByText("Include diagnostic data")).toBeNull();
+    expect(screen.queryByText(FEEDBACK_UNAVAILABLE)).toBeNull();
+    expect(feedbackRequestsTo("computer")).toEqual([]);
+    expect(feedbackRequestsTo("pool")).toEqual([]);
   });
 });
 
