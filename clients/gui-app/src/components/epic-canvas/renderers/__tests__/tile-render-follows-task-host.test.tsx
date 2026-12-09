@@ -28,6 +28,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import {
+  recordNegotiatedHostManifest,
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -317,15 +318,18 @@ function bytesOf(text: string) {
   } as const;
 }
 
-const COMPUTER_HOLDS = [
-  "epic.readArtifactObject",
-  "epic.listFileArtifactVersions",
-  "epic.listHtmlArtifactVersions",
-  "epic.artifactVersions.list",
-  "epic.artifactVersions.getBlob",
-  "epic.deletedArtifacts.list",
-  "epic.deletedArtifacts.revive",
-];
+// A current computer: the Deleted artifacts tile reads only a host that
+// negotiated the whole recovery surface at its second major.
+const COMPUTER_HOLDS = {
+  "epic.readArtifactObject": { major: 1, minor: 0 },
+  "epic.listFileArtifactVersions": { major: 1, minor: 0 },
+  "epic.listHtmlArtifactVersions": { major: 1, minor: 0 },
+  "epic.artifactVersions.list": { major: 1, minor: 0 },
+  "epic.artifactVersions.getBlob": { major: 1, minor: 0 },
+  "epic.deletedArtifacts.list": { major: 2, minor: 0 },
+  "epic.deletedArtifacts.read": { major: 2, minor: 0 },
+  "epic.deletedArtifacts.revive": { major: 2, minor: 0 },
+};
 
 /** A computer "A" that answers in its own words, and the pool in its own. */
 function startPeers(): void {
@@ -348,7 +352,7 @@ function startPeers(): void {
     },
   });
   taskHostState.spine = peers.spine;
-  recordNegotiatedHostMethods(A, COMPUTER_HOLDS);
+  recordNegotiatedHostManifest(A, COMPUTER_HOLDS);
   recordNegotiatedHostMethods(POOL_HOST_ID, ["epic.readArtifactObject"]);
 }
 
