@@ -763,7 +763,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     teamHomeSession.emit(snapshotFrame(), null);
     teamSandboxSession.emit(snapshotFrame(), null);
 
-    expect(registry.forgetLoginsOnEveryHost()).toBe(0);
+    expect(registry.forgetLoginsOnEveryHost("user-1")).toBe(0);
     expect(sandboxSession.framesOfKind("forgetLogins")).toEqual([]);
     expect(teamHomeSession.framesOfKind("forgetLogins")).toEqual([]);
     expect(teamSandboxSession.framesOfKind("forgetLogins")).toEqual([]);

@@ -55,7 +55,15 @@ export interface JarRecorder {
   /** The primary jar's unanswered removals the port keeps, oldest first. */
   readonly primaryRemovals: BrowserPrimaryUnansweredRemoval[];
   ledger: BrowserForgetLedger;
+  /** What the ledger every account shared still owes each home, or null. */
+  legacyForgets: BrowserForgetLedger | null;
+  /**
+   * The account whose jar and ledger `primary` holds. The jar is read, and
+   * its digest and deltas reach a stream, only for this account.
+   */
+  jarAccount: string;
   emitLedgerChange: () => void;
+  /** A delta of the jar of {@link jarAccount}. */
   emitDelta: (delta: BrowserPrimaryProfileDelta) => void;
   readonly port: BrowserSessionsJarPort;
   /**
@@ -95,7 +103,9 @@ export interface JarRecorder {
 
 export function createJarRecorder(): JarRecorder {
   const ledgerListeners = new Set<() => void>();
-  const deltaListeners = new Set<(delta: BrowserPrimaryProfileDelta) => void>();
+  const deltaListeners = new Set<
+    (delta: BrowserPrimaryProfileDelta, userId: string) => void
+  >();
   const pendingCaptures: Array<() => void> = [];
   let barrierWaiters: Array<() => void> = [];
   /**
@@ -149,21 +159,29 @@ export function createJarRecorder(): JarRecorder {
       for (const resolve of waiters) resolve();
     },
     ledger: { forgetAllAt: null, domains: [], revision: 0 },
+    legacyForgets: null,
+    jarAccount: "user-1",
     emitLedgerChange: () => {
       for (const listener of ledgerListeners) listener();
     },
     emitDelta: (delta) => {
-      for (const listener of deltaListeners) listener(delta);
+      for (const listener of deltaListeners) {
+        listener(delta, recorder.jarAccount);
+      }
     },
     port: {
-      capturePrimaryProfile: () => readPrimaryProfile(),
+      capturePrimaryProfile: (userId) =>
+        userId === recorder.jarAccount
+          ? readPrimaryProfile()
+          : Promise.resolve(null),
       // No barrier held by default: a host-issued capture (and the final
       // capture) reads at once. A suite that sets `deferBarrier` holds every
       // awaiter open until it calls `releaseBarrier`. `waitMs === null` waits
       // however long the barrier holds; a bounded wait answers `null` - and
       // counts a bounded-wait timeout - if `releaseBarrier` has not been
       // called by then.
-      capturePrimaryProfileBehindBarrier: (waitMs) => {
+      capturePrimaryProfileBehindBarrier: (userId, waitMs) => {
+        if (userId !== recorder.jarAccount) return Promise.resolve(null);
         if (!recorder.deferBarrier) return readPrimaryProfile();
         if (waitMs === null) {
           return new Promise<BrowserPrimaryProfileCaptureResult | null>(
@@ -222,7 +240,8 @@ export function createJarRecorder(): JarRecorder {
           jarEligible: true,
         });
       },
-      readForgetLedger: () => recorder.ledger,
+      readForgetLedger: (userId) =>
+        userId === recorder.jarAccount ? recorder.ledger : null,
       // The ledger's per-connection watermark: the highest ack this
       // connection made, worth no more than what it was sent.
       readForgetLedgerAck: (connectionId) =>
@@ -257,8 +276,8 @@ export function createJarRecorder(): JarRecorder {
         if (index >= 0) recorder.primaryRemovals.splice(index, 1);
         return Promise.resolve();
       },
-      recordForgetLedgerAck: (ack) => {
-        recorder.acks.push(ack);
+      recordForgetLedgerAck: ({ userId, ...ack }) => {
+        if (userId === recorder.jarAccount) recorder.acks.push(ack);
         return Promise.resolve();
       },
       releaseForgetLedgerConnection: (connectionId) => {
@@ -272,7 +291,8 @@ export function createJarRecorder(): JarRecorder {
           },
         };
       },
-      readLegacyForgets: () => null,
+      readLegacyForgets: (userId) =>
+        userId === recorder.jarAccount ? recorder.legacyForgets : null,
       recordLegacyForgetAck: () => Promise.resolve(),
       onPrimaryProfileDelta: (listener) => {
         deltaListeners.add(listener);

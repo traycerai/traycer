@@ -51,6 +51,8 @@ const fixture = vi.hoisted(() => ({
   saveLogins: true,
   /** Each site this desktop's own jar removed a cookie of, in order. */
   primaryRemovals: [] as string[],
+  /** The account main has verified, whose jar `primary` is; null signed out. */
+  verifiedUserId: null as string | null,
   userDataDir: "/tmp/traycer-desktop-seed-test-0",
 }));
 
@@ -282,7 +284,15 @@ function makeBridge() {
       },
     },
     authSession: {
-      get: () => ({ status: "signed-out", token: null, profile: null }),
+      get: () =>
+        fixture.verifiedUserId === null
+          ? { status: "signed-out", token: null, profile: null }
+          : {
+              status: "signed-in",
+              verified: true,
+              token: "token",
+              profile: { userId: fixture.verifiedUserId },
+            },
       on: vi.fn(),
       off: vi.fn(),
     },
@@ -338,7 +348,11 @@ async function seedInto(
     cookies,
     origins,
     forgetLedgerAcked: await ackedOnArrival(),
-    primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+    primaryJar: {
+      userId: null,
+      unansweredRemovalSites: null,
+      removalGeneration: 0,
+    },
     homePartition: null,
   });
 }
@@ -480,6 +494,7 @@ describe("createElectronTab storage seed", () => {
     fixture.connectionId = "connection-1";
     fixture.saveLogins = true;
     fixture.primaryRemovals = [];
+    fixture.verifiedUserId = null;
     // A fresh userData directory and module registry per test: the forget
     // ledger is real and persists both on disk and in module state, so the
     // custody marks one test records must not decide the next test's
@@ -528,7 +543,11 @@ describe("createElectronTab storage seed", () => {
           cookies: [seedCookie("sid", {})],
           origins: [],
           forgetLedgerAcked: 0,
-          primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+          primaryJar: {
+            userId: null,
+            unansweredRemovalSites: null,
+            removalGeneration: 0,
+          },
           homePartition: null,
         },
         connectionId: fixture.connectionId,
@@ -646,7 +665,11 @@ describe("createElectronTab storage seed", () => {
         cookies: [seedCookie("sid", {})],
         origins: [ORIGIN],
         forgetLedgerAcked: await ackedOnArrival(),
-        primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+        primaryJar: {
+          userId: null,
+          unansweredRemovalSites: null,
+          removalGeneration: 0,
+        },
         homePartition: null,
       };
       // The home prunes and acks while the tab is still being placed.
@@ -759,6 +782,7 @@ describe("createElectronTab storage seed", () => {
     const primaryJarOnArrival = (
       unansweredRemovalSites: readonly string[] | null,
     ): BrowserViewPrimaryJarGate => ({
+      userId: fixture.verifiedUserId,
       unansweredRemovalSites,
       removalGeneration: fixture.primaryRemovals.length,
     });
@@ -837,6 +861,7 @@ describe("createElectronTab storage seed", () => {
     });
 
     it("lands nothing from an observed sign-in for a site this jar removed: unanswered when it arrived, or removed since", async () => {
+      fixture.verifiedUserId = "user-1";
       await registerSeedPath();
       const jar = sessionsJar.latest;
       if (jar === null) throw new Error("The stream owner was given no jar");
@@ -862,6 +887,67 @@ describe("createElectronTab storage seed", () => {
       expect(fixture.merged).toEqual([]);
 
       await observe("connection-3", primaryJarOnArrival(["other.test"]));
+      expect(fixture.merged).toEqual([{ name: "sid", domain: "example.test" }]);
+    });
+
+    it("lands a seed only in the jar of the account its home's stream was opened for", async () => {
+      fixture.verifiedUserId = "user-2";
+      const { apply, isStaleAtAcceptance } = await registerSeedPath();
+      const { ensureBrowserViewSessionForPartition } =
+        await import("../../browser-view/browser-session");
+      const durable = ensureBrowserViewSessionForPartition(
+        fixture.durablePartition,
+      );
+      const seedFrom = async (userId: string): Promise<BrowserViewSeed> => ({
+        cookies: [seedCookie("sid", {})],
+        origins: [ORIGIN],
+        forgetLedgerAcked: await ackedOnArrival(),
+        primaryJar: { ...primaryJarOnArrival([]), userId },
+        homePartition: null,
+      });
+
+      // A home of the account signed out before this one, its stream not
+      // yet restarted.
+      const fromUser1 = await seedFrom("user-1");
+      expect(await apply(durable, fromUser1)).toBeNull();
+      expect(isStaleAtAcceptance(durable, fromUser1)).toBe(true);
+      expect(fixture.merged).toEqual([]);
+      expect(fixture.retained).toEqual([]);
+      expect(await seedRefusalLines()).toEqual([
+        refusalLine("account-changed"),
+      ]);
+
+      const fromUser2 = await seedFrom("user-2");
+      expect(await apply(durable, fromUser2)).toEqual({
+        cookies: [],
+        origins: [ORIGIN],
+      });
+      expect(isStaleAtAcceptance(durable, fromUser2)).toBe(false);
+      expect(fixture.merged).toEqual([{ name: "sid", domain: "example.test" }]);
+    });
+
+    it("lands an observed sign-in only in the jar of the account its home's stream was opened for", async () => {
+      fixture.verifiedUserId = "user-1";
+      await registerSeedPath();
+      const jar = sessionsJar.latest;
+      if (jar === null) throw new Error("The stream owner was given no jar");
+      const observeFor = (
+        userId: string,
+        connectionId: string,
+      ): Promise<void> =>
+        jar.applyObservedProfile({
+          connectionId,
+          forgetLedgerAcked: 0,
+          primaryJar: { ...primaryJarOnArrival([]), userId },
+          hostId: "host-1",
+          domain: "example.test",
+          cookies: [seedCookie("sid", {})],
+        });
+
+      await observeFor("user-2", "connection-1");
+      expect(fixture.merged).toEqual([]);
+
+      await observeFor("user-1", "connection-2");
       expect(fixture.merged).toEqual([{ name: "sid", domain: "example.test" }]);
     });
   });
@@ -902,7 +988,11 @@ describe("createElectronTab storage seed", () => {
           cookies: [seedCookie("sid", {})],
           origins: [ORIGIN],
           forgetLedgerAcked: 0,
-          primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+          primaryJar: {
+            userId: null,
+            unansweredRemovalSites: null,
+            removalGeneration: 0,
+          },
           homePartition: homePartitionOnArrival(networks, unanswered),
         };
         await after(networks);
@@ -932,7 +1022,11 @@ describe("createElectronTab storage seed", () => {
           cookies: [seedCookie("sid", {})],
           origins: [],
           forgetLedgerAcked: 0,
-          primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+          primaryJar: {
+            userId: null,
+            unansweredRemovalSites: null,
+            removalGeneration: 0,
+          },
           homePartition,
         });
       }
@@ -951,7 +1045,11 @@ describe("createElectronTab storage seed", () => {
         cookies: [seedCookie("sid", {})],
         origins: [ORIGIN],
         forgetLedgerAcked: 0,
-        primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+        primaryJar: {
+          userId: null,
+          unansweredRemovalSites: null,
+          removalGeneration: 0,
+        },
         homePartition: homePartitionOnArrival(networks, {}),
       };
       expect(await apply(HOME_PARTITION, seed)).toEqual({

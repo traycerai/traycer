@@ -247,6 +247,7 @@ function setup(
     connectionId,
     forgetLedgerAcked: () => 0,
     primaryJarGate: () => ({
+      userId: null,
       unansweredRemovalSites: null,
       removalGeneration: 0,
     }),
@@ -326,6 +327,7 @@ function setupWithNativeCapture(
     connectionId,
     forgetLedgerAcked: () => 0,
     primaryJarGate: () => ({
+      userId: null,
       unansweredRemovalSites: null,
       removalGeneration: 0,
     }),
@@ -708,7 +710,11 @@ describe("createElectronTabs", () => {
     expect(recorder.ensured[0]?.input.seedStorageState).toEqual({
       ...seed,
       forgetLedgerAcked: 0,
-      primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+      primaryJar: {
+        userId: null,
+        unansweredRemovalSites: null,
+        removalGeneration: 0,
+      },
       homePartition: null,
     });
     expect(sent).toHaveLength(1);
@@ -2169,6 +2175,7 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       connectionId: () => "connection-1",
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
+        userId: null,
         unansweredRemovalSites: null,
         removalGeneration: 0,
       }),
@@ -2244,6 +2251,7 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       connectionId: () => "connection-1",
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
+        userId: null,
         unansweredRemovalSites: null,
         removalGeneration: 0,
       }),
@@ -2287,6 +2295,7 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       connectionId: () => "conn-a",
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
+        userId: null,
         unansweredRemovalSites: null,
         removalGeneration: 0,
       }),
@@ -2308,6 +2317,7 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       connectionId: () => "conn-b",
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
+        userId: null,
         unansweredRemovalSites: null,
         removalGeneration: 0,
       }),

@@ -1268,6 +1268,7 @@ describe("remote-network IPC wiring", () => {
       connectionId: () => "connection-1",
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
+        userId: null,
         unansweredRemovalSites: null,
         removalGeneration: 0,
       }),
@@ -1430,6 +1431,40 @@ describe("remote-network IPC wiring", () => {
       throwawayClearsBefore: 2,
     });
     expect(throwaway.clearStorageDataCalls).toBe(2);
+  });
+
+  it("places a tab on the throwaway jar only once the clear of an account change made during its retry has run", async () => {
+    const { bridge, setSavedLogins } = registerSignedIn();
+    const throwaway = getOrCreateSession(THROWAWAY);
+    const stream = tabStream("local-host", false);
+    await setSavedLogins({}, false);
+    state.failingClears.add(THROWAWAY);
+    bridge.setAuth(signedIn("user-b", "tok-b"));
+    await vi.waitFor(() => expect(throwaway.clearStorageDataCalls).toBe(2));
+    state.failingClears.clear();
+
+    // Placing the tab tries the clear again, held open here.
+    state.deferClearPartition = THROWAWAY;
+    stream.create("tab-1");
+    await vi.waitFor(() => expect(throwaway.clearStorageDataCalls).toBe(3));
+    const retry = state.releaseClear;
+    // Another account change meanwhile, its clear queued behind a toggle.
+    const toggle = Promise.withResolvers<void>();
+    state.recreateHold = toggle.promise;
+    const toggling = setSavedLogins({}, false);
+    bridge.setAuth(signedIn("user-c", "tok-c"));
+    retry?.();
+
+    // Not placed on the jar that clear has still to empty: tried again.
+    await vi.waitFor(() => expect(throwaway.clearStorageDataCalls).toBe(4));
+    expect(state.guestBirths).toEqual([]);
+
+    state.deferClearPartition = null;
+    state.releaseClear?.();
+    toggle.resolve();
+    await toggling;
+    await vi.waitFor(() => expect(state.guestBirths).toHaveLength(1));
+    expect(state.guestBirths[0]?.partition).toBe(THROWAWAY);
   });
 
   function homeRow(hostId: string, ownerId: string): HostDirectoryEntry {

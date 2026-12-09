@@ -269,19 +269,20 @@ export function registerBrowserViewIpc(
   };
   /**
    * Settles once the throwaway jar owes no clear: after the clear in flight,
-   * and after one more try when that one failed. Rejects when the try fails
-   * too, so the tab waiting on it is refused rather than placed on sign-ins
-   * from before.
+   * and after each further try while one is still owed - an account change
+   * during a try asks for another. Rejects when a try fails, so the tab
+   * waiting on it is refused rather than placed on sign-ins from before.
    */
   const throwawayJarEmptied = async (): Promise<void> => {
     await throwawayJarClearing;
-    if (!throwawayJarOwesClear()) return;
-    await clearThrowawayPrimaryJar((clear) => clear()).catch(
-      (error: unknown) => {
-        warnThrowawayJarClearFailed(error);
-        throw error;
-      },
-    );
+    while (throwawayJarOwesClear()) {
+      await clearThrowawayPrimaryJar((clear) => clear()).catch(
+        (error: unknown) => {
+          warnThrowawayJarClearFailed(error);
+          throw error;
+        },
+      );
+    }
   };
   /**
    * The saved-logins toggle, the account-change clear of the throwaway jar
@@ -376,10 +377,6 @@ export function registerBrowserViewIpc(
    * dial, the relay attach grant, the store-key wrap, the forget ledger's
    * per-user match - reads from here, so an unverified session is not a
    * degraded principal but no principal at all.
-   *
-   * Declared ahead of the forget below, which reads it before its first
-   * await: the boot reconciliation further down runs that forget while this
-   * function is still declaring everything after it.
    */
   const jarPlanePrincipal = (): {
     readonly token: string;
@@ -405,13 +402,17 @@ export function registerBrowserViewIpc(
    * cannot be re-seeded from an origin remembered pre-forget, and the tiles
    * are recreated last, at their current URLs. Throws if any jar refused, so
    * the caller does not record a clear that did not happen.
+   *
+   * `forgettingUserId` is the account whose ledger holds the forget: its
+   * homes' partitions are forgotten too.
    */
-  const forgetEveryBrowserLogin = async (): Promise<void> => {
+  const forgetEveryBrowserLogin = async (
+    forgettingUserId: string | null,
+  ): Promise<void> => {
     // Opened here, outside the suppression: the durable jar must be cleared
     // even with saved logins off or no tile opened this run, and opening it is
     // what installs the observer the suppression mutes.
     const jars = primaryProfileJars();
-    const forgettingUserId = jarPlanePrincipal()?.userId ?? null;
     // A forget names no site, so it takes the serializer's barrier over every
     // one of them: an observed merge for ANY domain that is mid-flight
     // finishes first, and one that arrives during the forget waits until the
@@ -539,14 +540,17 @@ export function registerBrowserViewIpc(
     () => powerMonitor,
   );
   /**
-   * Whether a home's write to this desktop's own jar is older than a removal
-   * of `site` there (see `BrowserViewPrimaryJarGate`): one the home had not
-   * answered when the write arrived, or one made since.
+   * Whether a home's write to this desktop's own jar may not land (see
+   * `BrowserViewPrimaryJarGate`): the jar is not, or is no longer, the
+   * account's the home's stream was opened for, or the write is older than a
+   * removal of `site` there - one the home had not answered when the write
+   * arrived, or one made since.
    */
   const isPrimaryJarWriteStale = (
     gate: BrowserViewPrimaryJarGate,
     site: string,
   ): boolean =>
+    !primaryJarServes(gate.userId) ||
     gate.unansweredRemovalSites?.includes(site) === true ||
     browserPrimarySiteRemovedSince(site, gate.removalGeneration);
   let remoteNetworks: RemoteNetworks | null = null;
@@ -754,6 +758,7 @@ export function registerBrowserViewIpc(
         reason:
           | "no-site"
           | "saving-off"
+          | "account-changed"
           | "owned-by-desktop"
           | "nothing-applied"
           | BrowserObservedProfileOutcome,
@@ -792,6 +797,15 @@ export function registerBrowserViewIpc(
       // long as the jar lives.
       if (!isPrimaryDurable && !isBrowserSavedLoginsEnabled()) {
         return refuseSeed("saving-off");
+      }
+      // A home of another account - its stream opened before an account
+      // change and not yet restarted - seeds nothing into this jar. The check
+      // runs again in the site's queue, with the seed's other gates.
+      if (
+        isPrimaryDurable &&
+        !primaryJarServes(input.seedStorageState.primaryJar.userId)
+      ) {
+        return refuseSeed("account-changed");
       }
       const networks = remoteNetworks;
       const isObservedRemote =
@@ -963,7 +977,9 @@ export function registerBrowserViewIpc(
    * process does later can slip underneath it, and the whole-jar capture waits
    * on it explicitly - that is the one jar read that does not queue here.
    */
-  const reconcileForgetLedger = async (): Promise<void> => {
+  const reconcileForgetLedger = async (
+    accountId: string | null,
+  ): Promise<void> => {
     const pending = browserForgetLedgerPendingClears();
     const forgetAll = pending.forgetAll;
     if (forgetAll === null && pending.domains.length === 0) return;
@@ -973,7 +989,7 @@ export function registerBrowserViewIpc(
     });
     try {
       if (forgetAll !== null) {
-        await forgetEveryBrowserLogin();
+        await forgetEveryBrowserLogin(accountId);
         await markBrowserForgetLedgerCleared(forgetAll.revision);
       }
       // Each entry marked with ITS OWN revision, as it completes. Marking the
@@ -1004,7 +1020,37 @@ export function registerBrowserViewIpc(
   selectBrowserForgetLedgerAccount(followedPrimaryAccountId);
   selectLegacyForgetsAccount(followedPrimaryAccountId);
   /** Re-run for each account's ledger as it becomes current. */
-  let forgetLedgerReconciled = reconcileForgetLedger();
+  let forgetLedgerReconciled = reconcileForgetLedger(followedPrimaryAccountId);
+  /**
+   * The account whose jar, ledger and remembered origins `primary` holds:
+   * `followedPrimaryAccountId` once the switch to it has run. Each switch
+   * moves the epoch, so work that spans one can tell.
+   */
+  let primaryJarAccountId = followedPrimaryAccountId;
+  let primaryJarEpoch = 0;
+  /**
+   * Whether `primary` is `userId`'s jar, with no switch away from it queued.
+   * A home's stream, and an act a person confirmed, reach the jar and the
+   * ledger only for the account they are for.
+   */
+  const primaryJarServes = (userId: string | null): boolean =>
+    primaryJarAccountId === userId && followedPrimaryAccountId === userId;
+  /** `read` of `userId`'s jar, or null when it is not, or a switch ran under it. */
+  const readPrimaryJarOf = async <T>(
+    userId: string,
+    read: () => Promise<T>,
+  ): Promise<T | null> => {
+    if (!primaryJarServes(userId)) return null;
+    const epoch = primaryJarEpoch;
+    const value = await read();
+    return primaryJarEpoch === epoch ? value : null;
+  };
+  /** Settles once no switch of `primary`'s account is queued or running. */
+  const primaryAccountSettled = async (): Promise<void> => {
+    while (primaryAccountSwitch !== null) await primaryAccountSwitch;
+  };
+  /** The streams' ledger listeners, told again when `primary` switches. */
+  const forgetLedgerListeners = new Set<() => void>();
 
   /**
    * Every whole-jar capture, read as the ledger says the jar WILL be: a site
@@ -1123,9 +1169,14 @@ export function registerBrowserViewIpc(
       // import's own push reads from inside the barrier the clear waits
       // on - so the capture is read as the ledger says the jar will be:
       // `captureLedgeredPrimaryProfile`.
-      capturePrimaryProfile: async () => {
+      //
+      // Read for the stream's own account only, and refused at once while a
+      // switch is queued rather than waited for: main's own push reads this
+      // lane from inside the login import's barrier, which a queued switch
+      // waits behind.
+      capturePrimaryProfile: async (userId) => {
         await forgetLedgerReconciled;
-        return await captureLedgeredPrimaryProfile();
+        return await readPrimaryJarOf(userId, captureLedgeredPrimaryProfile);
       },
       // A HOST-issued whole-jar read - and the final capture at a window's
       // close or quit - runs behind any whole-jar barrier, holding the
@@ -1142,15 +1193,22 @@ export function registerBrowserViewIpc(
       // the barrier wait alone; the reconciliation is boot work that is
       // over long before a close or a host's ask, and a quit that lands
       // during it waits for it, which is the shell's own budget's to bound.
-      capturePrimaryProfileBehindBarrier: async (waitMs) => {
+      // A switch of `primary`'s account still queued is waited for first, so
+      // a home of the account switched to is answered with that account's
+      // jar; the read itself is that account's or none.
+      capturePrimaryProfileBehindBarrier: async (userId, waitMs) => {
+        await primaryAccountSettled();
         await forgetLedgerReconciled;
         const read = await jarSerializer.readBehindBarrier(
-          captureLedgeredPrimaryProfile,
+          () => readPrimaryJarOf(userId, captureLedgeredPrimaryProfile),
           waitMs,
         );
         return read.ok ? read.value : null;
       },
+      // A sign-in a home of another account saw is dropped. The check runs
+      // again in the site's queue, where a switch cannot land under it.
       applyObservedProfile: async ({ primaryJar, ...observed }) => {
+        if (!primaryJarServes(primaryJar.userId)) return;
         await applyHostContributedCookies(
           { source: "observed", ...observed },
           primaryProfileTarget,
@@ -1160,17 +1218,34 @@ export function registerBrowserViewIpc(
       wrapStoreKey,
       unwrapStoreKey,
       attestDesktopIdentity,
-      readForgetLedger: browserForgetLedgerDigestForHost,
+      readForgetLedger: (userId, hostId) =>
+        primaryJarServes(userId)
+          ? browserForgetLedgerDigestForHost(hostId)
+          : null,
       readForgetLedgerAck: browserForgetLedgerConnectionAck,
       readRemovalGeneration: browserPrimaryRemovalGeneration,
       recordUnansweredPrimaryRemoval,
       unansweredPrimaryRemovals,
       retireUnansweredPrimaryRemoval,
-      recordForgetLedgerAck,
+      recordForgetLedgerAck: async ({ userId, ...ack }) => {
+        if (primaryJarServes(userId)) await recordForgetLedgerAck(ack);
+      },
       releaseForgetLedgerConnection: releaseBrowserForgetLedgerConnection,
-      onForgetLedgerChanged: onBrowserForgetLedgerChanged,
-      readLegacyForgets: legacyForgetsForHost,
-      recordLegacyForgetAck,
+      onForgetLedgerChanged: (listener) => {
+        const changes = onBrowserForgetLedgerChanged(listener);
+        forgetLedgerListeners.add(listener);
+        return {
+          dispose: () => {
+            changes.dispose();
+            forgetLedgerListeners.delete(listener);
+          },
+        };
+      },
+      readLegacyForgets: (userId, hostId) =>
+        primaryJarServes(userId) ? legacyForgetsForHost(hostId) : null,
+      recordLegacyForgetAck: async (userId, hostId) => {
+        if (primaryJarServes(userId)) await recordLegacyForgetAck(hostId);
+      },
       onPrimaryProfileDelta: (listener) => {
         const stop = onBrowserPrimaryProfileDelta(listener);
         return { dispose: stop };
@@ -1386,6 +1461,11 @@ export function registerBrowserViewIpc(
       selectBrowserForgetLedgerAccount(accountId);
       selectLegacyForgetsAccount(accountId);
       primaryProfileSnapshots.reset();
+      primaryJarAccountId = accountId;
+      primaryJarEpoch += 1;
+      // A stream of this account refused its digest while `primary` was the
+      // previous account's: it is told now.
+      for (const listener of forgetLedgerListeners) listener();
     };
     const switching = inJarPeriodOrder(async () => {
       await forgetLedgerReconciled;
@@ -1403,7 +1483,7 @@ export function registerBrowserViewIpc(
           });
           switchAccount();
         });
-      forgetLedgerReconciled = reconcileForgetLedger();
+      forgetLedgerReconciled = reconcileForgetLedger(accountId);
       ensureBrowserViewSession(PRIMARY_PROFILE_REQUEST);
       sessions.reportGuestsClosed(
         await manager.recreateNativeTabsOnCurrentPartition(),
@@ -1705,14 +1785,31 @@ export function registerBrowserViewIpc(
    * Settings row used to send `clearSite` to the attached hosts and do none of
    * these three, so it cleared other machines while this one's jar kept the
    * cookies and the next capture taught them all back.
+   *
+   * For `accountId`, the account the confirmation was raised under: once
+   * `primary` is another account's, or switching to one, nothing is done and
+   * the answer is false. A switch that lands after the ledger write leaves
+   * the forget pending in that account's ledger, which re-runs it when the
+   * account is current again; the clear and its mark run in the site's queue,
+   * where no switch lands under them.
    */
-  const clearOneSavedLoginSite = async (domain: string): Promise<void> => {
+  const clearOneSavedLoginSite = async (
+    domain: string,
+    accountId: string | null,
+  ): Promise<boolean> => {
+    if (!primaryJarServes(accountId)) return false;
+    const epoch = primaryJarEpoch;
     const revision = await recordForgottenBrowserSite(domain);
-    await jarSerializer.runOnDomain(domain, () =>
-      clearBrowserSiteEverywhere(domain),
-    );
-    await markBrowserForgetLedgerCleared(revision);
-    log.info("[browser-view] cleared cookies for one site", { domain });
+    const cleared = await jarSerializer.runOnDomain(domain, async () => {
+      if (primaryJarEpoch !== epoch) return false;
+      await clearBrowserSiteEverywhere(domain);
+      await markBrowserForgetLedgerCleared(revision);
+      return true;
+    });
+    if (cleared) {
+      log.info("[browser-view] cleared cookies for one site", { domain });
+    }
+    return cleared;
   };
 
   bridge.handleInvoke(
@@ -1749,11 +1846,14 @@ export function registerBrowserViewIpc(
       // any site and then call this, signing the user out of it on every
       // machine with nothing on screen. The tile names the tile; MAIN names the
       // domain in the copy, from the tile's own current URL.
+      const accountId = followedPrimaryAccountId;
       if (!(await confirmDestructiveInMain(clearSiteConfirmation(domain)))) {
         log.info("[browser-view] clearing one site was not confirmed");
         return;
       }
-      await clearOneSavedLoginSite(domain);
+      if (!(await clearOneSavedLoginSite(domain, accountId))) {
+        log.info("[browser-view] the account changed before one site cleared");
+      }
     },
   );
 
@@ -1896,22 +1996,38 @@ export function registerBrowserViewIpc(
       // dismiss is what turns the ask into a decision. Before the ledger
       // write, because that is the first irreversible step - it tells every
       // host to prune.
+      //
+      // For the account the confirmation was raised under, and nothing once
+      // `primary` is another account's or switching to one.
+      const accountId = followedPrimaryAccountId;
       if (!(await confirmDestructiveInMain(FORGET_ALL_LOGINS_CONFIRMATION))) {
         log.info("[browser-view] forget-all was not confirmed");
         return false;
       }
+      if (!primaryJarServes(accountId)) {
+        log.info("[browser-view] the account changed before forget-all ran");
+        return false;
+      }
+      const epoch = primaryJarEpoch;
       const revision = await recordForgetAllBrowserLogins();
-      await forgetEveryBrowserLogin();
-      // Only once the jars are actually empty. Recorded after rather than with
-      // the forget, so a crash in between leaves the clear pending and the
-      // next launch re-runs it.
-      await markBrowserForgetLedgerCleared(revision);
+      // A switch that lands from here on leaves the forget pending in this
+      // account's ledger, which re-runs it when the account is current again.
+      if (primaryJarEpoch === epoch) {
+        await forgetEveryBrowserLogin(accountId);
+        // Only once the jars are actually empty. Recorded after rather than
+        // with the forget, so a crash in between leaves the clear pending and
+        // the next launch re-runs it.
+        if (primaryJarEpoch === epoch) {
+          await markBrowserForgetLedgerCleared(revision);
+        }
+      }
       // The host frames go out from HERE, not from a renderer: the
       // stream is main's, and a `forgetLogins` frame shreds the sending
       // account's whole slice on that host. A cancelled dialog therefore
       // cannot reach a host at all, rather than relying on a renderer to
       // honour the verdict it was told.
-      const hosts = sessions.forgetLoginsOnEveryHost();
+      const hosts =
+        accountId === null ? 0 : sessions.forgetLoginsOnEveryHost(accountId);
       log.info("[browser-view] told the connected hosts to forget", { hosts });
       return true;
     },
@@ -1925,15 +2041,18 @@ export function registerBrowserViewIpc(
     RunnerHostInvoke.browserViewClearSavedLoginSite,
     async (_event, payload): Promise<boolean> => {
       const domain = browserViewIpcPayload.savedLoginSite.parse(payload).domain;
+      const accountId = followedPrimaryAccountId;
       if (!(await confirmDestructiveInMain(clearSiteConfirmation(domain)))) {
         log.info("[browser-view] clearing one saved login was not confirmed");
         return false;
       }
-      await clearOneSavedLoginSite(domain);
-      const clearingUserId = jarPlanePrincipal()?.userId ?? null;
-      if (clearingUserId !== null) {
+      if (!(await clearOneSavedLoginSite(domain, accountId))) {
+        log.info("[browser-view] the account changed before one site cleared");
+        return false;
+      }
+      if (accountId !== null) {
         await jarSerializer.runOnDomain(domain, () =>
-          clearRemoteSiteForUser(clearingUserId, domain),
+          clearRemoteSiteForUser(accountId, domain),
         );
       }
       return true;
@@ -2073,6 +2192,7 @@ export function registerBrowserViewIpc(
     desktopControl.dispose();
     bridge.authSession.off("change", followAccountForRemoteTabs);
     bridge.authSession.off("change", followAccountForThrowawayJar);
+    bridge.authSession.off("change", followAccountForDurableJar);
     stopFollowingDirectoryForRemoteTabs();
     stopObservingNativeTabClosed();
     createdRemoteNetworks.dispose();

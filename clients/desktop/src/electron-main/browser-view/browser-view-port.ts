@@ -70,6 +70,11 @@ export interface BrowserViewSeed extends BrowserStorageState {
  */
 export interface BrowserViewPrimaryJarGate {
   /**
+   * The account the home's stream was opened for: the write lands only while
+   * this jar is that account's.
+   */
+  readonly userId: string | null;
+  /**
    * The sites with a removal the home had not answered on this connection.
    * `null` from a home below `browser.sessions@2.7`, which answers none.
    */

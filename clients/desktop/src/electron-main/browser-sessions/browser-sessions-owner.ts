@@ -160,9 +160,18 @@ type CaptureOrdering = "now" | { readonly behindBarrierFor: number | null };
  * the REAL frame flow against real storage doubles - which process these run
  * in is the whole point, and a test that mocks the frame router instead would
  * pin nothing about that.
+ *
+ * Every read or write of the durable `primary` jar and its forget ledger
+ * names the account the stream was opened for (`userId`), and is refused
+ * while `primary` is another account's: after an account change, `primary`
+ * stays the previous account's jar until the jar work queued ahead of the
+ * switch has run.
  */
 export interface BrowserSessionsJarPort {
-  capturePrimaryProfile(): Promise<BrowserPrimaryProfileCaptureResult>;
+  /** `null` while `primary` is not `userId`'s jar: nothing was read. */
+  capturePrimaryProfile(
+    userId: string,
+  ): Promise<BrowserPrimaryProfileCaptureResult | null>;
   /**
    * The same read, taken behind any whole-jar barrier (a forget-all, a login
    * import) and holding the serializer's read lease through it, so the jar
@@ -173,8 +182,12 @@ export interface BrowserSessionsJarPort {
    * shutdown budget, and `null` is the answer when the barrier still held at
    * the end of it: nothing was read, and nothing is sent. Main's own push
    * inside the import's barrier reads `capturePrimaryProfile` directly.
+   *
+   * A switch of `primary`'s account still queued is waited for first, so a
+   * host of the account switched to is answered with that account's jar.
    */
   capturePrimaryProfileBehindBarrier(
+    userId: string,
     waitMs: number | null,
   ): Promise<BrowserPrimaryProfileCaptureResult | null>;
   applyObservedProfile(input: {
@@ -198,7 +211,8 @@ export interface BrowserSessionsJarPort {
     readonly hostId: string;
     readonly nonce: string;
   }): Promise<DesktopIdentityAttestation | null>;
-  readForgetLedger(hostId: string): BrowserForgetLedger;
+  /** `userId`'s digest for `hostId`, or `null` while it is not `primary`'s. */
+  readForgetLedger(userId: string, hostId: string): BrowserForgetLedger | null;
   /**
    * The revision this connection has acked pruning through. Read as a frame
    * that writes to the jar arrives, and carried with that write.
@@ -228,22 +242,28 @@ export interface BrowserSessionsJarPort {
     removalId: string,
   ): Promise<void>;
   recordForgetLedgerAck(input: {
+    readonly userId: string;
     readonly hostId: string;
     readonly connectionId: string;
     readonly revision: number;
     readonly sentRevision: number;
   }): Promise<void>;
   releaseForgetLedgerConnection(connectionId: string): void;
+  /**
+   * The ledger changed, or `primary` moved onto another account's: a stream
+   * of the account current now sends its digest.
+   */
   onForgetLedgerChanged(listener: () => void): { dispose: () => void };
   /**
    * What the ledger every account shared, before each had its own, still owes
    * this home, or null. It rides this home's own digest until the home acks
    * one that carried it.
    */
-  readLegacyForgets(hostId: string): BrowserForgetLedger | null;
-  recordLegacyForgetAck(hostId: string): Promise<void>;
+  readLegacyForgets(userId: string, hostId: string): BrowserForgetLedger | null;
+  recordLegacyForgetAck(userId: string, hostId: string): Promise<void>;
+  /** Each delta of the durable `primary` jar, with the account whose it is. */
   onPrimaryProfileDelta(
-    listener: (delta: BrowserPrimaryProfileDelta) => void,
+    listener: (delta: BrowserPrimaryProfileDelta, userId: string) => void,
   ): { dispose: () => void };
 }
 
@@ -428,9 +448,11 @@ export class BrowserSessionsRegistry {
     this.stopDirectoryChanges = deps.directory.subscribe(() => {
       for (const stream of this.streams.values()) stream.retireIfOwnerChanged();
     });
-    this.primaryProfileDeltas = deps.jar.onPrimaryProfileDelta((delta) => {
-      this.sendPrimaryProfileDelta(delta);
-    });
+    this.primaryProfileDeltas = deps.jar.onPrimaryProfileDelta(
+      (delta, userId) => {
+        this.sendPrimaryProfileDelta(delta, userId);
+      },
+    );
     this.stopLocalHostChanges = deps.subscribeLocalHostChange(() => {
       for (const stream of this.streams.values()) stream.retryLifecycleReady();
     });
@@ -634,13 +656,14 @@ export class BrowserSessionsRegistry {
   }
 
   /**
-   * Tells every host this process holds a live stream to that the user forgot
-   * their logins - once per host, not once per stream: streams are keyed by
-   * {window, epic, host, identity} and the frame speaks for the user's whole
-   * slice on that host. Answers how many hosts were told.
+   * Tells every host this process holds a live stream to for `userId` that
+   * they forgot their logins - once per host, not once per stream: streams
+   * are keyed by {window, epic, host, identity} and the frame speaks for the
+   * stream's account's whole slice on that host, so another account's
+   * streams are never told. Answers how many hosts were told.
    */
-  forgetLoginsOnEveryHost(): number {
-    return this.sendOncePerHost({
+  forgetLoginsOnEveryHost(userId: string): number {
+    return this.sendOncePerHost(userId, {
       kind: "forgetLogins",
       hasBinaryPayload: false,
     });
@@ -806,10 +829,17 @@ export class BrowserSessionsRegistry {
     this.streams.clear();
   }
 
-  private sendPrimaryProfileDelta(delta: BrowserPrimaryProfileDelta): void {
+  /** A delta of `userId`'s jar, to that account's homes alone. */
+  private sendPrimaryProfileDelta(
+    delta: BrowserPrimaryProfileDelta,
+    userId: string,
+  ): void {
+    const streams = [...this.streams.values()].filter(
+      (stream) => stream.primaryProfileReady && stream.isOpenedFor(userId),
+    );
     const carriers = new Map<string, BrowserSessionsStream>();
-    for (const stream of this.streams.values()) {
-      if (!stream.primaryProfileReady || !stream.ackReceived) continue;
+    for (const stream of streams) {
+      if (!stream.ackReceived) continue;
       const carrier = carriers.get(stream.hostId);
       if (carrier === undefined || stream.lastAckOrder > carrier.lastAckOrder) {
         carriers.set(stream.hostId, stream);
@@ -818,7 +848,7 @@ export class BrowserSessionsRegistry {
     // One id for the delta's removals, the same at every home it reaches.
     const removalId = delta.removedKeys.length > 0 ? randomUUID() : null;
     const named: BrowserPrimaryUnansweredRemoval[] = [];
-    for (const stream of this.streams.values()) {
+    for (const stream of streams) {
       const carrier = carriers.get(stream.hostId);
       // Until an ack proves authorization, preserve delivery on every ready stream.
       if (carrier !== undefined && carrier !== stream) continue;
@@ -842,10 +872,13 @@ export class BrowserSessionsRegistry {
     }
   }
 
-  private sendOncePerHost(frame: BrowserSessionsClientFrame): number {
+  private sendOncePerHost(
+    userId: string,
+    frame: BrowserSessionsClientFrame,
+  ): number {
     const addressed = new Set<string>();
     for (const stream of this.streams.values()) {
-      if (addressed.has(stream.hostId)) continue;
+      if (addressed.has(stream.hostId) || !stream.isOpenedFor(userId)) continue;
       if (!stream.sendJarActionFrame(frame)) continue;
       addressed.add(stream.hostId);
     }
@@ -987,6 +1020,12 @@ class BrowserSessionsStream {
    * connection that becomes owed after its attach waits for its next one.
    */
   private legacyForgetsSent = false;
+  /**
+   * This connection's attach digest was refused because `primary` was still
+   * another account's jar: its next digest, once the switch lands, goes as
+   * the attach digest.
+   */
+  private forgetLedgerAttachOwed = false;
   /** Any ack, including revision zero, authorizes this incarnation as a carrier. */
   ackReceived = false;
   lastAckOrder = 0;
@@ -1069,6 +1108,10 @@ class BrowserSessionsStream {
    */
   get holdsConnection(): boolean {
     return this.openedUserId !== null;
+  }
+
+  isOpenedFor(userId: string): boolean {
+    return this.openedUserId === userId;
   }
 
   isForEpic(epicId: string): boolean {
@@ -1543,6 +1586,7 @@ class BrowserSessionsStream {
    */
   private primaryJarGate(): BrowserViewPrimaryJarGate {
     return {
+      userId: this.openedUserId,
       unansweredRemovalSites:
         this.client?.supportsRemovalAnswers() === true
           ? [
@@ -2045,6 +2089,7 @@ class BrowserSessionsStream {
       // yet either.
       this.sentForgetLedgerRevision = 0;
       this.legacyForgetsSent = false;
+      this.forgetLedgerAttachOwed = false;
       this.holdUnansweredOnOpen();
       this.electronTabs?.connect();
       this.sendLifecycleReadyIfReady();
@@ -2062,10 +2107,12 @@ class BrowserSessionsStream {
       // An attach sync that a held reconnect cut short starts again on the
       // same connection; one that completed or is still running does not.
       this.startRemotePartitionAttachSyncIfDue();
-      if (
-        this.deps.jar.readForgetLedger(this.hostId).revision >
-        this.sentForgetLedgerRevision
-      ) {
+      const userId = this.openedUserId;
+      const ledger =
+        userId === null
+          ? null
+          : this.deps.jar.readForgetLedger(userId, this.hostId);
+      if (ledger !== null && ledger.revision > this.sentForgetLedgerRevision) {
         this.pushForgetLedger("forget");
       }
     } else if (continuity !== "held") {
@@ -2098,6 +2145,7 @@ class BrowserSessionsStream {
     this.remoteDesktopAcceptance = null;
     this.sentForgetLedgerRevision = 0;
     this.legacyForgetsSent = false;
+    this.forgetLedgerAttachOwed = false;
     this.ackReceived = false;
     this.lastAckOrder = 0;
     this.standingCaptureRequestId = null;
@@ -2840,10 +2888,16 @@ class BrowserSessionsStream {
    * refuse a digest from a desktop it never granted, so sending one would
    * only show it this user's sites.
    */
-  private pushForgetLedger(stage: "attach" | "forget"): void {
+  private pushForgetLedger(pushed: "attach" | "forget"): void {
     if (!this.forgetLedgerRouteOpen) return;
     if (!this.primaryProfileReady && !this.openedOwnedByUser) return;
+    const stage = this.forgetLedgerAttachOwed ? "attach" : pushed;
     const ledger = this.forgetLedgerDigest(stage);
+    if (ledger === null) {
+      this.forgetLedgerAttachOwed = stage === "attach";
+      return;
+    }
+    this.forgetLedgerAttachOwed = false;
     this.sendClientFrame({
       kind: "primaryProfileForgetLedger",
       hasBinaryPayload: false,
@@ -2869,12 +2923,17 @@ class BrowserSessionsStream {
    * it folded in. One frame, never two: a host parks one digest per
    * connection until it grants the jar, so a second would replace the first.
    * Under the account's revision, so the ack prices the account's ledger as
-   * it always has.
+   * it always has. `null` while `primary` is another account's jar.
    */
-  private forgetLedgerDigest(stage: "attach" | "forget"): BrowserForgetLedger {
-    const own = this.deps.jar.readForgetLedger(this.hostId);
+  private forgetLedgerDigest(
+    stage: "attach" | "forget",
+  ): BrowserForgetLedger | null {
+    const userId = this.openedUserId;
+    if (userId === null) return null;
+    const own = this.deps.jar.readForgetLedger(userId, this.hostId);
+    if (own === null) return null;
     if (stage === "forget" && !this.legacyForgetsSent) return own;
-    const legacy = this.deps.jar.readLegacyForgets(this.hostId);
+    const legacy = this.deps.jar.readLegacyForgets(userId, this.hostId);
     if (legacy === null) {
       this.legacyForgetsSent = false;
       return own;
@@ -2910,7 +2969,8 @@ class BrowserSessionsStream {
    */
   private handleForgetLedgerAck(revision: number): void {
     const connectionId = this.connectionId;
-    if (connectionId === null) return;
+    const userId = this.openedUserId;
+    if (connectionId === null || userId === null) return;
     if (this.legacyForgetsSent) {
       this.legacyForgetsSent = false;
       log.info("[browser-sessions] host acked the shared ledger's forgets", {
@@ -2918,7 +2978,7 @@ class BrowserSessionsStream {
         revision,
       });
       void this.deps.jar
-        .recordLegacyForgetAck(this.hostId)
+        .recordLegacyForgetAck(userId, this.hostId)
         .catch((cause: unknown) => {
           log.warn("[browser-sessions] could not record a shared-ledger ack", {
             hostId: this.hostId,
@@ -2935,6 +2995,7 @@ class BrowserSessionsStream {
     });
     void this.deps.jar
       .recordForgetLedgerAck({
+        userId,
         hostId: this.hostId,
         connectionId,
         revision,
@@ -2978,18 +3039,22 @@ class BrowserSessionsStream {
     ordering: CaptureOrdering,
   ): Promise<"not-sent" | "sent" | "sent-no-jar"> {
     const generation = this.generation;
+    const userId = this.openedUserId;
+    if (userId === null) return "not-sent";
     let frame: BrowserSessionsClientFrame;
     let carriesJar = false;
     try {
       const result =
         ordering === "now"
-          ? await this.deps.jar.capturePrimaryProfile()
+          ? await this.deps.jar.capturePrimaryProfile(userId)
           : await this.deps.jar.capturePrimaryProfileBehindBarrier(
+              userId,
               ordering.behindBarrierFor,
             );
-      // The barrier held past the budget: no jar was read, so there is no
-      // frame to send - a frame saying "unavailable" would have the host
-      // treat a jar it will be pushed in a moment as gone.
+      // The barrier held past the budget, or `primary` is not this account's
+      // jar: no jar was read, so there is no frame to send - a frame saying
+      // "unavailable" would have the host treat a jar it will be pushed in a
+      // moment as gone.
       if (result === null) return "not-sent";
       carriesJar = result.status === "captured";
       frame =
@@ -3104,7 +3169,7 @@ class BrowserSessionsStream {
     cookies: BrowserSessionsObservedCookies,
   ): void {
     const connectionId = this.connectionId;
-    if (connectionId === null) return;
+    if (connectionId === null || this.openedUserId === null) return;
     if (cookies.length > BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_COOKIES) {
       log.warn("[browser-sessions] dropped an over-bound observed sign-in", {
         hostId: this.hostId,

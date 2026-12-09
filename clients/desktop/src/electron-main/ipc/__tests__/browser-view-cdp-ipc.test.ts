@@ -484,7 +484,11 @@ describe("native browser tab IPC", () => {
         },
       ],
       forgetLedgerAcked: 0,
-      primaryJar: { unansweredRemovalSites: null, removalGeneration: 0 },
+      primaryJar: {
+        userId: null,
+        unansweredRemovalSites: null,
+        removalGeneration: 0,
+      },
       homePartition: null,
     };
     const input: BrowserViewEnsureTab = {

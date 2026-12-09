@@ -243,7 +243,7 @@ const sessionsByPartition = new Map<string, Session>();
  */
 const pendingReleasesByPartition = new Map<string, Promise<void>>();
 const browserCookieDeltaListeners = new Set<
-  (delta: BrowserPrimaryProfileDelta) => void
+  (delta: BrowserPrimaryProfileDelta, userId: string) => void
 >();
 /**
  * The observer of the current account's durable jar, the only observed
@@ -354,7 +354,9 @@ function observePrimaryProfileCookieChanges(
   partition: string,
   browserSession: Session,
 ): void {
+  const userId = primaryAccountId;
   if (
+    userId === null ||
     partition !== durablePrimaryPartition() ||
     primaryCookieObserver !== null
   ) {
@@ -363,7 +365,9 @@ function observePrimaryProfileCookieChanges(
   const observer = new BrowserCookieChangeObserver({
     cookies: browserSession.cookies,
     emit: (delta) => {
-      browserCookieDeltaListeners.forEach((listener) => listener(delta));
+      browserCookieDeltaListeners.forEach((listener) =>
+        listener(delta, userId),
+      );
     },
     now: () => Date.now(),
     removalGraceClock: () => performance.now(),
@@ -400,12 +404,12 @@ export function browserPrimarySiteRemovedSince(
 }
 
 /**
- * Every coalesced cookie delta from the durable `primary` jar. The IPC layer
- * fans these out to the renderer, which forwards them to the host as
- * `primaryProfileDelta`.
+ * Every coalesced cookie delta from the durable `primary` jar, with the
+ * account whose jar it is. The jar-plane streams send each one as
+ * `primaryProfileDelta` to that account's homes only.
  */
 export function onBrowserPrimaryProfileDelta(
-  listener: (delta: BrowserPrimaryProfileDelta) => void,
+  listener: (delta: BrowserPrimaryProfileDelta, userId: string) => void,
 ): () => void {
   browserCookieDeltaListeners.add(listener);
   return () => {

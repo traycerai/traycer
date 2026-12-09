@@ -1182,12 +1182,14 @@ describe("each account's own durable jar", () => {
     ).toEqual(["user_session"]);
   });
 
-  it("reports a sign-in only from the signed-in account's jar", async () => {
+  it("reports a sign-in only from the signed-in account's jar, naming that account", async () => {
     const mod = await import("../browser-session");
     const { BROWSER_COOKIE_DELTA_WINDOW_MS } =
       await import("../storage/browser-cookie-change-observer");
     const domains: string[] = [];
-    mod.onBrowserPrimaryProfileDelta((delta) => domains.push(delta.domain));
+    mod.onBrowserPrimaryProfileDelta((delta, userId) =>
+      domains.push(`${userId}:${delta.domain}`),
+    );
     mod.setBrowserPrimaryAccount("user-a");
     mod.ensureBrowserViewSession(PRIMARY);
     mod.setBrowserPrimaryAccount("user-b");
@@ -1201,7 +1203,7 @@ describe("each account's own durable jar", () => {
     );
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
 
-    expect(domains).toEqual(["b.test"]);
+    expect(domains).toEqual(["user-b:b.test"]);
   });
 
   it("marks a sign-out in the signed-in account's jar as it happens, before its delta goes", async () => {
