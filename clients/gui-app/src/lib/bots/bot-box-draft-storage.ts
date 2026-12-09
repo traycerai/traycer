@@ -718,6 +718,8 @@ async function writePending(): Promise<void> {
     );
   } finally {
     for (const reservation of admitted) reservation.release();
+    // Landed, the window's boxes name what it stored; overtaken, nothing does.
+    pending.images.end();
   }
 }
 

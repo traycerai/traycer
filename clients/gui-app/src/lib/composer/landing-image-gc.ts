@@ -21,7 +21,10 @@ import {
  *   every persisted draft's content AND every keyed live runtime. The session
  *   cache additionally protects the paste→insert window: a just-pasted hash has
  *   bytes in IndexedDB before its node lands in a runtime mirror, so it must not
- *   be IDB-deleted while it is still session-cached.
+ *   be IDB-deleted while it is still session-cached. A reconcile releases a
+ *   session entry no live root names, so the write that stored the hash holds
+ *   it until its caller has inserted the image or given it up
+ *   (`LandingImageWrite.end`).
  * - **[C1] Ready-gated sweep.** `reconcile()` is a no-op until the draft set is
  *   known. On browser the draft store hydrates synchronously from localStorage;
  *   on desktop drafts arrive asynchronously over IPC (localStorage is disabled),
@@ -41,6 +44,7 @@ import {
   sessionHashKeys,
   settleLandingImagePresence,
   withholdLandingImagePresence,
+  writeHeldHashKeys,
 } from "@/lib/composer/landing-image-store";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
 import { addStoredImageHashes } from "@/lib/composer/stored-image-hashes";
@@ -175,7 +179,7 @@ export async function reconcile(): Promise<void> {
   // below does: nothing is deleted or released on a partial set.
   const liveRoots = landingLiveImageRootHashes();
   const sessionKeys = sessionHashKeys();
-  const protectedFromDelete = new Set(sessionKeys);
+  const protectedFromDelete = new Set([...sessionKeys, ...writeHeldHashKeys()]);
   const orphans = stored.filter(
     (hash) => !liveRoots.has(hash) && !protectedFromDelete.has(hash),
   );
@@ -222,6 +226,9 @@ export async function reconcile(): Promise<void> {
   // be painting from. The release is synchronous from here on, so this read is
   // the current one when it is used.
   const rootsAfterReclaim = landingLiveImageRootHashes();
+  // A write still holding a hash keeps its session entry: its caller has not
+  // inserted the image yet, and the next sweep would reclaim the bytes.
+  for (const hash of writeHeldHashKeys()) rootsAfterReclaim.add(hash);
   let releasedUnreferenced = false;
   for (const hash of sessionKeys) {
     if (!rootsAfterReclaim.has(hash)) {
@@ -242,11 +249,13 @@ export async function reconcile(): Promise<void> {
 /**
  * Desktop: release what this window's session no longer needs, then ask main
  * to collect. Main deletes only what no window roots (`answerCollection`).
+ * A hash an open write holds is still needed: its caller has not inserted it.
  */
 async function reconcileDesktop(desktop: DraftImagesBridge): Promise<void> {
   await ensureMeasuredImageSizes();
   // Throws where a root source cannot be read: nothing is released.
   const liveRoots = landingLiveImageRootHashes();
+  for (const hash of writeHeldHashKeys()) liveRoots.add(hash);
   for (const hash of sessionHashKeys()) {
     if (!liveRoots.has(hash)) releaseSession(hash);
   }
@@ -254,8 +263,9 @@ async function reconcileDesktop(desktop: DraftImagesBridge): Promise<void> {
 }
 
 /**
- * Which of `candidates` this window roots: its live roots, its session and
- * every row in Chromium storage. `null` when any of them cannot be read.
+ * Which of `candidates` this window roots: its live roots, its session, its
+ * open writes and every row in Chromium storage. `null` when any of them
+ * cannot be read.
  */
 function rootedCandidates(
   candidates: ReadonlyArray<string>,
@@ -263,6 +273,7 @@ function rootedCandidates(
   try {
     const roots = landingLiveImageRootHashes();
     for (const hash of sessionHashKeys()) roots.add(hash);
+    for (const hash of writeHeldHashKeys()) roots.add(hash);
     addStoredImageHashes(roots);
     return new Set(candidates.filter((hash) => roots.has(hash)));
   } catch {

@@ -347,6 +347,9 @@ describe("a write a newer one overtakes while it stores an image", () => {
               enter();
               return put;
             },
+            end: () => {
+              write.end();
+            },
           };
         },
       };
@@ -822,6 +825,9 @@ describe("a page hide that left an image out of a draft, and the page stays", ()
               return write.put(bytes).finally(() => {
                 ended += 1;
               });
+            },
+            end: () => {
+              write.end();
             },
           };
         },

@@ -501,7 +501,9 @@ describe("landing draft host-mirror bookkeeping", () => {
     // the row then names.
     const hostId = "host-hold-through-install";
     const draftId = "draft-hold-through-install";
-    const localHash = await startImageWrite().put(new Uint8Array(4).fill(5));
+    const imageWrite = startImageWrite();
+    const localHash = await imageWrite.put(new Uint8Array(4).fill(5));
+    imageWrite.end();
     // Not session-cached: that entry is a root of its own.
     releaseSession(localHash);
     const stream = controlledStream();
@@ -1481,7 +1483,9 @@ describe("landing draft host-mirror bookkeeping", () => {
     const hostId = "host-prefetch-roots";
     const stream = controlledStream();
     const localBytes = new Uint8Array([4, 4, 2, 2]).fill(7);
-    const localHash = await startImageWrite().put(localBytes);
+    const imageWrite = startImageWrite();
+    const localHash = await imageWrite.put(localBytes);
+    imageWrite.end();
     // Not session-cached: that entry is a root of its own, and this is about
     // the bytes that have nothing holding them.
     releaseSession(localHash);
@@ -1584,7 +1588,9 @@ describe("landing draft host-mirror bookkeeping", () => {
     const missingX = "cd".repeat(32);
     const missingY = "ef".repeat(32);
     const localBytes = new Uint8Array(4).fill(9);
-    const localHash = await startImageWrite().put(localBytes);
+    const imageWrite = startImageWrite();
+    const localHash = await imageWrite.put(localBytes);
+    imageWrite.end();
     // Not session-cached: that entry is a root of its own, and this is about
     // bytes with nothing but the prefetch hold behind them.
     releaseSession(localHash);

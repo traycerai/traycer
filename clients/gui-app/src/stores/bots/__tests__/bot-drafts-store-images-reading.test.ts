@@ -76,6 +76,7 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
         images.putDone.push(hash);
         return hash;
       },
+      end: () => undefined,
     }),
     landingImageDeletions: () => images.deletions.count,
     onLandingImagesDeleted: (listener: () => void) => {

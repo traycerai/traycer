@@ -36,7 +36,13 @@ function spyOnImageWritePut(): Mock<(bytes: ImageBytes) => Promise<string>> {
   const put = vi.fn((bytes: ImageBytes) => write.put(bytes));
   vi.spyOn(landingImageStore, "startImageWrite").mockImplementation(() => {
     write = realStartImageWrite();
-    return { put };
+    const started = write;
+    return {
+      put,
+      end: () => {
+        started.end();
+      },
+    };
   });
   return put;
 }
