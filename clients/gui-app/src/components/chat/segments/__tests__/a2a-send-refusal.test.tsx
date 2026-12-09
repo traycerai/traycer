@@ -34,8 +34,10 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: () => null,
 }));
 
+// The receiver's peer read has not answered: no data and no error, as a
+// query reports before its first answer.
 vi.mock("@/hooks/host/use-host-query", () => ({
-  useHostQuery: () => ({ data: undefined }),
+  useHostQuery: () => ({ data: undefined, error: null }),
 }));
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({

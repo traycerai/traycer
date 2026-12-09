@@ -17,8 +17,11 @@ const listState = vi.hoisted<{ isFetching: boolean }>(() => ({
 // host, which this panel deliberately no longer reads.
 // A terminal's task directory is named by its host's directory row; this
 // suite has no host directory and no task terminal in the task's own folder.
+// With no binding there is no local machine, so Retry's pool rule
+// (`usePoolComputerUnavailable`) reads no local host id.
 vi.mock("@/lib/host", () => ({
   useHostDirectory: () => ({ findById: () => null }),
+  useHostBinding: () => null,
 }));
 vi.mock("@/hooks/terminal/use-task-home-directory", () => ({
   useTaskHomeDirectory: () => null,
