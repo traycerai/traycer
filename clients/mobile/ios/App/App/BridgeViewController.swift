@@ -69,11 +69,11 @@ class BridgeViewController: CAPBridgeViewController {
     /// `traycerMemoryPressure` window event with its `level`, so a canvas on
     /// screen can step back as pressure rises. The app's document only.
     private func forwardMemoryPressure() {
-        MemoryPressure.observe { [weak self] level in
+        CrashReporting.observeMemoryPressure { [weak self] level in
             DispatchQueue.main.async {
                 self?.bridge?.triggerWindowJSEvent(
                     eventName: "traycerMemoryPressure",
-                    data: "{\"level\":\"\(level.rawValue)\"}"
+                    data: "{\"level\":\"\(level)\"}"
                 )
             }
         }

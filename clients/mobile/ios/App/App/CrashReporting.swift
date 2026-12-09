@@ -1,6 +1,9 @@
 import Foundation
 import Sentry
 import UIKit
+#if targetEnvironment(simulator)
+import notify
+#endif
 
 /// Native crash reporting: Sentry's Apple SDK, started from `AppDelegate`
 /// before the bridge or the page exist, beside the page's own
@@ -54,6 +57,8 @@ enum CrashReporting {
     private static var returnObserver: NSObjectProtocol?
     /// Held for the life of the app: a released source stops delivering.
     private static var memoryPressureSource: DispatchSourceMemoryPressure?
+    private static var memoryPressureObservers: [(String) -> Void] = []
+    private static let memoryPressureObserversLock = NSLock()
     /// How long after the app's return from the background the end of a page
     /// process still counts as one in the background. iOS delivers the end of
     /// a process it reclaimed while the app was suspended only once the app
@@ -68,6 +73,9 @@ enum CrashReporting {
     }
 
     static func start() {
+        // Before the settings: the page steps back on the same levels, whether
+        // or not reports are on (`observeMemoryPressure`).
+        recordMemoryPressure()
         guard let settings = readSettings() else { return }
         SentrySDK.start { options in
             options.dsn = settings.dsn
@@ -131,15 +139,24 @@ enum CrashReporting {
         ) { _ in
             lastReturnFromBackground = Date()
         }
-        recordMemoryPressure()
+    }
+
+    /// Calls `observer` with each change in memory pressure from now on, by its
+    /// level (`normal`, `warning`, `critical`), on a background queue: the
+    /// same source and levels as the trail's entries.
+    static func observeMemoryPressure(_ observer: @escaping (String) -> Void) {
+        memoryPressureObserversLock.lock()
+        memoryPressureObservers.append(observer)
+        memoryPressureObserversLock.unlock()
     }
 
     /// Puts every change in memory pressure into the trail, with its level and
     /// time, so a crash report shows whether iOS warned before it ended the app
-    /// or its page, how early, and at what level. UIKit's memory warning, which
-    /// the SDK records as `LOW_MEMORY`, comes with the same pressure but names
-    /// no level, so the projection leaves it out and keeps this entry.
-    /// A background queue, so a busy main thread cannot delay an entry's time.
+    /// or its page, how early, and at what level, and hands it to the page.
+    /// UIKit's memory warning, which the SDK records as `LOW_MEMORY`, comes
+    /// with the same pressure but names no level, so the projection leaves it
+    /// out and keeps this entry. A background queue, so a busy main thread
+    /// cannot delay an entry's time.
     private static func recordMemoryPressure() {
         let source = DispatchSource.makeMemoryPressureSource(
             eventMask: [.normal, .warning, .critical],
@@ -147,14 +164,42 @@ enum CrashReporting {
         )
         source.setEventHandler {
             guard let event = memoryPressureSource?.data else { return }
-            let breadcrumb = Breadcrumb(level: .info, category: memoryPressureCategory)
-            breadcrumb.type = systemType
-            breadcrumb.setData(value: MemoryPressure(event).rawValue, key: "level")
-            SentrySDK.addBreadcrumb(breadcrumb)
+            memoryPressureChanged(MemoryPressure(event))
         }
         memoryPressureSource = source
         source.resume()
+        #if targetEnvironment(simulator)
+        acceptInjectedMemoryPressure()
+        #endif
     }
+
+    private static func memoryPressureChanged(_ level: MemoryPressure) {
+        let breadcrumb = Breadcrumb(level: .info, category: memoryPressureCategory)
+        breadcrumb.type = systemType
+        breadcrumb.setData(value: level.rawValue, key: "level")
+        SentrySDK.addBreadcrumb(breadcrumb)
+        memoryPressureObserversLock.lock()
+        let observers = memoryPressureObservers
+        memoryPressureObserversLock.unlock()
+        for observer in observers {
+            observer(level.rawValue)
+        }
+    }
+
+    #if targetEnvironment(simulator)
+    /// A simulator's dispatch source only ever reports `warning` (Debug ›
+    /// Simulate Memory Warning), so a simulator build also takes each level
+    /// from `notifyutil -p ai.traycer.memory-pressure.<level>` run inside it,
+    /// to try the page's steps. Not in a device build.
+    private static func acceptInjectedMemoryPressure() {
+        for level in [MemoryPressure.normal, .warning, .critical] {
+            var token: Int32 = 0
+            notify_register_dispatch("ai.traycer.memory-pressure.\(level.rawValue)", &token, .global(qos: .utility)) { _ in
+                memoryPressureChanged(level)
+            }
+        }
+    }
+    #endif
 
     /// One report when a web view's content process ends: the page the person
     /// had open is lost and reloaded, so it is an error. It names the screen

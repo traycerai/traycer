@@ -240,7 +240,11 @@ device. Android sets no `android:screenOrientation`.
   only its time and `level` leave (iOS: `normal`, `warning` or `critical`, from
   a dispatch source; Android: the `onTrimMemory` level, all but
   `TRIM_MEMORY_UI_HIDDEN`). The SDK's own `LOW_MEMORY` entry names no level
-  and does not leave. A fingerprint leaves only from
+  and does not leave. On iOS the same source runs with reports off too and
+  hands each level to the page as the `traycerMemoryPressure` window event,
+  on which a canvas steps back (`use-canvas-memory-steps.ts`). A simulator's
+  source reports only `warning`, so a simulator build also takes a level from
+  `notifyutil -p ai.traycer.memory-pressure.<level>`. A fingerprint leaves only from
   a fixed list: the web view report's, built from its own checked tags, and on
   Android also the SDK's own ANR fingerprints. Keep it closed: a field it does
   not name never leaves the phone, save one exception on Android, whose
@@ -268,7 +272,10 @@ device. Android sets no `android:screenOrientation`.
   (iOS: `SandboxNavigationGuard` forwards to Capacitor's handler,
   `HostPageViewController` closes the page; Android:
   `WebContentProcessGoneListener` lets WebView end the app as before, and
-  `HostPageActivity` closes the page). On Android the process ends right after
+  `HostPageActivity` closes the page); on iOS the guard also sets aside the
+  canvas the main page last showed and its live boards, in memory only
+  (`CanvasRecoveryPlugin.swift`), and the reloaded page shows those boards
+  paused when that canvas is shown again. On Android the process ends right after
   the callback (WebView ends the app; the host page ends `:hostpage`), so
   `WebContentProcessGone.java` writes the report, already projected, into that
   process's SDK envelope cache, and its next start (the app's, or the next host

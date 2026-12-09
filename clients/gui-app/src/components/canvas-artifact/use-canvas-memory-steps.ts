@@ -9,8 +9,9 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
 /**
  * The phone's memory pressure, raised on the app's page by the iOS shell
- * (`MemoryPressure.swift`). iOS ends the page's process past the memory it
- * may use, which reloads the app and loses what the person was doing.
+ * (`CrashReporting.observeMemoryPressure`). iOS ends the page's process past
+ * the memory it may use, which reloads the app and loses what the person was
+ * doing.
  */
 const MEMORY_PRESSURE_EVENT = "traycerMemoryPressure";
 

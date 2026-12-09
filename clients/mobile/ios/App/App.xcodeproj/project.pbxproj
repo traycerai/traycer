@@ -22,7 +22,6 @@
 		50A5E7CD2E7100010016851F /* AppBadgePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7CC2E7100010016851F /* AppBadgePlugin.swift */; };
 		7A3C11E02F0D000100C0FFEE /* TextCompositionPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A3C11E12F0D000100C0FFEE /* TextCompositionPlugin.swift */; };
 		7A3C11F22F0D000100C0FFEE /* CanvasRecoveryPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A3C11F32F0D000100C0FFEE /* CanvasRecoveryPlugin.swift */; };
-		7A3C11F02F0D000100C0FFEE /* MemoryPressure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A3C11F12F0D000100C0FFEE /* MemoryPressure.swift */; };
 		50A5E7CF2E7100010016851F /* HostPageProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7CE2E7100010016851F /* HostPageProxy.swift */; };
 		50A5E7D12E7100010016851F /* HostPageViewPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7D02E7100010016851F /* HostPageViewPlugin.swift */; };
 		7C1A5E132F0B000100A1B2C3 /* PushBindingPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C1A5E122F0B000100A1B2C3 /* PushBindingPlugin.swift */; };
@@ -52,7 +51,6 @@
 		50A5E7CC2E7100010016851F /* AppBadgePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppBadgePlugin.swift; sourceTree = "<group>"; };
 		7A3C11E12F0D000100C0FFEE /* TextCompositionPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextCompositionPlugin.swift; sourceTree = "<group>"; };
 		7A3C11F32F0D000100C0FFEE /* CanvasRecoveryPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasRecoveryPlugin.swift; sourceTree = "<group>"; };
-		7A3C11F12F0D000100C0FFEE /* MemoryPressure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryPressure.swift; sourceTree = "<group>"; };
 		50A5E7CE2E7100010016851F /* HostPageProxy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostPageProxy.swift; sourceTree = "<group>"; };
 		50A5E7D02E7100010016851F /* HostPageViewPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostPageViewPlugin.swift; sourceTree = "<group>"; };
 		7C1A5E122F0B000100A1B2C3 /* PushBindingPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushBindingPlugin.swift; sourceTree = "<group>"; };
@@ -119,7 +117,6 @@
 				50A5E7CC2E7100010016851F /* AppBadgePlugin.swift */,
 				7A3C11E12F0D000100C0FFEE /* TextCompositionPlugin.swift */,
 				7A3C11F32F0D000100C0FFEE /* CanvasRecoveryPlugin.swift */,
-				7A3C11F12F0D000100C0FFEE /* MemoryPressure.swift */,
 				50A5E7CE2E7100010016851F /* HostPageProxy.swift */,
 				50A5E7D02E7100010016851F /* HostPageViewPlugin.swift */,
 				7C1A5E122F0B000100A1B2C3 /* PushBindingPlugin.swift */,
@@ -232,7 +229,6 @@
 				50A5E7CD2E7100010016851F /* AppBadgePlugin.swift in Sources */,
 				7A3C11E02F0D000100C0FFEE /* TextCompositionPlugin.swift in Sources */,
 				7A3C11F22F0D000100C0FFEE /* CanvasRecoveryPlugin.swift in Sources */,
-				7A3C11F02F0D000100C0FFEE /* MemoryPressure.swift in Sources */,
 				50A5E7CF2E7100010016851F /* HostPageProxy.swift in Sources */,
 				50A5E7D12E7100010016851F /* HostPageViewPlugin.swift in Sources */,
 				7C1A5E132F0B000100A1B2C3 /* PushBindingPlugin.swift in Sources */,
