@@ -1025,7 +1025,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     stream.close();
   });
 
-  it("subscribes at @2.6 with scope: independent against a host serving both majors", () => {
+  it("subscribes at @2.7 with scope: independent against a host serving both majors", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);
     const stream = new BrowserSessionsStreamClient({
@@ -1040,7 +1040,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 6 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 7 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
@@ -1066,7 +1066,7 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 6 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 7 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });
@@ -1548,7 +1548,14 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     const deltaPayload = {
       domain: "example.com",
       cookies: [cookie],
-      removedKeys: [{ domain: "example.com", name: "old", path: "/" }],
+      removedKeys: [
+        {
+          domain: "example.com",
+          name: "old",
+          path: "/",
+          valueDigest: "digest-of-the-old-value",
+        },
+      ],
       capturedAt: 2_000,
     };
     const forgetPayload = {
@@ -1729,9 +1736,13 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     stream26.sendClientFrame(guestClosedFrame);
     stream26.sendClientFrame(reopenFrame);
 
+    // A 2.6 host's strict arm rejects the 2.7 digest, so it goes without one.
     expect(sockets26[0].textSent.slice(sentBefore26).map(parseSent)).toEqual([
       snapshotFrame,
-      deltaFrame,
+      {
+        ...deltaFrame,
+        removedKeys: [{ domain: "example.com", name: "old", path: "/" }],
+      },
       forgetFrame,
       releaseFlushedFrame,
       guestClosedFrame,
@@ -1755,5 +1766,23 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
       false,
     );
     expect(sockets26[0].textSent).toHaveLength(sentAfterClose);
+
+    // 3. On negotiated @2.7: the removal names the copy it ended.
+    const { factory: factory27, sockets: sockets27 } = makeFactory();
+    const stream27 = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(factory27),
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeAtBrowserSessionsMinor(sockets27[0], 7);
+    const sentBefore27 = sockets27[0].textSent.length;
+    expect(stream27.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(true);
+    expect(sockets27[0].textSent.slice(sentBefore27).map(parseSent)).toEqual([
+      deltaFrame,
+    ]);
+    stream27.close();
   });
 });

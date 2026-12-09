@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserForgetRemotePartitionCookies } from "@traycer/protocol/host/browser/contracts";
+import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -685,7 +686,14 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
 
     expect(delivered.map((event) => event.delta.removedKeys)).toEqual([
-      [{ domain: "login.test", name: "e2e_persist", path: "/" }],
+      [
+        {
+          domain: "login.test",
+          name: "e2e_persist",
+          path: "/",
+          valueDigest: browserCookieValueDigest("e2e_persist-value"),
+        },
+      ],
     ]);
   });
 
@@ -728,7 +736,14 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
 
     expect(delivered.map((event) => event.delta.removedKeys)).toEqual([
-      [{ domain: "login.test", name: "e2e_persist", path: "/" }],
+      [
+        {
+          domain: "login.test",
+          name: "e2e_persist",
+          path: "/",
+          valueDigest: browserCookieValueDigest("e2e_persist-value"),
+        },
+      ],
     ]);
   });
 
@@ -802,7 +817,12 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
         domain: "tab-clear.test",
         cookies: [],
         removedKeys: [
-          { domain: "tab-clear.test", name: "live_sess", path: "/" },
+          {
+            domain: "tab-clear.test",
+            name: "live_sess",
+            path: "/",
+            valueDigest: browserCookieValueDigest("live_sess-value"),
+          },
         ],
       },
     });
@@ -818,7 +838,12 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
         domain: "clear-me.test",
         cookies: [],
         removedKeys: [
-          { domain: "clear-me.test", name: "cold_sess", path: "/" },
+          {
+            domain: "clear-me.test",
+            name: "cold_sess",
+            path: "/",
+            valueDigest: browserCookieValueDigest("cold_sess-value"),
+          },
         ],
       },
     });
@@ -954,13 +979,23 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     await networks.clearSiteInTab("tab-clear.test", freshSession);
     await networks.flushPartition(fresh.partition);
     expect(removalsFor("tab-clear.test")).toEqual([
-      { domain: "tab-clear.test", name: "tab_sid", path: "/" },
+      {
+        domain: "tab-clear.test",
+        name: "tab_sid",
+        path: "/",
+        valueDigest: browserCookieValueDigest("tab_sid-value"),
+      },
     ]);
 
     await clearRemoteSiteForUser("user-a", "settings-clear.test");
     await networks.flushAllPartitions();
     expect(removalsFor("settings-clear.test")).toEqual([
-      { domain: "settings-clear.test", name: "settings_sid", path: "/" },
+      {
+        domain: "settings-clear.test",
+        name: "settings_sid",
+        path: "/",
+        valueDigest: browserCookieValueDigest("settings_sid-value"),
+      },
     ]);
     expect(delivered.every((event) => event.hostId === "fresh-home")).toBe(
       true,

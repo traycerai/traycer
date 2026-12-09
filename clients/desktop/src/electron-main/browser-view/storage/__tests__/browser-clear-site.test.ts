@@ -1,6 +1,7 @@
 import type { ClearStorageDataOptions, Cookie } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import type { BrowserPrimaryProfileDelta } from "@traycer/protocol/host/browser/contracts";
+import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
 import {
   BROWSER_COOKIE_DELTA_WINDOW_MS,
   BrowserCookieChangeObserver,
@@ -479,6 +480,7 @@ describe("clearBrowserSite delta behaviour", () => {
           domain: cookie.domain,
           name: cookie.name,
           path: cookie.path,
+          valueDigest: browserCookieValueDigest(cookie.value),
         }))
         .sort(byName);
       // Pin the positive count first: comparing two empty arrays would pass

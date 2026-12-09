@@ -3,7 +3,9 @@ import type { Cookie } from "electron";
 import type {
   BrowserCookieKey,
   BrowserPrimaryProfileDelta,
+  BrowserRemovedCookieKey,
 } from "@traycer/protocol/host/browser/contracts";
+import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
 import {
   BROWSER_COOKIE_DELTA_MAX_WAIT_MS,
   BROWSER_COOKIE_DELTA_WINDOW_MS,
@@ -167,6 +169,19 @@ class FailingReadCookieChangeSource extends FakeCookieChangeSource {
  */
 const localWrites: BrowserCookieKey[] = [];
 
+/**
+ * A removed key as the observer names it: with the digest of the value the
+ * jar dropped, which for a fixture cookie is `<name>-value`.
+ */
+function removedKey(domain: string, name: string): BrowserRemovedCookieKey {
+  return {
+    domain,
+    name,
+    path: "/",
+    valueDigest: browserCookieValueDigest(`${name}-value`),
+  };
+}
+
 /** An attached observer configured as the shared `primary` jar's is. */
 function makeObserver(
   source: BrowserCookieChangeSource,
@@ -265,9 +280,7 @@ describe("BrowserCookieChangeObserver coalescing", () => {
     // `resetCookie` was removed then re-set within the same window (Chromium's
     // `overwrite` cause) and is present in the flushed slice, so its claim is
     // a coalescing artifact and must not survive.
-    expect(delta.removedKeys).toEqual([
-      { domain: "example.com", name: "gone", path: "/" },
-    ]);
+    expect(delta.removedKeys).toEqual([removedKey("example.com", "gone")]);
 
     observer.dispose();
   });
@@ -441,9 +454,7 @@ describe("BrowserCookieChangeObserver quiet timer and max-wait cap", () => {
     expect(deltas).toHaveLength(1);
     const delta = deltas[0];
     if (delta === undefined) throw new Error("expected a flushed delta");
-    expect(delta.removedKeys).toEqual([
-      { domain: "example.com", name: "sid", path: "/" },
-    ]);
+    expect(delta.removedKeys).toEqual([removedKey("example.com", "sid")]);
     expect(delta.cookies.map((cookie) => cookie.name)).toEqual(["fresh"]);
 
     observer.dispose();
@@ -476,9 +487,7 @@ describe("BrowserCookieChangeObserver unrepresentable cookies", () => {
     const delta = deltas[0];
     if (delta === undefined) throw new Error("expected a flushed delta");
     expect(delta.cookies).toEqual([]);
-    expect(delta.removedKeys).toEqual([
-      { domain: "example.com", name: "gone", path: "/" },
-    ]);
+    expect(delta.removedKeys).toEqual([removedKey("example.com", "gone")]);
 
     observer.dispose();
   });
@@ -565,9 +574,7 @@ describe("BrowserCookieChangeObserver removedKeys (ticket 14)", () => {
     // The cookie is genuinely absent from the re-read slice, so its key
     // survives as logout evidence.
     expect(delta.cookies).toEqual([]);
-    expect(delta.removedKeys).toEqual([
-      { domain: "example.com", name: "sid", path: "/" },
-    ]);
+    expect(delta.removedKeys).toEqual([removedKey("example.com", "sid")]);
 
     observer.dispose();
   });
@@ -632,9 +639,7 @@ describe("BrowserCookieChangeObserver removedKeys (ticket 14)", () => {
     expect(deltas).toHaveLength(1);
     const delta = deltas[0];
     if (delta === undefined) throw new Error("expected a flushed delta");
-    expect(delta.removedKeys).toEqual([
-      { domain: "example.com", name: "sid", path: "/" },
-    ]);
+    expect(delta.removedKeys).toEqual([removedKey("example.com", "sid")]);
 
     observer.dispose();
   });
@@ -667,12 +672,14 @@ describe("BrowserCookieChangeObserver removedKeys (ticket 14)", () => {
         domain: expectedCapturedCookie.domain,
         name: expectedCapturedCookie.name,
         path: expectedCapturedCookie.path,
+        valueDigest: browserCookieValueDigest(expectedCapturedCookie.value),
       },
     ]);
     expect(Object.keys(delta.removedKeys[0] ?? {}).sort()).toEqual([
       "domain",
       "name",
       "path",
+      "valueDigest",
     ]);
 
     observer.dispose();
@@ -752,7 +759,7 @@ describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
     expect(deltas).toHaveLength(1);
     expect(deltas[0]?.cookies.map((cookie) => cookie.name)).toEqual(["prefs"]);
     expect(deltas[0]?.removedKeys).toEqual([
-      { domain: "github.com", name: "user_session", path: "/" },
+      removedKey("github.com", "user_session"),
     ]);
 
     observer.dispose();
@@ -873,8 +880,33 @@ describe("BrowserCookieChangeObserver witnessed-removal hardening", () => {
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
 
     expect(deltas).toHaveLength(2);
-    expect(deltas[1]?.removedKeys).toEqual([
-      { domain: "example.com", name: "sid", path: "/" },
+    expect(deltas[1]?.removedKeys).toEqual([removedKey("example.com", "sid")]);
+
+    observer.dispose();
+  });
+
+  it("names the copy a sign-out ended, so a restored tab's stale session is not the home's newer one", async () => {
+    const source = new FakeCookieChangeSource();
+    // A tab restored with an older copy of the session; the home has since
+    // moved on to "session-v2" under the same key.
+    const stale = {
+      ...makeCookie({ name: "sid", domain: "example.com" }),
+      value: "session-v1",
+    };
+    source.seed(stale);
+    const deltas: BrowserPrimaryProfileDelta[] = [];
+    const observer = makeObserver(source, deltas);
+
+    source.removeWithCause(stale, "expired-overwrite");
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+
+    expect(deltas[0]?.removedKeys).toEqual([
+      {
+        domain: "example.com",
+        name: "sid",
+        path: "/",
+        valueDigest: browserCookieValueDigest("session-v1"),
+      },
     ]);
 
     observer.dispose();
@@ -1084,17 +1116,13 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
     expect(deltas.find((d) => d.domain === "example.com")).toEqual({
       domain: "example.com",
       cookies: [],
-      removedKeys: [
-        { domain: "example.com", name: "sess-explicit", path: "/" },
-      ],
+      removedKeys: [removedKey("example.com", "sess-explicit")],
       issuedAt: expect.any(Number),
     });
     expect(deltas.find((d) => d.domain === "app.test")).toEqual({
       domain: "app.test",
       cookies: [],
-      removedKeys: [
-        { domain: "app.test", name: "sess-expired-overwrite", path: "/" },
-      ],
+      removedKeys: [removedKey("app.test", "sess-expired-overwrite")],
       issuedAt: expect.any(Number),
     });
     observer.dispose();
@@ -1137,9 +1165,7 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
     ).toEqual({
       "expired-site.test": [],
       "evicted-site.test": [],
-      "signout-site.test": [
-        { domain: "signout-site.test", name: "sess-signout", path: "/" },
-      ],
+      "signout-site.test": [removedKey("signout-site.test", "sess-signout")],
       "refresh-site.test": [],
     });
     const refreshDelta = deltas.find((d) => d.domain === "refresh-site.test");
@@ -1227,7 +1253,7 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
       {
         domain: "example.com",
         cookies: [],
-        removedKeys: [{ domain: "example.com", name: "sess", path: "/" }],
+        removedKeys: [removedKey("example.com", "sess")],
         issuedAt: expect.any(Number),
       },
     ]);
@@ -1281,7 +1307,7 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
 
     expect(deltas[0]?.removedKeys).toEqual([
-      { domain: "example.com", name: secretName, path: "/" },
+      removedKey("example.com", secretName),
     ]);
     const serializedLogs = JSON.stringify([
       ...vi.mocked(log.debug).mock.calls,
@@ -1290,6 +1316,9 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
     ]);
     expect(serializedLogs).not.toContain(secretName);
     expect(serializedLogs).not.toContain(`${secretName}-value`);
+    expect(serializedLogs).not.toContain(
+      browserCookieValueDigest(`${secretName}-value`),
+    );
     expect(log.debug).toHaveBeenCalledWith(
       "[browser-view] witnessed cookie removal",
       { domain: "example.com", cause: "explicit" },

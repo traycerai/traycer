@@ -59,9 +59,10 @@ import {
   setBrowserSavedLoginsEnabled,
 } from "../../storage/browser-saved-logins";
 import type {
-  BrowserCookieKey,
+  BrowserRemovedCookieKey,
   BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
+import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
 import {
   acknowledgeRemotePartitionForget,
   browserRemotePartitionsFilePath,
@@ -457,20 +458,25 @@ describe("remote-partition-store", () => {
       partition,
     });
 
-    const sidKey: BrowserCookieKey = {
+    // The digest a removal carries survives the reload; a key with none (as
+    // an older desktop queued it) stays with none.
+    const sidKey: BrowserRemovedCookieKey = {
       domain: "example.com",
       name: "sid",
       path: "/",
+      valueDigest: browserCookieValueDigest("sid-ended"),
     };
-    const refreshKey: BrowserCookieKey = {
+    const refreshKey: BrowserRemovedCookieKey = {
       domain: "example.com",
       name: "csrf",
       path: "/",
+      valueDigest: browserCookieValueDigest("csrf-ended"),
     };
-    const appKey: BrowserCookieKey = {
+    const appKey: BrowserRemovedCookieKey = {
       domain: "app.test",
       name: "session",
       path: "/app",
+      valueDigest: null,
     };
 
     await recordPendingRemotePartitionRemovals({
@@ -582,7 +588,9 @@ describe("remote-partition-store", () => {
       userId: "user-a",
       hostId: "host-2",
       domain: "example.com",
-      removedKeys: [{ domain: "example.com", name: "sid", path: "/" }],
+      removedKeys: [
+        { domain: "example.com", name: "sid", path: "/", valueDigest: null },
+      ],
       presentCookies: [],
       capturedAt: 1_000,
     });
@@ -619,7 +627,9 @@ describe("remote-partition-store", () => {
       userId: "user-a",
       hostId: "host-2",
       domain: "later.test",
-      removedKeys: [{ domain: "later.test", name: "sid", path: "/" }],
+      removedKeys: [
+        { domain: "later.test", name: "sid", path: "/", valueDigest: null },
+      ],
       presentCookies: [],
       capturedAt: 6_000,
     });
@@ -677,10 +687,11 @@ describe("remote-partition-store", () => {
       hostId: "host-cap",
       partition,
     });
-    const keyAt = (index: number): BrowserCookieKey => ({
+    const keyAt = (index: number): BrowserRemovedCookieKey => ({
       domain: "many.test",
       name: `c${index}`,
       path: "/",
+      valueDigest: null,
     });
     // One more than the old 2,048 bound, all in one window, plus an older one
     // of another site that must survive too.
@@ -689,7 +700,9 @@ describe("remote-partition-store", () => {
       userId: "user-a",
       hostId: "host-cap",
       domain: "first.test",
-      removedKeys: [{ domain: "first.test", name: "oldest", path: "/" }],
+      removedKeys: [
+        { domain: "first.test", name: "oldest", path: "/", valueDigest: null },
+      ],
       presentCookies: [],
       capturedAt: 1_000,
     });
@@ -745,7 +758,9 @@ describe("remote-partition-store", () => {
       userId: "user-a",
       hostId: "host-cap",
       domain: "first.test",
-      removedKeys: [{ domain: "first.test", name: "oldest", path: "/" }],
+      removedKeys: [
+        { domain: "first.test", name: "oldest", path: "/", valueDigest: null },
+      ],
       presentCookies: [],
       capturedAt: 500,
     });

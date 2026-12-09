@@ -2,8 +2,10 @@ import type { Cookie } from "electron";
 import type {
   BrowserCookieKey,
   BrowserPrimaryProfileDelta,
+  BrowserRemovedCookieKey,
   BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
+import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
 import {
   cookieDomainInScope,
   cookieJarHost,
@@ -154,8 +156,11 @@ interface SuppressedRemoval {
 interface CoalescingWindow {
   /** When the window opened - the delta's `issuedAt`. */
   readonly issuedAt: number;
-  /** Keys seen removed during the window, deduped by their id. */
-  readonly removedKeys: Map<string, BrowserCookieKey>;
+  /**
+   * Keys seen removed during the window, deduped by their id, each with the
+   * digest of the value the removal ended (`browser.sessions@2.7`).
+   */
+  readonly removedKeys: Map<string, BrowserRemovedCookieKey>;
   /**
    * Removals withheld from `removedKeys`, keyed the same way `removedKeys` is
    * so a re-set retracts a withheld claim exactly as it retracts a witnessed
@@ -433,10 +438,14 @@ export class BrowserCookieChangeObserver {
       );
     }
     window.suppressedRemovals.delete(keyId);
+    // The event's cookie is the copy the jar dropped, so its value says which
+    // sign-in ended: a tab restored with a stale copy, signed out by the site,
+    // ends only that copy at the home.
     window.removedKeys.set(keyId, {
       domain: normalized.domain,
       name: normalized.name,
       path: normalized.path,
+      valueDigest: browserCookieValueDigest(normalized.value),
     });
   }
 
@@ -476,7 +485,7 @@ export class BrowserCookieChangeObserver {
   private openWindow(domain: string): CoalescingWindow {
     const window: CoalescingWindow = {
       issuedAt: this.options.now(),
-      removedKeys: new Map<string, BrowserCookieKey>(),
+      removedKeys: new Map<string, BrowserRemovedCookieKey>(),
       suppressedRemovals: new Map<string, SuppressedRemoval>(),
       quietTimer: setTimeout(() => {
         void this.flushWindow(domain);
@@ -582,7 +591,7 @@ export class BrowserCookieChangeObserver {
    */
   private async readSlice(
     domain: string,
-    removedKeys: ReadonlyMap<string, BrowserCookieKey>,
+    removedKeys: ReadonlyMap<string, BrowserRemovedCookieKey>,
     issuedAt: number,
   ): Promise<BrowserPrimaryProfileDelta> {
     // `get({ domain })` already answers with the domain and its subdomains;
@@ -610,9 +619,9 @@ export class BrowserCookieChangeObserver {
  * artifact.
  */
 function removedKeysNotPresent(
-  removed: ReadonlyMap<string, BrowserCookieKey>,
+  removed: ReadonlyMap<string, BrowserRemovedCookieKey>,
   present: readonly BrowserStorageCookie[],
-): readonly BrowserCookieKey[] {
+): readonly BrowserRemovedCookieKey[] {
   const presentIds = new Set(present.map((cookie) => cookieKeyId(cookie)));
   return [...removed.entries()].flatMap(([id, key]) =>
     presentIds.has(id) ? [] : [key],

@@ -4,9 +4,9 @@ import { readdir, readFile, rename } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import {
-  browserCookieKeySchema,
-  type BrowserCookieKey,
+  browserRemovedCookieKeySchema,
   type BrowserRemotePartitionCookiesDelta,
+  type BrowserRemovedCookieKey,
   type BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
 import { describeLogError, log } from "../../app/logger";
@@ -52,7 +52,9 @@ export const PENDING_REMOVAL_DELTA_BATCH = 500;
 
 const pendingRemovalSchema = z.strictObject({
   domain: z.string().min(1),
-  key: browserCookieKeySchema,
+  // With the value digest its removal carries; a row an older desktop wrote
+  // reads as having none, and its removal stays unconditional.
+  key: browserRemovedCookieKeySchema,
   capturedAt: z.number(),
 });
 type PendingRemotePartitionRemoval = z.infer<typeof pendingRemovalSchema>;
@@ -472,7 +474,7 @@ export function recordPendingRemotePartitionRemovals(input: {
   readonly userId: string;
   readonly hostId: string;
   readonly domain: string;
-  readonly removedKeys: readonly BrowserCookieKey[];
+  readonly removedKeys: readonly BrowserRemovedCookieKey[];
   readonly presentCookies: readonly BrowserStorageCookie[];
   readonly capturedAt: number;
 }): Promise<void> {
@@ -554,7 +556,7 @@ function groupPendingRemovalsByDomain(
     {
       readonly domain: string;
       readonly capturedAt: number;
-      readonly removedKeys: BrowserCookieKey[];
+      readonly removedKeys: BrowserRemovedCookieKey[];
     }
   >();
   for (const item of removals) {

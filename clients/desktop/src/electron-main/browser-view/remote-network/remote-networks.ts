@@ -4,8 +4,10 @@ import type {
   BrowserForgetRemotePartitionCookies,
   BrowserPrimaryProfileDelta,
   BrowserRemotePartitionCookiesDelta,
+  BrowserRemovedCookieKey,
   BrowserStorageCookie,
 } from "@traycer/protocol/host/browser/contracts";
+import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
 import {
   cookieDomainInScope,
   cookieJarHost,
@@ -1124,14 +1126,17 @@ async function clearSiteCarryingRemovals(
     await partitionSession.cookies.get({ domain: cookieJarHost(domain) }),
   ).filter((cookie) => cookieDomainInScope(cookie.domain, domain));
   const afterIds = new Set(after.map((cookie) => cookieKeyId(cookie)));
-  const seenRemoved = new Map<string, BrowserCookieKey>();
+  const seenRemoved = new Map<string, BrowserRemovedCookieKey>();
   for (const cookie of before) {
     const id = cookieKeyId(cookie);
     if (!afterIds.has(id) && !seenRemoved.has(id)) {
+      // The copy the clear removed, as an observer would have witnessed it,
+      // so the home's answer does not depend on which path carried the clear.
       seenRemoved.set(id, {
         domain: cookie.domain,
         name: cookie.name,
         path: cookie.path,
+        valueDigest: browserCookieValueDigest(cookie.value),
       });
     }
   }
