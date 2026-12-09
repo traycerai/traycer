@@ -160,24 +160,43 @@ function viewChoiceOf(
 }
 
 /**
- * Whether this chat shows the Detailed view on this device: the person's
- * own choice when they made one, else for a bot of the open task made before
- * this device first ran this build, whose old answers only the Detailed view
- * shows.
+ * What decides a chat's view when the person made no choice for it:
+ * - `old`: its host recorded an old conversation in it, which the chat itself
+ *   draws in full before the person writes again and folds after;
+ * - `made-before`: its host stated nothing, and it is a bot of the open task
+ *   made before this device first ran this build, whose old answers only the
+ *   Detailed view shows;
+ * - `none`: anything else, a chat its host says never folds included.
+ */
+type ViewDefault = "old" | "made-before" | "none";
+
+/**
+ * Whether this chat shows the Detailed view on this device. The person's
+ * choice of it always wins. A chat with an old conversation is otherwise drawn
+ * as its host recorded it, so a stored choice of the conversation view does
+ * not hide its old answers; any other chat follows the person's choice, else
+ * its default.
  */
 export function useCourierDetailedView(chatId: string): boolean {
   const choice = useCourierDetailedViewStore((state) =>
     viewChoiceOf(state, chatId),
   );
   const botsSince = useCourierDetailedViewStore((state) => state.botsSince);
-  const madeBefore = useMaybeEpicStore((s) => {
-    if (botsSince === null || !Object.hasOwn(s.chats.byId, chatId)) {
-      return false;
-    }
+  const viewDefault = useMaybeEpicStore<ViewDefault>((s) => {
+    if (!Object.hasOwn(s.chats.byId, chatId)) return "none";
     const chat = s.chats.byId[chatId];
-    return chat.chatKind === "bot" && chat.createdAt < botsSince;
-  }, false);
-  return choice === null ? madeBefore : choice === "detailed";
+    if (chat.oldHistory !== undefined) {
+      return chat.oldHistory.state === "never" ? "none" : "old";
+    }
+    return botsSince !== null &&
+      chat.chatKind === "bot" &&
+      chat.createdAt < botsSince
+      ? "made-before"
+      : "none";
+  }, "none");
+  if (choice === "detailed") return true;
+  if (viewDefault === "old" || choice === "conversation") return false;
+  return viewDefault === "made-before";
 }
 
 export function setCourierDetailedView(

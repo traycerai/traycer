@@ -28,7 +28,10 @@ import {
  */
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import type { ChatRecordOrigin } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatOldHistory,
+  ChatRecordOrigin,
+} from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/schemas";
 import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/schemas";
 import {
@@ -445,8 +448,16 @@ function chatBotFactsEq(a: ChatProjection, b: ChatProjection): boolean {
     a.threadOf === b.threadOf &&
     a.anchorMessageId === b.anchorMessageId &&
     a.anchorAt === b.anchorAt &&
-    a.chatKind === b.chatKind
+    a.chatKind === b.chatKind &&
+    chatOldHistoryKey(a.oldHistory) === chatOldHistoryKey(b.oldHistory)
   );
+}
+
+function chatOldHistoryKey(oldHistory: ChatOldHistory | undefined): string {
+  if (oldHistory === undefined) return "";
+  return oldHistory.state === "folded"
+    ? `folded:${oldHistory.messageId}:${String(oldHistory.at)}`
+    : oldHistory.state;
 }
 
 function chatAppearanceKey(appearance: ChatAppearance | undefined): string {
@@ -689,6 +700,7 @@ export function chatProjectionFromRecord(
     anchorMessageId: record.anchorMessageId,
     anchorAt: record.anchorAt,
     chatKind: record.chatKind,
+    oldHistory: record.oldHistory,
   };
 }
 

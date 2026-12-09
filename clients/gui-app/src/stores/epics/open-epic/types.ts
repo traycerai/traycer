@@ -23,6 +23,7 @@ import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   ChatKind,
+  ChatOldHistory,
   ChatRecordSummary,
   ChatRecordSummaryV110,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -108,6 +109,11 @@ export interface ChatProjection {
   readonly anchorMessageId?: string | undefined;
   readonly anchorAt?: number | undefined;
   readonly chatKind?: ChatKind | undefined;
+  /**
+   * Where a conversation from before bots in tasks ends, as the chat's host
+   * recorded it (`chatOldHistorySchema`). Absent when the host stated nothing.
+   */
+  readonly oldHistory?: ChatOldHistory | undefined;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly userId: string | null;
@@ -196,7 +202,12 @@ export interface HeldChatRecordRow
     ChatRecordSummary,
     Pick<
       ChatRecordSummaryV110,
-      "appearance" | "threadOf" | "anchorMessageId" | "anchorAt" | "chatKind"
+      | "appearance"
+      | "threadOf"
+      | "anchorMessageId"
+      | "anchorAt"
+      | "chatKind"
+      | "oldHistory"
     > {
   readonly docResident: boolean | null;
   /** See {@link ChatProjection.pendingMove}. */
