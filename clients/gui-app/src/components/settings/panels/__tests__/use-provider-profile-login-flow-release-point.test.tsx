@@ -319,6 +319,7 @@ function LoginFlowHarness(props: {
     },
     onFailed: () => undefined,
     supportsLoginOwnership: props.supportsLoginOwnership,
+    startLoginHostId: null,
   };
   const flow = useProviderProfileLoginFlow(input);
 
@@ -329,7 +330,11 @@ function LoginFlowHarness(props: {
       <button
         type="button"
         onClick={() =>
-          flow.start({ label: "Test profile", shareSkillsAndPlugins: false })
+          flow.start({
+            label: "Test profile",
+            shareSkillsAndPlugins: false,
+            antigravityMethod: null,
+          })
         }
       >
         start

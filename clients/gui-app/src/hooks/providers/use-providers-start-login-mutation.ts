@@ -9,11 +9,17 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useHostClient } from "@/lib/host";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { providersMutationKeys } from "@/lib/query-keys";
+import { PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_MIN_VERSION } from "@traycer/protocol/host/provider-schemas";
+
+type StartLoginRequest = RequestOfMethod<
+  HostRpcRegistry,
+  "providers.startLogin"
+>;
 
 type StartLoginMutationResult = UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "providers.startLogin">,
   HostRpcError,
-  RequestOfMethod<HostRpcRegistry, "providers.startLogin">,
+  StartLoginRequest,
   { readonly hostId: string | null }
 >;
 
@@ -34,6 +40,16 @@ export function useProvidersStartLoginForClient(
 ): StartLoginMutationResult {
   return useHostScopedMutationForClient(client, {
     method: "providers.startLogin",
+    // A chosen Antigravity sign-in method is understood from 1.8 on; a host
+    // below it refuses the start before it is sent rather than signing in by
+    // its stored method.
+    requiredHostMethodVersion: (request: StartLoginRequest) =>
+      (request.antigravityMethod ?? null) === null
+        ? null
+        : {
+            method: "providers.startLogin",
+            version: PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_MIN_VERSION,
+          },
     mutationKey: providersMutationKeys.startLogin(),
     errorMessage: "Couldn't start the sign-in flow.",
     invalidateMethods: [],

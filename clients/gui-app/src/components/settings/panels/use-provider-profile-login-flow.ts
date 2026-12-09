@@ -1,14 +1,20 @@
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import { providerLoginAcceptsCode } from "@/components/providers/provider-login-code-paste";
+import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { UseMutationResult } from "@tanstack/react-query";
-import type {
-  HostRpcError,
-  RequestOfMethod,
-  ResponseOfMethod,
+import {
+  HostMethodVersionUnsatisfiedError,
+  type HostRpcError,
+  type RequestOfMethod,
+  type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
+import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 import type { AwaitLoginVariables } from "@/hooks/providers/use-providers-await-login-mutation";
 import {
   providerProfileSchema,
+  type AntigravityLoginMethod,
   type ProviderCliState,
   type ProviderLoginCapability,
   type ProviderLoginRefusal,
@@ -295,7 +301,18 @@ export type ProviderProfileLoginFlowCodePastePhase =
   | "submitting"
   | "verifying";
 
+/** What a sign-in is started with. */
+export interface ProviderProfileLoginStartOptions {
+  readonly label: string | null;
+  readonly shareSkillsAndPlugins: boolean;
+  /** Antigravity's chosen sign-in method (`providers.startLogin` 1.8), or
+   *  null to send none: the host then signs in by the profile's stored
+   *  method, or a personal Google account. */
+  readonly antigravityMethod: AntigravityLoginMethod | null;
+}
+
 export interface ProviderProfileLoginFlowCodePaste {
+  readonly providerId: ProviderCliState["providerId"];
   /** `false` when the provider has no `codePaste` capability - callers
    *  should render nothing for the paste field in that case. */
   readonly enabled: boolean;
@@ -319,6 +336,9 @@ export interface ProviderProfileLoginFlowCodePaste {
 interface UseProviderProfileLoginFlowInput {
   readonly hostBlock: ProviderHostBlock | null;
   readonly supportsLoginOwnership: boolean;
+  /** The host `startLogin` is sent to: its negotiated version tells whether a
+   *  start answer's `acceptsCode` can be absent for an older line. */
+  readonly startLoginHostId: string | null;
   readonly mode: ProviderProfileLoginFlowMode;
   readonly providerId: ProviderCliState["providerId"];
   /** Reauth mode always targets this existing profile - the flow awaits THIS
@@ -370,10 +390,7 @@ export interface ProviderProfileLoginFlow {
    * coming up. Null while "Opening the sign-in page…" still describes it.
    */
   readonly startingCopy: ProviderLoginStartCopy | null;
-  readonly start: (options: {
-    readonly label: string | null;
-    readonly shareSkillsAndPlugins: boolean;
-  }) => void;
+  readonly start: (options: ProviderProfileLoginStartOptions) => void;
   readonly cancel: () => void;
   /** `providers.cancelLogin`'s own pending state, for the Cancel button's
    *  UX (gui-app AGENTS.md pending recipe: `disabled` + unchanged label +
@@ -429,6 +446,7 @@ export function useProviderProfileLoginFlow(
   const {
     hostBlock,
     supportsLoginOwnership,
+    startLoginHostId,
     mode,
     providerId,
     existingProfileId,
@@ -446,6 +464,10 @@ export function useProviderProfileLoginFlow(
     kind: "start",
   });
   const [restartNotice, setRestartNotice] = useState<string | null>(null);
+  const [attemptPasteEvidence, setAttemptPasteEvidence] = useState<{
+    readonly acceptsCode: boolean | null | undefined;
+    readonly version: SchemaVersion | null;
+  } | null>(null);
   // Mirrors `attemptIdRef` for render-safe reads (`codePaste.attemptId` is
   // read during render, where refs must not be touched). `attemptIdRef`
   // stays the source of truth for the async "is this callback stale"
@@ -537,19 +559,17 @@ export function useProviderProfileLoginFlow(
   // Latched by the unmount cleanup below so a re-poll already in flight at
   // unmount cannot schedule its successor.
   const unmountedRef = useRef(false);
-  const lastStartOptionsRef = useRef<{
-    readonly label: string | null;
-    readonly shareSkillsAndPlugins: boolean;
-  }>({ label: null, shareSkillsAndPlugins: false });
+  const lastStartOptionsRef = useRef<ProviderProfileLoginStartOptions>({
+    label: null,
+    shareSkillsAndPlugins: false,
+    antigravityMethod: null,
+  });
   // Forwarding ref breaks the `restart` <-> `beginLogin` cycle: `restart`
   // must be declared before `beginLogin` (which depends on it), so it can't
   // reference `beginLogin` directly.
   const beginLoginRef = useRef<
     (
-      options: {
-        readonly label: string | null;
-        readonly shareSkillsAndPlugins: boolean;
-      },
+      options: ProviderProfileLoginStartOptions,
       notice: string | null,
       retryPackFirst: boolean,
     ) => void
@@ -882,10 +902,7 @@ export function useProviderProfileLoginFlow(
 
   const beginLogin = useCallback(
     (
-      options: {
-        readonly label: string | null;
-        readonly shareSkillsAndPlugins: boolean;
-      },
+      options: ProviderProfileLoginStartOptions,
       notice: string | null,
       retryPackFirst: boolean,
     ): void => {
@@ -956,6 +973,9 @@ export function useProviderProfileLoginFlow(
                 }
               : null,
           target: null,
+          ...(options.antigravityMethod === null
+            ? {}
+            : { antigravityMethod: options.antigravityMethod }),
         },
         startLogin: (request) => startLogin.mutateAsync(request),
         ensurePack: () => ensurePack.mutateAsync({ providerId }),
@@ -1014,6 +1034,13 @@ export function useProviderProfileLoginFlow(
             return;
           }
           lastAnswerRef.current = data;
+          setAttemptPasteEvidence({
+            acceptsCode: data.acceptsCode,
+            version: readHostMethodSchemaVersion(
+              startLoginHostId,
+              "providers.startLogin",
+            ),
+          });
           // Create mode must have a minted profile id to proceed; reauth
           // mode never derives `nextProfileId` from this response (it is
           // always the caller's own `existingProfileId`, including the
@@ -1152,7 +1179,9 @@ export function useProviderProfileLoginFlow(
             return;
           }
           fail(
-            failureMessages.notStarted,
+            error instanceof HostMethodVersionUnsatisfiedError
+              ? HOST_UNSUPPORTED_MESSAGE
+              : failureMessages.notStarted,
             analyticsBlockerFromError(error),
             null,
           );
@@ -1174,6 +1203,7 @@ export function useProviderProfileLoginFlow(
       restart,
       settleAttempt,
       startLogin,
+      startLoginHostId,
       supportsLoginOwnership,
       submitLoginCode,
       touchLogin,
@@ -1188,10 +1218,7 @@ export function useProviderProfileLoginFlow(
   });
 
   const start = useCallback(
-    (options: {
-      readonly label: string | null;
-      readonly shareSkillsAndPlugins: boolean;
-    }): void => {
+    (options: ProviderProfileLoginStartOptions): void => {
       // Guard every caller, including reauth's automatic mount-effect start.
       if (hostBlock?.kind === "macos") {
         const message = providerHostBlockLabel(
@@ -1353,8 +1380,12 @@ export function useProviderProfileLoginFlow(
     touchLoginMutate({ providerId, profileId: state.profileId });
   }, [providerId, state, touchLoginMutate]);
 
-  const codePasteEnabled =
-    loginCapability !== null && loginCapability.codePaste !== null;
+  const codePasteEnabled = providerLoginAcceptsCode(
+    providerId,
+    loginCapability,
+    attemptPasteEvidence?.acceptsCode,
+    attemptPasteEvidence?.version ?? null,
+  );
 
   // Keep the provider child alive throughout the browser-approval leg. Users
   // may spend several minutes in account pickers or 2FA before interacting
@@ -1398,6 +1429,7 @@ export function useProviderProfileLoginFlow(
     cancelPending: cancelLogin.isPending,
     commitPending,
     codePaste: {
+      providerId,
       enabled: codePasteEnabled,
       attemptId,
       restartNotice,

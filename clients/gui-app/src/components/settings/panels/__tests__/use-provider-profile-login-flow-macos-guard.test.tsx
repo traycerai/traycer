@@ -131,6 +131,7 @@ function Harness(props: {
 
   const flow = useProviderProfileLoginFlow({
     supportsLoginOwnership: false,
+    startLoginHostId: null,
     mode: props.mode,
     providerId: "antigravity",
     existingProfileId: props.mode === "reauth" ? "p-existing" : null,
@@ -155,7 +156,11 @@ function Harness(props: {
   useEffect(() => {
     if (!props.autoStart || startedRef.current) return;
     startedRef.current = true;
-    start({ label: null, shareSkillsAndPlugins: false });
+    start({
+      label: null,
+      shareSkillsAndPlugins: false,
+      antigravityMethod: null,
+    });
   }, [props.autoStart, start]);
 
   return (
@@ -167,7 +172,11 @@ function Harness(props: {
       <button
         type="button"
         onClick={() =>
-          flow.start({ label: "Profile", shareSkillsAndPlugins: false })
+          flow.start({
+            label: "Profile",
+            shareSkillsAndPlugins: false,
+            antigravityMethod: null,
+          })
         }
       >
         start
