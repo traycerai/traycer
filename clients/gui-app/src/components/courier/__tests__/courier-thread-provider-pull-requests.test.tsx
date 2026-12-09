@@ -219,6 +219,14 @@ function turn(
 function placementFor(
   sourceRows: ReadonlyArray<ChatMessage>,
 ): CourierPullRequestCards | null {
+  return placementWithOld(sourceRows, null);
+}
+
+/** The placement when `isOldMessage` says which rows are an old chat's folded conversation. */
+function placementWithOld(
+  sourceRows: ReadonlyArray<ChatMessage>,
+  isOldMessage: ((message: ChatMessage) => boolean) | null,
+): CourierPullRequestCards | null {
   let seen: CourierPullRequestCards | null = null;
   function Probe(): ReactNode {
     seen = use(CourierPullRequestCardsContext);
@@ -230,7 +238,7 @@ function placementFor(
   });
   render(
     <CourierThreadProvider
-      isOldMessage={null}
+      isOldMessage={isOldMessage}
       rows={transcriptListRows({
         window: null,
         rendered: projected,
@@ -649,5 +657,109 @@ describe("a bot chat's leftover pull request cards", () => {
       "acme/b#2": bubbleOf(2),
       "acme/b#4": bubbleOf(3),
     });
+  });
+});
+
+describe("a folded old chat's pull request cards", () => {
+  /** Two exchanges, one call each; the first exchange is the old conversation. */
+  function oldThenNew() {
+    const built = exchanges([
+      createCommand("open-1", "gh pr create --fill"),
+      createCommand("open-2", "gh pr create --fill"),
+    ]);
+    const oldIds = new Set([built.rows[0].id, built.rows[1].id]);
+    return {
+      ...built,
+      isOld: (message: ChatMessage): boolean => oldIds.has(message.id),
+    };
+  }
+
+  it("gives no card to a pull request an old call opened, and keeps the one a call below the fold opened", () => {
+    query.items = [
+      repoPullRequest("acme", "a", 1),
+      repoPullRequest("acme", "a", 2),
+    ];
+    const { rows, bubbleOf, isOld } = oldThenNew();
+
+    expect(placesOf(placementWithOld(rows, isOld))).toEqual({
+      "acme/a#2": bubbleOf(1),
+    });
+  });
+
+  it("still places both cards where their calls are when no row is old", () => {
+    query.items = [
+      repoPullRequest("acme", "a", 1),
+      repoPullRequest("acme", "a", 2),
+    ];
+    const { rows, bubbleOf } = oldThenNew();
+
+    expect(placesOf(placementWithOld(rows, () => false))).toEqual({
+      "acme/a#1": bubbleOf(0),
+      "acme/a#2": bubbleOf(1),
+    });
+  });
+
+  it("places the old call's card in a chat that is not folded, as before", () => {
+    query.items = [
+      repoPullRequest("acme", "a", 1),
+      repoPullRequest("acme", "a", 2),
+    ];
+    const { rows, bubbleOf } = oldThenNew();
+
+    expect(placesOf(placementWithOld(rows, null))).toEqual({
+      "acme/a#1": bubbleOf(0),
+      "acme/a#2": bubbleOf(1),
+    });
+  });
+
+  it("gives no card to a pull request no call opened, where an unfolded chat would give it the newest call's", () => {
+    query.items = [
+      repoPullRequest("acme", "a", 1),
+      repoPullRequest("acme", "a", 2),
+      repoPullRequest("acme", "a", 3),
+    ];
+    const { rows, bubbleOf, isOld } = oldThenNew();
+
+    expect(placesOf(placementWithOld(rows, null))).toEqual({
+      "acme/a#1": bubbleOf(0),
+      "acme/a#2": bubbleOf(1),
+      "acme/a#3": bubbleOf(1),
+    });
+    expect(placesOf(placementWithOld(rows, isOld))).toEqual({
+      "acme/a#2": bubbleOf(1),
+    });
+  });
+
+  it("gives no card at all when every call is old", () => {
+    query.items = [repoPullRequest("acme", "a", 1)];
+    const { rows } = oldThenNew();
+
+    expect(placesOf(placementWithOld(rows, () => true))).toEqual({});
+  });
+
+  it("gives a pull request no call opened no card even with no call at all, in a folded chat", () => {
+    query.items = [repoPullRequest("acme", "a", 1)];
+    const rows = [person(0, "hello"), bot(1, [PROSE], false)];
+
+    expect(placesOf(placementWithOld(rows, () => false))).toEqual({});
+    expect(Object.keys(placesOf(placementWithOld(rows, null)))).toHaveLength(1);
+  });
+
+  it("pairs by repository among the calls below the fold, the old calls keeping their pull requests out of the pairing", () => {
+    query.items = [
+      repoPullRequest("acme", "a", 5),
+      repoPullRequest("acme", "b", 7),
+    ];
+    const built = exchanges([
+      createCommand("open-a", "gh pr create --repo acme/a --fill"),
+      createCommand("open-b", "gh pr create --repo acme/b --fill"),
+    ]);
+    const oldIds = new Set([built.rows[0].id, built.rows[1].id]);
+
+    expect(
+      placesOf(
+        placementWithOld(built.rows, (message) => oldIds.has(message.id)),
+      ),
+    ).toEqual({ "acme/b#7": built.bubbleOf(1) });
   });
 });
