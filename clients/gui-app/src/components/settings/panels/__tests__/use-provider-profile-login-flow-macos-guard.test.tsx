@@ -131,6 +131,7 @@ function Harness(props: {
 
   const flow = useProviderProfileLoginFlow({
     supportsLoginOwnership: false,
+    startLoginHostId: null,
     mode: props.mode,
     providerId: "antigravity",
     existingProfileId: props.mode === "reauth" ? "p-existing" : null,
