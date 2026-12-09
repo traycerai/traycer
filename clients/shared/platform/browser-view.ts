@@ -112,6 +112,37 @@ export interface BrowserViewPagePromptAnswer {
   readonly text: string;
 }
 
+/** One passkey a page can sign in with; either name may be missing. */
+export interface BrowserViewPasskeyAccount {
+  readonly credentialId: string;
+  readonly name: string | null;
+  readonly displayName: string | null;
+}
+
+/** A page's passkey sign-in for its tile to show while the person chooses. */
+export interface BrowserViewPasskeyPicker {
+  readonly pickerId: string;
+  readonly relyingPartyId: string;
+  readonly accounts: readonly BrowserViewPasskeyAccount[];
+}
+
+export type BrowserViewPasskeyPickerChange =
+  | (BrowserViewPasskeyPicker & {
+      readonly kind: "opened";
+      readonly registrationId: string;
+    })
+  | {
+      readonly kind: "closed";
+      readonly registrationId: string;
+      readonly pickerId: string;
+    };
+
+/** `null` cancels. */
+export interface BrowserViewPasskeyPickerAnswer {
+  readonly pickerId: string;
+  readonly credentialId: string | null;
+}
+
 /**
  * Whether the renderer takes the guest's keys and scrolls while a remote
  * dialog or the desktop prompt card that took it over blocks the page.
@@ -1178,6 +1209,10 @@ export interface BrowserViewBridge {
     dispose: () => void;
   };
   answerPagePrompt(input: BrowserViewPagePromptAnswer): Promise<void>;
+  onPasskeyPickerChange(
+    handler: (change: BrowserViewPasskeyPickerChange) => void,
+  ): { dispose: () => void };
+  answerPasskeyPicker(input: BrowserViewPasskeyPickerAnswer): Promise<void>;
   onGuestInputHeld(handler: (change: BrowserViewGuestInputHeld) => void): {
     dispose: () => void;
   };

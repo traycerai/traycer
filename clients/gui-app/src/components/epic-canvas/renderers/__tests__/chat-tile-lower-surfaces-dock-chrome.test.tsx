@@ -1708,6 +1708,11 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
         backgroundItems: [],
       }),
     );
+    fireEvent.click(
+      within(await screen.findByTestId("sandboxes-panel")).getByRole("button", {
+        expanded: false,
+      }),
+    );
 
     expect(
       (await screen.findByTestId("sandbox-status-row-details")).textContent,
@@ -1746,7 +1751,7 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
         backgroundItems: [],
       }),
     );
-    await screen.findByTestId("chat-sandboxes-row");
+    await screen.findByTestId("sandboxes-panel");
     expect(composerSpacing()).toBe("connected");
 
     act(() => {
@@ -1756,7 +1761,7 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
     });
 
     await waitFor(() =>
-      expect(screen.queryByTestId("chat-sandboxes-row")).toBeNull(),
+      expect(screen.queryByTestId("sandboxes-panel")).toBeNull(),
     );
     expect(composerSpacing()).toBe("normal");
   });

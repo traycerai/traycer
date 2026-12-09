@@ -164,6 +164,8 @@ async function prepareHostDraft(
     return true;
   } finally {
     reservation.release();
+    // The installed draft names what was restored, or nothing will.
+    restore.end();
     scheduleLandingImageReconcile();
   }
 }

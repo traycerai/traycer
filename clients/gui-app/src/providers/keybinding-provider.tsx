@@ -20,6 +20,7 @@ import type { ActionId } from "@/lib/keybindings/actions";
 import type { ChordString } from "@/lib/keybindings/chord";
 import { ACTION_META, type TerminalPolicy } from "@/lib/keybindings/actions";
 import { isMac } from "@/lib/keybindings/platform";
+import { installDeleteToLineEnd } from "@/lib/keybindings/delete-to-line-end";
 import {
   routerAdapterFor,
   type KeybindingRouterSource,
@@ -567,6 +568,10 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
     // Capture-phase to match keydown/keyup: app history nav should win before a
     // descendant (editor, xterm) can swallow mouse buttons 3/4.
     window.addEventListener("auxclick", handleMouseNav, { capture: true });
+    // Cmd+Fn+Delete is a Mac text-editing key.
+    const uninstallDeleteToLineEnd = isMac()
+      ? installDeleteToLineEnd(window)
+      : () => {};
     const unsubscribeHistory = router.history.subscribe(handleRouteChange);
     return () => {
       clearHintTimer();
@@ -578,6 +583,7 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
       window.removeEventListener("keyup", handleKeyUp, { capture: true });
       window.removeEventListener("blur", handleBlur);
       window.removeEventListener("auxclick", handleMouseNav, { capture: true });
+      uninstallDeleteToLineEnd();
     };
   }, [router]);
 

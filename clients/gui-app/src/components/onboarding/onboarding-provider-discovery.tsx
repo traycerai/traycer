@@ -56,22 +56,36 @@ export function OnboardingProviderPrefetch() {
  */
 export type OnboardingDiscoveryPresentation = "popover" | "text";
 
+function onboardingDiscoveryCapabilities(state: ProviderCliState): {
+  readonly canListSkills: boolean;
+  readonly canListPlugins: boolean;
+} {
+  if (state.providerId === "antigravity") {
+    return { canListSkills: false, canListPlugins: false };
+  }
+  const available =
+    state.enabled || state.candidates.some((candidate) => candidate.available);
+  if (!available) {
+    return { canListSkills: false, canListPlugins: false };
+  }
+  return {
+    canListSkills:
+      state.nativeCapabilities.skills?.actionScopes.list.includes("global") ??
+      false,
+    canListPlugins:
+      state.nativeCapabilities.plugins?.actionScopes.list.includes("global") ??
+      false,
+  };
+}
+
 export function OnboardingProviderDiscovery(props: {
   readonly state: ProviderCliState;
   readonly visible: boolean;
   readonly presentation: OnboardingDiscoveryPresentation;
 }) {
   const { state } = props;
-  const available =
-    state.enabled || state.candidates.some((candidate) => candidate.available);
-  const canListSkills =
-    available &&
-    (state.nativeCapabilities.skills?.actionScopes.list.includes("global") ??
-      false);
-  const canListPlugins =
-    available &&
-    (state.nativeCapabilities.plugins?.actionScopes.list.includes("global") ??
-      false);
+  const { canListSkills, canListPlugins } =
+    onboardingDiscoveryCapabilities(state);
   // These are the Settings queries: mounting before the provider step warms
   // its existing host-scoped cache, without creating another fetch path.
   const skills = useProvidersSkillsList({

@@ -7,7 +7,10 @@
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import type { EpicStatusSnapshotFrame } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
-import type { EpicStateSnapshotFrame } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
+import type {
+  EpicStateDeltaFrame,
+  EpicStateSnapshotFrame,
+} from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import type {
   ArtifactStreamClientFactory,
   EpicStateStreamClientFactory,
@@ -50,9 +53,28 @@ export interface LaneRig {
     basis: "cold" | "authorityEpochChanged",
     position: number,
   ) => void;
+  /** A state snapshot that holds these tombstones, replacing every row. */
+  readonly deliverStateTombstones: (
+    authorityEpoch: string,
+    basis: "cold" | "authorityEpochChanged",
+    position: number,
+    deletedArtifacts: EpicStateSnapshotFrame["deletedArtifacts"],
+  ) => void;
+  /** One commit on the state lane. */
+  readonly deliverStateDelta: (
+    authorityEpoch: string,
+    seq: number,
+    changes: LaneStateChanges,
+  ) => void;
   /** How many times each lane's stream factory has been invoked. */
   readonly statusFactoryInvocations: () => number;
   readonly stateFactoryInvocations: () => number;
+}
+
+/** What one state commit changes, of the categories a suite drives. */
+export interface LaneStateChanges {
+  readonly artifactTombstones: EpicStateDeltaFrame["artifactTombstones"];
+  readonly epicMeta: EpicStateDeltaFrame["epicMeta"];
 }
 
 /** What a status snapshot says about the viewer's role and the task's deletion. */
@@ -113,6 +135,7 @@ function stateSnapshot(
   authorityEpoch: string,
   basis: "cold" | "authorityEpochChanged",
   position: number,
+  deletedArtifacts: EpicStateSnapshotFrame["deletedArtifacts"],
 ): EpicStateSnapshotFrame {
   const parsed = epicStateSubscribeServerFrameSchemaV11.parse({
     kind: "snapshot",
@@ -122,7 +145,7 @@ function stateSnapshot(
     position,
     reconciledWithCloud: true,
     artifactRecords: [],
-    deletedArtifacts: [],
+    deletedArtifacts,
     commentThreads: [],
     roleClaims: { revision: 1, claims: [] },
     epicMeta: {
@@ -214,7 +237,48 @@ export function openLaneRig(options: LaneRigOptions): LaneRig {
     if (stateCallbacks === null) {
       throw new Error("the state lane factory was not invoked");
     }
-    stateCallbacks.onSnapshot(stateSnapshot(authorityEpoch, basis, position));
+    stateCallbacks.onSnapshot(
+      stateSnapshot(authorityEpoch, basis, position, []),
+    );
+  }
+
+  function deliverStateTombstones(
+    authorityEpoch: string,
+    basis: "cold" | "authorityEpochChanged",
+    position: number,
+    deletedArtifacts: EpicStateSnapshotFrame["deletedArtifacts"],
+  ): void {
+    if (stateCallbacks === null) {
+      throw new Error("the state lane factory was not invoked");
+    }
+    stateCallbacks.onSnapshot(
+      stateSnapshot(authorityEpoch, basis, position, deletedArtifacts),
+    );
+  }
+
+  function deliverStateDelta(
+    authorityEpoch: string,
+    seq: number,
+    changes: LaneStateChanges,
+  ): void {
+    if (stateCallbacks === null) {
+      throw new Error("the state lane factory was not invoked");
+    }
+    const parsed = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "delta",
+      hasBinaryPayload: false,
+      authorityEpoch,
+      seq,
+      artifactUpserts: [],
+      commentThreadUpserts: [],
+      commentThreadRemovals: [],
+      roleClaims: null,
+      ...changes,
+    });
+    if (parsed.kind !== "delta") {
+      throw new Error(`expected a state delta, got ${parsed.kind}`);
+    }
+    stateCallbacks.onDelta(parsed);
   }
 
   return {
@@ -222,6 +286,8 @@ export function openLaneRig(options: LaneRigOptions): LaneRig {
     openLaneSockets,
     deliverStatusSnapshot,
     deliverStateSnapshot,
+    deliverStateTombstones,
+    deliverStateDelta,
     statusFactoryInvocations: () => statusFactoryInvocations,
     stateFactoryInvocations: () => stateFactoryInvocations,
   };

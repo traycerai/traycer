@@ -57,6 +57,9 @@ interface MockState {
     (scope: unknown, target: unknown, opts: unknown) => Promise<void>
   >;
   collect: Mock<(scope: unknown, target: unknown) => Promise<void>>;
+  refetchProvidersList: Mock<
+    (scope: unknown, reads: readonly Promise<unknown>[]) => Promise<void>
+  >;
 }
 
 /**
@@ -78,6 +81,7 @@ const mocks = vi.hoisted<MockState>(() => ({
   scope: null,
   fetch: vi.fn((): Promise<void> => Promise.resolve()),
   collect: vi.fn((): Promise<void> => Promise.resolve()),
+  refetchProvidersList: vi.fn((): Promise<void> => Promise.resolve()),
 }));
 
 vi.mock(
@@ -127,6 +131,15 @@ vi.mock("@/lib/rate-limits/provider-rate-limit-fetch", () => ({
     mocks.fetch(scope, target, opts),
   collectProviderRateLimits: (scope: unknown, target: unknown) =>
     mocks.collect(scope, target),
+}));
+
+// A click's reads all go to ONE list refetch, which is what moves each card's
+// Updated time; the refetch's own ordering is pinned in its own test.
+vi.mock("@/lib/rate-limits/refetch-providers-list-after-refresh", () => ({
+  refetchProvidersListAfterRefresh: (
+    scope: unknown,
+    reads: readonly Promise<unknown>[],
+  ) => mocks.refetchProvidersList(scope, reads),
 }));
 
 vi.mock("@/hooks/host/use-refresh-provider-rate-limits-on-mount", () => ({
@@ -344,6 +357,39 @@ describe("<StatusBarRateLimitCluster />", () => {
 
       const button = refreshButton("Refresh usage");
       expect(button.hasAttribute("disabled")).toBe(false);
+    });
+
+    it("reads every account forced and hands all of the click's reads to one list refetch", () => {
+      mocks.scope = { hostId: "host-a" };
+      const refetch = vi.fn((): Promise<void> => Promise.resolve());
+      mocks.cluster = {
+        kind: "segments",
+        segments: [segmentFixture("codex", null)],
+      };
+      mocks.refresh = {
+        ephemeralTargets: [
+          { providerId: "codex", profileId: "work" },
+          { providerId: "codex", profileId: "home" },
+        ],
+        ephemeralFetching: false,
+        httpRefetches: [{ providerId: "openrouter", profileId: null, refetch }],
+        httpFetching: false,
+      };
+      renderCluster({});
+
+      fireEvent.click(refreshButton("Refresh usage"));
+
+      expect(mocks.fetch.mock.calls.map((call) => call[2])).toEqual([
+        { force: true },
+        { force: true },
+      ]);
+      expect(refetch).toHaveBeenCalledTimes(1);
+      expect(mocks.refetchProvidersList).toHaveBeenCalledTimes(1);
+      expect(mocks.refetchProvidersList).toHaveBeenCalledWith(mocks.scope, [
+        expect.any(Promise),
+        expect.any(Promise),
+        expect.any(Promise),
+      ]);
     });
   });
 
@@ -906,6 +952,10 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
         profileId: null,
       });
       expect(mocks.fetch.mock.calls[0][2]).toEqual({ force: true });
+      expect(mocks.refetchProvidersList).toHaveBeenCalledTimes(1);
+      expect(mocks.refetchProvidersList).toHaveBeenCalledWith(mocks.scope, [
+        expect.any(Promise),
+      ]);
       // The click is still the deep link it was.
       expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
         providerId: "codex",

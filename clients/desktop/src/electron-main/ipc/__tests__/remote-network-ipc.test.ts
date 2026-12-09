@@ -365,6 +365,7 @@ vi.mock("../../browser-view/browser-session", async () => {
     isBrowserPrimaryProfileClearInProgress: vi.fn(() => false),
     onBrowserPrimaryProfileDelta: vi.fn(() => () => undefined),
     onBrowserViewCertificateError: vi.fn(),
+    onBrowserViewPasskeyRequest: vi.fn(),
     onBrowserViewDownloadChange: vi.fn(),
     // The real rule for a `primary` tab: the durable jar while saving is on,
     // the throwaway one while it is off.

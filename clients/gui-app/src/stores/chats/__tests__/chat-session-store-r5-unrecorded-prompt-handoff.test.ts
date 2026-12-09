@@ -18,6 +18,7 @@
  * "looks right" to a mock can still be one the
  * real destination refuses, and here there is no gap between the two.
  */
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import {
   afterEach,
   beforeEach,
@@ -344,7 +345,7 @@ function rejectMissingAttachmentBytes(
 async function seedConfirmedImage(
   bytes: Uint8Array<ArrayBuffer>,
 ): Promise<string> {
-  await startImageWrite().put(bytes);
+  await putAndEnd(startImageWrite(), bytes);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   const hash = Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, "0"),

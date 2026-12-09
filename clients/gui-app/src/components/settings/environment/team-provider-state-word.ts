@@ -15,6 +15,7 @@ export const PROVIDER_KEY_SECRET_NAMES: Partial<Record<ProviderId, string>> = {
   openrouter: "OPENROUTER_API_KEY",
   huggingface: "HF_TOKEN",
   amp: "AMP_API_KEY",
+  antigravity: "GEMINI_API_KEY",
 };
 
 /**

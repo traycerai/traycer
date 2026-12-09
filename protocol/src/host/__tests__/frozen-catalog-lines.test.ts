@@ -36,9 +36,13 @@ import {
 import {
   providersListRequestSchema,
   providersListRequestSchemaBeforeV70,
+  providersListRequestSchemaV1016,
   providersListResponseSchema,
   providersListResponseSchemaV1013Preimage,
   providersListResponseSchemaV1014Preimage,
+  providersListResponseSchemaV1015Preimage,
+  providersListResponseSchemaV1016Preimage,
+  providersListResponseSchemaV1017Preimage,
   providersListResponseSchemaV108Preimage,
   providersListResponseSchemaV109Preimage,
   providersListResponseSchemaV1010Preimage,
@@ -329,7 +333,13 @@ const LIVE_FROZEN_EXPORTS = {
   "providers.list@10.13": providersListResponseSchemaV1013Preimage,
   // 10.14 froze when the list began naming each act's environment item.
   "providers.list@10.14": providersListResponseSchemaV1014Preimage,
-  "providers.list@10.15": providersListResponseSchema,
+  // 10.15 froze when account-scoped Antigravity tabs and read-only skills opened 10.16.
+  "providers.list@10.15": providersListResponseSchemaV1015Preimage,
+  // 10.16 froze when the Antigravity row began stating whether it projects the CLI picker.
+  "providers.list@10.16": providersListResponseSchemaV1016Preimage,
+  // 10.17 froze when the row began carrying the observed Antigravity CLI.
+  "providers.list@10.17": providersListResponseSchemaV1017Preimage,
+  "providers.list@10.18": providersListResponseSchema,
   // 1.0 is hand-frozen at the three-code failure arm when `macos-ineligible`
   // opened 1.1; its dump did not change by the freeze.
   "providers.usePackVersion@1.0": providersUsePackVersionResponseSchemaV10,
@@ -370,6 +380,7 @@ const LIVE_FROZEN_EXPORTS = {
   "epic.getChatRunSettingsBatch@2.1": getChatRunSettingsBatchResponseSchemaV21,
   "providers.list@1.0..6.0 request": providersListRequestSchemaBeforeV70,
   "providers.list@7.0 request": providersListRequestSchema,
+  "providers.list@10.16..10.18 request": providersListRequestSchemaV1016,
 } as const;
 
 describe("frozen catalog line snapshots", () => {

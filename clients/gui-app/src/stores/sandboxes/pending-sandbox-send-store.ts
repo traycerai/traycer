@@ -118,6 +118,11 @@ export interface PendingSandboxSendDispatch {
   /** A transport failure cannot say whether the host accepted the request. */
   readonly status: "sending" | "uncertain";
   readonly blocker?: PendingSendBlocker;
+  /**
+   * The server's failure code for the refused wake that set the `wake`
+   * blocker; it ends with that blocker.
+   */
+  readonly wakeFailureCode?: string;
 }
 
 /**
@@ -610,6 +615,36 @@ function projectDispatchTransition(
   return { ...dispatch, status: plan.state.phase, blocker: plan.state.blocker };
 }
 
+/**
+ * A failed wake that sets the `wake` blocker records the server's code for
+ * it. A later event keeps the code only while that blocker stands.
+ */
+function wakeFailureCodeAfter(
+  dispatch: PendingSandboxSendDispatch,
+  event: PendingSendEvent,
+  plan: PendingSendTransition,
+  facts: PendingSendFacts,
+): string | undefined {
+  if (event === "wake-failed" && plan.effects.includes("report-not-sent"))
+    return facts.observation.kind === "wake-result"
+      ? facts.observation.failureCode
+      : undefined;
+  return dispatch.blocker === "wake" ? dispatch.wakeFailureCode : undefined;
+}
+
+function withWakeFailureCode(
+  dispatch: PendingSandboxSendDispatch | null,
+  event: PendingSendEvent,
+  plan: PendingSendTransition,
+  facts: PendingSendFacts,
+): PendingSandboxSendDispatch | null {
+  if (dispatch === null) return null;
+  const code = wakeFailureCodeAfter(dispatch, event, plan, facts);
+  if (code === dispatch.wakeFailureCode) return dispatch;
+  const { wakeFailureCode: _previous, ...rest } = dispatch;
+  return code === undefined ? rest : { ...rest, wakeFailureCode: code };
+}
+
 export const usePendingSandboxSendStore =
   create<PendingSandboxSendStoreState>()(
     persist(
@@ -1073,9 +1108,11 @@ export const usePendingSandboxSendStore =
           if (!Object.hasOwn(sends, id)) return null;
           const send = sends[id];
           const plan = pendingDecision(send, event, environment);
-          const dispatch = projectDispatchTransition(
-            send.dispatch ?? null,
+          const dispatch = withWakeFailureCode(
+            projectDispatchTransition(send.dispatch ?? null, plan),
+            event,
             plan,
+            environment,
           );
           const ack = plan.effects.includes("acknowledge-retry")
             ? send.retryRequest?.id

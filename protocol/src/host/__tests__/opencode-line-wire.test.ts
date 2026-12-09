@@ -199,7 +199,7 @@ describe("chat record opencodeLine", () => {
   });
 });
 
-describe("providers.setSelection@2.3", () => {
+describe("providers.setSelection@2.3 and @2.4 head", () => {
   const request = {
     providerId: "opencode",
     selection: { kind: "bundled", line: 1 },
@@ -208,18 +208,20 @@ describe("providers.setSelection@2.3", () => {
 
   const version = {
     3: (): (typeof entry.versions)[3]["contract"] => entry.versions[3].contract,
+    4: (): (typeof entry.versions)[4]["contract"] => entry.versions[4].contract,
   } as const;
 
-  it("registers 2.3 as the head", () => {
-    expect(entry.latestMinor).toBe(3);
+  it("registers 2.4 as the head while keeping 2.3", () => {
+    expect(entry.latestMinor).toBe(4);
     expect(version[3]().schemaVersion).toEqual({ major: 2, minor: 3 });
+    expect(version[4]().schemaVersion).toEqual({ major: 2, minor: 4 });
   });
 
   it("strips line on the downgrade from the head to 1.0", () => {
     const downgrade = entry.downgradePathsFromLatest[1];
-    expect(downgrade.from).toEqual({ major: 2, minor: 3 });
+    expect(downgrade.from).toEqual({ major: 2, minor: 4 });
     const result = downgrade.downgradeRequest(
-      version[3]().requestSchema.parse(request),
+      version[4]().requestSchema.parse(request),
     );
     expect(result.ok).toBe(true);
     if (!result.ok) return;

@@ -3,7 +3,7 @@ import { ContextMenu as ContextMenuPrimitive } from "radix-ui";
 import { CheckIcon, ChevronRightIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { usePaneAwareContentGuard } from "@/components/epic-tabs/pane-visibility-context";
-import { useDialogOverlayBoundaryEl } from "@/providers/dialog-overlay-boundary-context";
+import { DialogOverlayBoundaryContext } from "@/providers/dialog-overlay-boundary-context";
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { MenuOpenMarker } from "@/components/ui/open-menus";
@@ -65,7 +65,10 @@ function ContextMenuContent({
       >
         {/* Mounted with the open menu: no hover card opens meanwhile. */}
         <MenuOpenMarker />
-        {children}
+        {/* This menu portals to `document.body`, so its submenus do too. */}
+        <DialogOverlayBoundaryContext.Provider value={null}>
+          {children}
+        </DialogOverlayBoundaryContext.Provider>
       </ContextMenuPrimitive.Content>
     </ContextMenuPrimitive.Portal>
   );
@@ -280,12 +283,10 @@ function ContextMenuSubContent({
   // A submenu opens sideways from a row that is itself already near an edge, so
   // it is the surface most likely to need the clamp its parent content has.
   const safeAreaInsets = useSafeAreaCollisionPadding();
-  // Same boundary fallback as `DropdownMenuSubContent`: with no explicit
-  // container, Radix portals to `document.body`, which can land the submenu
-  // outside a dialog's own stacking context.
-  const dialogBoundary = useDialogOverlayBoundaryEl();
+  // Beside the parent menu, in `document.body`: a submenu portalled anywhere
+  // else can paint beneath it (see `DialogOverlayBoundaryContext`).
   return (
-    <ContextMenuPrimitive.Portal container={dialogBoundary ?? undefined}>
+    <ContextMenuPrimitive.Portal>
       <ContextMenuPrimitive.SubContent
         ref={ref}
         data-slot="context-menu-sub-content"

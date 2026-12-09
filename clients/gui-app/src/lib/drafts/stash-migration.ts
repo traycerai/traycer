@@ -584,6 +584,7 @@ async function migrateLocalStashToMain(
   }
   const source = db;
   const reservations: LandingImageBudgetReservation[] = [];
+  const write = startImageWriteUnder(status.revision);
   try {
     // An entry an earlier build converted is that build's draft already;
     // with the record of those unreadable, none is offered.
@@ -603,7 +604,6 @@ async function migrateLocalStashToMain(
       return;
     }
     const owner = currentDraftBlobOwnerId();
-    const write = startImageWriteUnder(status.revision);
     const migrationStart = Date.now();
     const rows = [];
     for (const [rank, entry] of pending.entries()) {
@@ -633,6 +633,8 @@ async function migrateLocalStashToMain(
     await deleteStashDb();
   } finally {
     for (const reservation of reservations) reservation.release();
+    // Main has installed the rows naming what it stored, or never will.
+    write.end();
     source.close();
   }
 }

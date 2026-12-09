@@ -266,7 +266,10 @@ function ProfileUsageDetail({
         return (
           <ProfileUsageEmptyState
             title="Usage unavailable"
-            body={chatCredentialNoticeText(projection.chatCredential)}
+            body={chatCredentialNoticeText(
+              projection.chatCredential.provider,
+              projection.chatCredential.credential,
+            )}
             tone="warning"
           />
         );

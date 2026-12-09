@@ -91,7 +91,6 @@ export function LiveSandboxStatusRow(
   return (
     <SandboxStatusRow
       density={density}
-      os={summary.os}
       name={summary.displayName}
       pills={sandboxStatusPills(summary)}
       timer={sandboxStatusTimer(summary, props.creatingSince)}

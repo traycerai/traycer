@@ -23,6 +23,9 @@ import {
   providersListResponseSchemaV1012Preimage,
   providersListResponseSchemaV1013Preimage,
   providersListResponseSchemaV1014Preimage,
+  providersListResponseSchemaV1015Preimage,
+  providersListResponseSchemaV1016Preimage,
+  providersListResponseSchemaV1017Preimage,
   providersUsePackVersionResponseSchema,
 } from "@traycer/protocol/host/provider-schemas";
 
@@ -72,9 +75,9 @@ const MACOS_INELIGIBLE = {
 } as const;
 
 describe("providers.list@10.2 carries macosRequirement", () => {
-  it("keeps list@10.2 registered below the 10.15 head", () => {
+  it("keeps list@10.2 registered below the 10.18 head", () => {
     const entry = hostRpcRegistry["providers.list"][10];
-    expect(entry.latestMinor).toBe(15);
+    expect(entry.latestMinor).toBe(18);
     expect(entry.versions[2].contract.schemaVersion).toEqual({
       major: 10,
       minor: 2,
@@ -159,7 +162,7 @@ describe("providers.list@10.2 carries macosRequirement", () => {
     expect(echo).not.toHaveProperty("macosRequirement");
   });
 
-  it("binds 10.1 through 10.14 to their own preimages and 10.15 to the live response", () => {
+  it("binds 10.1 through 10.17 to their own preimages and 10.18 to the live response", () => {
     const line = hostRpcRegistry["providers.list"][10];
     const frozen = [
       [1, providersListResponseSchemaV101Preimage],
@@ -176,13 +179,16 @@ describe("providers.list@10.2 carries macosRequirement", () => {
       [12, providersListResponseSchemaV1012Preimage],
       [13, providersListResponseSchemaV1013Preimage],
       [14, providersListResponseSchemaV1014Preimage],
+      [15, providersListResponseSchemaV1015Preimage],
+      [16, providersListResponseSchemaV1016Preimage],
+      [17, providersListResponseSchemaV1017Preimage],
     ] as const;
     for (const [minor, schema] of frozen) {
       expect(line.versions[minor].contract.responseSchema, `10.${minor}`).toBe(
         schema,
       );
     }
-    expect(line.versions[15].contract.responseSchema).toBe(
+    expect(line.versions[18].contract.responseSchema).toBe(
       providersListResponseSchema,
     );
   });

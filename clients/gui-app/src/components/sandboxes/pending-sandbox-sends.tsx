@@ -209,6 +209,8 @@ import {
 import {
   settleVerdict,
   stagedRunActive,
+  stagedWakeRefusalMessage,
+  wakeRefusalMessage,
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -2197,7 +2199,12 @@ function usePendingDispatchLifecycle(
           {
             ...environment,
             wakeInFlight: true,
-            observation: { kind: "wake-result", requestedAt: wakeBoundary },
+            observation: {
+              kind: "wake-result",
+              requestedAt: wakeBoundary,
+              failureCode:
+                outcome?.kind === "failed" ? outcome.failureCode : undefined,
+            },
           },
         );
       if (settled?.effects.includes("poll")) void refetch();
@@ -2519,6 +2526,10 @@ function PendingDispatchItem(props: {
         kind={send.request.kind}
         line={view.line}
         row={row.row}
+        wakeRefusal={
+          stagedWakeRefusalMessage(stage, row.row) ??
+          wakeRefusalMessage(props.dispatch.wakeFailureCode, row.row)
+        }
       />
     );
   return (
@@ -2663,15 +2674,19 @@ function pendingDispatchLineCopy(
 
 /**
  * Anyone who cannot buy a team's credits is told whose ran out, not to add them.
- * Nothing while ownership is unknown.
+ * Nothing while ownership is unknown. A wake refused for want of room says so
+ * instead of the generic not-sent line.
  */
 function PendingDispatchLine(props: {
   readonly kind: PendingSandboxSendRequest["kind"];
   readonly line: Exclude<PendingSendView["line"], "settings">;
   readonly row: SandboxSummary | null;
+  readonly wakeRefusal: string | null;
 }): ReactNode {
   if (props.line === "credits")
     return <PendingDispatchCreditsLine kind={props.kind} row={props.row} />;
+  if (props.line === "not-sent" && props.wakeRefusal !== null)
+    return props.wakeRefusal;
   return pendingDispatchLineCopy(props.kind, props.line);
 }
 

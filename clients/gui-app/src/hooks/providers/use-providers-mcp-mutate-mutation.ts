@@ -10,8 +10,13 @@ import type {
   HostRpcError,
   RequestOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+} from "@traycer/protocol/host";
 import type {
   ProvidersMcpMutateAction,
+  ProviderNativeAccountSelector,
   ProviderNativeScope,
   ProviderMcpServerTransportWrite,
 } from "@traycer/protocol/host/provider-native-schemas";
@@ -67,6 +72,7 @@ export type McpMutateVariables = {
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
+  readonly account?: ProviderNativeAccountSelector | null;
   readonly mutation:
     | Exclude<ProvidersMcpMutateAction, { action: "add" | "update" }>
     | { readonly action: "add"; readonly name: string }
@@ -87,6 +93,7 @@ interface McpMutateSnapshot {
     readonly providerId: ProviderId;
     readonly scope: ProviderNativeScope;
     readonly workspaceRoot: string | null;
+    readonly account?: ProviderNativeAccountSelector | null;
   };
 }
 
@@ -164,6 +171,7 @@ export function useProvidersMcpMutate(
           providerId: variables.providerId,
           scope: variables.scope,
           workspaceRoot: variables.workspaceRoot,
+          account: variables.account,
         };
         const listKey = providersNativeQueryKeys.mcpList(hostId, listParams);
         const listQuery = queryClient.getQueryCache().find({
@@ -188,6 +196,10 @@ export function useProvidersMcpMutate(
         } else {
           mutation = target;
         }
+        const hasAccount =
+          variables.account !== undefined && variables.account !== null;
+        const requiresAccountFloor =
+          hasAccount || variables.providerId === "antigravity";
         const request: RequestOfMethod<
           HostRpcRegistry,
           "providers.nativeMutate"
@@ -195,6 +207,7 @@ export function useProvidersMcpMutate(
           providerId: variables.providerId,
           executableWriteGrant: null,
           expectedEnvironmentId: null,
+          ...(hasAccount ? { account: variables.account } : {}),
           mutation: {
             kind: "mcp",
             scope: variables.scope,
@@ -208,10 +221,14 @@ export function useProvidersMcpMutate(
         };
         const sendToComputer = async (): Promise<McpMutateAnswer> => ({
           kind: "host",
-          response: await pressedClient.request(
-            "providers.nativeMutate",
-            request,
-          ),
+          response: requiresAccountFloor
+            ? await pressedClient.requestWithSignalRequiringHostMethodVersion(
+                "providers.nativeMutate",
+                request,
+                undefined,
+                ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+              )
+            : await pressedClient.request("providers.nativeMutate", request),
         });
         // The list as this computer holds it once it has the service's value.
         // A server the computer kept through a Remove (a local edit made
@@ -219,10 +236,17 @@ export function useProvidersMcpMutate(
         const savedByService = async (): Promise<McpMutateAnswer> => ({
           kind: "service",
           data: mapProvidersListToMcpServers({
-            response: await pressedClient.request(
-              "providers.list",
-              nativeMcpListParams(listParams),
-            ),
+            response: requiresAccountFloor
+              ? await pressedClient.requestWithSignalRequiringHostMethodVersion(
+                  "providers.list",
+                  nativeMcpListParams(listParams),
+                  undefined,
+                  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+                )
+              : await pressedClient.request(
+                  "providers.list",
+                  nativeMcpListParams(listParams),
+                ),
           }),
         });
         const answer = await sendFollowedSave<McpMutateAnswer>(
@@ -310,6 +334,7 @@ export function useProvidersMcpMutate(
               providerId: variables.providerId,
               scope: variables.scope,
               workspaceRoot: variables.workspaceRoot,
+              account: variables.account,
             }),
             exact: true,
           });

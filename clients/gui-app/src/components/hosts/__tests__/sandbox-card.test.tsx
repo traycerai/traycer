@@ -475,6 +475,36 @@ describe("per state", () => {
     expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
   });
 
+  it.each([
+    [
+      "start:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Try again in a few minutes.",
+    ],
+    [
+      "start:provider-timeout",
+      "The last start didn't finish (SBX-0508). Start tries again.",
+    ],
+  ])("shows the stopped row's explanation for %s", (failureCode, expected) => {
+    renderCard(sandboxOf("stopped", false, { failureCode }));
+
+    expect(screen.getByTestId("sandbox-card-state-line").textContent).toBe(
+      expected,
+    );
+  });
+
+  it("keeps the suspended card's usual status without a last-attempt line", () => {
+    renderCard(
+      sandboxOf("suspended", false, {
+        failureCode: "resume:firecracker-node-slot-unavailable",
+      }),
+    );
+
+    expect(
+      screen.getByTestId("sandbox-card-operational-line").textContent,
+    ).toBe("Resumes on your next action.");
+    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
+  });
+
   it("does not show a frozen notice for a destroyed row whose summary kept the frozen flag", () => {
     renderCard(sandboxOf("destroyed", false, { frozen: true }));
     expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
@@ -1229,6 +1259,52 @@ describe("verbs", () => {
   function suspend(): void {
     fireEvent.click(screen.getByTestId("sandbox-card-suspend"));
   }
+
+  it("shows the typed start refusal in the card's operation failure", async () => {
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue({
+      ...refusal(502, "provider_failed"),
+      failureCode: "start:firecracker-node-slot-unavailable",
+    });
+    renderCard(sandboxOf("stopped", false, {}));
+
+    fireEvent.click(screen.getByTestId("sandbox-card-start"));
+
+    expect(
+      await screen.findByText(
+        /No room to start this sandbox right now\. Try again in a few minutes\./,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows the typed resume refusal in the card's operation failure", async () => {
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue({
+      ...refusal(502, "provider_failed"),
+      failureCode: "resume:firecracker-node-slot-unavailable",
+    });
+    renderCard(sandboxOf("suspended", false, {}));
+
+    fireEvent.click(screen.getByTestId("sandbox-card-resume"));
+
+    expect(
+      await screen.findByText(
+        /No room to start this sandbox right now\. Try again in a few minutes\./,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("keeps the generic operation wording for another provider failure code", async () => {
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue({
+      ...refusal(502, "provider_failed"),
+      failureCode: "start:provider-timeout",
+    });
+    renderCard(sandboxOf("stopped", false, {}));
+
+    fireEvent.click(screen.getByTestId("sandbox-card-start"));
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      `Couldn't start ${NAME}. Couldn't complete the sandbox action.`,
+    );
+  });
 
   it("toasts success naming the sandbox when the verb lands at rest (200)", async () => {
     renderCard(sandboxOf("awake", false, {}));

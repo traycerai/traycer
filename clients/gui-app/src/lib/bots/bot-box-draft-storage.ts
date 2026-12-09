@@ -19,8 +19,9 @@ import {
   landingImagePartition,
   onLandingImagesDeleted,
   sha256Hex,
-  startImageWrite,
+  startImageWrites,
   type LandingImageWrite,
+  type LandingImageWrites,
 } from "@/lib/composer/landing-image-store";
 import { stringValue } from "@/lib/composer/tiptap-json-content";
 import {
@@ -495,8 +496,11 @@ interface QueuedWrite extends PendingWrite {
    * lands, so main refuses it once a clear has been accepted since.
    */
   readonly clearRevision: number;
-  /** Its images' write, begun with its drafts: a clear adopted since refuses them. */
-  readonly images: LandingImageWrite;
+  /**
+   * Its images' writes, begun with its drafts: a clear adopted since refuses
+   * every one. Each run that stores them opens one of its own.
+   */
+  readonly images: LandingImageWrites;
 }
 
 /** `write`, its drafts taken now. */
@@ -505,7 +509,7 @@ function snapshot(write: PendingWrite): QueuedWrite {
     ...write,
     knows: writer.handOvers,
     clearRevision: preferenceStorage.editClearRevision(),
-    images: startImageWrite(),
+    images: startImageWrites(),
   };
 }
 
@@ -686,8 +690,9 @@ async function writePending(): Promise<void> {
   const stored = new Map<string, string>();
   writer.inFlight = pending;
   writer.inFlightHashByInline = stored;
+  const images = pending.images.open();
   const batch: ImageBatch = {
-    write: pending.images,
+    write: images,
     admitted: [],
     tried: new Set(),
   };
@@ -718,6 +723,9 @@ async function writePending(): Promise<void> {
     );
   } finally {
     for (const reservation of admitted) reservation.release();
+    // Landed, or waiting again after storage refused it, the window's boxes
+    // name what it stored (`writer.hashByInline`); overtaken, nothing does.
+    images.end();
   }
 }
 
@@ -1127,7 +1135,7 @@ function draftImages(state: PersistedBotBoxDrafts): Map<string, string> {
 
 /** What one write's images are stored under. */
 interface ImageBatch {
-  /** Taken with the write: a clear adopted while it hashes refuses its images. */
+  /** This run's, under the write's lifetime: a clear adopted since its drafts were taken refuses its images. */
   readonly write: LandingImageWrite;
   /**
    * Held until this write has landed or is overtaken: by then what it stored
