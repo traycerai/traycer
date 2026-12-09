@@ -10661,6 +10661,37 @@ describe("useChatTimelineFollowLatch", () => {
         expect(captureOf(result)?.generation).toBe(2);
       });
 
+      it.each(["maintenance read", "native report"] as const)(
+        "does not credit a viewport-growth clamp hidden by content growth at the %s",
+        (observation) => {
+          const { node, result } = mountCaptured({
+            scrollTop: 2300,
+            scrollHeight: 2900,
+            isReattachSuppressed: () => true,
+          });
+          expect(captureOf(result)?.generation).toBe(1);
+          result.current.noteReaderGesture(READER_AWAY);
+          // The viewport grew first and clamped the old range to 2200.
+          // Content grew before this observation, so its new end is 2400.
+          shim.setGeometry(node, {
+            scrollTop: 2200,
+            scrollHeight: 3100,
+            clientHeight: 700,
+          });
+          if (observation === "maintenance read") {
+            result.current.followEndIfPermitted();
+          }
+          fireNativeScroll(node);
+          settleReaderTravel(node, "scroll");
+          expect(captureOf(result)).toBeNull();
+
+          node.scrollTop = 2199;
+          fireNativeScroll(node);
+          settleReaderTravel(node, "scroll");
+          expect(captureOf(result)?.generation).toBe(2);
+        },
+      );
+
       it("accounts for a smaller range announced just before an offset write", () => {
         const { node, result } = mountCaptured({});
         result.current.noteReaderGesture(READER_AWAY);

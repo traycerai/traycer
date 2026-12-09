@@ -183,6 +183,18 @@ function accountReaderAnchorRange(
   if (droppedEndWrite) travel.accountedTop = restingScrollTop(geometry);
 }
 
+function accountReaderAnchorViewportClamp(
+  travel: ReaderAnchorTravel | null,
+  clampEnd: number,
+): void {
+  if (travel?.kind !== "gesture" || travel.credited) return;
+  const reference = travel.accountedTop;
+  if (reference !== null) {
+    // The previous content imposed this ceiling even if the live range grew.
+    travel.accountedTop = Math.min(reference, clampEnd);
+  }
+}
+
 function accountReaderAnchorEnd(
   travel: Extract<ReaderAnchorTravel, { kind: "gesture" }>,
   end: number,
@@ -2816,6 +2828,10 @@ export function useChatTimelineFollowLatch(
       if (reference === null) return;
       const delta = viewportGrowthClamp(reference, geometry);
       if (delta === null) return;
+      accountReaderAnchorViewportClamp(
+        readerAnchorTravelRef.current,
+        reference.scrollTop + delta,
+      );
       const departure = readerDepartureScrollTopRef.current;
       if (departure !== null) {
         readerDepartureScrollTopRef.current = departure + delta;
