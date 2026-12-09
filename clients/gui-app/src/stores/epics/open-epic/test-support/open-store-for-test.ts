@@ -97,6 +97,11 @@ export interface OpenedStoreForTest extends OpenEpicStoreHandle {
    */
   flush(): Promise<void>;
   /**
+   * Holds the next main-to-worker frame `matches` while other frames pass; the
+   * answer releases it.
+   */
+  holdNextMainFrame(matches: (message: unknown) => boolean): () => void;
+  /**
    * The root replica's live doc and awareness, from the IN-PROCESS worker.
    *
    * These left `OpenEpicStoreHandle` because production's runtime is on
@@ -363,6 +368,7 @@ function openStoreOver(
   return {
     ...handle,
     flush: () => inProcessWorker.flush(),
+    holdNextMainFrame: (matches) => inProcessWorker.holdNextMainFrame(matches),
     // ADDED here, not carried by the spread above: `doc` and `awareness` are
     // not members of `OpenEpicStoreHandle` at all - they left that interface
     // when the runtime moved into the worker, and this harness is the only

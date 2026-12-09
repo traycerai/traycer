@@ -26,7 +26,10 @@ import {
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { registerRecordingBodyEditorHandoff } from "@/lib/registries/test-support/recording-body-editor-handoff";
+import {
+  registerRecordingBodyEditorHandoff,
+  type RecordingBodyEditorHandoff,
+} from "@/lib/registries/test-support/recording-body-editor-handoff";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
   getEpicRuntimeWorkerFactoryOverride,
@@ -452,6 +455,14 @@ export interface ReleaseRigOptions {
   /** Advertise the cloud durability needed by real comment-room tests. */
   readonly cloudDurability?: boolean;
   readonly makeBody?: ReleaseBodyFactory;
+  /** The signed-in account the window runs as; `synthetic-user` when absent. */
+  readonly userId?: string;
+  /** Typed in the editor as soon as the pool's body is shown, before anything else runs. */
+  readonly typeOnceShown?: BodyEdit;
+  /** What the mounted editor's hand-off answers to `drain`; true when absent. */
+  readonly editorDrain?: () => boolean;
+  /** Called with each mounted editor hand-off the rig registers. */
+  readonly onEditorHandoff?: (editor: RecordingBodyEditorHandoff) => void;
 }
 
 /** Reset what the registry, workers and stores keep between tests. */
@@ -490,14 +501,11 @@ export async function openReleaseRig(
   const companionArtifactId =
     options.companionParagraphs === undefined ? null : `spec-${name}-companion`;
   const base = 3000;
+  const userId = options.userId ?? "synthetic-user";
   useAuthStore.setState({
     status: "signed-in",
-    profile: {
-      userId: "synthetic-user",
-      userName: "synthetic-user",
-      email: "synthetic-user",
-    },
-    contextMetadata: { userId: "synthetic-user", username: "synthetic-user" },
+    profile: { userId, userName: userId, email: userId },
+    contextMetadata: { userId, username: userId },
   });
   installTestEpicSessionEnvironment({
     ...defaultTestEpicSessionEnvironment(),
@@ -676,8 +684,9 @@ export async function openReleaseRig(
       const registration = registerRecordingBodyEditorHandoff(
         shownBy,
         artifactId,
-        () => true,
+        options.editorDrain ?? (() => true),
       );
+      options.onEditorHandoff?.(registration);
       unregisterHandoff = () => registration.unregister();
       unsubscribeForBody?.();
       unsubscribeForBody = null;
@@ -871,6 +880,7 @@ export async function openReleaseRig(
         opened.handle.store.getState().getArtifactBodyAvailability(artifactId),
       ).toBe("ready"),
     );
+    options.typeOnceShown?.(shownFragment());
     await flushAll();
     expect(registry.heldArtifactBody(epicId, artifactId)).toBeNull();
     expect(tile.handle).toBe(opened.handle);

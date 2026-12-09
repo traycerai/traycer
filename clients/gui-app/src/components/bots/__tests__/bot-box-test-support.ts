@@ -9,10 +9,11 @@
  * the box); the `…In` forms find it by the box's accessible name instead.
  */
 import { act, fireEvent, screen, within } from "@testing-library/react";
-import { Editor } from "@tiptap/core";
+import type { Editor } from "@tiptap/core";
 import { Selection } from "@tiptap/pm/state";
 import type { BotComposerReply } from "@/components/bots/bot-message-composer";
 import { botBoxText, botBoxWire } from "@/lib/bots/bot-box-content";
+import { editorOf } from "@/__tests__/tiptap-editor-of";
 
 /** A box that replies to nothing: its host takes no reply, and none was chosen. */
 export const NO_BOT_REPLY: BotComposerReply = { reach: "none", chosen: 0 };
@@ -47,11 +48,6 @@ export function editableIn(wrapper: HTMLElement): HTMLElement {
   const input = wrapper.querySelector<HTMLElement>("[data-composer-editor]");
   if (input === null) throw new Error("the box has no editor");
   return input;
-}
-
-export function editorOf(input: HTMLElement): Editor {
-  if ("editor" in input && input.editor instanceof Editor) return input.editor;
-  throw new Error("the box carries no Tiptap editor");
 }
 
 /** What the box shows as text: each chip its `@Name`. */

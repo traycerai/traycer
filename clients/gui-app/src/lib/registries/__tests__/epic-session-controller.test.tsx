@@ -13681,6 +13681,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     let heldAtReentry: unknown = "observer did not run";
     const outgoingHandoff: BodyEditorHandoff = {
       drain: () => true,
+      composing: () => false,
       onInputSettled: () => () => undefined,
       ownsBinding: (binding) =>
         binding.doc === currentBinding.doc &&
@@ -18935,6 +18936,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     };
     const outgoingHandoff: BodyEditorHandoff = {
       drain: () => true,
+      composing: () => false,
       onInputSettled: () => () => undefined,
       ownsBinding: (binding) =>
         binding.doc === currentBinding.doc &&

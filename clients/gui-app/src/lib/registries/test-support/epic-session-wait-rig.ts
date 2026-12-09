@@ -160,7 +160,7 @@ function stateSnapshot(
   return frame;
 }
 
-function openTaskLanes(
+export function openTaskLanes(
   session: CapturedPoolTaskSession,
   epoch: string,
   artifactIds: readonly string[],
