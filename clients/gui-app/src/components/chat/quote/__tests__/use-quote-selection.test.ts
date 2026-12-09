@@ -362,7 +362,7 @@ describe("resolveQuoteSelection - endpoint resolution", () => {
 
     // Chrome's `Selection.toString()` for this selection, as probed in a real
     // browser: the labels and the ONE shown glyph.
-    const selectionText = `Quoted line.\n\nserver · Waking the agent session${shown[0]}\n`;
+    const selectionText = `Quoted line.\n\nserver·Waking the agent session${shown[0]}\n`;
 
     expect(resolveQuoteSelection(range, selectionText)?.text).toBe(
       "Quoted line.",
