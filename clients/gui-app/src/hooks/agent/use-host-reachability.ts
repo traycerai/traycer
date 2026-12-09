@@ -33,9 +33,9 @@ export type HostReachabilityStatus =
  * What EVIDENCE produced this verdict.
  *
  * `directory` — the host directory resolved and answered, or, for a computer
- * it lists, the lease read it dead `offline` before its row did. This is the
- * strong form, and the only one that may drive a destructive or persisted
- * side effect.
+ * it lists, the lease reads it dead `offline` while its row reads reachable.
+ * This is the strong form, and the only one that may drive a destructive or
+ * persisted side effect.
  *
  * `starting-deadline` — the host was starting and never finished within
  * `HOST_STARTING_BUDGET_MS`, so the tile stopped waiting (invariant 6). The
@@ -169,9 +169,14 @@ export function useHostReachability(hostId: string): HostReachability {
   // directory does: the desktop renderer reads the list on the main process's
   // 60 s ticks, and the web polls it every 60 s. A lease dead `offline` means
   // the authority knows of no session to the computer anywhere in the app, so
-  // a listed computer that the directory still reads reachable gets the
-  // verdict the directory will give once its row reads offline. A ready
-  // session outranks it here, as it outranks the directory's own `offline`.
+  // a listed computer that the directory still reads reachable reads what an
+  // offline row reads: unreachable, `offline`, with its listed kind and label.
+  // The row need not follow: a stale host key or a busy host's handshake
+  // timeouts can kill the lease while the row stays reachable, and the
+  // verdict then holds for as long as the lease stays dead. Only a live session takes a
+  // lease out of dead, and the return watch holds one for exactly these
+  // computers (`mountReturnWatch`). A ready session outranks the lease here,
+  // as it outranks the directory's own `offline`.
   const leaseOffline =
     lease?.status === "dead" && lease.dead.reason === "offline";
   const listedVerdict = useMemo<HostReachability>(() => {
