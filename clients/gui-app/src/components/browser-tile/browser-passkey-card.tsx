@@ -78,7 +78,6 @@ function PasskeyCard(props: {
       <dialog
         open
         aria-label="passkey dialog"
-        aria-modal="true"
         className="absolute inset-0 z-10 m-0 flex h-full max-h-none w-full max-w-none items-center justify-center border-0 bg-background/60 p-4 text-foreground"
       >
         <div className="flex max-h-full w-full max-w-md flex-col rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-lg">

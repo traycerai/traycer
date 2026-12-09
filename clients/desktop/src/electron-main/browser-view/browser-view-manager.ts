@@ -642,8 +642,8 @@ export class BrowserViewManager {
     });
     this.offPasskeyRequest = options.onPasskeyRequest((request) => {
       const entry = this.findEntryByWebContentsId(request.webContentsId);
-      // A popup has no tile to show the card in.
-      if (entry === null) return false;
+      // A popup, or a guest with no tile, has nowhere to show the card.
+      if (entry === null || entry.surface === null) return false;
       return this.passkeyPickers.present(entry, request, request.choose);
     });
   }
