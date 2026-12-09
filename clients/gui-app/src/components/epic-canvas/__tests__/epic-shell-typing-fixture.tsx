@@ -918,6 +918,32 @@ export async function exerciseMoveToSlowComputer(): Promise<void> {
 }
 
 /**
+ * The window shows computer A and moves to computer B, whose session then
+ * fails. The card says what the person named the computer, never its id.
+ */
+export async function exerciseMoveToFailedComputerNamesIt(): Promise<void> {
+  const { controller, spy, fatals, authority, advance, result } =
+    await mountDocumentOnComputerA(["host-a", "host-b"], "disabled");
+  await act(async () => {
+    await authority.activate("host-b");
+  });
+  await waitFor(() => expect(spy.sessions).toHaveLength(2));
+  act(() => fatals.at(0)?.());
+  await advance(ESTABLISHING_DEADLINE_MS);
+  act(() => fatals.at(1)?.());
+  await waitFor(() =>
+    expect(
+      controller.readTabSnapshot(OPEN_EPIC_ID, OPEN_TAB_ID).presentation,
+    ).toMatchObject({ kind: "failed", targetHostId: "host-b" }),
+  );
+  const card = result.getByTestId("epic-repoint-failure");
+  expect(
+    within(card).getByText("Couldn't load this task from label-host-b."),
+  ).toBeTruthy();
+  expect(card.textContent.replace("label-host-b", "")).not.toContain("host-b");
+}
+
+/**
  * The window is on computer A with a document open and its editor focused. A
  * stops, no computer serves and the pool is configured but blocked, so the
  * authority reads `connecting` and then `offline` with no serving peer. The
