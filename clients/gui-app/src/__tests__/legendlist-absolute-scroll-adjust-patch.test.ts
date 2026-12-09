@@ -968,6 +968,126 @@ function twoRowList(
   return { ctx: { state: proxy }, data, averageSizes, itemTypeChangedInBatch };
 }
 
+interface InitialScrollState {
+  props: { horizontal: boolean; drawDistance: number };
+  scrollHistory: unknown[];
+  scroll: number;
+  scrollPending: number;
+  scheduledWork: { cancel: (name: string) => void };
+  refScroller: { current: null };
+  didContainersLayout: boolean;
+  didFinishInitialScroll: boolean;
+  scrollingTo: { isInitialScroll?: boolean; offset: number } | undefined;
+  initialScroll: { index: number } | undefined;
+  initialScrollSession:
+    | {
+        kind: "bootstrap";
+        bootstrap: object | undefined;
+        completion: object;
+        previousDataLength: number;
+      }
+    | undefined;
+  preservedEndAnchorCorrection: object | undefined;
+}
+
+/**
+ * A list whose rows are laid out and whose initial scroll to the end has been
+ * dispatched and not finished, so they are still hidden (no `readyToRender`).
+ */
+function initialScrollInFlight(): {
+  ctx: {
+    state: InitialScrollState;
+    values: Map<string, unknown>;
+    listeners: Map<string, Set<(value: unknown) => void>>;
+  };
+  state: InitialScrollState;
+  isReadyToRender: () => boolean;
+} {
+  const state: InitialScrollState = {
+    props: { horizontal: false, drawDistance: 0 },
+    scrollHistory: [],
+    scroll: 0,
+    scrollPending: 900,
+    scheduledWork: { cancel: () => undefined },
+    refScroller: { current: null },
+    didContainersLayout: true,
+    didFinishInitialScroll: false,
+    scrollingTo: { isInitialScroll: true, offset: 900 },
+    initialScroll: { index: 9 },
+    initialScrollSession: {
+      kind: "bootstrap",
+      bootstrap: {},
+      completion: { watchdog: { startScroll: 0, targetOffset: 900 } },
+      previousDataLength: 10,
+    },
+    preservedEndAnchorCorrection: {},
+  };
+  const values = new Map<string, unknown>();
+  return {
+    ctx: { state, values, listeners: new Map() },
+    state,
+    isReadyToRender: () => values.get("readyToRender") === true,
+  };
+}
+
+/**
+ * `scrollTo` of the installed build with the build's own handling of the
+ * initial scroll: the yield, the session and preserved-target bookkeeping, the
+ * native watchdog and the render-state flip. Stubbed: the offset math, the
+ * render-range pin, the scroller writes, and what first render sets off.
+ */
+function loadScrollTo(source: string): (ctx: object, params: object) => void {
+  const functions = [
+    "scrollTo",
+    "yieldInitialScrollToCommand",
+    "setInitialRenderState",
+    "syncInitialScrollNativeWatchdog",
+    "setInitialScrollSession",
+    "createInitialScrollSession",
+    "clearInitialScrollSession",
+    "hasInitialScrollSessionCompletion",
+    "ensureInitialScrollSessionCompletion",
+    "getBootstrapInitialScrollSession",
+    "clearBootstrapInitialScrollSession",
+    "clearPreservedInitialScrollTarget",
+    "clearPreservedInitialScrollTargetTimeout",
+    "peek$",
+    "set$",
+  ].map((name) => sliceFunction(source, name));
+  const objects = ["initialScrollCompletion", "initialScrollWatchdog"].map(
+    (name) => {
+      const start = source.indexOf(`var ${name} = {`);
+      const end = source.indexOf("\n};\n", start);
+      if (start === -1 || end === -1) {
+        throw new Error(`${name} is not in the installed build`);
+      }
+      return source.slice(start, end + 3);
+    },
+  );
+  const scrollTo: unknown = runInNewContext(
+    `const INITIAL_SCROLL_MIN_TARGET_OFFSET = 1;
+    const INITIAL_DRAW_DISTANCE = 100;
+    const Platform = { OS: "web" };
+    const calculateOffsetWithOffsetPosition = (ctx, offset) => offset;
+    const clampScrollOffset = (ctx, offset) => offset;
+    const getAverageSizeSnapshot = () => undefined;
+    const cancelScrollCompletionChecks = () => {};
+    const pinScrollTargetRenderRange = () => {};
+    const updateScroll = () => {};
+    const doScrollTo = () => {};
+    const resumeReaderAnchor = () => {};
+    const setAdaptiveRender = () => {};
+    const scheduleFullDrawDistancePrewarm = () => {};
+    ${[...objects, ...functions].join("\n")}
+    scrollTo`,
+    {},
+  );
+  if (typeof scrollTo !== "function") throw new Error("no scrollTo");
+  return (ctx, params) => {
+    Reflect.apply(scrollTo, undefined, [ctx, params]);
+  };
+}
+
 describe("@legendapp/list web patch", () => {
   const require = createRequire(import.meta.url);
   // The package's `exports` map hides `package.json` and has no main entry;
@@ -983,6 +1103,73 @@ describe("@legendapp/list web patch", () => {
     "react-native.web.js",
     "react-native.web.mjs",
   ]) {
+    it.each([
+      { target: "an offset", command: { offset: 300, animated: false } },
+      { target: "a row", command: { index: 3, offset: 300, animated: true } },
+    ])(
+      `${file} yields the initial scroll in flight to a command for $target`,
+      ({ command }) => {
+        const scrollTo = loadScrollTo(
+          readFileSync(join(packageDir, file), "utf8"),
+        );
+        const { ctx, state, isReadyToRender } = initialScrollInFlight();
+
+        scrollTo(ctx, command);
+
+        expect(state.didFinishInitialScroll).toBe(true);
+        expect(isReadyToRender()).toBe(true);
+        expect(state.initialScrollSession).toBeUndefined();
+        expect(state.initialScroll).toBeUndefined();
+        expect(state.preservedEndAnchorCorrection).toBeUndefined();
+        expect(state.scrollingTo).toMatchObject(command);
+        expect(state.scrollingTo?.isInitialScroll).toBeUndefined();
+      },
+    );
+
+    it.each([
+      {
+        write: "the initial scroll's own next dispatch",
+        arrange: (): void => undefined,
+        params: { isInitialScroll: true, offset: 950 },
+      },
+      {
+        write: "a write that records no command",
+        arrange: (): void => undefined,
+        params: { noScrollingTo: true, offset: 300 },
+      },
+      {
+        write: "a command after the initial scroll has finished",
+        arrange: (state: InitialScrollState): void => {
+          state.didFinishInitialScroll = true;
+        },
+        params: { offset: 300 },
+      },
+      {
+        write: "a command with no initial scroll in flight",
+        arrange: (state: InitialScrollState): void => {
+          state.scrollingTo = undefined;
+        },
+        params: { offset: 300 },
+      },
+    ])(`${file} does not yield the initial scroll to $write`, (row) => {
+      const scrollTo = loadScrollTo(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const { ctx, state, isReadyToRender } = initialScrollInFlight();
+      row.arrange(state);
+      const finished = state.didFinishInitialScroll;
+      const target = state.initialScroll;
+      const correction = state.preservedEndAnchorCorrection;
+
+      scrollTo(ctx, row.params);
+
+      expect(state.didFinishInitialScroll).toBe(finished);
+      expect(isReadyToRender()).toBe(false);
+      expect(state.initialScroll).toBe(target);
+      expect(state.preservedEndAnchorCorrection).toBe(correction);
+      expect(state.initialScrollSession?.bootstrap).toBeDefined();
+    });
+
     it(`${file} renders the requested key while the index belongs to the previous slice`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const body = sliceFunction(source, "getRenderedItem");
