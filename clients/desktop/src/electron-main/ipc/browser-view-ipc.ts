@@ -436,6 +436,13 @@ export function registerBrowserViewIpc(
                     hostId,
                     forget,
                   ),
+                (hostId, forgottenAt) => {
+                  sessions.holdRemotePartitionForget(
+                    forgettingUserId,
+                    hostId,
+                    forgottenAt,
+                  );
+                },
               );
             } catch (error) {
               failure ??= { error };
@@ -1150,8 +1157,8 @@ export function registerBrowserViewIpc(
         remoteNetworks?.noteForgetAnswered(userId, hostId, forgottenAt);
         return acknowledgeRemotePartitionForget(userId, hostId, forgottenAt);
       },
-      isForgetUnanswered: (userId, hostId) =>
-        remoteNetworks?.isForgetUnanswered(userId, hostId) ?? false,
+      pendingForgetAt: (userId, hostId) =>
+        remoteNetworks?.pendingForgetAt(userId, hostId) ?? null,
       removalGeneration: () => remoteNetworks?.removalGeneration() ?? 0,
       recordUnansweredRemoval: recordUnansweredRemotePartitionRemoval,
       unansweredRemovals: unansweredRemotePartitionRemovals,

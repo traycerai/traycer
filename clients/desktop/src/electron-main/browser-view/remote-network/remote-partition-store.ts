@@ -84,18 +84,18 @@ const EMPTY_REMOVAL_DIGESTS: RemovalDigests = { digests: {} };
  * only the answer proves the home's slice holds it. Kept apart from the
  * index, which an older desktop reads strictly. Keys and value digests only;
  * no cookie value is kept.
+ *
+ * Losing or corrupting this file fails open: a removal it held is not sent
+ * again, and no longer holds back a sign-in its home sends for that site.
  */
 const UNANSWERED_REMOVALS_FILE_NAME =
   "browser-remote-partition-unanswered-removals.json";
-/** Unanswered removals kept per home; past it the oldest go first. */
-const MAX_UNANSWERED_REMOTE_REMOVALS = 1_024;
 /**
- * How long a removal is kept unanswered. A home keeps a removed key's
- * tombstone this long behind its slice's latest write, and drops a removal
- * captured before the newest tombstone it pruned without answering it, so
- * one older than this may never be answered.
+ * Unanswered removals kept per home. A newer removal of a key retires an
+ * older one's claim on it, and a removal naming no key it still claims goes,
+ * so only removals of distinct keys count. Past it the oldest goes first.
  */
-export const REMOTE_REMOVAL_ANSWER_HORIZON_MS = 30 * 24 * 60 * 60 * 1_000;
+const MAX_UNANSWERED_REMOTE_REMOVALS = 1_024;
 const unansweredRemovalSchema = z.strictObject({
   userId: z.string().min(1),
   hostId: z.string().min(1),
@@ -789,15 +789,6 @@ function isOfHome(
   return removal.userId === userId && removal.hostId === hostId;
 }
 
-/** Drops each removal past {@link REMOTE_REMOVAL_ANSWER_HORIZON_MS}; answers whether any went. */
-function dropAbandonedRemovals(): boolean {
-  const horizon = Date.now() - REMOTE_REMOVAL_ANSWER_HORIZON_MS;
-  const kept = unanswered.filter((removal) => removal.capturedAt >= horizon);
-  if (kept.length === unanswered.length) return false;
-  unanswered = kept;
-  return true;
-}
-
 function saveUnansweredRemovals(): Promise<void> {
   return runSerialized(async () => {
     if (unansweredStore === null) {
@@ -819,14 +810,22 @@ export function recordUnansweredRemotePartitionRemoval(input: {
   readonly delta: BrowserRemotePartitionCookiesDelta;
 }): Promise<void> {
   const { userId, hostId, removalId, delta } = input;
-  dropAbandonedRemovals();
-  const ofHome = unanswered.filter((removal) =>
+  const renamed = new Set(delta.removedKeys.map((key) => cookieKeyId(key)));
+  const narrowed = unanswered.flatMap((removal) => {
+    if (!isOfHome(removal, userId, hostId)) return [removal];
+    const removedKeys = removal.removedKeys.filter(
+      (key) => !renamed.has(cookieKeyId(key)),
+    );
+    if (removedKeys.length === removal.removedKeys.length) return [removal];
+    return removedKeys.length === 0 ? [] : [{ ...removal, removedKeys }];
+  });
+  const ofHome = narrowed.filter((removal) =>
     isOfHome(removal, userId, hostId),
   );
   const overflow = ofHome.length + 1 - MAX_UNANSWERED_REMOTE_REMOVALS;
   const dropped = new Set(overflow > 0 ? ofHome.slice(0, overflow) : []);
   unanswered = [
-    ...unanswered.filter((removal) => !dropped.has(removal)),
+    ...narrowed.filter((removal) => !dropped.has(removal)),
     {
       userId,
       hostId,
@@ -841,9 +840,9 @@ export function recordUnansweredRemotePartitionRemoval(input: {
 
 /**
  * The removals `(userId, hostId)` has not answered, oldest first, each as the
- * delta that names it, past none given up on
- * ({@link REMOTE_REMOVAL_ANSWER_HORIZON_MS}). They carry no cookies: the
- * attach snapshot that follows them carries what the partition holds now.
+ * delta that names it, with the keys no newer one names. They carry no
+ * cookies: the attach snapshot that follows them carries what the partition
+ * holds now.
  */
 export function unansweredRemotePartitionRemovals(
   userId: string,
@@ -851,13 +850,6 @@ export function unansweredRemotePartitionRemovals(
 ): readonly (BrowserRemotePartitionCookiesDelta & {
   readonly removalId: string;
 })[] {
-  if (dropAbandonedRemovals()) {
-    void saveUnansweredRemovals().catch((error: unknown) => {
-      log.warn("[remote-network] unanswered removals not written", {
-        error: describeLogError(error),
-      });
-    });
-  }
   return unanswered
     .filter((removal) => isOfHome(removal, userId, hostId))
     .map((removal) => ({
@@ -869,7 +861,7 @@ export function unansweredRemotePartitionRemovals(
     }));
 }
 
-/** The home answered `removalId`, or can never answer it: it is no longer sent. */
+/** The home answered `removalId`, or never can: it is no longer sent. */
 export function retireRemotePartitionRemoval(
   userId: string,
   hostId: string,

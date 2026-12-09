@@ -259,8 +259,11 @@ export interface BrowserSessionsRemotePartitionPort {
     hostId: string,
     forgottenAt: number,
   ): Promise<void>;
-  /** A Remove all of this home's partition is made and not yet answered. */
-  isForgetUnanswered(userId: string, hostId: string): boolean;
+  /**
+   * The latest Remove all of this home's partition no connection has heard
+   * answered, or `null`.
+   */
+  pendingForgetAt(userId: string, hostId: string): number | null;
   /** The count of one-site removals from any home's partition. */
   removalGeneration(): number;
   /** Held at once; on disk once this resolves. */
@@ -692,6 +695,17 @@ export class BrowserSessionsRegistry {
     );
   }
 
+  /** A Remove all of `(userId, hostId)`'s partition started: every live connection to the home holds it. */
+  holdRemotePartitionForget(
+    userId: string,
+    hostId: string,
+    forgottenAt: number,
+  ): void {
+    for (const stream of this.streams.values()) {
+      stream.holdForget(userId, hostId, forgottenAt);
+    }
+  }
+
   /**
    * Sends `forgetRemotePartitionCookies` to a live `@2.6` personal remote
    * stream belonging to `(userId, hostId)` whose remote lifecycle ready frame
@@ -800,8 +814,8 @@ interface RemotePartitionAttachRun {
 interface SentRemotePartitionRemoval {
   readonly userId: string;
   readonly hostId: string;
-  readonly removalId: string;
-  readonly site: string;
+  /** With no cookies, as it is sent again. */
+  readonly removal: BrowserRemotePartitionNamedRemoval;
 }
 
 function removalSiteOf(domain: string): string {
@@ -832,12 +846,24 @@ class BrowserSessionsStream {
   private readonly onReleaseRequested: () => void;
   /**
    * The removals from this home's partition the home has not answered on
-   * this connection, by id, with the site each removed. Filled from the kept
-   * ones as the connection opens and from each one any connection sends
-   * after; a home on `browser.sessions@2.7` answers each on every connection
-   * it holds. A create's seed lands nothing for these sites.
+   * this connection, by id, oldest first. Filled from the kept ones as the
+   * connection opens and from each one any connection sends after; a home on
+   * `browser.sessions@2.7` answers each on every connection it holds. This
+   * connection sends each again at its attach, so it hears an answer of its
+   * own even for one another connection's answer already retired. A create's
+   * seed lands nothing for their sites.
    */
-  private readonly unansweredRemovalSites = new Map<string, string>();
+  private readonly unansweredRemovals = new Map<
+    string,
+    BrowserRemotePartitionNamedRemoval
+  >();
+  /**
+   * The latest Remove all of this home's partition this connection has not
+   * heard answered: held on every live connection as it starts, and on each
+   * new one while no connection has heard it answered. Sent again at this
+   * connection's attach, for the same reason a removal is.
+   */
+  private heldForgetAt: number | null = null;
   private rendererHeld = false;
   private tearingDown = false;
   private preparationUnavailable = false;
@@ -1370,16 +1396,24 @@ class BrowserSessionsStream {
     return this.sendRemotePartitionDelta(delta);
   }
 
-  /** A connection to `removal`'s home now holds its site unanswered. */
-  noteUnansweredRemoval(removal: SentRemotePartitionRemoval): void {
-    if (
-      this.openedUserId !== removal.userId ||
-      this.hostId !== removal.hostId ||
-      this.connectionId === null
-    ) {
-      return;
-    }
-    this.unansweredRemovalSites.set(removal.removalId, removal.site);
+  /** A connection to `sent`'s home now holds the removal unanswered. */
+  noteUnansweredRemoval(sent: SentRemotePartitionRemoval): void {
+    if (!this.isLiveConnectionTo(sent.userId, sent.hostId)) return;
+    this.unansweredRemovals.set(sent.removal.removalId, sent.removal);
+  }
+
+  /** See {@link BrowserSessionsRegistry.holdRemotePartitionForget}. */
+  holdForget(userId: string, hostId: string, forgottenAt: number): void {
+    if (!this.isLiveConnectionTo(userId, hostId)) return;
+    this.heldForgetAt = Math.max(this.heldForgetAt ?? forgottenAt, forgottenAt);
+  }
+
+  private isLiveConnectionTo(userId: string, hostId: string): boolean {
+    return (
+      this.openedUserId === userId &&
+      this.hostId === hostId &&
+      this.connectionId !== null
+    );
   }
 
   /**
@@ -1422,8 +1456,7 @@ class BrowserSessionsStream {
     this.onRemovalSent({
       userId,
       hostId: this.hostId,
-      removalId,
-      site: removalSiteOf(delta.domain),
+      removal: { ...delta, cookies: [], removalId },
     });
     return true;
   }
@@ -1445,13 +1478,29 @@ class BrowserSessionsStream {
       return null;
     }
     const partitions = this.deps.remotePartitions;
+    if (!client.supportsRemotePartitionRemovalAnswers()) {
+      // A home below 2.7 answers a Remove all on the connection it came on
+      // alone, so there the first answer holds for every connection.
+      return {
+        userId,
+        forgetUnanswered:
+          partitions.pendingForgetAt(userId, this.hostId) !== null,
+        forgetEpoch: partitions.forgetEpoch(userId, this.hostId),
+        unansweredRemovalSites: null,
+        removalGeneration: partitions.removalGeneration(),
+      };
+    }
     return {
       userId,
-      forgetUnanswered: partitions.isForgetUnanswered(userId, this.hostId),
+      forgetUnanswered: this.heldForgetAt !== null,
       forgetEpoch: partitions.forgetEpoch(userId, this.hostId),
-      unansweredRemovalSites: client.supportsRemotePartitionRemovalAnswers()
-        ? [...new Set(this.unansweredRemovalSites.values())]
-        : null,
+      unansweredRemovalSites: [
+        ...new Set(
+          [...this.unansweredRemovals.values()].map((removal) =>
+            removalSiteOf(removal.domain),
+          ),
+        ),
+      ],
       removalGeneration: partitions.removalGeneration(),
     };
   }
@@ -1819,7 +1868,7 @@ class BrowserSessionsStream {
       // yet either.
       this.sentForgetLedgerRevision = 0;
       this.legacyForgetsSent = false;
-      this.holdKeptRemovalsUnanswered();
+      this.holdUnansweredOnOpen();
       this.electronTabs?.connect();
       this.sendLifecycleReadyIfReady();
       // A desktop with no host of its own never sends the local readiness
@@ -1871,25 +1920,26 @@ class BrowserSessionsStream {
     this.ackReceived = false;
     this.lastAckOrder = 0;
     this.standingCaptureRequestId = null;
-    this.unansweredRemovalSites.clear();
+    this.unansweredRemovals.clear();
+    this.heldForgetAt = null;
     this.retireRemotePartitionAttach();
     if (closed !== null) this.deps.jar.releaseForgetLedgerConnection(closed);
   }
 
-  /** A new connection has had no removal answered: every kept one is unanswered on it. */
-  private holdKeptRemovalsUnanswered(): void {
-    this.unansweredRemovalSites.clear();
+  /**
+   * A new connection has heard nothing answered: every kept removal, and any
+   * Remove all no connection has heard answered, is unanswered on it.
+   */
+  private holdUnansweredOnOpen(): void {
+    this.unansweredRemovals.clear();
+    this.heldForgetAt = null;
     const userId = this.openedUserId;
     if (userId === null || !this.openedPersonalRemote) return;
-    for (const delta of this.deps.remotePartitions.unansweredRemovals(
-      userId,
-      this.hostId,
-    )) {
-      this.unansweredRemovalSites.set(
-        delta.removalId,
-        removalSiteOf(delta.domain),
-      );
+    const partitions = this.deps.remotePartitions;
+    for (const removal of partitions.unansweredRemovals(userId, this.hostId)) {
+      this.unansweredRemovals.set(removal.removalId, removal);
     }
+    this.heldForgetAt = partitions.pendingForgetAt(userId, this.hostId);
   }
 
   private handleServerFrame(frame: BrowserSessionsServerFrame): void {
@@ -2226,11 +2276,15 @@ class BrowserSessionsStream {
   }
 
   /**
-   * The home's slice holds a forget this desktop sent it, so the pending one
-   * it answers is retired. Only from a personal remote home opened for the
-   * account that sent it: that is the only stream a forget goes out on.
+   * The home's slice holds a forget at least as new as `forgottenAt`: this
+   * connection releases a Remove all it holds that is no newer, and a pending
+   * one it covers is retired. Only from a personal remote home opened for the account that
+   * sent it: that is the only stream a forget goes out on.
    */
   private handleRemotePartitionForgetApplied(forgottenAt: number): void {
+    if (this.heldForgetAt !== null && this.heldForgetAt <= forgottenAt) {
+      this.heldForgetAt = null;
+    }
     const userId = this.openedUserId;
     if (userId === null || !this.openedPersonalRemote) return;
     void this.deps.remotePartitions
@@ -2253,7 +2307,7 @@ class BrowserSessionsStream {
    */
   private handleRemotePartitionRemovalApplied(removalId: string): void {
     const userId = this.openedUserId;
-    if (userId === null || !this.unansweredRemovalSites.delete(removalId)) {
+    if (userId === null || !this.unansweredRemovals.delete(removalId)) {
       return;
     }
     this.retireRemoval(userId, removalId);
@@ -2270,32 +2324,44 @@ class BrowserSessionsStream {
       });
   }
 
-  /** Sends again every removal this home has not answered, oldest first and each under its own id. */
-  private resendUnansweredRemovals(userId: string): boolean {
+  /**
+   * Sends again what this connection has not heard answered: the Remove all
+   * first, then each removal oldest first under its own id. Answers whether
+   * all of it went, and the Remove all it sent.
+   */
+  private resendUnanswered(
+    userId: string,
+  ): { readonly sentForgetAt: number | null } | null {
     const client = this.client;
-    if (client === null) return false;
+    if (client === null) return null;
+    const forgottenAt = this.heldForgetAt;
+    if (
+      forgottenAt !== null &&
+      !client.sendForgetRemotePartitionCookies({ forgottenAt })
+    ) {
+      return null;
+    }
     const answered = client.supportsRemotePartitionRemovalAnswers();
-    for (const delta of this.deps.remotePartitions.unansweredRemovals(
-      userId,
-      this.hostId,
-    )) {
-      if (!client.sendRemotePartitionCookiesDelta(delta)) return false;
+    for (const delta of this.unansweredRemovals.values()) {
+      if (!client.sendRemotePartitionCookiesDelta(delta)) return null;
       // A home below `browser.sessions@2.7` answers none: once it has the
       // removal, it is retired, as a pending one is cleared.
       if (!answered && this.isHostAttached()) {
         this.retireRemoval(userId, delta.removalId);
       }
     }
-    return true;
+    return { sentForgetAt: forgottenAt };
   }
 
   /**
-   * One connection's attach sync: the removals the home has not answered,
-   * the pending forget and removals, then the whole-partition snapshot, then
-   * whatever changed while the snapshot was read. It owns a run, with its
-   * own queue and buffering flag, and changes the stream's attach state only
-   * while it is still the stream's current run, so a sync that a newer
-   * connection's replaced drains only what it buffered itself.
+   * One connection's attach sync: the Remove all and removals it has not
+   * heard answered, then the pending ones, then the whole-partition snapshot,
+   * then whatever changed while the snapshot was read. A Remove all goes
+   * ahead of every removal, so the home holds each removal it applies after
+   * it. It owns a run, with its own queue and buffering flag, and changes the
+   * stream's attach state only while it is still the stream's current run, so
+   * a sync that a newer connection's replaced drains only what it buffered
+   * itself.
    *
    * A held reconnect cuts a sync short (the stream is not `open`) without
    * retiring the connection. The started marker is then cleared, so the
@@ -2399,7 +2465,8 @@ class BrowserSessionsStream {
         this.remotePartitionAttachSyncedConnectionId = connectionId;
         return;
       }
-      if (!this.resendUnansweredRemovals(userId)) {
+      const resent = this.resendUnanswered(userId);
+      if (resent === null) {
         abandon();
         return;
       }
@@ -2411,7 +2478,11 @@ class BrowserSessionsStream {
           this.hostId,
           (pending) => {
             if (!stillValid()) return false;
-            if (pending.pendingForgetAt !== null) {
+            if (
+              pending.pendingForgetAt !== null &&
+              (resent.sentForgetAt === null ||
+                pending.pendingForgetAt > resent.sentForgetAt)
+            ) {
               const sentForget =
                 this.client?.sendForgetRemotePartitionCookies({
                   forgottenAt: pending.pendingForgetAt,

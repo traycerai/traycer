@@ -404,6 +404,7 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
     sendForgetRemotePartitionCookies(): boolean {
       return false;
     }
+    holdRemotePartitionForget(): void {}
     reportGuestsClosed(
       capabilities: readonly BrowserViewNativeTabCapability[],
       reason: string,

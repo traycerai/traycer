@@ -730,20 +730,21 @@ export class RemoteNetworks {
   }
 
   /**
-   * Whether a Remove all of this home's partition has not been answered: one
-   * made this run from the moment it starts, or one an earlier run left
-   * pending.
+   * The latest Remove all of this home's partition that no connection has
+   * heard answered, or `null`: one made this run from the moment it starts,
+   * or one an earlier run left pending.
    */
-  isForgetUnanswered(userId: string, hostId: string): boolean {
+  pendingForgetAt(userId: string, hostId: string): number | null {
     const key = hostKeyOf(userId, hostId);
     const latestMade = Math.max(
       this.forgetsMade.get(key) ?? Number.NEGATIVE_INFINITY,
       remotePartitionEntryFor(userId, hostId)?.pendingForgetAt ??
         Number.NEGATIVE_INFINITY,
     );
-    return (
-      latestMade > (this.forgetsAnswered.get(key) ?? Number.NEGATIVE_INFINITY)
-    );
+    return latestMade >
+      (this.forgetsAnswered.get(key) ?? Number.NEGATIVE_INFINITY)
+      ? latestMade
+      : null;
   }
 
   /** Counts every one-site removal from a remote partition, of any home. */
@@ -1344,6 +1345,8 @@ export async function clearRemoteSiteForUser(
  * forget is recorded as pending first and stays pending until that home
  * answers `remotePartitionForgetApplied`, so one lost with a held stream that
  * is rebuilt, or written while offline, is sent again at the next attach.
+ * `holdForgetOnHost` is told as each home's forget starts, before its
+ * partition is touched.
  */
 export async function forgetRemoteLoginsForUser(
   userId: string,
@@ -1351,10 +1354,12 @@ export async function forgetRemoteLoginsForUser(
     hostId: string,
     forget: BrowserForgetRemotePartitionCookies,
   ) => boolean,
+  holdForgetOnHost: (hostId: string, forgottenAt: number) => void,
 ): Promise<void> {
   const forgottenAt = Date.now();
   await everyPartitionOf(userId, async (entry, partitionSession) => {
     active?.bumpForgetEpoch(userId, entry.hostId, forgottenAt);
+    holdForgetOnHost(entry.hostId, forgottenAt);
     const observer = active?.observerForPartition(entry.partition) ?? null;
     if (observer !== null) {
       await observer.suppressAll(() => partitionSession.clearStorageData());

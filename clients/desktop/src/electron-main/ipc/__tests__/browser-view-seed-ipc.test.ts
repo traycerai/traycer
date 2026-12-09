@@ -363,7 +363,7 @@ function homePartitionOnArrival(
 ): BrowserViewHomePartitionGate {
   return {
     userId: "user-1",
-    forgetUnanswered: networks.isForgetUnanswered("user-1", "host-1"),
+    forgetUnanswered: networks.pendingForgetAt("user-1", "host-1") !== null,
     forgetEpoch: networks.forgetEpoch("user-1", "host-1"),
     unansweredRemovalSites: [],
     removalGeneration: networks.removalGeneration(),

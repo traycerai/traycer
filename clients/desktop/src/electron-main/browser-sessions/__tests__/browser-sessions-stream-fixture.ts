@@ -520,7 +520,7 @@ export function createRegistryHarness(): RegistryHarness {
         flushPendingWriteBack: async () => true,
         recordPendingRemovals: async () => undefined,
         acknowledgeForget: async () => undefined,
-        isForgetUnanswered: () => false,
+        pendingForgetAt: () => null,
         removalGeneration: () => 0,
         recordUnansweredRemoval: async () => undefined,
         unansweredRemovals: () => [],

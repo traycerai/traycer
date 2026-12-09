@@ -76,7 +76,6 @@ import {
   recordPendingRemotePartitionRemovals,
   recordRemotePartition,
   recordUnansweredRemotePartitionRemoval,
-  REMOTE_REMOVAL_ANSWER_HORIZON_MS,
   remotePartitionEntryFor,
   remotePartitionFor,
   remotePartitionsOfUser,
@@ -919,22 +918,36 @@ describe("remote-partition-store", () => {
       };
     }
 
-    it("keeps each one across a restart, with no cookie value, until it is retired or passes the home's horizon", async () => {
+    function namedRemoval(
+      removalId: string,
+      domain: string,
+      removedKeys: readonly BrowserRemovedCookieKey[],
+      capturedAt: number,
+    ): BrowserRemotePartitionCookiesDelta {
+      return {
+        domain,
+        cookies: [],
+        removedKeys: [...removedKeys],
+        capturedAt,
+        removalId,
+      };
+    }
+
+    it("keeps each one across a restart, however old and with no cookie value, until it is retired", async () => {
       const now = Date.now();
+      const aYearAgo = now - 365 * 24 * 60 * 60 * 1_000;
+      const OLD_KEY = { ...GONE_KEY, domain: "old.test" };
+      await recordUnansweredRemotePartitionRemoval({
+        userId: "user-a",
+        hostId: "host-1",
+        removalId: "removal-old",
+        delta: removalOf("old.test", aYearAgo),
+      });
       await recordUnansweredRemotePartitionRemoval({
         userId: "user-a",
         hostId: "host-1",
         removalId: "removal-1",
         delta: removalOf("gone.test", now),
-      });
-      await recordUnansweredRemotePartitionRemoval({
-        userId: "user-a",
-        hostId: "host-1",
-        removalId: "removal-past-horizon",
-        delta: removalOf(
-          "old.test",
-          now - REMOTE_REMOVAL_ANSWER_HORIZON_MS - 1,
-        ),
       });
       await recordUnansweredRemotePartitionRemoval({
         userId: "user-a",
@@ -945,13 +958,8 @@ describe("remote-partition-store", () => {
       await initRemotePartitionStore(browserRemotePartitionsFilePath());
 
       expect(unansweredRemotePartitionRemovals("user-a", "host-1")).toEqual([
-        {
-          domain: "gone.test",
-          cookies: [],
-          removedKeys: [GONE_KEY],
-          capturedAt: now,
-          removalId: "removal-1",
-        },
+        namedRemoval("removal-old", "old.test", [OLD_KEY], aYearAgo),
+        namedRemoval("removal-1", "gone.test", [GONE_KEY], now),
       ]);
       expect(
         await readFile(
@@ -965,12 +973,44 @@ describe("remote-partition-store", () => {
 
       await retireRemotePartitionRemoval("user-a", "host-1", "removal-1");
       await initRemotePartitionStore(browserRemotePartitionsFilePath());
-      expect(unansweredRemotePartitionRemovals("user-a", "host-1")).toEqual([]);
+      expect(unansweredRemotePartitionRemovals("user-a", "host-1")).toEqual([
+        namedRemoval("removal-old", "old.test", [OLD_KEY], aYearAgo),
+      ]);
       expect(
         unansweredRemotePartitionRemovals("user-a", "host-2").map(
           (delta) => delta.removalId,
         ),
       ).toEqual(["removal-2"]);
+    });
+
+    it("gives each key to the newest removal of it, and retires an older one left naming none", async () => {
+      const LSID_KEY = { ...GONE_KEY, name: "lsid" };
+      const record = (
+        hostId: string,
+        removalId: string,
+        removedKeys: readonly BrowserRemovedCookieKey[],
+        capturedAt: number,
+      ): Promise<void> =>
+        recordUnansweredRemotePartitionRemoval({
+          userId: "user-a",
+          hostId,
+          removalId,
+          delta: namedRemoval(removalId, "gone.test", removedKeys, capturedAt),
+        });
+
+      await record("host-1", "removal-1", [GONE_KEY], 1_000);
+      await record("host-2", "removal-elsewhere", [GONE_KEY], 1_500);
+      await record("host-1", "removal-2", [GONE_KEY, LSID_KEY], 2_000);
+      await record("host-1", "removal-3", [LSID_KEY], 3_000);
+      await initRemotePartitionStore(browserRemotePartitionsFilePath());
+
+      expect(unansweredRemotePartitionRemovals("user-a", "host-1")).toEqual([
+        namedRemoval("removal-2", "gone.test", [GONE_KEY], 2_000),
+        namedRemoval("removal-3", "gone.test", [LSID_KEY], 3_000),
+      ]);
+      expect(unansweredRemotePartitionRemovals("user-a", "host-2")).toEqual([
+        namedRemoval("removal-elsewhere", "gone.test", [GONE_KEY], 1_500),
+      ]);
     });
 
     it("drops a home's with its partition, and keeps another home's", async () => {
