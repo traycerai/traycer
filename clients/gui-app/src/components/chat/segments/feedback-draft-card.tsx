@@ -104,7 +104,7 @@ export function FeedbackDraftCard(props: FeedbackDraftCardProps): ReactNode {
   const readOnly = useContext(ChatStatusReadOnlyContext);
   const published = use(PublishedFeedbackDraftContext);
   const scope = useChatAttachmentScope();
-  if (published === "held" && scope !== null) {
+  if ((published === "held" || published === "unavailable") && scope !== null) {
     return (
       <FeedbackDraftView
         {...props}
@@ -116,7 +116,8 @@ export function FeedbackDraftCard(props: FeedbackDraftCardProps): ReactNode {
           },
           client: null,
           readOnly: null,
-          held: "published-copy",
+          held:
+            published === "held" ? "published-copy" : "computer-unreachable",
           isPending: false,
           decide: noDecision,
         }}
@@ -214,18 +215,20 @@ function LiveFeedbackDraftCard(
 }
 
 /**
- * Why a draft in a chat Traycer cloud serves cannot be sent: the decision runs
- * in the chat's live session on its computer. While that computer is
- * unreachable the card says so; while it is reachable (the cloud serves a chat
- * the computer evicted) the controls are held with no line, since connecting
- * it would not help. `null` for a chat its computer serves.
+ * Why a draft cannot be sent now: the decision runs in the chat's live
+ * session on its computer. While that computer is unreachable the card says
+ * so, whoever serves the transcript (the cloud, or a session still attached to
+ * the computer that stopped). While it is reachable but the cloud serves the
+ * chat (one the computer evicted) the controls are held with no line, since
+ * connecting it would not help. `null` for a chat its reachable computer
+ * serves.
  */
 function feedbackDraftHold(
   servedByCloud: boolean,
   computerUnreachable: boolean,
 ): FeedbackDraftHold | null {
-  if (!servedByCloud) return null;
-  return computerUnreachable ? "computer-unreachable" : "served-by-cloud";
+  if (computerUnreachable) return "computer-unreachable";
+  return servedByCloud ? "served-by-cloud" : null;
 }
 
 function chatIdOf(address: ChatSessionAddress): string {
@@ -338,14 +341,17 @@ function FeedbackDraftBody(props: {
       ) : null}
       {draft.state === "failed" ? (
         <p className="text-destructive">
-          Not sent
-          {draft.failureReason === null ? "" : `: ${draft.failureReason}`}. You
-          can try again.
+          {`Not sent${notSentReason(draft.failureReason)}. You can try again.`}
         </p>
       ) : null}
       {awaiting ? <FeedbackDraftActions draft={draft} live={live} /> : null}
     </div>
   );
+}
+
+/** The host's reason, with its own closing period left to the sentence. */
+function notSentReason(reason: string | null): string {
+  return reason === null ? "" : `: ${reason.replace(/\.$/, "")}`;
 }
 
 function FeedbackDraftField(props: {
