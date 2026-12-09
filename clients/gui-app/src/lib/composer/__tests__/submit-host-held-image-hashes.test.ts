@@ -4,6 +4,7 @@
  * with the memo-confirmed digests, gated on the bridge flag and a non-null
  * target host, minus anything marked unbridgeable.
  */
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { submitHostHeldImageHashes } from "@/lib/composer/submit-host-held-image-hashes";
@@ -60,7 +61,7 @@ function docWithHashOnlyImages(hashes: ReadonlyArray<string>): JsonContent {
 }
 
 async function confirmedHash(): Promise<string> {
-  const hash = await startImageWrite().put(pngBytes());
+  const hash = await putAndEnd(startImageWrite(), pngBytes());
   const confirmed = await putDraftBlobs(HOST, OK_CLIENT, [hash], OWNER);
   expect(confirmed).toEqual([hash]);
   return hash;
