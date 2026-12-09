@@ -334,11 +334,14 @@ export function subscribeStatusAnimation(
 ): () => void {
   const previous = writers.get(writer);
   if (previous !== undefined) removeWriter(writer, previous);
+  // A cadence that is not a positive number of milliseconds (0, negative,
+  // NaN) has no multiples to be due at: the writer runs every tick.
+  const cadence = cadenceMs > 0 ? cadenceMs : STATUS_ANIMATION_TICK_MS;
   const registration: WriterRegistration = {
-    cadenceMs,
+    cadenceMs: cadence,
     element,
     onScreen: true,
-    dueMs: nextDueMs(currentElapsedMs(), cadenceMs),
+    dueMs: nextDueMs(currentElapsedMs(), cadence),
   };
   writers.set(writer, registration);
   onScreenWriters += 1;

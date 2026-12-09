@@ -446,6 +446,23 @@ describe("subscribeStatusAnimation", () => {
     expect(every100).toEqual([120, 200, 320, 400]);
   });
 
+  it.each([0, -80, Number.NaN])(
+    "runs a writer whose cadence is %s on every tick",
+    (cadenceMs) => {
+      const calls: number[] = [];
+      subscribeStatusAnimation(
+        (elapsed) => calls.push(elapsed),
+        cadenceMs,
+        null,
+      );
+
+      act(() => {
+        vi.advanceTimersByTime(STATUS_ANIMATION_TICK_MS * 3);
+      });
+      expect(calls).toEqual([40, 80, 120]);
+    },
+  );
+
   it("sleeps through a tick where no writer is due, and still counts it", () => {
     const calls: number[] = [];
     subscribeStatusAnimation((elapsed) => calls.push(elapsed), 80, null);
