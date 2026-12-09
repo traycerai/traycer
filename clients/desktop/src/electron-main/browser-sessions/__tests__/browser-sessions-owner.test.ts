@@ -3323,6 +3323,76 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
     registry.dispose();
   });
 
+  it("tells a home listed with no owner, as the person's own, when a hostless desktop reconnects", async () => {
+    const harness = createRegistryHarness();
+    const homeId = "remote-unowned-row";
+    // An authn that ignores `include=owner` lists the person's homes so.
+    const homeEntry = { ...personalRemoteEntry(homeId), owner: null };
+    harness.localHostId = null;
+    harness.publishDirectoryEntry(homeId, homeEntry);
+    harness.resolveHost = async () => homeEntry;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const home = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-home",
+      homeId,
+      4,
+    );
+
+    home.emitStatus("reconnecting");
+    harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 3 };
+    harness.jar.emitLedgerChange();
+    home.emitStatus("open");
+
+    expect(home.framesOfKind("primaryProfileForgetLedger").at(-1)).toEqual({
+      kind: "primaryProfileForgetLedger",
+      hasBinaryPayload: false,
+      forgetAllAt: 99,
+      domains: [],
+      revision: 3,
+    });
+    registry.dispose();
+  });
+
+  it("gives a collaborator's home whose jar plane is ready the digest and the jar, as before", async () => {
+    const harness = createRegistryHarness();
+    const collaboratorId = "remote-collaborator-ready";
+    const collaboratorEntry = remoteEntryOwnedBy(collaboratorId, {
+      kind: "user",
+      id: "user-2",
+    });
+    harness.localHostId = "host-1";
+    harness.publishDirectoryEntry(collaboratorId, collaboratorEntry);
+    harness.resolveHost = async (hostId) =>
+      hostId === collaboratorId ? collaboratorEntry : LOCAL_HOST_ENTRY;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const collaborator = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-collaborator",
+      collaboratorId,
+      4,
+    );
+    await vi.waitFor(() => {
+      expect(
+        collaborator.framesOfKind("electronTabLifecycleReady"),
+      ).toHaveLength(1);
+    });
+
+    expect(
+      collaborator.framesOfKind("primaryProfileForgetLedger"),
+    ).toHaveLength(1);
+    harness.jar.emitDelta({
+      domain: "example.com",
+      cookies: SEED.cookies,
+      removedKeys: [],
+      issuedAt: 1,
+    });
+    expect(collaborator.framesOfKind("primaryProfileDelta")).toHaveLength(1);
+    registry.dispose();
+  });
+
   it("keeps co-located readiness on localHostId and omits nativeCapture on a remote 2.4 stream", async () => {
     const harness = createRegistryHarness();
     const remoteHostId = "remote-host-cap";
