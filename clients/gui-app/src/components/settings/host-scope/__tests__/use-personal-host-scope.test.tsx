@@ -956,7 +956,7 @@ describe("Settings open while the app moves to another computer", () => {
   });
 });
 
-describe("Settings with nothing picked while Traycer cloud serves and the pick is still a computer", () => {
+describe("Settings with nothing picked while Traycer cloud serves, and the pick is a computer the app cannot reach", () => {
   function HostPage(): ReactNode {
     const scope = useHostScope();
     return (
@@ -972,7 +972,7 @@ describe("Settings with nothing picked while Traycer cloud serves and the pick i
     );
   }
 
-  function openOnCloudWithPickA(members: string[]): void {
+  function openOnCloudWithPickA(): void {
     mountTestSelectionAuthority({
       hosts: [
         {
@@ -990,14 +990,14 @@ describe("Settings with nothing picked while Traycer cloud serves and the pick i
       effectiveHostId: WINDOW_HOST_ID,
       servingPeer: { kind: "pool" },
     });
-    harness.members = members;
+    harness.members = [WINDOW_HOST_ID];
     harness.realSelection = true;
     harness.hosts = [
       hostScopeOptionFixture({
         hostId: WINDOW_HOST_ID,
         isLocalMachine: false,
         isActive: true,
-        connectable: true,
+        connectable: false,
         entry: remoteEntry(WINDOW_HOST_ID, null),
       }),
     ];
@@ -1016,13 +1016,11 @@ describe("Settings with nothing picked while Traycer cloud serves and the pick i
     );
   }
 
-  it("names no active computer, and draws no way back to the pick and no notice about it", () => {
-    openOnCloudWithPickA([]);
+  it("names no active computer, and offers no way back to the pick it cannot reach", () => {
+    openOnCloudWithPickA();
 
     expect(screen.getByTestId("scope-active").textContent).toBe("none");
+    expect(screen.getByTestId("host-scope-unreachable")).toBeTruthy();
     expect(screen.queryByTestId("host-scope-return-to-active")).toBeNull();
-    expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
-    expect(document.body.textContent).not.toContain("Can't reach");
-    expect(screen.getByTestId("host-scope-empty")).toBeTruthy();
   });
 });
