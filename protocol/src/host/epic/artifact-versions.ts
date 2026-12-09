@@ -327,28 +327,31 @@ export type DeletedArtifactsReadRequest = z.infer<
  * preview (markdown, which has its versions, and canvas), or a tombstone
  * that names no bytes.
  */
-const deletedReadHtml = () =>
+const deletedReadHtml = lazySchema(() =>
   z.object({
     kind: z.literal("html"),
     version: htmlArtifactVersionSelectionSchema,
-  });
-const deletedReadFile = () =>
+  }),
+);
+const deletedReadFile = lazySchema(() =>
   z.object({
     kind: z.literal("file"),
     name: z.string(),
     object: artifactObjectRefSchema.omit({ status: true }),
-  });
-const deletedReadUnavailable = () =>
+  }),
+);
+const deletedReadUnavailable = lazySchema(() =>
   z.object({
     kind: z.literal("unavailable"),
     reason: z.enum(["not_deleted", "unsupported_kind", "missing_blob"]),
-  });
+  }),
+);
 
 export const deletedArtifactsReadResponseSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    deletedReadHtml(),
-    deletedReadFile(),
-    deletedReadUnavailable(),
+    deletedReadHtml,
+    deletedReadFile,
+    deletedReadUnavailable,
   ]),
 );
 export type DeletedArtifactsReadResponse = z.infer<
@@ -386,9 +389,9 @@ export const deletedArtifactsReadResponseSchemaV20 = lazySchema(() =>
         "notStored",
       ]),
     }),
-    deletedReadHtml().extend({ source: z.literal("legacy") }),
-    deletedReadFile().extend({ source: z.literal("legacy") }),
-    deletedReadUnavailable().extend({ source: z.literal("legacy") }),
+    deletedReadHtml.extend({ source: z.literal("legacy") }),
+    deletedReadFile.extend({ source: z.literal("legacy") }),
+    deletedReadUnavailable.extend({ source: z.literal("legacy") }),
   ]),
 );
 export type DeletedArtifactsReadResponseV20 = z.infer<
