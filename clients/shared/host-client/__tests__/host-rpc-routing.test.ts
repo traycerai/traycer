@@ -16,6 +16,7 @@ import {
   HOST_UNARY_RPC_ROUTES,
   NO_POOL_HOST_RPC_TIER_PLAN,
   NO_SERVING_PEER_DECISION,
+  ROUTES_THE_POOL_NEVER_SERVES,
   chatServingHostId,
   isMachineHostDirectoryEntry,
   createHostRpcTierPlan,
@@ -25,6 +26,7 @@ import {
   hostRpcRouteOf,
   hostRpcServingTierHostId,
   type ChatServingKey,
+  type HostRpcRoute,
 } from "../host-rpc-routing";
 import {
   localEntry,
@@ -35,6 +37,51 @@ import {
 } from "./routing-entry-fixtures";
 
 const POOL_PLAN = createHostRpcTierPlan(poolEntry);
+
+describe("ROUTES_THE_POOL_NEVER_SERVES", () => {
+  // Every route, keyed so that a new route fails to compile until it is placed.
+  const ROUTES: Record<HostRpcRoute, HostRpcRoute> = {
+    "target-host": "target-host",
+    "sender-host": "sender-host",
+    "selected-host": "selected-host",
+    "account-wide": "account-wide",
+    "account-wide-stream": "account-wide-stream",
+    "pool-only": "pool-only",
+    "addressed-peer": "addressed-peer",
+    "target-host-live-pool-at-rest": "target-host-live-pool-at-rest",
+  };
+
+  it.each(Object.values(ROUTES))(
+    "%s reaches the pool, aimed at it while it serves, exactly when it is not in the set",
+    (route) => {
+      // `pool-only` routes streams alone; its dispatch reads the route only.
+      const method = [
+        ...Object.entries(HOST_UNARY_RPC_ROUTES),
+        ...Object.entries(HOST_STREAM_RPC_ROUTES),
+      ].find(([, methodRoute]) => methodRoute === route)?.[0];
+      if (method === undefined) throw new Error(`no method routes ${route}`);
+      // A selected host of each kind: none, a computer, and the pool itself.
+      for (const selectedHost of [null, personalRemoteEntry, poolEntry]) {
+        const decision = decideHostRpcDispatch(
+          method,
+          route,
+          poolEntry,
+          null,
+          POOL_PLAN,
+          selectedHost,
+          NO_SERVING_PEER_DECISION,
+          null,
+        );
+        const reachesPool =
+          decision.kind === "dispatch" &&
+          decision.entry.hostId === POOL_HOST_ID;
+        expect(reachesPool, `${route}, selected ${selectedHost?.hostId}`).toBe(
+          !ROUTES_THE_POOL_NEVER_SERVES.has(route),
+        );
+      }
+    },
+  );
+});
 
 describe("stream-owned family negotiation", () => {
   const family = [
