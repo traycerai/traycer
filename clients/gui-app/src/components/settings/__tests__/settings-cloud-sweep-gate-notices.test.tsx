@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { hostOptionsFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -64,4 +64,23 @@ describe("settings cloud sweep, the scope gate's notice on an account with no co
       );
     });
   }
+
+  it("the Providers panel on the computer source draws one Connect a computer button and neither Start a sandbox nor the rail", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: PERSONAL_PICK,
+      defaultPick: PERSONAL_PICK,
+    });
+    const { ProvidersSettingsPanel } =
+      await import("@/components/settings/panels/providers-settings-panel");
+    render(sweepTree(createElement(ProvidersSettingsPanel)));
+    await settle();
+
+    expect(
+      screen.getAllByRole("button", { name: "Connect a computer" }),
+    ).toHaveLength(1);
+    expect(
+      screen.queryByRole("button", { name: "Start a sandbox" }),
+    ).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Providers" })).toBeNull();
+  });
 });
