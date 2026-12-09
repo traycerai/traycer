@@ -1,5 +1,7 @@
 import { useEffect, useSyncExternalStore, type ReactNode } from "react";
-import { useComposerPlacement } from "@/hooks/host/use-composer-placement";
+import { useComposerSurfaceHostPin } from "@/hooks/host/use-composer-surface-host-pin";
+import { useDerivedEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useDraftMirrorForHost } from "./use-draft-mirror-for-host";
 import { useDraftMirrorFlush } from "./use-draft-mirror-flush";
 import { useCloudDraftsIngest } from "./use-cloud-drafts-ingest";
@@ -12,16 +14,20 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 export function LandingDraftMirrorMount(): ReactNode {
-  const placement = useComposerPlacement(null);
+  // The drafts' home host: the window's composer pin while it is honoured,
+  // else the authority's pick - not the computer that serves the app. A
+  // failover alone must not move it: every draft adopted on the pick would
+  // read as foreign and fork onto the stand-in at its next edit, retiring the
+  // original and its staged choices, and the pick's mirror session would drop.
+  const pin = useComposerSurfaceHostPin();
+  const pickHostId = useDerivedEffectiveHostId();
+  const hostId = pin.honoredSelection ?? pickHostId;
+  const client = useHostClientForHostId(hostId);
   const accountId = useAuthStore((state) => state.profile?.userId ?? null);
   const placementReady = useSyncExternalStore(subscribeAccountPlacement, () =>
     accountPlacementReady(accountId),
   );
-  const hostId = placement.target.resolvedHostId;
-  const reachable =
-    hostId !== null &&
-    placement.target.client !== null &&
-    !placement.target.namedHostDead;
+  const reachable = hostId !== null && client !== null;
   const adoptionHostId = reachable && placementReady ? hostId : null;
   // Bind before `useDraftMirrorForHost`'s acquire effect so bootstrap's
   // `upsertDirty(null)` can adopt drafts that already exist. New drafts
@@ -39,7 +45,7 @@ export function LandingDraftMirrorMount(): ReactNode {
     startLocalStashMigration();
   }, []);
   useDraftMirrorForHost(adoptionHostId);
-  useCloudDraftsIngest(placement.target.client, adoptionHostId);
+  useCloudDraftsIngest(client, adoptionHostId);
   useDraftMirrorFlush();
   return null;
 }

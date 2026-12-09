@@ -2209,4 +2209,130 @@ describe("landing staging placement", () => {
       );
     },
   );
+
+  const STAGING_KEY = "traycer-gui-app:worktree-intent-staging";
+  const stagedDraft = {
+    id: "staged",
+    content: { type: "doc" },
+    selection: null,
+    lastTouchedAt: 0,
+    settings: null,
+    workspace: null,
+    closed: false,
+  };
+  const stagingEntries = (workspacePath: string) => [
+    {
+      kind: "local" as const,
+      workspacePath,
+      repoIdentifier: null,
+      isPrimary: true,
+    },
+  ];
+  const stagingRecord = (slot: string) => ({
+    version: 2,
+    state: {
+      intentByKey: { [slot]: { entries: stagingEntries("/staged") } },
+      consumeIdBySlot: {},
+    },
+  });
+  const mergeInto = (slot: string, requestId: string) => ({
+    requestId,
+    id: { key: STAGING_KEY, accountId: ACCOUNT_A },
+    clearRevision: 0,
+    edit: {
+      version: 2 as const,
+      fields: [],
+      operation: {
+        kind: "staging-merge" as const,
+        slot,
+        onlyMissing: false,
+        entries: stagingEntries("/merged"),
+      },
+    },
+  });
+  const selection = (
+    effectiveHostId: string,
+    servingHostId: string,
+    revision: number,
+  ): SelectionAuthoritySnapshot => ({
+    contractVersion: 1,
+    revision,
+    effectiveHostId,
+    preferredHostId: effectiveHostId,
+    targetHostId: effectiveHostId,
+    servingPeer: { kind: "computer", hostId: servingHostId },
+    noPeerPresentation: null,
+    leases: [],
+  });
+
+  it("keeps the pick's slot through a failover to the person's own computer", async () => {
+    await withHarnessUsingRoutes(
+      new FsControl(),
+      DESKTOP_STATE_ROUTES,
+      async ({ bridge, service, directory }) => {
+        const windows = bridge.perWindowState;
+        if (windows === undefined) throw new Error("window state is required");
+        const slot = "landing:pick-host:staged";
+        const path = join(
+          directory,
+          `worktree-intent-staging.${accountHash(ACCOUNT_A)}.json`,
+        );
+        bridge.select(selection("pick-host", "pick-host", 1));
+        await windows.update(WINDOW_1, { landingDrafts: [stagedDraft] });
+        await service.setItem({
+          requestId: "stage-pick",
+          id: { key: STAGING_KEY, accountId: ACCOUNT_A },
+          value: stagingRecord(slot),
+        });
+
+        // The pick's session dropped; the person's own computer serves.
+        bridge.select(selection("pick-host", "stand-in", 2));
+        await expect(
+          service.setItem(mergeInto(slot, "merge-during-failover")),
+        ).resolves.toMatchObject({ outcome: "applied" });
+        await service.flush();
+        expect(await readFile(path, "utf8")).toContain(slot);
+
+        bridge.select(selection("pick-host", "pick-host", 3));
+        await service.flush();
+        expect(await readFile(path, "utf8")).toContain(slot);
+      },
+      { savedWindows: () => Promise.resolve() },
+    );
+  });
+
+  it("keeps a slot staged on the serving computer while the pick connects, and releases it once the pick serves", async () => {
+    await withHarnessUsingRoutes(
+      new FsControl(),
+      DESKTOP_STATE_ROUTES,
+      async ({ bridge, service, directory }) => {
+        const windows = bridge.perWindowState;
+        if (windows === undefined) throw new Error("window state is required");
+        const slot = "landing:old-host:staged";
+        const path = join(
+          directory,
+          `worktree-intent-staging.${accountHash(ACCOUNT_A)}.json`,
+        );
+        // The new pick is still connecting; the old computer serves.
+        bridge.select(selection("new-pick", "old-host", 1));
+        await windows.update(WINDOW_1, { landingDrafts: [stagedDraft] });
+        await service.setItem({
+          requestId: "stage-old",
+          id: { key: STAGING_KEY, accountId: ACCOUNT_A },
+          value: stagingRecord(slot),
+        });
+        await service.flush();
+        expect(await readFile(path, "utf8")).toContain(slot);
+
+        bridge.select(selection("new-pick", "new-pick", 2));
+        await vi.waitFor(async () =>
+          expect(await readFile(path, "utf8")).not.toContain(slot),
+        );
+        await expect(
+          service.setItem(mergeInto(slot, "late-merge")),
+        ).resolves.toMatchObject({ outcome: "refused" });
+      },
+      { savedWindows: () => Promise.resolve() },
+    );
+  });
 });
