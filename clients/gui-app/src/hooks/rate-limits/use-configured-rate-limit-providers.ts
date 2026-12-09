@@ -1,4 +1,6 @@
 import { useMemo } from "react";
+import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
+import { supportsAntigravityUsage } from "@/lib/rate-limits/antigravity-usage-capability";
 import type {
   ProviderCliState,
   ProviderProfile,
@@ -115,12 +117,20 @@ function rateLimitProviderCandidates(
 export function useConfiguredRateLimitProviders(): ReadonlyArray<ConfiguredRateLimitProvider> {
   const providersQuery = useProvidersList({ enabled: true, subscribed: true });
   const providers = providersQuery.data?.providers;
+  const version = useHostNegotiatedMethodVersion(
+    useHostClient(),
+    "host.getRateLimitUsage",
+  );
+  const antigravitySupported = supportsAntigravityUsage(version);
   return useMemo(() => {
     if (providers === undefined) return [];
     return rateLimitProviderCandidates(providers).flatMap((provider) =>
-      hasEligibleFetchTarget(provider) ? [provider] : [],
+      (provider.providerId !== "antigravity" || antigravitySupported) &&
+      hasEligibleFetchTarget(provider)
+        ? [provider]
+        : [],
     );
-  }, [providers]);
+  }, [providers, antigravitySupported]);
 }
 
 /** What a host says it has, and whether it has said anything at all. */
@@ -189,10 +199,20 @@ export function useVisibleRateLimitProviders(): ReadonlyArray<ConfiguredRateLimi
   const client = useHostClient();
   const providersQuery = useProvidersList({ enabled: true, subscribed: true });
   const providers = providersQuery.data?.providers;
+  const version = useHostNegotiatedMethodVersion(
+    client,
+    "host.getRateLimitUsage",
+  );
+  const antigravitySupported = supportsAntigravityUsage(version);
   const candidates = useMemo(
     () =>
-      providers === undefined ? [] : rateLimitProviderCandidates(providers),
-    [providers],
+      providers === undefined
+        ? []
+        : rateLimitProviderCandidates(providers).filter(
+            (provider) =>
+              provider.providerId !== "antigravity" || antigravitySupported,
+          ),
+    [providers, antigravitySupported],
   );
   const cacheTargets = useMemo(
     () =>

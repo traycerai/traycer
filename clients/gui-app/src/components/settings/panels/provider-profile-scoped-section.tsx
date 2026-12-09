@@ -439,23 +439,13 @@ export function ProviderProfileScopedSection(
           duplicateLabel={duplicateLabel}
         />
 
-        <div
-          className={cn(
-            "flex flex-col",
-            managementHeldReason !== null && "pointer-events-none opacity-50",
-          )}
-          {...(managementHeldReason !== null ? { inert: true } : {})}
-        >
-          <EmbeddedProviderRateLimitForProvider
-            providerId={state.providerId}
-            profileId={profileCommitId(selectedProfile)}
-            usageUpdatedAt={selectedProfile.usageUpdatedAt}
-            fetchEligible={profileRateLimitFetchEligible(
-              state,
-              selectedProfile,
-            )}
+          <SelectedProfileUsage
+            state={state}
+            profile={selectedProfile}
+            held={managementHeldReason !== null}
+            canSignIn={canAddProfile}
+            onSignIn={openProfileSignIn}
           />
-        </div>
       </div>
 
       <ProfileEditDialog
@@ -478,6 +468,36 @@ export function ProviderProfileScopedSection(
         onSetProfileEnabled={onSetProfileEnabled}
       />
     </section>
+  );
+}
+
+/** The selected profile's usage, held with the other profile controls. */
+function SelectedProfileUsage(props: {
+  readonly state: ProviderCliState;
+  readonly profile: ProviderProfile;
+  readonly held: boolean;
+  readonly canSignIn: boolean;
+  readonly onSignIn: () => void;
+}): ReactNode {
+  return (
+    <div
+      className={cn(
+        "flex flex-col",
+        props.held && "pointer-events-none opacity-50",
+      )}
+      {...(props.held ? { inert: true } : {})}
+    >
+      <EmbeddedProviderRateLimitForProvider
+        providerId={props.state.providerId}
+        onSignIn={props.canSignIn ? props.onSignIn : null}
+        profileId={profileCommitId(props.profile)}
+        usageUpdatedAt={props.profile.usageUpdatedAt}
+        fetchEligible={profileRateLimitFetchEligible(
+          props.state,
+          props.profile,
+        )}
+      />
+    </div>
   );
 }
 

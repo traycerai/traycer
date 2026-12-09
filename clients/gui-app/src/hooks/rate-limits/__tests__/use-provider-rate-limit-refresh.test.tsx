@@ -13,15 +13,23 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
+import { providersListQueryKey } from "@/lib/query-keys";
 
-const mocks = vi.hoisted(() => ({
-  scope: { hostId: "host-b" },
-  fetch: vi.fn(
-    (_scope: unknown, _target: unknown, _opts: unknown): Promise<void> =>
-      Promise.resolve(),
-  ),
-}));
+const mocks = vi.hoisted(() => {
+  const state: {
+    scope: { hostId: string; queryClient: QueryClient } | null;
+    fetch: (_scope: unknown, _target: unknown, _opts: unknown) => Promise<void>;
+  } = {
+    scope: null,
+    fetch: vi.fn(
+      (_scope: unknown, _target: unknown, _opts: unknown): Promise<void> =>
+        Promise.resolve(),
+    ),
+  };
+  return state;
+});
 
 vi.mock("@/lib/rate-limits/provider-rate-limit-fetch", () => ({
   // Wrapper (not `mocks.fetch` directly) so `beforeEach` can swap the spy.
@@ -40,7 +48,11 @@ vi.mock("@/hooks/host/use-refresh-provider-rate-limits-on-mount", () => ({
 
 import { useProviderRateLimitRefresh } from "@/hooks/rate-limits/use-provider-rate-limit-refresh";
 
+let queryClient = new QueryClient();
+
 beforeEach(() => {
+  queryClient = new QueryClient();
+  mocks.scope = { hostId: "host-b", queryClient };
   mocks.fetch = vi.fn(
     (_scope: unknown, _target: unknown, _opts: unknown): Promise<void> =>
       Promise.resolve(),
@@ -52,8 +64,9 @@ afterEach(() => {
 });
 
 describe("useProviderRateLimitRefresh refresh routing", () => {
-  it("routes an ephemeralProcess provider's refresh through a forced fetchProviderRateLimits, never a bare refetch", async () => {
+  it("routes an ephemeralProcess provider's refresh through a forced fetchProviderRateLimits, never a bare refetch, then refetches the list once", async () => {
     const refetch = vi.fn(() => Promise.resolve({}));
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
     const { result } = renderHook(() =>
       useProviderRateLimitRefresh({
         providerId: "codex",
@@ -78,10 +91,16 @@ describe("useProviderRateLimitRefresh refresh routing", () => {
       { force: true },
     );
     expect(refetch).not.toHaveBeenCalled();
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: providersListQueryKey("host-b"),
+      exact: true,
+    });
   });
 
-  it("routes an httpFetch provider's refresh through its own refetch, never fetchProviderRateLimits", async () => {
+  it("routes an httpFetch provider's refresh through its own refetch, never fetchProviderRateLimits, then refetches the list once", async () => {
     const refetch = vi.fn(() => Promise.resolve({}));
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
     const { result } = renderHook(() =>
       useProviderRateLimitRefresh({
         providerId: "openrouter",
@@ -98,6 +117,11 @@ describe("useProviderRateLimitRefresh refresh routing", () => {
 
     expect(refetch).toHaveBeenCalledTimes(1);
     expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: providersListQueryKey("host-b"),
+      exact: true,
+    });
   });
 
   it("does not report or perform a refresh when fetching is ineligible", async () => {

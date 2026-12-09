@@ -907,6 +907,44 @@ describe("resolvePersistedArrangement", () => {
     expect(arrangement.hiddenProviders).toEqual(["codex"]);
   });
 
+  it("keeps a stored Antigravity usage entry and its profile configuration", () => {
+    const arrangement = resolvePersistedArrangement({
+      usageProviders: ["kimi", "antigravity", "codex"],
+      hiddenProviders: ["antigravity", "codex"],
+      providerLimits: {
+        antigravity: { limitKeys: ["weekly"] },
+        cursor: { limitKeys: ["5h"] },
+      },
+      shownProfiles: {
+        "host-1": {
+          antigravity: ["real-account"],
+          codex: ["profile-1", null],
+        },
+      },
+    });
+
+    expect(arrangement.usageProviders.indexOf("kimi")).toBeLessThan(
+      arrangement.usageProviders.indexOf("antigravity"),
+    );
+    expect(arrangement.usageProviders.indexOf("antigravity")).toBeLessThan(
+      arrangement.usageProviders.indexOf("codex"),
+    );
+    expect(arrangement.usageProviders.indexOf("kimi")).toBeLessThan(
+      arrangement.usageProviders.indexOf("codex"),
+    );
+    expect(arrangement.usageProviders).toHaveLength(
+      DEFAULT_ARRANGEMENT.usageProviders.length,
+    );
+    expect(arrangement.hiddenProviders).toEqual(["antigravity", "codex"]);
+    expect(arrangement.providerLimits).toEqual({
+      antigravity: { limitKeys: ["weekly"] },
+      cursor: { limitKeys: ["5h"] },
+    });
+    expect(arrangement.shownProfiles).toEqual({
+      "host-1": { antigravity: ["real-account"], codex: ["profile-1", null] },
+    });
+  });
+
   it("keeps a drawable limit selection and drops an Automatic one entirely", () => {
     // The `automatic` booleans are what a record written before R1-15 carries.
     // They are ignored rather than rejected: the only thing that field ever

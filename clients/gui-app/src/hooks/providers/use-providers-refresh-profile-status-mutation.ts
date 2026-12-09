@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_USAGE_REQUIREMENT } from "@/lib/rate-limits/antigravity-usage-capability";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -42,6 +43,10 @@ export function useProvidersRefreshProfileStatusForClient(
     client,
     method: "providers.refreshProfileStatus",
     mapVariables: (variables) => variables,
+    requiredHostMethodVersion: (variables) =>
+      variables.providerId === "antigravity"
+        ? ANTIGRAVITY_USAGE_REQUIREMENT
+        : null,
     options: {
       mutationKey: providersMutationKeys.refreshProfileStatus(requesterHostId),
       onMutate: () => ({

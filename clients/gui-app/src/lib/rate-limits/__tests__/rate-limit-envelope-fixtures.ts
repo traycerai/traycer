@@ -1,4 +1,4 @@
-import type { ProviderRateLimits } from "@traycer/protocol/host";
+import type { ProviderRateLimits as ProviderRateLimitSnapshot } from "@traycer/protocol/host";
 import type { ProviderRateLimitEnvelope } from "@/lib/rate-limits/rate-limit-envelope";
 import { NO_EPISODE } from "@/lib/rate-limits/rate-limit-envelope";
 
@@ -12,7 +12,7 @@ import { NO_EPISODE } from "@/lib/rate-limits/rate-limit-envelope";
  * a reading, and a run of failures is only ever named by the builder.
  */
 export function envelopeFromRateLimits(
-  data: ProviderRateLimits,
+  data: ProviderRateLimitSnapshot,
   lastGoodAt: number,
 ): ProviderRateLimitEnvelope {
   if (data.available) {

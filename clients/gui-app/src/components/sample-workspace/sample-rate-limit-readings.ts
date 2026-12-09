@@ -113,8 +113,42 @@ export function sampleProviderRateLimits(
         weekly: window(1, WEEK),
         monthly: window(2, MONTH),
       };
-    // Antigravity has only payload-discovered windows, never fixed sample slots.
     case "antigravity":
+      return {
+        provider: "antigravity",
+        available: true,
+        planName: null,
+        groups: [
+          {
+            displayName: "Gemini",
+            description: null,
+            windows: [
+              {
+                ...window(0, FIVE_HOURS),
+                bucketId: "gemini-5h",
+                windowKind: "5h",
+              },
+              {
+                ...window(1, WEEK),
+                bucketId: "gemini-weekly",
+                windowKind: "weekly",
+              },
+            ],
+          },
+          {
+            displayName: "Claude/GPT",
+            description: null,
+            windows: [
+              { ...window(2, FIVE_HOURS), bucketId: "3p-5h", windowKind: "5h" },
+              {
+                ...window(3, WEEK),
+                bucketId: "3p-weekly",
+                windowKind: "weekly",
+              },
+            ],
+          },
+        ],
+      };
     case "openrouter":
     case "kilocode":
     case "huggingface":

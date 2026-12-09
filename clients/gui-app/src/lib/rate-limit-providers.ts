@@ -1,7 +1,6 @@
 import type {
   ProviderAuthStatus,
   ProviderCliState,
-  ProviderId,
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import {
@@ -10,11 +9,6 @@ import {
 } from "@traycer/protocol/host/rate-limit";
 import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
 
-/**
- * Providers whose `host.getRateLimitUsage` arm carries native account detail.
- * Re-exported from the protocol enum so host dispatch and GUI eligibility
- * cannot silently drift apart.
- */
 export type RateLimitProviderId = RateLimitCapableProviderId;
 
 /**
@@ -22,12 +16,11 @@ export type RateLimitProviderId = RateLimitCapableProviderId;
  * the polling scheduler branches on:
  *
  * - `"httpFetch"`: the host resolves a credential it already has and issues a
- *   plain HTTP call (openrouter, kilocode, huggingface, opencode, cursor,
- *   antigravity, kimi).
+ *   plain HTTP call (openrouter, kilocode, huggingface, opencode, cursor, kimi).
  *   Cheap, so their observers opt into the table-owned fixed cadence and fetch
  *   for themselves.
  * - `"ephemeralProcess"`: the host spawns a real CLI subprocess to read usage
- *   (codex, claude-code, grok). Expensive, so their observers never fetch:
+ *   (codex, claude-code, grok, antigravity). Expensive, so their observers never fetch:
  *   every read goes through `fetchProviderRateLimits`, which tells the host
  *   whether the read is forced and so lets it answer an automatic one from its
  *   gauge. How many probes run at once is bounded on the host, per provider.
@@ -60,9 +53,10 @@ export interface RateLimitFetchEligibility {
 export const PROVIDER_RATE_LIMITS_STALE_TIME_MS = 5 * 60 * 1000;
 
 export function isRateLimitCapableProvider(
-  providerId: ProviderId,
+  providerId: unknown,
 ): providerId is RateLimitProviderId {
-  return rateLimitCapableProviderIdSchema.safeParse(providerId).success;
+  const parsed = rateLimitCapableProviderIdSchema.safeParse(providerId);
+  return parsed.success;
 }
 
 /**
@@ -76,21 +70,17 @@ export function rateLimitFetchLane(
   providerId: RateLimitProviderId,
 ): RateLimitFetchLane {
   switch (providerId) {
-    // Cursor takes two round trips (the API key mints a dashboard session
-    // before the usage read) and Antigravity three (a token exchange, then two
-    // Cloud Code POSTs), but both are still credential-and-fetch - no
-    // subprocess - so they keep the table-owned fixed cadence.
     case "openrouter":
     case "kilocode":
     case "huggingface":
     case "opencode":
     case "cursor":
-    case "antigravity":
     case "kimi":
       return "httpFetch";
     case "codex":
     case "claude-code":
     case "grok":
+    case "antigravity":
       // Grok reads usage over the vendored CLI's own `_x.ai/billing` ACP
       // extension (a subprocess RPC, so Traycer never touches the grok OAuth
       // token) - an ephemeral spawn like codex/claude-code, despite grok's
@@ -120,9 +110,7 @@ export function rateLimitFetchLane(
 function isRateLimitProviderAvailableForUsage(
   state: ProviderCliState,
 ): boolean {
-  if (!state.enabled) return false;
-  if (state.availabilityPending) return false;
-  return true;
+  return state.enabled && !state.availabilityPending;
 }
 
 function hasUsableCredential(status: ProviderAuthStatus): boolean {
