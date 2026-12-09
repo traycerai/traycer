@@ -1303,11 +1303,15 @@ class BrowserSessionsStream {
   }
 
   get primaryProfileReady(): boolean {
+    return this.jarRouteOpen && this.localLifecycleReadySent;
+  }
+
+  /** An open or held route of this machine's jar plane, whatever its jar state. */
+  private get jarRouteOpen(): boolean {
     return (
       this.openedJarAuthorized &&
       this.ownerIsCurrent() &&
-      (this.connectionStatus === "open" || this.streamHeld) &&
-      this.localLifecycleReadySent
+      (this.connectionStatus === "open" || this.streamHeld)
     );
   }
 
@@ -1649,6 +1653,11 @@ class BrowserSessionsStream {
       this.legacyForgetsSent = false;
       this.electronTabs?.connect();
       this.sendLifecycleReadyIfReady();
+      // A desktop with no host of its own never sends the local readiness
+      // burst that carries the digest, so its remote routes are told here.
+      if (this.openedLocally === false && this.deps.localHostId() === null) {
+        this.pushForgetLedger("attach");
+      }
     } else if (status === "open") {
       this.sendLifecycleReadyIfReady();
       // An attach sync that a held reconnect cut short starts again on the
@@ -2303,9 +2312,14 @@ class BrowserSessionsStream {
    * host last hear about" is the first question a resurrection asks. Counts
    * and the revision only - never a domain, which would put the user's sites
    * in a log that gets pasted into support threads.
+   *
+   * Pushed on any jar-plane route, ready or not: an erase discloses nothing
+   * and unseals nothing, and a home this desktop never enrolled still keeps a
+   * copy of the person's sign-ins. A team host is never told: the digest
+   * names sites.
    */
   private pushForgetLedger(stage: "attach" | "forget"): void {
-    if (!this.primaryProfileReady) return;
+    if (!this.jarRouteOpen) return;
     const ledger = this.forgetLedgerDigest(stage);
     this.sendClientFrame({
       kind: "primaryProfileForgetLedger",

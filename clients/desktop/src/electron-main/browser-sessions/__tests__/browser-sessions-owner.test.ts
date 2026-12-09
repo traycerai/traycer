@@ -3150,12 +3150,19 @@ describe("desktop DevTools port reports", () => {
   });
 });
 
-/** A personal home as production reads it: a host-list row, converted. */
-function personalRemoteEntry(hostId: string): HostDirectoryEntry {
-  const listed = hostListResultForOwner(hostId, PERSONAL_OWNER);
+/** A remote host as production reads it: a host-list row, converted. */
+function remoteEntryOwnedBy(
+  hostId: string,
+  owner: HostOwnerPrincipal,
+): HostDirectoryEntry {
+  const listed = hostListResultForOwner(hostId, owner);
   const item = listed.kind === "ok" ? listed.response.hosts[0] : undefined;
   if (item === undefined) throw new Error("expected a host-list row");
   return hostListItemToDirectoryEntry(item, `wss://relay.test/${hostId}`);
+}
+
+function personalRemoteEntry(hostId: string): HostDirectoryEntry {
+  return remoteEntryOwnedBy(hostId, PERSONAL_OWNER);
 }
 
 function acceptanceFrame(
@@ -3238,6 +3245,62 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
     ).toHaveLength(1);
     expect(remote.framesOfKind("electronTabLifecycleReady")).toHaveLength(0);
     expect(remote.framesOfKind("electronTabLifecycleReadyV2")).toHaveLength(0);
+    registry.dispose();
+  });
+
+  it("tells a personal home a Remove all made while it was away when a hostless desktop reconnects, and tells a team host nothing", async () => {
+    const harness = createRegistryHarness();
+    const homeId = "remote-home";
+    const teamId = "remote-team";
+    const homeEntry = personalRemoteEntry(homeId);
+    const teamEntry = remoteEntryOwnedBy(teamId, TEAM_OWNER);
+    harness.localHostId = null;
+    harness.publishDirectoryEntry(homeId, homeEntry);
+    harness.publishDirectoryEntry(teamId, teamEntry);
+    harness.resolveHost = async (hostId) =>
+      hostId === homeId ? homeEntry : teamEntry;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const home = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-home",
+      homeId,
+      4,
+    );
+    const team = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-team",
+      teamId,
+      4,
+    );
+
+    home.emitStatus("reconnecting");
+    harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 3 };
+    harness.jar.emitLedgerChange();
+    home.emitStatus("open");
+
+    expect(home.framesOfKind("primaryProfileForgetLedger").at(-1)).toEqual({
+      kind: "primaryProfileForgetLedger",
+      hasBinaryPayload: false,
+      forgetAllAt: 99,
+      domains: [],
+      revision: 3,
+    });
+    home.emit(
+      {
+        kind: "primaryProfileForgetLedgerAck",
+        hasBinaryPayload: false,
+        revision: 3,
+      },
+      null,
+    );
+    expect(harness.jar.acks.at(-1)).toMatchObject({
+      hostId: homeId,
+      revision: 3,
+      sentRevision: 3,
+    });
+    expect(team.framesOfKind("primaryProfileForgetLedger")).toEqual([]);
     registry.dispose();
   });
 
