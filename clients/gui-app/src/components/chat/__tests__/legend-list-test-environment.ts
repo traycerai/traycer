@@ -148,13 +148,15 @@ function isSpacerShell(element: HTMLElement): boolean {
  * A div with no content and no height of its own is 0 tall in a browser: the
  * list's footer wrapper when the list has no footer (a bot's conversation).
  * Measured at the viewport, it would end the content a whole pane below the
- * last row.
+ * last row. A tile surface's slot is empty too, but its layout gives it the
+ * pane's size, which the tile hosted over it is drawn at.
  */
 function isEmptyBlock(element: HTMLElement): boolean {
   return (
     element instanceof HTMLDivElement &&
     element.childNodes.length === 0 &&
-    element.style.height === ""
+    element.style.height === "" &&
+    element.dataset.testid !== "tile-surface-slot"
   );
 }
 

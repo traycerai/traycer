@@ -16245,6 +16245,8 @@ describe("<ChatTile />", () => {
     });
 
     it("B6 - an accepted inline edit ends while hidden, releasing the epic's park veto", async () => {
+      // The message's Edit is in the transcript's Detailed view.
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
       const tile = renderHiddenStreamingTile();
       await waitForChatTileLoaded();
       fireEvent.click(getButtonByAriaLabel("Edit message"));
