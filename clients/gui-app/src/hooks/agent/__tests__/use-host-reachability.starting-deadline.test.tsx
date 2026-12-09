@@ -256,6 +256,38 @@ describe("useHostReachability - an expected restart holds the wait", () => {
     });
   });
 
+  it("reads a terminal tile's own computer as host-starting, not unreachable, during a local update while the cloud serves", () => {
+    list.value = {
+      data: [entry({ hostId: "other", kind: "remote" })],
+      fetchStatus: "idle",
+    };
+    const lease: HostLeaseSnapshot = {
+      hostId: "host-a",
+      status: "restarting-expected",
+      dead: null,
+    };
+    useSelectionAuthorityStore.getState().applyKernelSnapshot({
+      attached: true,
+      preferredHostId: "host-a",
+      targetHostId: "host-a",
+      effectiveHostId: "host-a",
+      servingPeer: { kind: "pool" },
+      noPeerPresentation: null,
+      leases: [lease],
+      selectionRevision: 1,
+    });
+    const { result, rerender } = renderHook(() =>
+      useHostReachability("host-a"),
+    );
+    act(() => {
+      vi.advanceTimersByTime(HOST_STARTING_BUDGET_MS * 4);
+    });
+    rerender();
+
+    expect(result.current.status).toBe("host-starting");
+    expect(result.current.basis).toBe("directory");
+  });
+
   it("starts the budget when the lease stops vouching, and falls at its end", () => {
     list.value = { data: [], fetchStatus: "idle" };
     publishLease("restarting-expected");
