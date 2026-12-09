@@ -22,8 +22,10 @@ import {
 //      shell without the RPC the drain IS the degraded fallback; in web mode
 //      the caller passes `null`.
 //   4. Blanket-prefix sweep    — remove every `traycer-gui-app:`-prefixed key
-//      from BOTH localStorage and sessionStorage. Auth (`traycer.`) and any
-//      non-`traycer-gui-app:` key survive.
+//      from BOTH localStorage and sessionStorage, plus the one exception
+//      outside that prefix: the computer pick older mobile builds kept under
+//      `traycer.mobile.preferred-host.`. Every other key survives, auth
+//      (`traycer.`) included.
 //   5. Drop renderer dbs       — delete every per-window IndexedDB partition
 //      for pasted image bytes, their measured sizes and file-edit recovery
 //      drafts, the desktop main process's draft images, plus the
