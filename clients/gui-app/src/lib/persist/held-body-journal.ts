@@ -137,6 +137,12 @@ export interface HeldBodyJournal {
    */
   handOff(accountSubject: string, epicId: string): void;
   /**
+   * Hands off only the task's records a take here gave back unplaced. Their
+   * words were never shown here; the records whose words were stay this
+   * instance's.
+   */
+  handOffGivenBack(accountSubject: string, epicId: string): void;
+  /**
    * Called when a task's records may have become takeable: another instance
    * handed them off, or a writer whose records a take here skipped let its
    * lock go.
@@ -697,6 +703,31 @@ export function createHeldBodyJournal(): HeldBodyJournal {
     );
   }
 
+  /** The task's given-back records, which a hand-off of them now carries. */
+  function takeGivenBack(scope: string): JournalKey[] {
+    const keys = [...givenBack.values()].flatMap((record) =>
+      record.epicScope === scope ? [record.key] : [],
+    );
+    for (const key of keys) givenBack.delete(keyId(key));
+    return keys;
+  }
+
+  function enqueueHandOff(
+    accountSubject: string,
+    epicId: string,
+    keys: readonly JournalKey[],
+  ): void {
+    if (keys.length === 0) return;
+    const op: HandOffOp = {
+      kind: "hand-off",
+      accountSubject,
+      epicId,
+      keys: new Map(keys.map((key) => [keyId(key), key])),
+    };
+    handingOff.add(op);
+    enqueue(op);
+  }
+
   /**
    * Retakes a task's records once a writer whose lock a take found held lets
    * it go (its tab closed or crashed), as a hand-off would.
@@ -855,24 +886,25 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       const placed = recordsOf(scope).filter(
         (key) => key[3] !== UNOWNED_WRITER,
       );
-      const unplaced = [...givenBack.values()].flatMap((record) =>
-        record.epicScope === scope ? [record.key] : [],
-      );
-      if (placed.length === 0 && unplaced.length === 0) return;
       for (const key of placed) {
         known.delete(keyId(key));
         const handed = unownedKey(key);
         known.set(keyId(handed), { key: handed, epicScope: scope });
       }
-      for (const key of unplaced) givenBack.delete(keyId(key));
-      const op: HandOffOp = {
-        kind: "hand-off",
+      enqueueHandOff(accountSubject, epicId, [
+        ...placed,
+        ...takeGivenBack(scope),
+      ]);
+    },
+
+    handOffGivenBack(accountSubject, epicId) {
+      if (closed || indexedDBFactory() === undefined) return;
+      ensureWriter();
+      enqueueHandOff(
         accountSubject,
         epicId,
-        keys: new Map([...placed, ...unplaced].map((key) => [keyId(key), key])),
-      };
-      handingOff.add(op);
-      enqueue(op);
+        takeGivenBack(epicScope(accountSubject, epicId)),
+      );
     },
 
     observeHandOffs(listener) {

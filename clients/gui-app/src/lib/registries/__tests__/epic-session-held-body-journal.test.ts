@@ -1105,6 +1105,117 @@ describe("review of the device copy", () => {
     await second.rig.drive();
     expect(second.rig.snapshot().shown).toEqual(line());
   }, 20_000);
+  it("a hand-off that arrives while the first open's install is still to come runs under a bound of its own, and its bound gives the handed-off words back with their record kept", async () => {
+    const name = nextName();
+    const dead = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(dead);
+    endProcess();
+
+    const held = (timeouts ??= captureTimeouts([RESTORE_HOLD_MS], null));
+    const kept = (await journalKeys()).map((key) => key[3]);
+    const gate = Promise.withResolvers<void>();
+    // The first open read its records in time; its first install is still
+    // waiting for the body, so its words are not placed yet.
+    const opening = startWorld({
+      name,
+      userId: FIRST_ACCOUNT,
+      seedGate: gate.promise,
+    });
+    await waitFor(async () => {
+      const writers = (await journalKeys()).map((key) => key[3]);
+      expect(writers.some((writer) => !kept.includes(writer))).toBe(true);
+    });
+
+    // Another window has the task open with unsent words and closes it.
+    const recordsBefore = (await journalKeys()).length;
+    const other = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await other.rig.type(other.edits.append(0, MORE));
+    await waitFor(async () =>
+      expect((await journalKeys()).length).toBe(recordsBefore + 1),
+    );
+    other.registry.releaseOpenEpicSession(other.epicId);
+    await waitFor(async () =>
+      expect((await journalKeys()).some((key) => key[3] === "")).toBe(false),
+    );
+
+    // The take that placed them is under a bound of its own.
+    await waitFor(() =>
+      expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0),
+    );
+    held.fire(RESTORE_HOLD_MS);
+    gate.resolve();
+    const second = await opening;
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    // The handed-off words were given back: their record is still on the
+    // device.
+    expect(await journalKeys()).toHaveLength(recordsBefore + 1);
+    await second.rig.poolAnswers(undefined, undefined);
+    const end = second.rig.snapshot();
+    expect(second.occurrences(end.shown ?? [], WORDS)).toBe(1);
+    expect(second.occurrences(end.shown ?? [], MORE)).toBe(0);
+  }, 20_000);
+
+  it("a give-back at an involuntary leave of a task whose own words are still unsent hands off only the given-back words, so the window's discard reaches its own", async () => {
+    const name = nextName();
+    // A holds its own words W unsent.
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    const ownWriters = new Set((await journalKeys()).map((key) => key[3]));
+    // C types its own words and closes the task: they are handed off to A,
+    // whose install of them never lands, so their placement is pending.
+    const sender = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await sender.rig.type(sender.edits.append(0, MORE));
+    await waitFor(async () =>
+      expect((await journalKeys()).length).toBeGreaterThan(ownWriters.size),
+    );
+    const answer = holdInstalls(first);
+    sender.registry.releaseOpenEpicSession(sender.epicId);
+    await waitFor(() =>
+      expect(first.rig.snapshot().suspensions).toEqual([
+        `${POOL_HOST_ID}:true`,
+      ]),
+    );
+    // B has the task open and takes nothing while A holds its words.
+    const second = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await second.rig.drive();
+    const writersOf = async (): Promise<Set<unknown>> =>
+      new Set((await journalKeys()).map((key) => key[3]));
+    const heldByA = await writersOf();
+    expect(heldByA.has("")).toBe(false);
+
+    // A's ownership claim is denied: the controller's involuntary leave
+    // (epic-session-controller.ts) releases the session with "keep".
+    const registry = first.registry.__getOpenEpicRegistryForTests();
+    registry.release(first.epicId, "keep", null);
+    expect(registry.peek(first.epicId)).toBeNull();
+    expect(registry.hasUnsyncedEdits(first.epicId)).toBe(true);
+    // The session's disposal ended the pending placement unplaced, and its
+    // give-back handed off C's records only: A's stay A's.
+    const afterLeave = await writersOf();
+    for (const writer of heldByA) expect(afterLeave.has(writer)).toBe(true);
+
+    // B places C's words once and never shows W.
+    answer();
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(MORE)),
+    );
+    await second.rig.drive();
+    expect(second.rig.snapshot().shown).toEqual(line(MORE));
+
+    // A's discard takes W with it: only C's words are left on the device.
+    first.registry.drainEpicUnsyncedEdits(first.epicId);
+    await second.rig.drive();
+    endProcess();
+    const next = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await waitFor(() => expect(next.rig.snapshot().shown).toEqual(line(MORE)));
+    await next.rig.poolAnswers(undefined, undefined);
+    const end = next.rig.snapshot();
+    expect(next.occurrences(end.shown ?? [], MORE)).toBe(1);
+    expect(next.occurrences(end.shown ?? [], WORDS)).toBe(0);
+  }, 20_000);
+
   it("two hand-offs close together are one window: the body goes read-only once and both batches are placed", async () => {
     const name = nextName();
     const first = await startWorld({ name, userId: FIRST_ACCOUNT });

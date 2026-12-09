@@ -1803,8 +1803,12 @@ export class OpenEpicSessionRegistry {
           if (!state.again) return;
           state.again = false;
           // Records offered while this take ran, or given back to a
-          // composition, join its window.
-          if (state.expired) this.retakeHeldBodies(state.userId, epicId);
+          // composition, join its window while its bound covers placing
+          // them. A first open's bound covered only its read, and its bodies
+          // take typing once they install, so those take a window of their
+          // own.
+          if (state.expired || !state.boundsPlacement)
+            this.retakeHeldBodies(state.userId, epicId);
           else this.takeWhenNotComposing(handle, state);
         });
         state.openInstalls();
@@ -1830,7 +1834,8 @@ export class OpenEpicSessionRegistry {
    * Takes this task's records again for its live session, if one is open for
    * the account: another instance handed them off, or a writer whose records
    * were skipped let its lock go. A composition being typed ends first; the
-   * bodies the records name then take no typing until they are placed.
+   * bodies the records name then take no typing until they are placed, or
+   * until the window's bound gives them back.
    */
   private retakeHeldBodies(accountSubject: string, epicId: string): void {
     const live = this.peek(epicId);
@@ -1838,10 +1843,17 @@ export class OpenEpicSessionRegistry {
       return;
     const current = this.heldBodyRestores.get(epicId);
     if (current?.userId === accountSubject && !current.expired) {
-      if (!current.settled) current.again = true;
-      else if (current.unplaced.size > 0) this.takeHeldBodies(live, current);
-      else this.startRetake(live, accountSubject);
-      return;
+      if (!current.settled) {
+        current.again = true;
+        return;
+      }
+      // Never join a settled first open: its bound covers only a read, so a
+      // body placed into it would have none, and that bound's expiry would
+      // give back the first open's own unplaced bodies.
+      if (current.boundsPlacement && current.unplaced.size > 0) {
+        this.takeHeldBodies(live, current);
+        return;
+      }
     }
     this.startRetake(live, accountSubject);
   }
@@ -1956,14 +1968,19 @@ export class OpenEpicSessionRegistry {
    * Taken records not placed go back to the journal. If this registry no
    * longer has the task open for the account, they are handed off at once,
    * so a window that has it open takes them now rather than when this one
-   * ends.
+   * ends. The task's other records are handed off only on the terms of
+   * `release`: while this window still holds its words in memory, they stay
+   * here, where a discard can still reach them.
    */
   private giveBackHeldBodies(restore: HeldBodyRestore): void {
     const journal = this.heldBodyJournal;
     if (journal === null) return;
+    const { accountSubject, epicId } = restore;
     journal.abandon(restore);
-    if (this.peek(restore.epicId)?.userId !== restore.accountSubject)
-      journal.handOff(restore.accountSubject, restore.epicId);
+    if (this.peek(epicId)?.userId === accountSubject) return;
+    if (this.bodyProgress.has(epicId) || this.retained.has(epicId))
+      journal.handOffGivenBack(accountSubject, epicId);
+    else journal.handOff(accountSubject, epicId);
   }
 
   /** Withdraws restored cuts no install placed; the device copy keeps their words. */
