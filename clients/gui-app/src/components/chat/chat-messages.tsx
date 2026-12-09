@@ -2510,10 +2510,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // An old chat's cut: its old part is drawn classic, whole until the person
   // writes again and folded after. The fold is closed whenever the chat opens.
   const oldHistory = useCourierOldHistory();
-  const oldHistoryCutNow = useMemo(
+  const cutNow = useMemo(
     () => oldHistoryCut({ oldHistory, messages, window: transcriptWindow }),
     [messages, oldHistory, transcriptWindow],
   );
+  // Held by value: a new message moves no cut, so what is built from it below
+  // (the timeline's row renderer among them) holds still while a turn streams.
+  const cutKind = cutNow?.kind ?? null;
+  const cutBefore = cutNow?.kind === "fold" ? cutNow.before : null;
+  const oldHistoryCutNow = useMemo((): OldHistoryCut | null => {
+    if (cutKind === "whole") return { kind: "whole" };
+    return cutBefore === null ? null : { kind: "fold", before: cutBefore };
+  }, [cutBefore, cutKind]);
   const [oldHistoryOpen, setOldHistoryOpen] = useState(false);
   // Whether a closed fold holds this row, so it is not on screen.
   const hiddenByFold = useCallback(
