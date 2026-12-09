@@ -3907,15 +3907,29 @@ export class RemoteSession<
         // exceeded the host's message cap mid-reassembly) must reject the
         // caller NOW, not after the 30s unary timeout (S3 of the cold
         // review).
+        const details = parsed.data.details;
+        // A retryable end of a request whose key went on the wire is the
+        // host's "ask again": it may have applied the call, and a resend with
+        // the same key is answered by its ledger. It retries as a dropped
+        // keyed request does; an unkeyed one stays an unknown outcome.
         this.rejectUnary(
           message.streamId,
-          new HostRpcError({
-            code: "RPC_ERROR",
-            message: parsed.data.details.reason,
-            requestId: pending.requestId,
-            method: pending.method,
-            fatalDetails: parsed.data.details,
-          }),
+          details.retryable === true && pending.replaySafe
+            ? new RetryableTransportError({
+                code: "RPC_ERROR",
+                message: details.reason,
+                requestId: pending.requestId,
+                method: pending.method,
+                fatalDetails: details,
+                replaySafetyFromKey: true,
+              })
+            : new HostRpcError({
+                code: "RPC_ERROR",
+                message: details.reason,
+                requestId: pending.requestId,
+                method: pending.method,
+                fatalDetails: details,
+              }),
         );
         return;
       }

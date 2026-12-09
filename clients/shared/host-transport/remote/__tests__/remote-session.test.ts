@@ -2053,6 +2053,158 @@ describe("RemoteSession pending unary dispatch provenance", () => {
     }
   });
 
+  describe("a retryable per-stream FATAL on a pending request", () => {
+    const READ_UNAVAILABLE = {
+      code: "TASK_READ_UNAVAILABLE",
+      reason: "task re-checked mid-write",
+      retryable: true,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    } as const;
+
+    async function setup(
+      capabilities: string[],
+      key: string | null,
+      maxRetries: number,
+    ) {
+      const relay = new FakeRelayHost();
+      relay.openAckCapabilities = capabilities;
+      relay.skipUnaryAutoRespond = true;
+      relay.unaryResult = { binding: null, missingWorktreePaths: [] };
+      const session = await readySession(relay, null, null);
+      const messenger = createRetryingMessenger(
+        new RemoteHostMessenger(session),
+        {
+          maxRetries,
+          initialDelayMs: 0,
+          maxDelayMs: 0,
+          sleep: async () => undefined,
+          random: () => 0,
+        },
+      );
+      const options: HostRequestOptions = {
+        idempotencyKey: key,
+        authority: {
+          endpoint: {
+            hostId: "host-1",
+            websocketUrl: "wss://relay.test/attach",
+          },
+          bearer: new MutableBearerLease("valid-token", "user-1"),
+          abortSignal: new AbortController().signal,
+        },
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion: null,
+      };
+      const call = messenger.request(
+        "worktree.getBinding",
+        BINDING_PARAMS,
+        options,
+      );
+      const settled = call.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      const failArrival = async (n: number): Promise<void> => {
+        await vi.waitFor(
+          () => expect(relay.unaryRequests.length).toBeGreaterThanOrEqual(n),
+          WAIT,
+        );
+        const streamId = relay.unaryRequests[n - 1]?.streamId;
+        if (streamId === undefined) throw new Error("no REQUEST recorded");
+        await relay.sendStreamFatal(streamId, READ_UNAVAILABLE);
+      };
+      return { relay, session, settled, failArrival };
+    }
+
+    it("resends a keyed request with the same key through the real session messenger", async () => {
+      const { relay, session, settled, failArrival } = await setup(
+        [UNARY_CAPABILITY_IDEMPOTENCY_KEY],
+        "write-key",
+        1,
+      );
+      try {
+        await vi.waitFor(
+          () => expect(relay.unaryRequests).toHaveLength(1),
+          WAIT,
+        );
+        relay.skipUnaryAutoRespond = false;
+        await failArrival(1);
+        await expect(settled).resolves.toEqual({
+          value: { binding: null, missingWorktreePaths: [] },
+        });
+        expect(relay.unaryRequests.map((r) => r.idempotencyKey)).toEqual([
+          "write-key",
+          "write-key",
+        ]);
+      } finally {
+        session.close();
+      }
+    });
+
+    it("rejects an unkeyed request with the FATAL's details and sends it once", async () => {
+      const { relay, session, settled, failArrival } = await setup(
+        [UNARY_CAPABILITY_IDEMPOTENCY_KEY],
+        null,
+        1,
+      );
+      try {
+        await failArrival(1);
+        const outcome = await settled;
+        if (!("error" in outcome)) throw new Error("expected a rejection");
+        expect(outcome.error).toBeInstanceOf(HostRpcError);
+        expect(outcome.error).not.toBeInstanceOf(RetryableTransportError);
+        expect(outcome.error).toMatchObject({
+          fatalDetails: { code: "TASK_READ_UNAVAILABLE", retryable: true },
+        });
+        expect(relay.unaryRequests).toHaveLength(1);
+      } finally {
+        session.close();
+      }
+    });
+
+    it("sends a key the host did not advertise unkeyed, and does not resend it", async () => {
+      const { relay, session, settled, failArrival } = await setup(
+        [],
+        "write-key",
+        1,
+      );
+      try {
+        await failArrival(1);
+        const outcome = await settled;
+        if (!("error" in outcome)) throw new Error("expected a rejection");
+        expect(outcome.error).toBeInstanceOf(HostRpcError);
+        expect(outcome.error).not.toBeInstanceOf(RetryableTransportError);
+        expect(outcome.error).toMatchObject({
+          fatalDetails: { code: "TASK_READ_UNAVAILABLE", retryable: true },
+        });
+        expect(relay.unaryRequests.map((r) => r.idempotencyKey)).toEqual([
+          null,
+        ]);
+      } finally {
+        session.close();
+      }
+    });
+
+    it("ends a keyed request after the retry budget as possibly applied", async () => {
+      const { relay, session, settled, failArrival } = await setup(
+        [UNARY_CAPABILITY_IDEMPOTENCY_KEY],
+        "write-key",
+        2,
+      );
+      try {
+        await failArrival(1);
+        await failArrival(2);
+        await failArrival(3);
+        const outcome = await settled;
+        if (!("error" in outcome)) throw new Error("expected a rejection");
+        expect(mayHaveReachedHost(outcome.error)).toBe(true);
+        expect(relay.unaryRequests).toHaveLength(3);
+      } finally {
+        session.close();
+      }
+    });
+  });
+
   it("keeps an unmarked membership refusal a plain HostRpcError", async () => {
     const relay = new FakeRelayHost();
     relay.unaryError = {
