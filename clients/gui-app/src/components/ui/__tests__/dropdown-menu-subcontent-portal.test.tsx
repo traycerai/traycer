@@ -19,6 +19,11 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { DialogOverlayBoundaryContext } from "@/providers/dialog-overlay-boundary-context";
 
 function MenuTree(props: { readonly container?: HTMLElement }): ReactNode {
@@ -56,21 +61,36 @@ function MenuWithBoundary(props: {
   );
 }
 
-function ContextSubmenu(): ReactNode {
+/**
+ * A context menu (always portalled to body) opened under a published dialog
+ * boundary, holding a submenu and an open popover.
+ */
+function ContextSubmenuWithBoundary(): ReactNode {
+  const [boundary, setBoundary] = useState<HTMLDivElement | null>(null);
   return (
-    <ContextMenu>
-      <ContextMenuTrigger data-testid="context-target">
-        Right click
-      </ContextMenuTrigger>
-      <ContextMenuContent data-testid="context-parent-menu">
-        <ContextMenuSub>
-          <ContextMenuSubTrigger>More</ContextMenuSubTrigger>
-          <ContextMenuSubContent data-testid="context-submenu">
-            <ContextMenuItem>Nested item</ContextMenuItem>
-          </ContextMenuSubContent>
-        </ContextMenuSub>
-      </ContextMenuContent>
-    </ContextMenu>
+    <div ref={setBoundary} data-testid="dialog-boundary">
+      <DialogOverlayBoundaryContext.Provider value={boundary}>
+        <ContextMenu>
+          <ContextMenuTrigger data-testid="context-target">
+            Right click
+          </ContextMenuTrigger>
+          <ContextMenuContent data-testid="context-parent-menu">
+            <ContextMenuSub>
+              <ContextMenuSubTrigger>More</ContextMenuSubTrigger>
+              <ContextMenuSubContent data-testid="context-submenu">
+                <ContextMenuItem>Nested item</ContextMenuItem>
+              </ContextMenuSubContent>
+            </ContextMenuSub>
+            <Popover open>
+              <PopoverTrigger>Pick</PopoverTrigger>
+              <PopoverContent data-testid="context-nested-popover">
+                Rows
+              </PopoverContent>
+            </Popover>
+          </ContextMenuContent>
+        </ContextMenu>
+      </DialogOverlayBoundaryContext.Provider>
+    </div>
   );
 }
 
@@ -117,8 +137,8 @@ describe("overlay submenu portal ownership", () => {
     expect(portalHost(parent)).toBe(document.body);
   });
 
-  it("lands a context-menu submenu in document body, outside its parent content", async () => {
-    render(<ContextSubmenu />);
+  it("lands a context menu's submenu and nested popover in document body beside it, not in the published boundary", async () => {
+    render(<ContextSubmenuWithBoundary />);
 
     fireEvent.contextMenu(screen.getByTestId("context-target"));
     const submenuTrigger = screen.getByRole("menuitem", { name: "More" });
@@ -126,8 +146,13 @@ describe("overlay submenu portal ownership", () => {
     fireEvent.keyDown(submenuTrigger, { key: "ArrowRight" });
 
     const submenu = await screen.findByTestId("context-submenu");
+    const popover = await screen.findByTestId("context-nested-popover");
+    const boundary = screen.getByTestId("dialog-boundary");
     const parent = screen.getByTestId("context-parent-menu");
+    expect(portalHost(parent)).toBe(document.body);
     expect(portalHost(submenu)).toBe(document.body);
     expect(parent.contains(submenu)).toBe(false);
+    expect(portalHost(popover)).toBe(document.body);
+    expect(boundary.contains(popover)).toBe(false);
   });
 });

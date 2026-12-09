@@ -92,9 +92,10 @@ function PopoverContent({
   // default width cap; both are displaceable by a caller (see
   // `safe-area-collision-padding.ts` and `dropdown-menu.tsx`).
   const safeAreaInsets = useSafeAreaCollisionPadding();
-  // Inside a modal dialog a popover portals into the dialog: it runs no
+  // The node the nearest dialog or parent overlay published. Opened from a
+  // modal dialog's content, a popover portals into the dialog: it runs no
   // scroll-lock of its own, so the dialog's lock would swallow wheel input
-  // over it anywhere else (see `DialogOverlayBoundaryContext`).
+  // over it in `document.body` (see `DialogOverlayBoundaryContext`).
   const dialogBoundary = useDialogOverlayBoundaryEl();
   // A popover opened inside a top-layer surface must portal into it or it
   // paints beneath it (see `surface-overlay-container-context`).

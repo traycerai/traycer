@@ -819,11 +819,12 @@ export function NewConversationModalHost(props: {
   // sees the body's events. React still routes events from the body's DOM
   // (nested inside the dialog's node) through the dialog's React capture, so
   // plain clicks in the body are fine - but an overlay the body opens that
-  // portals to `document.body`, such as the @/slash menu or the non-modal speed
-  // menu, is neither in the dialog's DOM nor in its React tree, and the dialog
-  // dismissed itself on every click in it. The body's React capture sees those (React capture
-  // follows portals), so it records the pointer-down here and the dialog
-  // declines to treat that same event as an outside interaction.
+  // portals to `document.body`, such as the @/slash menu and the GitHub filter
+  // it opens, is neither in the dialog's DOM nor in its React tree, and the
+  // dialog dismissed itself on every click in it. The body's React capture
+  // sees those (React capture follows portals), so it records the pointer-down
+  // here and the dialog declines to treat that same event as an outside
+  // interaction.
   const bodyPointerDownRef = useRef<Event | null>(null);
   const [overlayBoundaryEl, setOverlayBoundaryEl] =
     useState<HTMLElement | null>(null);
