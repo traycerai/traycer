@@ -127,25 +127,6 @@ export async function attachmentHeldBy(
   return (await attachmentPresence(client, image)) !== "missing";
 }
 
-/**
- * The refusal rule, for the tile's refusal and the owner's alike: when the
- * server may hold the bytes, every image at `src` renders, so nothing is
- * removed; otherwise every image at `src` is removed, since none of them can.
- * Returns the elements removed.
- */
-async function removeRefusedArtifactImages(
-  fragment: Y.XmlFragment,
-  src: string,
-  attachmentHeld: () => Promise<boolean>,
-): Promise<Y.XmlElement[]> {
-  if (await attachmentHeld()) return [];
-  let removed: Y.XmlElement[] = [];
-  rollbackAdmittedBodyWrite(() => {
-    removed = removeArtifactImagesAt(fragment, src);
-  });
-  return removed;
-}
-
 /** Today's message for an image the server refused. */
 export function reportArtifactImageFailure(error: unknown): void {
   reportableErrorToast(
@@ -440,29 +421,37 @@ async function poolHoldsBytes(
 }
 
 /** Prepares and commits the bytes on the serving client. */
-async function commitRound(
+/**
+ * A failure belongs to the move, not to the image, when the task has left the
+ * server that answered, or its transport failed.
+ */
+function movedFrom(
+  serving: ServingSession,
+  image: OwedArtifactImage,
+  cause: unknown,
+): boolean {
+  return (
+    !stillServes(serving, image) ||
+    (cause instanceof HostRpcError &&
+      hostWriteFailureOutcome(cause, serving.client.getActiveHostId()) !==
+        "refused")
+  );
+}
+
+/** Sends the kept bytes to the serving client, or says why it took none. */
+async function prepareRound(
   image: OwedArtifactImage,
   serving: ServingSession,
-  fragment: Y.XmlFragment,
-): Promise<RoundResult> {
-  const { client } = serving;
-  const request = { epicId: image.epicId, artifactId: image.artifactId };
-  const moved = (): boolean => !stillServes(serving, image);
-  // A failure belongs to the move, not to the image, when the task has left
-  // the server that answered, or its transport failed.
-  const movedFrom = (cause: unknown): boolean =>
-    moved() ||
-    (cause instanceof HostRpcError &&
-      hostWriteFailureOutcome(cause, client.getActiveHostId()) !== "refused");
-  let preparation: ArtifactImagePreparation;
+): Promise<ArtifactImagePreparation | RoundResult> {
   try {
-    preparation = await operations.prepareBytes(
-      client,
+    return await operations.prepareBytes(
+      serving.client,
       image.epicId,
       image.bytes,
     );
   } catch (cause) {
-    if (movedFrom(cause)) return { outcome: "moved", error: cause };
+    if (movedFrom(serving, image, cause))
+      return { outcome: "moved", error: cause };
     if (isReadOnlyAnswer(cause)) return { outcome: "read-only", error: cause };
     // Only the server refusing the picture or the task refuses it; a failure
     // of this app's own says nothing about the picture.
@@ -472,6 +461,18 @@ async function commitRound(
       cause instanceof HostRpcError;
     return { outcome: refusal ? "refused" : "unavailable", error: cause };
   }
+}
+
+/** Commits a prepared operation on the serving client. */
+async function commitPrepared(
+  image: OwedArtifactImage,
+  serving: ServingSession,
+  fragment: Y.XmlFragment,
+  preparation: ArtifactImagePreparation,
+): Promise<RoundResult> {
+  const { client } = serving;
+  const request = { epicId: image.epicId, artifactId: image.artifactId };
+  const moved = (): boolean => !stillServes(serving, image);
   try {
     await commitArtifactImageWithRetry((attempt) =>
       operations.commit(client, request, preparation.operationId, attempt),
@@ -483,7 +484,7 @@ async function commitRound(
     if (moved()) return { outcome: "moved", error: cause };
     if (cause instanceof ArtifactImageOperationUnknownError)
       return { outcome: "lost", error: cause };
-    if (movedFrom(cause)) {
+    if (movedFrom(serving, image, cause)) {
       const verified = await poolHoldsBytes(client, image, cause);
       return verified && !moved()
         ? { outcome: "committed", error: null }
@@ -501,24 +502,38 @@ async function commitRound(
 }
 
 /**
- * One round on a held body, as one admitted write: the commit, then what a
- * refusal does to the body. A body this account may not write keeps every
- * image, since none can be removed from it.
+ * One round on a held body. Prepare sends the bytes and can take minutes, but
+ * changes no document, so it runs outside any admitted write and an exit
+ * never waits for it: an exit that cuts it off leaves an operation the server
+ * expires, and the image owed. Only the commit, and a refusal's removal from
+ * the body, are admitted writes. A body this account may not write keeps
+ * every image, since none can be removed from it.
  */
 async function settleRound(
   image: OwedArtifactImage,
   serving: ServingSession,
   fragment: Y.XmlFragment,
 ): Promise<RoundResult> {
-  const result = await commitRound(image, serving, fragment);
+  const prepared = await prepareRound(image, serving);
+  const result =
+    "outcome" in prepared
+      ? prepared
+      : await runEpicWrite(() =>
+          commitPrepared(image, serving, fragment, prepared),
+        );
   const readOnlyBody =
     serving.handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
       image.artifactId
     ] === true;
-  if (result.outcome === "refused" && !readOnlyBody)
-    await removeRefusedArtifactImages(fragment, image.src, () =>
-      attachmentHeldBy(serving.client, image),
-    );
+  if (result.outcome !== "refused" || readOnlyBody) return result;
+  // The presence read is a read: only the removal waits on an exit.
+  if (await attachmentHeldBy(serving.client, image)) return result;
+  await runEpicWrite(() => {
+    rollbackAdmittedBodyWrite(() => {
+      removeArtifactImagesAt(fragment, image.src);
+    });
+    return Promise.resolve();
+  });
   return result;
 }
 
@@ -547,7 +562,7 @@ async function roundOnHeldBody(
     if (!holdsImage(hold.fragment, image))
       return { outcome: "removed", error: null };
     const { fragment } = hold;
-    return await runEpicWrite(() => settleRound(image, serving, fragment));
+    return await settleRound(image, serving, fragment);
   } finally {
     hold.release();
   }

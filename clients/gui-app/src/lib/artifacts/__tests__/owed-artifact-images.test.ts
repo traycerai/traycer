@@ -1,3 +1,5 @@
+import { createElement } from "react";
+import { cleanup, render } from "@testing-library/react";
 import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -44,6 +46,8 @@ import {
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
+import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-bridge";
+import { releaseUnsyncedExitFence } from "@/lib/windows/unsynced-exit-fence";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
@@ -102,7 +106,9 @@ interface FakeServer {
   /** The `epic.fetchArtifactAttachment` reads this server was asked. */
   fetches: number;
   /** What this server answers a Prepare with; may throw. */
-  prepare: () => PrepareArtifactImageResponse;
+  prepare: () =>
+    | PrepareArtifactImageResponse
+    | Promise<PrepareArtifactImageResponse>;
   /** What this server answers a commit with; may throw. */
   commit: () =>
     | CommitArtifactImageResponse
@@ -1149,4 +1155,115 @@ describe("finishOwedArtifactImageAfterReadOnly", () => {
     expect(callMethods(serving)).toEqual(["prepare", "commit"]);
     expect(other.calls).toEqual([]);
   });
+});
+
+describe("an owed image against the exit fence", () => {
+  const FENCE_ID = "fence-owed-image";
+
+  interface ExitReply {
+    readonly heldFenceId: unknown;
+    readonly snapshot: unknown;
+  }
+
+  /**
+   * The preload's `appLifecycle`, faked at its edge, under the real
+   * `QuitInterceptBridge`. `askExitSnapshot` is main's fenced, review-only
+   * query; `replies` is what the window answered.
+   */
+  function exitBridge() {
+    const handlers: { fresh: ((request: unknown) => void) | null } = {
+      fresh: null,
+    };
+    const replies: ExitReply[] = [];
+    const answered = Promise.withResolvers<void>();
+    Reflect.set(window, "runnerHost", {
+      appLifecycle: {
+        setUnsyncedEditsSnapshot: () => Promise.resolve(),
+        acknowledgeQuitRequest: () => Promise.resolve(),
+        respondToQuitRequest: () => Promise.resolve(),
+        onQuitRequested: () => ({ dispose: () => undefined }),
+        onQuitRequestWithdrawn: () => ({ dispose: () => undefined }),
+        onGetFreshUnsyncedSnapshot: (handler: (request: unknown) => void) => {
+          handlers.fresh = handler;
+          return { dispose: () => undefined };
+        },
+        onReleaseUnsyncedExitFence: () => ({ dispose: () => undefined }),
+        respondFreshUnsyncedSnapshot: (reply: object) => {
+          replies.push({
+            heldFenceId: Reflect.get(reply, "heldFenceId"),
+            snapshot: Reflect.get(reply, "snapshot"),
+          });
+          answered.resolve();
+          return Promise.resolve();
+        },
+      },
+    });
+    render(createElement(QuitInterceptBridge));
+    return {
+      replies,
+      answered: answered.promise,
+      askExitSnapshot: (): void => {
+        if (handlers.fresh === null)
+          throw new Error("no fresh-query subscriber");
+        handlers.fresh({
+          requestId: "exit-1",
+          fenceId: FENCE_ID,
+          reviewOnly: true,
+        });
+      },
+    };
+  }
+
+  afterEach(() => {
+    releaseUnsyncedExitFence(FENCE_ID);
+    cleanup();
+    Reflect.deleteProperty(window, "runnerHost");
+  });
+
+  it("answers a fenced exit snapshot at once while the owner's Prepare is unanswered, with no unsynced work, and the owner then commits once the fence is released", async () => {
+    const preparing = Promise.withResolvers<void>();
+    const prepared = Promise.withResolvers<PrepareArtifactImageResponse>();
+    const server = fakeServer(() => true);
+    server.prepare = () => {
+      preparing.resolve();
+      return prepared.promise;
+    };
+    mountServing(server, [imageElement()]);
+    const exit = exitBridge();
+    const finished = finishOwedArtifactImage(owedImage(null));
+    await preparing.promise;
+
+    exit.askExitSnapshot();
+    await exit.answered;
+
+    expect(exit.replies).toEqual([{ heldFenceId: FENCE_ID, snapshot: [] }]);
+    // The Prepare was never part of an admitted write: it goes on, and its
+    // commit waits for the exit to let go.
+    prepared.resolve(prepareAccepted());
+    releaseUnsyncedExitFence(FENCE_ID);
+    await expect(finished).resolves.toBe("committed");
+  }, 5_000);
+
+  it("holds a fenced exit snapshot back while the owner's Finish is in flight, and answers once it lands", async () => {
+    const committing = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<CommitArtifactImageResponse>();
+    const server = fakeServer(() => true);
+    server.commit = () => {
+      committing.resolve();
+      return answer.promise;
+    };
+    mountServing(server, [imageElement()]);
+    const exit = exitBridge();
+    const finished = finishOwedArtifactImage(owedImage(null));
+    await committing.promise;
+
+    exit.askExitSnapshot();
+    await advanceWithoutAnyEvent(60_000);
+    expect(exit.replies).toEqual([]);
+
+    answer.resolve(artifactImageFinishResponseFixtures.commit.committed);
+    await exit.answered;
+    await expect(finished).resolves.toBe("committed");
+    expect(exit.replies).toEqual([{ heldFenceId: FENCE_ID, snapshot: [] }]);
+  }, 5_000);
 });
