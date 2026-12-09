@@ -636,13 +636,9 @@ describe("TabGroupView with the live and published chat renderers", () => {
         within(card).getByRole("button", { name }).hasAttribute("disabled"),
       ).toBe(true);
     }
-    expect(
-      within(card).getByRole("checkbox").hasAttribute("disabled") ||
-        within(card).getByRole("checkbox").getAttribute("aria-disabled") ===
-          "true" ||
-        within(card).getByRole("checkbox").getAttribute("data-disabled") !==
-          null,
-    ).toBe(true);
+    expect(within(card).getByRole("checkbox").hasAttribute("disabled")).toBe(
+      true,
+    );
     expect(
       within(card)
         .getByRole("button", { name: /^Send/ })

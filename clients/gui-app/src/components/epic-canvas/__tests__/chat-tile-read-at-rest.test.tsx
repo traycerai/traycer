@@ -1154,13 +1154,9 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
         .getByRole("button", { name: "View" })
         .hasAttribute("disabled"),
     ).toBe(true);
-    expect(
-      within(card).getByRole("checkbox").hasAttribute("disabled") ||
-        within(card).getByRole("checkbox").getAttribute("aria-disabled") ===
-          "true" ||
-        within(card).getByRole("checkbox").getAttribute("data-disabled") !==
-          null,
-    ).toBe(true);
+    expect(within(card).getByRole("checkbox").hasAttribute("disabled")).toBe(
+      true,
+    );
     expect(screen.getByText(FEEDBACK_UNAVAILABLE)).not.toBeNull();
   }
 
