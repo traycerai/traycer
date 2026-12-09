@@ -10,7 +10,7 @@ import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import type { CanvasStreamClient } from "../records-canvas-layout-store";
 
 const mockState: {
-  recordsHub: boolean;
+  recordsHub: boolean | null;
   yjsFragmentCalls: number;
   yjsAwarenessCalls: number;
   streamClient: CanvasStreamClient | null;
@@ -215,6 +215,26 @@ describe("CanvasArtifactSurface records switch", () => {
     expect(subscribe).not.toHaveBeenCalled();
     expect(mockState.yjsFragmentCalls).toBeGreaterThan(0);
     expect(mockState.yjsAwarenessCalls).toBeGreaterThan(0);
+  });
+
+  it("opens neither store before the host has answered whether it uses records", () => {
+    mockState.recordsHub = null;
+    const subscribe = vi.fn<CanvasStreamClient["subscribe"]>();
+    mockState.streamClient = { subscribe };
+
+    render(
+      <TabHostContext value="host-1">
+        <CanvasArtifactSurface
+          epicId="epic-1"
+          artifactId="art-1"
+          artifact={ARTIFACT}
+        />
+      </TabHostContext>,
+    );
+
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(mockState.yjsFragmentCalls).toBe(0);
+    expect(mockState.yjsAwarenessCalls).toBe(0);
   });
 
   it("does not serve a disposed records store when the same wsStreamClient returns after going null", async () => {

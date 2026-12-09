@@ -185,6 +185,7 @@ function RecordsCanvasSurface({
 function LiveCanvasSurface(props: CanvasArtifactSurfaceProps) {
   const hostId = useTabHostId();
   const recordsHub = useHostRecordsHub(hostId);
+  if (recordsHub === null) return null;
   return recordsHub ? (
     <RecordsCanvasSurface
       key={`records:${props.artifactId}:${hostId}`}
