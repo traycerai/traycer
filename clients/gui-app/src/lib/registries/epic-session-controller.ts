@@ -539,10 +539,10 @@ interface ControllerEntry {
    */
   readonly unservedLifts: Set<() => void>;
   /**
-   * The person's own computer whose return a held pool refusal waits for
-   * (`refusedOwnComputerTask`). A park or a registry release drops the
-   * outgoing session that proved it, and the next open has none, so the
-   * proof is kept here. Cleared when a session installs; gone on leave.
+   * The host of the session this entry last dropped (`forgetSession`) if it
+   * served the person as owner, else `null`. A park or a registry release
+   * drops the outgoing session, and the next open, which has none, reads
+   * this instead (`refusedOwnComputerTask`). Gone on leave.
    */
   ownComputerHold: string | null;
   tabSnapshots: Map<string, EpicSessionTabSnapshot>;
@@ -1962,10 +1962,17 @@ function createEpicSessionController(): EpicSessionController {
     publishSnapshots(entry);
   }
 
+  function ownerHostOf(session: MountedSessionState): string | null {
+    const { permissionRole } = session.handle.store.getState();
+    return permissionRole === "owner" ? session.hostId : null;
+  }
+
   /** Clear THIS controller's reference; the registry decides the retirement. */
   function forgetSession(entry: ControllerEntry): void {
     entry.unsubscribeSessionReplacement?.();
     entry.unsubscribeSessionReplacement = null;
+    if (entry.session !== null)
+      entry.ownComputerHold = ownerHostOf(entry.session);
     entry.session = null;
     entry.published = null;
     entry.demandHeld = false;
@@ -2227,7 +2234,6 @@ function createEpicSessionController(): EpicSessionController {
       ),
     };
     entry.session = nextSession;
-    entry.ownComputerHold = null;
     watchSessionReplacement(entry, nextSession);
     // The recovery affordance ("Open on original host") must name a host
     // this session actually served - for a warm adoption, the handle's
@@ -2802,7 +2808,6 @@ function createEpicSessionController(): EpicSessionController {
         ),
       };
       entry.session = nextSession;
-      entry.ownComputerHold = null;
       entry.published = winner;
       winner.refreshDisplayedWriterAuthority?.();
       current?.handle.refreshDisplayedWriterAuthority?.();
@@ -2944,7 +2949,7 @@ function createEpicSessionController(): EpicSessionController {
      * own computer. The cloud holds no row for a task that computer has not
      * synced, and its owner is refused as anyone is, so the refusal waits for
      * the computer as a task not yet in the cloud does. With no outgoing
-     * session (parked or released), the computer an earlier hold proved.
+     * session (parked or released), the one the entry last dropped.
      */
     function refusedOwnComputerTask(): boolean {
       if (
@@ -2952,17 +2957,11 @@ function createEpicSessionController(): EpicSessionController {
         nextHandle.store.getState().epicDeleted !== null
       )
         return false;
-      let hostId = entry.ownComputerHold;
-      if (current !== null) {
-        const { permissionRole } = current.handle.store.getState();
-        hostId = permissionRole === "owner" ? current.hostId : null;
-      }
+      const hostId =
+        current === null ? entry.ownComputerHold : ownerHostOf(current);
       const row = resolveClient(hostId)?.getActiveHost() ?? null;
       const { userId } = nextHandle;
-      if (row === null || userId === null || !opensReleasedWay(row, userId))
-        return false;
-      entry.ownComputerHold = hostId;
-      return true;
+      return row !== null && userId !== null && opensReleasedWay(row, userId);
     }
 
     function replaceLostPoolWinner(): boolean {
@@ -3204,7 +3203,6 @@ function createEpicSessionController(): EpicSessionController {
         ),
       };
       entry.session = nextSession;
-      entry.ownComputerHold = null;
       entry.published = nextHandle;
       nextHandle.refreshDisplayedWriterAuthority?.();
       outgoing?.handle.refreshDisplayedWriterAuthority?.();

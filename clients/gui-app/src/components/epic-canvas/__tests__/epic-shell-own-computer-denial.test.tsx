@@ -210,6 +210,51 @@ describe("the pool's denial of an open tab's task", () => {
     expect(useEpicCanvasStore.getState().openTabOrder).toContain(rig.tabId);
   });
 
+  it("closes the tab when a returned computer no longer serves the person as owner and a later outage meets the denial", async () => {
+    const { rig, computer } = await moveToCloudAndGetDenied({
+      kind: "user",
+      id: SIGNED_IN_USER,
+    });
+    act(() => rig.computerComesBack());
+    await waitFor(() => expect(rig.presentation().kind).toBe("ready"));
+    const { session } = computer;
+    assertPoolTaskLanes(session, "expected the computer's lanes");
+    const editor = epicStatusSubscribeServerFrameSchemaV11.parse({
+      kind: "permissionChanged",
+      hasBinaryPayload: false,
+      authorityEpoch: computer.epoch,
+      securityEpoch: 2,
+      permissionRole: "editor",
+    });
+    if (editor.kind !== "permissionChanged")
+      throw new Error("expected a permission change");
+    act(() => session.status.onTransition(editor, true));
+    await waitFor(() =>
+      expect(
+        rig.registry.peek(rig.epicId)?.store.getState().permissionRole,
+      ).toBe("editor"),
+    );
+
+    setEpicSurfaceVisibility(rig.epicId, rig.tabId, false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PARK_HIDDEN_EPIC_AFTER_MS);
+    });
+    expect(isEpicParked(rig.epicId)).toBe(true);
+    act(() => rig.computerGoesAway());
+    const before = rig.spy.sessions.length;
+    setEpicSurfaceVisibility(rig.epicId, rig.tabId, true);
+    await waitFor(() => expect(rig.spy.sessions).toHaveLength(before + 1));
+    await closeCandidateStatus(rig, before, "EPIC_ACCESS_DENIED", undefined);
+
+    await waitFor(() =>
+      expect(toastInfo).toHaveBeenCalledWith(
+        expect.stringContaining("no longer have access"),
+        expect.anything(),
+      ),
+    );
+    expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(rig.tabId);
+  });
+
   it("closes the tab with the deletion notice, not the computer card, when the cloud proves the task deleted", async () => {
     const { rig, result } = await openOnComputerOwnedBy({
       kind: "user",
