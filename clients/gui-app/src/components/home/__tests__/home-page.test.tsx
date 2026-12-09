@@ -121,6 +121,7 @@ describe("<HomePage />", () => {
     useSelectionAuthorityStore.setState({
       attached: true,
       effectiveHostId: TEST_HOST_ID,
+      servingPeer: { kind: "computer", hostId: TEST_HOST_ID },
     });
     homeMocks.openSettings.mockReset();
     homeMocks.openHistory.mockReset();
@@ -136,6 +137,7 @@ describe("<HomePage />", () => {
     useSelectionAuthorityStore.setState({
       attached: false,
       effectiveHostId: null,
+      servingPeer: null,
     });
     resetTerminalFocusRegistryForTests();
     resetPrimaryFocusCoordinatorForTests();

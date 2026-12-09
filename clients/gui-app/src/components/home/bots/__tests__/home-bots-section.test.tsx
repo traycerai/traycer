@@ -137,6 +137,7 @@ vi.mock(
 );
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => mocks.state.hostId,
+  useDerivedEffectiveHostId: () => mocks.state.hostId,
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: (hostId: string | null, method: string) =>

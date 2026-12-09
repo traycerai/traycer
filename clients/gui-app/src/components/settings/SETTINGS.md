@@ -1378,7 +1378,11 @@ that defaults to all of them - so it does not vary by host, which is the rule
 the groups encode. Under the sidebar's picker it would have put two competing
 host scopes on one screen, with the outer one unable to describe the number
 the inner one produced. It still reads through a host CLIENT, as every RPC
-does; that is a transport fact, not a scope one.
+does; that is a transport fact, not a scope one. The client is the peer that
+serves the app: the app-wide computer while one serves, Traycer cloud while the
+cloud does (`host.usage.summary` is `addressed-peer`), so the page shows the
+account's usage with no computer. "No host connected" is drawn only when
+nothing serves the app at all.
 
 Application, Account and Environment lead because none of them depends on
 a selection; the host group goes last because it is the only one whose contents
@@ -1793,11 +1797,13 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     - **Archive idle agents automatically** (`ChatAutoArchiveSettingsRow` in
       `panels/chat-auto-archive-settings-row.tsx`, definition
       `chatAutoArchive`): the ACCOUNT-wide chat auto-archive setting, read and
-      written through the app-wide host (`chatAutoArchive.get` / `.set`,
-      hooks under `hooks/chat-auto-archive/`), which proxies one cloud row
-      every host the user runs applies. Rendered only when that host
+      written through the peer that answers the account-wide pair
+      (`chatAutoArchive.get` / `.set`, hooks under `hooks/chat-auto-archive/`):
+      the computer serving the app when it negotiated them, Traycer cloud
+      otherwise, so it works with no computer. Both keep one cloud row every
+      computer the user runs applies. Rendered only when that peer
       advertises BOTH methods (two `useHostMethodSupport` calls); otherwise
-      absent. Gated on the selected host, so it has no search entry of its
+      absent. Gated on that peer, so it has no search entry of its
       own: its label and keywords (archive, idle, inactive, auto, cleanup,
       timer) contribute to the Agents group. Controls: the main switch
       (`enabled`), alone in the control slot. Its options sit in the row's
@@ -1824,7 +1830,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       A new message brings a chat back." A never-saved account shows 3600
       clamped into `bounds`, which is also what the switches write. Every
       write sends all three fields. A failed read adds "Couldn't read the
-      auto-archive setting from this host." under the description. Controls
+      auto-archive setting from this host." under the description, naming the
+      computer it could not reach only when a computer answers. Controls
       stay disabled with no error until the viewer id resolves and the read
       lands. While a save is pending they stay LIVE, unlike the usual
       disabled-while-pending rule, with `AgentSpinningDots` beside the main

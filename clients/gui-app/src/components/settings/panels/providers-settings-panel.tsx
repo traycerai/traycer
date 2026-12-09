@@ -60,7 +60,7 @@ import { catalogLineKnowsAutoMode } from "@/components/home/data/landing-options
 import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useRefreshProviders } from "@/hooks/providers/use-refresh-providers";
 import { useHostClient } from "@/lib/host";
-import { usePoolWithoutComputer } from "@/lib/host/serving-decision";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import {
@@ -538,7 +538,7 @@ function ProvidersSettingsPanelInner({
   // On Traycer cloud with no computer listed, this view has nothing to read:
   // one line, the way to a computer, and no sentence (the owner's ruling).
   const noComputer =
-    usePoolWithoutComputer() &&
+    useServedByCloud() &&
     scope.host === null &&
     scope.status !== "vanished" &&
     !scope.isLoading &&

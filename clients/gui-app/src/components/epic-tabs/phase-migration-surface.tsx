@@ -4,6 +4,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -26,8 +27,12 @@ export function PhaseMigrationSurface(
   );
   const [isTakingLonger, setIsTakingLonger] = useState(false);
   const isPending = snapshot === null || snapshot.status === "pending";
+  const computerNeeded =
+    snapshot?.status === "error" && snapshot.computerNeeded;
   const errorMessage =
-    snapshot?.status === "error" ? snapshot.errorMessage : null;
+    snapshot?.status === "error" && !snapshot.computerNeeded
+      ? snapshot.errorMessage
+      : null;
 
   useEffect(() => {
     if (!isPending) return;
@@ -43,7 +48,7 @@ export function PhaseMigrationSurface(
       <section className="w-full max-w-md rounded-lg border border-border bg-card p-5 shadow-lg">
         <div className="flex items-start gap-3">
           <div className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-foreground/8 text-foreground">
-            {errorMessage !== null ? (
+            {errorMessage !== null || computerNeeded ? (
               <span className="text-ui-sm font-semibold">!</span>
             ) : (
               <AgentSpinningDots
@@ -62,6 +67,9 @@ export function PhaseMigrationSurface(
               turned into tickets, and saved plans or verification notes are
               being attached as spec and review artifacts.
             </p>
+            {computerNeeded ? (
+              <ComputerNeededState testId="phase-to-epic-migration-computer-needed" />
+            ) : null}
             {isPending && isTakingLonger ? (
               <p className="text-ui-sm leading-6 text-muted-foreground">
                 Still migrating. Larger Phases can take a little longer while

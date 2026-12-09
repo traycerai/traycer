@@ -180,7 +180,7 @@ export function ClientUpdateRequiredAction(props: {
     );
   }
 
-  return renderUpdateFallback(snapshot);
+  return renderUpdateFallback(snapshot, bridge);
 }
 
 /**
@@ -202,11 +202,14 @@ export function ClientUpdateAction(): ReactNode {
     openInstallGuidance,
   });
   if (cachedUpdateAction !== null) return cachedUpdateAction;
-  return renderUpdateFallback(snapshot);
+  return renderUpdateFallback(snapshot, bridge);
 }
 
 /** Where every update action lands once the updater holds nothing to install. */
-function renderUpdateFallback(snapshot: DesktopAppUpdateSnapshot): ReactNode {
+function renderUpdateFallback(
+  snapshot: DesktopAppUpdateSnapshot,
+  bridge: DesktopAppUpdatesBridge | null,
+): ReactNode {
   // THE MOBILE SHELL. Every desktop arm above needs the updater bridge (or a
   // recovery plan, which is bridge-gated), so a Capacitor build always falls
   // through to here - and the releases page below is a desktop remedy a phone
@@ -226,6 +229,11 @@ function renderUpdateFallback(snapshot: DesktopAppUpdateSnapshot): ReactNode {
       </p>
     );
   }
+
+  // A BROWSER TAB: no updater bridge and not the installed app. The page is
+  // the build, so loading it again is the update; a download page would offer
+  // a desktop install to someone who asked for neither.
+  if (bridge === null) return <BrowserReloadButton />;
 
   if (snapshot.status === "checking") {
     return (
@@ -345,6 +353,26 @@ function renderCachedUpdateAction(input: {
     }
   }
   return null;
+}
+
+function BrowserReloadButton(): ReactNode {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="default"
+      data-testid="client-update-required-reload"
+      onClick={() => {
+        // The page's own reload, not the window's reload request: that asks
+        // about unsaved edits in a dialog drawn beneath the window's host
+        // card, where this button also sits. The browser's unload guard
+        // (`protectUnsyncedBrowserUnload`) asks instead, above everything.
+        window.location.reload();
+      }}
+    >
+      <span>Reload</span>
+    </Button>
+  );
 }
 
 function ReleasesPageButton(): ReactNode {

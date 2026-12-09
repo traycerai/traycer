@@ -83,6 +83,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 // decider at its own name (the convention in epic-shell-usage-entry-point).
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-a",
+  useDerivedEffectiveHostId: () => "host-a",
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({

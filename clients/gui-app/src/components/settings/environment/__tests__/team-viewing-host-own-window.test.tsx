@@ -87,6 +87,7 @@ function lapsed(hostId: string, hostLabel: string): EnvironmentHostRecordV12 {
 function mountTeamHarness(hosts: readonly EnvironmentHostRecordV12[]) {
   useSelectionAuthorityStore.setState({
     effectiveHostId: mockLocalHostEntry.hostId,
+    servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },
   });
   const harness = mountTeamPage(poolSource("editor"), {
     "environment.host.list": () => ({ hosts: [...hosts] }),
@@ -102,6 +103,7 @@ function mountMutableTeamHarness(
 ) {
   useSelectionAuthorityStore.setState({
     effectiveHostId: mockLocalHostEntry.hostId,
+    servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },
   });
   let failure = initialFailure;
   const source = poolSource("editor");

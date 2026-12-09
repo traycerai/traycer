@@ -68,6 +68,28 @@ latter), and omits `UIRequiresFullScreen`, so an iPad can also give the app a
 Split View or Stage Manager window: layout reads the width it gets, never a
 device. Android sets no `android:screenOrientation`.
 
+## Platform floor
+
+`platform-floor.json` is the one place the oldest WebViews the app runs on
+are set: iOS 17.4 (a WKWebView is the Safari of its iOS) and Android System
+WebView 119. Raise it there and nowhere else.
+
+- `vite.config.ts` lowers the bundle's syntax to it, and
+  `capacitor.config.ts` gives Android's `minWebViewVersion` from it. Below
+  that WebView, Capacitor opens `src/web/public/start-failure.html` instead
+  of the app. That page runs no app code, and its script is ES5.
+- The places that cannot read the file are held to it by
+  `__tests__/platform-floor.test.ts`: the iOS deployment target in all four
+  configurations of `project.pbxproj`, the major of `Package.swift`'s
+  platform (`cap sync` rewrites that file from the project's target), and
+  the page's `data-minimum-webview`.
+- The lint holds the bundle's code to it (`eslint/platform-floor-compat.mjs`,
+  in the gui-app, shared, mobile and protocol lint configs). An API above the
+  floor is an error unless it is on that file's guarded list, with the guard
+  named.
+- `android/variables.gradle`'s `minSdkVersion` is a native floor (the barcode
+  scanner's), separate from the WebView's.
+
 ## Host and auth invariants
 
 - No bundled local host — `onLocalHostChange` emits `null`, never transitions.

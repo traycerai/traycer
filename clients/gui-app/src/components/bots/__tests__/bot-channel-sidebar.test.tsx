@@ -502,7 +502,10 @@ beforeEach(() => {
     collapsed: [],
   });
   // The window's host, and the surface the sidebar is drawn in, bound to it.
-  useSelectionAuthorityStore.setState({ effectiveHostId: TAB_HOST });
+  useSelectionAuthorityStore.setState({
+    effectiveHostId: TAB_HOST,
+    servingPeer: { kind: "computer", hostId: TAB_HOST },
+  });
   useTracySurfaceStore.setState({
     open: true,
     hostId: TAB_HOST,

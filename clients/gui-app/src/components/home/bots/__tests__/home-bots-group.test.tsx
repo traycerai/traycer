@@ -53,6 +53,7 @@ vi.mock("@/lib/tab-navigation", () => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-band",
+  useDerivedEffectiveHostId: () => "host-band",
 }));
 vi.mock("@/hooks/bots/use-bot-subscription", () => ({
   useBotSubscriptionForHost: () => ({
@@ -161,7 +162,10 @@ function createdBy(): Record<string, string> {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useSelectionAuthorityStore.setState({ effectiveHostId: HOST });
+  useSelectionAuthorityStore.setState({
+    effectiveHostId: HOST,
+    servingPeer: { kind: "computer", hostId: HOST },
+  });
   useTracySurfaceStore.setState({
     open: false,
     hostId: null,

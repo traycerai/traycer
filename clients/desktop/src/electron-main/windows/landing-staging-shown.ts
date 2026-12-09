@@ -17,16 +17,19 @@ function landingPinKey(windowId: string): string {
 }
 
 /**
- * The host a window's landing composer shows `draft` on, by the renderer's
+ * The hosts a window's landing composer keeps `draft` on, by the renderer's
  * precedence: the host the draft is named for, else the window's pin while
- * the authority honors it, else the effective host.
+ * the authority honors it, else both the computer that serves the app and the
+ * authority's pick. The composer shows the serving computer, and the pick is
+ * where it returns after a failover, so a failover alone releases neither.
+ * `null` is a placement still unresolved.
  */
-function landingPlacement(
+function landingPlacements(
   draft: PerWindowLandingDraft,
   pin: string | undefined,
   selection: SelectionAuthoritySnapshot | null,
-): string | null {
-  if (draft.namedHostId !== undefined) return draft.namedHostId;
+): readonly (string | null)[] {
+  if (draft.namedHostId !== undefined) return [draft.namedHostId];
   if (
     pin !== undefined &&
     !isSurfacePinDeposed(pin, {
@@ -35,8 +38,13 @@ function landingPlacement(
       membership: selection?.fleetMembership,
     })
   )
-    return pin;
-  return selection?.effectiveHostId ?? null;
+    return [pin];
+  return [
+    selection?.servingPeer?.kind === "computer"
+      ? selection.servingPeer.hostId
+      : null,
+    selection?.effectiveHostId ?? null,
+  ];
 }
 
 /**
@@ -65,14 +73,18 @@ export function reconcileLandingPlacement(
       if (draft === undefined || !registered.has(windowId)) continue;
       known = true;
       if (!open || draft.closed === true) continue;
-      const placement = landingPlacement(
+      const placements = landingPlacements(
         draft,
         pins.get(landingPinKey(windowId)),
         authority,
       );
-      if (stagingKeyHostSegment(placement) === landing.hostSegment)
+      if (
+        placements.some(
+          (host) => stagingKeyHostSegment(host) === landing.hostSegment,
+        )
+      )
         return "shown";
-      if (placement === null) pending = true;
+      if (placements.includes(null)) pending = true;
     }
     // A draft can stage before its first projection, or drop its row
     // temporarily while a launch is pending. Wait for a placement or a retirement.

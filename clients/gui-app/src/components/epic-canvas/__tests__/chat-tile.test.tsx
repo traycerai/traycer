@@ -1000,6 +1000,12 @@ vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
         ? "host-test"
         : effectiveHostId;
     },
+    useDerivedEffectiveHostId: () => {
+      const effectiveHostId = actual.useEffectiveHostId();
+      return poolChatRoutingTestState.authority === null
+        ? "host-test"
+        : effectiveHostId;
+    },
   };
 });
 
