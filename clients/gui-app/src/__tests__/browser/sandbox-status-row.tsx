@@ -1,6 +1,5 @@
 import type { ReactElement, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import type { SandboxOs } from "@traycer/protocol/host/sandbox-control";
 import { SegmentCard } from "@/components/chat/segments/segment-card";
 import {
   SandboxStatusRow,
@@ -59,7 +58,6 @@ interface Case {
   readonly id: string;
   /** What the state is, for a reader of the page. */
   readonly caption: string;
-  readonly os: SandboxOs;
   readonly name: string;
   readonly pills: readonly SandboxStatusPill[];
   readonly timer: SandboxStatusTimer | null;
@@ -72,7 +70,6 @@ const CASES: readonly Case[] = [
   {
     id: "creating",
     caption: "While it comes up",
-    os: "linux",
     name: "api-tests",
     pills: [{ word: "Creating", tone: "info", dot: "pulse" }],
     timer: { since: NOW - 41_000, resolution: "seconds" },
@@ -83,7 +80,6 @@ const CASES: readonly Case[] = [
   {
     id: "awake",
     caption: "Awake",
-    os: "linux",
     name: "api-tests",
     pills: [{ word: "Awake", tone: "success", dot: "solid" }],
     timer: { since: NOW - 12 * 60_000, resolution: "minutes" },
@@ -94,7 +90,6 @@ const CASES: readonly Case[] = [
   {
     id: "suspended",
     caption: "Suspended",
-    os: "linux",
     name: "api-tests",
     pills: [{ word: "Suspended", tone: "muted", dot: "ring" }],
     timer: null,
@@ -105,7 +100,6 @@ const CASES: readonly Case[] = [
   {
     id: "frozen",
     caption: "Out of credits, with a long name",
-    os: "windows",
     name: "a-sandbox-with-a-long-name-that-has-to-wrap-somewhere",
     pills: [
       { word: "Suspended", tone: "muted", dot: "ring" },
@@ -119,7 +113,6 @@ const CASES: readonly Case[] = [
   {
     id: "stopping",
     caption: "Between two states",
-    os: "linux",
     name: "api-tests",
     pills: [{ word: "Stopping", tone: "muted", dot: "pulse" }],
     timer: null,
@@ -130,7 +123,6 @@ const CASES: readonly Case[] = [
   {
     id: "stopped",
     caption: "Stopped",
-    os: "linux",
     name: "api-tests",
     pills: [{ word: "Stopped", tone: "muted", dot: "ring" }],
     timer: null,
@@ -141,7 +133,6 @@ const CASES: readonly Case[] = [
   {
     id: "unavailable",
     caption: "The list kept its row through a failed read",
-    os: "linux",
     name: "api-tests",
     pills: [{ word: "Status unavailable", tone: "muted", dot: "none" }],
     timer: null,
@@ -152,7 +143,6 @@ const CASES: readonly Case[] = [
   {
     id: "unknown",
     caption: "The list has not answered, or does not list it",
-    os: "linux",
     name: "api-tests",
     pills: [],
     timer: null,
@@ -163,7 +153,6 @@ const CASES: readonly Case[] = [
   {
     id: "destroyed",
     caption: "Destroyed, with what ended it",
-    os: "linux",
     name: "api-tests",
     pills: sandboxDestroyedPills(
       { cause: "burst-idle", actor: null, idleMinutes: 45 },
@@ -177,7 +166,6 @@ const CASES: readonly Case[] = [
   {
     id: "failed",
     caption: "Failed after it was created",
-    os: "windows",
     name: "win-build",
     pills: [{ word: "Failed", tone: "destructive", dot: "solid" }],
     timer: null,
@@ -239,7 +227,6 @@ export function Cards(props: { readonly width: string }): ReactElement {
           >
             <SandboxStatusRow
               density="card"
-              os={item.os}
               name={item.name}
               pills={item.pills}
               timer={item.timer}
@@ -269,7 +256,6 @@ export function Panel(props: { readonly width: string }): ReactElement {
           <li key={item.id}>
             <SandboxStatusRow
               density="row"
-              os={item.os}
               name={item.name}
               pills={item.pills}
               timer={item.timer}

@@ -588,10 +588,18 @@ describe("<ChatLowerDock />", () => {
         .map((state) => state.textContent);
     }
 
-    it("opens a full row with one count per state, awake first, and one row per sandbox in the given order", () => {
+    it("draws a full row collapsed with one count per state, awake first, and expands to one row per sandbox in the given order", () => {
       renderDock({ ...emptyDock(), sandboxes: [winBuild, apiTests] });
 
       expect(headerStates()).toEqual(["1 awake", "1 suspended"]);
+      expect(screen.queryByTestId("sandboxes-list")).toBeNull();
+
+      fireEvent.click(
+        within(screen.getByTestId("sandboxes-panel")).getByRole("button", {
+          expanded: false,
+        }),
+      );
+
       expect(rowNames()).toEqual(["win-build", "api-tests"]);
     });
 

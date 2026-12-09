@@ -21,10 +21,8 @@ import { cn } from "@/lib/utils";
  * The dock's Sandboxes member: the sandboxes this chat's agent created, one
  * row each.
  *
- * A full row opens with its rows showing, unlike its siblings. Their headers
- * already say what matters (`2 running`); a sandbox's row is where its state,
- * how long it has been awake and its actions are, and an awake sandbox the
- * person cannot see is the thing this member exists to prevent.
+ * A full row opens collapsed, like its siblings: the header's counts
+ * (`● 2 awake`) say what matters, and the rows are one click away.
  *
  * `row` draws one sandbox. It is the caller's because a row acts on a real
  * sandbox in a chat and on nothing in the layout editor's sample workspace,
@@ -40,7 +38,7 @@ export function ChatSandboxesPanel(props: {
 }): ReactNode {
   // Attached above the composer because its pill is the open one (L-142).
   const attached = useChatDockSectionAttached("sandboxes");
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
 
   // The list's inset and gap are the dock's shared ones, so this panel's
   // content starts on the same left edge as its siblings'. The rows are not
