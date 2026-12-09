@@ -43,3 +43,45 @@ export async function journalKeys(): Promise<readonly (readonly unknown[])[]> {
     db.close();
   }
 }
+
+/**
+ * Writes a second copy of every record in the journal under `writerId`, as a
+ * crash between an instance's own record and a taken one being deleted leaves
+ * the same update twice.
+ */
+export async function copyJournalRecordsTo(writerId: string): Promise<void> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const open = indexedDB.open(HELD_BODY_JOURNAL_DB_NAME);
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(failure(open.error));
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction(HELD_BODY_JOURNAL_STORE, "readwrite");
+      const store = transaction.objectStore(HELD_BODY_JOURNAL_STORE);
+      const cursor = store.openCursor();
+      cursor.onsuccess = () => {
+        const at = cursor.result;
+        if (at === null) return;
+        const key: unknown = at.primaryKey;
+        if (
+          Array.isArray(key) &&
+          key.every((part): part is string => typeof part === "string")
+        ) {
+          const parts: string[] = key;
+          store.put(at.value, [
+            ...parts.slice(0, 3),
+            writerId,
+            `${parts[4] ?? ""}-copy`,
+          ]);
+        }
+        at.continue();
+      };
+      cursor.onerror = () => reject(failure(cursor.error));
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(failure(transaction.error));
+    });
+  } finally {
+    db.close();
+  }
+}

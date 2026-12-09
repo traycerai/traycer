@@ -21,7 +21,10 @@ import {
   installFaultyIndexedDb,
   type FaultyIndexedDb,
 } from "@/lib/persist/test-support/faulty-indexed-db";
-import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
+import {
+  copyJournalRecordsTo,
+  journalKeys,
+} from "@/lib/persist/test-support/held-body-journal-reader";
 import {
   captureTimeouts,
   type CapturedTimeouts,
@@ -305,7 +308,31 @@ describe("words kept on the device", () => {
 });
 
 describe("review of the device copy", () => {
-  it("a restore that arrives after its body is installed places the words once, before the words typed after it", async () => {
+  it("kept words are in the first install of the body, so typing starts on top of them", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    endProcess();
+
+    const release = locks.holdQueries();
+    const opening = startWorld({ name, userId: FIRST_ACCOUNT });
+    release();
+    const second = await opening;
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    // The words were there before any editor could type: nothing was held.
+    expect(second.rig.snapshot().suspensions).toEqual([]);
+
+    await second.rig.type(second.edits.append(0, MORE));
+    await second.rig.poolAnswers(undefined, undefined);
+    await second.rig.poolAnswers(undefined, undefined);
+    const together = line(WORDS, MORE);
+    expect(second.rig.snapshot().shown).toEqual(together);
+    expect(second.rig.snapshot().pool).toEqual(together);
+  }, 20_000);
+
+  it("a take that answers after the bound places nothing in this open, and the next open places the words once", async () => {
     const name = nextName();
     const first = await startWorld({ name, userId: FIRST_ACCOUNT });
     await typeAndNeverConfirm(first);
@@ -315,26 +342,22 @@ describe("review of the device copy", () => {
       { name, userId: FIRST_ACCOUNT },
       () => locks.holdQueries(),
     );
-    // The body is installed without the words the journal has not given yet.
+    // The document opened editable without the words the device has not given.
     expect(second.rig.snapshot().shown).toEqual(line());
-    const suspendedBefore = second.rig.snapshot().suspensions;
-
     release();
-    await waitFor(() =>
-      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
-    );
-    await waitFor(() =>
-      expect(
-        second.rig.snapshot().suspensions.slice(suspendedBefore.length),
-      ).toEqual([`${POOL_HOST_ID}:true`, `${POOL_HOST_ID}:false`]),
-    );
+    await second.rig.drive();
+    expect(second.rig.snapshot().shown).toEqual(line());
+    expect(second.rig.snapshot().suspensions).toEqual([]);
+    endProcess();
 
-    await second.rig.type(second.edits.append(0, MORE));
-    await second.rig.poolAnswers(undefined, undefined);
-    await second.rig.poolAnswers(undefined, undefined);
-    const together = line(WORDS, MORE);
-    expect(second.rig.snapshot().shown).toEqual(together);
-    expect(second.rig.snapshot().pool).toEqual(together);
+    const third = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await waitFor(() =>
+      expect(third.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await third.rig.poolAnswers(undefined, undefined);
+    const end = third.rig.snapshot();
+    expect(end.pool).toEqual(line(WORDS));
+    expect(third.occurrences(end.shown ?? [], WORDS)).toBe(1);
   }, 20_000);
 
   it("a failed write of a run's first record is retried, and the next open places every word", async () => {
@@ -410,63 +433,6 @@ describe("review of the device copy", () => {
     await second.rig.poolAnswers(undefined, undefined);
     expect(second.rig.snapshot().pool).toEqual(together);
   }, 30_000);
-
-  it("a word composed while a late restore waits for input comes after the restored words, each once", async () => {
-    const name = nextName();
-    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
-    await typeAndNeverConfirm(first);
-    endProcess();
-
-    const composing = { open: false };
-    const handoffs: RecordingBodyEditorHandoff[] = [];
-    const { world: second, release } = await startWorldWhileJournalHeld(
-      {
-        name,
-        userId: FIRST_ACCOUNT,
-        editorDrain: () => !composing.open,
-        onEditorHandoff: (editor) => handoffs.push(editor),
-      },
-      () => locks.holdQueries(),
-    );
-    expect(second.rig.snapshot().shown).toEqual(line());
-    const suspendedBefore = second.rig.snapshot().suspensions.length;
-    // The person starts a composition after the body is installed.
-    composing.open = true;
-    release();
-    await waitFor(async () =>
-      expect((await journalKeys()).some((key) => key[3] !== "")).toBe(true),
-    );
-    await second.rig.drive();
-    // While the composition is open the restored words are not in the window,
-    // and nothing is suspended.
-    expect(second.rig.snapshot().suspensions.slice(suspendedBefore)).toEqual(
-      [],
-    );
-    expect(second.occurrences(second.rig.snapshot().shown ?? [], WORDS)).toBe(
-      0,
-    );
-
-    // The word reaches the document and the editor says its input settled.
-    second.rig.typeWithoutSending(second.edits.append(0, MORE));
-    composing.open = false;
-    act(() => {
-      for (const editor of handoffs) editor.notifyInputSettled();
-    });
-    await second.rig.send();
-
-    const together = line(WORDS, MORE);
-    await waitFor(() => expect(second.rig.snapshot().shown).toEqual(together));
-    await waitFor(() =>
-      expect(second.rig.snapshot().suspensions.slice(suspendedBefore)).toEqual([
-        `${POOL_HOST_ID}:true`,
-        `${POOL_HOST_ID}:false`,
-      ]),
-    );
-    await second.rig.poolAnswers(undefined, undefined);
-    await second.rig.poolAnswers(undefined, undefined);
-    expect(second.rig.snapshot().shown).toEqual(together);
-    expect(second.rig.snapshot().pool).toEqual(together);
-  }, 20_000);
 
   it("a write pending at sign-out is kept for the same account, and another account never sees it", async () => {
     const name = nextName();
@@ -657,41 +623,6 @@ describe("review of the device copy", () => {
     await other.rig.drive();
     expect(other.rig.snapshot().shown).toEqual(line());
     expect(writesToServers(other.rig)).toBe(0);
-  }, 20_000);
-
-  it("a word typed in front of restored words that are still owed stays first when the body is installed again", async () => {
-    const name = nextName();
-    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
-    await typeAndNeverConfirm(first);
-    endProcess();
-
-    const { world: second, release } = await startWorldWhileJournalHeld(
-      { name, userId: FIRST_ACCOUNT },
-      () => locks.holdQueries(),
-    );
-    release();
-    await waitFor(() =>
-      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
-    );
-    await waitFor(() =>
-      expect(second.rig.snapshot().suspensions.slice(-1)).toEqual([
-        `${POOL_HOST_ID}:false`,
-      ]),
-    );
-
-    // Typed in front of the restored words, which the pool has not confirmed.
-    await second.rig.type(second.edits.after(0, "words", MORE));
-    expect(second.rig.snapshot().shown).toEqual(line(MORE, WORDS));
-
-    // The pool is replaced: the body is installed again with them still owed.
-    await second.rig.newPoolSeeds({
-      paragraphs: line(),
-      position: undefined,
-      receipt: undefined,
-    });
-    await waitFor(() =>
-      expect(second.rig.snapshot().shown).toEqual(line(MORE, WORDS)),
-    );
   }, 20_000);
 
   it("Discard and move with no storage fault: the discarded words never come back", async () => {
@@ -940,5 +871,200 @@ describe("review of the device copy", () => {
     expect(second.rig.snapshot().shown).toEqual(line());
     expect(writesToServers(second.rig)).toBe(0);
     expect(await journalKeys()).toEqual(kept);
+  }, 20_000);
+
+  it("the same record kept twice is placed once", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    await copyJournalRecordsTo("");
+    expect((await journalKeys()).length).toBe(2);
+    endProcess();
+
+    const second = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await second.rig.poolAnswers(undefined, undefined);
+    const end = second.rig.snapshot();
+    expect(end.pool).toEqual(line(WORDS));
+    expect(second.occurrences(end.shown ?? [], WORDS)).toBe(1);
+  }, 20_000);
+
+  it("a second tab that closes with owed words while this one types: this tab places them, read-only meanwhile, and keeps its own word", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    const firstLocks = locks.heldNames();
+    const second = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await second.rig.drive();
+    expect(second.rig.snapshot().shown).toEqual(line());
+    await second.rig.type(second.edits.append(0, MORE));
+    const suspendedBefore = second.rig.snapshot().suspensions.length;
+
+    // The other tab's process ends: its lock is let go.
+    locks.release(firstLocks);
+    await waitFor(() =>
+      expect(second.occurrences(second.rig.snapshot().shown ?? [], WORDS)).toBe(
+        1,
+      ),
+    );
+    await waitFor(() =>
+      expect(second.rig.snapshot().suspensions.slice(suspendedBefore)).toEqual([
+        `${POOL_HOST_ID}:true`,
+        `${POOL_HOST_ID}:false`,
+      ]),
+    );
+    await second.rig.poolAnswers(undefined, undefined);
+    await second.rig.poolAnswers(undefined, undefined);
+    const end = second.rig.snapshot();
+    for (const text of [end.shown ?? [], end.pool]) {
+      expect(second.occurrences(text, WORDS)).toBe(1);
+      expect(second.occurrences(text, MORE)).toBe(1);
+    }
+  }, 20_000);
+
+  it("a discard while a take is in flight: the words typed before it are gone, and the taken words stay owed for the next open", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    const second = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await second.rig.type(second.edits.append(0, MORE));
+    await waitFor(async () =>
+      expect((await journalKeys()).length).toBeGreaterThan(1),
+    );
+
+    // The window's take of the other tab's words is held at the journal's read.
+    const release = locks.holdQueries();
+    first.registry.releaseOpenEpicSession(first.epicId);
+    await waitFor(async () =>
+      expect((await journalKeys()).some((key) => key[3] === "")).toBe(true),
+    );
+    await second.rig.drive();
+
+    second.peekHandle()?.store.getState().discardUnsyncedEdits();
+    second.registry.discardEpicDeviceCopy(second.epicId);
+    release();
+    await second.rig.drive();
+    endProcess();
+
+    const third = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await waitFor(() =>
+      expect(third.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await third.rig.poolAnswers(undefined, undefined);
+    const end = third.rig.snapshot();
+    expect(end.pool).toEqual(line(WORDS));
+    expect(third.occurrences(end.shown ?? [], MORE)).toBe(0);
+  }, 20_000);
+
+  it("a hand-off that arrives during a composition goes read-only and takes nothing until it ends, then places the words", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    const composing = { open: true };
+    const handoffs: RecordingBodyEditorHandoff[] = [];
+    const second = await startWorld({
+      name,
+      userId: FIRST_ACCOUNT,
+      editorDrain: () => !composing.open,
+      onEditorHandoff: (editor) => handoffs.push(editor),
+    });
+
+    first.registry.releaseOpenEpicSession(first.epicId);
+    await waitFor(async () =>
+      expect((await journalKeys()).some((key) => key[3] === "")).toBe(true),
+    );
+    await second.rig.drive();
+    expect(second.rig.snapshot().shown).toEqual(line());
+    expect(second.rig.snapshot().suspensions).toEqual([]);
+    expect((await journalKeys()).every((key) => key[3] === "")).toBe(true);
+
+    composing.open = false;
+    act(() => {
+      for (const editor of handoffs) editor.notifyInputSettled();
+    });
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    expect(second.rig.snapshot().suspensions).toEqual([
+      `${POOL_HOST_ID}:true`,
+      `${POOL_HOST_ID}:false`,
+    ]);
+    await second.rig.poolAnswers(undefined, undefined);
+    expect(second.rig.snapshot().pool).toEqual(line(WORDS));
+  }, 20_000);
+
+  it("a composition that begins while the take reads gives the records back, and they are placed once it ends", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    const composing = { open: false };
+    const handoffs: RecordingBodyEditorHandoff[] = [];
+    const second = await startWorld({
+      name,
+      userId: FIRST_ACCOUNT,
+      editorDrain: () => !composing.open,
+      onEditorHandoff: (editor) => handoffs.push(editor),
+    });
+
+    const release = locks.holdQueries();
+    first.registry.releaseOpenEpicSession(first.epicId);
+    await waitFor(async () =>
+      expect((await journalKeys()).some((key) => key[3] === "")).toBe(true),
+    );
+    await second.rig.drive();
+    composing.open = true;
+    release();
+    await second.rig.drive();
+    expect(second.rig.snapshot().shown).toEqual(line());
+    expect(second.rig.snapshot().suspensions).toEqual([]);
+    expect(await journalKeys()).toHaveLength(1);
+
+    composing.open = false;
+    act(() => {
+      for (const editor of handoffs) editor.notifyInputSettled();
+    });
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await second.rig.poolAnswers(undefined, undefined);
+    const end = second.rig.snapshot();
+    expect(end.pool).toEqual(line(WORDS));
+    expect(second.occurrences(end.shown ?? [], WORDS)).toBe(1);
+  }, 20_000);
+
+  it("two hand-offs close together are one window: the body goes read-only once and both batches are placed", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    const third = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await third.rig.type(third.edits.append(0, MORE));
+    await waitFor(async () => expect((await journalKeys()).length).toBe(2));
+    const second = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await second.rig.drive();
+    expect(second.rig.snapshot().shown).toEqual(line());
+
+    const release = locks.holdQueries();
+    first.registry.releaseOpenEpicSession(first.epicId);
+    third.registry.releaseOpenEpicSession(third.epicId);
+    await waitFor(async () =>
+      expect((await journalKeys()).every((key) => key[3] === "")).toBe(true),
+    );
+    await second.rig.drive();
+    release();
+    await waitFor(() => {
+      const shown = second.rig.snapshot().shown ?? [];
+      expect(second.occurrences(shown, WORDS)).toBe(1);
+      expect(second.occurrences(shown, MORE)).toBe(1);
+    });
+    expect(second.rig.snapshot().suspensions).toEqual([
+      `${POOL_HOST_ID}:true`,
+      `${POOL_HOST_ID}:false`,
+    ]);
+    await second.rig.poolAnswers(undefined, undefined);
+    const end = second.rig.snapshot();
+    expect(second.occurrences(end.pool, WORDS)).toBe(1);
+    expect(second.occurrences(end.pool, MORE)).toBe(1);
   }, 20_000);
 });
