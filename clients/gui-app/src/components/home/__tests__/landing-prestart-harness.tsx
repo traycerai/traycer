@@ -190,7 +190,7 @@ export function openPrestartedStream(draftId: string): {
   return { harness, session, toolbarStore };
 }
 
-/** The host acknowledges `session`, so a Send may take its ids. */
+/** The host reports `session`'s agent ready. */
 export function acknowledgePrestart(session: FakePrestartSession): void {
   act(() => {
     session.emitState("ready", null);

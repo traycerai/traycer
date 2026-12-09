@@ -102,8 +102,6 @@ interface PrestartStream {
   readonly identity: string;
   readonly epicId: string;
   readonly chatId: string;
-  /** The host's last state on the current subscription; null before its first. */
-  state: ChatDraftPrestartState | null;
   readonly close: () => void;
 }
 
@@ -119,10 +117,6 @@ function closedUnderneath(reason: StreamCloseReason | null): boolean {
     reason.kind === "caller" ||
     reason.details.code === "CLIENT_CLOSED"
   );
-}
-
-function acknowledged(stream: PrestartStream): boolean {
-  return stream.state === "starting" || stream.state === "ready";
 }
 
 /**
@@ -215,9 +209,12 @@ class NewChatPrestartSlot {
 
   /**
    * The stream's ids, single-use: the stream leaves this slot whatever the
-   * answer, and the next stream needs a new edit. Given only when the host
-   * acknowledged the stream and it was opened for `launch`; otherwise the
-   * stream closes and the Send gets fresh ids.
+   * answer, and the next stream needs a new edit. Given whenever the stream
+   * was opened for `launch`, answered by the host or not: the host holds its
+   * agent for a create naming those ids if the stream's open reached it
+   * first, and its id check refuses the open otherwise, so the chat gets one
+   * agent either way. A stream opened for other inputs closes, and the Send
+   * gets fresh ids.
    */
   take(
     draftKey: string,
@@ -228,10 +225,7 @@ class NewChatPrestartSlot {
     this.stream = null;
     this.setGate(AWAITING_EDIT);
     if (stream === null) return freshLaunchIds(launch.target);
-    if (
-      !acknowledged(stream) ||
-      stream.identity !== identityOf(draftKey, hostId, launch)
-    ) {
+    if (stream.identity !== identityOf(draftKey, hostId, launch)) {
       stream.close();
       return freshLaunchIds(launch.target);
     }
@@ -301,7 +295,6 @@ class NewChatPrestartSlot {
       identity,
       epicId,
       chatId,
-      state: null,
       close: () => {
         if (closed) return;
         closed = true;
@@ -313,15 +306,9 @@ class NewChatPrestartSlot {
       const frame =
         chatDraftPrestartSubscribeServerFrameSchema.safeParse(envelope);
       if (!frame.success) return;
-      stream.state = frame.data.state;
       this.onState(stream, frame.data.state, frame.data.reason);
     });
-    session.onStatusChange((status, reason, _retryCause, continuity) => {
-      // A subscription the host no longer holds is acknowledged again only
-      // by the first frame its re-declare brings.
-      if (status === "reconnecting" && continuity !== "held") {
-        stream.state = null;
-      }
+    session.onStatusChange((status, reason) => {
       if (status !== "closed" || closed) return;
       if (closedUnderneath(reason)) this.dropped(stream);
       else this.ended(stream, false);

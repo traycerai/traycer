@@ -432,20 +432,26 @@ describe("a stream its own client closed", () => {
 describe("taking a stream's ids", () => {
   const launch = prestartLaunch({});
 
-  function openAcknowledged(state: "starting" | "ready") {
+  function openStream(state: "starting" | "ready" | null) {
     const composer = mountComposer(draftOf({}));
     composer.edit();
     const session = onlyLive(clients.a);
-    act(() => {
-      session.emitState(state, null);
-    });
+    if (state !== null) {
+      act(() => {
+        session.emitState(state, null);
+      });
+    }
     return { composer, session };
   }
 
-  it.each(["starting", "ready"] as const)(
-    "hands over an acknowledged (%s) stream's ids and keeps it open until close runs",
-    (state) => {
-      const { session } = openAcknowledged(state);
+  it.each([
+    ["the host has not answered", null],
+    ["reported starting", "starting"],
+    ["reported ready", "ready"],
+  ] as const)(
+    "hands over the ids of a stream %s, and keeps it open until close runs",
+    (_name, state) => {
+      const { session } = openStream(state);
 
       const ids = takeNewChatLaunchIds("draft-1", "host-a", launch);
 
@@ -460,7 +466,7 @@ describe("taking a stream's ids", () => {
   );
 
   it("is single-use, and nothing reopens until the next edit", () => {
-    const { composer, session } = openAcknowledged("ready");
+    const { composer, session } = openStream("ready");
     const first = takeNewChatLaunchIds("draft-1", "host-a", launch);
 
     const second = takeNewChatLaunchIds("draft-1", "host-a", launch);
@@ -479,20 +485,8 @@ describe("taking a stream's ids", () => {
     expect(session.closed).toBe(false);
   });
 
-  it("gives fresh ids and closes a stream the host has not acknowledged", () => {
-    const composer = mountComposer(draftOf({}));
-    composer.edit();
-    const session = onlyLive(clients.a);
-
-    const ids = takeNewChatLaunchIds("draft-1", "host-a", launch);
-
-    expect(session.closed).toBe(true);
-    expect(ids.chatId).not.toBe(session.params.chatId);
-    expect(ids.epicId).not.toBe(session.params.epicId);
-  });
-
   it("gives fresh ids and closes a stream opened for a different launch", () => {
-    const { session } = openAcknowledged("ready");
+    const { session } = openStream("ready");
 
     const ids = takeNewChatLaunchIds(
       "draft-1",
@@ -505,7 +499,7 @@ describe("taking a stream's ids", () => {
   });
 
   it("gives fresh ids and closes a stream opened for a different host", () => {
-    const { session } = openAcknowledged("ready");
+    const { session } = openStream("ready");
 
     const ids = takeNewChatLaunchIds("draft-1", "host-b", launch);
 
@@ -539,7 +533,7 @@ describe("taking a stream's ids", () => {
 });
 
 describe("a reconnecting stream", () => {
-  it("is unacknowledged after a reconnect that drops the subscription, until its next frame", () => {
+  it("still hands over its ids after a reconnect that drops the subscription", () => {
     const composer = mountComposer(draftOf({}));
     composer.edit();
     const session = onlyLive(clients.a);
@@ -548,43 +542,11 @@ describe("a reconnecting stream", () => {
       session.status("reconnecting", null, null);
     });
 
-    const dropped = takeNewChatLaunchIds(
-      "draft-1",
-      "host-a",
-      prestartLaunch({}),
-    );
-    expect(dropped.chatId).not.toBe(session.params.chatId);
-    expect(session.closed).toBe(true);
-  });
-
-  it("is acknowledged again by the first frame its re-declare brings", () => {
-    const composer = mountComposer(draftOf({}));
-    composer.edit();
-    const session = onlyLive(clients.a);
-    act(() => {
-      session.emitState("ready", null);
-      session.status("reconnecting", null, null);
-      session.status("open", null, null);
-      session.emitState("starting", null);
-    });
-
     const ids = takeNewChatLaunchIds("draft-1", "host-a", prestartLaunch({}));
 
+    expect(ids.epicId).toBe(session.params.epicId);
     expect(ids.chatId).toBe(session.params.chatId);
-  });
-
-  it("stays acknowledged when the host holds the subscription", () => {
-    const composer = mountComposer(draftOf({}));
-    composer.edit();
-    const session = onlyLive(clients.a);
-    act(() => {
-      session.emitState("ready", null);
-      session.status("reconnecting", null, "held");
-    });
-
-    const ids = takeNewChatLaunchIds("draft-1", "host-a", prestartLaunch({}));
-
-    expect(ids.chatId).toBe(session.params.chatId);
+    expect(session.closed).toBe(false);
   });
 });
 

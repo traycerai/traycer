@@ -134,21 +134,30 @@ describe("the Start page's early agent through Send", () => {
     );
   });
 
-  it("creates with fresh ids, and closes the stream at once, when the host has not acknowledged it", async () => {
+  it("creates with the ids of a stream the host has not answered, and keeps it open until the create settles", async () => {
     const { harness, session } = startPrestartedDraft();
+    const gate = deferred<void>();
     const dispatched = deferred<void>();
-    landingMocks.request.mockImplementation((method) => {
-      if (method === "epic.create") dispatched.resolve();
-      return new Promise(() => undefined);
+    landingMocks.request.mockImplementation(async (method) => {
+      if (method !== "epic.create") return {};
+      dispatched.resolve();
+      await gate.promise;
+      return { roomInfo: null };
     });
 
     harness.send(null);
     await dispatched.promise;
 
-    expect(session.closed).toBe(true);
-    const { epicId, chatId } = createCall();
-    expect(epicId).not.toBe(session.params.epicId);
-    expect(chatId).not.toBe(session.params.chatId);
+    expect(createCall()).toEqual({
+      epicId: session.params.epicId,
+      chatId: session.params.chatId,
+    });
+    expect(session.closed).toBe(false);
+
+    gate.resolve();
+    await waitFor(() => {
+      expect(session.closed).toBe(true);
+    });
     harness.queryClient.clear();
   });
 
