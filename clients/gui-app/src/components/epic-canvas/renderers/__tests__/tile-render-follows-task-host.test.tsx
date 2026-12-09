@@ -336,7 +336,11 @@ function startPeers(): void {
       "epic.readArtifactObject": () => bytesOf(FROM_COMPUTER),
       "epic.listFileArtifactVersions": () => NO_VERSIONS,
       "epic.listHtmlArtifactVersions": () => NO_VERSIONS,
-      "epic.deletedArtifacts.list": () => ({ entries: [] }),
+      "epic.deletedArtifacts.list": () => ({
+        source: "legacy",
+        entries: [],
+        nextCursor: null,
+      }),
     },
     poolHandlers: {
       "epic.readArtifactObject": () =>

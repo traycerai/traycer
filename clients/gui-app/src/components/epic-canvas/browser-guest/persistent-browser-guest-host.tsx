@@ -9,6 +9,7 @@ import {
 } from "@/components/epic-canvas/surface-host/hosted-top-level-activation";
 import { startAgentFocusGuard } from "@/lib/browser-view/guest/agent-focus-guard";
 import { startPagePrompts } from "@/lib/browser-view/guest/page-prompts";
+import { startPasskeyPickers } from "@/lib/browser-view/guest/passkey-pickers";
 import {
   startPersistentBrowserGuestHost,
   type BrowserGuestActivateEvent,
@@ -56,7 +57,9 @@ export function PersistentBrowserGuestHost(): null {
       focus: activateGuestFocus,
     });
     const stopPrompts = startPagePrompts(browserView);
+    const stopPasskeys = startPasskeyPickers(browserView);
     return () => {
+      stopPasskeys();
       stopPrompts();
       stopHost();
       stopFocusGuard();

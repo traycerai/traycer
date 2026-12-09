@@ -3,6 +3,7 @@ import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   HostInstalledRecord,
   MutationKind,
+  ServiceStatusSnapshot,
 } from "@traycer-clients/shared/platform/runner-host";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
@@ -102,6 +103,17 @@ export interface HostOptions {
   readonly retryLists: () => void;
   /** Reference "now" for relative timestamps; ticks once a minute. */
   readonly nowMs: number;
+  /** This machine's host, as the rows above read it. */
+  readonly localHost: LocalHostReading;
+}
+
+export interface LocalHostReading {
+  /** Its process answers on this machine. */
+  readonly running: boolean;
+  /** The host controller's lane is bringing it up. */
+  readonly settingUp: boolean;
+  /** The host controller's lane is taking it down. */
+  readonly takingDown: boolean;
 }
 
 /**
@@ -145,6 +157,30 @@ function mutationBringsHostUp(kind: MutationKind): boolean {
     case "uninstallHost":
     case "removeTraycer":
     case "stopHost":
+      return false;
+  }
+}
+
+/**
+ * Whether a mutation lane's KIND takes the local host DOWN. Exhaustive for the
+ * same reason as {@link mutationBringsHostUp}: `refreshService` does neither.
+ */
+function mutationTakesHostDown(kind: MutationKind): boolean {
+  switch (kind) {
+    case "deregister":
+    case "uninstallHost":
+    case "removeTraycer":
+    case "stopHost":
+      return true;
+    case "ensure":
+    case "apply":
+    case "activate":
+    case "install":
+    case "register":
+    case "respawn":
+    case "recoverIfDown":
+    case "freePortAndRestart":
+    case "refreshService":
       return false;
   }
 }
@@ -395,5 +431,22 @@ export function useHostOptions(): HostOptions {
       void sandboxListQuery.refetch();
     },
     nowMs,
+    localHost: localHostReading(
+      localService,
+      localHostSettingUp,
+      provisioningLaneKind,
+    ),
+  };
+}
+
+function localHostReading(
+  service: ServiceStatusSnapshot | undefined,
+  settingUp: boolean,
+  laneKind: MutationKind | null,
+): LocalHostReading {
+  return {
+    running: service?.state === "running",
+    settingUp,
+    takingDown: laneKind !== null && mutationTakesHostDown(laneKind),
   };
 }

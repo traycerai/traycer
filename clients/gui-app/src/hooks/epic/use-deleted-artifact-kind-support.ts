@@ -5,9 +5,8 @@ import {
 
 export interface DeletedArtifactKindSupport {
   /**
-   * The host lists at `epic.deletedArtifacts.list@1.1`, so an entry's `kind`
-   * is meaningful: present on every HTML, canvas and file entry, absent on a
-   * markdown one. Below 1.1 no entry names a kind, whatever it is.
+   * List 1.1 and the 2.0 legacy arm name HTML, canvas and file kinds.
+   * Below 1.1 the list does not distinguish those entries.
    */
   readonly namesKinds: boolean;
   readonly listMinor: number | null;
@@ -29,7 +28,8 @@ export function useDeletedArtifactKindSupport(
   );
   const listMinor = listVersion?.major === 1 ? listVersion.minor : null;
   return {
-    namesKinds: listMinor !== null && listMinor >= 1,
+    namesKinds:
+      listVersion?.major === 2 || (listMinor !== null && listMinor >= 1),
     listMinor,
     readsContent,
   };

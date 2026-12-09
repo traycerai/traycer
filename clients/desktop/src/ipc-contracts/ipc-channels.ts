@@ -511,6 +511,7 @@ export const RunnerHostInvoke = {
   browserViewGuestFrameRehideResult:
     "runnerHost:browserView:guest:frameRehideResult",
   browserViewPagePromptAnswer: "runnerHost:browserView:pagePrompt:answer",
+  browserViewPasskeyPickerAnswer: "runnerHost:browserView:passkeyPicker:answer",
   browserViewGuestHeldInputReport:
     "runnerHost:browserView:guest:heldInputReport",
   browserViewAgentFocusReport: "runnerHost:browserView:agentFocus:report",
@@ -697,6 +698,8 @@ export const RunnerHostEvent = {
   browserViewGuestFrameRehideRequested:
     "runnerHost:event:browserView:guest:frameRehideRequested",
   browserViewPagePromptChange: "runnerHost:event:browserView:pagePrompt:change",
+  browserViewPasskeyPickerChange:
+    "runnerHost:event:browserView:passkeyPicker:change",
   browserViewGuestInputHeld: "runnerHost:event:browserView:guest:inputHeld",
   browserViewAgentFocusSignal: "runnerHost:event:browserView:agentFocus:signal",
   browserViewNativeTabStatusChange:

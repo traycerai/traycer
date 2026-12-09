@@ -73,7 +73,6 @@ export function SandboxCreatedSegment(
       ) : (
         <SandboxStatusRow
           density="card"
-          os={sandbox.os}
           // The row's own name while the list still has one, since a sandbox
           // can be renamed; the stamp's once it does not.
           name={

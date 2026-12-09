@@ -447,6 +447,7 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
   getImageBytes: imageStoreMocks.getImageBytes,
   imageHashKeys: imageStoreMocks.imageHashKeys,
   sessionHashKeys: imageStoreMocks.sessionHashKeys,
+  writeHeldHashKeys: (): string[] => [],
   deleteImageBytesUnchecked: imageStoreMocks.deleteImageBytesUnchecked,
   releaseSession: imageStoreMocks.releaseSession,
   ensureMeasuredImageSizes: imageStoreMocks.ensureMeasuredImageSizes,

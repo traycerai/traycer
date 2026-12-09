@@ -31,6 +31,14 @@ describe("translateLineEditChord", () => {
     ).toBe("\x15\x1b[D");
   });
 
+  it("maps Cmd+Delete to kill-to-line-end", () => {
+    expect(
+      translateLineEditChord(event({ key: "Delete", metaKey: true }), {
+        isMac: true,
+      }),
+    ).toBe("\x0b");
+  });
+
   it("maps Cmd+Enter to the TUI newline sequence", () => {
     expect(
       translateLineEditChord(event({ key: "Enter", metaKey: true }), {

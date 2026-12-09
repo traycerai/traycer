@@ -93,11 +93,12 @@ final class CanvasPage: NSObject, WKUIDelegate {
     init(app: WKWebView, appOrigin: URL) {
         self.app = app
         inner = app.uiDelegate
-        navigation = SandboxNavigationGuard(inner: ending, appOrigin: appOrigin)
+        // The canvas page shares the app's page process, so the process ending
+        // takes both, and the app's guard reports it.
+        navigation = SandboxNavigationGuard(inner: ending, appOrigin: appOrigin, reportsProcessEnd: false)
         super.init()
         app.uiDelegate = self
-        // The canvas page shares the app's page process, so the process ending
-        // takes both. The app reloads from its own page, which must be opaque.
+        // The app reloads from its own page, which must be opaque.
         ending.onProcessEnd = { [weak self] in self?.close() }
     }
 

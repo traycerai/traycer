@@ -951,6 +951,8 @@ function buildFakeBridge(
       reportGuestFrameRehide: async () => undefined,
       onPagePromptChange: (_handler) => ({ dispose: () => undefined }),
       answerPagePrompt: async () => undefined,
+      onPasskeyPickerChange: (_handler) => ({ dispose: () => undefined }),
+      answerPasskeyPicker: async () => undefined,
       onGuestInputHeld: (_handler) => ({ dispose: () => undefined }),
       reportGuestHeldInput: async () => undefined,
       onAgentFocusSignal: (_handler) => ({ dispose: () => undefined }),

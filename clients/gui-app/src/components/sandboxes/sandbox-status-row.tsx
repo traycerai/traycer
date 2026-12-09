@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
-import { Grid2x2, SquareTerminal } from "lucide-react";
-import type { SandboxOs } from "@traycer/protocol/host/sandbox-control";
+import { Box } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,7 +25,6 @@ export type SandboxStatusRowDensity = "card" | "row";
 
 export interface SandboxStatusRowProps {
   readonly density: SandboxStatusRowDensity;
-  readonly os: SandboxOs;
   readonly name: string;
   /** The state, and any condition beside it; empty where the state is not known. */
   readonly pills: readonly SandboxStatusPill[];
@@ -45,14 +43,14 @@ export interface SandboxStatusRowProps {
 }
 
 /**
- * One sandbox as the chat card and the Sandboxes panel both draw it: an OS
- * icon tile, the name with its state and how long, a line of details, and
+ * One sandbox as the chat card and the Sandboxes panel both draw it: a tile
+ * with the box every host list draws a sandbox with (`HostGlyph`), the name
+ * with its state and how long, a line of details (the OS among them), and
  * the actions. It draws what it is given and reads nothing, so the two
  * surfaces cannot drift.
  */
 export function SandboxStatusRow(props: SandboxStatusRowProps): ReactNode {
   const { density, quiet } = props;
-  const OsIcon = props.os === "windows" ? Grid2x2 : SquareTerminal;
   return (
     <div className="@container min-w-0" data-testid={props.testId}>
       <div
@@ -70,7 +68,7 @@ export function SandboxStatusRow(props: SandboxStatusRowProps): ReactNode {
             quiet ? "text-muted-foreground" : "text-foreground",
           )}
         >
-          <OsIcon className={density === "card" ? "size-4.5" : "size-4"} />
+          <Box className={density === "card" ? "size-4.5" : "size-4"} />
         </span>
         <div
           className={cn(

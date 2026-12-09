@@ -228,6 +228,7 @@ export function hostOptionsFixture(
     listsFailed: false,
     retryLists: () => undefined,
     nowMs: 0,
+    localHost: { running: false, settingUp: false, takingDown: false },
     ...overrides,
   };
 }

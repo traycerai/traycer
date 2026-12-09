@@ -429,7 +429,6 @@ function sampleSandboxRow(sandbox: SandboxSummary): ReactNode {
   return (
     <SandboxStatusRow
       density="row"
-      os={sandbox.os}
       name={sandbox.displayName}
       pills={sandboxStatusPills(sandbox)}
       timer={sandboxStatusTimer(sandbox, null)}

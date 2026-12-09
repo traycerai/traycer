@@ -1104,11 +1104,9 @@ import {
   epicArtifactVersionsListV10,
   epicArtifactVersionsGetBlobV10,
   epicArtifactVersionsRestoreV10,
-  epicDeletedArtifactsListV10,
-  epicDeletedArtifactsListV11,
-  epicDeletedArtifactsListUpgradeV10ToV11,
-  epicDeletedArtifactsReadV10,
-  epicDeletedArtifactsReviveV10,
+  epicDeletedArtifactsListV20,
+  epicDeletedArtifactsReadV20,
+  epicDeletedArtifactsReviveV20,
   epicArtifactVersionSettingsGetV10,
   epicArtifactVersionSettingsSetEnabledV10,
   epicArtifactVersionSettingsSetRetentionPolicyV10,
@@ -11231,16 +11229,12 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     degrade: { kind: "unsupported" },
   },
   "epic.deletedArtifacts.list": {
-    1: {
-      latestMinor: 1,
+    2: {
+      latestMinor: 0,
       versions: {
         0: {
-          contract: epicDeletedArtifactsListV10,
+          contract: epicDeletedArtifactsListV20,
           upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: epicDeletedArtifactsListV11,
-          upgradeFromPreviousVersion: epicDeletedArtifactsListUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -11248,11 +11242,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     degrade: { kind: "unsupported" },
   },
   "epic.deletedArtifacts.read": {
-    1: {
+    2: {
       latestMinor: 0,
       versions: {
         0: {
-          contract: epicDeletedArtifactsReadV10,
+          contract: epicDeletedArtifactsReadV20,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -11261,11 +11255,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     degrade: { kind: "unsupported" },
   },
   "epic.deletedArtifacts.revive": {
-    1: {
+    2: {
       latestMinor: 0,
       versions: {
         0: {
-          contract: epicDeletedArtifactsReviveV10,
+          contract: epicDeletedArtifactsReviveV20,
           upgradeFromPreviousVersion: null,
         },
       },

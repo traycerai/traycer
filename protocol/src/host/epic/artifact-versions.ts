@@ -263,6 +263,52 @@ export type DeletedArtifactsListResponse = z.infer<
   typeof deletedArtifactsListResponseSchema
 >;
 
+/** A bounded page of the records-backed Deleted list. */
+export const deletedArtifactsListRequestSchemaV20 = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    cursor: z.string().min(1).nullable(),
+    limit: z.number().int().min(1).max(100),
+  }),
+);
+export type DeletedArtifactsListRequestV20 = z.infer<
+  typeof deletedArtifactsListRequestSchemaV20
+>;
+
+export const deletedArtifactsListResponseSchemaV20 = lazySchema(() =>
+  z.discriminatedUnion("source", [
+    z.object({
+      source: z.literal("legacy"),
+      entries: z.array(deletedArtifactEntrySchema),
+      nextCursor: z.null(),
+    }),
+    z.object({
+      source: z.literal("records"),
+      entries: z.array(
+        z.object({
+          artifactId: z.string().min(1),
+          deleteId: z.string().min(1),
+          deletedAt: z.number().int().nonnegative(),
+          title: z.string().nullable(),
+          kind: z.enum([
+            "spec",
+            "ticket",
+            "story",
+            "review",
+            "html",
+            "canvas",
+            "file",
+          ]),
+        }),
+      ),
+      nextCursor: z.string().min(1).nullable(),
+    }),
+  ]),
+);
+export type DeletedArtifactsListResponseV20 = z.infer<
+  typeof deletedArtifactsListResponseSchemaV20
+>;
+
 export const deletedArtifactsReadRequestSchema = lazySchema(() =>
   z.object({
     epicId: z.string().min(1),
@@ -281,26 +327,75 @@ export type DeletedArtifactsReadRequest = z.infer<
  * preview (markdown, which has its versions, and canvas), or a tombstone
  * that names no bytes.
  */
+const deletedReadHtml = lazySchema(() =>
+  z.object({
+    kind: z.literal("html"),
+    version: htmlArtifactVersionSelectionSchema,
+  }),
+);
+const deletedReadFile = lazySchema(() =>
+  z.object({
+    kind: z.literal("file"),
+    name: z.string(),
+    object: artifactObjectRefSchema.omit({ status: true }),
+  }),
+);
+const deletedReadUnavailable = lazySchema(() =>
+  z.object({
+    kind: z.literal("unavailable"),
+    reason: z.enum(["not_deleted", "unsupported_kind", "missing_blob"]),
+  }),
+);
+
 export const deletedArtifactsReadResponseSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    z.object({
-      kind: z.literal("html"),
-      version: htmlArtifactVersionSelectionSchema,
-    }),
-    z.object({
-      kind: z.literal("file"),
-      /** The file's name without its extension, as a live file's tile shows it. */
-      name: z.string(),
-      object: artifactObjectRefSchema.omit({ status: true }),
-    }),
-    z.object({
-      kind: z.literal("unavailable"),
-      reason: z.enum(["not_deleted", "unsupported_kind", "missing_blob"]),
-    }),
+    deletedReadHtml,
+    deletedReadFile,
+    deletedReadUnavailable,
   ]),
 );
 export type DeletedArtifactsReadResponse = z.infer<
   typeof deletedArtifactsReadResponseSchema
+>;
+
+export const deletedArtifactsReadRequestSchemaV20 = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    artifactId: z.string().min(1),
+    deleteId: z.string().min(1).nullable(),
+  }),
+);
+export type DeletedArtifactsReadRequestV20 = z.infer<
+  typeof deletedArtifactsReadRequestSchemaV20
+>;
+
+export const deletedArtifactsReadResponseSchemaV20 = lazySchema(() =>
+  z.union([
+    z.object({
+      source: z.literal("records"),
+      kind: z.literal("markdown"),
+      markdown: z.string(),
+    }),
+    z.object({
+      source: z.literal("records"),
+      kind: z.literal("unavailable"),
+      reason: z.enum([
+        "stale",
+        "not-deleted",
+        "invalid",
+        "notHeldOffline",
+        "removedByExpiry",
+        "noAccess",
+        "notStored",
+      ]),
+    }),
+    deletedReadHtml.extend({ source: z.literal("legacy") }),
+    deletedReadFile.extend({ source: z.literal("legacy") }),
+    deletedReadUnavailable.extend({ source: z.literal("legacy") }),
+  ]),
+);
+export type DeletedArtifactsReadResponseV20 = z.infer<
+  typeof deletedArtifactsReadResponseSchemaV20
 >;
 
 export const deletedArtifactsReviveRequestSchema = lazySchema(() =>
@@ -366,6 +461,34 @@ export const deletedArtifactsReviveResponseSchema = lazySchema(() =>
 );
 export type DeletedArtifactsReviveResponse = z.infer<
   typeof deletedArtifactsReviveResponseSchema
+>;
+
+export const deletedArtifactsReviveRequestSchemaV20 = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    artifactId: z.string().min(1),
+    deleteId: z.string().min(1).nullable(),
+  }),
+);
+export type DeletedArtifactsReviveRequestV20 = z.infer<
+  typeof deletedArtifactsReviveRequestSchemaV20
+>;
+
+export const deletedArtifactsReviveResponseSchemaV20 = lazySchema(() =>
+  z.discriminatedUnion("source", [
+    deletedArtifactsReviveResponseSchema.extend({
+      source: z.literal("legacy"),
+    }),
+    z.object({
+      source: z.literal("records"),
+      status: z.enum(["queued", "already-live", "stale"]),
+      artifactId: z.string().min(1),
+      deleteId: z.string().min(1),
+    }),
+  ]),
+);
+export type DeletedArtifactsReviveResponseV20 = z.infer<
+  typeof deletedArtifactsReviveResponseSchemaV20
 >;
 
 export const MAX_ARTIFACT_VERSION_RETENTION_DAYS = 3650;

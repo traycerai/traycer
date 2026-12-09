@@ -1903,6 +1903,15 @@ function emitChatSnapshotWithMessages(input: {
   });
 }
 
+/** Opens the dock's Sandboxes row, which starts collapsed. */
+async function expandDockSandboxes(): Promise<void> {
+  fireEvent.click(
+    within(await screen.findByTestId("sandboxes-panel")).getByRole("button", {
+      expanded: false,
+    }),
+  );
+}
+
 function testWorktreeBinding(): WorktreeBinding {
   return {
     entries: [
@@ -8700,6 +8709,7 @@ describe("<ChatTile />", () => {
         role === "owner"
           ? ["Open box-made", "Suspend box-made", "Destroy box-made"]
           : ["Open box-made"];
+      await expandDockSandboxes();
       await waitFor(() => {
         for (const surface of ["sandbox-created-card", "chat-sandboxes-row"]) {
           expect(
@@ -8827,6 +8837,7 @@ describe("<ChatTile />", () => {
     render(chatTileTestTree(queryClient, true, CHAT_ARTIFACT));
     await waitForChatTileLoaded();
     snapshotFor("owner");
+    await expandDockSandboxes();
     await waitFor(() => expectOffered(ownerActions));
 
     // A Suspend that fails leaves the owner its Retry and Details.

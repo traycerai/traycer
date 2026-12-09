@@ -287,11 +287,16 @@ vi.mock("@/components/ui/select", () => ({
 }));
 
 vi.mock("@/lib/host", () => {
-  // What the environment status lifecycle reads, at the real directory's types.
+  // What the environment status lifecycle and the host chip read, at the real
+  // directory's types.
   const reads = {
     findById: () => null,
     onChange: () => ({ dispose: () => undefined }),
-  } satisfies Pick<HostDirectoryService, "findById" | "onChange">;
+    getLocalHostId: () => null,
+  } satisfies Pick<
+    HostDirectoryService,
+    "findById" | "onChange" | "getLocalHostId"
+  >;
   return {
     useHostBinding: () => ({
       directory: { selectById: mocks.selectHost, ...reads },
