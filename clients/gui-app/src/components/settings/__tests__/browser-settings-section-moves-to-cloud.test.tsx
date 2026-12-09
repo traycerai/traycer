@@ -2,7 +2,12 @@ import "../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { ChatAutoArchiveSettingsRow } from "@/components/settings/panels/chat-auto-archive-settings-row";
+import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { BrowserSettingsSection } from "@/components/settings/browser-settings-section";
 import {
   SettingsDefaultHost,
@@ -89,6 +94,15 @@ function SettingsPage(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (original) => ({
+  ...(await original<typeof import("@/hooks/chats/use-cloud-chat-queries")>()),
+  useCloudChatViewerId: () => "user-me",
+}));
+
+beforeAll(() => {
+  settleProcessHostRpcTierPlan(poolEntry);
+});
+
 describe("<BrowserSettingsSection /> when the app moves from a computer to Traycer cloud", () => {
   afterEach(() => {
     cleanup();
@@ -97,17 +111,24 @@ describe("<BrowserSettingsSection /> when the app moves from a computer to Trayc
     useSettingsStore.setState({ browserDevOrigins: [] });
   });
 
-  it("names no computer it has left and offers Connect a computer", async () => {
+  it("names no computer it has left, offers Connect a computer, and gives no read failure a computer-needed error", async () => {
     vi.useFakeTimers();
     const authority = mountTestSelectionAuthority({
       hosts: [COMPUTER_A],
       readyComputers: [COMPUTER_A.hostId],
     });
+    for (const peer of [COMPUTER_A.hostId, POOL_HOST_ID]) {
+      recordNegotiatedHostMethods(peer, [
+        "chatAutoArchive.get",
+        "chatAutoArchive.set",
+      ]);
+    }
     render(
       <QueryClientProvider client={new QueryClient()}>
         <HostRuntimeTestProvider>
           <SettingsPage>
             <BrowserSettingsSection agentOpenedTabsRow={null} />
+            <ChatAutoArchiveSettingsRow />
           </SettingsPage>
         </HostRuntimeTestProvider>
       </QueryClientProvider>,
@@ -127,6 +148,7 @@ describe("<BrowserSettingsSection /> when the app moves from a computer to Trayc
       await vi.advanceTimersByTimeAsync(60_000);
     });
 
+    expect(screen.getByText("Archive idle agents automatically")).toBeTruthy();
     expect(authority.snapshot().servingPeer).toMatchObject({ kind: "pool" });
     expect(screen.queryByText(/Can't reach/)).toBeNull();
     expect(document.body.textContent).not.toContain(COMPUTER_A.hostId);
