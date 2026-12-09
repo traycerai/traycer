@@ -89,6 +89,20 @@
             android:name=".HostPageLinkService"
             android:exported="false" />
 
+        <!--
+            Firebase draws every push that carries a `notification` block -
+            in the background itself, and in the foreground through the push
+            plugin, which reuses Firebase's builder - and takes its small icon
+            and tint from these two entries. Without them it falls back to the
+            launcher icon, whose opaque background leaves a blank silhouette.
+        -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_traycer" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/notification_accent" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
