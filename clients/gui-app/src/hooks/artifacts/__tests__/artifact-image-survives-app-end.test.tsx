@@ -114,7 +114,9 @@ async function startOwedWorld(
   withImage: boolean,
 ): Promise<OwedWorld> {
   const world = await startWorld({ name, userId, makeBody: bodyOf(withImage) });
-  // The registry loads the journal's observer of owed images lazily.
+  // The paste hook, which hands images to the owner, loads the observer that
+  // keeps them on the device; the first open's restore imports it too.
+  await import("@/hooks/artifacts/use-artifact-image-paste");
   await vi.dynamicImportSettled();
   const owner = await import("@/lib/artifacts/owed-artifact-images");
   const support =
