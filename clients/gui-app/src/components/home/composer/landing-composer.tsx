@@ -114,6 +114,7 @@ import {
   landingRowIsForeign,
   useLandingDraftNamedHostId,
   useLandingDraftRunSelection,
+  isOpenLandingDraft,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -191,10 +192,12 @@ import { useIntroChoiceSubmit } from "@/components/task-bots/intro-choices";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import {
   introDraftMarker,
+  introDraftOwnerNow,
   introDraftPinsOwner,
   useIntroDraft,
   useIntroDraftOwner,
 } from "@/components/task-bots/intro-drafts";
+import { newTaskSendHold } from "@/components/task-bots/new-conversation-actions";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { ComposerUploadProgressNotice } from "@/components/home/composer/composer-upload-progress-notice";
 import {
@@ -1343,8 +1346,10 @@ function ComputerLandingComposer(
         try {
           // A draft opened for an environment keeps that environment's owner.
           const ownerResolution = introDraftPinsOwner(draftId)
-            ? owner
-            : actions.resolveOwnerForCreate(owner);
+            ? introDraftOwnerNow(draftId, placementOwner)
+            : actions.resolveOwnerForCreate(
+                introDraftOwnerNow(draftId, placementOwner),
+              );
           const resolvedOwner =
             ownerResolution instanceof Promise
               ? await ownerResolution
@@ -1412,7 +1417,7 @@ function ComputerLandingComposer(
       captureSetupTaskOrigin,
       composerSurfaceKey,
       draftId,
-      owner,
+      placementOwner,
       pickerStore,
       raiseHostNotice,
       raiseSendRefusal,
@@ -1475,7 +1480,7 @@ function ComputerLandingComposer(
         editor: editorRef.current,
         slashCatalog: pickerStore.getState().knownSlashCommands,
         toolbar,
-        owner,
+        owner: introDraftOwnerNow(draftId, placementOwner),
         settled: null,
       });
       // Nothing was created when a refusal comes back - the draft, its content
@@ -1494,7 +1499,7 @@ function ComputerLandingComposer(
       captureSetupTaskOrigin,
       canSubmit,
       draftId,
-      owner,
+      placementOwner,
       pickerStore,
       composerSurfaceKey,
       raiseHostNotice,
@@ -1511,11 +1516,14 @@ function ComputerLandingComposer(
    * on the computer and sandbox this send would use, every time its text is
    * sent.
    */
-  const admitThenSend = useCallback(
-    (send: () => boolean | Promise<boolean>): boolean | Promise<boolean> => {
+  const admitAndSend = useCallback(
+    (
+      sendingDraftId: string | null,
+      send: () => boolean | Promise<boolean>,
+    ): boolean | Promise<boolean> => {
       const staged = readStagedSandbox(composerSurfaceKey);
       const admission = actions.admitIntroDraft(
-        draftId ?? createdUnboundDraftIdRef.current,
+        sendingDraftId,
         staged !== null && staged.phase !== "handoff"
           ? {
               teamId:
@@ -1540,7 +1548,31 @@ function ComputerLandingComposer(
         ? admission.then(admitted)
         : admitted(admission);
     },
-    [actions, composerSurfaceKey, draftId, raiseHostNotice],
+    [actions, composerSurfaceKey, raiseHostNotice],
+  );
+  /** `send`, admitted (`admitAndSend`) once its draft may go. */
+  const admitThenSend = useCallback(
+    (send: () => boolean | Promise<boolean>): boolean | Promise<boolean> => {
+      const sendingDraftId = draftId ?? createdUnboundDraftIdRef.current;
+      // A new task whose environment is still provisional waits for the
+      // environment directory first, a few seconds at most, so it is created
+      // under the environment it answers. Its text stays in the box; a second
+      // send while it waits sends nothing more, and one closed meanwhile is
+      // not sent.
+      const hold = newTaskSendHold(sendingDraftId);
+      if (hold !== null && sendingDraftId !== null) {
+        if (draftsWithHeldSend.has(sendingDraftId)) return false;
+        draftsWithHeldSend.add(sendingDraftId);
+        return hold.then(() => {
+          draftsWithHeldSend.delete(sendingDraftId);
+          return landingDraftOpenNow(sendingDraftId)
+            ? admitAndSend(sendingDraftId, send)
+            : false;
+        });
+      }
+      return admitAndSend(sendingDraftId, send);
+    },
+    [admitAndSend, draftId],
   );
   /** Whether the submit went ahead. */
   const handleSubmit = useCallback((): boolean | Promise<boolean> => {
@@ -1911,4 +1943,19 @@ function markerField(intro: LandingDraftIntro | null): {
   readonly intro?: LandingDraftIntro;
 } {
   return intro === null ? {} : { intro };
+}
+
+/**
+ * Drafts whose send is held for the environment directory: one held send per
+ * draft, whichever of its composer mounts asked.
+ */
+const draftsWithHeldSend = new Set<string>();
+
+/** Whether draft `draftId` is still open: not sent, closed or put away. */
+function landingDraftOpenNow(draftId: string | null): boolean {
+  if (draftId === null) return false;
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((candidate) => candidate.id === draftId);
+  return draft !== undefined && isOpenLandingDraft(draft);
 }

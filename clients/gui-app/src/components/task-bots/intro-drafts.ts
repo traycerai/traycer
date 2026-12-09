@@ -322,6 +322,30 @@ export function useIntroDraftOwner(
 ): LandingOwnerTeam | null {
   const intro = useIntroDraft(draftId);
   const teams = useAuthStore((state) => state.shareableTeams);
+  return introDraftOwner(intro, teams, composerOwner);
+}
+
+/**
+ * {@link useIntroDraftOwner} read now, for a send: a draft's environment can
+ * be confirmed between the last render and the send (a send held for the
+ * environment directory), and the send goes under the environment it has.
+ */
+export function introDraftOwnerNow(
+  draftId: string | null,
+  composerOwner: LandingOwnerTeam | null,
+): LandingOwnerTeam | null {
+  return introDraftOwner(
+    introDraftNow(draftId),
+    useAuthStore.getState().shareableTeams,
+    composerOwner,
+  );
+}
+
+function introDraftOwner(
+  intro: LandingDraftIntro | null,
+  teams: ReadonlyArray<{ readonly teamId: string; readonly slug: string }>,
+  composerOwner: LandingOwnerTeam | null,
+): LandingOwnerTeam | null {
   if (intro === null) return composerOwner;
   const environment = intro.environment;
   if (environment.bucket === "personal") return null;

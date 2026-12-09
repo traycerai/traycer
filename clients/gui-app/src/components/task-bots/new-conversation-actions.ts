@@ -9,6 +9,7 @@ import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { onNewDraftOpened } from "@/lib/drafts/new-draft-opened";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   markOpenedDraftAsNewTask,
   openIntroDraft,
@@ -77,9 +78,22 @@ let newTaskRequested: NewTaskOptions | null = null;
 /** Drafts opened as a new task before the shell published a target. */
 const draftsAwaitingNewTask = new Set<string>();
 
+/**
+ * How long a send from a new task whose environment is still provisional
+ * waits for the environment directory to answer before it goes out under
+ * what is known.
+ */
+export const NEW_TASK_SEND_HOLD_MS = 3_000;
+
+/** Sends held for the directory to answer, released once it has. */
+const heldSends = new Set<() => void>();
+
 export function registerNewTaskTarget(target: NewTaskTarget): () => void {
   useNewTaskTargetStore.setState({ current: target });
-  if (target.answered) confirmProvisionalNewTasks(target.spec);
+  if (target.answered) {
+    confirmProvisionalNewTasks(target.spec);
+    for (const release of [...heldSends]) release();
+  }
   for (const draftId of draftsAwaitingNewTask) markNewTask(draftId, target);
   draftsAwaitingNewTask.clear();
   const requested = newTaskRequested;
@@ -96,6 +110,32 @@ export function registerNewTaskTarget(target: NewTaskTarget): () => void {
 
 function markNewTask(draftId: string, target: NewTaskTarget): void {
   markOpenedDraftAsNewTask(draftId, target.spec, !target.answered);
+}
+
+/**
+ * What a send from draft `draftId` waits for first: `null` to go at once,
+ * else a promise that settles once the environment directory has answered
+ * (the draft then has the answered environment) or after
+ * {@link NEW_TASK_SEND_HOLD_MS}, when it goes out under what is known. Only a
+ * new task whose environment the opener set provisionally waits, and only
+ * while the directory has not answered.
+ */
+export function newTaskSendHold(draftId: string | null): Promise<void> | null {
+  if (draftId === null) return null;
+  const intro = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === draftId)?.intro;
+  if (intro?.kind !== "task" || intro.provisional !== true) return null;
+  if (useNewTaskTargetStore.getState().current?.answered === true) return null;
+  return new Promise<void>((resolve) => {
+    const release = (): void => {
+      heldSends.delete(release);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const timer = window.setTimeout(release, NEW_TASK_SEND_HOLD_MS);
+    heldSends.add(release);
+  });
 }
 
 /** `replace`: the new task takes the place of the entry being left. */
