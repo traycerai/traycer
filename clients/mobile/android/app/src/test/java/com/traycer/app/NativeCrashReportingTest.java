@@ -11,6 +11,7 @@ import static org.junit.Assert.assertTrue;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
+import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
@@ -899,6 +900,24 @@ public class NativeCrashReportingTest {
         SentryAndroidOptions options = configured(context);
         ShadowActivityManager.reset();
         assertPageKept(sendPageExit(options, tombstoneAt(options)));
+    }
+
+    @Test
+    public void recordMemoryPressure_addsOneEntryThatLeavesAndSkipsUiHidden() throws Exception {
+        init(config("abc123"), null);
+        Sentry.configureScope(scope -> scope.clearBreadcrumbs());
+
+        NativeCrashReporting.recordMemoryPressure(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+        Sentry.configureScope(scope -> assertTrue(scope.getBreadcrumbs().isEmpty()));
+
+        NativeCrashReporting.recordMemoryPressure(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND);
+        Sentry.configureScope(scope -> assertEquals(1, scope.getBreadcrumbs().size()));
+        SentryEvent event = new SentryEvent();
+        event.setBreadcrumbs(Collections.singletonList(lastBreadcrumb()));
+        List<Breadcrumb> kept = CrashReportProjection.project(event).getBreadcrumbs();
+        assertEquals(1, kept.size());
+        assertEquals("memory.pressure", kept.get(0).getCategory());
+        assertEquals(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND, kept.get(0).getData("level"));
     }
 
     @Test

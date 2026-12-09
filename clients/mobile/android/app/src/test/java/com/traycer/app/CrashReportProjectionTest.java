@@ -6,6 +6,7 @@ import static org.junit.Assert.fail;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import android.content.ComponentCallbacks2;
 import io.sentry.Breadcrumb;
 import io.sentry.JsonSerializer;
 import io.sentry.SentryEvent;
@@ -29,6 +30,7 @@ import io.sentry.protocol.SentryStackTrace;
 import io.sentry.protocol.SentryThread;
 import io.sentry.protocol.User;
 import java.io.IOException;
+import java.io.StringReader;
 import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -496,6 +498,53 @@ public class CrashReportProjectionTest {
         assertEquals(2, kept.getJSONObject("data").length());
     }
 
+    @Test
+    public void project_keepsAMemoryPressureEntryAsTheTrimLevelAndItsTime() throws Exception {
+        SentryEvent event = new SentryEvent(EVENT_TIME);
+        event.setBreadcrumbs(Collections.singletonList(
+                CrashReportProjection.memoryPressure(BREADCRUMB_TIME, ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)));
+        assertSameJson(memoryPressureJson(15), onlyBreadcrumb(CrashReportProjection.project(event)));
+    }
+
+    @Test
+    public void project_writesAMemoryPressureEntryAnewWithoutItsExtras() throws Exception {
+        Breadcrumb breadcrumb = new Breadcrumb(BREADCRUMB_TIME);
+        breadcrumb.setType("default");
+        breadcrumb.setCategory("memory.pressure");
+        breadcrumb.setLevel(SentryLevel.ERROR);
+        breadcrumb.setMessage("opened home");
+        breadcrumb.setOrigin("auto.component");
+        breadcrumb.setData("level", 15);
+        breadcrumb.setData("url", "https://secret.example/path");
+        SentryEvent event = new SentryEvent(EVENT_TIME);
+        event.setBreadcrumbs(Collections.singletonList(breadcrumb));
+        assertSameJson(memoryPressureJson(15), onlyBreadcrumb(CrashReportProjection.project(event)));
+    }
+
+    @Test
+    public void project_dropsAMemoryPressureEntryWhoseLevelIsNotAWholeNumber() throws Exception {
+        for (Object level : new Object[] {"warning", 15.0, null}) {
+            Breadcrumb breadcrumb = new Breadcrumb(BREADCRUMB_TIME);
+            breadcrumb.setCategory("memory.pressure");
+            if (level != null) breadcrumb.setData("level", level);
+            assertNoBreadcrumb(breadcrumb);
+        }
+    }
+
+    @Test
+    public void project_keepsAMemoryPressureEntryTheSdkReadsBackFromDisk() throws Exception {
+        JsonSerializer serializer = new JsonSerializer(new SentryOptions());
+        StringWriter written = new StringWriter();
+        serializer.serialize(
+                CrashReportProjection.memoryPressure(BREADCRUMB_TIME, ComponentCallbacks2.TRIM_MEMORY_BACKGROUND),
+                written);
+        Breadcrumb persisted = serializer.deserialize(new StringReader(written.toString()), Breadcrumb.class);
+
+        SentryEvent event = new SentryEvent(EVENT_TIME);
+        event.setBreadcrumbs(Collections.singletonList(persisted));
+        assertSameJson(memoryPressureJson(40), onlyBreadcrumb(CrashReportProjection.project(event)));
+    }
+
     /** The report, then the same fields after the projection, which is what leaves. */
     private static void assertReported(
             SentryEvent event,
@@ -539,6 +588,21 @@ public class CrashReportProjectionTest {
         SentryEvent event = new SentryEvent(EVENT_TIME);
         event.setBreadcrumbs(Collections.singletonList(breadcrumb));
         assertFalse(json(CrashReportProjection.project(event)).has("breadcrumbs"));
+    }
+
+    private static JSONObject onlyBreadcrumb(SentryEvent projected) throws Exception {
+        JSONArray breadcrumbs = json(projected).getJSONArray("breadcrumbs");
+        assertEquals(1, breadcrumbs.length());
+        return breadcrumbs.getJSONObject(0);
+    }
+
+    private static JSONObject memoryPressureJson(int trimLevel) throws Exception {
+        return new JSONObject()
+                .put("timestamp", timestamp(BREADCRUMB_TIME))
+                .put("type", "system")
+                .put("category", "memory.pressure")
+                .put("level", "info")
+                .put("data", new JSONObject().put("level", trimLevel));
     }
 
     private static SentryEvent loadedEvent() {
