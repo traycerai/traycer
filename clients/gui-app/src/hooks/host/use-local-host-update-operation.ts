@@ -168,13 +168,12 @@ export function useLocalHostUpdateOperation(): LocalHostUpdateOperation {
   // owns it jointly with the Overview so the two surfaces cannot disagree about
   // one host in the one window this arm exists for.
   //
-  // THE COST, owned here rather than left implicit: this tick re-renders the
-  // landing banner once a second for as long as it is mounted, whether or not
-  // any update is running, and it is unconditional because the record it ages
-  // can appear without anything else changing. Accepted — the banner is cheap
-  // and the record leg cannot be correct without a clock nobody refreshes. It
-  // buys nothing on the wire leg, which no longer reads it at all.
-  const nowMs = useNowMs(LOCAL_RECORD_TICK_MS);
+  // It ticks only while there is a record to age: `projectLocalUpdate` reads
+  // `recordNowMs` only for a record observation, and a record arriving is a
+  // query change that re-renders this hook, whose first read then takes the
+  // time afresh. With no record the banner re-renders for nothing else. It
+  // buys nothing on the wire leg, which does not read it at all.
+  const nowMs = useNowMs(LOCAL_RECORD_TICK_MS, recordObservation !== null);
   const { view } = projectLocalUpdate({
     wire: observation,
     record: recordObservation,

@@ -112,7 +112,7 @@ function SetupSettingsBody(
     (SetupSelection & { readonly entry: SettingsReviewEntry }) | null
   >(null);
   const { rebuild, useBuild } = useSandboxSetupBuildActions(environmentId);
-  const now = useNowMs(30_000);
+  const now = useNowMs(30_000, true);
   const reviewedPlatform = editableSetup(platforms, review);
   if (review !== null && reviewedPlatform === undefined) setReview(null);
   return (

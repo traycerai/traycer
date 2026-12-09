@@ -56,7 +56,7 @@ vi.mock("sonner", () => ({
   },
 }));
 
-import type { ReactNode } from "react";
+import { Profiler, type ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -1002,6 +1002,63 @@ describe("HostOverviewPanel — probed local liveness on the record leg (Ticket 
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("HostOverviewPanel — the 1s tick runs only while there is a record to age", () => {
+  it("does not re-render over time with no attempt record", async () => {
+    vi.useFakeTimers();
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      overrideHandlers: {
+        // The page re-asks every 2 s until the host answers this.
+        "host.previousAccount.read": () => ({ held: false }),
+      },
+    });
+    hostBindingMock.current = bindingWith(fixture.client);
+    // No client for the scope, so nothing polls the host and the record clock
+    // is the only thing left that could re-render the page.
+    scopeOverrides.current = {
+      ...scopeFrom("host-a", fixture),
+      status: "unreachable",
+      client: null,
+    };
+    let commits = 0;
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: { queries: { retry: false, gcTime: 0 } },
+          })
+        }
+      >
+        <RunnerHostProvider
+          runnerHost={makeRunnerHost(
+            buildOverviewManagement({
+              getHostControllerStatus: vi.fn(() =>
+                Promise.resolve(LOCAL_CONTROLLER_STATUS_BASE),
+              ),
+            }),
+          )}
+        >
+          <Profiler
+            id="overview"
+            onRender={() => {
+              commits += 1;
+            }}
+          >
+            <HostSettingsPanel />
+          </Profiler>
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(commits).toBeGreaterThan(0);
+
+    commits = 0;
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(commits).toBe(0);
   });
 });
 

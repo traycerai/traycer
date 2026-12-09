@@ -841,11 +841,14 @@ export function HostOverviewPanel(props: {
   // "Last seen", dropped the page-wide gate, and disengaged the very
   // accelerator that was supposed to keep ahead of it, once per cycle.
   //
-  // What remains is a render per second while this page is open, which is
-  // accepted: the record leg cannot be correct without it, and the surfaces it
-  // re-renders are already re-rendering on a 2 s poll during the window that
-  // matters.
-  const nowMs = useNowMs(LOCAL_RECORD_TICK_MS);
+  // What remains is a render per second while there is a record to age, which
+  // is accepted: the record leg cannot be correct without it, and the surfaces
+  // it re-renders are already re-rendering on a 2 s poll during the window
+  // that matters. With no record the projection never reads this clock.
+  const nowMs = useNowMs(
+    LOCAL_RECORD_TICK_MS,
+    localAttemptObservation !== null,
+  );
   // ONE precedence-plus-projection, shared with the landing banner's hook
   // (`projectLocalUpdate`). This page used to call `projectFleetUpdateView`
   // directly with the wire observation alone, so the two surfaces held

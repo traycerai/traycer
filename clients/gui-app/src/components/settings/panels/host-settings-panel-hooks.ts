@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
   IRunnerHost,
   LocalHostSnapshot,
 } from "@traycer-clients/shared/platform/runner-host";
+import { isDocumentVisible } from "@/lib/dom/document-visibility";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 
 /**
@@ -23,19 +24,71 @@ import { startVisibleInterval } from "@/lib/dom/visible-interval";
  * `Date.now()` call during render is impure and, worse, does not re-render on
  * its own, so a component whose only remaining input is the passage of time
  * would simply stop updating.
+ *
+ * `active` says whether anything reads the clock now: a reading on screen, or
+ * a deadline being aged. While it is false the clock neither ticks nor
+ * re-renders; the first read after that takes the time afresh in the same
+ * render, so a reading shown again never paints an old time, and the ticks
+ * resume from there.
  */
-export function useNowMs(intervalMs: number): number {
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    return startVisibleInterval({
-      tick: () => {
-        setNowMs(Date.now());
-      },
-      intervalMs,
-      fireOnShow: true,
-    });
-  }, [intervalMs]);
-  return nowMs;
+export function useNowMs(intervalMs: number, active: boolean): number {
+  const clock = useMemo(() => createNowClock(intervalMs), [intervalMs]);
+  return useSyncExternalStore(
+    active ? clock.subscribe : subscribeNever,
+    clock.read,
+  );
+}
+
+interface NowClock {
+  readonly subscribe: (onTick: () => void) => () => void;
+  readonly read: () => number;
+}
+
+/**
+ * The time a `useNowMs` reader last saw. A read while unsubscribed that is a
+ * whole interval old takes the time again, which is what a tick would have
+ * done; a read while subscribed is the last tick's, as before. A subscription
+ * ticks first one interval after the time it holds was taken, as a clock that
+ * had kept ticking would have, so the reading is never older than one
+ * interval, also when it is shown again within one.
+ */
+function createNowClock(intervalMs: number): NowClock {
+  let nowMs = Date.now();
+  let subscribed = false;
+  return {
+    subscribe: (onTick) => {
+      subscribed = true;
+      const tick = (): void => {
+        nowMs = Date.now();
+        onTick();
+      };
+      let stopTicking: (() => void) | null = null;
+      const firstTick = window.setTimeout(
+        () => {
+          if (isDocumentVisible()) tick();
+          stopTicking = startVisibleInterval({
+            tick,
+            intervalMs,
+            fireOnShow: true,
+          });
+        },
+        Math.max(0, intervalMs - (Date.now() - nowMs)),
+      );
+      return () => {
+        subscribed = false;
+        window.clearTimeout(firstTick);
+        stopTicking?.();
+      };
+    },
+    read: () => {
+      if (!subscribed && Date.now() - nowMs >= intervalMs) nowMs = Date.now();
+      return nowMs;
+    },
+  };
+}
+
+function subscribeNever(): () => void {
+  return () => undefined;
 }
 
 export function readLocalHostSnapshot(
