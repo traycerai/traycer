@@ -15,7 +15,11 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { ChatMessages } from "@/components/chat/chat-messages";
+import {
+  CHAT_ANCHOR_SETTLE_FALLBACK_MS,
+  ChatMessages,
+  type ChatMessageScrollRequest,
+} from "@/components/chat/chat-messages";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import {
@@ -43,6 +47,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 import {
   advanceLegendListFrames,
+  advanceLegendListTime,
   installLegendListTestClock,
   installLegendListViewportMetrics,
   listItemShellFor,
@@ -103,6 +108,7 @@ function sendTool(id: string, message: string): ToolSegment {
  */
 
 interface SceneProps {
+  readonly scrollRequest: ChatMessageScrollRequest | null;
   readonly oldHistory: ChatOldHistory | null;
   readonly messages: readonly ChatMessage[];
 }
@@ -146,7 +152,7 @@ function Scene(props: SceneProps): ReactElement {
               instanceId="instance-fold"
               visible
               systemOverlayActive={false}
-              scrollRequest={null}
+              scrollRequest={props.scrollRequest}
               onScrollRequestSettled={null}
               onReaderMoved={null}
               layoutHandleRef={null}
@@ -264,7 +270,7 @@ function scene(
   oldHistory: ChatOldHistory | null,
   messages: readonly ChatMessage[],
 ): SceneProps {
-  return { oldHistory, messages };
+  return { oldHistory, messages, scrollRequest: null };
 }
 
 function rowOf(messageId: string): HTMLElement | null {
@@ -451,6 +457,65 @@ describe("an old chat once the person writes again", () => {
 
     expect(screen.queryByText("Sending now")).not.toBeNull();
     expect(screen.queryByText("Old answer prose")).toBeNull();
+  });
+
+  it("opens the fold when a cross-tile jump names a message it holds, and then lands on it", async () => {
+    const view = mount(scene(FOLDED, TRANSCRIPT));
+    await settle();
+    expect(screen.queryByText("Old answer prose")).toBeNull();
+
+    view.update({
+      scrollRequest: {
+        kind: "message",
+        messageId: "message-1",
+        blockId: null,
+        requestId: 7,
+      },
+    });
+    await settle();
+    await act(async () => {
+      await advanceLegendListTime(CHAT_ANCHOR_SETTLE_FALLBACK_MS + 150);
+    });
+
+    expect(screen.queryByText("Old answer prose")).not.toBeNull();
+    expect(rowOf("message-1")).not.toBeNull();
+  });
+
+  it("opens the fold when a jump to a boundary names a row it holds", async () => {
+    const view = mount(scene(FOLDED, TRANSCRIPT));
+    await settle();
+    expect(screen.queryByText("Old question")).toBeNull();
+
+    view.update({
+      scrollRequest: { kind: "boundary", rowId: "message-0", requestId: 8 },
+    });
+    await settle();
+    await act(async () => {
+      await advanceLegendListTime(CHAT_ANCHOR_SETTLE_FALLBACK_MS + 150);
+    });
+
+    expect(screen.queryByText("Old question")).not.toBeNull();
+  });
+
+  it("leaves the fold closed for a jump to a row below the cut", async () => {
+    const view = mount(scene(FOLDED, TRANSCRIPT));
+    await settle();
+
+    view.update({
+      scrollRequest: {
+        kind: "message",
+        messageId: "message-3",
+        blockId: null,
+        requestId: 9,
+      },
+    });
+    await settle();
+    await act(async () => {
+      await advanceLegendListTime(CHAT_ANCHOR_SETTLE_FALLBACK_MS + 150);
+    });
+
+    expect(screen.queryByText("Old answer prose")).toBeNull();
+    expect(screen.queryByText("New bubble reply")).not.toBeNull();
   });
 });
 
