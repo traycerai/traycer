@@ -2401,6 +2401,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       pick: PERSONAL_PICK,
       state: { kind: "ready" as const, status: personalStatus },
       hostName: "dev-box",
+      line: null,
       localOverrides: NO_OVERRIDES,
       hostId: HOST_ID,
       client,
