@@ -111,19 +111,15 @@ describe("<UsageSummaryPanel /> owner scope", () => {
     });
   });
 
-  it("defaults to My usage and offers team usage separately on a compatible host", async () => {
+  it("offers My usage before the team option", async () => {
     const user = userEvent.setup();
-    const { requests } = renderPanel({
+    renderPanel({
       kind: "picker",
       options: buildUsageOwnerOptions(ENVIRONMENTS, true),
       defaultOwner: { kind: "mine" },
     });
 
     await screen.findByTestId("usage-cost-figure");
-    expect(requests.map((request) => request.owner)).toEqual([
-      { kind: "mine" },
-      { kind: "mine" },
-    ]);
     const picker = screen.getByTestId("usage-owner-picker");
     expect(picker.textContent).toContain("My usage");
     await user.click(picker);

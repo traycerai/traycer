@@ -167,6 +167,25 @@ describe("<UsageSettingsPanel /> owner scope", () => {
     }
   });
 
+  it("defaults to My usage on host.usage.summary@4 without reading the host's environment", async () => {
+    negotiate(4);
+    const { requests } = renderPanel();
+
+    await screen.findByTestId("usage-cost-figure");
+    expect(
+      screen.getByRole("combobox", { name: "Usage for" }).textContent,
+    ).toBe("My usage");
+    expect(
+      requests
+        .map(({ owner, windowDays }) => ({ owner, windowDays }))
+        .sort((a, b) => a.windowDays - b.windowDays),
+    ).toEqual([
+      { owner: { kind: "mine" }, windowDays: 30 },
+      { owner: { kind: "mine" }, windowDays: 365 },
+    ]);
+    expect(status.calls).toBe(0);
+  });
+
   it("hides the picker and reads No environment on host.usage.summary@2", async () => {
     negotiate(2);
     const { requests } = renderPanel();
