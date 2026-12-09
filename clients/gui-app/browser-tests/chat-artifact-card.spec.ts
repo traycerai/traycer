@@ -381,6 +381,32 @@ async function collapsedInnerDisclosure(page: Page) {
     await scrollTranscriptTo(page, top);
     if ((await outer.count()) > 0) break;
   }
+  // A mounted virtual row can still be settling after the wheel. Bring the
+  // header into view first, then wait for its actual click point to hold.
+  await outer.scrollIntoViewIfNeeded();
+  await expect
+    .poll(() =>
+      outer.evaluate(async (element) => {
+        const clickPoint = () => {
+          const rect = element.getBoundingClientRect();
+          return {
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+          };
+        };
+        const before = clickPoint();
+        await new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        });
+        const after = clickPoint();
+        return (
+          Math.abs(after.x - before.x) < 0.5 &&
+          Math.abs(after.y - before.y) < 0.5 &&
+          element.contains(document.elementFromPoint(after.x, after.y))
+        );
+      }),
+    )
+    .toBe(true);
   await outer.click();
   return { outer, inner: triggerOf("Inner") };
 }
@@ -460,7 +486,14 @@ test("a resize after an unannounced scrollIntoView keeps the revealed header", a
 }) => {
   const { inner } = await collapsedInnerDisclosure(page);
   const scroller = page.locator(transcriptNode());
-  const originalTop = await scroller.evaluate((node) => node.scrollTop);
+  // Opening Nester can leave the transcript partway to Inner. Start at the
+  // top so the browser has room to make a distinct, unannounced move.
+  await expect
+    .poll(async () => {
+      await scrollTranscriptTo(page, 0);
+      return scroller.evaluate((node) => node.scrollTop);
+    })
+    .toBe(0);
   const revealed = await inner.evaluate((element, selector) => {
     const node = element.closest(selector);
     if (node === null) throw new Error("no transcript scroller");
@@ -470,7 +503,7 @@ test("a resize after an unannounced scrollIntoView keeps the revealed header", a
       headerTop: element.getBoundingClientRect().top,
     };
   }, transcriptNode());
-  expect(revealed.scrollTop - originalTop).toBeGreaterThan(100);
+  expect(revealed.scrollTop).toBeGreaterThan(100);
   await nextFrames(page, 4);
 
   const heightBefore = await scroller.evaluate((node) => node.scrollHeight);
