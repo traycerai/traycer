@@ -1027,7 +1027,7 @@ describe("<DesktopDialogHost />", () => {
 
     fireEvent.click(screen.getByRole("combobox"));
     expect(
-      await screen.findByRole("option", { name: "Start page (current)" }),
+      await screen.findByRole("option", { name: "New task (current)" }),
     ).not.toBeNull();
     expect(screen.queryByRole("option", { name: "/ (current)" })).toBeNull();
   });
