@@ -2162,6 +2162,29 @@ describe("RemoteSession pending unary dispatch provenance", () => {
       }
     });
 
+    it("sends a key the host did not advertise unkeyed, and does not resend it", async () => {
+      const { relay, session, settled, failArrival } = await setup(
+        [],
+        "write-key",
+        1,
+      );
+      try {
+        await failArrival(1);
+        const outcome = await settled;
+        if (!("error" in outcome)) throw new Error("expected a rejection");
+        expect(outcome.error).toBeInstanceOf(HostRpcError);
+        expect(outcome.error).not.toBeInstanceOf(RetryableTransportError);
+        expect(outcome.error).toMatchObject({
+          fatalDetails: { code: "TASK_READ_UNAVAILABLE", retryable: true },
+        });
+        expect(relay.unaryRequests.map((r) => r.idempotencyKey)).toEqual([
+          null,
+        ]);
+      } finally {
+        session.close();
+      }
+    });
+
     it("ends a keyed request after the retry budget as possibly applied", async () => {
       const { relay, session, settled, failArrival } = await setup(
         [UNARY_CAPABILITY_IDEMPOTENCY_KEY],
