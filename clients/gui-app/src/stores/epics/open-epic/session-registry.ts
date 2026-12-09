@@ -355,7 +355,14 @@ interface HeldBodyRestoreState {
   /** Settles when the take answers, or at the window's bound. */
   readonly installsHeld: Promise<void>;
   readonly openInstalls: () => void;
-  /** Starts the window's bound; once only. */
+  /**
+   * Whether the bound covers placing the edits as well as reading them: an
+   * open body is read-only only for the restore, so its whole window is
+   * bounded. On a first open the body is not writable before its first
+   * install anyway, so only the read is bounded.
+   */
+  readonly boundsPlacement: boolean;
+  /** Starts a bound for this take, unless one is running. */
   readonly startBound: () => void;
   readonly endBound: () => void;
   settled: boolean;
@@ -368,10 +375,13 @@ interface HeldBodyRestoreState {
 }
 
 /**
- * The longest a restore keeps its bodies unopened or read-only. A device
- * read takes milliseconds; a storage engine or server that stops answering
- * must not keep the person from typing, and what is not placed by then stays
- * on the device for the next open.
+ * The longest a restore waits. On a first open it bounds reading the kept
+ * edits from the device: a read takes milliseconds, and a storage engine that
+ * stops answering must not keep the document from opening. Edits read in time
+ * are placed by the first install whenever it comes. For a body already open
+ * it bounds the whole window, read and placement, because that body is
+ * read-only only for the restore. What is not placed in time stays on the
+ * device for the next open.
  */
 const HELD_BODY_RESTORE_HOLD_MS = 5_000;
 
@@ -1728,13 +1738,16 @@ export class OpenEpicSessionRegistry {
         handle.holdBodyInstallsUntil?.(current.installsHeld);
       return;
     }
-    const state = this.heldBodyRestoreState(userId);
+    const state = this.heldBodyRestoreState(userId, false);
     this.heldBodyRestores.set(epicId, state);
     handle.holdBodyInstallsUntil?.(state.installsHeld);
     this.takeHeldBodies(handle, state);
   }
 
-  private heldBodyRestoreState(userId: string): HeldBodyRestoreState {
+  private heldBodyRestoreState(
+    userId: string,
+    boundsPlacement: boolean,
+  ): HeldBodyRestoreState {
     let openInstalls = (): void => {};
     let bound: { cancel(): void } | null = null;
     const state: HeldBodyRestoreState = {
@@ -1745,6 +1758,7 @@ export class OpenEpicSessionRegistry {
       openInstalls: () => {
         openInstalls();
       },
+      boundsPlacement,
       startBound: () => {
         bound ??= this.environment.scheduler.schedule(
           HELD_BODY_RESTORE_HOLD_MS,
@@ -1757,6 +1771,8 @@ export class OpenEpicSessionRegistry {
       },
       endBound: () => {
         bound?.cancel();
+        // A later take, after a composition gave the records back, arms its own.
+        bound = null;
       },
       settled: false,
       again: false,
@@ -1779,6 +1795,9 @@ export class OpenEpicSessionRegistry {
     void journal.take(state.userId, epicId).then(
       (restore) => {
         state.settled = true;
+        // On a first open the bound covered the read; the first install places
+        // what was read in time whenever it comes.
+        if (!state.boundsPlacement && !state.expired) state.endBound();
         this.sessions.transact(() => {
           if (restore !== null) this.placeHeldBodyRestore(state, restore);
           if (!state.again) return;
@@ -1828,7 +1847,7 @@ export class OpenEpicSessionRegistry {
   }
 
   private startRetake(live: OpenEpicStoreHandle, accountSubject: string) {
-    const state = this.heldBodyRestoreState(accountSubject);
+    const state = this.heldBodyRestoreState(accountSubject, true);
     // Its take waits for any composition to end: offers meanwhile join it.
     this.heldBodyRestores.set(live.epicId, state);
     state.openInstalls();
@@ -1878,7 +1897,7 @@ export class OpenEpicSessionRegistry {
       !this.bodyCutObservers.has(live) ||
       this.isBodyProgressFenced(epicId)
     ) {
-      journal.abandon(restore);
+      this.giveBackHeldBodies(restore);
       return;
     }
     // A composition begun while the take read: the records go back, and are
@@ -1888,7 +1907,7 @@ export class OpenEpicSessionRegistry {
         ({ artifactId }) => live.isBodyComposing?.(artifactId) === true,
       )
     ) {
-      journal.abandon(restore);
+      this.giveBackHeldBodies(restore);
       state.again = true;
       return;
     }
@@ -1916,7 +1935,7 @@ export class OpenEpicSessionRegistry {
       done = true;
       state.unplaced.delete(giveBack);
       this.withdrawHeldBodyEdits(live.epicId, body.artifactId, restored.cuts);
-      journal.abandon({ ...restore, bodies: [body] });
+      this.giveBackHeldBodies({ ...restore, bodies: [body] });
       this.endHeldBodyWindow(state);
     };
     state.unplaced.add(giveBack);
@@ -1931,6 +1950,20 @@ export class OpenEpicSessionRegistry {
       journal.settle(body.edits, restored.cuts);
       this.endHeldBodyWindow(state);
     });
+  }
+
+  /**
+   * Taken records not placed go back to the journal. If this registry no
+   * longer has the task open for the account, they are handed off at once,
+   * so a window that has it open takes them now rather than when this one
+   * ends.
+   */
+  private giveBackHeldBodies(restore: HeldBodyRestore): void {
+    const journal = this.heldBodyJournal;
+    if (journal === null) return;
+    journal.abandon(restore);
+    if (this.peek(restore.epicId)?.userId !== restore.accountSubject)
+      journal.handOff(restore.accountSubject, restore.epicId);
   }
 
   /** Withdraws restored cuts no install placed; the device copy keeps their words. */

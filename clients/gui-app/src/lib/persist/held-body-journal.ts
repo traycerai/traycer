@@ -132,7 +132,8 @@ export interface HeldBodyJournal {
   /**
    * This instance let the task go without the person discarding it (a window
    * transfer, a draft swap, an identity change): its records of the task stay,
-   * and any instance may take them. Instances with the task open are told.
+   * those it placed and those a take gave back, and any instance may take them.
+   * Instances with the task open are told.
    */
   handOff(accountSubject: string, epicId: string): void;
   /**
@@ -153,7 +154,10 @@ export interface HeldBodyJournal {
     edits: readonly TakenHeldEdit[],
     cuts: readonly (RendererBodyCutRef | null)[],
   ): void;
-  /** Nothing restored the taken records; a later open may take them again. */
+  /**
+   * Nothing placed the taken records; they stay this instance's, and a later
+   * take here, or another window after a hand-off, may take them again.
+   */
   abandon(restore: HeldBodyRestore): void;
   /**
    * The cuts in memory were dropped without being covered (sign-out, an
@@ -409,6 +413,12 @@ export function createHeldBodyJournal(): HeldBodyJournal {
   const deleting = new Set<string>();
   /** Hand-offs issued and not yet landed. */
   const handingOff = new Set<HandOffOp>();
+  /**
+   * Records a take here read and gave back unplaced, by key id. Their words
+   * were never shown here, so a discard leaves them; a hand-off hands them
+   * off with the rest, so another window can place them.
+   */
+  const givenBack = new Map<string, KnownRecord>();
   /** Writers whose lock a take found held, watched until it is let go. */
   const watchedWriters = new Map<string, Set<string>>();
   let retryTimer: number | null = null;
@@ -842,18 +852,24 @@ export function createHeldBodyJournal(): HeldBodyJournal {
       const scope = epicScope(accountSubject, epicId);
       forgetEpic(scope, false);
       ensureWriter();
-      const own = recordsOf(scope).filter((key) => key[3] !== UNOWNED_WRITER);
-      if (own.length === 0) return;
-      for (const key of own) {
+      const placed = recordsOf(scope).filter(
+        (key) => key[3] !== UNOWNED_WRITER,
+      );
+      const unplaced = [...givenBack.values()].flatMap((record) =>
+        record.epicScope === scope ? [record.key] : [],
+      );
+      if (placed.length === 0 && unplaced.length === 0) return;
+      for (const key of placed) {
         known.delete(keyId(key));
         const handed = unownedKey(key);
         known.set(keyId(handed), { key: handed, epicScope: scope });
       }
+      for (const key of unplaced) givenBack.delete(keyId(key));
       const op: HandOffOp = {
         kind: "hand-off",
         accountSubject,
         epicId,
-        keys: new Map(own.map((key) => [keyId(key), key])),
+        keys: new Map([...placed, ...unplaced].map((key) => [keyId(key), key])),
       };
       handingOff.add(op);
       enqueue(op);
@@ -951,6 +967,7 @@ export function createHeldBodyJournal(): HeldBodyJournal {
                 handOff.keys.delete(keyId(owned));
               known.delete(keyId(unownedKey(owned)));
               known.delete(keyId(key));
+              givenBack.delete(keyId(owned));
               takenIds.add(keyId(owned));
               return { ...edit, key: owned };
             },
@@ -986,13 +1003,24 @@ export function createHeldBodyJournal(): HeldBodyJournal {
         const cut = cuts[index] ?? null;
         // Its words are placed and held under the restored cut's own record.
         if (cut !== null && entries.has(cut)) moved.push(edit.key);
+        else
+          givenBack.set(keyId(edit.key), {
+            key: edit.key,
+            epicScope: epicScope(edit.key[0], edit.key[1]),
+          });
       }
       enqueueDelete(moved);
     },
 
     abandon(restore) {
       for (const body of restore.bodies)
-        for (const edit of body.edits) takenIds.delete(keyId(edit.key));
+        for (const edit of body.edits) {
+          takenIds.delete(keyId(edit.key));
+          givenBack.set(keyId(edit.key), {
+            key: edit.key,
+            epicScope: epicScope(edit.key[0], edit.key[1]),
+          });
+        }
     },
 
     forgetHeld() {
