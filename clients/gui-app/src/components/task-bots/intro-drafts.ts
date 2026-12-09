@@ -499,12 +499,12 @@ export function markOpenedDraftAsNewTask(
 }
 
 /**
- * Give new task `draftId` the environment of `spec` while it is still empty:
- * it was marked before the environments were read, and nothing in it depends
- * on where it was marked. A draft with anything in it, or no longer a new
- * task, is left as it is.
+ * Give new task `draftId` the environment of `spec`: it was marked before the
+ * environments were read, so its environment was never anyone's choice. Only
+ * while it is open: a draft sent, closed, or no longer a new task is left as
+ * it is.
  */
-export function remarkEmptyNewTaskDraft(
+export function remarkNewTaskDraft(
   draftId: string,
   spec: IntroDraftSpec,
 ): void {
@@ -516,7 +516,7 @@ export function remarkEmptyNewTaskDraft(
     draft === undefined ||
     intro === undefined ||
     intro.kind !== "task" ||
-    !isLandingDraftEmpty(draft)
+    !isOpenLandingDraft(draft)
   ) {
     return;
   }

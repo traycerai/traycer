@@ -683,7 +683,6 @@ function NewTaskTarget(): null {
           badgeColor: null,
         },
         navigate,
-        ready: true,
         answered: true,
       }),
     [navigate],

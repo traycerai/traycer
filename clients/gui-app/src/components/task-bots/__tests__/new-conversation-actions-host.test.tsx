@@ -39,8 +39,8 @@ const COMPUTER: TaskListEnvironmentOption = {
 
 const world = vi.hoisted(() => ({
   environments: [] as readonly TaskListEnvironmentOption[],
-  /** How far the directory read has got: answered, and settled (answered, failed or idle). */
-  read: { answered: true, settled: true },
+  /** Whether the environment directory has answered. */
+  read: { answered: true },
   open: vi.fn<(...args: readonly unknown[]) => void>(),
   navigate: () => undefined,
 }));
@@ -79,7 +79,6 @@ let useSideTabStripStore: typeof import("@/stores/layout/side-tab-strip-store").
 let NewTaskActionHost: typeof import("../new-conversation-actions-host").NewTaskActionHost;
 let startNewTask: typeof import("../new-conversation-actions").startNewTask;
 let markNewDraftAsNewTask: typeof import("../new-conversation-actions").markNewDraftAsNewTask;
-let NEW_TASK_ENVIRONMENTS_WAIT_MS: number;
 
 beforeAll(async () => {
   vi.resetModules();
@@ -90,8 +89,6 @@ beforeAll(async () => {
   ({ NewTaskActionHost } = await import("../new-conversation-actions-host"));
   ({ startNewTask, markNewDraftAsNewTask } =
     await import("../new-conversation-actions"));
-  ({ NEW_TASK_ENVIRONMENTS_WAIT_MS } =
-    await import("../new-conversation-actions-host"));
 });
 
 /** The marker of the draft the last new task opened. */
@@ -105,7 +102,7 @@ function openedIntro() {
 
 beforeEach(() => {
   world.environments = [PERSONAL, TEAM, COMPUTER];
-  world.read = { answered: true, settled: true };
+  world.read = { answered: true };
   world.open.mockReset();
   world.open.mockImplementation(() => {
     useLandingDraftStore.getState().createDraft(null);
@@ -210,94 +207,83 @@ describe("NewTaskActionHost", () => {
     expect(world.open).toHaveBeenCalledTimes(1);
   });
 
-  it("holds a new task while the environment directory has not answered, and opens it once when it does", () => {
+  it("opens a new task at once while the environment directory has not answered, and moves it to the answered environment when it does", () => {
     world.environments = [PERSONAL, COMPUTER];
-    world.read = { answered: false, settled: false };
+    world.read = { answered: false };
     const view = render(<NewTaskActionHost />);
 
     startNewTask({ replace: false });
 
-    expect(world.open).not.toHaveBeenCalled();
-
-    world.environments = [PERSONAL, TEAM, COMPUTER];
-    world.read = { answered: true, settled: true };
-    view.rerender(<NewTaskActionHost />);
-
+    // Not held: what is typed straight after the shortcut reaches it.
     expect(world.open).toHaveBeenCalledTimes(1);
     expect(openedIntro()?.environment.id).toBe("personal");
-  });
-
-  it("opens a new task when the directory's read has failed, under what is known", () => {
-    world.environments = [PERSONAL, COMPUTER];
-    world.read = { answered: false, settled: true };
-    render(<NewTaskActionHost />);
-
-    startNewTask({ replace: false });
-
-    expect(world.open).toHaveBeenCalledTimes(1);
-    expect(openedIntro()?.environment.id).toBe("personal");
-  });
-
-  it("opens the task after the wait when the directory never answers, and not before", () => {
-    vi.useFakeTimers();
-    world.environments = [PERSONAL, COMPUTER];
-    world.read = { answered: false, settled: false };
-    render(<NewTaskActionHost />);
-    startNewTask({ replace: false });
-
-    act(() => {
-      vi.advanceTimersByTime(NEW_TASK_ENVIRONMENTS_WAIT_MS - 1);
-    });
-    expect(world.open).not.toHaveBeenCalled();
-
-    act(() => {
-      vi.advanceTimersByTime(1);
-    });
-
-    expect(world.open).toHaveBeenCalledTimes(1);
-    expect(openedIntro()?.environment.id).toBe("personal");
-  });
-
-  it("marks a draft the window opened on once the directory answers, under the answered environment", () => {
-    world.environments = [PERSONAL, COMPUTER];
-    world.read = { answered: false, settled: false };
-    const view = render(<NewTaskActionHost />);
-    const draftId = useLandingDraftStore.getState().createDraft(null);
-    markNewDraftAsNewTask(draftId);
-    expect(useLandingDraftStore.getState().drafts[0].intro).toBeUndefined();
     useSideTabStripStore.setState({ excludedEnvironmentIds: ["personal"] });
 
     world.environments = [PERSONAL, TEAM, COMPUTER];
-    world.read = { answered: true, settled: true };
+    world.read = { answered: true };
+    view.rerender(<NewTaskActionHost />);
+
+    expect(world.open).toHaveBeenCalledTimes(1);
+    expect(openedIntro()?.environment.id).toBe("env-acme");
+  });
+
+  it("moves a new task the person has already typed into, while it is still open", () => {
+    world.environments = [PERSONAL, COMPUTER];
+    world.read = { answered: false };
+    const view = render(<NewTaskActionHost />);
+    startNewTask({ replace: false });
+    const draftId = useLandingDraftStore.getState().activeDraftId;
+    if (draftId === null) throw new Error("expected a new draft");
+    useLandingDraftStore.getState().setDraftContent(
+      draftId,
+      {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "Fix it" }] },
+        ],
+      },
+      null,
+    );
+    useSideTabStripStore.setState({ excludedEnvironmentIds: ["personal"] });
+
+    world.environments = [PERSONAL, TEAM, COMPUTER];
+    world.read = { answered: true };
+    view.rerender(<NewTaskActionHost />);
+
+    expect(openedIntro()?.environment.id).toBe("env-acme");
+  });
+
+  it("leaves a new task opened under the answered directory where it was opened", () => {
+    world.environments = [PERSONAL, TEAM, COMPUTER];
+    const view = render(<NewTaskActionHost />);
+    startNewTask({ replace: false });
+    expect(openedIntro()?.environment.id).toBe("personal");
+
+    useSideTabStripStore.setState({ excludedEnvironmentIds: ["personal"] });
+    view.rerender(<NewTaskActionHost />);
+
+    expect(openedIntro()?.environment.id).toBe("personal");
+  });
+
+  it("marks a draft the window opened on at once, and moves it to the answered environment when the directory answers", () => {
+    world.environments = [PERSONAL, COMPUTER];
+    world.read = { answered: false };
+    const view = render(<NewTaskActionHost />);
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    markNewDraftAsNewTask(draftId);
+    expect(useLandingDraftStore.getState().drafts[0].intro).toMatchObject({
+      kind: "task",
+      environment: { id: "personal" },
+    });
+    useSideTabStripStore.setState({ excludedEnvironmentIds: ["personal"] });
+
+    world.environments = [PERSONAL, TEAM, COMPUTER];
+    world.read = { answered: true };
     view.rerender(<NewTaskActionHost />);
 
     expect(useLandingDraftStore.getState().drafts[0].intro).toMatchObject({
       kind: "task",
       environment: { id: "env-acme" },
     });
-  });
-
-  it("moves a draft marked after the wait to the answered environment when it does answer, while it is empty", () => {
-    vi.useFakeTimers();
-    world.environments = [PERSONAL, COMPUTER];
-    world.read = { answered: false, settled: false };
-    const view = render(<NewTaskActionHost />);
-    const draftId = useLandingDraftStore.getState().createDraft(null);
-    markNewDraftAsNewTask(draftId);
-    act(() => {
-      vi.advanceTimersByTime(NEW_TASK_ENVIRONMENTS_WAIT_MS);
-    });
-    expect(
-      useLandingDraftStore.getState().drafts[0].intro?.environment.id,
-    ).toBe("personal");
-    useSideTabStripStore.setState({ excludedEnvironmentIds: ["personal"] });
-
-    world.environments = [PERSONAL, TEAM, COMPUTER];
-    world.read = { answered: true, settled: true };
-    view.rerender(<NewTaskActionHost />);
-
-    expect(
-      useLandingDraftStore.getState().drafts[0].intro?.environment.id,
-    ).toBe("env-acme");
   });
 });

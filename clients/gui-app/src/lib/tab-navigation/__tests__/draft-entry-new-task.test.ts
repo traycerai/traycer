@@ -104,13 +104,12 @@ function observeDraftNew(navigate: UseNavigateResult<string>): void {
   );
 }
 
-/** Registers where a new task starts, ready, as the app shell does. */
+/** Registers where a new task starts, as the app shell does. */
 function publishTarget(): void {
   published.push(
     registerNewTaskTarget({
       spec: SPEC,
       navigate: dormant,
-      ready: true,
       answered: true,
     }),
   );

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
@@ -55,26 +55,18 @@ export function NewConversationActionsHost(props: {
 }
 
 /**
- * How long a new task waits for the environment directory before it opens
- * under what is known: Personal and this computer's group.
- */
-export const NEW_TASK_ENVIRONMENTS_WAIT_MS = 3_000;
-
-/**
  * Publishes where this window starts a new task: the task list's first
  * ticked environment, read from the environments and the ticks themselves, so
  * a new task opens the same way from every control, list on screen or not.
  * Mounted once, by the app shell.
  *
- * The target is ready once the environment directory has answered, failed or
- * is not read at all, or once {@link NEW_TASK_ENVIRONMENTS_WAIT_MS} has
- * passed, so a directory that never answers cannot hold a new task forever.
- * Until then a new task waits, and opens when it is ready.
+ * A new task never waits for the environment directory: before it answers
+ * the target says so (`answered`), and a task opened meanwhile takes the
+ * answered environment once it does.
  */
 export function NewTaskActionHost(): ReactNode {
   const navigate = useNavigate();
-  const { environments, answered, settled } = useTaskListEnvironmentsRead();
-  const waitedLongEnough = useWaitedLongEnough();
+  const { environments, answered } = useTaskListEnvironmentsRead();
   const excludedEnvironmentIds = useSideTabStripStore(
     (state) => state.excludedEnvironmentIds,
   );
@@ -86,24 +78,9 @@ export function NewTaskActionHost(): ReactNode {
       ),
     [environments, excludedEnvironmentIds],
   );
-  const ready = settled || waitedLongEnough;
   useEffect(
-    () => registerNewTaskTarget({ spec, navigate, ready, answered }),
-    [spec, navigate, ready, answered],
+    () => registerNewTaskTarget({ spec, navigate, answered }),
+    [spec, navigate, answered],
   );
   return null;
-}
-
-/** True once {@link NEW_TASK_ENVIRONMENTS_WAIT_MS} has passed since mount. */
-function useWaitedLongEnough(): boolean {
-  const [waited, setWaited] = useState(false);
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setWaited(true);
-    }, NEW_TASK_ENVIRONMENTS_WAIT_MS);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, []);
-  return waited;
 }

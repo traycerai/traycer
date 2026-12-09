@@ -8,10 +8,11 @@ import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import { onNewDraftOpened } from "@/lib/drafts/new-draft-opened";
 import {
   markOpenedDraftAsNewTask,
   openIntroDraft,
-  remarkEmptyNewTaskDraft,
+  remarkNewTaskDraft,
   type IntroDraftSpec,
 } from "./intro-drafts";
 
@@ -58,9 +59,11 @@ export function registerTaskListActions(actions: TaskListActions): () => void {
 interface NewTaskTarget {
   readonly spec: IntroDraftSpec;
   readonly navigate: UseNavigateResult<string>;
-  /** Whether a new task may open under `spec` now; until then it waits. */
-  readonly ready: boolean;
-  /** Whether `spec` is read from the answered environment directory. */
+  /**
+   * Whether `spec` is read from the answered environment directory. A new
+   * task never waits for it: one opened before it answers takes the answered
+   * environment once it does (`draftsMarkedBeforeAnswer`).
+   */
   readonly answered: boolean;
 }
 
@@ -68,30 +71,27 @@ const useNewTaskTargetStore = create<{
   readonly current: NewTaskTarget | null;
 }>()(() => ({ current: null }));
 
-/** A new task asked for before a target was ready. */
+/** A new task asked for before the shell published a target. */
 let newTaskRequested: NewTaskOptions | null = null;
 
-/** Drafts opened as a new task before a target was ready. */
+/** Drafts opened as a new task before the shell published a target. */
 const draftsAwaitingNewTask = new Set<string>();
 
 /**
- * Drafts marked under a target read before the directory answered, while
- * they may still be marked again: once it answers, one still empty takes the
- * environment read from it.
+ * Drafts marked under a target read before the directory answered: once it
+ * answers, each one still open takes the environment read from it.
  */
 const draftsMarkedBeforeAnswer = new Set<string>();
 
 export function registerNewTaskTarget(target: NewTaskTarget): () => void {
   useNewTaskTargetStore.setState({ current: target });
   if (target.answered) remarkDraftsMarkedBeforeAnswer(target.spec);
-  if (target.ready) {
-    for (const draftId of draftsAwaitingNewTask) markNewTask(draftId, target);
-    draftsAwaitingNewTask.clear();
-    const requested = newTaskRequested;
-    if (requested !== null) {
-      newTaskRequested = null;
-      openNewTask(target, requested);
-    }
+  for (const draftId of draftsAwaitingNewTask) markNewTask(draftId, target);
+  draftsAwaitingNewTask.clear();
+  const requested = newTaskRequested;
+  if (requested !== null) {
+    newTaskRequested = null;
+    openNewTask(target, requested);
   }
   return () => {
     if (useNewTaskTargetStore.getState().current === target) {
@@ -102,7 +102,7 @@ export function registerNewTaskTarget(target: NewTaskTarget): () => void {
 
 function remarkDraftsMarkedBeforeAnswer(spec: IntroDraftSpec): void {
   for (const draftId of draftsMarkedBeforeAnswer) {
-    remarkEmptyNewTaskDraft(draftId, spec);
+    remarkNewTaskDraft(draftId, spec);
   }
   draftsMarkedBeforeAnswer.clear();
 }
@@ -127,12 +127,13 @@ function openNewTask(target: NewTaskTarget, options: NewTaskOptions): void {
 
 /**
  * Open the person's new task: a draft whose bot speaks first, under the
- * task list's first ticked environment. Asked for before the app shell has
- * published that and it is ready, it opens as soon as it is.
+ * task list's first ticked environment. It opens at once, so what is typed
+ * straight after reaches it; asked for before the app shell has published
+ * where it starts, it opens as soon as it has.
  */
 export function startNewTask(options: NewTaskOptions): void {
   const target = useNewTaskTargetStore.getState().current;
-  if (target === null || !target.ready) {
+  if (target === null) {
     newTaskRequested = options;
     return;
   }
@@ -146,12 +147,15 @@ export function startNewTask(options: NewTaskOptions): void {
  */
 export function markNewDraftAsNewTask(draftId: string): void {
   const target = useNewTaskTargetStore.getState().current;
-  if (target === null || !target.ready) {
+  if (target === null) {
     draftsAwaitingNewTask.add(draftId);
     return;
   }
   markNewTask(draftId, target);
 }
+
+// A window landing on a new draft from outside these controls is a new task.
+onNewDraftOpened(markNewDraftAsNewTask);
 
 /** Open the person's new factory: a draft whose bot asks what it should keep doing. */
 export function startNewFactory(): void {

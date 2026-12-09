@@ -1,4 +1,4 @@
-import { markNewDraftAsNewTask } from "@/components/task-bots/new-conversation-actions";
+import { noteNewDraftOpened } from "@/lib/drafts/new-draft-opened";
 import { v4 as uuidv4 } from "uuid";
 import {
   desktopLandingDraftPresentation,
@@ -1899,7 +1899,7 @@ export class TabNavigationController {
     }
     // A window opening on a new draft opens on a new task, whose bot speaks
     // first, as every New task control opens one.
-    markNewDraftAsNewTask(activation.ref.id);
+    noteNewDraftOpened(activation.ref.id);
     const intent = draftTabIntent(activation.ref.id);
     this.issueCorrection(navigate, {
       navigation: {

@@ -43,12 +43,12 @@ function taskSpec(environment: IntroDraftEnvironment): IntroDraftSpec {
   return { kind: "task", environment, badgeColor: null };
 }
 
-/** A target that may open a new task now, read from the answered directory. */
+/** A target read from the answered directory. */
 function readyTarget(
   spec: IntroDraftSpec,
   navigate: UseNavigateResult<string>,
 ) {
-  return { spec, navigate, ready: true, answered: true };
+  return { spec, navigate, answered: true };
 }
 
 /**
@@ -296,66 +296,50 @@ describe("registerNewTaskTarget", () => {
   });
 });
 
-/** A target whose spec is read before the directory answered, or not ready to open. */
+/** A target whose spec may be read before the directory answered. */
 function target(
   spec: IntroDraftSpec,
   navigate: UseNavigateResult<string>,
-  state: { readonly ready: boolean; readonly answered: boolean },
+  state: { readonly answered: boolean },
 ) {
   return { spec, navigate, ...state };
 }
 
-describe("a target that is not ready yet", () => {
-  it("holds a new task until a ready target registers, and then opens it exactly once", async () => {
+describe("a target read before the environment directory answered", () => {
+  it("opens a request made before the shell published as soon as one registers, exactly once", async () => {
     const { actions, navigate } = await load();
     actions.startNewTask({ replace: true });
 
-    const unregisterWaiting = actions.registerNewTaskTarget(
-      target(taskSpec(PERSONAL), navigate, { ready: false, answered: false }),
-    );
-    expect(navigation.open).not.toHaveBeenCalled();
-
-    // The shell publishes again, now ready, as its effect does.
-    unregisterWaiting();
     actions.registerNewTaskTarget(
-      target(taskSpec(TEAM), navigate, { ready: true, answered: true }),
+      target(taskSpec(PERSONAL), navigate, { answered: false }),
+    );
+    actions.registerNewTaskTarget(
+      target(taskSpec(TEAM), navigate, { answered: true }),
     );
 
     expect(navigation.open).toHaveBeenCalledTimes(1);
     expect(navigation.open.mock.calls[0][2]).toEqual({ replace: true });
   });
 
-  it("opens nothing when asked while the target is not ready, and opens it the moment it is", async () => {
+  it("opens a new task at once, without waiting for the directory", async () => {
     const { actions, navigate } = await load();
     actions.registerNewTaskTarget(
-      target(taskSpec(PERSONAL), navigate, { ready: false, answered: false }),
+      target(taskSpec(PERSONAL), navigate, { answered: false }),
     );
 
     actions.startNewTask({ replace: false });
 
-    expect(navigation.open).not.toHaveBeenCalled();
-
-    actions.registerNewTaskTarget(
-      target(taskSpec(PERSONAL), navigate, { ready: true, answered: false }),
-    );
-
     expect(navigation.open).toHaveBeenCalledTimes(1);
   });
 
-  it("marks a draft opened before the target was ready once it is, and not before", async () => {
+  it("marks a draft the window opened on at once, without waiting for the directory", async () => {
     const { actions, useLandingDraftStore, navigate, row } = await load();
     const draftId = useLandingDraftStore.getState().createDraft(null);
     actions.registerNewTaskTarget(
-      target(taskSpec(PERSONAL), navigate, { ready: false, answered: false }),
+      target(taskSpec(PERSONAL), navigate, { answered: false }),
     );
 
     actions.markNewDraftAsNewTask(draftId);
-
-    expect(row(draftId)?.intro).toBeUndefined();
-
-    actions.registerNewTaskTarget(
-      target(taskSpec(PERSONAL), navigate, { ready: true, answered: false }),
-    );
 
     expect(row(draftId)?.intro?.kind).toBe("task");
   });
@@ -364,7 +348,6 @@ describe("a target that is not ready yet", () => {
     const { actions, navigate } = await load();
     actions.startNewTask({ replace: false });
     const ready = target(taskSpec(PERSONAL), navigate, {
-      ready: true,
       answered: true,
     });
 
@@ -378,17 +361,17 @@ describe("a target that is not ready yet", () => {
 });
 
 describe("a draft marked before the environment directory answered", () => {
-  it("takes the environment read from the directory once it answers, while it is still empty", async () => {
+  it("takes the environment read from the directory once it answers", async () => {
     const { actions, useLandingDraftStore, navigate, row } = await load();
     actions.registerNewTaskTarget(
-      target(taskSpec(PERSONAL), navigate, { ready: true, answered: false }),
+      target(taskSpec(PERSONAL), navigate, { answered: false }),
     );
     const draftId = useLandingDraftStore.getState().createDraft(null);
     actions.markNewDraftAsNewTask(draftId);
     expect(row(draftId)?.intro?.environment).toEqual(PERSONAL);
 
     actions.registerNewTaskTarget(
-      target(taskSpec(TEAM), navigate, { ready: true, answered: true }),
+      target(taskSpec(TEAM), navigate, { answered: true }),
     );
 
     expect(row(draftId)?.intro).toMatchObject({
@@ -403,7 +386,7 @@ describe("a draft marked before the environment directory answered", () => {
       useLandingDraftStore.getState().createDraft(null);
     });
     actions.registerNewTaskTarget(
-      target(taskSpec(PERSONAL), navigate, { ready: true, answered: false }),
+      target(taskSpec(PERSONAL), navigate, { answered: false }),
     );
     actions.startNewTask({ replace: false });
     const draftId = useLandingDraftStore.getState().activeDraftId;
@@ -411,23 +394,40 @@ describe("a draft marked before the environment directory answered", () => {
     expect(row(draftId)?.intro?.environment).toEqual(PERSONAL);
 
     actions.registerNewTaskTarget(
-      target(taskSpec(TEAM), navigate, { ready: true, answered: true }),
+      target(taskSpec(TEAM), navigate, { answered: true }),
     );
 
     expect(row(draftId)?.intro?.environment).toEqual(TEAM);
   });
 
-  it("keeps its environment when the person has typed in it by then", async () => {
+  it("takes it too when the person has typed in it by then, while it is open", async () => {
     const { actions, useLandingDraftStore, navigate, row } = await load();
     actions.registerNewTaskTarget(
-      target(taskSpec(PERSONAL), navigate, { ready: true, answered: false }),
+      target(taskSpec(PERSONAL), navigate, { answered: false }),
     );
     const draftId = useLandingDraftStore.getState().createDraft(null);
     actions.markNewDraftAsNewTask(draftId);
     useLandingDraftStore.getState().setDraftContent(draftId, TYPED, null);
 
     actions.registerNewTaskTarget(
-      target(taskSpec(TEAM), navigate, { ready: true, answered: true }),
+      target(taskSpec(TEAM), navigate, { answered: true }),
+    );
+
+    expect(row(draftId)?.intro?.environment).toEqual(TEAM);
+  });
+
+  it("keeps its environment once it is no longer open", async () => {
+    const { actions, useLandingDraftStore, navigate, row } = await load();
+    actions.registerNewTaskTarget(
+      target(taskSpec(PERSONAL), navigate, { answered: false }),
+    );
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    actions.markNewDraftAsNewTask(draftId);
+    useLandingDraftStore.getState().setDraftContent(draftId, TYPED, null);
+    useLandingDraftStore.getState().closeDraft(draftId);
+
+    actions.registerNewTaskTarget(
+      target(taskSpec(TEAM), navigate, { answered: true }),
     );
 
     expect(row(draftId)?.intro?.environment).toEqual(PERSONAL);
@@ -436,16 +436,16 @@ describe("a draft marked before the environment directory answered", () => {
   it("is moved once only: a later answered target does not move it again", async () => {
     const { actions, useLandingDraftStore, navigate, row } = await load();
     actions.registerNewTaskTarget(
-      target(taskSpec(PERSONAL), navigate, { ready: true, answered: false }),
+      target(taskSpec(PERSONAL), navigate, { answered: false }),
     );
     const draftId = useLandingDraftStore.getState().createDraft(null);
     actions.markNewDraftAsNewTask(draftId);
     actions.registerNewTaskTarget(
-      target(taskSpec(TEAM), navigate, { ready: true, answered: true }),
+      target(taskSpec(TEAM), navigate, { answered: true }),
     );
 
     actions.registerNewTaskTarget(
-      target(taskSpec(PERSONAL), navigate, { ready: true, answered: true }),
+      target(taskSpec(PERSONAL), navigate, { answered: true }),
     );
 
     expect(row(draftId)?.intro?.environment).toEqual(TEAM);
@@ -454,13 +454,13 @@ describe("a draft marked before the environment directory answered", () => {
   it("is not moved when it was marked under the answered directory", async () => {
     const { actions, useLandingDraftStore, navigate, row } = await load();
     actions.registerNewTaskTarget(
-      target(taskSpec(PERSONAL), navigate, { ready: true, answered: true }),
+      target(taskSpec(PERSONAL), navigate, { answered: true }),
     );
     const draftId = useLandingDraftStore.getState().createDraft(null);
     actions.markNewDraftAsNewTask(draftId);
 
     actions.registerNewTaskTarget(
-      target(taskSpec(TEAM), navigate, { ready: true, answered: true }),
+      target(taskSpec(TEAM), navigate, { answered: true }),
     );
 
     expect(row(draftId)?.intro?.environment).toEqual(PERSONAL);
