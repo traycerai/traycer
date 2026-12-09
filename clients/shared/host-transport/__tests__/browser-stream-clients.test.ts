@@ -102,10 +102,14 @@ const PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL: Extract<
   ],
   issuedAt: 1_000,
   removalId: "primary-removal-1",
+  removalsOnly: false,
 };
 /** The same delta as a line that answers no removal takes it: unnamed. */
-const { removalId: _removalId, ...PRIMARY_DELTA_UNNAMED } =
-  PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL;
+const {
+  removalId: _removalId,
+  removalsOnly: _removalsOnly,
+  ...PRIMARY_DELTA_UNNAMED
+} = PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL;
 
 class StubStreamWebSocket implements StreamWebSocketLike {
   onopen: ((event: WebSocketOpenEvent) => void) | null = null;

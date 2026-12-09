@@ -2365,9 +2365,10 @@ export type BrowserSessionsClientFrameV26 = z.infer<
 //
 // No new frame kind: the two delta arms are replaced by ones whose removed
 // keys carry `valueDigest` and whose removals name themselves (`removalId`),
-// and the forget arm by one naming its desktop (`writerId`). A 2.6 peer's
-// strict arms reject those keys, so a sender projects with
-// `projectBrowserSessionsClientFrameToV26`, which drops them.
+// a primary one sent again saying it carries its removals alone
+// (`removalsOnly`), and the forget arm by one naming its desktop
+// (`writerId`). A 2.6 peer's strict arms reject those keys, so a sender
+// projects with `projectBrowserSessionsClientFrameToV26`, which drops them.
 
 /** The live `browser.sessions` client line, `@2.7`. */
 export const browserSessionsClientFrameSchema = lazySchema(() =>
@@ -2386,6 +2387,14 @@ export const browserSessionsClientFrameSchema = lazySchema(() =>
          * never answered.
          */
         removalId: z.string().nullable().default(null),
+        /**
+         * `true` on a named delta the desktop sends again, unanswered, on a
+         * new connection: it carries its removals alone, so the home applies
+         * those and buries nothing by absence. `false` on every delta as it
+         * happens, whose `cookies` are the domain's complete picture, empty
+         * included.
+         */
+        removalsOnly: z.boolean().default(false),
       })
       .strict(),
     z
@@ -2584,9 +2593,9 @@ export function projectBrowserSessionsClientFrameToV25(
 
 /**
  * A primary-jar delta as a peer on 2.6 or older takes it, `@1` included: keys
- * without the 2.7 value digest, no removal id, and no removal made within the
- * sender's first minute, which a sender on those lines held back
- * (`withinRemovalGrace`).
+ * without the 2.7 value digest, no removal id or removals-only mark, and no
+ * removal made within the sender's first minute, which a sender on those
+ * lines held back (`withinRemovalGrace`).
  */
 export function projectBrowserPrimaryProfileDeltaToV26(
   frame: Extract<BrowserSessionsClientFrame, { kind: "primaryProfileDelta" }>,
@@ -2607,7 +2616,7 @@ export function projectBrowserPrimaryProfileDeltaToV26(
 /**
  * A live client frame as a 2.6 peer may receive it: removed keys without the
  * 2.7 value digest, which that peer's strict arms reject, a delta without its
- * removal id, and a forget without its writer.
+ * removal id or removals-only mark, and a forget without its writer.
  * The removal is then unconditional, as every removal was before 2.7, and
  * never answered.
  */
@@ -3001,6 +3010,8 @@ export const browserSessionsV26 = defineStreamRpcContract({
  * a home removes its own copy only when it is that same copy. The removals
  * of both deltas name themselves (`removalId`), and the home answers once it
  * holds them (`remotePartitionRemovalApplied`, `primaryProfileRemovalApplied`).
+ * A primary delta sent again unanswered carries its removals alone
+ * (`removalsOnly`).
  */
 export const browserSessionsV27 = defineStreamRpcContract({
   method: "browser.sessions",

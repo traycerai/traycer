@@ -20,7 +20,6 @@ vi.mock("../../../app/logger", () => ({
 
 import {
   type BrowserPrimaryNamedRemoval,
-  clearUnansweredPrimaryRemovals,
   initBrowserPrimaryUnansweredRemovals,
   recordUnansweredPrimaryRemoval,
   retireUnansweredPrimaryRemoval,
@@ -129,18 +128,5 @@ describe("a home's unanswered removals from this desktop's own jar", () => {
     expect(unansweredPrimaryRemovals("user-a", "host-2")).toEqual([
       signOut("other-home", 0),
     ]);
-  });
-
-  it("all go when local app state is cleared", async () => {
-    await recordUnansweredPrimaryRemoval({
-      userId: "user-a",
-      hostId: "host-1",
-      removal: signOut("first", 1),
-    });
-
-    await clearUnansweredPrimaryRemovals();
-    await initBrowserPrimaryUnansweredRemovals(filePath);
-
-    expect(unansweredPrimaryRemovals("user-a", "host-1")).toEqual([]);
   });
 });

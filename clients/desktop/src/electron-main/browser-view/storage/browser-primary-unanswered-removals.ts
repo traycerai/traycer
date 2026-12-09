@@ -17,8 +17,9 @@ import {
  * connection to that home holds the site and sends the removal again. Keys
  * and value digests only; no cookie value is kept.
  *
- * Losing or corrupting this file fails open: a removal it held is not sent
- * again, and no longer holds back a sign-in its home sends for that site.
+ * Clear local app state keeps it, as it keeps the jar. Losing or corrupting
+ * this file fails open: a removal it held is not sent again, and no longer
+ * holds back a sign-in its home sends for that site.
  */
 const UNANSWERED_REMOVALS_FILE_NAME =
   "browser-primary-unanswered-removals.json";
@@ -149,11 +150,5 @@ export function retireUnansweredPrimaryRemoval(
   );
   if (next.length === unanswered.length) return Promise.resolve();
   unanswered = next;
-  return saveUnansweredRemovals();
-}
-
-/** Clear local app state: every home's go. */
-export function clearUnansweredPrimaryRemovals(): Promise<void> {
-  unanswered = [];
   return saveUnansweredRemovals();
 }

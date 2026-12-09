@@ -1606,7 +1606,7 @@ describe("remote-network IPC wiring", () => {
     expect(reportedGuests()).toEqual([]);
   });
 
-  it("removes all remote partitions and disk index entries after the accepted clear and before desktopStateClear resolves, and forgets the unanswered sign-outs of the primary jar without touching it", async () => {
+  it("removes all remote partitions and disk index entries after the accepted clear and before desktopStateClear resolves, and keeps the primary jar and the sign-outs from it its homes have not answered", async () => {
     const pA = remotePartitionFor("user-a", "host-1");
     await writeFile(
       browserRemotePartitionsFilePath(),
@@ -1710,9 +1710,14 @@ describe("remote-network IPC wiring", () => {
       await readFile(browserRemotePartitionsFilePath(), "utf8"),
     ) as { readonly entries: readonly unknown[] };
     expect(onDisk.entries).toEqual([]);
+    // Still held, from disk: the home's older seed of that site stays out.
     await initBrowserPrimaryUnansweredRemovals(
       browserPrimaryUnansweredRemovalsFilePath(),
     );
-    expect(unansweredPrimaryRemovals("user-a", "host-1")).toEqual([]);
+    expect(
+      unansweredPrimaryRemovals("user-a", "host-1").map(
+        (removal) => removal.removalId,
+      ),
+    ).toEqual(["primary-removal-1"]);
   });
 });

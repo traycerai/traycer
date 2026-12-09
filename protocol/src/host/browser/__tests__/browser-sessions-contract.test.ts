@@ -752,6 +752,7 @@ describe("browser.sessions@2.0 primary-profile cookie delta (ticket 06)", () => 
         { ...COOKIE_KEY, valueDigest: null, withinRemovalGrace: false },
       ],
       removalId: null,
+      removalsOnly: false,
     });
   });
 

@@ -48,6 +48,7 @@ const primaryDelta = {
   removedKeys: [{ ...removedWithDigest, withinRemovalGrace: false }],
   issuedAt: 1_000,
   removalId: "primary-removal-1",
+  removalsOnly: false,
 } as const;
 
 const remotePartitionDelta = {
@@ -122,7 +123,11 @@ describe("browser.sessions@2.7 contract", () => {
   it("keeps the digest and the removal id off the frozen 2.6 and older lines, and projects them away for them", () => {
     const { removalId: _removalId, ...remotePartitionDeltaV26 } =
       remotePartitionDelta;
-    const { removalId: _primaryRemovalId, ...primaryDeltaV26 } = primaryDelta;
+    const {
+      removalId: _primaryRemovalId,
+      removalsOnly: _removalsOnly,
+      ...primaryDeltaV26
+    } = primaryDelta;
     for (const [frame, frozen] of [
       [primaryDelta, primaryDeltaV26],
       [remotePartitionDelta, remotePartitionDeltaV26],
@@ -171,7 +176,11 @@ describe("browser.sessions@2.7 contract", () => {
     ]);
 
     const bareKeys = [{ domain: "example.com", name: "sid", path: "/" }];
-    const { removalId: _removalId, ...unnamed } = primaryDelta;
+    const {
+      removalId: _removalId,
+      removalsOnly: _removalsOnly,
+      ...unnamed
+    } = primaryDelta;
     expect(
       browserSessionsClientFrameV26Schema.parse(
         projectBrowserSessionsClientFrameToV26(frame),
@@ -194,6 +203,39 @@ describe("browser.sessions@2.7 contract", () => {
         removalId: null,
       });
     }
+  });
+
+  it("marks a primary removal sent again as removals only, reads an unmarked delta as its domain's complete picture, and keeps the mark off the frozen 2.6 line", () => {
+    const resent = { ...primaryDelta, cookies: [], removalsOnly: true };
+    const { removalsOnly: _removalsOnly, ...unmarked } = primaryDelta;
+
+    expect(browserSessionsClientFrameSchema.parse(resent)).toEqual(resent);
+    expect(browserSessionsClientFrameSchema.parse(unmarked)).toEqual(
+      primaryDelta,
+    );
+    expect(
+      browserSessionsClientFrameSchema.safeParse({
+        ...resent,
+        removalsOnly: "yes",
+      }).success,
+    ).toBe(false);
+    expect(browserSessionsClientFrameV26Schema.safeParse(resent).success).toBe(
+      false,
+    );
+    expect(
+      browserSessionsClientFrameV26Schema.parse(
+        projectBrowserSessionsClientFrameToV26(
+          browserSessionsClientFrameSchema.parse(resent),
+        ),
+      ),
+    ).toEqual({
+      kind: "primaryProfileDelta",
+      hasBinaryPayload: false,
+      domain: "example.com",
+      cookies: [],
+      removedKeys: [{ domain: "example.com", name: "sid", path: "/" }],
+      issuedAt: 1_000,
+    });
   });
 
   it("names a forget's desktop on 2.7, reads a forget naming none as null, and keeps the writer off the frozen 2.6 line", () => {

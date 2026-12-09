@@ -4279,7 +4279,7 @@ describe("a removal from this desktop's own jar", () => {
     registry.dispose();
   });
 
-  it("holds an unanswered removal on each new connection to its home, sends it there again first, and lets the home's seeds in once answered", async () => {
+  it("holds an unanswered removal on each new connection to its home, sends it there again first as removals only, and lets the home's seeds in once answered", async () => {
     const harness = createRegistryHarness();
     const registry = new BrowserSessionsRegistry(harness.deps);
     const session = await openStreamWithVersion(
@@ -4311,11 +4311,15 @@ describe("a removal from this desktop's own jar", () => {
     if (removalId === undefined || removalId === null) {
       throw new Error("expected a named removal");
     }
+    expect(session.framesOfKind("primaryProfileDelta")).toMatchObject([
+      { cookies: SEED.cookies, removalsOnly: false },
+    ]);
     const resent = {
       kind: "primaryProfileDelta",
       hasBinaryPayload: false,
       ...signOut,
       removalId,
+      removalsOnly: true,
     };
 
     // A connection that drops, and one held through a drop that comes back

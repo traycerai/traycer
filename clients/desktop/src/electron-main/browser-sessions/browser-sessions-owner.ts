@@ -1649,6 +1649,7 @@ class BrowserSessionsStream {
       hasBinaryPayload: false,
       ...delta,
       removalId,
+      removalsOnly: false,
     });
     const userId = this.openedUserId;
     if (
@@ -1668,8 +1669,8 @@ class BrowserSessionsStream {
   /**
    * Sends again, once per connection and as soon as it carries this jar's
    * deltas, each removal from this desktop's own jar it holds: oldest first,
-   * under its own id and time, with no cookies. The home answers each on
-   * this connection too.
+   * under its own id and time, marked as carrying its removals alone. The
+   * home answers each on this connection too.
    */
   private resendUnansweredPrimaryRemovals(connectionId: string): void {
     if (
@@ -1689,6 +1690,7 @@ class BrowserSessionsStream {
         hasBinaryPayload: false,
         ...delta,
         removalId,
+        removalsOnly: true,
       });
     }
   }
