@@ -16,6 +16,7 @@ import {
   ARTIFACT_RESTORE_PRECONDITION_REASONS,
   ARTIFACT_REVIVE_RETRYABLE_PREFIX,
   deletedArtifactsReviveRequestSchema,
+  deletedArtifactsReviveRequestSchemaV20,
   type ArtifactRestorePreconditionReason,
   type DeletedArtifactEntry,
   type DeletedArtifactsReadResponse,
@@ -341,6 +342,7 @@ function DeletedArtifactsTileContent(props: {
       <RecordsDeletedArtifactsTile
         epicId={props.node.epicId}
         firstPage={deleted.data}
+        firstPageFailed={deleted.isError}
         canRestore={canRestore}
         onRefresh={refreshDeleted}
       />
@@ -421,6 +423,15 @@ function restoreKey(artifactId: string, deleteId: string): string {
   return JSON.stringify([artifactId, deleteId]);
 }
 
+function selectPendingRecordsRestore(mutation: Mutation): string | null {
+  if (mutation.state.status !== "pending") return null;
+  const request = deletedArtifactsReviveRequestSchemaV20.safeParse(
+    mutation.state.variables,
+  );
+  if (!request.success || request.data.deleteId === null) return null;
+  return restoreKey(request.data.artifactId, request.data.deleteId);
+}
+
 function sameDeletions(
   a: DeletedArtifactsSlice,
   b: DeletedArtifactsSlice,
@@ -440,6 +451,7 @@ function sameDeletions(
 function RecordsDeletedArtifactsTile(props: {
   readonly epicId: string;
   readonly firstPage: RecordsDeletedPage;
+  readonly firstPageFailed: boolean;
   readonly canRestore: boolean;
   readonly onRefresh: () => void;
 }): ReactNode {
@@ -503,9 +515,18 @@ function RecordsDeletedArtifactsTile(props: {
     queryClient,
     queryHostId,
   ]);
+  const restoreMutationKey = [
+    ...epicMutationKeys.reviveDeletedArtifact(),
+    queryHostId,
+    epicId,
+  ];
+  const pendingRestores = useMutationStateOf(
+    { mutationKey: restoreMutationKey },
+    selectPendingRecordsRestore,
+  );
   const revive = useHostScopedMutationForClient(client, {
     method: "epic.deletedArtifacts.revive",
-    mutationKey: epicMutationKeys.reviveDeletedArtifact(),
+    mutationKey: restoreMutationKey,
     errorMessage: RESTORE_FAILED_COPY,
     invalidateMethods: ["epic.deletedArtifacts.list"],
     onSuccess: (result) => {
@@ -579,8 +600,9 @@ function RecordsDeletedArtifactsTile(props: {
                     variant="outline"
                     disabled={
                       !props.canRestore ||
-                      (revive.isPending &&
-                        revive.variables.artifactId === entry.artifactId)
+                      pendingRestores.includes(
+                        restoreKey(entry.artifactId, entry.deleteId),
+                      )
                     }
                     onClick={() =>
                       revive.mutate({
@@ -596,6 +618,16 @@ function RecordsDeletedArtifactsTile(props: {
               </div>
             ))}
           </div>
+          {props.firstPageFailed ? (
+            <div>
+              <p className="text-muted-foreground">
+                Couldn't refresh deleted artifacts.
+              </p>
+              <Button variant="outline" size="sm" onClick={onRefresh}>
+                Retry
+              </Button>
+            </div>
+          ) : null}
           {failedPage !== undefined ? (
             <div>
               <p className="text-muted-foreground">

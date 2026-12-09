@@ -71,21 +71,31 @@ describe("useDeletedArtifactsAvailable on a negotiated manifest", () => {
     ).toBe(false);
   });
 
-  it("keeps the 1.x version-log preview of a host that advertises list 1.x and getBlob", () => {
+  it("is not available from a host that advertises list and revive at 1.x, even with getBlob", () => {
     negotiate({
       "epic.deletedArtifacts.list": V1,
       "epic.deletedArtifacts.revive": V1,
       "epic.artifactVersions.getBlob": V1,
     });
+
     expect(
       renderHook(() => useDeletedArtifactsAvailable(HOST)).result.current,
-    ).toBe(true);
+    ).toBe(false);
+  });
 
+  it.each([
+    "epic.deletedArtifacts.list",
+    "epic.deletedArtifacts.read",
+    "epic.deletedArtifacts.revive",
+  ])("needs %s itself at major 2", (method) => {
     negotiate({
-      "epic.deletedArtifacts.list": V1,
-      "epic.deletedArtifacts.revive": V1,
-      "epic.deletedArtifacts.read": V1,
+      "epic.deletedArtifacts.list": V2,
+      "epic.deletedArtifacts.read": V2,
+      "epic.deletedArtifacts.revive": V2,
+      "epic.artifactVersions.getBlob": V1,
+      [method]: V1,
     });
+
     expect(
       renderHook(() => useDeletedArtifactsAvailable(HOST)).result.current,
     ).toBe(false);

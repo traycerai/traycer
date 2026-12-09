@@ -717,6 +717,76 @@ describe("the Deleted tile on records", () => {
     expect(queryClient.getQueryState(otherHostPage)?.isInvalidated).toBe(false);
   });
 
+  it("keeps the rows and offers Retry when the first page's refresh fails after it loaded", async () => {
+    const [newest, older] = [
+      entry("Newest", 1, "spec"),
+      entry("Older", 2, "spec"),
+    ];
+    state.pages.set(null, { entries: [newest, older], nextCursor: null });
+    await renderTile([newest, older]);
+    await find("Older");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+
+    state.failingCursors.add(null);
+    await task.restored(older);
+
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(listedTitles()).toEqual(["Newest", "Older"]);
+
+    state.failingCursors.clear();
+    state.pages.set(null, { entries: [newest], nextCursor: null });
+    fireEvent.click(retry);
+    await waitFor(() => expect(listedTitles()).toEqual(["Newest"]));
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("keeps each restore disabled while its own request is on its way, however many are pending", async () => {
+    const [first, second] = [
+      entry("First", 1, "spec"),
+      entry("Second", 2, "spec"),
+    ];
+    state.pages.set(null, { entries: [first, second], nextCursor: null });
+    const replies = new Map<string, PromiseWithResolvers<unknown>>();
+    const sent = new Map<string, PromiseWithResolvers<void>>();
+    for (const gone of [first, second]) {
+      replies.set(gone.artifactId, Promise.withResolvers<unknown>());
+      sent.set(gone.artifactId, Promise.withResolvers<void>());
+    }
+    state.answerRevive = (params) => {
+      const { artifactId } = params as { artifactId: string };
+      sent.get(artifactId)?.resolve();
+      return replies.get(artifactId)?.promise ?? Promise.reject(new Error("?"));
+    };
+    await renderTile([first, second]);
+    const disabled = async (title: string): Promise<boolean> =>
+      restoreIn(await row(title)).hasAttribute("disabled");
+
+    fireEvent.click(restoreIn(await row("First")));
+    await act(() => sent.get(first.artifactId)?.promise ?? Promise.resolve());
+    fireEvent.click(restoreIn(await row("Second")));
+    await act(() => sent.get(second.artifactId)?.promise ?? Promise.resolve());
+
+    // Starting the second did not release the first.
+    expect(await disabled("First")).toBe(true);
+    expect(await disabled("Second")).toBe(true);
+
+    await act(async () => {
+      replies.get(first.artifactId)?.resolve(answer(first, "queued"));
+      await replies.get(first.artifactId)?.promise;
+    });
+    await within(await row("First")).findByRole("status");
+    expect(await disabled("First")).toBe(false);
+    expect(await disabled("Second")).toBe(true);
+
+    await act(async () => {
+      replies.get(second.artifactId)?.resolve(answer(second, "queued"));
+      await replies.get(second.artifactId)?.promise;
+    });
+    await within(await row("Second")).findByRole("status");
+    expect(await disabled("Second")).toBe(false);
+    expect(state.revives).toHaveLength(2);
+  });
+
   it.each([
     {
       change: "only the task's title changes",
