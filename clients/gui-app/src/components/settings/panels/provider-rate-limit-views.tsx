@@ -1620,7 +1620,6 @@ export function ProviderRateLimitBody(
   props: ProviderRateLimitQueryState & {
     readonly codexResetAction: CodexResetCreditActionRenderer | null;
     readonly openModelProvidersAction: (() => void) | null;
-    readonly readError: HostRpcError | null;
     readonly onSignIn?: (() => void) | null;
   },
 ): ReactNode {
