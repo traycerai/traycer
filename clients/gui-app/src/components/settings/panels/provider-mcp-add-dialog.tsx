@@ -18,6 +18,7 @@ import type {
   ProviderMcpServer,
   ProviderMcpServerTransportWrite,
   ProviderMcpTransport,
+  ProviderNativeAccountSelector,
   ProviderNativeScope,
 } from "@traycer/protocol/host/provider-native-schemas";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -238,6 +239,7 @@ export function ProviderMcpAddDialog(props: {
     readonly providerId: ProviderId;
     readonly scope: ProviderNativeScope;
     readonly workspaceRoot: string | null;
+    readonly account?: ProviderNativeAccountSelector | null;
   };
   readonly onAdded:
     | ((args: { name: string; requiresAuth: boolean }) => void)

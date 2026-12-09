@@ -15,6 +15,7 @@ import type {
   ProviderRateLimits,
   RateLimitChatCredential,
 } from "@traycer/protocol/host";
+import type { ProviderId } from "@traycer/protocol/host/provider-ids";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { formatSettingsDate } from "@/lib/settings/settings-date";
 import { useLayoutStore } from "@/stores/layout/layout-store";
@@ -1389,11 +1390,12 @@ const CHAT_CREDENTIAL_COPY: ReadonlyArray<
 ];
 
 function chatCredentialEnvelope(
+  provider: ProviderId,
   chatCredential: RateLimitChatCredential,
 ): ProviderRateLimitEnvelope {
   return {
     latest: {
-      provider: "claude-code",
+      provider,
       available: false,
       reason: "rate_limits_not_available",
       chatCredential,
@@ -1416,7 +1418,7 @@ describe("ProviderRateLimitBody (chat credential notice)", () => {
           isPending={false}
           isFetching={false}
           isError={false}
-          envelope={chatCredentialEnvelope(credential)}
+          envelope={chatCredentialEnvelope("claude-code", credential)}
           codexResetAction={null}
           openModelProvidersAction={null}
         />,
@@ -1430,6 +1432,27 @@ describe("ProviderRateLimitBody (chat credential notice)", () => {
       expect(screen.queryByText(/Usage limits unavailable/)).toBeNull();
     },
   );
+
+  it("names the Antigravity plan for an Antigravity account", () => {
+    const { container } = render(
+      <ProviderRateLimitBody
+        readError={null}
+        isPending={false}
+        isFetching={false}
+        isError={false}
+        envelope={chatCredentialEnvelope("antigravity", {
+          kind: "api-key",
+          source: "GEMINI_API_KEY",
+        })}
+        codexResetAction={null}
+        openModelProvidersAction={null}
+      />,
+    );
+    expect(container.textContent).toBe(
+      "Chats here are billed to GEMINI_API_KEY, not your Antigravity plan, so there are no plan limits to show.",
+    );
+    expect(container.querySelector("code")?.textContent).toBe("GEMINI_API_KEY");
+  });
 });
 
 describe("ProviderRateLimitBody (unavailable state)", () => {
