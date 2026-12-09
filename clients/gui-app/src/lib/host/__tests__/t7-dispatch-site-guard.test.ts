@@ -256,7 +256,7 @@ const censusRows: ReadonlyArray<{
         source: "src/components/epic-canvas/renderers/collab-tile-body.tsx",
         evidence: "<FloatingDraftPopover\n          {...draft}",
         relatedEvidence: [
-          "hostClient: sessionHostClient,\n            artifactId: node.id,\n            tileId,",
+          "hostClient: tabHostClient,\n            artifactId: node.id,\n            tileId,",
           "canUseServer: canUseComments",
           "canSubmit: mayUseComments",
         ],
