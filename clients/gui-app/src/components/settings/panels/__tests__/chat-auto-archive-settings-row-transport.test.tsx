@@ -5,7 +5,8 @@
 // stood in.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -137,6 +138,10 @@ function renderRow(first: ReadAnswer): Page {
   );
   return { queryClient, answer };
 }
+
+beforeEach(() => {
+  serveComputer("host-1");
+});
 
 afterEach(() => {
   cleanup();

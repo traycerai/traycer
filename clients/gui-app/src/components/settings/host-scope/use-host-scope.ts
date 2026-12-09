@@ -1,9 +1,6 @@
-import {
-  useSettingsDefaultHostCapture,
-  useSettingsDefaultHostId,
-} from "@/components/settings/settings-default-host";
+import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { HostIdentityGetResponse } from "@traycer/protocol/host/identity/schemas";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { hostMaintenanceMutationKeys } from "@/lib/query-keys";
@@ -19,6 +16,7 @@ import type {
   SelectionAuthorityClient,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { toast } from "sonner";
+import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
@@ -94,7 +92,7 @@ export interface HostScope {
    * `returnToActive` do nothing, so no notice offers them.
    */
   readonly readOnly: boolean;
-  /** The app-wide active host — where new work lands and the bell reads from. */
+  /** The computer that serves the app, or `null` while Traycer cloud serves. */
   readonly activeHostId: string | null;
   readonly activeHost: HostScopeOption | null;
   /** True when the administered host is also the active one. */
@@ -207,6 +205,7 @@ export interface SettingsHostScope extends HostScope {
  */
 export function useHostScope(): SettingsHostScope {
   const options = useHostOptions();
+  const servingHostId = useEffectiveHostId();
   const pick = useEnvironmentPick();
   const pendingHostId = useSettingsHostScopeStore((s) => s.pendingHostId);
   const pendingAct = useSettingsHostScopeStore((s) => s.pendingAct);
@@ -268,7 +267,7 @@ export function useHostScope(): SettingsHostScope {
       pinned: selection !== null,
       environmentPicked,
       pick,
-      activeHostId: options.activeHostId,
+      activeHostId: servingHostId,
     }),
   );
   const refusal = useHostReadRefusal(waited?.hostId ?? null);
@@ -338,7 +337,7 @@ export function useHostScope(): SettingsHostScope {
       refusal.retryStatus,
       entry.retryStatus,
     ),
-    activeHost: findHostOption(options.hosts, options.activeHostId),
+    activeHost: findHostOption(options.hosts, servingHostId),
     vanishedSelection:
       scope.vanishedHostId !== null && selection !== null
         ? { name: selection.name, forget: () => chooseHost(pick, null) }
@@ -629,11 +628,14 @@ function useHostScopeWithOptions(
 ): HostScope {
   const ambientClient = useHostClient();
   const runnerHost = useRunnerHost();
-  const { hosts, activeHostId, listsResolved, listsFailed, nowMs } = options;
+  const { hosts, listsResolved, listsFailed, nowMs } = options;
 
   const { setScopedHostId, defaultsToFirstHost } = selection;
   const pageHostId = useSettingsDefaultHostId(null);
-  const captureDefaultHost = useSettingsDefaultHostCapture();
+  // The scope's active host is the computer that SERVES, not the authority's
+  // pick: it is the unpicked default, the host the scope follows and the one
+  // its "Viewing" and "Back to" name. While Traycer cloud serves it is none.
+  const activeHostId = useEffectiveHostId();
   const scopedHostId = selection.scopedHostId ?? pageHostId;
   const { makeActive, isActivating } = useMakeActiveHost(hosts);
 
@@ -662,10 +664,10 @@ function useHostScopeWithOptions(
   );
 
   const host = resolved.host;
-  useEffect(() => {
-    if (selection.scopedHostId === null && host !== null)
-      captureDefaultHost?.(host.hostId);
-  }, [captureDefaultHost, host, selection.scopedHostId]);
+  // Following hands the scope the ambient client, which addresses the
+  // computer that SERVES. So a scope follows only the host that serves, never
+  // the authority's pick while another computer serves in its place: that
+  // would read and write one computer under the other's name.
   const isFollowing =
     resolved.vanishedHostId === null &&
     host !== null &&

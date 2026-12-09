@@ -803,4 +803,40 @@ describe("WorktreeAutoCleanupChip", () => {
       expect(screen.queryByTestId("worktree-auto-cleanup-popover")).toBeNull();
     });
   });
+
+  it("sends no unsaved days value to the host the scope moves to, and shows that host's own value", async () => {
+    const writesTo = { a: [] as number[], b: [] as number[] };
+    const hostA = clientWithPolicy({
+      get: () => policyFixture({ enabled: true, inactivityDays: 30 }),
+      set: (request) => {
+        writesTo.a.push(request.inactivityDays);
+        return policyFixture(request);
+      },
+    });
+    const hostB = clientWithPolicy({
+      get: () => policyFixture({ enabled: true, inactivityDays: 14 }),
+      set: (request) => {
+        writesTo.b.push(request.inactivityDays);
+        return policyFixture(request);
+      },
+    });
+    const { rerender } = renderChip(hostA, noop);
+    await openPopover();
+    await loadedCleanupToggle();
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Custom inactivity days" }),
+      { target: { value: "45" } },
+    );
+
+    rerender(chipForHost(hostB, HOST_B, noop));
+    await openPopover();
+    await loadedCleanupToggle();
+    const field = screen.getByRole("textbox", {
+      name: "Custom inactivity days",
+    });
+    fireEvent.blur(field);
+
+    expect(field).toHaveProperty("value", "14");
+    expect(writesTo).toEqual({ a: [], b: [] });
+  });
 });
