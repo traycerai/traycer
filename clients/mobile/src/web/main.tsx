@@ -81,6 +81,7 @@ import {
   pushRegistrationTarget,
 } from "../push-registration";
 import { PushBinding } from "../push-binding";
+import { takeCanvasesBeforePageEnded } from "../canvas-recovery";
 
 /**
  * OS push exists only inside the native shells - the dev web entry has no
@@ -359,7 +360,11 @@ async function mount(input: {
   // Asked once, before the host exists, because `IFileSaveHost.downloadFile`
   // is read synchronously at render time - a capability that resolved later
   // would leave a Download control on screen that the shell cannot honour.
+  // Read before the first render, so a canvas reopened after the page's
+  // process ended shows the boards it had live as paused from its first frame.
+  const beforePageEnded = takeCanvasesBeforePageEnded();
   const directDownloads = await supportsDirectDownload();
+  const canvasesBeforePageEnded = await beforePageEnded;
   // The scheme registration ships with the NATIVE shell (Info.plist /
   // AndroidManifest; the iOS staging release lane re-stamps its own), and
   // the baked config names that same scheme. Platform still decides whether
@@ -459,6 +464,7 @@ async function mount(input: {
     // would report a success the clipboard never received. The dev web entry
     // is a real browser tab, where the write works.
     canCopyImages: Capacitor.getPlatform() !== "android",
+    canvasesBeforePageEnded,
     // The other place a platform is named. Android is the one shell whose OS
     // raises a back request - the hardware key and the system back gesture,
     // which the OS takes before the WebView sees a touch, so the GUI's own

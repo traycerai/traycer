@@ -100,6 +100,7 @@ import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remo
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { LazyMotion, domMax } from "motion/react";
 import { lazy, Suspense, useCallback, useMemo, type ReactNode } from "react";
+import { MemoryPressureListener } from "@/components/layout/bridges/memory-pressure-listener";
 
 const ReactQueryDevtools = import.meta.env.DEV
   ? lazy(() =>
@@ -229,6 +230,7 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
 
   return (
     <RunnerHostProvider runnerHost={props.runnerHost}>
+      <MemoryPressureListener />
       <PersistentBrowserGuestHost />
       <LazyMotion features={domMax}>
         <WindowsBridgeProvider>

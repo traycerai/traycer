@@ -1,21 +1,9 @@
 import { useCallback, useEffect, useEffectEvent, useState } from "react";
-import type {
-  IRunnerHost,
-  ShownCanvas,
-} from "@traycer-clients/shared/platform/runner-host";
-import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
-import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import {
+  type MemoryPressureLevel,
+  useMemoryPressureStore,
+} from "@/stores/memory-pressure-store";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
-
-/**
- * The phone's memory pressure, raised on the app's page by the iOS shell
- * (`CrashReporting.observeMemoryPressure`). iOS ends the page's process past
- * the memory it may use, which reloads the app and loses what the person was
- * doing.
- */
-const MEMORY_PRESSURE_EVENT = "traycerMemoryPressure";
-
-type PressureLevel = "normal" | "warning" | "critical";
 
 /** How far a canvas has stepped back from memory pressure. */
 export interface CanvasMemorySteps {
@@ -25,8 +13,9 @@ export interface CanvasMemorySteps {
    */
   readonly paused: ReadonlySet<string>;
   /**
-   * Until pressure is back to normal, the only boards that may be live, so no
-   * board starts while iOS is still short of memory; null once it is.
+   * After a rise in pressure this canvas saw, the only boards that may be
+   * live until it is back to normal, so no board starts while iOS is still
+   * short of memory; null otherwise.
    */
   readonly holding: ReadonlySet<string> | null;
   /**
@@ -38,42 +27,48 @@ export interface CanvasMemorySteps {
 }
 
 /**
- * The boards the canvas would have live, less those it has stepped back. The
- * board in full screen or playing is on screen whatever the canvas's view.
+ * The boards the canvas would have live, less those it has stepped back.
+ * `onScreen` is nearest the centre of the view first; the board in full
+ * screen or playing (`shown`) counts as on screen. A canvas opened while
+ * pressure was already up has seen no rise yet, so it keeps to the boards on
+ * screen, and at critical to the one nearest the centre.
  */
 export function withoutSteppedBack(
   desired: ReadonlySet<string>,
-  steps: CanvasMemorySteps,
-  onScreen: ReadonlySet<string>,
-  shown: readonly (string | null)[],
+  {
+    steps,
+    level,
+    onScreen,
+    shown,
+  }: {
+    readonly steps: CanvasMemorySteps;
+    readonly level: MemoryPressureLevel;
+    readonly onScreen: readonly string[];
+    readonly shown: readonly (string | null)[];
+  },
 ): ReadonlySet<string> {
-  return new Set(
-    [...desired].filter(
-      (path) =>
-        !steps.paused.has(path) &&
-        (steps.holding === null
-          ? !steps.onScreenOnly || onScreen.has(path) || shown.includes(path)
-          : steps.holding.has(path)),
-    ),
-  );
-}
-
-function pressureLevel(event: Event): PressureLevel | null {
-  const level: unknown = Reflect.get(event, "level");
-  return level === "normal" || level === "warning" || level === "critical"
-    ? level
-    : null;
+  const allowed = (path: string): boolean => {
+    if (steps.paused.has(path)) return false;
+    if (steps.holding !== null) return steps.holding.has(path);
+    if (shown.includes(path)) return true;
+    if (level === "critical") return path === onScreen.at(0);
+    return (
+      !(level === "warning" || steps.onScreenOnly) || onScreen.includes(path)
+    );
+  };
+  return new Set([...desired].filter(allowed));
 }
 
 /**
  * Warning: the boards off screen go, those on screen stay. Critical: only the
  * one nearest the centre of the view stays; the others on screen pause.
  * Normal: boards on screen may start again; nothing paused or unloaded
- * restarts by itself.
+ * restarts by itself. A hidden canvas has nothing on screen, so it lets every
+ * board go.
  */
 function nextSteps(
   current: CanvasMemorySteps,
-  level: PressureLevel,
+  level: MemoryPressureLevel,
   liveBoards: ReadonlySet<string>,
   onScreen: readonly string[],
 ): CanvasMemorySteps {
@@ -91,57 +86,39 @@ function nextSteps(
   };
 }
 
-let canvasBeforePageEnded: Promise<ShownCanvas | null> | null = null;
-
 /**
- * The boards this canvas had live when the page's process last ended, once.
- * Loading them all again could end it again, so they come back paused.
+ * This canvas's steps, starting from the boards it had live when the page's
+ * previous process ended (read before the app first rendered, so none of
+ * them loads first) and from the pressure the app is under.
  */
-function boardsBeforePageEnded(
-  host: IRunnerHost | null,
-  artifactId: string,
-): Promise<readonly string[]> {
-  canvasBeforePageEnded ??=
-    host?.takeCanvasBeforePageEnded() ?? Promise.resolve(null);
-  return canvasBeforePageEnded.then((canvas) => {
-    if (canvas?.artifactId !== artifactId) return [];
-    canvasBeforePageEnded = Promise.resolve(null);
-    return canvas.liveBoards;
-  });
-}
-
 export function useCanvasMemorySteps(artifactId: string): {
   readonly steps: CanvasMemorySteps;
   readonly step: (
-    level: PressureLevel,
+    level: MemoryPressureLevel,
     liveBoards: ReadonlySet<string>,
     onScreen: readonly string[],
   ) => void;
   readonly resume: (path: string) => void;
 } {
   const host = useRunnerHostOrNull();
-  const [steps, setSteps] = useState<CanvasMemorySteps>({
-    paused: new Set(),
-    holding: null,
-    onScreenOnly: false,
-  });
-  useEffect(() => {
-    let mounted = true;
-    void boardsBeforePageEnded(host, artifactId).then((boards) => {
-      if (mounted && boards.length > 0)
-        setSteps((current) => ({
-          ...current,
-          paused: new Set([...current.paused, ...boards]),
-          onScreenOnly: true,
-        }));
-    });
-    return () => {
-      mounted = false;
+  const [steps, setSteps] = useState<CanvasMemorySteps>(() => {
+    const recovered = host?.canvasBoardsBeforePageEnded(artifactId) ?? [];
+    return {
+      paused: new Set(recovered),
+      holding: null,
+      onScreenOnly:
+        recovered.length > 0 ||
+        useMemoryPressureStore.getState().level !== "normal",
     };
+  });
+  // Only once the canvas has shown them paused: one that never mounted leaves
+  // them for the next.
+  useEffect(() => {
+    host?.clearCanvasBoardsBeforePageEnded(artifactId);
   }, [host, artifactId]);
   const step = useCallback(
     (
-      level: PressureLevel,
+      level: MemoryPressureLevel,
       liveBoards: ReadonlySet<string>,
       onScreen: readonly string[],
     ) => setSteps((current) => nextSteps(current, level, liveBoards, onScreen)),
@@ -170,33 +147,30 @@ export function useCanvasMemorySteps(artifactId: string): {
   return { steps, step, resume };
 }
 
-/** Calls `onLevel` with each memory pressure level the app raises. */
-export function useMemoryPressure(
-  onLevel: (level: PressureLevel) => void,
+/** Calls `onChange` with each change in the app's pressure level. */
+export function useMemoryPressureChange(
+  onChange: (level: MemoryPressureLevel) => void,
 ): void {
-  const level = useEffectEvent(onLevel);
-  useEffect(() => {
-    const listener = (event: Event): void => {
-      const raised = pressureLevel(event);
-      if (raised !== null) level(raised);
-    };
-    window.addEventListener(MEMORY_PRESSURE_EVENT, listener);
-    return () => window.removeEventListener(MEMORY_PRESSURE_EVENT, listener);
-  }, []);
+  const changed = useEffectEvent(onChange);
+  useEffect(
+    () =>
+      useMemoryPressureStore.subscribe((state, previous) => {
+        if (state.level !== previous.level) changed(state.level);
+      }),
+    [],
+  );
 }
 
 /**
- * Tells the app which canvas is on screen and which of its boards are live,
+ * Tells the app which boards of this canvas are live while it is on screen,
  * so it can say so to the page that reloads if this one's process ends.
  */
 export function useRememberShownCanvas(
   artifactId: string,
   liveBoards: ReadonlySet<string>,
+  visible: boolean,
 ): void {
   const host = useRunnerHostOrNull();
-  const paneVisible = usePaneVisible();
-  const tabSelected = useTabBodySelected();
-  const visible = paneVisible && tabSelected;
   const boards = [...liveBoards].sort().join("\n");
   useEffect(() => {
     if (host === null || !visible) return;
@@ -204,6 +178,6 @@ export function useRememberShownCanvas(
       artifactId,
       liveBoards: boards === "" ? [] : boards.split("\n"),
     });
-    return () => host.rememberShownCanvas(null);
+    return () => host.forgetShownCanvas(artifactId);
   }, [host, visible, artifactId, boards]);
 }

@@ -1000,13 +1000,22 @@ export class MockRunnerHost implements IRunnerHost {
     void screen;
   }
 
-  rememberShownCanvas(canvas: ShownCanvas | null): void {
+  rememberShownCanvas(canvas: ShownCanvas): void {
     // No page process of its own to outlive.
     void canvas;
   }
 
-  takeCanvasBeforePageEnded(): Promise<ShownCanvas | null> {
-    return Promise.resolve(null);
+  forgetShownCanvas(artifactId: string): void {
+    void artifactId;
+  }
+
+  canvasBoardsBeforePageEnded(artifactId: string): readonly string[] {
+    void artifactId;
+    return [];
+  }
+
+  clearCanvasBoardsBeforePageEnded(artifactId: string): void {
+    void artifactId;
   }
 
   onVoiceTrayAction(handler: (action: VoiceTrayAction) => void): Disposable {

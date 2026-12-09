@@ -19,10 +19,12 @@ import type { CanvasFullscreenSizing } from "./canvas-fullscreen";
 import { useCanvasFullscreenSurface } from "./use-canvas-fullscreen-surface";
 import {
   useCanvasMemorySteps,
-  useMemoryPressure,
+  useMemoryPressureChange,
   useRememberShownCanvas,
   withoutSteppedBack,
 } from "./use-canvas-memory-steps";
+import { canvasPageAvailable } from "@/lib/canvas-page";
+import { useMemoryPressureStore } from "@/stores/memory-pressure-store";
 
 /**
  * How long a board may take to empty its canvases before its frame goes
@@ -101,6 +103,7 @@ export function useCanvasPresentation({
     closeFullscreen,
     stepFullscreen,
   );
+  const visible = paneVisible && tabSelected;
   const view = useMemo(
     () => ({
       x: -settledViewport.x / settledViewport.zoom,
@@ -114,11 +117,16 @@ export function useCanvasPresentation({
     () => items.boards.map(([path]) => path),
     [items.boards],
   );
-  const onScreen = useMemo(
-    () => boardsOnScreen(snapshot.boards, pageBoards, view),
-    [snapshot.boards, pageBoards, view],
-  );
+  // What the person sees, nearest the centre first: nothing while the canvas
+  // is hidden, and only the board in full screen while one is.
+  const onScreen = useMemo(() => {
+    if (!visible) return [];
+    if (activeFullscreen !== null) return [activeFullscreen];
+    return boardsOnScreen(snapshot.boards, pageBoards, view);
+  }, [visible, activeFullscreen, snapshot.boards, pageBoards, view]);
+  const level = useMemoryPressureStore((state) => state.level);
   const memory = useCanvasMemorySteps(artifactId);
+  const [shownBoards, setShownBoards] = useState<readonly string[]>([]);
   const desiredBoards = useMemo(
     () =>
       withoutSteppedBack(
@@ -129,12 +137,16 @@ export function useCanvasPresentation({
           viewport: view,
           fullscreenBoard: activeFullscreen,
           playingBoard,
+          shownBoards: shownBoards.filter((path) => onScreen.includes(path)),
           recentBoards,
           slotBudget: liveSlotBudget,
         }),
-        memory.steps,
-        new Set(onScreen),
-        [activeFullscreen, playingBoard],
+        {
+          steps: memory.steps,
+          level,
+          onScreen,
+          shown: [activeFullscreen, playingBoard],
+        },
       ),
     [
       pageBoards,
@@ -143,9 +155,11 @@ export function useCanvasPresentation({
       view,
       activeFullscreen,
       playingBoard,
+      shownBoards,
       recentBoards,
       liveSlotBudget,
       memory.steps,
+      level,
       onScreen,
     ],
   );
@@ -157,26 +171,38 @@ export function useCanvasPresentation({
     },
     [],
   );
-  const release = useCallback(
-    (path: string): Promise<void> =>
-      bridges.current.get(path)?.release(RELEASE_TIMEOUT_MS) ??
-      Promise.resolve(),
+  // Only where boards are drawn in the iOS canvas page; elsewhere a board's
+  // frame goes at once, as it always has.
+  const release = useMemo(
+    () =>
+      canvasPageAvailable()
+        ? (path: string): Promise<void> =>
+            bridges.current.get(path)?.release(RELEASE_TIMEOUT_MS) ??
+            Promise.resolve()
+        : null,
     [],
   );
   const { liveBoards, onBoardStatus } = useCanvasBoardMounts(
     desiredBoards,
-    paneVisible && tabSelected,
+    visible,
     release,
+    level === "normal",
   );
-  useMemoryPressure((level) => memory.step(level, liveBoards, onScreen));
-  useRememberShownCanvas(artifactId, liveBoards);
+  useMemoryPressureChange((next) => memory.step(next, liveBoards, onScreen));
+  useRememberShownCanvas(artifactId, liveBoards, visible);
   const { resume } = memory;
   const resumeBoard = useCallback(
     (path: string): void => {
       resume(path);
+      setShownBoards((previous) =>
+        [path, ...previous.filter((item) => item !== path)].slice(
+          0,
+          Math.max(1, liveSlotBudget),
+        ),
+      );
       rememberBoard(path);
     },
-    [resume, rememberBoard],
+    [resume, rememberBoard, liveSlotBudget],
   );
   const renderedBoards = useMemo(
     () => [

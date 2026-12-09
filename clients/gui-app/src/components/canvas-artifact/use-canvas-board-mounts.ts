@@ -12,23 +12,21 @@ interface Mounts {
 }
 
 /**
- * A board still releasing is not admitted again until its frame is gone: its
- * canvases are emptied, so it must come back as a new frame.
+ * No board starts while another is still releasing, so the frames leaving and
+ * the frames arriving are never live together; and a released board comes
+ * back only as a new frame, since its canvases are emptied.
  */
 function admitBoards(
   selection: ReadonlySet<string>,
   previous: ReadonlyMap<string, boolean>,
   releasing: ReadonlySet<string>,
 ): Mounts {
-  const boards = new Map(
-    [...previous].filter(
-      ([path]) => selection.has(path) && !releasing.has(path),
-    ),
-  );
+  const boards = new Map([...previous].filter(([path]) => selection.has(path)));
+  if (releasing.size > 0) return { selection, boards };
   let loading = [...boards.values()].filter(Boolean).length;
   for (const path of selection) {
     if (loading >= CONCURRENT_MOUNTS) break;
-    if (boards.has(path) || releasing.has(path)) continue;
+    if (boards.has(path)) continue;
     boards.set(path, true);
     loading++;
   }
@@ -36,13 +34,16 @@ function admitBoards(
 }
 
 /**
- * The boards to keep mounted. A board leaving the selection stays mounted
- * while `release` empties it, then goes.
+ * The boards to keep mounted. With `release`, a board leaving the selection
+ * stays mounted until it has emptied itself, and no other starts meanwhile;
+ * without, it goes at once. `keepWhileHidden` false lets a hidden canvas's
+ * boards go at once rather than after the grace period.
  */
 export function useCanvasBoardMounts(
   desired: ReadonlySet<string>,
   visible: boolean,
-  release: (path: string) => Promise<void>,
+  release: ((path: string) => Promise<void>) | null,
+  keepWhileHidden: boolean,
 ): {
   readonly liveBoards: ReadonlySet<string>;
   readonly onBoardStatus: (path: string, status: SandboxStatus) => void;
@@ -64,19 +65,23 @@ export function useCanvasBoardMounts(
   if (visible && released) setReleased(false);
   // Hidden panes report zero geometry. Keep the actual working set until the
   // grace period expires, rather than selecting boards around that false view.
-  const hiddenSelection = released ? EMPTY : mounts.selection;
+  const hiddenSelection =
+    released || !keepWhileHidden ? EMPTY : mounts.selection;
   const selection = visible ? desired : hiddenSelection;
   if (selection !== mounts.selection) {
-    const next = admitBoards(selection, mounts.boards, releasing);
-    const leaving = [...mounts.boards.keys()].filter(
-      (path) => !next.boards.has(path),
-    );
-    if (leaving.length > 0) setReleasing(new Set([...releasing, ...leaving]));
-    setMounts(next);
+    const leaving =
+      release === null
+        ? []
+        : [...mounts.boards.keys()].filter((path) => !selection.has(path));
+    const nowReleasing =
+      leaving.length > 0 ? new Set([...releasing, ...leaving]) : releasing;
+    if (nowReleasing !== releasing) setReleasing(nowReleasing);
+    setMounts(admitBoards(selection, mounts.boards, nowReleasing));
   }
   const started = useRef(new Set<string>());
   useEffect(() => {
     releasingNow.current = releasing;
+    if (release === null) return;
     for (const path of releasing) {
       if (started.current.has(path)) continue;
       started.current.add(path);

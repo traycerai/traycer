@@ -308,6 +308,7 @@ function runnerWithPage(
   hostPageView: HostPageViewBridge | null,
 ): MobileRunnerHost {
   return new MobileRunnerHost({
+    canvasesBeforePageEnded: [],
     signInUrl: "http://localhost:32352/sign-in",
     authnBaseUrl: "http://localhost:32350",
     hostLabel: "test-slot",
@@ -418,6 +419,7 @@ function runnerWithFleet(
   ) => Promise<readonly FleetHostRow[] | null>,
 ): MobileRunnerHost {
   return new MobileRunnerHost({
+    canvasesBeforePageEnded: [],
     signInUrl: "http://localhost:32352/sign-in",
     authnBaseUrl: "http://localhost:32350",
     hostLabel: "test-slot",
@@ -449,6 +451,7 @@ function runnerWithSandboxReason(
   sandboxControlUnavailableReason: string | null,
 ): MobileRunnerHost {
   return new MobileRunnerHost({
+    canvasesBeforePageEnded: [],
     signInUrl: "http://localhost:32352/sign-in",
     authnBaseUrl: "http://localhost:32350",
     hostLabel: "test-slot",
@@ -553,6 +556,7 @@ function runnerAround(
   openPushSettings: (() => Promise<void>) | null,
 ): MobileRunnerHost {
   return new MobileRunnerHost({
+    canvasesBeforePageEnded: [],
     signInUrl: "http://localhost:32352/sign-in",
     authnBaseUrl: "http://localhost:32350",
     hostLabel: "test-slot",
@@ -632,6 +636,7 @@ function runnerWithAuthSheet(
   authSheet: MobileAuthSheet | null,
 ): MobileRunnerHost {
   return new MobileRunnerHost({
+    canvasesBeforePageEnded: [],
     signInUrl: "http://localhost:32352/sign-in",
     authnBaseUrl: "http://localhost:32350",
     hostLabel: "test-slot",
@@ -710,6 +715,7 @@ function fakeVoiceAudioPlugin(
 
 function runnerWithVoiceAudio(voiceAudio: MobileVoiceAudio): MobileRunnerHost {
   return new MobileRunnerHost({
+    canvasesBeforePageEnded: [],
     signInUrl: "http://localhost:32352/sign-in",
     authnBaseUrl: "http://localhost:32350",
     hostLabel: "test-slot",

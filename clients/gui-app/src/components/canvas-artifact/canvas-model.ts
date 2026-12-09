@@ -190,6 +190,7 @@ export function selectLiveBoards({
   viewport,
   fullscreenBoard,
   playingBoard,
+  shownBoards,
   recentBoards,
   slotBudget,
 }: {
@@ -199,6 +200,8 @@ export function selectLiveBoards({
   readonly viewport: CanvasBoardFrame;
   readonly fullscreenBoard: string | null;
   readonly playingBoard: string | null;
+  /** Boards the person asked to see again, by a tap on a paused card. */
+  readonly shownBoards: readonly string[];
   readonly recentBoards: readonly string[];
   readonly slotBudget: number;
 }): ReadonlySet<string> {
@@ -211,6 +214,7 @@ export function selectLiveBoards({
   const candidates = new Set([
     ...(fullscreenBoard === null ? [] : [fullscreenBoard]),
     ...(playingBoard === null ? [] : [playingBoard]),
+    ...shownBoards,
     ...nearest.filter((board) => board.visible).map((board) => board.path),
     ...recentBoards,
     ...nearest.map((board) => board.path),

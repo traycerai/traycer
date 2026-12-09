@@ -1585,13 +1585,22 @@ export class DesktopRunnerHost implements IRunnerHost {
     void screen;
   }
 
-  rememberShownCanvas(canvas: ShownCanvas | null): void {
+  rememberShownCanvas(canvas: ShownCanvas): void {
     // The desktop's page process does not end for memory as a phone's does.
     void canvas;
   }
 
-  takeCanvasBeforePageEnded(): Promise<ShownCanvas | null> {
-    return Promise.resolve(null);
+  forgetShownCanvas(artifactId: string): void {
+    void artifactId;
+  }
+
+  canvasBoardsBeforePageEnded(artifactId: string): readonly string[] {
+    void artifactId;
+    return [];
+  }
+
+  clearCanvasBoardsBeforePageEnded(artifactId: string): void {
+    void artifactId;
   }
 
   getTraycerModels(bearerToken: string): Promise<TraycerModelsFetchResult> {

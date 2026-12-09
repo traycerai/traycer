@@ -437,6 +437,12 @@ export interface MobileRunnerHostOptions {
    */
   readonly canCopyImages: boolean;
   /**
+   * The boards each canvas had live when the page's previous process ended,
+   * read by the entry point before the first render, so a canvas reads its
+   * own on its first render (`canvasBoardsBeforePageEnded`).
+   */
+  readonly canvasesBeforePageEnded: readonly ShownCanvas[];
+  /**
    * The OS back request, or `null` where the OS raises none - see
    * `IRunnerHost.systemBack`. Decided by the entry point like the members
    * above: which platform this is stays the entry's business.
@@ -499,6 +505,7 @@ interface RetainedStepUpCredential {
  * the two boundaries cannot drift.
  */
 export class MobileRunnerHost implements IRunnerHost {
+  private readonly canvasesBeforePageEnded: Map<string, readonly string[]>;
   readonly signInUrl: string;
   readonly authnBaseUrl: string;
   readonly environmentTransport = nativeEnvironmentTransport;
@@ -617,6 +624,12 @@ export class MobileRunnerHost implements IRunnerHost {
     | null;
 
   constructor(options: MobileRunnerHostOptions) {
+    this.canvasesBeforePageEnded = new Map(
+      options.canvasesBeforePageEnded.map((canvas) => [
+        canvas.artifactId,
+        canvas.liveBoards,
+      ]),
+    );
     this.signInUrl = options.signInUrl;
     this.authnBaseUrl = options.authnBaseUrl;
     this.serverBaseUrl = options.serverBaseUrl;
@@ -1356,12 +1369,20 @@ export class MobileRunnerHost implements IRunnerHost {
     approveVisibleScreen(screen);
   }
 
-  rememberShownCanvas(canvas: ShownCanvas | null): void {
+  rememberShownCanvas(canvas: ShownCanvas): void {
     canvasRecovery.rememberShownCanvas(canvas);
   }
 
-  takeCanvasBeforePageEnded(): Promise<ShownCanvas | null> {
-    return canvasRecovery.takeCanvasBeforePageEnded();
+  forgetShownCanvas(artifactId: string): void {
+    canvasRecovery.forgetShownCanvas(artifactId);
+  }
+
+  canvasBoardsBeforePageEnded(artifactId: string): readonly string[] {
+    return this.canvasesBeforePageEnded.get(artifactId) ?? [];
+  }
+
+  clearCanvasBoardsBeforePageEnded(artifactId: string): void {
+    this.canvasesBeforePageEnded.delete(artifactId);
   }
 
   createSandbox(

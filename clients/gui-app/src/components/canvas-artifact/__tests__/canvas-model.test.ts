@@ -31,6 +31,7 @@ function liveBoards(
     readonly viewport: CanvasBoardFrame;
     readonly fullscreenBoard: string | null;
     readonly playingBoard: string | null;
+    readonly shownBoards: readonly string[];
     readonly recentBoards: readonly string[];
     readonly byteLengths: Readonly<Record<string, number>> | null;
     readonly slotBudget: number;
@@ -45,6 +46,7 @@ function liveBoards(
     viewport: ZERO_FRAME,
     fullscreenBoard: null,
     playingBoard: null,
+    shownBoards: [],
     recentBoards: [],
     slotBudget: 8,
     ...overrides,

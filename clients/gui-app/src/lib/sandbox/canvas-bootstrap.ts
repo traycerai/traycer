@@ -615,20 +615,27 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     "traycer/canvas/shift-markers": shiftMarkers,
     "traycer/canvas/navigate": navigate,
     // Sent before the board's frame is removed. A canvas's pixels live
-    // outside this document and are freed only when it is collected, which can
-    // be many seconds after the frame goes; emptying each canvas frees them now.
+    // outside this document and are freed only when it is collected, which
+    // can be many seconds after the frame goes; emptying each canvas frees
+    // them now.
     "traycer/canvas/release": () => {
       const canvases = Array.from(document.querySelectorAll("canvas"));
       for (const canvas of canvases) {
-        // A canvas answers null for "2d" only when it holds another kind of
-        // context, and then hands back the WebGL one it has without making one.
-        const webgl =
-          canvas.getContext("2d") === null
-            ? (canvas.getContext("webgl2") ?? canvas.getContext("webgl"))
-            : null;
-        webgl?.getExtension("WEBGL_lose_context")?.loseContext();
-        canvas.width = 0;
-        canvas.height = 0;
+        // A canvas handed to an OffscreenCanvas throws on both its context and
+        // its size; it is skipped, and the others are still emptied.
+        try {
+          // A canvas answers null for "2d" only when it holds another kind of
+          // context, and then hands back its WebGL one without making one.
+          const webgl =
+            canvas.getContext("2d") === null
+              ? (canvas.getContext("webgl2") ?? canvas.getContext("webgl"))
+              : null;
+          webgl?.getExtension("WEBGL_lose_context")?.loseContext();
+          canvas.width = 0;
+          canvas.height = 0;
+        } catch {
+          continue;
+        }
       }
       return { released: canvases.length };
     },

@@ -667,19 +667,23 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    */
   reportVisibleScreen(screen: VisibleScreen): void;
   /**
-   * Tells the shell which canvas is on screen and which of its boards are
-   * live, each time that changes; null when none is. The iOS shell keeps the
-   * last one in memory only, for `takeCanvasBeforePageEnded`. Other shells
-   * take no action.
+   * Tells the shell which boards of a canvas on screen are live, each time
+   * that changes. The iOS shell keeps it in memory only, by canvas, for the
+   * page that reloads if this one's process ends
+   * (`canvasBoardsBeforePageEnded`). Other shells take no action.
    */
-  rememberShownCanvas(canvas: ShownCanvas | null): void;
+  rememberShownCanvas(canvas: ShownCanvas): void;
+  /** The canvas has left the screen: the shell drops what it kept for it. */
+  forgetShownCanvas(artifactId: string): void;
   /**
-   * The canvas `rememberShownCanvas` last named before this page's process
-   * ended, once: iOS ends that process when the page outgrows the memory it
-   * may use, and loading the same boards again could end it again. Null when
-   * the process did not end, the shell keeps none, or it was already taken.
+   * The boards a canvas had live when this page's previous process ended,
+   * read before the app first rendered: iOS ends that process when the page
+   * outgrows the memory it may use, and loading the same boards again could
+   * end it again. Empty when there are none, or once cleared.
    */
-  takeCanvasBeforePageEnded(): Promise<ShownCanvas | null>;
+  canvasBoardsBeforePageEnded(artifactId: string): readonly string[];
+  /** The canvas has shown those boards paused; they are not given again. */
+  clearCanvasBoardsBeforePageEnded(artifactId: string): void;
   createSandbox(
     bearerToken: string,
     request: SandboxCreateRequest,
