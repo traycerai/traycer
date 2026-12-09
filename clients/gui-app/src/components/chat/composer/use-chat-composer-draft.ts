@@ -6,9 +6,11 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
+  COMPOSER_HOST_REFRESH_EPOCH,
   EMPTY_COMPOSER_DRAFT,
   EMPTY_COMPOSER_SELECTION,
   readComposerDraftSnapshot,
@@ -136,12 +138,20 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
       useComposerDraftStore.getState().drafts,
       args.address,
     );
-    if (current === undefined)
+    // A focused editor already displaying this mirrored draft owns its
+    // selection. Replacing the document would install the sender's caret.
+    if (current === undefined) {
       editor.resetContent(
         EMPTY_COMPOSER_DRAFT.content,
         EMPTY_COMPOSER_DRAFT.selection,
       );
-    else editor.syncContent(current.content, current.selection);
+    } else if (
+      current[COMPOSER_HOST_REFRESH_EPOCH] !== current.resetEpoch ||
+      !editor.hasFocus() ||
+      replaceEqualDeep(current.content, editor.getJSON()) !== current.content
+    ) {
+      editor.syncContent(current.content, current.selection);
+    }
     appliedResetEpochRef.current = current?.resetEpoch ?? -1;
   }, [
     args.editorRef,

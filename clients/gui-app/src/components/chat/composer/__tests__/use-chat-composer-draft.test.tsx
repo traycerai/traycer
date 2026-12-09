@@ -7,8 +7,14 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { Editor } from "@tiptap/core";
 
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  composerDraftRememberSynced,
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { applyIncomingDraftDocument } from "@/lib/drafts/draft-mirror-coordinator";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { STUB_ANNOTATION_ELEMENT } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 import { PaneFocusProbeContext } from "@/components/epic-tabs/pane-visibility-context";
@@ -22,6 +28,8 @@ import { useChatComposerDraft } from "../use-chat-composer-draft";
 import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
 import { createFakeComposerPromptEditorHandle } from "./composer-prompt-editor-handle-fixtures";
 import { ComposerDraftEditorHarness } from "./composer-draft-test-support";
+import { composerHostDocument } from "./composer-host-document-fixture";
+import { editorOf } from "@/components/bots/__tests__/bot-box-test-support";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 afterEach(() => {
@@ -547,6 +555,107 @@ describe("appendQuoteToDraft + useChatComposerDraft integration", () => {
       } finally {
         vi.useRealTimers();
       }
+    },
+  );
+});
+
+function typeAtCaret(editor: Editor, text: string): void {
+  act(() => {
+    editor.view.dispatch(editor.state.tr.insertText(text));
+  });
+}
+
+/** A focused editor holding "left right", with the caret before "right". */
+function mountCaretMidDraft(chatId: string): Editor {
+  render(
+    <QuoteFocusHarness
+      taskId={chatId}
+      isActive
+      editorRef={{ current: null }}
+      selectionRef={{ current: null }}
+    />,
+  );
+  const editor = editorOf(screen.getByRole("textbox", { name: "test" }));
+  act(() => {
+    editor.view.focus();
+  });
+  typeAtCaret(editor, "left right");
+  act(() => {
+    editor.commands.setTextSelection(6);
+  });
+  expect(document.activeElement).toBe(editor.view.dom);
+  return editor;
+}
+
+describe("useChatComposerDraft same-draft refresh and replacement", () => {
+  it.each([
+    {
+      label: "the same text with no saved caret",
+      hostText: "left right",
+      hostSelection: null,
+      expected: "left Xright",
+    },
+    {
+      label: "the same text with a stale end caret",
+      hostText: "left right",
+      hostSelection: { from: 11, to: 11 },
+      expected: "left Xright",
+    },
+    {
+      label: "changed text from another writer",
+      hostText: "remote text",
+      hostSelection: null,
+      expected: "remote textX",
+    },
+  ])(
+    "types in the right place after the host sends $label",
+    async ({ hostText, hostSelection, expected }) => {
+      const address = epic1Chat("task-host-upsert");
+      const editor = mountCaretMidDraft(address.chatId);
+      const draft = readComposerDraftSnapshot(address);
+      const draftId = draft.draftId;
+      if (draftId === null) throw new Error("draft id missing");
+
+      await act(async () => {
+        composerDraftRememberSynced(draftId, 1, draft.generation, "host-1");
+        await applyIncomingDraftDocument(
+          composerHostDocument({
+            draftId,
+            chatId: address.chatId,
+            revision: 2,
+            content: doc(hostText),
+            selection: hostSelection,
+          }),
+        );
+      });
+      expect(readComposerDraftSnapshot(address).hostRevision).toBe(2);
+      typeAtCaret(editor, "X");
+
+      expect(editor.getText()).toBe(expected);
+    },
+  );
+
+  it.each([
+    { label: "no caret", selection: null, expected: "left rightX" },
+    {
+      label: "a requested caret",
+      selection: { from: 3, to: 3 },
+      expected: "leXft right",
+    },
+  ])(
+    "moves the caret when replaceDraft restores identical text with $label",
+    ({ selection, expected }) => {
+      const address = epic1Chat("task-same-text-replace");
+      const editor = mountCaretMidDraft(address.chatId);
+
+      act(() => {
+        useComposerDraftStore
+          .getState()
+          .replaceDraft(address, doc("left right"), selection);
+      });
+      typeAtCaret(editor, "X");
+
+      expect(editor.getText()).toBe(expected);
     },
   );
 });
